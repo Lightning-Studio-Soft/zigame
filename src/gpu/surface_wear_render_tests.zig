@@ -4,6 +4,7 @@
 //!
 //! These need a GPU; without an adapter they skip.
 const std = @import("std");
+const kept_tests = @import("kept_draws_render_tests.zig");
 const surface_render = @import("surface_render_tests.zig");
 const surface_layout = @import("surface_layout_render_tests.zig");
 const world_renderer = @import("world_renderer.zig");
@@ -27,11 +28,11 @@ const metres = surface_render.metres;
 
 /// From far over the floor, `span` metres of it from edge to edge: every point
 /// of it is seen from the same side.
-fn above(span: f32) EntityCamera {
+pub fn above(span: f32) EntityCamera {
     return .{ .pos = .{ 0, 400, 0, 0 }, .forward = .{ 0, -1, 0, 0 }, .up = .{ 0, 0, -1, 0 }, .fov_y = 0.55, .near = 100, .far = 500, .mode = .orthographic, .ortho_size = span / 2 };
 }
 
-const gray = Material{ .base_color = .{ 0.35, 0.35, 0.35, 1 }, .roughness = 1 };
+pub const gray = Material{ .base_color = .{ 0.35, 0.35, 0.35, 1 }, .roughness = 1 };
 /// What dust shows on as well.
 const dark = Material{ .base_color = .{ 0.06, 0.06, 0.06, 1 }, .roughness = 1 };
 
@@ -48,7 +49,7 @@ fn mean(shot: Shot) f32 {
 }
 
 /// The share of the pixels that are at least `levels` from what they were.
-fn changed(one: Shot, other: Shot, levels: f32) f32 {
+pub fn changed(one: Shot, other: Shot, levels: f32) f32 {
     var count: f32 = 0;
     for (0..size) |y| for (0..size) |x| {
         if (@abs(one.luma(x, y) - other.luma(x, y)) >= levels) count += 1;
@@ -346,6 +347,37 @@ test "wear: a painted mask says where each of it lies, once over the mesh howeve
     const without = try slab.draw(camera);
     defer without.deinit();
     try std.testing.expectEqual(@as(u8, 0), without.furthest(clean));
+}
+
+test "wear: two things alike but for what is painted on their masks wear each its own" {
+    for ([_]kept_tests.Way{ .here, .gpu }) |way| {
+        const pair = try kept_tests.Pair.create(way);
+        defer pair.destroy();
+        const sun = try pair.world.createEntity();
+        try pair.world.setComponent(sun, Transform, Transform.ident.withRotation(math.vec3_right, math.toRadians(-50)));
+        try pair.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2.5 });
+        const masks = [2][]const u8{ "assets/snowed.png", "assets/bare.png" };
+        for (masks, [_]u8{ 255, 0 }) |path, green| try pair.checker(path, .{ 0, green, 0, 255 }, .{ 0, green, 0, 255 });
+        var blocks: [2]@TypeOf(sun) = undefined;
+        for (&blocks, [_]f32{ -1.2, 1.2 }) |*block, x| block.* = try pair.mesh("cube", "#402a15", Transform.ident.withScale(2).translate(.{ x, 0, 0, 0 }));
+        pair.view = .lookingAt(.{ 0, 5, 3, 1 }, .{ 0, 0, 0, 1 });
+        for (0..2) |first| {
+            for (blocks, 0..) |block, side| {
+                var worn = SurfaceWear{ .snow = 1 };
+                worn.setMaskTexture(masks[(side + first) % 2]);
+                try pair.world.setComponent(block, SurfaceWear, worn);
+            }
+            for (0..2) |_| _ = try pair.frame("snow on one of two");
+            // How light each half of the picture is.
+            var light: [2]f32 = @splat(0);
+            for (std.mem.bytesAsSlice([4]u8, pair.last), 0..) |texel, index| {
+                const across = index % kept_tests.width;
+                light[across / (kept_tests.width / 2)] += @as(f32, @floatFromInt(texel[1])) / (kept_tests.width / 2 * kept_tests.height);
+            }
+            errdefer std.debug.print("\nwear: with snow on block {d} the halves are {any} light\n", .{ first, light });
+            try expect(light[first] > light[1 - first] + 10);
+        }
+    }
 }
 
 /// A floor of 2 x 2 m in the slab's place whose vertices are painted: snow on

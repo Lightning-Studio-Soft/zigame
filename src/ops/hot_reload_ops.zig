@@ -31,6 +31,7 @@ const std = @import("std");
 const ops_mod = @import("ops.zig");
 const watcher_mod = @import("../project/watcher.zig");
 const manifest_mod = @import("../project/manifest.zig");
+const newer_file = @import("../project/newer_file.zig");
 const project_mod = @import("../project/project.zig");
 const project_fonts = @import("../project/fonts.zig");
 const bundled_font_ops = @import("bundled_font_ops.zig");
@@ -43,6 +44,7 @@ const audio_buses = @import("../audio/buses.zig");
 const audio_mod = @import("../audio/audio.zig");
 const physics = @import("../physics/physics.zig");
 const serialization = @import("../scene/serialization.zig");
+const json_depth = @import("../util/json_depth.zig");
 const World = @import("../ecs/world.zig").World;
 const log = @import("../util/log.zig").scoped(.reload);
 
@@ -54,6 +56,7 @@ const procgen_ops = @import("procgen_ops.zig");
 const art_ops = @import("art_ops.zig");
 const script_ops = @import("script_ops.zig");
 const edit_trail_ops = @import("edit_trail_ops.zig");
+const subtitle_ops = @import("subtitle_ops.zig");
 const art = @import("../blender/art.zig");
 const prefab_mod = @import("../scene/prefab.zig");
 const Watcher = watcher_mod.Watcher;
@@ -63,6 +66,8 @@ const ops_log = @import("../util/log.zig").scoped(.ops);
 pub const manifest_path = manifest_mod.file_name;
 /// The strings table's path, as the watcher reports it.
 pub const strings_path = ui.strings.file_name;
+/// The words of the project's sounds, as the watcher reports the file.
+pub const subtitles_path = @import("../project/subtitles.zig").file_name;
 /// The folder every screen lives in (docs/UI.md).
 pub const screens_folder = "ui/";
 
@@ -100,6 +105,7 @@ pub const State = struct {
 pub fn handles(path: []const u8) bool {
     return watcher_mod.samePath(path, manifest_path) or
         watcher_mod.samePath(path, strings_path) or
+        watcher_mod.samePath(path, subtitles_path) or
         isScreenFile(path);
 }
 
@@ -114,6 +120,8 @@ pub fn apply(session: *Session, change: watcher_mod.Change) void {
         onManifestChanged(session, change.kind);
     } else if (watcher_mod.samePath(change.path, strings_path)) {
         onStringsChanged(session, change.kind);
+    } else if (watcher_mod.samePath(change.path, subtitles_path)) {
+        subtitle_ops.reload(session);
     } else if (isScreenFile(change.path)) {
         onScreenChanged(session, change.path, change.kind);
     }
@@ -300,16 +308,17 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
 /// session adopted (`before`) and the file (`after`): added, removed or
 /// changed, each value compared as canonical JSON, so re-indenting a file
 /// changes nothing. A `before` that does not parse (never adopted) counts
-/// every key of `after` as changed. Allocated in `arena`.
-pub fn changedKeys(arena: Allocator, before: []const u8, after: []const u8) error{ OutOfMemory, NotAnObject }![]const []const u8 {
+/// every key of `after` as changed. Comparing two values walks them, so one
+/// nested past what a manifest may be (`json_depth`) is refused. Allocated in `arena`.
+pub fn changedKeys(arena: Allocator, before: []const u8, after: []const u8) error{ OutOfMemory, NotAnObject, NestedTooDeep }![]const []const u8 {
     const options: std.json.ParseOptions = .{ .duplicate_field_behavior = .use_last };
-    const new_value = std.json.parseFromSliceLeaky(std.json.Value, arena, after, options) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
+    const new_value = json_depth.parseLeaky(arena, after, options) catch |err| switch (err) {
+        error.OutOfMemory, error.NestedTooDeep => |known| return known,
         else => return error.NotAnObject,
     };
     if (new_value != .object) return error.NotAnObject;
-    const old_value: ?std.json.Value = std.json.parseFromSliceLeaky(std.json.Value, arena, before, options) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
+    const old_value: ?std.json.Value = json_depth.parseLeaky(arena, before, options) catch |err| switch (err) {
+        error.OutOfMemory, error.NestedTooDeep => |known| return known,
         else => null,
     };
     const old_object: ?std.json.ObjectMap = if (old_value) |value| switch (value) {
@@ -408,9 +417,10 @@ fn onStringsChanged(session: *Session, kind: watcher_mod.Kind) void {
                     log.warn("strings.json: not reloaded (out of memory); the loaded lines stay", .{});
                     return;
                 },
-                error.NotJson => {
+                error.NotJson, error.NewerFile => {
                     state.strings_failures += 1;
-                    refuse(state, "strings.json:{d}: error: {s}; the loaded lines stay", .{ syntaxLine(session.allocator, bytes), "a flat JSON object of key → line is expected" });
+                    var words: [newer_file.max_words]u8 = undefined;
+                    refuse(state, "strings.json:{d}: error: {s}; the loaded lines stay", .{ syntaxLine(session.allocator, bytes), ui.strings.whyNot(err, session.allocator, bytes, &words) });
                     return;
                 },
             };

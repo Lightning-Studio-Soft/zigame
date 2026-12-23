@@ -911,7 +911,7 @@ export function readKeyTable(exports) {
   return table;
 }
 
-/** Standard Gamepad buttons (0-16) as the ABI's bit mask. */
+/** Standard Gamepad buttons (0-16), and the one some have after them (17), as the ABI's bit mask. */
 export function gamepadButtons(gamepad) {
   let mask = 0;
   gamepad.buttons.forEach((button, index) => {
@@ -930,18 +930,221 @@ export function gamepadReport(gamepad) {
   return [gamepadButtons(gamepad), axis(0), axis(1), axis(2), axis(3), trigger(6), trigger(7)];
 }
 
+/**
+ * Who made a controller, as `zigame_web_gamepad_about` takes it: 0 nobody can tell, 1 Xbox,
+ * 2 PlayStation, 3 Nintendo, 4 Steam Deck. The game draws its buttons as they are printed on it.
+ * A browser puts the maker's number in the id ("Vendor: 054c Product: 0ce6" in Chromium,
+ * "054c-0ce6-…" in Firefox) or only a name (Safari).
+ */
+export function gamepadMaker(gamepad) {
+  const id = String(gamepad.id ?? "");
+  const vendor = (/vendor: *([0-9a-f]{1,4})/i.exec(id) ?? /^([0-9a-f]{1,4})-[0-9a-f]{1,4}-/i.exec(id))?.[1].toLowerCase().padStart(4, "0");
+  const makers = { "045e": 1, "054c": 2, "057e": 3, "28de": 4 };
+  if (makers[vendor]) return makers[vendor];
+  if (/steam deck/i.test(id)) return 4;
+  if (/playstation|dualsense|dualshock/i.test(id)) return 2;
+  if (/nintendo|switch|joy-con/i.test(id)) return 3;
+  return /xbox|xinput/i.test(id) ? 1 : 0;
+}
+
+/** The motors the browser can reach: 1 those in the hands, 2 those in the triggers, 3 both. */
+export function gamepadMotors(gamepad) {
+  const actuator = gamepad.vibrationActuator;
+  if (typeof actuator?.playEffect !== "function") return 0;
+  // Before a browser said which effects there are, there was one.
+  const effects = Array.from(actuator.effects ?? ["dual-rumble"]);
+  return (effects.includes("dual-rumble") ? 1 : 0) | (effects.includes("trigger-rumble") ? 2 : 0);
+}
+
+/**
+ * A rumble of the game's on this controller: each motor 0..1 (low is the heavy one) and the
+ * seconds, nothing to stop. A page may ask for five seconds at a time and no more; one that has
+ * gone, or a page that is hidden, says no, which is nobody's error.
+ */
+export function playRumble(gamepad, [low, high, left, right, seconds]) {
+  const motors = gamepadMotors(gamepad);
+  if (motors === 0) return;
+  const actuator = gamepad.vibrationActuator;
+  const quiet = seconds <= 0 || (low <= 0 && high <= 0 && left <= 0 && right <= 0);
+  const effect = { startDelay: 0, duration: quiet ? 0 : Math.min(seconds * 1000, 5000), strongMagnitude: quiet ? 0 : low, weakMagnitude: quiet ? 0 : high };
+  try {
+    const told = quiet && typeof actuator.reset === "function"
+      ? actuator.reset()
+      : (motors & 2) !== 0
+        ? actuator.playEffect("trigger-rumble", { ...effect, leftTrigger: quiet ? 0 : left, rightTrigger: quiet ? 0 : right })
+        : actuator.playEffect("dual-rumble", effect);
+    told?.catch?.(() => {});
+  } catch {
+    // As above.
+  }
+}
+
+/**
+ * The game's menus in this person's own voice, for a player who turned "read menus aloud" on: what
+ * the game wants said is asked for after every frame. `!` cuts the last line short, alone it is
+ * only quiet; `+` waits for it, here: a browser would say every line it was ever given. The newest
+ * four wait. A browser without a voice says nothing.
+ *
+ * Only a voice of this machine: some browsers list others that speak through a server, and a game's
+ * words stay here (docs/PRIVACY.md).
+ */
+export function readAloud({ exports, decoder = new TextDecoder(), speech = globalThis.speechSynthesis, Utterance = globalThis.SpeechSynthesisUtterance, activation = globalThis.navigator?.userActivation, language = globalThis.navigator?.language ?? "" }) {
+  let waiting = [];
+  let spoke = false;
+  const stop = () => {
+    waiting = [];
+    if (spoke) speech.cancel();
+    // What is said next waits for nobody, whatever the browser says it is still at.
+    spoke = false;
+  };
+  const ownVoice = () => {
+    const local = speech.getVoices().filter((voice) => voice.localService);
+    const spoken = (tag) => tag.split(/[-_]/)[0].toLowerCase();
+    return local.find((voice) => voice.default) ?? local.find((voice) => spoken(voice.lang) === spoken(language)) ?? local[0];
+  };
+  const frame = () => {
+    if (typeof exports.zigame_web_spoken !== "function") return;
+    for (let pointer = exports.zigame_web_spoken() >>> 0; pointer !== 0; pointer = exports.zigame_web_spoken() >>> 0) {
+      const line = decoder.decode(new Uint8Array(exports.memory.buffer, pointer, exports.zigame_web_spoken_len() >>> 0));
+      if (line[0] !== "+") stop();
+      if (line.length > 1) waiting = [...waiting.slice(-3), line.slice(1)];
+    }
+    if (waiting.length === 0 || typeof speech?.speak !== "function" || typeof Utterance !== "function") return;
+    // No page speaks before the first key or click, and a browser finds its voices only after the
+    // page has begun: a title screen's words wait for both.
+    if (activation?.hasBeenActive === false) return;
+    if (spoke && (speech.speaking || speech.pending)) return;
+    const voice = ownVoice();
+    if (!voice) return;
+    const said = new Utterance(waiting.shift());
+    said.voice = voice;
+    said.lang = voice.lang;
+    speech.speak(said);
+    spoke = true;
+  };
+  return { frame, stop };
+}
+
+let colorFilters = 0;
+
+/**
+ * **A player's own change of the picture's colours** (docs/CONTROLS.md → "Colours"), over everything
+ * the game shows: `pieces()` is its canvas, the one with its screens and the controls on the glass, as
+ * they are now. `show(colors)` once a frame with the frame's `colors`, three rows of what the new red,
+ * green and blue take of the old ones and what is added, over linear light, or nothing. The page's own
+ * filters do the work, and it has none until somebody asks for one.
+ */
+export function colorFilter({ page, canvas, pieces }) {
+  const space = "http://www.w3.org/2000/svg";
+  let svg = null;
+  let matrix = null;
+  let id = "";
+  let shown = "";
+  const changed = new Set();
+  const show = (colors) => {
+    const values = Array.isArray(colors) && colors.length === 12 && colors.every(Number.isFinite)
+      ? [0, 4, 8].map((row) => `${colors[row]} ${colors[row + 1]} ${colors[row + 2]} 0 ${colors[row + 3]}`).join(" ") + " 0 0 0 1 0"
+      : "";
+    if (!values && changed.size === 0) return;
+    if (values && !svg) {
+      id = `zigame-colors-${++colorFilters}`;
+      svg = page.createElementNS(space, "svg");
+      // Nothing to see, and not `display: none`: some browsers then have no filter either.
+      svg.setAttribute("width", "0");
+      svg.setAttribute("height", "0");
+      svg.setAttribute("aria-hidden", "true");
+      svg.style.position = "absolute";
+      const filter = page.createElementNS(space, "filter");
+      filter.setAttribute("id", id);
+      filter.setAttribute("color-interpolation-filters", "linearRGB");
+      for (const [name, value] of [["x", "0"], ["y", "0"], ["width", "100%"], ["height", "100%"]]) filter.setAttribute(name, value);
+      matrix = page.createElementNS(space, "feColorMatrix");
+      matrix.setAttribute("type", "matrix");
+      filter.appendChild(matrix);
+      svg.appendChild(filter);
+      canvas.insertAdjacentElement("afterend", svg);
+    }
+    if (!values) {
+      for (const piece of changed) piece.style.filter = "";
+      changed.clear();
+    } else {
+      if (values !== shown) matrix.setAttribute("values", values);
+      for (const piece of pieces()) {
+        if (!piece || changed.has(piece)) continue;
+        piece.style.filter = `url("#${id}")`;
+        changed.add(piece);
+      }
+    }
+    shown = values;
+  };
+  const remove = () => {
+    show(null);
+    svg?.remove();
+    svg = null;
+  };
+  return { show, remove };
+}
+
 const modifierCodes = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"]);
+
+/**
+ * What is printed on this person's keys, for the game's prompts: a key's place is the same
+ * everywhere, but where a US keyboard has W a French one has Z. The browser's own list tells it
+ * where there is one (`keyboard`, Chromium's `navigator.keyboard`; a frame of another site may be
+ * refused), and every key tells its own from its first press. Answers `tell(code, text)`.
+ */
+export function keyPrints({ exports, keys, keyboard = null }) {
+  const told = new Map();
+  const tell = (code, text) => {
+    const index = keys.get(code);
+    if (index === undefined || typeof text !== "string" || typeof exports.zigame_web_key_print !== "function") return;
+    const capital = [...text.toLocaleUpperCase()];
+    const print = capital.length === 1 ? capital[0] : text;
+    // A name (`Enter`) and a dead key (`Dead`) are not what is printed there.
+    if ([...print].length !== 1 || told.get(code) === print) return;
+    told.set(code, print);
+    exports.zigame_web_key_print(index, print.codePointAt(0));
+  };
+  try {
+    keyboard?.getLayoutMap?.().then((map) => map.forEach((text, code) => tell(code, text)), () => {});
+  } catch {
+    // The presses tell.
+  }
+  return tell;
+}
 
 /**
  * Feed the keyboard, the pointer and the page's focus to the module. `target` receives keyboard,
  * blur and visibility events (the window), `canvas` the pointer. Returns `{ held, releaseAll,
  * pollGamepads(getGamepads), detach }`.
  */
-export function connectInput({ exports, keys, target, canvas, document: page = null, warn = (text) => console.warn(text) }) {
+export function connectInput({ exports, keys, target, canvas, document: page = null, keyboard = null, warn = (text) => console.warn(text) }) {
   const held = new Set();
+  const tellPrint = keyPrints({ exports, keys, keyboard });
+  // A finger on the picture, not a mouse: the game's prompts then show what is on the glass. A
+  // page that is never touched never says a word about it.
+  let finger = false;
+  const tellFinger = (down) => {
+    if (down === finger || typeof exports.zigame_web_finger !== "function") return;
+    finger = down;
+    exports.zigame_web_finger(0, down ? 1 : 0);
+  };
   let pointerButtons = 0;
   let warnedNonStandard = false;
   let gamepadsRefused = false;
+  // What the game was told each controller is, by its index.
+  const told = new Map();
+  const tellAbout = (pad) => {
+    if (typeof exports.zigame_web_gamepad_about !== "function") return;
+    const about = [gamepadMaker(pad), gamepadMotors(pad)];
+    if (told.get(pad.index) === about.join()) return;
+    told.set(pad.index, about.join());
+    exports.zigame_web_gamepad_about(pad.index, ...about);
+  };
+  const rumble = (pad) => {
+    const asked = exports.zigame_web_rumble?.(pad.index);
+    if (asked) playRumble(pad, new Float32Array(exports.memory.buffer, asked, 5));
+  };
   const listeners = [];
   const listen = (on, type, handler, options) => {
     on.addEventListener(type, handler, options);
@@ -960,6 +1163,7 @@ export function connectInput({ exports, keys, target, canvas, document: page = n
     if (pointerButtons !== 0) {
       pointerButtons = 0;
       exports.zigame_web_pointer(-1, -1, 0);
+      tellFinger(false);
     }
   };
   const canvasPoint = (event) => {
@@ -972,6 +1176,7 @@ export function connectInput({ exports, keys, target, canvas, document: page = n
     pointerButtons = event.buttons >>> 0;
     const [x, y] = canvasPoint(event);
     exports.zigame_web_pointer(x, y, pointerButtons);
+    if (event.pointerType === "touch") tellFinger(pointerButtons !== 0);
   };
 
   listen(target, "keydown", (event) => {
@@ -981,6 +1186,7 @@ export function connectInput({ exports, keys, target, canvas, document: page = n
       if (keys.has(event.code) && !shortcut) event.preventDefault();
       return;
     }
+    if (!event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && !event.getModifierState?.("AltGraph")) tellPrint(event.code, event.key);
     if (key(event.code, true) && !shortcut) event.preventDefault();
   });
   listen(target, "keyup", (event) => {
@@ -1036,7 +1242,10 @@ export function connectInput({ exports, keys, target, canvas, document: page = n
           warnedNonStandard = true;
           continue;
         }
+        tellAbout(pad);
         exports.zigame_web_gamepad(pad.index, ...gamepadReport(pad));
+        // What the last frame's steps asked of its motors.
+        rumble(pad);
       }
       // What was read (nothing when refused), for whatever else this frame asks of the pads —
       // never read them a second time outside this guard (`pollBeforeFrame`).
@@ -1461,7 +1670,8 @@ export async function startGame(options = {}) {
   };
 
   if (typeof navigator === "undefined" || !navigator.gpu) {
-    return fail("This browser cannot run the game: it has no WebGPU. Use a current Chrome or Edge (or Firefox with WebGPU turned on), then reload this page.");
+    // Outside: https://github.com/gpuweb/gpuweb/wiki/Implementation-Status, checked 2026-12-22
+    return fail("This browser cannot run the game: it has no WebGPU. Use a current Chrome, Edge or Firefox, or Safari 26 or later, then reload this page. On Linux it also depends on the graphics card.");
   }
   showMessage(message, "Loading…");
 
@@ -1595,7 +1805,7 @@ export async function startGame(options = {}) {
   controller.net = net;
 
   const keys = readKeyTable(exports);
-  const input = connectInput({ exports, keys, target: keyboardTarget, canvas, document: page });
+  const input = connectInput({ exports, keys, target: keyboardTarget, canvas, document: page, keyboard: globalThis.navigator?.keyboard });
   controller.input = input;
   if (typeof canvas.focus === "function") canvas.focus();
   // Embedded, the page around the game may hold the keyboard: say so over the game (focusHint).
@@ -1630,6 +1840,7 @@ export async function startGame(options = {}) {
   // The screens and the HUD (web/zigame-ui.js): a 2D canvas laid exactly over the game's, which
   // the pointer passes through, painted from `zigame_web_ui()` after every frame.
   let paint = () => {};
+  let colors = null;
   if (paints && page) {
     const uiCanvas = page.createElement("canvas");
     uiCanvas.className = "zigame-ui";
@@ -1637,6 +1848,7 @@ export async function startGame(options = {}) {
     uiCanvas.style.pointerEvents = "none";
     canvas.insertAdjacentElement("afterend", uiCanvas);
     const uiContext = uiCanvas.getContext("2d");
+    colors = colorFilter({ page, canvas, pieces: () => [canvas, uiCanvas, touch?.element()] });
     const images = new Map();
     const requestImage = imageLoader(byPath, images);
     paint = (layers) => {
@@ -1654,9 +1866,11 @@ export async function startGame(options = {}) {
       // An `Image`'s picture, and a `Panel`'s (docs/UI.md -> "Styles and glow").
       for (const widget of frameUi.widgets) if (widget.texture) requestImage(widget.texture);
       paintUi(uiContext, frameUi, images, layers);
+      colors.show(frameUi.colors);
     };
   }
 
+  const voice = readAloud({ exports, decoder });
   const beforeFrame = () => {
     pollBeforeFrame({ input, audio, getGamepads: () => navigator.getGamepads?.() });
     touch?.beforeFrame();
@@ -1666,6 +1880,7 @@ export async function startGame(options = {}) {
   const afterFrame = (steps) => {
     touch?.afterFrame(steps);
     paint();
+    voice.frame();
     audio?.pump();
     net?.pump();
   };
@@ -1685,6 +1900,8 @@ export async function startGame(options = {}) {
     input.detach();
     touch?.detach();
     hint?.detach();
+    voice.stop();
+    colors?.remove();
     audio?.close();
     observer?.disconnect();
     globalThis.removeEventListener("resize", resize);

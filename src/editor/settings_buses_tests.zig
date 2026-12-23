@@ -482,15 +482,22 @@ test "project rendering settings editor reaches the last controls at compact 175
         try harness.close();
         try fixture.settle(4);
     }
-    try typeSetting(&harness, &fixture, "rendering.grain_seed", "12");
-    const seed_rect = fixture.tagged("rendering.grain_seed").?.rect;
+    // The last of them is in sight where the page ends.
+    try expect(fixture.tagged("rendering.texture_streaming").?.visible);
+    try typeSetting(&harness, &fixture, "rendering.texture_budget", "3000");
+    const budget_rect = fixture.tagged("rendering.texture_budget").?.rect;
     const viewport_rect = fixture.tagged("rendering.viewport").?.rect;
-    try expect(seed_rect.x + seed_rect.w <= viewport_rect.x + viewport_rect.w - 12 * harness.scale);
+    try expect(budget_rect.x + budget_rect.w <= viewport_rect.x + viewport_rect.w - 12 * harness.scale);
+    try clickSettings(&harness, &fixture, "rendering.texture_streaming");
+    try typeSetting(&harness, &fixture, "rendering.grain_seed", "12");
     try clickSettings(&harness, &fixture, "rendering.fxaa");
     try clickSettings(&harness, &fixture, "rendering.apply");
-    const saved = fixture.session.project.manifest().rendering.?.post_process.?;
+    const rendering = fixture.session.project.manifest().rendering.?;
+    const saved = rendering.post_process.?;
     try expectEqual(@as(f32, 12), saved.grain_seed);
     try expect(saved.fxaa);
+    try expectEqual(@as(u32, 3000), rendering.textures.?.budget_mb);
+    try expect(!rendering.textures.?.streaming);
     try expect(fixture.tagged("rendering.apply").?.visible);
     try fixture.settle(24);
     try fixtures.blessTagged(&harness, &fixture, "settings_rendering_compact@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
@@ -517,6 +524,61 @@ test "project rendering settings editor keeps the saved effects it has no row fo
     try expectEqual(@as(f32, 0.6), saved.ssao);
     try expectEqual(@as(f32, 1.2), saved.ssao_radius);
     try expectEqual(@as(u32, 1536), fixture.session.project.manifest().rendering.?.textures.?.budget_mb);
+}
+
+test "the rendering page says what textures may take, and writes it only when it was changed" {
+    var harness = try harness_mod.openShared(allocator, 1280, 720);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    var fixture = try Fixture.init(&harness);
+    defer fixture.deinit();
+    try fixture.settle(6);
+    fixture.preview.openSettings();
+    try fixture.settle(6);
+    try clickSettings(&harness, &fixture, "settings.rendering-tab");
+    const manifest = fixture.session.project.manifest();
+
+    // The textures alone: no effects come with them.
+    try typeSetting(&harness, &fixture, "rendering.texture_budget", "1024");
+    try clickSettings(&harness, &fixture, "rendering.texture_streaming");
+    try clickSettings(&harness, &fixture, "rendering.apply");
+    try expect(manifest.rendering.?.post_process == null);
+    try expectEqual(@as(u32, 1024), manifest.rendering.?.textures.?.budget_mb);
+    try expect(!manifest.rendering.?.textures.?.streaming);
+
+    // What it cannot be is said, and nothing is written.
+    try typeSetting(&harness, &fixture, "rendering.texture_budget", "0");
+    try clickSettings(&harness, &fixture, "rendering.apply");
+    try expect(fixture.tagged("rendering.problem").?.visible);
+    try expectEqual(@as(u32, 1024), manifest.rendering.?.textures.?.budget_mb);
+
+    // Reset drafts the defaults; Apply writes them over what is saved.
+    try clickSettings(&harness, &fixture, "rendering.reset");
+    try expect(!manifest.rendering.?.textures.?.streaming);
+    try clickSettings(&harness, &fixture, "rendering.apply");
+    try expectEqual(@as(u32, 2048), manifest.rendering.?.textures.?.budget_mb);
+    try expect(manifest.rendering.?.textures.?.streaming);
+}
+
+test "applying an effect leaves the textures to who changed them meanwhile" {
+    var harness = try harness_mod.openShared(allocator, 1280, 720);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    var fixture = try Fixture.init(&harness);
+    defer fixture.deinit();
+    try fixture.settle(6);
+    fixture.preview.openSettings();
+    try fixture.settle(6);
+    try clickSettings(&harness, &fixture, "settings.rendering-tab");
+    // The agent sets a budget while an effect is being drafted.
+    try typeSetting(&harness, &fixture, "rendering.exposure", "2");
+    try fixture.session.ops().setRenderingSettings("{\"textures\":{\"budget_mb\":512}}");
+    try clickSettings(&harness, &fixture, "rendering.apply");
+    const saved = fixture.session.project.manifest().rendering.?;
+    try expectEqual(@as(f32, 2), saved.post_process.?.exposure);
+    try expectEqual(@as(u32, 512), saved.textures.?.budget_mb);
+    // The page says so from then on.
+    try expectEqualStrings("512", std.mem.sliceTo(&fixture.preview.settings_sheet.rendering_page.texture_budget, 0));
 }
 
 test "project audio settings can be authored without changing runtime volumes until Apply" {

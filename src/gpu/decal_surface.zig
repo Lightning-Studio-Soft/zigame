@@ -24,7 +24,7 @@ const source = @embedFile("../shaders/decal_surface.wgsl");
 const marked = surface_pass.Spec{
     .label = "decal_surface",
     .plain = surface_pass.sources(source),
-    .deep = surface_pass.sources(surface_pipeline.surface_src ++ source ++ @embedFile("../shaders/decal_surface_deep.wgsl")),
+    .deep = surface_pass.deepSources(source ++ @embedFile("../shaders/decal_surface_deep.wgsl")),
     .targets = &.{format},
     .takes = takes,
     .vertex = vertexEntry,
@@ -32,7 +32,7 @@ const marked = surface_pass.Spec{
 };
 
 fn takes(draw: forward.DrawCommand, _: []const gpu_types.InstanceData, _: f32) bool {
-    return draw.decals and draw.instance_count > 0;
+    return draw.instance_count > 0;
 }
 
 fn vertexEntry(parts: surface_pipeline.PartSet) []const u8 {
@@ -43,12 +43,18 @@ pub const DecalSurface = struct {
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
     pass: surface_pass.SurfacePass,
+    /// Every pipeline a frame wanted was there once: from then on a new kind of
+    /// mesh goes unmarked while its own is made, and no decal goes away for it.
+    whole: bool = false,
     texture: wgpu.WGPUTexture = null,
     view: wgpu.WGPUTextureView = null,
     width: u32 = 0,
     height: u32 = 0,
     /// Counts the textures there were, for whoever keeps a group with one.
     generation: u64 = 0,
+    /// What it draws, and for how many there is room.
+    instances: wgpu.WGPUBuffer = null,
+    capacity: u32 = 0,
 
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) DecalSurface {
         return .{ .device = device, .queue = queue, .pass = .init(device, &marked) };
@@ -56,14 +62,24 @@ pub const DecalSurface = struct {
 
     pub fn deinit(self: *DecalSurface) void {
         self.release();
+        if (self.instances) |buffer| wgpu.wgpuBufferRelease(buffer);
         self.pass.deinit();
         self.* = undefined;
     }
 
-    /// Draw the ones of `draws` a decal has to know (`DrawCommand.decals`) and
-    /// answer what holds them. `hdr` is what the main pass drew into.
-    pub fn draw(self: *DecalSurface, pipeline: *const forward.ForwardPipeline, draws: []const forward.DrawCommand, instances: []const gpu_types.InstanceData, width: u32, height: u32, hdr: bool) decal_pipeline.Picture {
+    /// Draw `draws`, whose instances are `instances`, and answer what holds them,
+    /// or null: they cannot be drawn yet. `hdr` is what the main pass drew into.
+    pub fn draw(self: *DecalSurface, pipeline: *forward.ForwardPipeline, draws: []forward.DrawCommand, instances: []const gpu_types.InstanceData, width: u32, height: u32, hdr: bool) ?decal_pipeline.Picture {
+        if (self.pass.prepare(pipeline, draws, instances, 0, hdr)) self.whole = true;
+        if (!self.whole) return null;
         self.ensureSize(width, height);
+        if (instances.len > self.capacity) {
+            if (self.instances) |buffer| wgpu.wgpuBufferRelease(buffer);
+            self.capacity = std.math.ceilPowerOfTwoAssert(u32, @max(@as(u32, @intCast(instances.len)), 16));
+            self.instances = pipeline.createInstanceBuffer(self.capacity);
+        }
+        wgpu.wgpuQueueWriteBuffer(self.queue, self.instances, 0, instances.ptr, instances.len * @sizeOf(gpu_types.InstanceData));
+        for (draws) |*command| command.instance_buffer = self.instances;
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .label = surface_pass.label("decal_surface") });
         self.pass.record(encoder, pipeline, draws, instances, 0, hdr, &.{self.view});
         submit.submitEncoder(self.queue, encoder, "decal_surface");

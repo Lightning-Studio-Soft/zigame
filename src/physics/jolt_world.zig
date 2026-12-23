@@ -491,8 +491,21 @@ fn pointVelocity(body: *const zphy.Body, point: math.Vec) math.Vec {
 /// rounds every one of them up to the OS allocation granularity (64 KB on
 /// Windows); rather than `std.heap.smp_allocator` because physics runs on one
 /// thread by design, so its lock-free scaling buys nothing here and it detects
-/// nothing — see `check_jolt_heap_leaks`.
-var jolt_heap: std.heap.DebugAllocator(.{}) = .init;
+/// nothing — see `check_jolt_heap_leaks`. It keeps the sum of what it handed
+/// out (`heapBytes`); its limit is no limit.
+var jolt_heap: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init;
+
+/// Room Jolt works in during a step, taken once for every world.
+const step_room_bytes = 16 * 1024 * 1024;
+
+/// What Jolt holds now for every world of this process: bodies, shapes,
+/// contacts. Not the room it works in. Null: it was given another heap than
+/// `jolt_heap`, which is the only one that counts.
+pub fn heapBytes() ?u64 {
+    if (zphy.memAllocator() == null) return 0;
+    if (!globalHeapIs(jolt_heap.allocator())) return null;
+    return jolt_heap.total_requested_bytes -| step_room_bytes;
+}
 
 /// Whether the last `globalRelease` checks Jolt's heap for leaks.
 ///
@@ -511,7 +524,7 @@ fn globalAcquire() !void {
     if (global_refs == 0) {
         // Zero worker threads: jobs run inline on the calling thread. See the
         // file header — that is the design, not a limitation to fix later.
-        try zphy.init(jolt_heap.allocator(), .{ .num_threads = 0 });
+        try zphy.init(jolt_heap.allocator(), .{ .temp_allocator_size = step_room_bytes, .num_threads = 0 });
         jolt_glue.JPC_ZG_AllowMeshPairs();
     }
     // The invariant the whole arrangement above exists for, checked on every
@@ -842,6 +855,11 @@ pub const JoltWorld = struct {
     warned_vehicle_wheels: bool = false,
     /// The same for a `mesh` collider on a body that moves.
     warned_moving_mesh: bool = false,
+    /// One warning a play for a speed, and one for a spin, past what Jolt moves a body at (`setSpeed`).
+    warned_speed: bool = false,
+    warned_spin: bool = false,
+    /// One more for a `Transform` that is no place at all (`placeOf`).
+    warned_place: bool = false,
     /// **Streamed terrain chunks** (docs/PROCGEN.md -> "Collision"): one
     /// static mesh body per chunk, keyed by the caller (a `Planet` entity and
     /// a chunk key), outside the entity map — `sync` never touches them, and
@@ -1042,6 +1060,9 @@ pub const JoltWorld = struct {
         self.touching = .{};
         self.collisions.clearAndFree(allocator);
         self.water.clearAndFree(allocator);
+        self.warned_speed = false;
+        self.warned_spin = false;
+        self.warned_place = false;
         self.renewSystem();
     }
 
@@ -1259,7 +1280,7 @@ pub const JoltWorld = struct {
             // inside a grouping entity collides where it is drawn
             // (docs/PHYSICS.md -> "Parented bodies").
             if (world.getComponent(entity, Transform) == null) continue;
-            const transform = world_matrices.transformOf(world, entity);
+            const transform = self.placeOf(world, entity) orelse continue;
             self.syncOne(entity, rigid, collider, transform, parentOrigin(world, entity));
         }
 
@@ -1272,14 +1293,14 @@ pub const JoltWorld = struct {
             if (tilemap.solid == .none) continue;
             if (world.getComponent(entity, Collider) != null) continue;
             if (world.getComponent(entity, Transform) == null) continue;
-            const transform = world_matrices.transformOf(world, entity);
+            const transform = self.placeOf(world, entity) orelse continue;
             self.syncTilemap(world, entity, tilemap, transform);
         }
 
         for (world.entitiesWith(CharacterBody)) |entity| {
             const character = (world.getComponent(entity, CharacterBody) orelse continue).*;
             if (world.getComponent(entity, Transform) == null) continue;
-            const transform = world_matrices.transformOf(world, entity);
+            const transform = self.placeOf(world, entity) orelse continue;
             self.syncCharacter(entity, character, transform, parentOrigin(world, entity));
         }
 
@@ -1311,6 +1332,17 @@ pub const JoltWorld = struct {
         // the last step said they touch.
         jolt_ragdolls.sync(self, world);
         jolt_ragdolls.syncGrabs(self, world);
+    }
+
+    /// Where `entity` stands, or null while its `Transform` is no place (`types.bodyPlace`): the
+    /// body it has stays as it is, and a new one waits for a place.
+    fn placeOf(self: *JoltWorld, world: *const World, entity: Entity) ?Transform {
+        if (types.bodyPlace(world_matrices.transformOf(world, entity))) |place| return place;
+        if (self.bodies.getPtr(entity)) |record| record.seen = true;
+        if (self.characters.getPtr(entity)) |record| record.seen = true;
+        if (!self.warned_place) types.warnNoPlace(entity);
+        self.warned_place = true;
+        return null;
     }
 
     fn syncOne(
@@ -2536,6 +2568,12 @@ pub const JoltWorld = struct {
         return self.bodies.contains(entity);
     }
 
+    /// Whether the entity's body is being simulated, not asleep or still.
+    pub fn isAwake(self: *const JoltWorld, entity: Entity) bool {
+        const record = self.bodies.get(entity) orelse return false;
+        return record.motion != .static and record.body.isActive();
+    }
+
     /// World gravity in m/s².
     pub fn setGravity(self: *JoltWorld, gravity: math.Vec) void {
         self.gravity = gravity;
@@ -2593,8 +2631,32 @@ pub const JoltWorld = struct {
     pub fn setAngularVelocity(self: *JoltWorld, entity: Entity, velocity: math.Vec) bool {
         const record = self.dynamicRecord(entity) orelse return false;
         self.system.getBodyInterfaceMut().activate(record.id);
-        record.body.setAngularVelocity(.{ velocity[0], velocity[1], velocity[2] });
+        self.setSpeed(entity, record, .spin, velocity);
         return true;
+    }
+
+    /// Give a body a speed or a spin, one past the most Jolt moves a body at too. Jolt calls that a
+    /// mistake (an assert, gone from a release) and brings it down at the next step. A script reads
+    /// what it asked for until then, so the body's own limit is out of the way for this one call.
+    fn setSpeed(self: *JoltWorld, entity: Entity, record: *BodyRecord, comptime kind: enum { speed, spin }, velocity: math.Vec) void {
+        const motion = record.body.getMotionPropertiesMut();
+        const most = if (kind == .speed) motion.getMaxLinearVelocity() else motion.getMaxAngularVelocity();
+        const asked = math.length3(velocity)[0];
+        // A little more than was measured: Jolt measures again, in its own way.
+        const room = asked * 1.001;
+        if (room > most) if (kind == .speed) motion.setMaxLinearVelocity(room) else motion.setMaxAngularVelocity(room);
+        defer if (room > most) if (kind == .speed) motion.setMaxLinearVelocity(most) else motion.setMaxAngularVelocity(most);
+        switch (kind) {
+            .speed => record.body.setLinearVelocity(.{ velocity[0], velocity[1], velocity[2] }),
+            .spin => record.body.setAngularVelocity(.{ velocity[0], velocity[1], velocity[2] }),
+        }
+        const warned = if (kind == .speed) &self.warned_speed else &self.warned_spin;
+        if (asked <= most or warned.*) return;
+        warned.* = true;
+        switch (kind) {
+            .speed => log.warn("entity {d}: its speed was set to {d:.0} m/s, and a 3D body moves at most {d:.0} m/s: the next step holds it to that (docs/PHYSICS.md -> \"Hostile numbers\")", .{ entity, asked, most }),
+            .spin => log.warn("entity {d}: its spin was set to {d:.0} rad/s, and a 3D body turns at most {d:.1} rad/s: the next step holds it to that (docs/PHYSICS.md -> \"Hostile numbers\")", .{ entity, asked, most }),
+        }
     }
 
     /// Angular velocity in rad/s, or null when the entity has no dynamic body.
@@ -2672,7 +2734,7 @@ pub const JoltWorld = struct {
         }
         const record = self.dynamicRecord(entity) orelse return false;
         self.system.getBodyInterfaceMut().activate(record.id);
-        record.body.setLinearVelocity(.{ velocity[0], velocity[1], velocity[2] });
+        self.setSpeed(entity, record, .speed, velocity);
         return true;
     }
 
@@ -3491,7 +3553,7 @@ fn bodyCentre(collider: Collider, transform: Transform) math.Vec {
     const offset = rotateOffset(transform.rotation, collider.offset);
     var centre = transform.position + offset;
     if (collider.shape == .plane) centre[1] -= JoltWorld.plane_half_thickness;
-    return centre;
+    return types.withinReach(centre);
 }
 
 /// Rotate a local offset into world space by a quaternion (x, y, z, w):

@@ -3,9 +3,9 @@
 //! (`Project.writeAgentFilesReport`) from bytes embedded in the executable
 //! (build.zig's `docsBundle`, `CoreDeps.docs_bundle`).
 //!
-//! Only the docs an agent needs to make a game: the others are `left_out`, and a
-//! shipped copy names one in words instead of a path (`writeShipped`), so no
-//! citation leads nowhere.
+//! Only the docs an agent needs to make a game and to answer the person about
+//! zigame: the others are `left_out`, and a shipped copy names one in words
+//! instead of a path (`writeShipped`), so no citation leads nowhere.
 //!
 //! Why: the files the engine writes for the agent
 //! cite engine docs — `.zigame/SCRIPTING.md` alone names
@@ -31,7 +31,7 @@ const builtin = @import("builtin");
 /// The folder, project-relative.
 pub const dir_path = ".zigame/docs";
 
-/// The docs a project's agent needs to make a game, by file name: each is in
+/// The docs a project's agent needs, by file name: each is in
 /// every project, and the executable carries it. A new
 /// `docs/*.md` goes in this list or in `left_out`, or `engine_docs_tests`
 /// fails; a name here that is no doc is a compile error.
@@ -43,6 +43,7 @@ pub const shipped = [_][]const u8{
     "GAME_QUALITY.md", // the bar its game is judged by; a recipe and a tool cite it
     "UI.md", // a game's screens, theme, strings
     "HUD.md",
+    "CONTROLS.md", // the player's own keys, prompts, controllers, options for everybody
     "ASSETS.md", // import, kits, the Blender pipeline
     "RENDERING.md",
     "PHYSICS.md",
@@ -56,6 +57,8 @@ pub const shipped = [_][]const u8{
     "PACKAGING.md", // publishing the game
     "WEB.md", // the game's browser build
     "PRIVACY.md", // what a game may send, and when a project's code runs
+    "EDITOR.md", // the editor a person uses: where to click, for their questions
+    "FEATURES.md", // all of what zigame can do, on one page
     "HISTORY.md", // the checkpoints, rollbacks and versions the engine makes in the project's git
 };
 
@@ -66,10 +69,8 @@ pub const LeftOut = struct { name: []const u8, says: []const u8 };
 
 /// The docs that stay out of a project.
 pub const left_out = [_]LeftOut{
-    // How the engine is built, and how a person uses the editor: the agent in a
-    // project needs neither.
+    // How the engine is built: nobody who makes a game asks.
     .{ .name = "ARCHITECTURE.md", .says = "the engine's architecture notes" },
-    .{ .name = "EDITOR.md", .says = "the editor's guide" },
 };
 
 /// The left-out doc named `name`, or null.

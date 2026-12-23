@@ -243,6 +243,12 @@ test "a signing failure fails the build with signtool's own words, and nothing i
     const update_dir = try sandbox.sub("dist/My Game-update");
     defer allocator.free(update_dir);
     try expect(!exists(update_dir));
+    // The game it was to sign stays, whole: it runs without a signature too.
+    for ([_][]const u8{ "dist/My Game/zigame-launch.json", "dist/My Game/My Game.exe" }) |file| {
+        const built = try sandbox.sub(file);
+        defer allocator.free(built);
+        try expect(exists(built));
+    }
 }
 
 test "a .pfx password comes from the variable the setup names and never reaches a report" {
@@ -533,6 +539,22 @@ test "the text the publish sheet shows names what players click, and no price" {
     for (signing.reality.all) |paragraph| {
         for ([_][]const u8{ "$", "\u{20AC}", "\u{00A3}", "USD", "EUR" }) |currency| {
             try expect(std.mem.indexOf(u8, paragraph.body, currency) == null);
+        }
+    }
+}
+
+test "the text on Windows says what a new version starts from, and what Smart App Control refuses" {
+    // Somebody pays for a certificate on these words.
+    for ([_][]const u8{
+        "every new version starts again from nothing",
+        "no kind of certificate skips that wait",
+        "Where Smart App Control is on",
+        "refused outright, with no Run anyway",
+        "one with a valid signature runs",
+    }) |words| {
+        if (std.mem.indexOf(u8, signing.reality.windows.body, words) == null) {
+            std.debug.print("the text does not say \"{s}\"\n", .{words});
+            return error.NotSaid;
         }
     }
 }

@@ -319,20 +319,20 @@ test "a project holds only the docs its agent needs; nothing it reads names a do
 test "a shipped copy says a left-out doc's name in words and drops a link the project cannot follow" {
     const engine =
         \\See docs/ARCHITECTURE.md → "The tick order" and docs/PHYSICS.md.
-        \\It is drawn there (docs/EDITOR.md). The notes ([ARCHITECTURE](ARCHITECTURE.md)) and [EDITOR.md](EDITOR.md).
-        \\`docs/EDITOR.md` → "Play and test"; [EDITOR.md → "Sheets"](EDITOR.md#sheets).
+        \\It is drawn there (docs/ARCHITECTURE.md). The notes ([ARCHITECTURE](ARCHITECTURE.md)) and [ARCHITECTURE.md](ARCHITECTURE.md).
+        \\`docs/ARCHITECTURE.md` → "The six repos"; [ARCHITECTURE.md → "Threads"](ARCHITECTURE.md#threads).
         \\docs/ARCHITECTURE.md → "Layout today" holds. [PHYSICS](PHYSICS.md#joints), [code](../src/x.zig), [web](https://example.com/a.md), [up](#top).
-        \\NOTEDITOR.md stays, and so do EDITOR.mdx and t[1](self.x).
-        \\A page stays: https://github.com/o/zigame/blob/master/docs/EDITOR.md.
+        \\NOTARCHITECTURE.md stays, and so do ARCHITECTURE.mdx and t[1](self.x).
+        \\A page stays: https://github.com/o/zigame/blob/master/docs/ARCHITECTURE.md.
         \\
     ;
     const in_docs =
         \\See the engine's architecture notes → "The tick order" and docs/PHYSICS.md.
-        \\It is drawn there (the editor's guide). The notes (the engine's architecture notes) and the editor's guide.
-        \\The editor's guide → "Play and test"; the editor's guide → "Sheets".
+        \\It is drawn there (the engine's architecture notes). The notes (the engine's architecture notes) and the engine's architecture notes.
+        \\The engine's architecture notes → "The six repos"; the engine's architecture notes → "Threads".
         \\The engine's architecture notes → "Layout today" holds. [PHYSICS](PHYSICS.md#joints), code, [web](https://example.com/a.md), [up](#top).
-        \\NOTEDITOR.md stays, and so do EDITOR.mdx and t[1](self.x).
-        \\A page stays: https://github.com/o/zigame/blob/master/docs/EDITOR.md.
+        \\NOTARCHITECTURE.md stays, and so do ARCHITECTURE.mdx and t[1](self.x).
+        \\A page stays: https://github.com/o/zigame/blob/master/docs/ARCHITECTURE.md.
         \\
     ;
     var out: std.Io.Writer.Allocating = .init(allocator);

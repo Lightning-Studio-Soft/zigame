@@ -32,11 +32,21 @@ const Allocator = std.mem.Allocator;
 pub const file_name = "zigame-engines.json";
 /// Where the newest one is.
 pub const latest_url = runtimes.release_repository ++ "/releases/latest/download/" ++ file_name;
+/// The copy the pre-release channel's fixed release keeps
+/// (`tools/release/channel_pre.sh`).
+pub const channel_url = runtimes.release_repository ++ "/releases/download/" ++ engine_release.pre_release_tag ++ "/" ++ file_name;
+/// **Where the list is looked for**, in this order. A place that is down, has
+/// none, or serves one that was altered or is out of date is not the end: the
+/// next is asked. A list is believed by its signature alone, so a place needs
+/// no trust, and one more is one more line here.
+pub const places = [_][]const u8{ latest_url, channel_url };
 /// The member that makes a file this list, and its value.
 pub const marker_member = "zigame_engines";
 pub const format_version = 1;
 /// Largest list read: a release is about 800 bytes of it.
 pub const max_bytes: usize = 1024 * 1024;
+/// The same for a file: std refuses one that reaches its limit.
+pub const file_limit: std.Io.Limit = .limited(max_bytes + 1);
 
 /// One release: its version and the program for each platform it was built for.
 pub const Release = struct {

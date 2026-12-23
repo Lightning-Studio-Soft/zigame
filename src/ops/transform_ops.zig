@@ -234,6 +234,16 @@ pub fn opSetDebugDraw(ctx: *anyopaque, request: api.DebugDrawRequest) api.Error!
     return self.debug_draw;
 }
 
+/// The `debugView` op: `Session.ops()` calls it through the vtable.
+pub fn opDebugView(ctx: *anyopaque, change: ?api.DebugView) api.Error!api.DebugView {
+    const self = from(ctx);
+    if (change) |view| {
+        self.debug_view = view;
+        log.info("debug view: {s}", .{@tagName(view)});
+    }
+    return self.debug_view;
+}
+
 /// Drop entities that have been destroyed since they were selected. A
 /// selection is a person's pointer, not a reference: it goes stale, and a
 /// stale id must not turn a read into an error.

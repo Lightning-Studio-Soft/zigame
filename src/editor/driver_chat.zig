@@ -50,12 +50,12 @@ pub fn openCard(chat: *const ChatPane) OpenCard {
     var index = entries.len;
     while (index > 0) {
         index -= 1;
-        switch (entries[index]) {
-            .question => |question| if (!question.submitted) return .{ .question = index },
-            .approval => |approval| if (approval.choice == .none) return .{ .approval = index },
-            .plan => |plan| if (plan.choice == .none) return .{ .plan = index },
+        if (entries[index].waits()) switch (entries[index]) {
+            .question => return .{ .question = index },
+            .approval => return .{ .approval = index },
+            .plan => return .{ .plan = index },
             else => {},
-        }
+        };
     }
     return .none;
 }
@@ -214,7 +214,10 @@ fn writeEntry(allocator: std.mem.Allocator, out: *Writer, index: usize, entry: *
     switch (entry.*) {
         .user => |user| try out.print("you: {s}", .{shown(user.text, detail)}),
         .assistant => |assistant| try out.print("agent{s}: {s}", .{ if (assistant.streaming) " (still arriving)" else "", shown(assistant.text, detail) }),
-        .system => |system| try out.print("note: {s}", .{shown(system.text, detail)}),
+        .system => |system| {
+            if (system.question.len > 0) try out.print("you: {s}\n  ", .{shown(system.question, detail)});
+            try out.print("note: {s}", .{shown(system.text, detail)});
+        },
         .tool => |tool| {
             try out.print("tool {s} [{s}]: {s}", .{ tool.name, @tagName(tool.status), shown(tool.summary, detail) });
             if (detail and tool.details.len > 0) try out.print("\n  {s}", .{tool.details});
@@ -282,9 +285,17 @@ pub fn send(out: *Writer, chat: *ChatPane, text: []const u8) Writer.Error!Outcom
     @memcpy(chat.composer_buffer[0..text.len], text);
     @memset(chat.composer_buffer[text.len..], 0);
     chat.submit();
+    // What nobody got is still in the box, and the chat says why.
+    const sent = chat.composerIsEmpty();
     // The person's own draft goes back where it was.
     chat.composer_buffer = draft;
     const after = chat.convo.count();
+    if (!sent) {
+        const entries = chat.convo.entries.items;
+        const why = if (after > 0 and entries[after - 1] == .system) entries[after - 1].system.text else "Not sent.";
+        try out.print("{s}\n", .{why});
+        return .refused;
+    }
     try out.print("sent{s}; {d} new entries, the transcript has {d}; {s}. editor_transcript since={d} reads on\n", .{
         if (text[0] == '/') " as a command" else "",
         after -| before,

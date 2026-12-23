@@ -117,7 +117,7 @@ test "texture_cook: the small levels of a kept picture are read alone, and any o
     defer tail.deinit(allocator);
     try std.testing.expectEqual(@as(u8, 3), tail.skipped);
     try std.testing.expectEqual(@as(u32, 128), tail.width());
-    try std.testing.expectEqual(level_file.Table.Size{ .width = 1024, .height = 512 }, tail.whole());
+    try std.testing.expectEqual(level_file.Table.Size{ .width = 1024, .height = 512 }, tail.largest());
     for (made.levels()[3..], tail.levels()) |a, b| try std.testing.expectEqualSlices(u8, a.rgba, b.rgba);
 
     const rest = tail.rest.?;
@@ -238,6 +238,42 @@ test "texture_cook: a picture seen before is found without reading it, until its
     try std.testing.expectEqual(@as(usize, 6), disk.pictures);
 }
 
+test "texture_cook: a picture longer than a texture may be is kept as the half it is drawn from" {
+    var place = try Place.init();
+    defer place.deinit();
+    try place.tmp.dir.createDirPath(io, "assets");
+    const absolute = try std.fs.path.join(allocator, &.{ place.root, "assets/long.png" });
+    defer allocator.free(absolute);
+    var half = try picture(.wood, 4352, 16);
+    defer half.deinit(allocator);
+    {
+        const rgba = try allocator.alloc(u8, 8704 * 32 * 4);
+        defer allocator.free(rgba);
+        for (0..32) |y| for (0..8704) |x| {
+            rgba[(y * 8704 + x) * 4 ..][0..4].* = half.levels()[0].rgba[(y / 2 * 4352 + x / 2) * 4 ..][0..4].*;
+        };
+        const bytes = try png.encodeRgba(allocator, 8704, 32, rgba);
+        defer allocator.free(bytes);
+        try place.tmp.dir.writeFile(io, .{ .sub_path = "assets/long.png", .data = bytes });
+        try age(place.tmp.dir, "assets/long.png", 60);
+    }
+
+    var disk = CountingDisk{};
+    const source = decode.Source{ .io = io, .reader = disk.reader(), .allocator = allocator, .prepare = .{ .textures = .cook, .at_once = 64 } };
+    // The second time it comes from what was kept, and the picture is not read.
+    for ([_]?[2]u32{ .{ 8704, 32 }, null }) |whole| {
+        var decoded = decode.decodeMap(source, "assets/long.png", absolute, import_settings.default, .color).?;
+        defer decoded.deinit(allocator);
+        try std.testing.expectEqual(mip_chain.Coding.bc7, decoded.chain.coding);
+        try std.testing.expect(!decoded.uncooked);
+        try std.testing.expectEqual(level_file.Table.Size{ .width = 4352, .height = 16 }, decoded.chain.largest());
+        // The last of its levels that is whole blocks, 1088 x 4: 544 x 2 is none.
+        try std.testing.expectEqual(@as(u32, 1088), decoded.chain.width());
+        try std.testing.expectEqual(whole, decoded.chain.whole);
+        try std.testing.expectEqual(@as(usize, 1), disk.pictures);
+    }
+}
+
 test "texture_cook: a link in a stranger's project that names a file outside the folder is not followed" {
     var place = try Place.init();
     defer place.deinit();
@@ -305,6 +341,61 @@ test "texture_cook: the pictures of one array go into blocks together, or not at
             // The second case finds the first picture's blocks made already,
             // and still has its own to ask for.
             try std.testing.expectEqual(index == 1, uncooked);
+        }
+    }
+}
+
+/// Two normal maps for one array; without `mips`, their first level alone.
+fn pair(width: u32, mips: bool) ![2]mip_chain.Chain {
+    var chains = [_]mip_chain.Chain{ try picture(.normals, width, 128), try picture(.normals, width, 128) };
+    if (!mips) for (&chains) |*chain| {
+        for (chain.slots[1..]) |slot| allocator.free(slot.rgba);
+        chain.slots = try allocator.realloc(chain.slots, 1);
+        chain.wanted = 1;
+        chain.built = 1;
+    };
+    return chains;
+}
+
+test "texture_cook: a file kept for an array's picture is taken only in the array's own size" {
+    var place = try Place.init();
+    defer place.deinit();
+    var buffer: [512]u8 = undefined;
+    const store = (try place.work(&buffer, "", .numbers)).store;
+    const roles = [_]texture_cook.Role{ .numbers, .whole_normal };
+    var uncooked = false;
+    var array = texture_cook.ArrayWork{ .store = store, .mode = .cook, .mips = true, .uncooked = &uncooked };
+    // The files of three arrays: one, one twice as wide, one of a single level.
+    var names: [3][32]u8 = undefined;
+    for ([_]u32{ 256, 512, 256 }, [_]bool{ true, true, false }, &names) |width, mips, *name| {
+        array.mips = mips;
+        // Made, and then found, which tells its name.
+        for (0..2) |_| {
+            var chains = try pair(width, mips);
+            defer for (&chains) |*chain| chain.deinit(allocator);
+            try array.settle(allocator, &chains, &roles);
+            if (chains[1].rest) |rest| name.* = rest.key;
+        }
+    }
+    array.mips = true;
+    // A stranger's project can hold any file under any name.
+    var cache = try place.tmp.dir.openDir(io, cooked.folder, .{});
+    defer cache.close(io);
+    for (names[1..]) |other| {
+        try cache.copyFile(&other, cache, &names[0], io, .{});
+        for ([_]texture_cook.Mode{ .kept, .cook, .kept }, 0..) |mode, step| {
+            var chains = try pair(256, true);
+            defer for (&chains) |*chain| chain.deinit(allocator);
+            array.mode = mode;
+            uncooked = false;
+            try array.settle(allocator, &chains, &roles);
+            for (chains) |chain| {
+                try std.testing.expectEqual(@as(u32, 256), chain.width());
+                try std.testing.expectEqual(@as(u32, 9), chain.built);
+                // Made again in its place, and found there.
+                try std.testing.expectEqual(if (step == 0) .rgba8 else mip_chain.Coding.bc7, chain.coding);
+            }
+            try std.testing.expectEqual(step == 0, uncooked);
         }
     }
 }

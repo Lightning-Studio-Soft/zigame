@@ -9,6 +9,7 @@ const wgpu = @import("wgpu");
 const platform = @import("../platform/window_sdl3.zig");
 const settings = @import("settings.zig");
 const update_notice = @import("update_notice.zig");
+const tip_line = @import("tip_line.zig");
 const chat_pane = @import("chat_pane.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
 const model_names = @import("../agent/model_names.zig");
@@ -48,9 +49,9 @@ pub const Shell = struct {
     layout_ratio: f32,
     /// The preview's screenshot counter last handed to the chat pane.
     seen_screenshots: u32 = 0,
-    /// **The first-launch tour** (`tour.zig`): five tooltips over both panes,
-    /// started when this user's `editor.json` says it was never finished or
-    /// closed, and by `/tour` or the F1 sheet's button.
+    /// **The tour** (`tour.zig`): one bubble at a time over both panes, started
+    /// when this user's `editor.json` says it was never finished or closed, and
+    /// by `/tour` or the F1 sheet's button.
     tour: tour_mod.Tour = .{},
 
     /// Logical pixels.
@@ -69,7 +70,10 @@ pub const Shell = struct {
 
     /// Load settings and build both panes over the session. With `agent` the
     /// chat pane renders the agent host's stream; without it, the scripted demo.
+    /// Written straight to where the shell stays (`PreviewPane.initInPlace`
+    /// says why).
     pub fn init(
+        self: *Shell,
         allocator: std.mem.Allocator,
         device: wgpu.WGPUDevice,
         queue: wgpu.WGPUQueue,
@@ -78,7 +82,7 @@ pub const Shell = struct {
         session: *Session,
         mcp_port: ?u16,
         agent: ?*AgentSession,
-    ) !Shell {
+    ) !void {
         var store = settings.Store.load(allocator);
         errdefer store.deinit();
         // **The blur, from the person's own preference.** `ds.glass` asks
@@ -87,33 +91,30 @@ pub const Shell = struct {
         // The environment still wins, so
         // `ZIGAME_GLASS=0` pins the opaque arm whatever the file says.
         theme_dvui.applyPreference(store.current.reduced_transparency);
-        var chat = if (agent) |live| ChatPane.initLive(allocator, session, live) else try ChatPane.initDemo(allocator, session);
-        errdefer chat.deinit();
+        self.* = .{
+            .allocator = allocator,
+            .session = session,
+            .mcp_port = mcp_port,
+            .agent = agent,
+            .settings = store,
+            .chat = if (agent) |live| ChatPane.initLive(allocator, session, live) else try ChatPane.initDemo(allocator, session),
+            .preview = undefined,
+            .layout_ratio = store.current.split_ratio,
+        };
         // The editor asks the CLI's own sign-in status each time it starts
         // one (`ChatPane.checkSignInAtStart`); a test's pane over a stand-in
         // CLI does not.
-        chat.check_sign_in_at_start = true;
-        var preview = PreviewPane.init(allocator, device, queue, instance, renderer, session);
+        self.chat.check_sign_in_at_start = true;
+        self.preview.initInPlace(allocator, device, queue, instance, renderer, session);
         // What a person has to know before their first edit: a newer zigame's
         // project, or a scene that did not open (docs/PROJECT_FORMAT.md →
         // "A file this zigame cannot read"); then an older version's project
         // open in this one.
         var note_buffer: [256]u8 = undefined;
         if (@import("../ops/scene_guard.zig").openingNote(session, &note_buffer) orelse
-            @import("../ops/engine_versions_ops.zig").openingNote(session, &note_buffer)) |note| preview.setNotice(note);
-        var shell: Shell = .{
-            .allocator = allocator,
-            .session = session,
-            .mcp_port = mcp_port,
-            .agent = agent,
-            .settings = store,
-            .chat = chat,
-            .preview = preview,
-            .layout_ratio = store.current.split_ratio,
-        };
+            @import("../ops/engine_versions_ops.zig").openingNote(session, &note_buffer)) |note| self.preview.setNotice(note);
         // Once per person, not per project (`ZIGAME_TOUR=0|1` overrides).
-        if (tour_mod.shouldStart(store.current.tour_done, tour_mod.envValue())) shell.tour.start();
-        return shell;
+        if (tour_mod.shouldStart(store.current.tour_done, tour_mod.envValue())) self.tour.start();
     }
 
     /// Save settings and release the panes.
@@ -172,6 +173,8 @@ pub const Shell = struct {
         _ = update_notice.shared.startDaily(update_state, self.session.io);
         self.chat.update_check = update_state;
         self.session.engine_update_host.state = update_state;
+        // The offers over the chat box; none while the tour is up.
+        self.chat.tip_watch.state = if (self.tour.isOpen()) null else &self.settings.current.tips;
         // A finished overlay-bar recording becomes a chat card; the path is the
         // preview's until it is taken, and the chat copies what it keeps.
         if (self.preview.takeRecordingOffer()) |recording| {
@@ -180,10 +183,9 @@ pub const Shell = struct {
         }
         // Their pictures and videos are the preview's; the chat's card shows them.
         self.chat.followRecordings(&self.preview.recordings);
-        // `/tour` in the chat and the F1 sheet's button: the tour is the
-        // shell's, since it points at both panes.
-        if (self.chat.takeTourRequest()) self.tour.start();
-        if (self.preview.takeTourRequest()) self.tour.start();
+        // The tour is the shell's, since it points at both panes: what they ask
+        // it for, and the sheet its step is about.
+        self.tour.follow(&self.chat, &self.preview);
         // The chat's subagent groups and the preview's lane views: a group's
         // state on its view's label, its View link, and the views' Ask about
         // this copy (`chat_subagents.joinViews`).
@@ -192,9 +194,14 @@ pub const Shell = struct {
         self.chat.update(dt);
     }
 
+    /// The steps a frame of the window owes the game, before their picture.
+    pub fn stepPreview(self: *Shell, seconds: f64) u32 {
+        return self.preview.advanceFrame(seconds);
+    }
+
     /// Render the preview into its texture (between the settle and the visible pass).
     pub fn renderPreview(self: *Shell, ctx: *Context) !void {
-        try self.preview.renderScene(ctx);
+        try self.preview.drawFrame(ctx);
     }
 
     /// Draw the whole window, and over it the question a close may ask.
@@ -225,8 +232,6 @@ pub const Shell = struct {
         // — BEFORE any widget draws: a focused text entry marks every key it
         // is handed as handled (`window_keys.zig`).
         window_keys.claim(ctx, &self.chat, &self.preview, root.data());
-        // …and the tour's Esc / Enter / arrows, while it is up.
-        self.tour.claimKeys(ctx);
 
         // Photo mode (F11; docs/RENDERING.md → "Capture"): the picture alone,
         // at the window's size — no title bar, no chat, no split. The window
@@ -237,6 +242,8 @@ pub const Shell = struct {
             return;
         }
 
+        // …and the tour's Esc / Enter / arrows, while it is on screen.
+        self.tour.claimKeys(ctx, self.preview.keepsKeys(ctx));
         self.drawTitleBar(ctx);
 
         const total_width = root.data().contentRect().w;
@@ -259,8 +266,9 @@ pub const Shell = struct {
             .handle_size = handle_size,
         }, .{ .expand = .both, .background = false });
         // What the preview needs to know about the chat before it decides who
-        // owns the keyboard: an empty composer does not hold it.
-        ctx.composer_empty = self.chat.composerIsEmpty();
+        // owns the keyboard: an empty composer does not hold it, unless the tour
+        // has just said to type there.
+        ctx.composer_empty = self.chat.composerIsEmpty() and !self.tour.caret_lent;
         // Each pane's share of the frame, for the frame loop's report line
         // (`frame_phases.zig`): run 2's 10 fps was the chat, and said nowhere.
         const before_chat = if (ctx.frame_phases != null) ctx.window.getTime() else 0;
@@ -277,13 +285,13 @@ pub const Shell = struct {
         const panes_rect = panes.data().rectScale().r;
         panes.deinit();
         if (dragging or on_divider) drawDivider(panes_rect, self.layout_ratio);
-        // Last of all: the keyboard's focus ring, on whatever stop it is on,
-        // in whichever panel (`keyboard_focus.drawRing`).
-        keyboard_focus.drawRing();
-
         // Over both panes, after them: the targets' rects are this frame's.
         self.tour.draw(tour_mod.Anchors.read(panes_rect, self.preview.viewport_rect));
         _ = tour_mod.remember(&self.tour, &self.settings.current.tour_done);
+
+        // Last of all: the keyboard's focus ring, on whatever stop it is on,
+        // in whichever panel (`keyboard_focus.drawRing`).
+        keyboard_focus.drawRing();
 
         if (self.layout_ratio != before) {
             self.settings.current.split_ratio = clampRatio(self.layout_ratio, total_width);
@@ -302,6 +310,15 @@ pub const Shell = struct {
         if (preview.takeBlenderCardRequest()) chat.openBlenderCard();
         // …and Settings → Agent → "Sign in again…" its sign-in.
         if (preview.takeSignInRequest()) chat.signInAgain();
+        // …and "Try it" on the sheet "What zigame can do" a sentence for the
+        // chat box, never sent.
+        if (preview.takeWordsRequest()) |words| chat.offerWords(words);
+        // …and that the game was built, which the chat may have an offer about.
+        if (preview.takeBuilt()) tip_line.noteBuilt(chat);
+        if (preview.features_sheet.open) {
+            const agents = chat.agentsHere();
+            preview.features_sheet.known.setAgent(agents.any, agents.claude_code);
+        }
         // …and Settings → Permissions → Turbo mode's Turn on and Turn off:
         // Turbo mode is the chat's, so the page asks, the chat answers in
         // its own words, and the page shows them and the chat's state.
@@ -323,6 +340,8 @@ pub const Shell = struct {
             .prefabs => preview.openPrefabs(),
             .sounds => preview.openSounds(),
             .graph => preview.openStateGraph(null),
+            .features => preview.openFeatures(request.filterText()),
+            .news => preview.openNews(),
         };
     }
 
@@ -471,6 +490,17 @@ test {
     // panes and the example prompts in the empty chat.
     _ = @import("tour.zig");
     _ = @import("prompt_chips.zig");
+    // What zigame can do: the sheet, its search, the places it opens and the
+    // help button that leads to it.
+    _ = @import("features_sheet.zig");
+    _ = @import("tips.zig");
+    _ = @import("tip_line.zig");
+    _ = @import("whats_new.zig");
+    _ = @import("feature_door.zig");
+    _ = @import("feature_find.zig");
+    _ = @import("feature_icons.zig");
+    _ = @import("feature_needs.zig");
+    _ = @import("help_menu.zig");
     // The log drawer's console, reached only
     // through the preview pane's field.
     _ = @import("console.zig");

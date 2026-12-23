@@ -77,6 +77,9 @@ pub const Instance = struct {
     structural: u64,
     /// The world's write revision at the last obstacle and target scan.
     seen_revision: u64,
+    /// Which of all the crowds that were ever made this is, from 1. One made anew on
+    /// the same entity numbers its units as the old one did.
+    serial: u64 = 0,
     ground_signature: u64 = 0,
     obstacle_signature: u64 = 0,
     /// Optional script-assigned XZ flow target (`zigame.crowd.set_target`).
@@ -138,6 +141,8 @@ pub const Crowds = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     instances: std.AutoArrayHashMapUnmanaged(Entity, *Instance) = .empty,
+    /// How many were ever made (`Instance.serial`).
+    made: u64 = 0,
     pool: ?jobs.Pool = null,
     /// Threads the pool is made with on the first tick (the caller counted);
     /// a host or a test sets it before that.
@@ -281,12 +286,14 @@ pub const Crowds = struct {
         const region = regionOf(settings, origin);
         var sim = try Simulation.init(self.allocator, region, fullSettings(settings));
         errdefer sim.deinit();
+        self.made += 1;
         instance.* = .{
             .entity = entity,
             .sim = sim,
             .structural = structural,
             // Everything is laid on the first sync.
             .seen_revision = world.write_revision -% 1,
+            .serial = self.made,
         };
         try self.instances.put(self.allocator, entity, instance);
         errdefer _ = self.instances.swapRemove(entity);

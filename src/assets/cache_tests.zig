@@ -11,6 +11,7 @@ const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const allocator = std.testing.allocator;
 
@@ -700,7 +701,7 @@ test "every allocation the asset cache makes can fail without leaking a byte" {
 
     // How many allocations one whole pass makes...
     const needed = blk: {
-        var counting = std.testing.FailingAllocator.init(allocator, .{});
+        var counting = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
         var cache = cache_mod.AssetCache.init(counting.allocator(), device.device, device.queue, renderer.assets.material);
         try cache.setRoot(assets.root());
         touchEverything(&cache);
@@ -717,7 +718,7 @@ test "every allocation the asset cache makes can fail without leaking a byte" {
     // answers "not loaded" (null) by design — nothing may fail a frame — so
     // the test is not whether it errors but whether it gives back every byte.
     for (0..needed) |fail_index| {
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = fail_index });
         {
             var cache = cache_mod.AssetCache.init(failing.allocator(), device.device, device.queue, renderer.assets.material);
             defer cache.deinit();

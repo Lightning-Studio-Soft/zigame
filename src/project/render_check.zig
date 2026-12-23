@@ -12,6 +12,7 @@ const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 const project_mod = @import("project.zig");
 const asset_path = @import("../assets/asset_path.zig");
+const decal_owner = @import("../scene/decal_owner.zig");
 const picture = @import("../image/picture.zig");
 const shader_check = @import("shader_check.zig");
 const height_files = @import("../terrain/height_files.zig");
@@ -46,6 +47,9 @@ pub fn check(
         try checkPicture(collector, project, rel, label, "Decal.texture", decal.getTexture());
         if (!world.hasComponent(entity, components.Transform)) {
             try collector.add(.warn, rel, null, "{s}: a Decal without a Transform is projected from the origin", .{label});
+        }
+        if (decal.only_parent and decal_owner.of(world, entity) == null) {
+            try collector.add(.warn, rel, null, "{s}: Decal.only_parent with no mesh over it lies on nothing", .{label});
         }
     }
     for (world.entitiesWith(components.Terrain)) |entity| {
@@ -164,7 +168,7 @@ pub fn checkMaterial(
     defer allocator.free(source);
     if (shader_check.check(source)) |finding| {
         const line: ?u32 = if (finding.line == 0) null else @intCast(finding.line);
-        return collector.add(.err, path, line, "{s}", .{finding.message});
+        return collector.add(.err, path, line, "{f}", .{finding});
     }
 }
 

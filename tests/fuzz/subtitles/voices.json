@@ -1,0 +1,19 @@
+{
+  "place": "top",
+  "speakers": {
+    "Guard": { "name": "@guard", "color": "#7ec8ff" },
+    "Mira": "#ffd37a"
+  },
+  "sounds": {
+    "assets/sounds/thunder.wav": "[thunder]",
+    "assets/voice/gate.wav": { "speaker": "Mira", "text": "The gate is open.", "seconds": 3 },
+    "assets/voice/night.wav": {
+      "speaker": "Guard",
+      "lines": [
+        { "at": 0, "text": "We have one night." },
+        { "at": 2.4, "speaker": "Mira", "text": "Then we start now.", "seconds": 2 },
+        { "at": 6, "text": "@go" }
+      ]
+    }
+  }
+}

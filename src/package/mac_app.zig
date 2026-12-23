@@ -163,12 +163,20 @@ pub fn write(allocator: Allocator, io: std.Io, bundle_dir: []const u8, out_dir: 
     try makeExecutable(io, macos_dir, app_name);
 
     // 3. `Contents/Resources/` — the launch file and the game beside it, which
-    //    is the layout `launch.findNear` reaches through `../Resources`.
+    //    is the layout `launch.findNear` reaches through `../Resources`. The
+    //    launch file is the bundle's, less the updater: what that puts into an
+    //    app ends the app's signature.
     const launch_bytes = try Dir.cwd().readFileAlloc(io, launch_path, allocator, .limited(launch_mod.max_bytes));
     defer allocator.free(launch_bytes);
-    try tree.writeFileInto(allocator, io, resources_dir, launch_mod.file_name, launch_bytes, false);
+    var parsed = try launch_mod.parse(allocator, launch_bytes);
+    defer parsed.deinit();
+    var app_config = parsed.value;
+    app_config.update = null;
+    const launch_json = try launch_mod.render(allocator, app_config);
+    defer allocator.free(launch_json);
+    try tree.writeFileInto(allocator, io, resources_dir, launch_mod.file_name, launch_json, false);
     totals.files += 1;
-    totals.bytes += launch_bytes.len;
+    totals.bytes += launch_json.len;
 
     const game_source = try std.fs.path.join(allocator, &.{ bundle_dir, launch_mod.default_project_dir });
     defer allocator.free(game_source);

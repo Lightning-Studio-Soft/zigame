@@ -13,8 +13,8 @@ const Entity = @import("../ecs/world.zig").Entity;
 const World = @import("../ecs/world.zig").World;
 const forward = @import("forward_pipeline.zig");
 const math = @import("../math/vec.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
 const texture_mod = @import("../assets/texture.zig");
-const texture_stream = @import("texture_stream.zig");
 const gpu_types = @import("gpu_types.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
 const texture_need = @import("../assets/texture_need.zig");
@@ -35,8 +35,13 @@ const finite = world_camera.finite;
 pub const deepest = 10;
 
 /// A repeat of the maps smaller than this in the picture, of its height, gives
-/// way to a larger one: `pbr_surface.wgsl`'s `WIDEST_REPEAT`.
+/// way to a larger one: `surface_layout.wgsl`'s `WIDEST_REPEAT`.
 pub const widest_repeat = 0.2;
+
+/// Patches of a wear's noise after which each of its sizes comes round, and how
+/// many such rounds are told apart: `surface_wear.wgsl` counts those by itself.
+const noise_round = 500;
+const most_rounds = 1 << 22;
 
 /// A surface's own look. Its height map is `MaterialMaps.ramp`, its detail
 /// `MaterialMaps.face_shadow`.
@@ -80,9 +85,15 @@ pub const Look = struct {
         });
     }
 
+    /// Whether these numbers are others wherever the thing stands.
+    pub fn isPlaced(self: *const Look) bool {
+        return self.mapping == .object or (if (self.wear) |wear| wear.moves else false);
+    }
+
     /// These numbers for a mesh whose first UV layout covers `uv_bounds`, which
-    /// `material` scales and shifts, on something that `frame` places.
-    pub fn params(self: *const Look, uv_bounds: [4]f32, material: *const gpu_types.InstanceData.Material, frame: *const math.Mat) SurfaceParams {
+    /// `material` scales and shifts, on something that `frame` places in a world
+    /// whose origin has moved to `origin`.
+    pub fn params(self: *const Look, uv_bounds: [4]f32, material: *const gpu_types.InstanceData.Material, frame: *const math.Mat, origin: [3]f64) SurfaceParams {
         var bounds = uv_bounds;
         for (0..2) |axis| {
             const one = uv_bounds[axis] * material.uv_scale[axis] + material.uv_offset[axis];
@@ -94,8 +105,9 @@ pub const Look = struct {
             .mesh, .world => [3][4]f32{ .{ 1, 0, 0, 0 }, .{ 0, 1, 0, 0 }, .{ 0, 0, 1, 0 } },
             .object => ownMetres(frame),
         };
+        const goes_on = self.mapping == .world and !std.meta.eql(origin, @as([3]f64, @splat(0)));
         return .{
-            .depth = .{ self.depth, self.shadow, self.bend, 0 },
+            .depth = .{ self.depth, self.shadow, self.bend, if (goes_on) 1 else 0 },
             .bounds = if (self.cut) bounds else @splat(0),
             // `FrameSurfaces.add` says which of the wears it has.
             .range = .{ self.detail_scale, self.detail_strength, self.far_step, 0 },
@@ -103,6 +115,7 @@ pub const Look = struct {
             .place_x = place[0],
             .place_y = place[1],
             .place_z = place[2],
+            .away = if (goes_on) repeatsTo(origin, material.uv_scale) else @splat(@splat(0)),
         };
     }
 
@@ -112,27 +125,39 @@ pub const Look = struct {
         return .{
             .mask = if (self.mask) |mask| mask.view else null,
             .colors = if (self.mask == null and wear.vertex_mask) mesh.color_buffer orelse mesh.mask_colors else null,
+            .rest = if (wear.moves) mesh.rest_positions else null,
             .wet = wear.wetness > 0,
         };
     }
-
-    /// How closely the maps are packed on a mesh, in repeats for each of its own
-    /// units: `on_mesh` is what its first UV layout packs (scaled and shifted),
-    /// and the mesh is `wider` than it was made.
-    pub fn density(self: *const Look, on_mesh: f32, tile: [2]f32, wider: f32) f32 {
-        return if (self.mapping == .mesh) on_mesh else @sqrt(@abs(tile[0] * tile[1])) * wider;
-    }
-
-    /// The first level read of a picture whose `size_log` is log2 of its side,
-    /// where a mesh laid out plainly reads `level` first: with maps laid larger
-    /// far off, a repeat is `widest_repeat` of the picture high somewhere, and
-    /// more of it towards its corners.
-    pub fn firstLevel(self: *const Look, level: f32, size_log: f32, view: *const texture_need.View) f32 {
-        if (self.far_step <= 0) return level;
-        const pixels = widest_repeat * view.high / @max(view.corner * view.corner, 0.01);
-        return @min(level, size_log - @log2(@max(pixels, 1)));
-    }
 };
+
+/// The first level read of a picture whose `size_log` is log2 of its side, where
+/// a mesh laid out plainly reads `level` first, once its maps are laid larger far
+/// off (`Look.far_step`): a repeat is `widest_repeat` of the picture high
+/// somewhere, and more of it towards its corners.
+pub fn farLevel(level: f32, size_log: f32, view: *const texture_need.View) f32 {
+    const pixels = widest_repeat * view.high / @max(view.corner * view.corner, 0.01);
+    return @min(level, size_log - @log2(@max(pixels, 1)) + view.bias);
+}
+
+/// How many repeats of maps that are laid `tile` times a metre it is to `origin`:
+/// what u takes along x and along z, and v along y and along z. Each is the sum
+/// of four numbers of twelve bits, from the largest down to a hundred thousandth
+/// of a repeat, so that `pbr_surface.wgsl` can multiply it by any scale and lose
+/// nothing (`turned`).
+fn repeatsTo(origin: [3]f64, tile: [2]f32) [4][4]f32 {
+    const all = [4]f64{ origin[0] * tile[0], origin[2] * tile[0], origin[1] * tile[1], origin[2] * tile[1] };
+    var parts: [4][4]f32 = undefined;
+    for (all, 0..) |repeats, lane| {
+        var left = @rem(repeats, 0x1p31);
+        for (&parts, [_]f64{ 0x1p19, 0x1p7, 0x1p-5, 0x1p-17 }) |*part, unit| {
+            const some = @trunc(left / unit) * unit;
+            part[lane] = @floatCast(some);
+            left -= some;
+        }
+    }
+    return parts;
+}
 
 /// The rows that take a point of the world to metres along the axes of what
 /// `frame` places, whatever it is scaled by.
@@ -191,9 +216,7 @@ pub fn putWear(self: *WorldRenderer, overrides: ?*const Material, resolved: *Res
     const look = &resolved.surface;
     if (wear.getMaskTexture().len > 0) {
         // Until it is there nobody knows where it lies, so it does not.
-        const mask = self.assets.materialTexture(wear.getMaskTexture(), .numbers) orelse return;
-        if (mask.stream) |there| there.ask(0, texture_stream.unknown_cover);
-        look.mask = mask;
+        look.mask = self.assets.materialTexture(wear.getMaskTexture(), .numbers) orelse return;
     }
     look.wear = wear;
     if (look.depth > 0) return;
@@ -222,8 +245,17 @@ pub fn putWearOf(self: *WorldRenderer, world: *const World, entity: Entity, over
     putWear(self, overrides, resolved);
 }
 
-fn wearParams(wear: *const SurfaceWear, painted: bool, material: *const gpu_types.InstanceData.Material, frame: *const math.Mat) WearParams {
-    const place = if (wear.moves) ownMetres(frame) else [3][4]f32{ .{ 1, 0, 0, 0 }, .{ 0, 1, 0, 0 }, .{ 0, 0, 1, 0 } };
+fn wearParams(wear: *const SurfaceWear, painted: bool, material: *const gpu_types.InstanceData.Material, frame: *const math.Mat, origin: [3]f64) WearParams {
+    const patches = 1 / std.math.clamp(finite(wear.patch_size, 1.5), 0.01, 1000);
+    var place = if (wear.moves) ownMetres(frame) else [3][4]f32{ .{ 1, 0, 0, 0 }, .{ 0, 1, 0, 0 }, .{ 0, 0, 1, 0 } };
+    // The way to the world's origin, once that has moved: whole rounds of the
+    // noise, and the metres that are left.
+    var rounds: [3]f32 = @splat(0);
+    if (!wear.moves) for (&place, &rounds, origin) |*row, *round, metres| {
+        const whole = @floor(metres * patches / noise_round);
+        row[3] = @floatCast(metres - whole * noise_round / patches);
+        round.* = @floatCast(@rem(whole, most_rounds));
+    };
     var mask: [4]f32 = @splat(0);
     for (0..2) |axis| if (material.uv_scale[axis] != 0) {
         mask[axis] = 1 / material.uv_scale[axis];
@@ -231,11 +263,11 @@ fn wearParams(wear: *const SurfaceWear, painted: bool, material: *const gpu_type
     };
     return .{
         .amounts = .{ share(wear.dirt), share(wear.dust), share(wear.moss), share(wear.snow) },
-        .more = .{ share(wear.wetness), share(wear.edge_wear), 1 / std.math.clamp(finite(wear.patch_size, 1.5), 0.01, 1000), if (painted) 1 else if (wear.vertex_mask) 2 else 0 },
-        .dirt = color(wear.dirt_color, 1),
-        .dust = color(wear.dust_color, 1),
-        .moss = color(wear.moss_color, 1),
-        .snow = color(wear.snow_color, 1),
+        .more = .{ share(wear.wetness), share(wear.edge_wear), patches, if (painted) 1 else if (wear.vertex_mask) 2 else 0 },
+        .dirt = color(wear.dirt_color, if (wear.moves) 1 else 0),
+        .dust = color(wear.dust_color, rounds[0]),
+        .moss = color(wear.moss_color, rounds[1]),
+        .snow = color(wear.snow_color, rounds[2]),
         .edge = color(wear.edge_color, share(wear.edge_metallic)),
         .place_x = place[0],
         .place_y = place[1],
@@ -252,6 +284,12 @@ fn color(value: math.Vec, last: f32) [4]f32 {
     return .{ @max(finite(value[0], 0), 0), @max(finite(value[1], 0), 0), @max(finite(value[2], 0), 0), last };
 }
 
+/// What a surface with parts is drawn with, and what lies on it.
+pub const Numbers = struct {
+    surface: SurfaceParams,
+    wear: ?WearParams,
+};
+
 /// This frame's surfaces: entry 0 the plain one, each set of numbers once.
 /// Empty until a surface has a part.
 pub const FrameSurfaces = struct {
@@ -262,6 +300,9 @@ pub const FrameSurfaces = struct {
     wear_lookup: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     /// What an entity's children wear, so a street under one asks once.
     shared: std.AutoHashMapUnmanaged(Entity, ?*const SurfaceWear) = .empty,
+    /// How far the world's origin has moved, in metres (`FloatingOrigin`): what
+    /// is laid out in the world stays where it is.
+    origin: [3]f64 = @splat(0),
 
     pub fn deinit(self: *FrameSurfaces, allocator: std.mem.Allocator) void {
         self.params.deinit(allocator);
@@ -271,7 +312,8 @@ pub const FrameSurfaces = struct {
         self.shared.deinit(allocator);
     }
 
-    pub fn begin(self: *FrameSurfaces) void {
+    pub fn begin(self: *FrameSurfaces, world: *const World) void {
+        self.origin = if (floating_origin.stateOf(world)) |state| floating_origin.worldOf(state.origin, state.cell, @splat(0)) else @splat(0);
         self.params.clearRetainingCapacity();
         self.lookup.clearRetainingCapacity();
         self.wears.clearRetainingCapacity();
@@ -279,13 +321,32 @@ pub const FrameSurfaces = struct {
         self.shared.clearRetainingCapacity();
     }
 
-    /// The index of `look`'s numbers for a mesh whose first UV layout covers
-    /// `uv_bounds`, on something that `frame` places; 0, the plain surface, with
-    /// no memory for one more.
-    pub fn add(self: *FrameSurfaces, allocator: std.mem.Allocator, look: *const Look, uv_bounds: [4]f32, material: *const gpu_types.InstanceData.Material, frame: *const math.Mat) u32 {
-        var params = look.params(uv_bounds, material, frame);
-        if (look.wear) |wear| {
-            const index = intern(WearParams, allocator, &self.wears, &self.wear_lookup, wearParams(wear, look.mask != null, material, frame)) orelse return 0;
+    /// Begin with what the kept draws name by number: `params` from entry 1 on,
+    /// which name `wears` (`gpu/kept_draws.zig`).
+    pub fn keep(self: *FrameSurfaces, allocator: std.mem.Allocator, params: []const SurfaceParams, wears: []const WearParams) error{OutOfMemory}!void {
+        if (params.len == 0) return;
+        std.debug.assert(self.params.items.len == 0 and self.wears.items.len == 0);
+        try self.params.ensureTotalCapacity(allocator, params.len + 1);
+        self.params.appendAssumeCapacity(std.mem.zeroes(SurfaceParams));
+        self.params.appendSliceAssumeCapacity(params);
+        try self.wears.appendSlice(allocator, wears);
+    }
+
+    /// `look`'s numbers for a mesh whose first UV layout covers `uv_bounds`, on
+    /// something that `frame` places.
+    pub fn numbersOf(self: *const FrameSurfaces, look: *const Look, uv_bounds: [4]f32, material: *const gpu_types.InstanceData.Material, frame: *const math.Mat) Numbers {
+        return .{
+            .surface = look.params(uv_bounds, material, frame, self.origin),
+            .wear = if (look.wear) |wear| wearParams(wear, look.mask != null, material, frame, self.origin) else null,
+        };
+    }
+
+    /// The index of `numbers` among the frame's; 0, the plain surface, with no
+    /// memory for one more.
+    pub fn add(self: *FrameSurfaces, allocator: std.mem.Allocator, numbers: *const Numbers) u32 {
+        var params = numbers.surface;
+        if (numbers.wear) |wear| {
+            const index = intern(WearParams, allocator, &self.wears, &self.wear_lookup, wear) orelse return 0;
             params.range[3] = @floatFromInt(index);
         }
         if (self.params.items.len == 0) self.params.append(allocator, std.mem.zeroes(SurfaceParams)) catch return 0;

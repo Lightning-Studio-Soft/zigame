@@ -12,6 +12,7 @@ const std = @import("std");
 const zigame = @import("zigame");
 const wgpu = zigame.gpu.wgpu;
 const world_renderer = zigame.gpu.world_renderer;
+const rendering_settings = zigame.project.manifest_mod.rendering_settings;
 
 const allocator = std.heap.wasm_allocator;
 
@@ -23,6 +24,8 @@ var registry: ?zigame.ecs.ComponentRegistry = null;
 var world: ?zigame.ecs.World = null;
 var renderer: ?world_renderer.WorldRenderer = null;
 var surface: wgpu.WGPUSurface = null;
+/// What `render_check_render` draws with: a project's `rendering` block.
+var settings: rendering_settings.Settings = .{};
 
 fn text(comptime value: []const u8) wgpu.WGPUStringView {
     return .{ .data = value.ptr, .length = value.len };
@@ -86,19 +89,54 @@ export fn render_check_load(address: usize, len: usize) u32 {
     return @intCast(world.?.entityCount());
 }
 
-/// The world from its game camera into a fresh `width`×`height` RGBA8 target (`time` 0, the
-/// default rendering settings — what `zigame screenshot` passes for a project without a
-/// `rendering` block). Returns the target texture's handle for the page to read back, 0 on
-/// failure. The target is the page's to release (`render_check_release`).
+/// `render_check_render` draws at `scale` of the target's side from here on, as in a project
+/// with that `rendering.resolution` (docs/RENDERING.md → "Render scale").
+export fn render_check_scale(scale: f32) void {
+    settings.resolution = .{ .scale = scale };
+}
+
+/// The world from its game camera into a fresh `width`×`height` RGBA8 target (`time` 0, and
+/// until `render_check_scale` the default rendering settings — what `zigame screenshot` passes
+/// for a project without a `rendering` block). Returns the target texture's handle for the page
+/// to read back, 0 on failure. The target is the page's to release (`render_check_release`).
 export fn render_check_render(width: u32, height: u32) u32 {
     var target = world_renderer.ColorTarget.create(device, width, height) catch return 0;
     var camera = world_renderer.gameCamera(&world.?);
-    renderer.?.renderWithSettings(&world.?, camera.camera(), &target, 0, .{}) catch {
+    renderer.?.renderWithSettings(&world.?, camera.camera(), &target, 0, settings) catch {
         target.deinit();
         return 0;
     };
     wgpu.wgpuTextureViewRelease(target.view);
     return @intCast(@intFromPtr(target.texture));
+}
+
+/// With `hide`, the frames from now on keep what does not change on the GPU and leave out there
+/// what stands behind something, however little that saves (docs/RENDERING.md → "What hides
+/// what"); without, nothing is kept and nothing hidden.
+export fn render_check_hide(hide: u32) void {
+    const drawn = &renderer.?;
+    drawn.keep_draws = hide != 0;
+    drawn.kept.patient = false;
+    drawn.kept.gather_from = 0;
+    drawn.hiding.mode = if (hide != 0) .always else .never;
+}
+
+/// How many mesh instances the last frame would have drawn with nothing hidden.
+export fn render_check_instances() u32 {
+    return @intCast(renderer.?.frameStats().instances);
+}
+
+/// The buffer the GPU wrote the last frame's draws into, five words each and the second how many
+/// instances of it are seen, for the page to read; 0 when that frame hid nothing.
+export fn render_check_seen() u32 {
+    if (!renderer.?.hiding.testing) return 0;
+    const hider = &renderer.?.kept.gather.?.hider.?;
+    return @intCast(@intFromPtr(hider.arguments.handle));
+}
+
+/// How many draws are in `render_check_seen`'s buffer.
+export fn render_check_seen_draws() u32 {
+    return @intCast(renderer.?.hiding.runs.len);
 }
 
 /// Release a texture the page has read back.

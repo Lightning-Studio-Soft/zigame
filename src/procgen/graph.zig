@@ -35,6 +35,7 @@
 const std = @import("std");
 const noise = @import("noise.zig");
 const wfc = @import("wfc.zig");
+const formats = @import("../project/formats.zig");
 
 /// Nodes a graph may hold.
 pub const max_nodes: usize = 64;
@@ -333,7 +334,13 @@ pub const Graph = struct {
         };
         defer parsed.deinit();
         var reader = Reader{ .allocator = allocator, .diag = diag };
-        var graph = try reader.read(parsed.value);
+        const document = formats.today(parsed.arena.allocator(), .generator, parsed.value) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            var words: [256]u8 = undefined;
+            diag.set("", "{s}", .{formats.why(&words, .generator, parsed.value, err)});
+            return error.InvalidGraph;
+        };
+        var graph = try reader.read(document);
         graph.signature = std.hash.Wyhash.hash(0x5EED_6E4A_F00D, json);
         return graph;
     }

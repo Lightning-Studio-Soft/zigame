@@ -4,7 +4,7 @@
 //! and far", "Wear").
 //!
 //! **Costs nothing unused**, as the layers (`layered_pipeline.zig`): two more
-//! shader files (`shaders/pbr_surface.wgsl`, `surface_wear.wgsl`) after
+//! shader files (`shaders/surface_layout.wgsl`, `pbr_surface.wgsl`, `surface_wear.wgsl`) after
 //! `pbr.wgsl` in a module of its own, each part of it an `override`, and the
 //! module, the pipelines and the buffers made by the first frame that draws
 //! such a surface. Its maps are in the material's own group, where no surface
@@ -15,13 +15,27 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const pipeline_share = @import("pipeline_share.zig");
 const forward = @import("forward_pipeline.zig");
+const pipeline_builder = @import("pipeline_builder.zig");
 const texture_mod = @import("../assets/texture.zig");
+const log = @import("../util/log.zig").scoped(.render);
 
 const ForwardPipeline = forward.ForwardPipeline;
 
-/// After `forward.main_shader_src` or its skinned twin.
-pub const surface_src = @embedFile("../shaders/pbr_surface.wgsl") ++ @embedFile("../shaders/surface_wear.wgsl");
-const module_src = [2][]const u8{ forward.main_shader_src ++ surface_src, forward.skin_main_shader_src ++ surface_src };
+/// `forward.main_shader_src` and its skinned twin with these surfaces behind
+/// them, and one thing more that a vertex hands on: where it is at rest.
+pub const module_src = [2][]const u8{
+    handingOnRest(forward.main_shader_src, @embedFile("../shaders/vertex_io.wgsl")) ++ surface_src,
+    handingOnRest(forward.skin_main_shader_src, @embedFile("../shaders/vertex_io_skin.wgsl")) ++ surface_src,
+};
+pub const surface_src = @embedFile("../shaders/surface_layout.wgsl") ++ @embedFile("../shaders/pbr_surface.wgsl") ++ @embedFile("../shaders/surface_wear.wgsl");
+
+/// `source` with a slot more at the end of `VertexOut`, which `io` ends with.
+fn handingOnRest(comptime source: []const u8, comptime io: []const u8) []const u8 {
+    const close = "};\n";
+    const at = @embedFile("../shaders/scene_uniforms.wgsl").len + @embedFile("../shaders/environment.wgsl").len + io.len - close.len;
+    if (!std.mem.eql(u8, source[at..][0..close.len], close) or !std.mem.eql(u8, io[io.len - close.len ..], close)) @compileError("VertexOut is not the last thing of its file");
+    return source[0..at] ++ "    @location(12) at_rest: vec3<f32>,\n" ++ source[at..];
+}
 
 /// Combinations of parts and pipeline variants kept; a draw past them is the
 /// plain surface.
@@ -66,7 +80,7 @@ pub const Part = enum {
 
 pub const PartSet = std.EnumSet(Part);
 
-/// The numbers of one surface, as the shader reads them: `pbr_surface.wgsl`'s
+/// The numbers of one surface, as the shader reads them: `surface_layout.wgsl`'s
 /// `Surface`, which says what each lane is.
 pub const SurfaceParams = extern struct {
     depth: [4]f32,
@@ -76,9 +90,10 @@ pub const SurfaceParams = extern struct {
     place_x: [4]f32,
     place_y: [4]f32,
     place_z: [4]f32,
+    away: [4][4]f32,
 
     comptime {
-        std.debug.assert(@sizeOf(SurfaceParams) == 112);
+        std.debug.assert(@sizeOf(SurfaceParams) == 176);
     }
 };
 
@@ -108,15 +123,17 @@ pub const WearMaps = struct {
     mask: wgpu.WGPUTextureView = null,
     /// The mesh's own colours, when they are the mask.
     colors: wgpu.WGPUBuffer = null,
+    /// Where a morphed mesh's vertices are at rest, when that is asked for.
+    rest: wgpu.WGPUBuffer = null,
     /// Some of it is water: it can mirror whatever it is made of.
     wet: bool = false,
 
     pub fn eql(one: WearMaps, two: WearMaps) bool {
-        return one.mask == two.mask and one.colors == two.colors and one.wet == two.wet;
+        return one.mask == two.mask and one.colors == two.colors and one.rest == two.rest and one.wet == two.wet;
     }
 
     fn isPlain(self: WearMaps) bool {
-        return self.mask == null and self.colors == null;
+        return self.mask == null and self.colors == null and self.rest == null;
     }
 };
 
@@ -125,14 +142,42 @@ pub fn vertexEntry(parts: PartSet) []const u8 {
     return if (parts.contains(.wear)) "vs_worn" else "vs_main";
 }
 
+/// All that one of these pipelines is made from (`gpu/pipeline_builder.zig`).
+pub const Recipe = struct {
+    base: forward.PipelineBase,
+    layout: wgpu.WGPUBindGroupLayout,
+    /// Null has the shader compiled for this pipeline alone.
+    module: wgpu.WGPUShaderModule,
+    variant: forward.LitVariant,
+    parts: PartSet,
+
+    pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
+        const own = if (self.module == null) createModule(self.base.device, self.variant.skinned) else null;
+        defer if (own) |module| pipeline_share.releaseShaderModule(module);
+        return self.base.createLayered(own orelse self.module, self.variant, .{
+            .layout = self.layout,
+            .vertex_entry = vertexEntry(self.parts),
+            .fragment_entry = if (self.variant.hdr) "fs_surface_hdr" else "fs_surface",
+            .constants = &partConstants(self.parts),
+        });
+    }
+};
+
+fn createModule(device: wgpu.WGPUDevice, skinned: bool) wgpu.WGPUShaderModule {
+    return forward.createShaderModule(device, "surface_shader", module_src[@intFromBool(skinned)]);
+}
+
 /// What a frame with such surfaces needs besides the scene's own.
 pub const SurfacePipelines = struct {
     /// What the first such frame makes.
     made: ?Made = null,
     keys: [max_pipelines]Key = undefined,
-    pipelines: [max_pipelines]wgpu.WGPURenderPipeline = undefined,
-    /// How many pipelines there are.
+    pipelines: [max_pipelines]pipeline_builder.Slot = undefined,
+    /// How many pipelines there are, or are being made.
     built: u32 = 0,
+    /// How many there may be, and whether one past them was said.
+    most: u32 = max_pipelines,
+    warned: bool = false,
     /// Whoever draws such surfaces, for `groups`.
     allocator: ?std.mem.Allocator = null,
     /// Group 3 for each mask and mesh with colours seen since `groups_of`.
@@ -141,7 +186,7 @@ pub const SurfacePipelines = struct {
     /// when `groups` was begun: what is at an address may be another by now.
     groups_of: u32 = 0,
 
-    const GroupKey = struct { mask: usize, colors: usize };
+    const GroupKey = struct { mask: usize, colors: usize, rest: usize };
 
     const Key = struct {
         variant: forward.LitVariant,
@@ -167,7 +212,7 @@ pub const SurfacePipelines = struct {
     };
 
     pub fn deinit(self: *SurfacePipelines) void {
-        for (self.pipelines[0..self.built]) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        for (self.pipelines[0..self.built]) |*slot| slot.release();
         self.forgetGroups();
         if (self.allocator) |allocator| self.groups.deinit(allocator);
         if (self.made) |*made| {
@@ -182,7 +227,9 @@ pub const SurfacePipelines = struct {
         self.* = .{};
     }
 
-    fn forgetGroups(self: *SurfacePipelines) void {
+    /// Whoever releases what one of them names says so: another may come to be
+    /// at its address.
+    pub fn forgetGroups(self: *SurfacePipelines) void {
         var kept = self.groups.valueIterator();
         while (kept.next()) |group| wgpu.wgpuBindGroupRelease(group.*);
         self.groups.clearRetainingCapacity();
@@ -216,27 +263,41 @@ pub const SurfacePipelines = struct {
     pub fn prepare(owner: *ForwardPipeline, draws: []const forward.DrawCommand, hdr: bool) void {
         const self = &owner.surfaced;
         for (draws) |draw| {
-            if (draw.surface.eql(.empty)) continue;
+            // A ground of several materials has a shader of its own.
+            if (draw.surface.eql(.empty) or draw.ground != null) continue;
             const made = self.ensureMade(owner.device, owner.queue);
             if (!draw.wear.isPlain()) if (self.allocator) |allocator| {
                 if (self.groups.getOrPut(allocator, groupKey(draw.wear))) |slot| {
                     if (!slot.found_existing) slot.value_ptr.* = createGroup(owner.device, made, draw.wear);
                 } else |_| {}
             };
-            var key = keyOf(owner, draw, hdr);
-            self.ensurePipeline(owner, key);
-            // With its twin, as `ensureVariantsFor` does: one that starts to
-            // fade must find it there.
-            key.variant.holes = true;
-            self.ensurePipeline(owner, key);
+            const key = keyOf(owner, draw, hdr);
+            ask(owner, key.variant, key.parts);
         }
     }
 
+    /// Have the pipeline of such a surface made, and with it its twin, as
+    /// `ensureVariantsFor` does: one that starts to fade must find it there.
+    pub fn ask(owner: *ForwardPipeline, variant: forward.LitVariant, parts: PartSet) void {
+        const self = &owner.surfaced;
+        _ = self.ensureMade(owner.device, owner.queue);
+        self.ensurePipeline(owner, .{ .variant = variant, .parts = parts });
+        var twin = variant;
+        twin.holes = true;
+        self.ensurePipeline(owner, .{ .variant = twin, .parts = parts });
+    }
+
     /// The pipeline `draw` goes through, or null: the plain surface, for a draw
-    /// with no part and one past `max_pipelines`.
+    /// with no part, one past `max_pipelines`, and one whose own is being made.
     pub fn pipelineFor(self: *const SurfacePipelines, owner: *const ForwardPipeline, draw: forward.DrawCommand, hdr: bool) ?wgpu.WGPURenderPipeline {
         if (draw.surface.eql(.empty)) return null;
-        return self.find(keyOf(owner, draw, hdr));
+        const place = self.find(keyOf(owner, draw, hdr)) orelse return null;
+        return if (self.pipelines[place].pipeline) |there| there else null;
+    }
+
+    /// Whether `draw` has one, though it may be in the making.
+    pub fn knows(self: *const SurfacePipelines, owner: *const ForwardPipeline, draw: forward.DrawCommand, hdr: bool) bool {
+        return !draw.surface.eql(.empty) and self.find(keyOf(owner, draw, hdr)) != null;
     }
 
     /// Group 3 of `draw`; `prepare` made it.
@@ -251,7 +312,7 @@ pub const SurfacePipelines = struct {
     }
 
     fn groupKey(maps: WearMaps) GroupKey {
-        return .{ .mask = @intFromPtr(maps.mask), .colors = @intFromPtr(maps.colors) };
+        return .{ .mask = @intFromPtr(maps.mask), .colors = @intFromPtr(maps.colors), .rest = @intFromPtr(maps.rest) };
     }
 
     fn keyOf(owner: *const ForwardPipeline, draw: forward.DrawCommand, hdr: bool) Key {
@@ -262,24 +323,31 @@ pub const SurfacePipelines = struct {
         return .{ .variant = variant, .parts = draw.surface };
     }
 
-    fn find(self: *const SurfacePipelines, key: Key) ?wgpu.WGPURenderPipeline {
-        for (self.keys[0..self.built], self.pipelines[0..self.built]) |known, pipeline| if (known.eql(key)) return pipeline;
+    fn find(self: *const SurfacePipelines, key: Key) ?usize {
+        for (self.keys[0..self.built], 0..) |known, place| if (known.eql(key)) return place;
         return null;
     }
 
-    fn ensurePipeline(self: *SurfacePipelines, owner: *const ForwardPipeline, key: Key) void {
-        if (self.built == max_pipelines or self.find(key) != null) return;
+    fn ensurePipeline(self: *SurfacePipelines, owner: *ForwardPipeline, key: Key) void {
+        const place = self.find(key) orelse place: {
+            if (self.built == self.most) {
+                // Two of them for each kind.
+                if (!self.warned) log.warn("more than {d} kinds of surface with depth, detail or wear: the rest are drawn without", .{self.most / 2});
+                self.warned = true;
+                return;
+            }
+            self.keys[self.built] = key;
+            self.pipelines[self.built] = .{};
+            self.built += 1;
+            break :place self.built - 1;
+        };
+        const slot = &self.pipelines[place];
+        if (slot.pipeline != null) return;
         const made = &self.made.?;
-        const skinned = @intFromBool(key.variant.skinned);
-        if (made.modules[skinned] == null) made.modules[skinned] = forward.createShaderModule(owner.device, "surface_shader", module_src[skinned]);
-        self.keys[self.built] = key;
-        self.pipelines[self.built] = owner.createLayeredPipeline(made.modules[skinned].?, key.variant, .{
-            .layout = made.layout,
-            .vertex_entry = vertexEntry(key.parts),
-            .fragment_entry = if (key.variant.hdr) "fs_surface_hdr" else "fs_surface",
-            .constants = &partConstants(key.parts),
-        });
-        self.built += 1;
+        const module = &made.modules[@intFromBool(key.variant.skinned)];
+        // Kept where one is made after the other; a thread compiles its own.
+        if (module.* == null and slot.order == null and !owner.builder.beside) module.* = createModule(owner.device, key.variant.skinned);
+        _ = owner.builder.get(slot, .{ .surface = .{ .base = owner.base(), .layout = made.layout, .module = module.*, .variant = key.variant, .parts = key.parts } });
     }
 
     fn ensureMade(self: *SurfacePipelines, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) *Made {
@@ -305,7 +373,7 @@ pub const SurfacePipelines = struct {
 
 pub const part_count = std.enums.values(Part).len;
 
-/// `pbr_surface.wgsl`'s switches for a surface with `parts`.
+/// The shader's switches for a surface with `parts`.
 pub fn partConstants(parts: PartSet) [part_count]wgpu.WGPUConstantEntry {
     var constants: [part_count]wgpu.WGPUConstantEntry = undefined;
     inline for (&constants, comptime std.enums.values(Part)) |*constant, part| constant.* = forward.constantEntry(comptime part.constant(), parts.contains(part));
@@ -314,15 +382,15 @@ pub fn partConstants(parts: PartSet) [part_count]wgpu.WGPUConstantEntry {
 
 fn createLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
     // Unused parts stay all-zero: "not used".
-    var entries: [4]wgpu.WGPUBindGroupLayoutEntry = @splat(std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry));
+    var entries: [5]wgpu.WGPUBindGroupLayoutEntry = @splat(std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry));
     for (&entries, 0..) |*entry, binding| {
         entry.binding = @intCast(binding);
         entry.visibility = wgpu.WGPUShaderStage_Fragment;
     }
-    const sizes = [_]struct { usize, u64 }{ .{ 0, @sizeOf(SurfaceParams) }, .{ 1, @sizeOf(WearParams) }, .{ 3, @sizeOf(u32) } };
+    const sizes = [_]struct { usize, u64 }{ .{ 0, @sizeOf(SurfaceParams) }, .{ 1, @sizeOf(WearParams) }, .{ 3, @sizeOf(u32) }, .{ 4, @sizeOf(f32) } };
     for (sizes) |one| entries[one[0]].buffer = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_ReadOnlyStorage, .hasDynamicOffset = @intFromBool(false), .minBindingSize = one[1] };
     entries[2].texture = .{ .nextInChain = null, .sampleType = wgpu.WGPUTextureSampleType_Float, .viewDimension = wgpu.WGPUTextureViewDimension_2D, .multisampled = @intFromBool(false) };
-    entries[3].visibility = wgpu.WGPUShaderStage_Vertex;
+    for (entries[3..]) |*entry| entry.visibility = wgpu.WGPUShaderStage_Vertex;
     return pipeline_share.bindGroupLayout(device, &.{ .nextInChain = null, .label = label("surfaces"), .entryCount = entries.len, .entries = &entries });
 }
 
@@ -332,6 +400,8 @@ fn createGroup(device: wgpu.WGPUDevice, made: *const SurfacePipelines.Made, maps
         bufferEntry(1, made.wears),
         .{ .nextInChain = null, .binding = 2, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = maps.mask orelse made.blank.view },
         bufferEntry(3, maps.colors orelse made.blank_color),
+        // One number is no vertex: it is at rest where it is.
+        bufferEntry(4, maps.rest orelse made.blank_color),
     };
     return wgpu.wgpuDeviceCreateBindGroup(device, &.{ .nextInChain = null, .label = label("surfaces"), .layout = made.layout, .entryCount = entries.len, .entries = &entries });
 }

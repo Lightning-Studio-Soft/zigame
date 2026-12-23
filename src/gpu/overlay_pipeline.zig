@@ -30,6 +30,7 @@ const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const overlay_surface = @import("overlay_surface.zig");
 const overlay_batch = @import("overlay_batch.zig");
+const FrameSize = @import("render_scale.zig").FrameSize;
 
 const Mat = math.Mat;
 const Vec = math.Vec;
@@ -46,10 +47,15 @@ pub const OverlayUniforms = extern struct {
     /// zmath's row-major memory order, uploaded untransposed (docs/RENDERING.md
     /// → "Traps": WGSL reads that as a column-major matrix used `M * p`).
     view_proj: [4][4]f32,
+    /// The scene's depth pixels in one of the overlay's, along each side: 1
+    /// unless the scene is drawn at another size (docs/RENDERING.md → "Render
+    /// scale").
+    depth_scale: [2]f32 = .{ 1, 1 },
+    _pad: [2]f32 = .{ 0, 0 },
 };
 
 comptime {
-    std.debug.assert(@sizeOf(OverlayUniforms) == 64);
+    std.debug.assert(@sizeOf(OverlayUniforms) == 80);
 }
 
 /// Which depth relationship a pass draws.
@@ -79,7 +85,7 @@ pub const OverlayPipeline = struct {
         const layout_entry = wgpu.WGPUBindGroupLayoutEntry{
             .nextInChain = null,
             .binding = 0,
-            .visibility = wgpu.WGPUShaderStage_Vertex,
+            .visibility = wgpu.WGPUShaderStage_Vertex | wgpu.WGPUShaderStage_Fragment,
             .buffer = .{
                 .nextInChain = null,
                 .type = wgpu.WGPUBufferBindingType_Uniform,
@@ -169,7 +175,8 @@ pub const OverlayPipeline = struct {
     /// Draw `batch` with four-sample edge coverage and read-only scene depth.
     /// Visibility, resolve and composite share one encoder and one submit.
     /// A no-op on an empty batch. `depth_generation` is the forward
-    /// pipeline's resize counter (`OverlaySurface.ensure` says why).
+    /// pipeline's resize counter (`OverlaySurface.ensure` says why). `size` is
+    /// the target's, and the one the scene's depth was drawn at.
     pub fn render(
         self: *OverlayPipeline,
         target_view: wgpu.WGPUTextureView,
@@ -177,11 +184,10 @@ pub const OverlayPipeline = struct {
         depth_generation: u64,
         batch: *const Batch,
         view_proj: Mat,
-        width: u32,
-        height: u32,
+        size: FrameSize,
     ) void {
         if (batch.isEmpty()) return;
-        self.surface.ensure(width, height, depth_view, depth_generation);
+        self.surface.ensure(size.shown_width, size.shown_height, depth_view, depth_generation);
 
         const total: u32 = @intCast(batch.lines.items.len + batch.triangles.items.len);
         self.ensureVertexCapacity(total);
@@ -195,7 +201,7 @@ pub const OverlayPipeline = struct {
         // `Mat` is `[4]@Vector(4, f32)`; the uniform is a plain `[4][4]f32` (an
         // `extern struct` may not hold a vector). Same memory order either way:
         // no transpose (docs/RENDERING.md → "Traps").
-        var uniforms: OverlayUniforms = .{ .view_proj = undefined };
+        var uniforms: OverlayUniforms = .{ .view_proj = undefined, .depth_scale = size.ratio() };
         inline for (0..4) |row| {
             uniforms.view_proj[row] = .{ view_proj[row][0], view_proj[row][1], view_proj[row][2], view_proj[row][3] };
         }

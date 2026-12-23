@@ -51,6 +51,11 @@
 //! and GPU particles are drawn as the step left them (docs/RENDERING.md ->
 //! "Smooth motion" says why).
 //!
+//! **What a step costs** is what it wrote: the record keeps both ends of the
+//! step for every entity, but a step looks again only at the ones written
+//! since the record last did (`World.changesSince`), so a street of still
+//! houses costs a step nothing.
+//!
 //! Pure (no GPU, no session), so it is in the fast tier: `world_matrices.zig`
 //! composes through it for the renderer, `worldOf`/`transformOf` below are the
 //! stateless door for the camera.
@@ -68,7 +73,6 @@ const Particle = @import("../particles/pool.zig").Particle;
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
-const null_entity = world_mod.null_entity;
 const Mat = math.Mat;
 
 /// One entity's local transform, parent and liveness: `world_matrices`' own
@@ -197,6 +201,12 @@ pub const Motion = struct {
     distance: []f32 = &.{},
     /// 1 for an entity drawn between `before` and `after`.
     smooth: []u8 = &.{},
+    /// The step (`stamp`) whose end last decided about the entity.
+    decided: []u32 = &.{},
+    /// The `World.write_revision` that `before` and `after` stood at when they
+    /// were last brought up to the world; null before the first time.
+    before_seen: ?u64 = null,
+    after_seen: ?u64 = null,
     /// Every `Animator`'s clock at the start and the end of the last step,
     /// by entity id; a row is this step's when its stamp is `stamp`.
     clock_before: []Clock = &.{},
@@ -212,6 +222,8 @@ pub const Motion = struct {
     /// The entities with `smooth` set, in id order: a frame blends these and
     /// nothing else, so a still world costs nothing to present.
     moving: std.ArrayList(Entity) = .empty,
+    /// `moving` of the step before.
+    moved_before: std.ArrayList(Entity) = .empty,
     /// The rows are filled up to here (`World.idLimit()` at the step's end).
     limit: usize = 0,
     phase: Phase = .empty,
@@ -239,11 +251,13 @@ pub const Motion = struct {
         self.allocator.free(self.after);
         self.allocator.free(self.distance);
         self.allocator.free(self.smooth);
+        self.allocator.free(self.decided);
         self.allocator.free(self.clock_before);
         self.allocator.free(self.clock_after);
         self.layers_before.deinit(self.allocator);
         self.layers_after.deinit(self.allocator);
         self.moving.deinit(self.allocator);
+        self.moved_before.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -267,8 +281,7 @@ pub const Motion = struct {
             self.reset();
             return;
         };
-        world_matrices.snapshotRows(world, self.before[0..limit]);
-        @memset(self.before[limit..], .{});
+        follow(world, self.before, &self.before_seen);
         self.stamp +%= 1;
         if (self.stamp == 0) self.stamp = 1;
         snapshotClocks(world, self.clock_before[0..limit], self.stamp);
@@ -292,39 +305,61 @@ pub const Motion = struct {
             self.reset();
             return;
         };
-        world_matrices.snapshotRows(world, self.after[0..limit]);
-        @memset(self.after[limit..], .{});
+        follow(world, self.after, &self.after_seen);
         snapshotClocks(world, self.clock_after[0..limit], self.stamp);
         snapshotLayers(self.allocator, world, &self.layers_after);
+        std.mem.swap(std.ArrayList(Entity), &self.moving, &self.moved_before);
         self.moving.clearRetainingCapacity();
-        @memset(self.smooth, 0);
-        for (0..limit) |index| {
-            const before = self.before[index];
-            const after = self.after[index];
-            var moved: f32 = 0;
-            const keep = keep: {
-                if (after.alive == 0 or before.alive == 0) break :keep false;
-                if (before.parent != after.parent) break :keep false;
-                if (samePose(before, after)) break :keep false;
-                moved = distanceBetween(before, after);
-                if (isTeleport(moved, self.distance[index])) {
-                    moved = 0;
-                    break :keep false;
-                }
-                break :keep true;
-            };
-            self.distance[index] = moved;
-            if (keep) {
-                self.smooth[index] = 1;
-                self.moving.append(self.allocator, @intCast(index)) catch {
-                    self.reset();
-                    return;
-                };
-            }
+        for (self.moved_before.items) |entity| self.smooth[entity] = 0;
+        // Only a transform written during the step can differ between its two
+        // ends, so nobody else is looked at. In id order either way.
+        self.decide(world) catch {
+            self.reset();
+            return;
+        };
+        // Whoever moved in the step before and was not written in this one stood.
+        for (self.moved_before.items) |entity| {
+            if (self.decided[entity] != self.stamp) self.distance[entity] = 0;
         }
         self.limit = limit;
         self.phase = .stepped;
         self.generation +%= 1;
+    }
+
+    fn decide(self: *Motion, world: *const World) error{OutOfMemory}!void {
+        switch (world.changesSince(Transform, self.before_seen.?)) {
+            .none => {},
+            .all => for (0..self.before.len) |index| try self.decideOne(@intCast(index)),
+            .some => |some| {
+                var written = some;
+                while (written.next()) |entity| try self.decideOne(entity);
+            },
+        }
+    }
+
+    /// Whether a frame draws `entity` between its two ends of this step.
+    fn decideOne(self: *Motion, entity: Entity) error{OutOfMemory}!void {
+        // Made and destroyed within the step, past every id it began or ended with.
+        if (entity >= self.before.len) return;
+        const before = self.before[entity];
+        const after = self.after[entity];
+        var moved: f32 = 0;
+        const keep = keep: {
+            if (after.alive == 0 or before.alive == 0) break :keep false;
+            if (before.parent != after.parent) break :keep false;
+            if (samePose(before, after)) break :keep false;
+            moved = distanceBetween(before, after);
+            if (isTeleport(moved, self.distance[entity])) {
+                moved = 0;
+                break :keep false;
+            }
+            break :keep true;
+        };
+        self.distance[entity] = moved;
+        self.decided[entity] = self.stamp;
+        if (!keep) return;
+        try self.moving.append(self.allocator, entity);
+        self.smooth[entity] = 1;
     }
 
     /// How a host's frame draws the world `alpha` of the way into the next
@@ -343,16 +378,35 @@ pub const Motion = struct {
         self.after = try self.allocator.realloc(self.after, size);
         self.distance = try self.allocator.realloc(self.distance, size);
         self.smooth = try self.allocator.realloc(self.smooth, size);
+        self.decided = try self.allocator.realloc(self.decided, size);
         self.clock_before = try self.allocator.realloc(self.clock_before, size);
         self.clock_after = try self.allocator.realloc(self.clock_after, size);
         @memset(self.before[old..], .{});
         @memset(self.after[old..], .{});
         @memset(self.distance[old..], 0);
         @memset(self.smooth[old..], 0);
+        @memset(self.decided[old..], 0);
         @memset(self.clock_before[old..], .{});
         @memset(self.clock_after[old..], .{});
     }
 };
+
+/// Bring `rows` (by entity id, covering every one alive) up to the world: the
+/// rows written since `seen`, or every one when the world cannot name them.
+fn follow(world: *const World, rows: []Pose, seen: *?u64) void {
+    defer seen.* = world.write_revision;
+    const since = seen.* orelse return world_matrices.snapshotRows(world, rows);
+    const selves = world.entityChangesSince(since);
+    const locals = world.changesSince(Transform, since);
+    if (selves == .all or locals == .all) return world_matrices.snapshotRows(world, rows);
+    for ([_]world_mod.Changes{ selves, locals }) |changes| {
+        if (changes == .none) continue;
+        var written = changes.some;
+        while (written.next()) |entity| {
+            if (entity < rows.len) rows[entity] = currentPose(world, entity);
+        }
+    }
+}
 
 /// Every animator's clock into `rows` (by entity id), stamped `stamp`:
 /// one sweep of the `Animator` store, never a lookup per entity.
@@ -499,16 +553,7 @@ pub fn particleAt(particle: Particle, lag: f32) ?Particle {
 /// The row the world holds for `entity` now (its local transform, parent and
 /// liveness), as `world_matrices` snapshots it.
 pub fn currentPose(world: *const World, entity: Entity) Pose {
-    var row = Pose{};
-    if (!world.isAlive(entity)) return row;
-    row.alive = 1;
-    if (world.getComponent(entity, Transform)) |local| {
-        row.position = .{ local.position[0], local.position[1], local.position[2] };
-        row.rotation = .{ local.rotation[0], local.rotation[1], local.rotation[2], local.rotation[3] };
-        row.scale = .{ local.scale[0], local.scale[1], local.scale[2] };
-    }
-    row.parent = world.getParent(entity) orelse null_entity;
-    return row;
+    return world_matrices.rowOf(world, entity);
 }
 
 /// The local transform `entity` is drawn with this frame.

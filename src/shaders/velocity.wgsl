@@ -1,75 +1,89 @@
-// The velocity pass (docs/RENDERING.md -> "Screen-space effects" ->
-// "Motion vectors", `gpu/velocity_pass.zig`): every opaque mesh drawn again,
-// depth-tested against itself, writing how far each pixel moved on screen
-// since the last frame — this frame's and the last frame's model matrix, each
-// through its own (unjittered) camera. `.xy` is the move in uv (this frame
-// minus the last), `.a` 1 where a mesh wrote (0 elsewhere: the screen-space
-// effects then take the camera's motion from the depth buffer).
+// The motion vectors' shared part (docs/RENDERING.md -> "Screen-space
+// effects" -> "Motion vectors", `gpu/velocity_pass.zig`): how far each pixel
+// of what moved BY ITSELF — a body, a limb, a wave, a unit of a crowd — went on
+// screen since the last frame, in uv (this frame minus the last). Nothing else
+// is drawn: what stood still moves with the camera, which the effects work out
+// from the depth buffer.
+//
+// The vertex stages (`velocity_mesh.wgsl`, `velocity_crowd.wgsl`) place each
+// mesh with the main pass's own matrix, and the fragment stage keeps a pixel
+// only where the main pass's depth is this very surface's. So whatever the
+// main pass left out — what something else hides, a cutout's holes, a fade's
+// screen door, a card's empty corners — is left out here too, with no second
+// depth buffer and no look at the material. A sprite has no depth to look for,
+// and a stage of its own (`velocity_sprite.wgsl`).
 
 struct VelocityUniforms {
-    view_proj: mat4x4<f32>,
-    previous_view_proj: mat4x4<f32>,
+    // The camera the main pass drew with (the frame's jitter in it): where the
+    // pixels are.
+    raster: mat4x4<f32>,
+    // This frame's camera and the last one's, without jitter: what the motion
+    // is measured between.
+    now: mat4x4<f32>,
+    before: mat4x4<f32>,
+    // .x this frame's clock, .y the last frame's; .zw the picture's size.
+    clocks: vec4<f32>,
+    // Where the camera is, and where it was.
+    eye: vec4<f32>,
+    eye_before: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> motion: VelocityUniforms;
-
-struct VelocityIn {
-    @location(0) position: vec3<f32>,
-    @location(1) model_c0: vec4<f32>,
-    @location(2) model_c1: vec4<f32>,
-    @location(3) model_c2: vec4<f32>,
-    @location(4) model_c3: vec4<f32>,
-    @location(5) previous_c0: vec4<f32>,
-    @location(6) previous_c1: vec4<f32>,
-    @location(7) previous_c2: vec4<f32>,
-    @location(8) previous_c3: vec4<f32>,
-    // .x packs receive-shadows with the occluder fade (gpu/occluder_fade.zig).
-    @location(9) flags: vec4<f32>,
-};
+@group(0) @binding(1) var scene_depth: texture_depth_2d;
 
 struct VelocityOut {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) current: vec4<f32>,
-    @location(1) previous: vec4<f32>,
-    // The share of pixels the occluder fade removes (0 = none).
-    @location(2) @interpolate(flat) fade: f32,
+    @builtin(position) @invariant clip_position: vec4<f32>,
+    // Clip-space x, y and w of the point, on this frame and on the last.
+    @location(0) now: vec3<f32>,
+    @location(1) before: vec3<f32>,
 };
 
-@vertex
-fn vs_velocity(in: VelocityIn) -> VelocityOut {
-    let model = mat4x4<f32>(in.model_c0, in.model_c1, in.model_c2, in.model_c3);
-    let previous_model = mat4x4<f32>(in.previous_c0, in.previous_c1, in.previous_c2, in.previous_c3);
-    let local = vec4<f32>(in.position, 1.0);
+// A point at `world` that was at `world_before` on the last frame.
+fn velocity_out(world: vec4<f32>, world_before: vec4<f32>) -> VelocityOut {
     var out: VelocityOut;
-    out.current = motion.view_proj * (model * local);
-    out.previous = motion.previous_view_proj * (previous_model * local);
-    out.clip_position = out.current;
-    let bits = u32(max(in.flags.x, 0.0) + 0.5);
-    out.fade = f32((bits >> 1u) & 255u) / 255.0;
-    // Bit 13: the other pixels of the screen door (a detail level coming in).
-    if ((bits & 8192u) != 0u) {
-        out.fade = -out.fade;
-    }
+    out.clip_position = motion.raster * world;
+    out.now = (motion.now * world).xyw;
+    out.before = (motion.before * world_before).xyw;
     return out;
 }
 
+// How far two depths of one surface can stray: the main pass's shader and this
+// one's may round a vertex differently, which moves the depth by a sliver of
+// what it changes across a pixel, and by a few of its own last digits.
+const DEPTH_SLIVER: f32 = 0.1;
+const DEPTH_DIGITS: f32 = 1e-6;
+
+// The furthest a motion says it went, in pictures: further is off the picture.
+const MOTION_FURTHEST: f32 = 4.0;
+
 @fragment
-fn fs_velocity(in: VelocityOut) -> @location(0) vec4<f32> {
-    // A faded mesh moves only the pixels the main pass drew of it (the
-    // same 4x4 screen door as `scene_uniforms.wgsl`'s); through the holes,
-    // what is behind keeps its own motion.
-    if (in.fade != 0.0) {
-        var bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
-        let x = u32(max(in.clip_position.x, 0.0)) & 3u;
-        let y = u32(max(in.clip_position.y, 0.0)) & 3u;
-        let threshold = (f32(bayer[y * 4u + x]) + 0.5) / 16.0;
-        if ((in.fade > 0.0 && threshold < in.fade) || (in.fade < 0.0 && threshold >= 1.0 + in.fade)) {
-            discard;
-        }
+fn fs_velocity(in: VelocityOut) -> @location(0) vec2<f32> {
+    let slope = fwidth(in.clip_position.z);
+    let seen = textureLoad(scene_depth, vec2<i32>(in.clip_position.xy), 0);
+    if (abs(in.clip_position.z - seen) > slope * DEPTH_SLIVER + DEPTH_DIGITS) {
+        discard;
     }
-    let current = in.current.xy / in.current.w;
-    let previous = in.previous.xy / in.previous.w;
+    return as_kept(motion_between(in.now, in.before), false);
+}
+
+// A motion as the target keeps it, in halves. The last digit of x, a thousandth of how
+// far the thing went, says whether it shows something else here than it did
+// (`velocity_sprite.wgsl`; `turned_there` of `temporal.wgsl` reads it).
+fn as_kept(moved: vec2<f32>, turned: bool) -> vec2<f32> {
+    let digits = pack2x16float(moved) & 0xfffffffeu;
+    // Smaller than a half can be with all of its digits, and a device may write 0.
+    let tiny = (digits & 0x7c00u) == 0u;
+    let marked = select(digits | 1u, (digits & 0xffff0000u) | 0x0401u, tiny);
+    return unpack2x16float(select(digits, marked, turned));
+}
+
+// How far a point went on screen, in uv, from its clip-space x, y and w.
+fn motion_between(now: vec3<f32>, before: vec3<f32>) -> vec2<f32> {
+    // Behind the camera on the last frame: from nowhere on that picture.
+    if (before.z <= 0.0) {
+        return vec2<f32>(MOTION_FURTHEST);
+    }
     // NDC to uv: x right, y DOWN.
-    let moved = (current - previous) * vec2<f32>(0.5, -0.5);
-    return vec4<f32>(moved, 0.0, 1.0);
+    let moved = (now.xy / now.z - before.xy / before.z) * vec2<f32>(0.5, -0.5);
+    return clamp(moved, vec2<f32>(-MOTION_FURTHEST), vec2<f32>(MOTION_FURTHEST));
 }

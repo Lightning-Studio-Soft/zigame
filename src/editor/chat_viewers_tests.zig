@@ -20,7 +20,6 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 
 const ChatPane = chat_pane.ChatPane;
 const allocator = std.testing.allocator;
@@ -180,7 +179,7 @@ pub fn expectLintClean(harness: *harness_mod.Harness, fixture: *Fixture, what: [
 }
 
 pub fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
     try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}", .{name}));
@@ -201,6 +200,7 @@ test "a long question wraps on the live chat's card, and the card grows to hold 
     for (scales) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1400);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();
@@ -223,6 +223,7 @@ test "clicking a Write card's path opens the document sheet with the file's text
     for (scales) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();
@@ -277,6 +278,7 @@ test "a Markdown file the reply names renders its heading, table and list in the
     for (scales) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();
@@ -346,6 +348,7 @@ test "a screenshot the agent took is a thumbnail at its natural size, and a clic
         // sheet has room to show more of the picture than the card.
         var harness = try harness_mod.openShared(allocator, 1400, 1000);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();
@@ -373,6 +376,20 @@ test "a screenshot the agent took is a thumbnail at its natural size, and a clic
         if (enlarged.w <= thumb.w or enlarged.w > 1280.5) {
             std.debug.print("@{d}: enlarged {d:.1} px wide, the thumbnail {d:.1}\n", .{ scale, enlarged.w, thumb.w });
             return error.NotEnlarged;
+        }
+        // The picture itself is there, not only its place: `screenshotPng`'s colours, a quarter, a
+        // half and three quarters of the way down its diagonal.
+        const pixels = try harness.readback(allocator);
+        defer allocator.free(pixels);
+        for ([_]f32{ 0.25, 0.5, 0.75 }) |part| {
+            const x: usize = @intFromFloat(enlarged.x + enlarged.w * part);
+            const y: usize = @intFromFloat(enlarged.y + enlarged.h * part);
+            const pixel = pixels[(y * harness.width + x) * 4 ..][0..3];
+            for ([_]f32{ 255 * part, 255 * part, 160 }, pixel) |wanted, got| {
+                if (@abs(wanted - @as(f32, @floatFromInt(got))) <= 4) continue;
+                std.debug.print("@{d}: {d:.2} of the way across, the sheet shows {any}\n", .{ scale, part, pixel.* });
+                return error.PictureNotDrawn;
+            }
         }
         try expectLintClean(&harness, fixture, "picture sheet");
         try writeReview(&harness, if (scale == 1) "viewers-picture-sheet-100.png" else "viewers-picture-sheet-175.png");
@@ -440,6 +457,7 @@ test "adversarial-gpu: clearing a conversation invalidates dvui cached screensho
 
     var harness = try harness_mod.openShared(allocator, 640, 480);
     defer harness.deinit();
+    harness.drawn = true;
     harness.scale = 1;
     const fixture = try Fixture.create();
     defer fixture.destroy();
@@ -454,7 +472,7 @@ test "adversarial-gpu: clearing a conversation invalidates dvui cached screensho
     try fixture.fold(.{ .tool_result = .{ .tool_use_id = "p1", .content = "{\"path\":\".zigame/screenshots/pic1.png\"}", .is_error = false, .image = red_png } });
     try harness.settle(fixture, 3);
     const first_pic = (try findPicture(&harness, fixture, "screenshot_card.zig")) orelse return error.ThumbnailNotDrawn;
-    const first_pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const first_pixels = try harness.readback(allocator);
     defer allocator.free(first_pixels);
     const sample_x: usize = @intFromFloat(first_pic.rect.x + first_pic.rect.w * 0.5);
     const sample_y: usize = @intFromFloat(first_pic.rect.y + first_pic.rect.h * 0.5);
@@ -471,7 +489,7 @@ test "adversarial-gpu: clearing a conversation invalidates dvui cached screensho
     try std.testing.expectEqual(first_ptr, second_ptr);
     try harness.settle(fixture, 3);
     const second_pic = (try findPicture(&harness, fixture, "screenshot_card.zig")) orelse return error.ThumbnailNotDrawn;
-    const second_pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const second_pixels = try harness.readback(allocator);
     defer allocator.free(second_pixels);
     const second_x: usize = @intFromFloat(second_pic.rect.x + second_pic.rect.w * 0.5);
     const second_y: usize = @intFromFloat(second_pic.rect.y + second_pic.rect.h * 0.5);

@@ -55,6 +55,10 @@ comptime {
     std.debug.assert(@sizeOf(Lights2D) == 32 + max_lights_2d * 48);
 }
 
+/// `environment.wgsl` and `tonemap.wgsl` for the fog (docs/RENDERING.md →
+/// "Environment"): a sprite fades into the same fog colour a mesh does.
+pub const shader_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sprites.wgsl");
+
 /// One instanced draw: a contiguous run of `instance_count` sprites/tiles
 /// (already sorted by layer, then y, by `gpu/world_renderer.zig`) starting at
 /// `instance_offset` in the shared instance buffer, all sampling
@@ -90,10 +94,7 @@ pub const SpritePipeline = struct {
         scene_bind_group_layout: wgpu.WGPUBindGroupLayout,
         material_bind_group_layout: wgpu.WGPUBindGroupLayout,
     ) SpritePipeline {
-        // `environment.wgsl` + `tonemap.wgsl` for the fog (docs/RENDERING.md →
-        // "Environment"): a sprite fades into the same fog colour a mesh does.
-        const shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sprites.wgsl");
-        const shader = createShaderModule(device, "sprite_shader", shader_src);
+        const shader = createShaderModule(device, "sprite_shader", shader_source);
         defer pipeline_share.releaseShaderModule(shader);
 
         var lights_entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);

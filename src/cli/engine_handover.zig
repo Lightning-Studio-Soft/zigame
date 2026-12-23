@@ -1,12 +1,14 @@
 //! **A command on an older project is that version's to run**
 //! (docs/PROJECT_FORMAT.md → "The engine version"). `projectOf` says which
 //! commands that is true of, and `handOver` starts the project's version with
-//! the same command line, or says why it can't and what to type instead.
+//! the same command line, or says why it can't and what to type instead. A
+//! command that version doesn't have (`new_commands.zig`) is not passed on.
 //!
 //! Everything said here goes to stderr: a command's stdout is its answer, and
 //! a script or an agent reads it as one.
 const std = @import("std");
 const args_mod = @import("args.zig");
+const new_commands = @import("new_commands.zig");
 const engine_store = @import("../package/engine_store.zig");
 const engine_start = @import("../package/engine_store_start.zig");
 const engine_versions_ops = @import("../ops/engine_versions_ops.zig");
@@ -30,12 +32,17 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .version,
         .new,
         .docs,
+        .features,
         .update,
         .update_check,
         .runtimes,
         .engine,
         // Plays the project on its own version and on this one.
         .upgrade,
+        // An older version has no behaviour but its own.
+        .behaviour,
+        // Whether this one opens what players of an older one saved.
+        .saves,
         .trust,
         .signing,
         .turbo,
@@ -71,6 +78,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .prefab,
         .vars,
         .input,
+        .player,
         .rumble,
         .fighter,
         .vat,
@@ -98,6 +106,8 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .camera,
         .tags,
         .strings,
+        .subtitles,
+        .colorblind,
         .ui,
         .publish_workflow,
         .agent_files,
@@ -144,8 +154,8 @@ pub const HandOver = struct {
 
 /// **Run the command in the project's version.** The exit code to end with, or
 /// null when the project opens here. With `.replace` a command handed over
-/// never returns.
-pub fn handOver(hand: HandOver, dir: []const u8, say: *Writer) !?u8 {
+/// never returns. `typed` is the command line without the program's name.
+pub fn handOver(hand: HandOver, dir: []const u8, typed: []const []const u8, say: *Writer) !?u8 {
     const decision = try engine_start.decide(hand.arena, hand.store, .{
         .dir = dir,
         .this_engine = hand.this_engine,
@@ -153,6 +163,8 @@ pub fn handOver(hand: HandOver, dir: []const u8, say: *Writer) !?u8 {
         .released = hand.released,
         .ours = hand.ours,
     });
+    // Before it is started, or fetched for this command.
+    if (try sayNew(hand, dir, decision, typed, say)) return 1;
     switch (decision) {
         .here => |here| {
             var buffer: [256]u8 = undefined;
@@ -162,6 +174,7 @@ pub fn handOver(hand: HandOver, dir: []const u8, say: *Writer) !?u8 {
         .start => |engine| return try startIt(hand, engine, say),
         .missing => |missing| {
             try say.print("zigame: this project runs on zigame {s}, which is not on this computer\n", .{missing.release.version});
+            if (try engine_start.standInNote(hand.arena, missing.named, missing.release.version)) |text| try say.print("  {s}\n", .{text});
             try say.print("  get it ({d} MB):  zigame engine fetch {s}\n", .{ megabytes(missing.bytes()), missing.release.version });
             try sayThisTime(hand, say);
             if (missing.patch) |patch| try say.print("  zigame {s} fixes {s}: to use it, set \"engine\" to \"{s}\" in project.json\n", .{ patch.version, missing.release.version, patch.version });
@@ -169,11 +182,30 @@ pub fn handOver(hand: HandOver, dir: []const u8, say: *Writer) !?u8 {
         },
         .damaged => |damaged| {
             try say.print("zigame: this project runs on zigame {s}, and the copy on this computer is not the one that was released, so it was not started\n  {s}\n", .{ damaged.release.version, damaged.path });
+            if (try engine_start.standInNote(hand.arena, damaged.named, damaged.release.version)) |text| try say.print("  {s}\n", .{text});
             if (damaged.release.entry) |entry| try say.print("  get it again ({d} MB):  zigame engine fetch {s}\n", .{ megabytes(entry.size), damaged.release.version });
             try sayThisTime(hand, say);
             return 1;
         },
     }
+}
+
+/// Whether `typed` asks for what the project's version doesn't have. Then it is
+/// said, with the two ways to use it.
+fn sayNew(hand: HandOver, dir: []const u8, decision: engine_start.Decision, typed: []const []const u8, say: *Writer) !bool {
+    const runs_on = switch (decision) {
+        .here => return false,
+        .start => |engine| engine.version,
+        .missing => |missing| missing.release.version,
+        .damaged => |damaged| damaged.release.version,
+    };
+    const new = new_commands.lackedBy(&new_commands.table, runs_on, typed) orelse return false;
+    const named = try engine_store.engineNamed(hand.arena, hand.store.io, dir) orelse runs_on;
+    try say.print("zigame: `{f}` came with zigame {s}, and this project runs on {s}\n", .{ new, new.since, runs_on });
+    if (try engine_start.standInNote(hand.arena, named, runs_on)) |text| try say.print("  {s}\n", .{text});
+    try say.print("  move the project to this zigame:  zigame upgrade {s}\n", .{try engine_start.typed(hand.arena, dir)});
+    try say.print("  use this zigame this time:        add {s}\n", .{engine_start.this_engine_flag});
+    return true;
 }
 
 /// Start `engine` with this command line, and end as it ends.

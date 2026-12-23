@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const start_mod = @import("engine_store_start.zig");
 const store_mod = @import("engine_store.zig");
 const testing = @import("engine_store_testing.zig");
+const stand_in = @import("../util/stand_in_testing.zig");
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -114,6 +115,30 @@ test "engine start: the version asked for is the project's, never a newer fix by
     try expectEqualStrings("1.0.1", (try bench.decide(try bench.project("1.0.1"), .{})).start.version);
 }
 
+test "engine start: a project whose version does not start on every computer says why another runs it" {
+    var bench: Bench = .{};
+    try bench.fixture.init();
+    defer bench.fixture.deinit();
+    const arena = bench.fixture.arena.allocator();
+    try bench.fixture.standIn();
+    const store = bench.fixture.store();
+    const root = try bench.project("1.0.0");
+    const before = try testing.treeDigest(root);
+    const request: start_mod.Request = .{ .dir = root, .ours = "1.2.0", .released = true };
+    const missing = (try start_mod.decide(arena, &store, request)).missing;
+    try expectEqualStrings("1.0.0", missing.named);
+    try expectEqualStrings("1.0.1", missing.release.version);
+    // It is what runs, so it is not offered as a fix too.
+    try expect(missing.patch == null);
+    const said = (try start_mod.standInNote(arena, missing.named, missing.release.version)).?;
+    try expect(std.mem.indexOf(u8, said, "names zigame 1.0.0") != null and std.mem.indexOf(u8, said, "1.0.1 is the same version") != null);
+    try expect(try start_mod.standInNote(arena, "1.0.1", "1.0.1") == null);
+
+    try expectEqual(store_mod.Outcome.fetched, (try store.fetch(arena, .{ .fetcher = bench.fixture.net.fetcher(), .version = "1.0.0", .now_seconds = testing.now })).outcome);
+    try expectEqualStrings("1.0.1", (try start_mod.decide(arena, &store, request)).start.version);
+    try expectEqualStrings(&before, &try testing.treeDigest(root));
+}
+
 test "engine start: the mark means the process it was made for, so a started engine never starts another" {
     var environ: std.process.Environ.Map = .init(allocator);
     defer environ.deinit();
@@ -180,6 +205,43 @@ test "engine start: the engine gets the same arguments and the mark, and its exi
     try expectEqualStrings(try std.fmt.allocPrint(arena, "check\n./my game\n--json\n\nmark {d}\n", .{start_mod.ownId()}), told);
 }
 
+test "engine start: on Windows the engine ends with the zigame that waits for it, and what the engine started lives on" {
+    // Elsewhere that zigame became the engine.
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var tied = try start_mod.spawnTied(io, .{
+        .argv = &.{ try stand_in.path(arena.allocator(), io), "leaver" },
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .ignore,
+        .create_no_window = true,
+    });
+    // Taken from the child, whose `wait` would close them.
+    const input = tied.child.stdin.?;
+    tied.child.stdin = null;
+    const output = tied.child.stdout.?;
+    tied.child.stdout = null;
+    defer output.close(io);
+    var buffer: [64]u8 = undefined;
+    var said = buffer[0..try output.readStreaming(io, &.{&buffer})];
+    {
+        // What it started ends once its input does, however the test ends.
+        defer input.close(io);
+        defer tied.child.kill(io);
+        try expectEqualStrings("started\n", said);
+        // What the system does for a process that is killed: it closes its
+        // handles, the job's among them.
+        if (tied.tree.job) |job| std.os.windows.CloseHandle(job);
+        tied.tree = .{};
+        // One that goes on says so after a while, before the other does.
+        _ = try tied.child.wait(io);
+    }
+    said = buffer[0..try output.readStreaming(io, &.{&buffer})];
+    try expectEqualStrings("lived on\n", said);
+    try std.testing.expectError(error.EndOfStream, output.readStreaming(io, &.{&buffer}));
+}
+
 test "engine start: an engine that cannot be started says so" {
     var fixture: testing.Fixture = undefined;
     try fixture.init();
@@ -190,4 +252,23 @@ test "engine start: an engine that cannot be started says so" {
     const nothing = try std.fs.path.join(arena, &.{ fixture.sandbox.path(), "zigame" });
     const started = start_mod.startEngine(.{ .allocator = allocator, .io = io, .program = nothing, .argv = &.{ "zigame", "check" }, .environ = &environ, .how = .wait });
     try std.testing.expectError(error.NotStarted, started);
+}
+
+test "engine start: the zigame that stands in for the project's version opens it itself" {
+    var fixture: testing.Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    try fixture.standIn();
+    const arena = fixture.arena.allocator();
+    const root = try std.fs.path.join(arena, &.{ fixture.sandbox.path(), "game" });
+    try testing.writeFile(try std.fs.path.join(arena, &.{ root, "project.json" }), "{\"name\":\"Game\",\"engine\":\"1.0.0\"}");
+    const store = fixture.store();
+    const here = (try start_mod.decide(arena, &store, .{ .dir = root, .ours = "1.0.1", .released = true })).here;
+    try expectEqual(start_mod.Reason.same, here.reason);
+    // A newer one does not start a damaged one, and still knows the name.
+    const entry = (try store.release(arena, "1.0.0")).?.entry.?;
+    try testing.writeProgram(try store_mod.programPath(arena, fixture.dir, "1.0.1", entry, testing.target), "\x7fELF something else");
+    const damaged = (try start_mod.decide(arena, &store, .{ .dir = root, .ours = "1.2.0", .released = true })).damaged;
+    try expectEqualStrings("1.0.1", damaged.release.version);
+    try expectEqualStrings("1.0.0", damaged.named);
 }

@@ -29,6 +29,8 @@ const Allocator = std.mem.Allocator;
 pub const sheet_tag = "style-sheet";
 /// The line that says what the last click changed.
 pub const result_tag = "style.result";
+/// The first swatch, which is always in sight (the tour points at it).
+pub const first_tag = thumbTag(choices[0]);
 /// A swatch's size in pixels: a 16:9 frame of the swatch scene, the plate's
 /// physical size at 200 % so no scale blows it up (`thumbnail.zig`).
 pub const thumb_width: u32 = 352;
@@ -37,6 +39,10 @@ pub const thumb_height: u32 = 198;
 const plate_width: f32 = 176;
 const plate_height: f32 = 99;
 const columns: usize = 3;
+/// As wide as three plates with the room between and beside them.
+pub const sheet_width: f32 = 596;
+/// A sheet lower than this has no room for all its words beside a row of plates.
+const low_sheet: f32 = 360;
 
 /// Every choice the sheet offers, in the order it shows them: the styles,
 /// then `none`.
@@ -50,6 +56,11 @@ pub const choices = blk: {
 /// The button tag of a choice: `style.toon`, `style.none`.
 pub fn buttonTag(comptime choice: art_styles.Choice) []const u8 {
     return "style." ++ comptime choice.name();
+}
+
+/// The tag of a choice's picture.
+fn thumbTag(comptime choice: art_styles.Choice) []const u8 {
+    return "style.thumb." ++ comptime choice.name();
 }
 
 pub const Outcome = enum { none, close, changed };
@@ -151,28 +162,44 @@ pub const StyleSheet = struct {
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_style", ds.icons.x).variant(.ghost).draw()) return .close;
         }
+        const words = if (self.wearing) |style| art_styles.look(.{ .style = style }).summary else "No art style yet: every mesh draws its own material. Pick one to dress the whole game; Undo takes it back.";
+        const low = rect.h < low_sheet;
+        if (!low or self.result_len > 0 or self.problem.len > 0) {
+            // Under the swatches, but placed first, from the bottom: the
+            // swatches scroll and this stays. In a low window only what a click
+            // did stays, and what the style is scrolls with the swatches.
+            var below = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .gravity_y = 1 });
+            defer below.deinit();
+            if (!low) chrome.words(@src(), words, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) } });
+            if (self.result_len > 0) {
+                chrome.words(@src(), self.result[0..self.result_len], .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .tag = result_tag });
+            }
+            if (self.problem.len > 0) chrome.words(@src(), self.problem, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
+        }
         {
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
-            var grid = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
-            defer grid.deinit();
-            comptime var row_start: usize = 0;
-            inline while (row_start < choices.len) : (row_start += columns) {
-                var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .id_extra = row_start, .expand = .horizontal });
-                defer row.deinit();
-                inline for (row_start..@min(row_start + columns, choices.len)) |index| {
+            var all = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
+            defer all.deinit();
+            {
+                var grid = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
+                    .expand = .horizontal,
+                    .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(theme.space_md) },
+                });
+                defer grid.deinit();
+                const fitting = columnsIn(rect.w);
+                var row: ?*dvui.BoxWidget = null;
+                defer if (row) |last| last.deinit();
+                inline for (0..choices.len) |index| {
+                    if (index % fitting == 0) {
+                        if (row) |last| last.deinit();
+                        row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .id_extra = index, .expand = .horizontal });
+                    }
                     if (self.card(session, allocator, index)) outcome = .changed;
                 }
             }
+            if (low) chrome.words(@src(), words, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) } });
         }
-        {
-            const words = if (self.wearing) |style| art_styles.look(.{ .style = style }).summary else "No art style yet: every mesh draws its own material. Pick one to dress the whole game; Undo takes it back.";
-            chrome.words(@src(), words, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) } });
-        }
-        if (self.result_len > 0) {
-            dvui.labelNoFmt(@src(), self.result[0..self.result_len], .{}, .{ .expand = .horizontal, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .tag = result_tag });
-        }
-        if (self.problem.len > 0) dvui.labelNoFmt(@src(), self.problem, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
             if (event.evt.key.action == .down and event.evt.key.code == .escape) {
@@ -181,6 +208,16 @@ pub const StyleSheet = struct {
             }
         }
         return outcome;
+    }
+
+    /// The columns of plates a sheet `width` wide has room for: the area they
+    /// are in scrolls up and down, not sideways.
+    fn columnsIn(width: f32) usize {
+        const theme = ds.tokens.current;
+        const gap = layout.snap(theme.space_sm);
+        const room = width - 2 * layout.snap(theme.space_lg) - layout.snap(layout.text_inset) - layout.snap(theme.space_md);
+        const fitting: usize = @intFromFloat(@max(1, @floor((room + gap) / (layout.snap(plate_width) + gap))));
+        return @min(columns, fitting);
     }
 
     /// One swatch: its picture on a plate, its name on the button that picks
@@ -198,7 +235,7 @@ pub const StyleSheet = struct {
                 .background = true,
                 .color_fill = .{ .color = theme.surface_2 },
                 .corners = dvui.CornerRect.round(theme.radius_sm),
-                .tag = "style.thumb." ++ comptime choice.name(),
+                .tag = comptime thumbTag(choice),
             });
             defer plate.deinit();
             if (self.thumbs[index]) |picture| {

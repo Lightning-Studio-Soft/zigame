@@ -9,7 +9,8 @@ const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
 const forward = @import("forward_pipeline.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
-const png = @import("../image/png.zig");
+const png_fixture = @import("../image/png_fixture.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 const Entity = @import("../ecs/world.zig").Entity;
 const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
@@ -41,8 +42,10 @@ pub const Slab = struct {
     world: World,
     floor: Entity,
     sun: Entity,
+    settings: rendering_settings.Settings,
 
     pub fn init(self: *Slab) !void {
+        self.settings = .{};
         self.tmp = std.testing.tmpDir(.{});
         errdefer self.tmp.cleanup();
         try self.tmp.dir.createDirPath(io, "assets");
@@ -104,7 +107,7 @@ pub const Slab = struct {
             for (rgba[index * 4 ..][0..3], of(u, v)) |*out, value| out.* = @intFromFloat(@round(std.math.clamp(value, 0, 1) * 255));
             rgba[index * 4 + 3] = 255;
         }
-        const bytes = try png.encodeRgba(allocator, texels, texels, rgba);
+        const bytes = try png_fixture.encodeStored(allocator, texels, texels, rgba);
         defer allocator.free(bytes);
         try self.tmp.dir.writeFile(io, .{ .sub_path = "assets/" ++ name ++ ".png", .data = bytes });
         self.renderer.assets.clear();
@@ -122,7 +125,7 @@ pub const Slab = struct {
 
     pub fn draw(self: *Slab, camera: EntityCamera) !Shot {
         const shared = try headless.sharedDevice();
-        return .{ .pixels = try headless.renderToPixels(allocator, &self.renderer, shared.instance, &self.world, camera.camera(), size, size, 0, null) };
+        return .{ .pixels = try headless.renderToPixelsWithSettings(allocator, &self.renderer, shared.instance, &self.world, camera.camera(), size, size, 0, null, self.settings) };
     }
 };
 
@@ -592,6 +595,25 @@ test "surface depth: every pipeline a surface can ask for is built" {
         };
     }
     try expect(pipeline.surfaced.pipelineFor(pipeline, bareDraw(.empty), false) == null);
+}
+
+test "surface depth: past the last pipeline there is room for a surface is plain, and that is said" {
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    const pipeline = &slab.renderer.pipeline;
+    const surfaced = &pipeline.surfaced;
+    try slab.wear(.{});
+    (try slab.draw(overhead)).deinit();
+    surfaced.most = 2;
+    const kinds = [_]surface_pipeline.PartSet{ .initOne(.depth), .initOne(.detail) };
+    for (kinds, 0..) |parts, index| {
+        const draw = bareDraw(parts);
+        for (0..2) |_| surface_pipeline.SurfacePipelines.prepare(pipeline, &.{draw}, false);
+        try std.testing.expectEqual(@as(u32, 2), surfaced.built);
+        try std.testing.expectEqual(index == 0, surfaced.pipelineFor(pipeline, draw, false) != null);
+        try std.testing.expectEqual(index == 1, surfaced.warned);
+    }
 }
 
 /// A draw of nothing with these parts, to ask for its pipeline.

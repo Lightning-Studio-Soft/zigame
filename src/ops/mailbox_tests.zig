@@ -23,6 +23,7 @@ const StubOps = struct {
     selected: usize = 0,
     /// What `set_debug_draw` turned on (a by-value request across the hop).
     debug_draw: api.DebugDraw = .{},
+    debug_view: api.DebugView = .none,
     /// The last rumble request that crossed the hop.
     rumbled: api.RumbleRequest = .{ .low = -1 },
     /// The last crowd requests that crossed the hop (by-value structs with a
@@ -525,6 +526,11 @@ const StubOps = struct {
         self.debug_draw = (request.only orelse self.debug_draw).with(request.show).without(request.hide);
         return self.debug_draw;
     }
+    fn debugView(ctx: *anyopaque, change: ?api.DebugView) api.Error!api.DebugView {
+        const self = from(ctx);
+        if (change) |view| self.debug_view = view;
+        return self.debug_view;
+    }
 
     // ─── Checkpoint history: enough to prove each one crosses the hop ────
     //
@@ -670,6 +676,18 @@ const StubOps = struct {
         _ = ctx;
     }
 
+    fn playerSettings(_: *anyopaque, allocator: std.mem.Allocator, request: api.PlayerSettingsRequest) api.Error!api.PlayerSettings {
+        return .{ .arena = try api.newArena(allocator), .player = request.player };
+    }
+
+    fn subtitles(_: *anyopaque, allocator: std.mem.Allocator, request: api.SubtitlesRequest) api.Error!api.Subtitles {
+        return .{ .arena = try api.newArena(allocator), .place = request.place orelse .bottom };
+    }
+
+    fn checkColorblind(_: *anyopaque, allocator: std.mem.Allocator, request: api.ColorblindRequest) api.Error!api.ColorblindReport {
+        return .{ .arena = try api.newArena(allocator), .refused = if (request.picture.len == 0) "name a picture" else "" };
+    }
+
     fn startLevel(ctx: *anyopaque, level: []const u8) api.Error!void {
         _ = ctx;
         _ = level;
@@ -764,6 +782,12 @@ const StubOps = struct {
     fn upgradeProject(_: *anyopaque, _: std.mem.Allocator, _: api.UpgradeRequest) api.Error![]u8 {
         return error.NotSupported;
     }
+    fn behaviour(_: *anyopaque, _: std.mem.Allocator, _: api.BehaviourRequest) api.Error![]u8 {
+        return error.NotSupported;
+    }
+    fn sampleSaves(_: *anyopaque, _: std.mem.Allocator, _: api.SampleSavesRequest) api.Error![]u8 {
+        return error.NotSupported;
+    }
 
     const vtable = api.Ops.VTable{
         .capture = capture,
@@ -775,6 +799,8 @@ const StubOps = struct {
         .fetchEngine = fetchEngine,
         .keepEngine = keepEngine,
         .upgradeProject = upgradeProject,
+        .behaviour = behaviour,
+        .sampleSaves = sampleSaves,
         .listEntities = listEntities,
         .getEntity = getEntity,
         .spawn = spawn,
@@ -838,6 +864,9 @@ const StubOps = struct {
         .deleteSave = deleteSave,
         .getProgress = getProgress,
         .resetProgress = resetProgress,
+        .playerSettings = playerSettings,
+        .subtitles = subtitles,
+        .checkColorblind = checkColorblind,
         .startLevel = startLevel,
         .importAsset = importAsset,
         .listAssets = listAssets,
@@ -915,6 +944,7 @@ const StubOps = struct {
         .getSelection = getSelection,
         .getDebugDraw = getDebugDraw,
         .setDebugDraw = setDebugDraw,
+        .debugView = debugView,
         .history = history,
         .planRollback = planRollback,
         .rollback = rollback,

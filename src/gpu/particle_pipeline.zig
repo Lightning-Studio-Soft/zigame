@@ -21,9 +21,11 @@ const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const texture_mod = @import("../assets/texture.zig");
 const gpu_types = @import("gpu_types.zig");
+const SmallParticles = @import("small_particles.zig").SmallParticles;
 
 const Texture = texture_mod.Texture;
-const ParticleInstance = gpu_types.ParticleInstance;
+pub const ParticleInstance = gpu_types.ParticleInstance;
+
 /// One ribbon/trail strip corner — `particles/ribbon.zig`'s `Vertex`.
 pub const StripVertex = @import("../particles/ribbon.zig").Vertex;
 
@@ -66,6 +68,10 @@ fn variant(blend: Blend, hdr: bool) usize {
     return @as(usize, @backingInt(blend)) + @as(usize, if (hdr) 2 else 0);
 }
 
+/// `environment.wgsl` and `tonemap.wgsl` for the fog (docs/RENDERING.md →
+/// "Environment"): a particle fades into the same fog colour a mesh does.
+pub const shader_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/particles_gpu_common.wgsl") ++ @embedFile("../shaders/particles.wgsl");
+
 /// Side of the procedurally generated default dot texture, in texels.
 const dot_size: u32 = 32;
 
@@ -96,6 +102,7 @@ pub const ParticlePipeline = struct {
     /// `gpu/gpu_particles.zig` builds each emitter's bind group against it).
     /// Built on first use (`ensureGpu`).
     gpu_pipelines: ?GpuPipelines = null,
+
     /// What the lazily built pipelines are made from: the particle shader
     /// module, the two-group layout, the borrowed group layouts and the
     /// target formats.
@@ -120,10 +127,7 @@ pub const ParticlePipeline = struct {
         scene_bind_group_layout: wgpu.WGPUBindGroupLayout,
         material_bind_group_layout: wgpu.WGPUBindGroupLayout,
     ) ParticlePipeline {
-        // `environment.wgsl` + `tonemap.wgsl` for the fog (docs/RENDERING.md →
-        // "Environment"): a particle fades into the same fog colour a mesh does.
-        const shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/particles_gpu_common.wgsl") ++ @embedFile("../shaders/particles.wgsl");
-        const shader = createShaderModule(device, "particle_shader", shader_src);
+        const shader = createShaderModule(device, "particle_shader", shader_source);
 
         const bind_group_layouts = [_]wgpu.WGPUBindGroupLayout{ scene_bind_group_layout, material_bind_group_layout };
         const pl_desc = wgpu.WGPUPipelineLayoutDescriptor{
@@ -173,6 +177,7 @@ pub const ParticlePipeline = struct {
             for (gpu.pipelines) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
             pipeline_share.releaseBindGroupLayout(gpu.group_layout);
         }
+
         pipeline_share.releasePipelineLayout(self.pipeline_layout);
         pipeline_share.releaseShaderModule(self.shader);
     }
@@ -242,7 +247,8 @@ pub const ParticlePipeline = struct {
     /// A fresh instance buffer for `capacity` particles. Caller owns it
     /// (`gpu/world_renderer.zig` grows/replaces it like the mesh instance
     /// buffer, 2× on demand).
-    fn pipelineFor(self: *const ParticlePipeline, draw: DrawCommand, hdr: bool) ?wgpu.WGPURenderPipeline {
+    fn pipelineFor(self: *const ParticlePipeline, draw: DrawCommand, hdr: bool, apart: ?*SmallParticles) ?wgpu.WGPURenderPipeline {
+        if (apart) |small| if (draw.kind != .strip) return small.pipelineFor(self, .large, draw, hdr);
         return pipelineForImpl(self, draw, hdr);
     }
 
@@ -266,7 +272,8 @@ pub const ParticlePipeline = struct {
     /// output into `target_view`, which must then be
     /// `gpu/post_pipeline.hdr_format`) instead of the LDR pair — set by
     /// `WorldRenderer.render` only while a camera's `PostProcess` is active
-    /// (docs/RENDERING.md → "Post-processing").
+    /// (docs/RENDERING.md → "Post-processing"). `apart`: what draws the small
+    /// ones later, and then only the large ones are drawn here.
     pub fn render(
         self: *const ParticlePipeline,
         scene_bind_group: wgpu.WGPUBindGroup,
@@ -276,6 +283,7 @@ pub const ParticlePipeline = struct {
         strip_buffer: wgpu.WGPUBuffer,
         draws: []const DrawCommand,
         hdr: bool,
+        apart: ?*SmallParticles,
     ) void {
         if (draws.len == 0) return;
         const encoder_desc = wgpu.WGPUCommandEncoderDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "particles", .length = 9 } };
@@ -319,7 +327,7 @@ pub const ParticlePipeline = struct {
         for (draws) |draw| {
             // A strip or GPU draw whose pipelines were never built is skipped
             // (the renderer builds them before it adds such a draw).
-            const pipeline = self.pipelineFor(draw, hdr) orelse continue;
+            const pipeline = self.pipelineFor(draw, hdr, apart) orelse continue;
             if (current != pipeline) {
                 wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
                 current = pipeline;
@@ -410,6 +418,26 @@ fn createPipeline(
     fragment_entry: []const u8,
     kind: Kind,
 ) wgpu.WGPURenderPipeline {
+    return createPipelineWith(device, .{ .shader = shader, .layout = layout, .format = color_format, .blend = blend, .fragment = fragment_entry, .kind = kind });
+}
+
+/// What a particle pipeline is made of.
+pub const Making = struct {
+    shader: wgpu.WGPUShaderModule,
+    layout: wgpu.WGPUPipelineLayout,
+    format: wgpu.WGPUTextureFormat,
+    blend: Blend,
+    kind: Kind,
+    /// Its vertex stage, or null for its kind's own.
+    vertex: ?[]const u8 = null,
+    fragment: []const u8,
+    fragment_constants: []const wgpu.WGPUConstantEntry = &.{},
+    /// Whether its pass has the scene's depth to test against.
+    tests_depth: bool = true,
+};
+
+pub fn createPipelineWith(device: wgpu.WGPUDevice, making: Making) wgpu.WGPURenderPipeline {
+    const kind = making.kind;
     const instance_attrs = [_]wgpu.WGPUVertexAttribute{
         .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 }, // position
         .{ .format = wgpu.WGPUVertexFormat_Float32, .offset = 12, .shaderLocation = 1 }, // size
@@ -437,7 +465,7 @@ fn createPipeline(
             .attributes = &strip_attrs,
         },
     };
-    const vertex_entry: []const u8 = switch (kind) {
+    const vertex_entry: []const u8 = making.vertex orelse switch (kind) {
         .billboard => "vs_main",
         .strip => "vs_ribbon",
         .gpu => "vs_gpu",
@@ -447,7 +475,7 @@ fn createPipeline(
 
     // alpha: standard translucency, back-to-front sorted by the caller.
     // additive: light adds on top; order does not matter.
-    const blend_state = switch (blend) {
+    const blend_state = switch (making.blend) {
         .alpha => wgpu.WGPUBlendState{
             .color = .{ .srcFactor = wgpu.WGPUBlendFactor_SrcAlpha, .dstFactor = wgpu.WGPUBlendFactor_OneMinusSrcAlpha, .operation = wgpu.WGPUBlendOperation_Add },
             .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_OneMinusSrcAlpha, .operation = wgpu.WGPUBlendOperation_Add },
@@ -459,7 +487,7 @@ fn createPipeline(
     };
     const color_target = wgpu.WGPUColorTargetState{
         .nextInChain = null,
-        .format = color_format,
+        .format = making.format,
         .blend = &blend_state,
         .writeMask = wgpu.WGPUColorWriteMask_All,
     };
@@ -485,10 +513,10 @@ fn createPipeline(
     const pipeline_desc = wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "particles", .length = 9 },
-        .layout = layout,
+        .layout = making.layout,
         .vertex = .{
             .nextInChain = null,
-            .module = shader,
+            .module = making.shader,
             .entryPoint = wgpu.WGPUStringView{ .data = vertex_entry.ptr, .length = vertex_entry.len },
             .constantCount = 0,
             .constants = null,
@@ -507,14 +535,14 @@ fn createPipeline(
             .cullMode = wgpu.WGPUCullMode_None,
             .unclippedDepth = @intFromBool(false),
         },
-        .depthStencil = &depth_stencil,
+        .depthStencil = if (making.tests_depth) &depth_stencil else null,
         .multisample = .{ .nextInChain = null, .count = 1, .mask = 0xFFFFFFFF, .alphaToCoverageEnabled = @intFromBool(false) },
         .fragment = &.{
             .nextInChain = null,
-            .module = shader,
-            .entryPoint = wgpu.WGPUStringView{ .data = fragment_entry.ptr, .length = fragment_entry.len },
-            .constantCount = 0,
-            .constants = null,
+            .module = making.shader,
+            .entryPoint = wgpu.WGPUStringView{ .data = making.fragment.ptr, .length = making.fragment.len },
+            .constantCount = making.fragment_constants.len,
+            .constants = making.fragment_constants.ptr,
             .targetCount = 1,
             .targets = &color_target,
         },
@@ -522,7 +550,7 @@ fn createPipeline(
     return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
-fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []const u8) wgpu.WGPUShaderModule {
+pub fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []const u8) wgpu.WGPUShaderModule {
     var wgsl = wgpu.WGPUShaderSourceWGSL{
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = wgpu.WGPUStringView{ .data = source.ptr, .length = source.len },

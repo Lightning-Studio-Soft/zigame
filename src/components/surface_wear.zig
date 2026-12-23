@@ -92,7 +92,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "patch_size", .display_name = "Patch Size", .field_type = .float, .min = 0.01, .max = 1000.0, .speed = 0.05, .presentation = true, .section = "Where", .tooltip = "How wide the patches are it comes in, in metres." },
     .{ .name = "mask_texture", .display_name = "Mask Texture", .field_type = .string, .len_field = "mask_texture_len", .presentation = true, .section = "Where", .tooltip = "PNG or JPEG under assets/ painted over the mesh's texture layout: red dirt and dust, green moss and snow, blue water, alpha edges; black takes it away. Empty = everywhere." },
     .{ .name = "vertex_mask", .display_name = "Vertex Mask", .field_type = .bool, .presentation = true, .section = "Where", .tooltip = "The mesh's own vertex colours are the mask, the same four." },
-    .{ .name = "moves", .display_name = "Moves", .field_type = .bool, .presentation = true, .section = "Where", .tooltip = "For what moves: the patches stay on it." },
+    .{ .name = "moves", .display_name = "Moves", .field_type = .bool, .presentation = true, .section = "Where", .tooltip = "For what moves or bends: the patches stay on it, and on a character's skin." },
 };
 
 pub const meta = component_meta.describe(SurfaceWear, .{

@@ -1,5 +1,13 @@
 const std = @import("std");
 const assets_sheet = @import("assets_sheet.zig");
+const preview_pane = @import("preview_pane.zig");
+const git_mod = @import("../history/git.zig");
+const ops_mod = @import("../ops/ops.zig");
+const program_path = @import("../util/program_path.zig");
+const ui_dump = @import("ui_dump.zig");
+
+const Project = ops_mod.Project;
+const Session = ops_mod.Session;
 
 const Row = assets_sheet.Row;
 
@@ -91,9 +99,190 @@ test "the sheet's filter text is what was typed, trimmed" {
     try std.testing.expectEqualStrings("crate", sheet.filterText());
 }
 
+test "a row says where its file is named, and says maybe where a name is only put together" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &buffer);
+    const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
+    defer allocator.free(root);
+    var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = false });
+    project.deinit();
+    const session = try ops_mod.Session.open(allocator, std.testing.io, root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    for ([_][]const u8{ "assets/levels/one.png", "assets/hop.wav", "assets/the/folder/of/a/kit/whose/name/is/longer/than/a/row/old.png" }) |file| {
+        try session.project.writeFile(file, "a");
+    }
+    try session.project.writeFile("scripts/a.lua", "\nload(\"assets/levels/\" .. name)\nplay(\"assets/hop.wav\")\n");
+
+    var run = try ui_dump.Run.open(allocator, session, .preview, 1, .rest);
+    defer run.deinit();
+    run.scene.preview.openAssets("");
+    try run.settle(ui_dump.Run.settle_frames);
+    var dump = try ui_dump.captureUi(allocator, &run.harness, run.scene, .{ .pane = .shell, .scale = 1 });
+    defer dump.deinit();
+    for ([_][]const u8{
+        "levels \u{b7} 1 B \u{b7} may be used \u{b7} scripts/a.lua:2",
+        " \u{b7} 1 user \u{b7} scripts/a.lua:3",
+        "the/folder/of/a/kit/whose/name/is/longer/than/a/row \u{b7} 1 B \u{b7} unused",
+    }) |detail| {
+        errdefer std.debug.print("no row says \"{s}\"\n", .{detail});
+        const found = for (dump.frame.widgets) |*widget| {
+            if (std.mem.endsWith(u8, widget.text, detail)) break true;
+        } else false;
+        try std.testing.expect(found);
+    }
+}
+
+/// A project with a sound in it that nothing plays, added since its last version.
+const Unused = struct {
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    session: *Session,
+
+    const sound = "assets/sounds/hum.wav";
+    const bytes = "RIFF, more or less";
+
+    fn init(git: bool) !Unused {
+        const allocator = std.testing.allocator;
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+        defer allocator.free(dir);
+        const root = try std.fs.path.join(allocator, &.{ dir, "proj" });
+        errdefer allocator.free(root);
+        var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = git });
+        project.deinit();
+        const session = try Session.open(allocator, std.testing.io, root);
+        errdefer session.deinit();
+        try session.loadDefaultScene();
+        const self: Unused = .{ .tmp = tmp, .root = root, .session = session };
+        try self.tmp.dir.createDirPath(std.testing.io, "proj/assets/sounds");
+        try self.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "proj/" ++ sound, .data = bytes });
+        return self;
+    }
+
+    fn deinit(self: *Unused) void {
+        self.session.deinit();
+        std.testing.allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    fn has(self: *const Unused) bool {
+        self.tmp.dir.access(std.testing.io, "proj/" ++ sound, .{}) catch return false;
+        return true;
+    }
+};
+
+test "the question before Delete unused is read to its end" {
+    const allocator = std.testing.allocator;
+    var project: Unused = try .init(false);
+    defer project.deinit();
+    try project.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "proj/assets/sounds/rain.wav", .data = Unused.bytes });
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var run = try ui_dump.Run.open(allocator, project.session, .preview, scale, .rest);
+        defer run.deinit();
+        run.scene.preview.openAssets("");
+        run.scene.preview.assets.confirming = true;
+        try run.settle(ui_dump.Run.settle_frames);
+        const window = run.harness.window();
+        const question = window.tags.get(assets_sheet.question_tag) orelse return error.NoQuestion;
+        const asked = window.min_sizes.get(question.id) orelse return error.NoSize;
+        try std.testing.expect(asked.w <= question.rect.w / scale);
+    }
+}
+
+test "Delete unused saves a version first: a file that was in none is brought back by Undo" {
+    const allocator = std.testing.allocator;
+    if (try program_path.find(allocator, std.testing.io, "git")) |git| allocator.free(git) else return error.SkipZigTest;
+    var project: Unused = try .init(true);
+    defer project.deinit();
+    var sheet: assets_sheet.AssetsSheet = .{};
+    defer sheet.deinit();
+    sheet.show(project.session, allocator, "unused");
+    try std.testing.expectEqual(1, sheet.deleteUnused(project.session, allocator));
+    try std.testing.expect(!project.has());
+    // What the pane does with it.
+    preview_pane.commitDirectEdit(project.session, allocator, "Deleted 1 unused asset(s)");
+
+    const undone = try project.session.undoLastCheckpoint(allocator);
+    defer Session.freeUndoResult(allocator, undone);
+    try std.testing.expectEqualStrings("Deleted 1 unused asset(s)", undone.caption());
+    const back = try project.tmp.dir.readFileAlloc(std.testing.io, "proj/" ++ Unused.sound, allocator, .limited(1024));
+    defer allocator.free(back);
+    try std.testing.expectEqualStrings(Unused.bytes, back);
+}
+
+test "Delete unused keeps a file that git ignores: Undo could not bring it back" {
+    const allocator = std.testing.allocator;
+    if (try program_path.find(allocator, std.testing.io, "git")) |git| allocator.free(git) else return error.SkipZigTest;
+    var project: Unused = try .init(true);
+    defer project.deinit();
+    const dir = project.tmp.dir;
+    // The big files a picture is painted in, which many keep out of git.
+    const painting = "proj/assets/source/hero.psd";
+    try dir.createDirPath(std.testing.io, "proj/assets/source");
+    try dir.writeFile(std.testing.io, .{ .sub_path = painting, .data = Unused.bytes });
+    const lines = try dir.readFileAlloc(std.testing.io, "proj/.gitignore", allocator, .limited(4096));
+    defer allocator.free(lines);
+    const longer = try std.mem.concat(allocator, u8, &.{ lines, "\n*.psd\n" });
+    defer allocator.free(longer);
+    try dir.writeFile(std.testing.io, .{ .sub_path = "proj/.gitignore", .data = longer });
+
+    var sheet: assets_sheet.AssetsSheet = .{};
+    defer sheet.deinit();
+    sheet.show(project.session, allocator, "unused");
+    const deleted = sheet.deleteUnused(project.session, allocator);
+    dir.access(std.testing.io, painting, .{}) catch return error.GoneForGood;
+    try std.testing.expectEqual(1, deleted);
+    try std.testing.expect(!project.has());
+    try std.testing.expectEqualStrings("Deleted 1; kept 1 that Undo could not bring back", sheet.notice_text());
+}
+
+test "Delete unused keeps the files of a repository inside the project's" {
+    const allocator = std.testing.allocator;
+    if (try program_path.find(allocator, std.testing.io, "git")) |git| allocator.free(git) else return error.SkipZigTest;
+    var project: Unused = try .init(true);
+    defer project.deinit();
+    const dir = project.tmp.dir;
+    const kit = "proj/assets/kit/";
+    try dir.createDirPath(std.testing.io, kit);
+    try dir.writeFile(std.testing.io, .{ .sub_path = kit ++ "rain.wav", .data = Unused.bytes });
+    const root = try std.fs.path.join(allocator, &.{ project.root, "assets", "kit" });
+    defer allocator.free(root);
+    var repository: git_mod.Runner = .{ .io = std.testing.io, .root = root };
+    for ([_][]const []const u8{ &.{ "init", "-q" }, &.{ "add", "-A" }, &.{ "commit", "-q", "-m", "a kit" } }) |args| {
+        try std.testing.expect(try repository.succeeds(allocator, args));
+    }
+
+    var sheet: assets_sheet.AssetsSheet = .{};
+    defer sheet.deinit();
+    sheet.show(project.session, allocator, "unused");
+    const deleted = sheet.deleteUnused(project.session, allocator);
+    // Its history too: `HEAD` is a file nothing points at.
+    for ([_][]const u8{ kit ++ "rain.wav", kit ++ ".git/HEAD" }) |path| {
+        dir.access(std.testing.io, path, .{}) catch return error.GoneForGood;
+    }
+    try std.testing.expectEqual(1, deleted);
+    try std.testing.expect(!project.has());
+}
+
+test "Delete unused deletes nothing where no version can be saved" {
+    const allocator = std.testing.allocator;
+    var project: Unused = try .init(false);
+    defer project.deinit();
+    var sheet: assets_sheet.AssetsSheet = .{};
+    defer sheet.deinit();
+    sheet.show(project.session, allocator, "unused");
+    try std.testing.expectEqual(0, sheet.deleteUnused(project.session, allocator));
+    try std.testing.expect(project.has());
+    try std.testing.expectEqualStrings("Nothing was deleted: no version could be saved first", sheet.notice_text());
+}
+
 test "Re-import is exactly what a hot reload does: the mixer rebuilds a sound playing the file too" {
     const allocator = std.testing.allocator;
-    const ops_mod = @import("../ops/ops.zig");
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;

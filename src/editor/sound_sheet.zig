@@ -23,6 +23,9 @@ const Allocator = std.mem.Allocator;
 
 /// The sheet's tag (tests and the UI dump find it by this).
 pub const sheet_tag = "sound-sheet";
+/// The settings between the switch and the buttons, whose height the sheet
+/// takes (`preview_pane.fittedSheetRect`).
+pub const list_tag = "sounds.list";
 pub const play_tag = "sounds.play";
 pub const save_tag = "sounds.save";
 pub const status_tag = "sounds.status";
@@ -108,6 +111,8 @@ pub const SoundSheet = struct {
     status_len: usize = 0,
     /// Whether that answer was a refusal.
     refused: bool = false,
+    /// It was not drawn yet, and has to be seen.
+    unread: bool = false,
 
     /// Open it (where it was left, or a jump the first time).
     pub fn show(self: *SoundSheet) void {
@@ -195,13 +200,17 @@ pub const SoundSheet = struct {
                 .sound => self.say(false, "Playing: {d:.2} s, peak {d:.2}.", .{ made.seconds, made.peak }),
                 .music => self.say(false, "Playing: {s}, {d:.0} bpm, {s} ({d:.1} s).", .{ made.key, made.tempo, made.chords, made.seconds }),
             }
+            // It is heard: the list stays at the slider it is tuned with.
+            self.unread = false;
             return;
         }
         self.say(false, "Saved {s}{s}: {d:.2} s. Undo takes it back.", .{ made.path, if (made.remade) " again" else "", made.seconds });
     }
 
-    fn say(self: *SoundSheet, refused: bool, comptime format: []const u8, arguments: anytype) void {
+    /// What Play or Save answers with.
+    pub fn say(self: *SoundSheet, refused: bool, comptime format: []const u8, arguments: anytype) void {
         self.refused = refused;
+        self.unread = true;
         const written = std.fmt.bufPrint(&self.status, format, arguments) catch {
             // Too long for the line: what fitted, and an ellipsis.
             @memcpy(self.status[self.status.len - 3 ..], "...");
@@ -218,14 +227,16 @@ pub const SoundSheet = struct {
 
     pub fn draw(self: *SoundSheet, session: *Session, allocator: Allocator, scene: ds.GlassSceneHandle, rect: dvui.Rect) Outcome {
         const theme = ds.tokens.current;
-        var sheet = ds.glass(@src()).rect(rect).scene(scene).tag(sheet_tag).padding(layout.snap(theme.space_lg)).gap(0).radius(theme.radius_lg).draw();
+        // Out of sight, where it is measured first (`fittedSheetRect`), it has all the room it wants.
+        const small = (rect.h < low_sheet and rect.y >= 0) or rect.w < narrow_sheet;
+        var sheet = ds.glass(@src()).rect(rect).scene(scene).tag(sheet_tag).padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
         defer sheet.deinit();
         chrome.focusGlassOnPress(sheet);
         // ⚠ **Every section in a box of its own**: `ui_lint.column` measures
         // stacked sibling rows of one container as a form, and the header, the
-        // mode switch, the status line and the footer are not one.
+        // mode switch and the footer are not one.
         {
-            var section = sectionBox(@src(), 0);
+            var section = sectionBox(@src(), 0, 0);
             defer section.deinit();
             var header = rowBox(@src(), 0);
             defer header.deinit();
@@ -233,42 +244,35 @@ pub const SoundSheet = struct {
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_sounds", ds.icons.x).variant(.ghost).draw()) return .close;
         }
+        if (!small) self.drawModes();
         {
-            var section = sectionBox(@src(), 1);
-            defer section.deinit();
-            var row = rowBox(@src(), 1);
-            defer row.deinit();
-            inline for (.{ Mode.sound, Mode.music }, 0..) |mode, index| {
-                const mode_name = if (mode == .sound) "Sound effect" else "Music loop";
-                if (chip(index, mode_name, "sounds.mode." ++ @tagName(mode), self.mode == mode, 132)) self.mode = mode;
-            }
-        }
-        {
-            const fixed = 2 * layout.snap(theme.space_lg) + 4 * layout.snap(layout.control_height) + layout.snap(layout.control_height);
-            const height = layout.snapDown(@max(80, rect.h - fixed));
-            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height } });
+            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport } });
             defer viewport.deinit();
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
+            if (small and self.unread) scroll.sa.si.scrollToOffset(.vertical, 0);
+            self.unread = false;
+            var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{ .tag = list_tag, .expand = .horizontal });
+            defer list.deinit();
+            if (small) {
+                if (self.status_len > 0) self.drawWords(self.statusText(), 0);
+                self.drawModes();
+            }
             switch (self.mode) {
                 .sound => self.drawSound(),
                 .music => self.drawMusic(),
             }
         }
-        dvui.labelNoFmt(@src(), if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.", .{}, .{
-            .tag = status_tag,
-            .expand = .horizontal,
-            .font = ds.font(theme.font_size_md),
-            .color_text = .{ .color = if (self.refused) theme.destructive else chrome.onGlass(.weak) },
-            .min_size_content = .{ .w = 0, .h = layout.snap(layout.control_height) },
-        });
         {
-            var section = sectionBox(@src(), 2);
+            var section = sectionBox(@src(), 2, layout.text_inset);
             defer section.deinit();
-            var footer = rowBox(@src(), 2);
+            // As tall as a control, or as what it says on more than one line.
+            var footer = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = layout.snap(layout.control_height) } });
             defer footer.deinit();
             if (ds.button(@src(), "Play").tag(play_tag).variant(.outlined).size(.sm).draw()) self.run(session, allocator, true);
             if (ds.button(@src(), "Save").tag(save_tag).variant(.filled).size(.sm).draw()) self.run(session, allocator, false);
+            // Beside them, not in a row of its own: that room is a slider's.
+            if (!small) self.drawWords(if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.", 0.5);
         }
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
@@ -280,10 +284,33 @@ pub const SoundSheet = struct {
         return .none;
     }
 
+    fn drawModes(self: *SoundSheet) void {
+        var section = sectionBox(@src(), 1, layout.text_inset);
+        defer section.deinit();
+        var row = rowBox(@src(), 1);
+        defer row.deinit();
+        inline for (.{ Mode.sound, Mode.music }, 0..) |mode, index| {
+            const mode_name = if (mode == .sound) "Sound effect" else "Music loop";
+            if (chip(index, mode_name, "sounds.mode." ++ @tagName(mode), self.mode == mode, 132)) self.mode = mode;
+        }
+    }
+
+    /// What Play or Save answered, or what they do. In the list `gravity_y` is 0: anything
+    /// between 0 and 1 lays the words over the middle of it.
+    fn drawWords(self: *const SoundSheet, text: []const u8, gravity_y: f32) void {
+        const theme = ds.tokens.current;
+        chrome.words(@src(), text, .{
+            .tag = status_tag,
+            .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(layout.text_inset) },
+            .gravity_y = gravity_y,
+            .font = ds.font(theme.font_size_md),
+            .color_text = .{ .color = if (self.refused) theme.destructive else chrome.onGlass(.weak) },
+        });
+    }
+
     fn drawSound(self: *SoundSheet) void {
-        caption(@src(), 0, "Preset");
         {
-            var flow = ChipFlow.begin(@src(), 10, null, chipWidth(comptime enumNames(sfx.Preset), 72));
+            var flow = ChipFlow.begin(@src(), 10, "Preset", chipWidth(comptime enumNames(sfx.Preset), 72));
             defer flow.end();
             for (std.enums.values(sfx.Preset), 0..) |which, index| {
                 if (flow.add(index, @tagName(which), preset_tags[index], self.preset == which)) self.choosePreset(which);
@@ -297,6 +324,9 @@ pub const SoundSheet = struct {
             }
         }
         self.variationRow(self.seed, .sound);
+        // A section of their own: a thin track needs no more room round it.
+        var sliders = sectionBox(@src(), 4, 0);
+        defer sliders.deinit();
         inline for (knobs, 0..) |knob, index| {
             var fraction = fractionOf(knob, @field(self.params, knob.field));
             if (sliderRow(index, knob.label, "sounds.knob." ++ knob.field, &fraction, @field(self.params, knob.field), knob.unit)) {
@@ -306,9 +336,8 @@ pub const SoundSheet = struct {
     }
 
     fn drawMusic(self: *SoundSheet) void {
-        caption(@src(), 1, "Mood");
         {
-            var flow = ChipFlow.begin(@src(), 11, null, chipWidth(comptime enumNames(music.Mood), 104));
+            var flow = ChipFlow.begin(@src(), 11, "Mood", chipWidth(comptime enumNames(music.Mood), 104));
             defer flow.end();
             for (std.enums.values(music.Mood), 0..) |mood, index| {
                 if (flow.add(index, @tagName(mood), mood_tags[index], self.track.mood == mood)) self.chooseMood(mood);
@@ -359,9 +388,15 @@ pub const SoundSheet = struct {
     }
 };
 
+/// A sheet lower or narrower than these keeps its title and its two buttons, and scrolls the rest:
+/// what Play or Save answered, which stands first there, and the two sides of the sheet.
+const low_sheet: f32 = 300;
+const narrow_sheet: f32 = 420;
+
 /// A section: one child box per non-table part of the sheet.
-fn sectionBox(src: std.builtin.SourceLocation, index: usize) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .vertical }, .{ .id_extra = index, .expand = .horizontal });
+/// `inset` is `layout.text_inset` for a section that starts with a button.
+fn sectionBox(src: std.builtin.SourceLocation, index: usize, inset: f32) *dvui.BoxWidget {
+    return dvui.box(src, .{ .dir = .vertical }, .{ .id_extra = index, .expand = .horizontal, .padding = .{ .x = layout.snap(inset) } });
 }
 
 fn rowBox(src: std.builtin.SourceLocation, index: usize) *dvui.BoxWidget {
@@ -376,22 +411,16 @@ fn label(src: std.builtin.SourceLocation, index: usize, text: []const u8) void {
     dvui.labelNoFmt(src, text, .{}, .{ .id_extra = index, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .gravity_y = 0.5, .min_size_content = .{ .w = label_column, .h = 0 }, .max_size_content = .{ .w = label_column, .h = dvui.max_float_safe } });
 }
 
-fn caption(src: std.builtin.SourceLocation, index: usize, text: []const u8) void {
-    const theme = ds.tokens.current;
-    dvui.labelNoFmt(src, text, .{}, .{ .id_extra = index, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) }, .min_size_content = .{ .w = 0, .h = layout.snap(24) } });
-}
-
 /// **Choice chips, as many to a row as the room holds**, each `width` wide,
-/// the rows stacked like the old fixed grid's; with a label, the label's
-/// column first and every row of chips beside it. The rows of six presets,
-/// four moods and the wave and instrument lines were fixed counts of fixed
-/// widths: once the type scale landed their captions were cut with "…"
+/// the label's column first and every row of chips beside it. The rows of six
+/// presets, four moods and the wave and instrument lines were fixed counts of
+/// fixed widths: once the type scale landed their captions were cut with "…"
 /// ("powerup", "arpeggio"), and a wider chip in a fixed count runs off a
 /// sheet at 150 % (`ui_lint.wordsCut`, the type-scale sweep). How many fit is
 /// read off the group's width in the previous frame, the way dvui lays out
 /// (and the welcome sheet's gallery counts its columns).
 const ChipFlow = struct {
-    line: ?*dvui.BoxWidget,
+    line: *dvui.BoxWidget,
     area: *dvui.BoxWidget,
     row: ?*dvui.BoxWidget = null,
     width: f32,
@@ -399,11 +428,10 @@ const ChipFlow = struct {
     in_row: usize = 0,
     rows: usize = 0,
 
-    fn begin(src: std.builtin.SourceLocation, id: usize, label_text: ?[]const u8, width: f32) ChipFlow {
+    fn begin(src: std.builtin.SourceLocation, id: usize, text: []const u8, width: f32) ChipFlow {
         const theme = ds.tokens.current;
-        var line: ?*dvui.BoxWidget = null;
-        if (label_text) |text| {
-            line = dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .id_extra = id, .expand = .horizontal });
+        const line = dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .id_extra = id, .expand = .horizontal });
+        {
             // The label stands beside the FIRST row, centred on it: a column
             // as tall as every row (so it fills the line, which keeps it
             // out of `row_centre`'s question when the chips take two rows),
@@ -415,7 +443,7 @@ const ChipFlow = struct {
             cell.deinit();
             column.deinit();
         }
-        const area = dvui.box(src, .{ .dir = .vertical }, .{ .id_extra = id, .expand = .horizontal });
+        const area = dvui.box(src, .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{ .id_extra = id, .expand = .horizontal });
         return .{ .line = line, .area = area, .width = width, .per_row = chipsPerRow(area.data().contentRect().w, width) };
     }
 
@@ -437,7 +465,7 @@ const ChipFlow = struct {
     fn end(self: *ChipFlow) void {
         if (self.row) |row| row.deinit();
         self.area.deinit();
-        if (self.line) |line| line.deinit();
+        self.line.deinit();
     }
 };
 

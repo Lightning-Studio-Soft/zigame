@@ -10,9 +10,9 @@ the reference for the code that is there.
 the editor preview, `zigame screenshot`, `zigame run` and the MCP `screenshot` tool all go
 through it, so what the agent renders is what the human sees.
 
-0. **Compose world matrices.** `scene/world_matrices.zig` turns every entity's *local*
-   `Transform` into its world matrix, parent-first, once — before any step below reads a
-   position ("Hierarchy", next section). An unchanged scene costs one comparison.
+0. **Compose world matrices.** `scene/world_matrices.zig` turns the *local* `Transform` of
+   every entity that moved into its world matrix, parent-first, once — before any step below
+   reads a position ("Hierarchy", next section). An unchanged scene costs one comparison.
 1. **Collect lights.** Every entity with a `Light` becomes a `DirectionalLight` /
    `PointLight` / `SpotLight` (`scene/light/`), which flatten to `GpuLight` (64 bytes). A
    scene with no light gets a default sun so it is not black. A light that is switched off
@@ -27,17 +27,32 @@ through it, so what the agent renders is what the human sees.
 3. **Build the shadow frame.** `gpu/shadow_system.zig` fits the sun's cascade to this
    camera and picks which point lights get a cubemap and which spots a map (below).
 4. **Collect instances.** Every visible `MeshRenderer` becomes one `InstanceData`
-   (160 bytes: model matrix, normal matrix + PBR params, albedo + alpha, render flags,
-   emissive + normal-map scale) and one `DrawCommand` — folding in the entity's optional
-   `Material` component first (see "Materials" below). One the camera cannot see is
-   dropped first, or kept for the shadow passes alone ("Culling" below).
-5. **Render** (`gpu/forward_pipeline.zig`): the sun's depth pass, then a depth pass per
+   (176 bytes: model matrix, normal matrix + PBR params, albedo + alpha, render flags,
+   emissive + normal-map scale, UV scale + offset) and one `DrawCommand` — folding in the
+   entity's optional `Material` component first (see "Materials" below). One the camera cannot
+   see is dropped first, or kept for the shadow passes alone ("Culling" below), before its
+   pose is made ("Unseen characters"). What did not change since the last frame is not
+   collected again ("Kept draws").
+5. **Lay the draws out** (`gpu/world_hiding.zig`): the GPU puts the kept instances side by side
+   where every pass reads them. Where it pays, the few meshes that cover the most of the
+   picture are drawn first, depth only, and what is behind them is left out ("What hides
+   what").
+6. **Render** (`gpu/forward_pipeline.zig`): the sun's depth pass, then a depth pass per
    cubemap face of each budgeted point light and one per budgeted spot, then the main pass
    into an RGBA8 target — the opaque draws — then the decals onto that depth ("Decals"),
    then the sorted translucent ones in a pass of their own, with any particle emitter behind
    a pane drawn in its place ("Transparency"). The PBR shader tone-maps (ACES)
    and gamma-encodes (skipped for `unlit` surfaces), so the target holds display-referred
    values — what dvui wants and what a PNG expects.
+
+**What the player chose for their own eyes** (docs/CONTROLS.md) is read from the world's
+`viewer` (`ecs/viewer.zig`: `shake`, `flash`, `text`), which is no component: never saved,
+sent or in a digest. `shake` is the share of a camera's shake that is shown, `flash` the share
+of a hit's flash and of an impact frame, `text` how much larger every `Label` is. A change of
+colours comes last, after the screens (`gpu/color_pass.zig`, from the end of
+`gpu/screen_overlay.draw`): one pass over the finished picture, one matrix in linear light.
+With every option at its default that pass does not exist and the bytes are the same. It is for
+a window: a picture that is kept (`drawKept`: a screenshot, a capture, a video) never has it.
 
 Bind group 0 is the scene (uniforms, lights, cluster buffers, shadow uniforms, the sun
 and point shadow maps, the comparison sampler, the `Environment`'s uniforms, three maps and
@@ -56,7 +71,7 @@ release of those kinds under `src/gpu/` goes through it (`pipeline_share.renderP
 `releaseRenderPipeline`, …); a caller owns one reference, as from wgpu.
 
 - **Only `headless.sharedDevice` opts in**, so tests share; a window or `zigame screenshot`
-  makes plain objects, as before.
+  makes plain objects, as before, and several threads can at once.
 - **Same means every field**, labels included, with each module or layout in it one the
   share made. A chained extension or a handle made elsewhere is made as asked, not kept.
 - **Errors are not kept:** a description wgpu refuses is made again outside the share's
@@ -383,10 +398,10 @@ door instead — `world_matrices.worldOf(world, entity)` / `transformOf` / `posi
 because they ask about one or two entities, not all of them, and an entity with no parent
 costs exactly one `toMat4` there, the same work the code did before any of this existed.
 
-**The pass.** `WorldMatrices.update(world)` fills a flat array indexed by entity id, in
-parent-first order, with no recursion and no depth limit: every entity is pushed onto one
-ancestor stack exactly once across the sweep, so a 5,000-long chain costs 5,000 matrix
-multiplies rather than 5,000 × depth. `worldOf(entity)` is then an array read. An entity
+**The pass.** `WorldMatrices.update(world)` keeps a flat array indexed by entity id and
+composes what moved, and what hangs from it, in parent-first order, with no recursion and no
+depth limit: every entity is pushed onto one ancestor stack at most once across the sweep, so
+a 5,000-long chain costs 5,000 matrix multiplies rather than 5,000 × depth. `worldOf(entity)` is then an array read. An entity
 with no `Transform` still takes part — it inherits its parent's frame and passes it down.
 
 **The generation rule, in two steps.**
@@ -395,29 +410,33 @@ with no `Transform` still takes part — it inherits its parent's frame and pass
    an entity created or destroyed, a component set, added or removed, a name, a parent, a
    sibling order — and by every call that hands out write access (`getComponentMut`,
    `getComponentByMetaMut`, `ensureStore`), and by no read. `update` remembers the revision
-   it last snapshotted at; while the world's is unchanged it returns at once. Revisions are
+   it last looked at; while the world's is unchanged it returns at once. Revisions are
    **unique across worlds** (each `World.init` starts at a fresh `2^40` boundary), so a
    renderer handed another Session's world always looks. `ecs/world_revision_tests.zig`
    runs every `*World` method and asserts it bumps, every `*const World` method and asserts
    it does not, and fails to COMPILE when a method is added to neither table.
-2. **The snapshot, when something wrote.** A write is not always a move (a name, a script's
-   health), so `update` then snapshots every entity's local transform and parent id into a
-   padding-free `extern struct` array and compares the whole thing against the previous one
-   with **one `std.mem.eql`**. Equal means nothing that could move anything moved: no matrix
-   is recomputed and `revision` does not change, so a consumer that caches derived work (a
-   tilemap's built cell list) keeps it. Byte equality is also the right comparison for a NaN
-   transform — identical bits read as unchanged, where `std.meta.eql` would report "changed"
-   every frame forever.
+2. **The rows that were written, when something wrote.** The world names them
+   (`World.changesSince`, docs/ARCHITECTURE.md → "The ECS and the Component Registry"). A
+   write is not always a move (a name, a pointer asked for and not used), so `update` puts
+   each one's local transform and parent id into a padding-free `extern struct` row and
+   compares it with the row its matrix came from. All equal: no matrix is recomputed and
+   `revision` does not change, so a consumer that caches derived work (a tilemap's built cell
+   list) keeps it. One that differs is composed again **with everything that hangs from it,
+   and nothing else is**: a matrix comes out of its row and its parent's matrix alone, so the
+   ones that stand are to the bit what composing the whole world would give
+   (`world_matrices_tests.zig` holds a long random run to that). A cleared or restored world,
+   or another one, has every row compared. Byte equality is also the right comparison for a
+   NaN transform — identical bits read as unchanged, where `std.meta.eql` would report
+   "changed" every frame forever.
 
-Measured at 5,000 entities (500 parents of 9) in a Debug build on a test machine: **2.3
-ms** for a frame that moved something (snapshot + recompute), **1.3 ms** for one that wrote
-without moving anything (the snapshot), and **0.3 µs** for one nothing wrote to — which was
-the 1.3 ms snapshot before the revision existed, on every idle editor frame. The arrays are
-sized by `World.idLimit()`, one past the highest alive id, which `World` keeps without a
-scan (it trims trailing dead ids off its liveness array). The snapshot is filled from the
-`Transform` store's and the parent store's dense arrays rather than `getComponent`/
-`getParent` per entity, because those are a hash lookup each and that version cost 6.0 / 4.5
-ms.
+**Who moved** is an answer of its own: `WorldMatrices.movedSince(revision)` names the entities
+whose matrix changed since the pass stood at `revision`, by themselves or by something they
+hang from, and the ones that are gone.
+
+Measured in ReleaseFast on a test machine, 500 scripted things moving among still ones, drawn
+between two steps: 21 µs a frame with 10,000 still (640 µs when every row was compared and every
+matrix composed), 22 µs with 100,000 (6.2 ms). Where all 100,000 move it is no gain: 4.5 ms (3.2),
+since each is looked up by itself. The writer's side of it is about 2 ns for each pointer handed out.
 
 > ⚠ A mutable pointer is write access **when it is handed out**: writing through one kept
 > across a frame is invisible to the revision, and so is a write straight into the public
@@ -427,7 +446,8 @@ ms.
 queues them, sorts them by what the GPU has to switch between — the material's bind group,
 the mesh's buffers, the alpha cutoff, the shadow and double-sided flags — and every run of
 equals becomes ONE instanced `DrawCommand` whose instances sit contiguously in the instance
-buffer (`world_renderer.PendingOpaque`, `flushOpaque`). A preset colour (`blue`, `#rrggbb`)
+buffer (`world_renderer.PendingOpaque`, `flushOpaque`); what is kept from the frame before is put
+in the same batches and the same order ("Kept draws"). A preset colour (`blue`, `#rrggbb`)
 is per-INSTANCE data, not a bind group, so ten thousand cubes in six colours are one draw; a
 texture or a material file's maps is a bind group of its own, and so a run of its own. The
 batches are drawn **front to back**, each by its nearest member, and so are the instances in
@@ -441,9 +461,9 @@ tie (a cube's bottom on the ground) in whichever order wgpu happened to allocate
 moved a pixel of the editor's live-preview fixture when unrelated code allocated a few more
 buffers (`batching_tests.zig`); translucent draws are sorted back to
 front and merged where neighbours match ("Transparency"), and skinned draws keep their own
-joint offsets. Measured on the scale scene
-(10,500 meshes, docs/TESTING.md → "Targets"): 10,500 draw calls → 2, and the 1080p render
-from 11.2 ms to the figure in that table. `batching_tests.zig` holds 300 interleaved cubes
+joint offsets. On the scale scene
+(10,500 meshes, docs/TESTING.md → "Targets") 10,500 draw calls became 2.
+`batching_tests.zig` holds 300 interleaved cubes
 to one draw with every triangle and every instance's colour, and a cube that casts no
 shadow to a draw of its own; `draw_order_tests.zig` holds six walls in front of each other to
 one shaded pixel for each of the screen's, and two overlapping 2D tiles to the world's order.
@@ -529,7 +549,9 @@ each entity's local `Transform` and parent from the START of every step and from
 then draws every entity that moved at `before + alpha × (after − before)`, where `alpha` is
 how much of the NEXT step real time has already paid for (`Session.steps_owed`, or the game
 window's own accumulator over the step): the picture is one step (16.7 ms) behind the
-simulation, always by the same amount, so motion is as even as the clock.
+simulation, always by the same amount, so motion is as even as the clock. The record costs a
+step what the step wrote, not what the scene holds ("The generation rule" above): 12 µs with 500
+things moving among 100,000 still ones, 3 ms when both ends were whole snapshots.
 
 | Drawn between the steps | How |
 | --- | --- |
@@ -670,6 +692,101 @@ editor). The browser game never calls it — its start-up waits on every compile
 effects") — and neither does `WorldRenderer.init`, so a headless renderer still builds only
 what it draws (`standalone_surface_tests.zig` holds both).
 
+**Surfaces with depth, detail or wear, lit decals, and what a decal or a reflection asks of a
+surface** have pipelines of their own, too many to make them all: one for each mix of parts and each
+kind of mesh. Where the driver has none of them kept, one takes up to half a second. The first frame
+that showed a wear took 624 ms on an Apple M5, the first with depth 555 ms, the first lit decal
+479 ms (1.2, 1.1 and 0.5 s of processor time on a Radeon 8060S). In a live window no frame waits for
+one:
+
+- **What a scene is drawn through is made before its first frame** (`WorldRenderer.warmScene`,
+  `gpu/world_warmup.zig`): for all it holds, shown or not, for the prefabs its spawners and the
+  fields of its scripts name, and for every camera and probe in it. The game window waits for that
+  with every scene it loads, the editor with the first of a project. Nothing is loaded for it but
+  material files, a few lines each: on the spot where the scene is waited for, beside the frames
+  where it is not. A model that is not there yet is left out, since its file says how it is drawn,
+  and the scene is gone over once more when all it shows is loaded. Where it has as many draws as
+  the GPU lays out, or as many triangles as hiding is tried with ("Kept draws"), what does that is
+  made too: a game that begins facing a wall turns to all of it without a stop. What draws the kept
+  shadow maps is made for every scene.
+- **What comes later is made beside the frames** (`gpu/pipeline_builder.zig`), on worker threads: a
+  bullet hole's first decal from a script, snow switched on. Until it is there a surface is drawn as
+  if it had no depth, detail or wear, an unlit decal as before, and a lit one not at all.
+- **A picture that is read back waits** for everything it needs: a screenshot, a thumbnail, a
+  capture, a replay's, a test's. None of them depends on how fast a driver is. A reflection probe
+  takes its picture again when something was missing from it ("Reflection probes").
+
+`first_use_render_tests.zig` counts the render pipelines the frame's own thread asks for once a scene
+is warm, and in a scene of many things the compute pipelines too: none. Still made by the frame that
+first draws them: the layers of a material ("Surface layers"), a terrain's shape and its ground
+materials, a shader of a game's own, a model's second UV layout or occlusion picture, a material's
+own occlusion picture in a scene the editor opens later, and the passes of the screen's effects, for
+the first camera that has one. The browser game has no threads and makes everything as it first draws
+it; its `createRenderPipelineAsync` is not used.
+
+## Kept draws
+
+**A frame pays for what changed, not for what is there.** A mesh that stands still is drawn with
+the same instance, in the same batch, from the same box as in the frame before. So each draw of a
+`MeshRenderer` is worked out once, by the code that collects it for one frame, and kept as a row of
+flat arrays (`gpu/kept_draws.zig`); a frame makes again the rows whose entity changed, and picks
+the rows that are seen. The picture is the one collected anew, byte for byte:
+`WorldRenderer.keep_draws = false` draws that one, and the tests hold every frame to it. What it
+costs is memory: 1.0 to 1.4 KB for each object that is drawn (a street of 100,000: 186 → about 300
+MB for the whole program), and it doesn't grow while the scene stays the same.
+
+**What makes a row again** (`gpu/world_kept.zig`), each told by a record that is kept anyway:
+
+| what | known by |
+| --- | --- |
+| `MeshRenderer`, `Material`, `Lod`, `Outline`, `FaceShading` or `Morph` written, added or removed | `World.changesSince` (docs/ARCHITECTURE.md → "The ECS and the Component Registry") |
+| `SurfaceWear`, its own or that of one it hangs from | `World.changesSince`, and `entityChangesSince` for who hangs from whom |
+| the entity moved, or one it hangs from | `WorldMatrices.movedSince`; only the row's instance and box are made again, and all of it where its maps or its wear go with it |
+| the world's origin moved, with maps or wear laid out in the world | the `FloatingOrigin`; every row is made again |
+| it began or stopped being animated, or flashing | `changesSince`, and only when the answer is another: those components are written every tick |
+| the camera's distance, for a `Lod` and for detail levels | looked at every frame |
+| the reflection probe it stands in | the probes' boxes |
+| a model, picture or material file that loaded or was edited, another project | the asset cache's `generation`; every row is made again |
+| a texture got or gave back mip levels (docs/ASSETS.md → "Streamed textures") | its own count; no row is made again, the batches that show it get their bind group of now |
+
+**What is collected for every frame, as ever:** a mesh that changes by itself (posed or morphed,
+flashing, fading for the camera or from one detail level to the next, one with an active `FaceShading`
+or an `Outline` that has a width, a model still loading), and what the renderer builds itself:
+terrain, water, cloth, streamed chunks, mesh particles and crowds. They are sorted in among the kept
+ones, so a crate that flashes stays in its batch. What grows on the ground is kept in a table of its
+own ("What grows on the ground").
+
+**The frame.** The boxes are looked at eight at a time, on the job pool from 16,384 on: in view, wanted
+for a shadow alone, or neither, and how far away. What is picked is put in the order `flushOpaque`
+gives. From 1,024 picks on the GPU puts the instances side by side (`gpu/kept_gather.zig`): it holds
+every row, only the changed ones are written there, a pick is four bytes, and a compute pass copies
+each picked instance into the vertex buffer that every pass draws from. So no pass and no pipeline
+knows of any of this, and nothing in it needs more than WebGPU promises everywhere. For fewer picks,
+or past the 762,600 instances one storage buffer holds, the CPU copies them.
+
+**When nothing is kept.** The table is made in a frame that follows another of the same world with
+the same assets. A picture taken of another project, a game that restores its world every frame and
+a level still loading are drawn as ever (`Keeping.patient`).
+
+**What it can tell.** A row says whether it was written since the last frame, so the motion vectors
+("Post-processing" → "Motion vectors") ask no other where it was; for draws the GPU lays out the CPU
+lists what moved as it picks (`noteMovers`). `casterMark` names a moment, and
+`castersChangedSince` says which kept casters changed since, and where: none, these boxes, or all.
+One that fades is among them when it begins and when it ends, for the frame draws it meanwhile.
+
+**Measured** (the scenes of docs/TESTING.md → "Targets"; best frames): drawing 10,500 objects of which
+500 move takes the processor 0.7 ms, and 5.0 when everything is collected anew; a street of 100,000
+still ones 2.5 ms, and 44, most of it looking at boxes and picking. The gather pass is 0.04 ms for the
+one and 0.13 for the other on a Radeon 8060S.
+`kept_draws_render_tests.zig` changes every input in turn, flies through a field that changes, with motion
+vectors, TAA and reflections, and at a render scale, and holds the pictures, the lists of draws and
+of what moved, and `frameStats` to a renderer that keeps nothing; a frame before which nothing changed
+makes no row again. `kept_draws_random_tests.zig` holds them to it after whatever a fixed seed picks, in
+any order, and `kept_motion_render_tests.zig` slides one board through a street that stands still and
+holds its motion vectors to how far it went.
+
+What throws a shadow is kept too, and drawn only where something changed: "Kept shadow maps" below.
+
 ## Culling
 
 **What the camera cannot see is not drawn.** Every mesh instance, sprite and particle is
@@ -696,35 +813,34 @@ culling test compares against.
 
 **Shadows are not the camera's.** A wall behind the camera still throws its shadow in front
 of it. An opaque caster out of view is kept as a **shadow-only** draw
-(`DrawCommand.shadow_only`: the shadow passes draw it, the main pass skips it) when its box
-reaches something that receives a shadow this frame — the sun's cascade volume (the frustum
-of its light view-projection), or the sphere of a point light that owns a cube map. Past both,
-every shadow pass would have clipped it anyway, so it is culled. Measured: a wall behind the
-camera is 1 shadow-only instance and the ground in front of the camera reads 20+ luma darker
-than with the wall not casting — and pixel-equal to the unculled frame.
+(`DrawCommand.shadow_only`: the shadow passes draw it, the main pass skips it) when two things hold
+of its box (`culling.ShadowReach`, one entry a light): a map of that light has it — any cascade of the
+sun, a spot's map, the sphere of a point light that owns a cube map — and what it throws can land
+in the picture. That is the view drawn out towards the light (`culling.castersInto`), wider by what
+a lookup reads around its point: 6 texels of the map, 68 where the shadow is soft. A project's own
+shader may ask for a shadow anywhere, so every caster in a map is kept while something visible wears
+one, from its first frame on. In 36 random scenes 695 of the 4,416 casters out of view are drawn into
+a map. A wall behind the camera is 1 shadow-only instance, and the ground in front of the camera
+reads 20+ luma darker than with the wall not casting — and pixel-equal to the unculled frame.
 
-**Never culled:** a skinned draw (an animated pose can leave its bind-pose box), a mesh with no
-vertices, and anything whose box is NaN (a broken transform draws as it always did).
+**Never culled:** a posed or morphed mesh with no sure box ("Unseen characters"), a mesh with no
+vertices, and anything whose box is NaN (a broken transform draws as it always did). A mesh with an
+`Outline` is in view for as long as its line is.
 
-**Counted.** `WorldRenderer.frameStats()` carries `instances` (mesh instances the main pass
-drew) and `culled` (`meshes`, `shadow_only`, `sprites`, `particles`, `decals`, plus
+**Counted.** `WorldRenderer.frameStats()` carries `instances` (mesh instances in the
+picture) and `culled` (`meshes`, `shadow_only`, `sprites`, `particles`, `decals`, plus
 `distance` for a `Lod`'s cull distance and `occluded` for what an `Occluder` hid); `draw_calls` and
 `triangles` count only what the main pass issued. Ten cubes in front of the camera and ten
-behind: 120 triangles and 10 culled, where it was 240 before culling.
+behind: 120 triangles and 10 culled, where it was 240 before culling. What the GPU leaves out of
+them ("What hides what") is not taken off, so they are the same on every run: `hidden` has its
+instances and triangles, as last read back, a few frames late.
 
 **Cost:** one box transform (twelve multiply-adds) and at most six plane tests per instance
-on the CPU; a batched run simply holds fewer instances.
-
-Measured cost: 10,500 boxes classified in **0.03 ms** in ReleaseFast (**2.5 ms** in a Debug
-build). The whole frame of the scale scene (`zigame bench --scene scenes/scale.json --render
-1920x1080`, ReleaseFast, RTX 4080 SUPER, three runs each): render **4.4–5.0 ms** against
-**5.1–7.6 ms** on the commit before this stream. The first cut was 0.5 ms SLOWER — a hash
-lookup per entity for `Lod` and a batching sort that moved 300-byte draws; the store is now
-looked up once per frame and the sort moves keys ("Batching").
+on the CPU: 10,500 boxes in **0.03 ms** in ReleaseFast (**2.5 ms** in a Debug build). A kept draw's
+box stands in the world already, and eight are tested at once ("Kept draws").
 
 **Left:** culling small tile maps cell by cell (they are cached whole), and a `bench` line for
-the culled counts (the numbers are in `frameStats`). What a wall hides is "Occlusion culling",
-next.
+the culled counts (the numbers are in `frameStats`). What a wall hides is next.
 
 ## Occlusion culling
 
@@ -732,6 +848,11 @@ An `Occluder` component (`components/occluder.zig`, one field: `enabled`) marks 
 floor as hiding what is behind it, and what it hides is taken out of the draw lists — meshes
 (or kept for the shadow passes alone, like a caster out of view), sprites, particles and
 decals. The picture never changes: the depth test would have hidden all of it anyway.
+
+**Most scenes need none.** Meshes, what grows on the ground and crowds are hidden by whatever stands
+before them with nothing marked ("What hides what", below). A marker is worth it for what the CPU
+does: the sprites, particles and decals behind a wall are not laid out, and a character behind it is
+not posed ("Unseen characters").
 
 **Why a marker, and why only cubes and planes.** The test must be exact, and a box is exact
 only for a mesh that fills it: the `cube` primitive is its box, a `plane` its flat top. A
@@ -761,13 +882,98 @@ inside a box, a wall through the near plane, a plane seen from below and a mirro
 
 **Cost:** per occluder face turned to the camera, a pass over its screen rectangle in the
 128 × 72 buffer (four corner tests per texel); per tested draw, its rectangle's texels until the
-first uncovered one. **Left:** occluders are cubes and planes only (no glTF occluder meshes,
-no automatic choice of the biggest boxes); where two walls meet, the texels along the seam are
+first uncovered one. **Left:** occluders are cubes and planes only (no glTF occluder meshes);
+where two walls meet, the texels along the seam are
 covered by neither face wholly and stay unmarked, so a box seen exactly through a seam stays
 drawn (walls do hide together wherever each texel lies inside one face); faces crossing the near plane are skipped
-rather than clipped (a wall you stand against hides nothing); the buffer is 128 × 72 whatever
-the resolution; and there is no GPU occlusion query or hierarchical-Z path — this buffer is
-the CPU's, one frame, no latency, so nothing ever pops in late.
+rather than clipped (a wall you stand against hides nothing); and the buffer is 128 × 72 whatever
+the resolution.
+
+## What hides what
+
+**What is behind something else is not drawn, with nothing to mark** (`gpu/world_hiding.zig`). Every
+frame finds out for itself, before its first pass, so nothing pops in late, and the picture is the one
+with everything drawn, byte for byte (`WorldRenderer.hiding.mode = .never` draws that one):
+
+1. **Choose** what to hide behind (`gpu/occluder_choice.zig`): of the opaque, solid meshes in the
+   picture, those that cover the most of it for each of their triangles, 2 pixels at least. At most
+   1,024 of them, eight pictures' worth of pixels together, and an eighth of the triangles there are
+   to hide (65,536 at least, 1,048,576 at most). One that the last frames found hidden is passed over.
+2. **Draw their depth** alone, through the main pass's own matrix, a hair behind where they are: a few
+   of the depth's smallest steps, and what it changes by across one pixel.
+3. **Make the pyramid** (`gpu/depth_pyramid.zig`): the farthest depth of every 2 × 2 block, level after
+   level down to one texel.
+4. **Test** each kept instance's box against it (`shaders/depth_hidden.wgsl`): in the finest level where
+   the box spans at most 8 × 8 texels, it is hidden when its nearest corner is behind the farthest
+   depth there by more than the arithmetic can be out. A box with a corner in front of the near plane
+   is never hidden.
+5. **Gather** ("Kept draws") the seen of each draw first and in their order, and after them the hidden
+   ones that throw a shadow. The main pass asks the GPU how many are seen; the shadow passes draw all.
+
+**The main pass starts from that depth**, so a pixel behind one of those few is not shaded either.
+It is never drawn for that alone: the draws go near to far already ("Batching"), and in ten example
+games and scenes starting from a depth saved 0 to 3 % of the shaded pixels and cost 0.025 to 0.076 ms,
+more than they are worth. Drawn a hair behind, it lets the main pass's own draw of the same mesh through,
+and two surfaces at one depth settle as they always did.
+
+**Only where it pays.** Hiding costs by the picture, 0.10 ms and 0.03 ms more for each million pixels,
+and saves by the triangle, half a millisecond for each million that is not drawn (a Radeon 8060S, from
+960 × 540 to 3840 × 2160; the size the scene is drawn at, "Render scale"). So it is tried in a view with
+200,000 triangles and one more for every sixteen
+pixels (329,600 at 1080p), kept up while it hides as many, and after it hid fewer, tried again every 30
+frames. That, the choice and what the last frames hid only ever change the time a frame takes, never
+the picture. In a browser the answer is not read back: it is tried whenever there are triangles enough.
+
+| at 1080p | in view | hidden | the main pass | all passes |
+| --- | --- | --- | --- | --- |
+| a street of 100,000 objects behind its houses | 43,000 to 86,000 instances, 21 to 42 M triangles | 94 to 99.9 % of them | 6.2 → 0.2 ms | 11.0 → 5.0 ms |
+| a town in a forest | 3,567 instances, 7.8 M triangles | 3,220 of them, 7.0 M triangles | 1.9 → 0.5 ms | 3.8 → 2.4 ms |
+| what grows on hills, from a low flight between them | 41,000 instances, 6.7 M triangles | 3,900 to 5,100 of them, 1.1 to 2.0 M triangles | 3.1 → 2.5 ms | 9.7 → 9.3 ms |
+
+(The scenes of docs/TESTING.md → "Targets", with nothing hidden → with it, on a Radeon 8060S: each
+pass's best frame, and those together. Over the hills the camera flies, so those bests come from
+different places: the best whole frame there is the same with it and without, 10.4 ms, and it is the
+average that falls, by a sixth to a fifth.)
+
+**What is drawn all the same.** A hidden mesh still goes into the shadow maps, for its shadow may fall
+where the camera looks, and that is most of what is left of the street's frame. Blended and skinned
+meshes, sprites and particles are not tested, and a reflection probe's capture hides nothing. A morphed
+mesh is hidden only when the box around the shape it has now is.
+
+**Crowds** are tested against the same pyramid (docs/SCALE.md → "Occlusion"). Motion vectors are held to the
+main pass's own depth, so what is hidden there has none to draw; those of a project without a
+`rendering.resolution` block have a depth of their own, drawn through a matrix that does not shake with TAA,
+and for them the occluders are drawn once more through that one, and hidden is what both depths hide.
+`world_occlusion_render_tests.zig` looks down the street, through rooms
+of random boxes near the origin and a hundred kilometres out, past edges and cracks a fraction of a pixel
+wide and with the lens inside a wall, and holds each picture to the one with nothing hidden;
+`node tools/web/check.mjs` does so in a browser (docs/WEB.md → "The WebGPU bridge").
+
+## Unseen characters
+
+**A character nobody sees is not posed.** When no part of it can be in the picture, nor its shadow
+("Culling"), or an `Occluder` hides it, its clips are not sampled for drawing, and neither its joints
+nor its morphs nor a cloth's vertices are uploaded (`WorldRenderer.isUnseen`). The simulation never
+knows: what the game reads from a pose (attachments, hit boxes, planted feet) the Session works out as
+ever.
+
+**That takes a box that holds in every pose.** When a model loads, `assets/pose_bounds.zig` finds how far
+from its skeleton each vertex can come, whatever the file's clips do, at any time and in any blend, and
+however a joint is turned on top. Turning a joint never carries what hangs from it farther away than it
+is long: a joint is within the lengths of the bones above it, counted from the first one that turns, and
+that one is where the clips' own keys put it; a vertex is no farther from its joints than when it was
+bound. An additive layer and a morph's weights make the box larger by what they can add
+(`animation/pose_reach.zig`), a planted foot and a hand that reaches are inside it, and a joint moved by
+hand that no clip moves takes the wider of two boxes. A figure with 19 clips gets 2.1 × 2.9 × 3.5 m.
+A model it cannot vouch for (numbers that are not finite, a key that is no rotation, weights that do not
+add up to one) has no box, and is drawn wherever it is.
+
+**Measured:** 200 characters in a ring around a turning camera, under a sun with three cascades (1080p,
+ReleaseFast): 2,801 draw calls → 845, 98 million instructions a frame → 46 million, and the GPU's best frame
+3.6 → 2.2 ms. `unseen_render_tests.zig` turns a camera inside such a ring, with layers, planted feet, morphs,
+outlines and cloth, and holds every picture to the one with all of them posed.
+
+**Left:** a character behind a wall with no `Occluder` on it is posed and drawn.
 
 ## Fading what is in the way
 
@@ -826,8 +1032,8 @@ fade is above it: no blending, no sorting, the depth and the shadow of what is l
 as before, and the **shadow passes never fade** (the tree still shades the fox). An
 `Outline`'s hull gets its mesh's share in `flags.w` and drops the same pixels. What could
 see through holes it does not know about is told too: a faded `Occluder` hides nothing
-(occlusion culling skips it), the crowds' Hi-Z pass leaves faded meshes out
-(`crowd_occluder.wgsl`), and the velocity pass drops the same pixels, so TAA and motion blur
+(occlusion culling skips it), nothing is hidden behind it ("What hides what"),
+and the velocity pass drops the same pixels, so TAA and motion blur
 take what shows through for what moves. ⚠ Because the lane is packed, a shader reads it only
 through `flags_receive_shadows` / `flags_fade` (and drops pixels through `faded_out`), never as `flags.x > 0.5` (a faded mesh that
 receives no shadow is above 0.5 too), and a new pass that draws or culls by the opaque meshes
@@ -920,14 +1126,14 @@ inside its box — a scorch mark on the floor, a poster on a wall, a puddle acro
 | `size` | 1, 1, 1 | the box in metres before `Transform.scale`: X the picture's width, Z its height (the texture's top row at −Z), Y how deep it reaches |
 | `blend` | `alpha` | `alpha` paints over the surface (signs, paint); `multiply` darkens the lit surface by the picture, keeping its light and shadow (dirt, scorch marks) |
 | `normal_fade` | 0.5 | 0 projects onto every surface in the box; 1 fades surfaces turned away from the projection axis (the sides of a crate under a floor decal) |
-| `order` | 0 | higher lands on top where two overlap; at the same number unlit ones land before lit ones |
+| `order` | 0 | higher lands on top where two overlap. At the same number unlit ones land before lit ones, and those by the path of their picture: which is on top stays as it is whoever else is there |
 | `lit` | `false` | the light falls on it as on what it lies on, and a `Material` beside it gives it its maps. Off, it is as bright by night as by day |
-| `only_parent` | `false` | it lies on its parent and on what hangs under that, never on what comes into its box: a number on a moving car. Without a parent, on its own entity |
+| `only_parent` | `false` | it lies on its parent and on what hangs under that, never on what comes into its box: a number on a moving car. Under a parent with no mesh, on the nearest over that which has one, or has one under it: a badge on a hand's empty socket lies on the character. Without a parent, on its own entity. `zigame check` says where there is no mesh at all |
 | `fade_distance` | 0 | metres from the camera at which it is gone, faded over the last fifth of them; 0 never fades |
 
 The picture is projected **down the box's local −Y**, like a sticker dropped onto what is
 below it; turn the entity to put one on a wall. `MeshRenderer.receive_decals` off keeps every decal
-off a mesh: a footprint stays on the ground and off the boot that walks through it.
+off a mesh, whatever draws it: a footprint stays on the ground and off the boot that walks through it.
 
 ### A decal with a surface of its own
 
@@ -947,9 +1153,9 @@ sixteen).
 - **It is what a sheet of its material would be.** Lying flat on a floor, one is 0.01 to 0.48 of 255
   from the same material on a mesh there, on average, and 4 at most, under a sun, a lamp, a sky, a
   reflection probe and in shadow (`gpu/decal_lit_render_tests.zig`).
-- **What it has not**: a mirror image of the screen ("Screen-space reflections"), the shadows a
-  surface's heights throw on themselves, a depth of its own, the fields of "Close and far", layers,
-  wear, a `Material`'s alpha cutoff. A `multiply` one does not glow. On a toon surface it is lit as
+- **What it has not**: a mirror image of the screen ("Screen-space reflections"), "Contact shadows", the
+  shadows a surface's heights throw on themselves, a depth of its own, the fields of "Close and far",
+  layers, wear, a `Material`'s alpha cutoff. A `multiply` one does not glow. On a toon surface it is lit as
   everywhere else.
 
 ### How it is drawn
@@ -962,8 +1168,9 @@ attachment: each pixel reads the opaque pass's depth (the depth texture bound in
 rebound by `depth_generation` when it is replaced), rebuilds the world position through the
 inverse view-projection, takes it into the box's frame and, inside, samples the picture at
 `(x, z)`. The mesh's normal comes from that position and its neighbours', read before any branch
-(the uniformity rule that `pbr.wgsl` also keeps for Tint). Decals are sorted by `order` (stable), lit
-ones of one look together, and every run sharing its pictures and its blend mode is one instanced
+(the uniformity rule that `pbr.wgsl` also keeps for Tint). Decals are sorted by `order`, then the
+unlit ones as the world has them and the lit ones by what they are made of (`rankLooks`), and every
+run sharing its pictures and its blend mode is one instanced
 draw; one out of view is culled (`frameStats().culled.decals`), and one past its `fade_distance`
 counts there under `distance`. The HDR path has pipelines of its own, and fog fades a decal the way
 it fades a sprite.
@@ -973,7 +1180,9 @@ it, one for its parent whose the surface is, and any on a surface with depth how
 that lies. So the meshes under those decals, and no others, are drawn a second time after the main
 pass (`gpu/decal_surface.zig`), against its depth and through the same shaders, into 8 bytes a pixel:
 normal, roughness, whose, how far. Which meshes that is `gpu/decal_cover.zig` answers from where
-their boxes are on the screen. A frame whose decals need none of it has neither the pass nor its
+their boxes are on the screen, for the kept ones eight at a time. They are drawn from instances of
+their own, so a decal that comes, moves or goes changes nothing about a mesh of the picture and makes
+none again ("Kept draws"). A frame whose decals need none of it has neither the pass nor its
 texture, and draws as before.
 
 A lit decal's maps are held as far as it shows them (docs/ASSETS.md → "Streamed textures") and
@@ -1202,6 +1411,17 @@ instanced draw: whole out to two thirds of its distance, then fewer and fewer by
 drew, none past it, so the edge of the growth is a thinning and never a line. A frame draws at most
 1,048,576 things and grows at most 48 cells while the eye moves; a still picture grows all it sees.
 Nothing grown is simulated or solid: a tree a body must stop at is an entity of its own.
+
+**Kept on the GPU** (`gpu/kept_growth.zig`). What the things of a cell are drawn with is worked out once,
+when the cell first comes into view, and written there: 176 bytes each, 762,600 of them at most (134 MB;
+the buffer grows as it is needed). From then on a frame only names the ones it draws, four bytes each,
+and the gather pass puts them side by side ("Kept draws"), without those a hill or a wall hides ("What
+hides what"). They are written again when the terrain moves or the rule looks another way. A rule that
+does so every frame, a frame with fewer than 1,024 things in all, and whatever finds no room are worked
+out for each frame. The picture is the same bytes either way: `kept_growth_render_tests.zig` changes all
+of it in turn, flies over it, and holds each frame to a renderer that keeps nothing.
+With 41,000 things in view drawing takes the processor 2.6 ms, and 4.5 when each is worked out for the
+frame (the land of docs/TESTING.md → "Targets", best frames).
 
 ## The winding contract
 
@@ -1496,13 +1716,14 @@ The grain of a brushed surface is found from each triangle's UVs, not read from 
 Stones that stand up and joints that sink, on a mesh as flat as before: the eye's ray goes on past
 the mesh into a height map, and every other map is read where it lands (parallax occlusion mapping).
 `gpu/world_surface.zig` says what a `Material` asks for, `gpu/surface_pipeline.zig` draws it,
-`shaders/pbr_surface.wgsl` is the shader.
+`shaders/surface_layout.wgsl` and `shaders/pbr_surface.wgsl` are the shader: where the maps lie, and
+what they show.
 
 | `Material` field | What it does |
 | --- | --- |
 | `depth` | metres the height map's black lies under the mesh; its white is the mesh itself. 0, the default, is flat. A cobbled street 0.03 to 0.06, bricks 0.01 to 0.02, a hole in a wall 0.3 |
 | `height_texture` | the heights, in the picture's red channel. Empty: made from the `normal_texture` |
-| `depth_shadow` | how dark the shadows are that the heights throw on each other: 1 whole, 0 none |
+| `depth_shadow` | how dark the shadows are that the heights throw on each other: 1 whole, 0 none, and then no light looks for them |
 | `depth_cut` | draws nothing where the ray leaves the mesh's own UV layout before it lands, so an edge has the outline of its stones. For a mesh whose texture ends where it does (a slab, a wall, a sign), not for a ball or a box seen from every side |
 
 - **Heights from a normal map.** A texture set often has a normal map and no heights. Its slopes are
@@ -1516,9 +1737,10 @@ the mesh into a height map, and every other map is read where it lands (parallax
   ray passes the mesh; a mirror-smooth floor mirrors by what lies under the pixel ("Screen-space
   reflections"). Lights that cast shadows are followed up through the heights, softer the farther off
   the height in the way is.
-- **It is a picture, not a shape.** The depth buffer, collision and the outline of the mesh stay the
-  mesh's: a thing on the floor stands on the white of the height map. A decal lies on the stones and
-  in the joints ("Decals").
+- **It is a picture, not a shape.** The depth buffer, collision, the outline of the mesh, its
+  motion ("Motion vectors") and the fine shadow of what touches it ("Contact shadows") stay the mesh's:
+  a thing on the floor stands on the white of the height map. A decal lies on the stones and in the
+  joints ("Decals").
   Past an angle of about 5 degrees a ray goes no farther to the side, so a wall seen edge on does not
   smear.
 - **Far off it is the plain picture**, faded in from where the whole depth is three quarters of a
@@ -1528,7 +1750,8 @@ the mesh into a height map, and every other map is read where it lands (parallax
 
 A surface without depth pays nothing: the shader is a module of its own behind `pbr.wgsl`, made with
 its pipelines and its buffer by the first frame that draws one, and each part of it is an `override`.
-The heights are bound where a toon surface has its ramp, so the shader stays at the 16 textures a
+A renderer keeps 48 kinds of such surface, each set of parts on each kind of mesh; one past them is
+drawn without, and the log says so once. The heights are bound where a toon surface has its ramp, so the shader stays at the 16 textures a
 browser gives it; the numbers are in a storage buffer in group 3, and the instance says which entry
 is its own where a toon one says its style. The height map takes half a byte a pixel (BC4).
 
@@ -1541,14 +1764,14 @@ drawn in turns, frame by frame.
 
 One set of maps looks right from one distance: up close it is a blur, and from a hill its tile shows
 as a grid. A `Material` can ask for four things against that, each by itself or together, on the same
-shader as depth (`gpu/world_surface.zig`, `shaders/pbr_surface.wgsl`):
+shader as depth (`gpu/world_surface.zig`, `shaders/surface_layout.wgsl`):
 
 | `Material` field | What it does |
 | --- | --- |
 | `detail_normal_texture`, `detail_scale`, `detail_strength` | grain for up close: a second normal map, `detail_scale` (8) times in one repeat of the others |
 | `far_scale` | no tile shows from afar: where a repeat is less than a fifth of the picture high, the maps are laid this many times larger, and again each time it is. 4 is a good start; 0, the default, never |
 | `tiling` | `scattered` lays the maps in patches, each shifted its own way, so that the eye finds no tile. For stone, soil, grass, cobbles, plaster; bricks and planks would not meet across two patches |
-| `mapping` | `world`: laid out in metres from three sides (triplanar), so a mesh needs no UVs, a box may have any shape and two walls side by side match. `object`: the same, but it goes where the thing goes. `uv_scale` is then how many repeats a metre holds |
+| `mapping` | `world`: laid out in metres from three sides (triplanar), so a mesh needs no UVs, a box may have any shape and two walls side by side match. `object`: the same, but it goes where the thing goes; what bends slides under it, so a character's maps lie on its own layout. `uv_scale` is then how many repeats a metre holds |
 
 - **`far_scale` is for what has no size of its own**: rock, sand, soil, grass, snow. Cobbles and
   bricks grow with it, and a stone of a metre is no cobble: give those `scattered`.
@@ -1567,7 +1790,9 @@ shader as depth (`gpu/world_surface.zig`, `shaders/pbr_surface.wgsl`):
   Mikkelsen 2022). They are shifted and not turned: a normal map stays right, and so does wood grain.
 - **In metres** the side a wall shows is laid out as someone before it sees it, u to the right and v
   down; on a floor and a ceiling v goes to +z. Where a surface faces between two axes both are read.
-  Maps on a mesh's second UV layout (a baked occlusion) stay where the mesh has them.
+  Maps on a mesh's second UV layout (a baked occlusion) stay where the mesh has them. With `world` they
+  also stay where they are when a `FloatingOrigin` moves the world's origin (docs/PROCGEN.md), and so do
+  the patches of a wear.
 - **With depth** every part follows: the heights lie in the same patches, at the same size.
 - **On the same surfaces as depth**: see there.
 
@@ -1596,16 +1821,20 @@ that raises `wetness` over a minute lets it rain (`components/surface_wear.zig`,
 | `snow` | on what faces up, the low places first, until it covers all of it |
 
 - **Each lies over the ones above it in the table**, so snow covers a puddle and a puddle covers dirt.
-- **The number is the share.** Half as much of one covers about half of what it can lie on. From afar,
-  where a pixel is wider than the patches, it has what is on them on average, so nothing changes as
-  one walks away.
+  Moss grows where snow comes last, so a surface with some of both shows both. Snow and moss hide what
+  is behind glass; the others are as see-through as it is.
+- **The number is the share.** A tenth of dirt, moss or snow covers a tenth of a level floor, nine tenths of
+  it cover nine tenths. Where heights or hollows say where it goes first those fill up before the rest
+  gets any, and a wall gets less moss. From afar, where a pixel is wider than the patches, it has what
+  is on them on average, so nothing changes as one walks away.
 - **How high a stone stands** comes from the `height_texture`, or from heights made of the
   `normal_texture` ("Depth in a surface"), whether or not the surface has a `depth`. A model whose maps
   are inside its file is read by how its normal map bends, which is coarser; with no such map, what is
   bent is the mesh itself: a barrel's rim is rubbed bare, but not the edge of a box with hard edges,
   which is bent nowhere.
 - **`patch_size`** is how wide the patches are, in metres of the world: they lie across two walls that
-  meet. `moves` keeps them on a thing that moves.
+  meet. `moves` keeps them on a thing that moves, and on its skin where bones or a morph bend it: they
+  lie where they would if it stood as it was made.
 - **For a whole place.** On an entity without a mesh it is for every mesh under it that has none of its
   own, so a street gets its snow from one. A mesh keeps clean with one that is 0 throughout.
 - **Where somebody painted it.** A `mask_texture`, laid once over the mesh however its maps repeat, or
@@ -2592,16 +2821,15 @@ material's (`shaders/crowd_vs.wgsl` + `pbr.wgsl`, so a unit is lit by the very `
   samples it — its view-depth slice and the blend band before it, swept along the light down
   to the frame's lowest receiver (`crowd_draw.cascadeSlabs`; docs/SCALE.md → "Drawing").
 - **Occlusion**: the cull pass leaves out every instance the frame's opaque non-crowd draws
-  hide, against a Hi-Z pyramid of their depth (`gpu/crowd_draw_hiz.zig`, `crowd_hiz = true`;
+  hide, against a pyramid of their depth (`gpu/depth_pyramid.zig`, `crowd_hiz = true`;
   docs/SCALE.md → "Occlusion"); conservative, so the frame is unchanged.
 - **Vertex animation**: a crowd with a `model` draws its two clips baked by `assets/vat.zig`,
   each unit two blended frames at its own phase (offset by its stable id, so a wave walks out
   of step). With `look: model` every vertex wears its primitive's file material — colour,
   metal, roughness, glow — read after the frames from the same buffer, and the cards are
   baked from the same look (docs/SCALE.md → "Vertex animation").
-- **No motion vectors**: the velocity pass skips an indirect draw (it has no instances in the
-  instance buffer); its pixels take the camera's motion from the depth buffer, as part 1's
-  "no history" draw did.
+- **Motion vectors**: a frame that needs them keeps every instance's place on the GPU and draws
+  the units from both frames' places ("Motion vectors" below; docs/SCALE.md → "Drawing").
 - **Counts** come back one frame late (`FrameStats.crowd`, `get_perf`'s `crowd_meshes`,
   `crowd_cards`, `crowd_culled`, `crowd_occluded`); `CrowdDraw.readCountsNow` waits for them in
   a test.
@@ -2973,6 +3201,99 @@ Measured through the renderer: white cubes at 5, 20 and 60 m in red exponential 
 sprite and a white particle cloud 90 % into blue linear fog both read 124,124,230 — the
 same number, which is the "consistently" in the roadmap.
 
+### The full sky
+
+`atmosphere_model: full` works the `atmosphere` sky out with light that scattered many times
+(after S. Hillaire, *A Scalable and Production Ready Sky and Atmosphere Rendering Technique*,
+2020). `simple` is the default and what a scene had before.
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `atmosphere_model` | `simple` | `full` turns all of this on |
+| `aerial_perspective` | 1 | how strong the haze in front of far things is; 0 none |
+| `sun_size` | 0.53 | degrees across the sun and the moon |
+| `moon_phase` | 0.5 | how much of a day the moon stands behind the sun: 0 new, 0.25 half, 0.5 full, 0.75 half |
+| `moon_intensity` | 1 | the moonlight and the moon's face |
+| `stars` | 1 | how bright the stars are |
+
+The sun's height alone makes the day: dawn, noon, dusk and night follow from `time_of_day` and
+`sun_tilt`. The sun's disc goes dim and red as it sets. The exposure does
+not follow the eye, so a sun just under the horizon is made up to eight times as bright: a dusk
+with colours in it and not a black one. The first directional light is the sun
+while it is up and the moon after, through the same air, so shadows, `air` and the ground agree
+with the sky. Far ground goes blue by the light between it and the camera. Over a `Planet` the
+same sky goes from the ground to space, where the planet has its lit rim.
+
+**How it is drawn.** `environment/sky_model.zig` builds two tables on the processor when the
+air's shape changes: how much light a way through the air lets pass (128 × 32) and what light
+that bounced again adds (32 × 32). Each frame two small compute passes (`shaders/sky_tables.wgsl`)
+fill a picture of the sky around the camera, finer near the horizon (160 × 90), and the haze in
+the view (32 × 32 × 32). They lie under the air's slices in the one atlas that every shader has
+bound, so the sky, the haze and the fog cost one texture between them. What cannot have the
+tables draws the simple sky. A dark sky has fewer than a level of the screen between one pixel
+and the next, so with the full sky or `air` on, half a level of still noise at the last step to
+8 bits keeps bands out of it.
+
+**The light follows it.** The light from all around and the reflections are built from the same
+model when the sun has moved a step, on the worker in a window and at once in a screenshot, and
+each frame scales what is there by how bright the sky is now, so an evening dims without a
+step. A sun that jumps more than two degrees between two frames is waited for, in a window too. A reflection probe that sees the sky is taken again for each degree of sun, one face a
+frame in a window.
+
+### Air that light shines through
+
+`Environment.air` fills the scene with fog that is lit: the sun comes through a church window
+in shafts, a street lamp stands in a cone, a torch lights the haze of a cave. Off is the
+default, and then there is no pass, no pipeline and no texture (`gpu/air_render_tests.zig`).
+
+| Field | What it does |
+| --- | --- |
+| `air_density` | fog per metre at and below `air_height`: 0.02 hides things about 150 m away |
+| `air_height`, `air_height_falloff` | above this height the fog thins, by this much a metre (0: never) |
+| `air_color` | what the fog scatters; white keeps the colour of the light |
+| `air_anisotropy` | how much brighter the fog is when one looks toward the light, 0 even to 0.9 |
+| `air_light`, `air_ambient` | how much of the lights, and of the light from all around, it catches |
+| `air_noise`, `air_noise_size`, `air_wind` | how uneven it is, in lumps this wide, which the wind carries |
+| `air_distance` | how far lights and shadows are worked out in it; past it the same fog goes on, lit by the sky and the first directional light (a second one lights only the fog before it) |
+
+**A `FogVolume`** is a box or a ball of fog of its own: haze under one lamp, mist over a pond.
+Its `Transform` places, turns and scales it; `density` below 0 takes the scene's fog away (the
+clear inside of a house). `softness` is how far in from the edge it fades. The 128 nearest are
+drawn. It needs `air` on; with `air_density` 0 only the volumes hold fog.
+
+**How it is drawn** (`gpu/air.zig`, `shaders/air.wgsl`, `shaders/air_sum.wgsl`). The view is cut
+into cells, thin near the camera and thick far away. Between the shadow passes and the main pass,
+`air_light` works out for every cell how much fog is in it and what light reaches it (the sun
+through its cascades, every clustered light through its shadow map, the sky's ambient), and
+`air_sum` adds the cells up from the camera outward into an atlas: for each slice, the light the
+air sends and the share of what is behind that shows. Every shader that draws into the scene
+looks its own point up there (`air_over` in `environment.wgsl`), so glass, particles, sprites,
+decals, outlines and the sky stand in the same fog as the walls. The atlas takes the place of
+the HDRI background in the scene's group (binding 10), because the lit shader is at WebGPU's 16
+textures; the sky pass finds the panorama in a group of its own meanwhile.
+
+**Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
+they are, and its own as if it went on like the one before: what lights that slice may stand
+behind the surface. Of the first slice only the nearest part is looked at. A long wall seen at
+a flat angle still shares cells with what is outside, a line of a few pixels at its far end.
+
+**Steady without trails.** Each frame looks at two other points of every cell, each cell in an
+order of its own, and keeps what the frames before found at the same place in the world: the
+last ten or so while the camera moves, up to 48 the longer it rests. That is held to what the
+cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. The
+history belongs to a view the host names (`WorldRenderer.air_view`; three are kept), never to
+the texture it is drawn into, which a window's swapchain changes every frame. A screenshot has a
+place of its own, with no history (it never reads one), and so have the captures of reflection
+probes, so neither changes anything in the window. A scene that turns `air` or its full sky off gives what it held for them back in the next
+frame, of every view. After a cut (another world, a camera that jumps, a clock that runs back) and in a
+picture taken by itself, a cell takes several samples at once instead.
+
+**`rendering.air_quality`** in `project.json` (`zigame rendering <dir> set
+'{"air_quality":"high"}'`): `low` 80 × 45 cells in 32 slices, `medium` 128 × 72 in 48, `high`
+160 × 90 in 64, `auto` (the default) high on a graphics card of its own and low on one inside
+the processor and in the browser. When the card refuses a texture the air turns itself off with
+one line in the log, and the scene draws without it.
+
 ### Shadow quality
 
 `shadow_quality` is the sun's map and filter: `low` a 1024² map read with **one**
@@ -3031,8 +3352,8 @@ placed by the hour.
   rebuilt as the sun moves by a noticeable step, not every frame. The night keeps a starlight
   floor (0.0015, 0.002, 0.005) so nothing is pitch black.
 - **Where it runs**: `Frame.of` on the CPU at the top of every render (the camera over the
-  planet, the sun), `uniforms.packAtmosphere` into four more `vec4`s of `EnvUniforms` (now
-  400 bytes; sky kind 3), and `environment.wgsl`'s `atmosphere_radiance`, the CPU's
+  planet, the sun), `uniforms.packAtmosphere` into four more `vec4`s of `EnvUniforms` (sky
+  kind 3), and `environment.wgsl`'s `atmosphere_radiance`, the CPU's
   `Frame.radiance` line for line. Every other sky packs the same bytes as before and never
   reaches the new branch.
 
@@ -3048,10 +3369,9 @@ failed.
 A glossy surface mirrors the sky, or the probe holding it ("Reflection probes", next), and
 what is on screen where the camera asks for it ("Screen-space reflections"). With neither, a
 metal crate indoors mirrors the sky: the sky's reflection is not occluded by what stands
-between (no specular occlusion; `ssao` darkens it along with every other light). Only the atmosphere sky has a sun disc; no sky has clouds, weather
-or aerial perspective on the ground itself (fog is the stand-in), and the atmosphere is
-single scattering only (no multiple-scattering term: the twilight after sunset is darker
-than earth's). HDRIs are Radiance `.hdr` only (no `.exr`); one is a
+between (no specular occlusion; `ssao` darkens it along with every other light). Only the atmosphere sky has a sun disc; no sky has clouds or weather,
+only the full sky hazes the ground itself, and the atmosphere is
+single scattering only in the `simple` model. HDRIs are Radiance `.hdr` only (no `.exr`); one is a
 first-class asset — kind `hdri`, `assets/skies/` — and dropping it on the picture (or
 `zigame asset <dir> add sky.hdr --at 0,0,0`, `import_asset` with `at`) makes it the
 scene's sky in one checkpoint (docs/ASSETS.md). `tools/zig build fixtures -- <dir>`
@@ -3098,8 +3418,11 @@ the view-frame counter held) — so nothing on the render path may assume one re
 cube per texel), undoing the gamma and the ACES curve the faces were written with. All on the
 GPU, no readback — so it runs in the browser build as it does natively. A probe is captured
 the first time it is drawn and again only when its world matrix, its resolution or the sky's
-yaw change (`probe_captures_total` counts); `realtime` recaptures every frame. The box a draw
-must stand in is tested at the entity's position; the smallest box holding it wins.
+yaw change, when a model, a texture or the sky's photo that was still being loaded is there (and
+once more when the textures' larger levels are, if there is room for all of them), or when a GPU
+error dropped part of the last capture (`probe_captures_total` counts); `realtime` recaptures every
+frame. The box a draw must stand in is tested at the entity's position; the smallest box holding it
+wins.
 
 Measured (`gpu/probe_render_tests.zig`): a mirror ball (metal, roughness 0) at the centre of a
 6 m room of unlit walls — red +X, green −X, white ceiling, blue behind the camera — reads
@@ -3158,6 +3481,141 @@ four (next section); one cascade is exactly the path described here.
 
 Outside the cascade — past 40 m, or off the side — the shader returns "lit" rather than
 guessing.
+
+### Kept shadow maps
+
+A shadow map is drawn only where something in it changed (`gpu/world_shadows.zig`). In a frame in
+which no light, no caster and no cascade moved there is no shadow pass at all.
+`WorldRenderer.keep_shadow_maps` off draws every map whole every frame: the picture the kept ones are
+held to.
+
+- **Only its own casters.** What a map draws again, it draws from the kept draws, tested on the GPU
+  against that part of it alone (`gpu/shadow_cull.zig`, `shadow_cull.wgsl`): one dispatch a part, an
+  indirect call a mesh. The rows are read where `kept_gather.zig` has them; no instance is copied.
+  Before that the CPU tests one box around every 256 still casters, and the GPU looks only at those
+  whose box is in the part. The lists it fills take up to 128 MB; a frame that needs more is drawn in
+  rounds. After 240 frames that needed less than half of the lists' buffer it is made smaller.
+- **Two layers.** A kept draw that moved less than 24 frames ago is *restless*, any other *still*
+  (`gpu/shadow_casters.zig`). The map holds the still ones. The restless ones, and whatever the frame
+  draws itself (a skinned body, cloth, a crowd, terrain, a mesh that fades), are drawn over it every
+  frame. Where they were, the map is put right first: its still casters are drawn there again, or, when
+  that is more than 60,000 triangles' worth, copied from a second picture of the map that never holds
+  anything else. That one is made for the map that needs it, and let go after 240 frames in which
+  nothing moved there, or in which no light asked for the map.
+- **What the second pictures cost**, on top of the maps themselves: 4 bytes a texel, so 64 MB for a
+  cascade at `high` and 16 at `medium`, 4 MB for a spot and 1 MB for each of the six faces of a lamp.
+  `Environment.shadow_memory` (1.1.0) is the most they take together, 128 MB unless the scene says
+  otherwise. The sun's near cascades come first, then its far ones, the lamps and the spots; a map
+  that gets none draws its still casters again wherever something moved. The picture is the same.
+  `"shadow_memory": 0` turns them off, which suits a card with little memory. `zigame perf --memory` names
+  what they hold.
+- **What changed** comes from the table's own notes: the world box a caster left or came to, projected
+  into the map. At most six rectangles a map; more are joined.
+- **A light's own change** is another matrix, and that is another map. Lights are ranked by how much
+  they matter to the camera, and keep the slot their map is in while the ranks change.
+- **Cascades scroll.** A cascade's window moves by whole texels, and a texel of the light's plane keeps
+  its place in the layer, at its number modulo the map's side: the shader looks it up through a sampler
+  that repeats (`shadow_wrap_sampler`, binding 15, `ShadowData.cascade_offsets`), and only the strips
+  that came in are drawn. A window that goes along the light more than its depth holds is drawn anew,
+  32 m deeper at both ends, so that the next one is far off. A caster more than 50 m above the shadowed
+  slice may therefore throw a shadow it would not have thrown.
+- **A sun that turns** is another picture in every texel. One cascade: it is drawn anew every frame.
+  Two or more: the one that is off by most, one a frame. How far off is measured at the end of a shadow
+  10 m long. Up to half a texel a cascade waits, and from two texels on it is drawn whether or not it
+  is its turn.
+
+**When nothing is kept.** A frame drawn without the kept draws, a reflection probe's capture and the
+frame after a GPU error draw every map as described above, from every caster that reaches it. So does the
+picture after a capture: a `realtime` probe has the sun's maps drawn for each of its six sides and for the
+picture, in every frame.
+
+**Held to the old way** by `world_shadows_render_tests.zig` (casters that come, go, move, hide and
+change, the camera turned away and back) and by the table of changes, the flights and the random edits
+of `kept_draws_render_tests.zig`.
+
+**A game's own shader** that names `sun_shadow_map` looks into it itself, as one written for 1.0.0 may, and
+knows nothing of a map that goes round at its edges. Once such a shader is loaded, the sun's maps lie in one
+piece and are drawn whole whenever their window moves, which is whenever the camera does. `light_shadow` in
+`pbr.wgsl` finds the shadow either way and doesn't cost that.
+
+**A picture somebody asks for** (a screenshot, `probe_pixels`) keeps none either: its maps are drawn anew,
+and the window draws all of its own again after it, where they lay and as large as they were. A film goes on
+from its own last picture, and what is drawn to be measured from the measured one before it. In a picture
+asked for, and in the window's first after one, a `realtime` mirror's lamps have maps for eight of each.
+
+**Not to the last pixel.** Once the camera has moved, a kept map's texels may lie a fraction of a texel from
+those of a map drawn anew, so single points on a shadow's edge can differ from a picture that kept nothing,
+or from one 1.0.0 drew. The shadows are the same ones.
+
+**Left:** terrain is drawn anew every frame, whether or not it stands still.
+
+### More lights with shadows
+
+Eight point lights and eight spots have a shadow at once. `Environment.shadow_lights` above 0 asks for
+that many of both together, up to 64, the ones that matter most in the picture first
+(`shadow_system.shadowImportance`; a light whose reach is out of view comes after all in view). One that has
+its maps counts a tenth more, so that a shadow doesn't jump between two lamps while the camera bobs. At its
+default, 0, everything is as it was. The shader can look up a scene's first 1,024 lights, those without a
+shadow among them; a lamp after those has none.
+
+- **One atlas** (`gpu/shadow_atlas.zig`): the spots' array with sixteen layers of 1024², 64 MiB, made the
+  first time a scene asks. A layer is cut into squares of 1024 down to 64 texels. A spot has one, a
+  point light six, a face each, of 512 at most.
+- **As large as it looks.** A map's side follows how wide the light's reach is on the screen. It changes
+  only when it is off by more than half, for at most four lights a frame: the maps of the
+  new size are drawn beside the old ones, and the shader goes from one to the other in 16 frames. While
+  something moves in the lamp's reach, or the lamp itself moves, it changes at once, and the shadow's edge
+  gets sharper or softer from one frame to the next: the old maps would show what moves where it was. Lights
+  that together want more than three quarters of the atlas get smaller maps, the least important first.
+- **A budget.** At most 3 million texels are drawn again in a frame. The lights that waited longest go
+  first, a light goes whole, and one that waits is looked up from where it stood when it was drawn. A
+  light that never was drawn doesn't wait.
+- **In the shaders** (`shadow_atlas_…` in `scene_uniforms.wgsl`): `ShadowAtlas`, group 0 binding 16, says by
+  a light's number where its maps lie. A point light's face is looked up as a spot of 90°. A surface takes the
+  spots' filter and bias (`pbr.wgsl`), so its edge is softer than the one tap a cube map gets; the air takes
+  one tap ("Air that light shines through").
+
+It needs the kept draws. The frame after a GPU error, and a reflection probe's first capture, have eight of
+each. A `realtime` probe that stands still looks into the atlas as the frame before left it: the lamps' maps
+are not drawn for it, its picture has as many shadows as the scene, and what moves throws them there a frame
+late. One that moves is captured with eight of each every frame, and the picture's own lamps are drawn whole
+after it, whatever the budget.
+Drawn both ways in `world_shadows_render_tests.zig`; what lies where in `shadow_atlas_tests.zig`.
+
+### Contact shadows
+
+A shadow map's texel is centimetres wide, and its bias lifts a shadow off its caster by a few of them. What
+is finer, a cup's rim or a foot on the ground, comes from the picture's own depth.
+`Environment.contact_shadows` is how far such a shadow reaches, in metres: 0.3 suits a room, 5 is the most,
+and 0, the default, is off, with no pass and nothing made for one.
+
+`gpu/shadow_contact.zig` draws one triangle over the opaque picture, before outlines, decals and anything
+see-through. For a pixel, `shadow_contact.wgsl` follows the sun and the two brightest lamps for 24 steps
+through the depth, closer together where they start. Between two steps on either side of something it looks four
+times more, at most twice for a light: 24 reads of the depth in the open, 32 at most. Every pixel takes the same
+steps, so there are no dots in a shadow or at its edge, with or without TAA; far from what throws it, the edge
+of a thing thinner than a step can be a little stepped. Where a light is hidden, and only there, it works out what
+each light brings through the shadow maps, and multiplies the picture with one less the hidden lights' part of the
+whole; a surface's own colour is in both, so it need not be known. A light with `cast_shadows` off throws
+none, and where a pixel is half as wide as the reach nothing is drawn. Fog and the air lie over it as over the
+surface.
+
+Such a shadow is as dark as the one of a shadow map it goes over into. Without a `PostProcess` the picture is
+tone mapped as it is drawn, so there the light is worked out of the colour, lessened and tone mapped again.
+That reads the picture: its opaque part is drawn into a texture of its own first, 4 bytes a pixel, which is
+let go when a frame has no use for it.
+
+**Its limits.** It knows what is in the picture: nothing hides from outside it or from behind something else,
+and how thick a thing is it cannot see. Everything counts as a tenth of the reach thick. So the light passes
+behind a pole, a fence or a cable that stands farther than that before a wall, and with a long reach the gap
+between them can still be filled; something thicker throws a contact shadow that is too short.
+It does not know a material, so a highlight, a glow or an unlit surface is darkened with the rest, and so is
+one with `receive_shadows` off. Reflection probes have none.
+
+**On a surface with depth** ("Depth in a surface") it sees the flat mesh: a cup on cobbles has its fine shadow
+as on a plain floor, and what the stones throw on each other is the heights' own (`depth_shadow`). A light that
+both of them take from a point is taken twice there. **A decal lies over them** ("Decals"): on a poster that covers
+the floor a cup has the shadow of the shadow maps and no finer one, under a `multiply` one it keeps both.
 
 ### Cascades
 
@@ -3297,7 +3755,7 @@ SUPER while AMD and Apple drew it right. Use a plain `if`.
 shader is run on the NVIDIA PC before a release.
 
 The main pass is the dearest after the full-screen effects, and at 4K what its shader is
-made of matters more than how many draws there are. Two things make a shader dear without
+made of matters more than how many draws there are. Three things make a shader dear without
 changing a pixel:
 
 - **An unrolled loop.** A driver that knows a loop's count unrolls it, at every place its
@@ -3307,6 +3765,10 @@ changing a pixel:
   uniform (`camera_forward.w`, `shadow_system.soft_filter_taps`).
 - **A copy per call.** WGSL has no calls at run time: the filter is written once and read in a
   loop over the one or two cascades a pixel needs.
+- **A branch at every read.** An `if` on a uniform, in a function that every read of a picture goes
+  through, stays a branch at each of them, and the reads wait for one another. Where both sides are
+  short, sums that give either do without (`bounded` in `temporal.wgsl` and `upscale.wgsl`): the
+  upscaler's gather has 9 branches where it had 37, and its three passes take a fifth less.
 
 And one thing the other way round: **a short loop with few turns is written out** (`sun_tent`,
 `sample_spot_shadow`, the painterly rows). A Radeon's compiler unrolls it by itself (no change there). On an M5, writing
@@ -3324,10 +3786,11 @@ without running them: without, it is 1,960 instructions, 38 reads and 72 registe
 says whether one of its instances is toon (`DrawCommand.toon`; an instanced draw of both kinds
 takes the pipeline that shades both), a crowd goes by its own material, and a custom material
 never has it. A model's second UV layout and an occlusion picture of its own are switches of the
-same kind (`override LIT_UV1`, `override LIT_OCCLUSION_MAP`), their pipelines built when the
-first model that has one is drawn. An occlusion picture is one more read; a second layout under it
-32 more instructions; a wall of either filling a 3840x2160 picture took as long as without, within
-the 0.1 ms five rounds agree to. At 3840x2160 on the Radeon 8060S the main pass went:
+same kind (`override LIT_UV1`, `override LIT_OCCLUSION_MAP`), their pipelines built with a scene
+whose materials name an occlusion picture, or when one of the two is first drawn (→ "Spikes"). An
+occlusion picture is one more read; a second layout under it 32 more instructions; a wall of either
+filling a 3840x2160 picture took as long as without, within the 0.1 ms five rounds agree to. At
+3840x2160 on the Radeon 8060S the main pass went:
 
 | Game | All PBR draws with toon code | Without |
 |---|---|---|
@@ -3381,6 +3844,23 @@ moved, by 1/255. Every lamp reading its own map of the eight is a test
 Tried, and not worth their code: a toon-only pipeline without the PBR path (no change in
 Lamplighter or Afterimage), and one without soft and spot shadows (no change once the toon
 code is out).
+
+**Half floats** (`shader-f16`) are not worth it on a Radeon either. With colours, weights and the
+light's reflection as `f16`, and places, depths and light itself whole, a heavy scene at 3840x2160 on
+the 8060S took (milliseconds at one GPU clock, medians of four rounds in turns):
+
+| Pass | whole | half |
+|---|---|---|
+| the lit shader | 9.01 | 9.57 |
+| rebuilt over time: follow, gather, sharpen | 0.66, 3.19, 0.96 | 0.68, 3.79, 0.97 |
+| one frame enlarged | 2.67 | 2.72 |
+| the composite | 0.68 | 0.68 |
+| depth of field | 0.41 | 0.43 |
+
+A texture and a uniform hand out whole floats, and turning them into halves and back is more
+instructions than two halves at once save: 1,280 for the gather where it had 1,130. Without its
+branches it was the same (1.60 whole, 1.74 half). So the device is not asked for the feature. Another
+GPU may differ: measure there before trying again.
 
 ### What is left
 
@@ -3597,28 +4077,109 @@ between the pixels worked out, and is then left alone. Measured
 from the cube **220.0 → 187.2** luma with `ssao = 1`, open floor and the cube's top **220.0 →
 220.0**.
 
-**Motion vectors.** A frame that asks for motion blur (or TAA) records, while collecting
-instances, each instance's model matrix as the last such frame drew it
-(`WorldRenderer.previousWorld`: a snapshot of every entity's world matrix taken at the end
-of the frame, good only for the very next frame of the same world — the world's revision
-epoch — and the identity of "no motion" otherwise), in step with the instance buffer, then
-uploads them as a third vertex buffer. `gpu/velocity_pass.zig` draws every opaque, unskinned
-command again with both matrices, each through its own unjittered camera, into an
-`RGBA16Float` target — `.xy` the move in uv since the last frame, `.a` 1 where a mesh wrote —
-depth-tested against a depth buffer of its own (so it never has to reproduce the main
-pass's depth bit for bit) with no culling. Where no mesh wrote (the sky, sprites, particles,
-translucent and skinned meshes), `fx_motion` takes the camera's own motion: the pixel's
-depth reprojected through `inverse(view_proj) × previous_view_proj`. A frame without motion
-blur or TAA records nothing and draws no velocity (a branch per instance). The history is
-counted in **viewer frames** (`WorldRenderer.view_frame`), never in `frame_index`: a reflection
-probe's capture re-renders the world before the frame, and those renders move `frame_index`
-too, so a history keyed on it never had a "last frame" in a scene with a probe (no blur, no
-TAA accumulation — `motion_blur_render_tests.zig`'s probe test measured 0 → 33 edge pixels).
-Captures are never jittered. Instances laid out outside `pushDraw` (mesh particles; the
-sorted translucent run) append their previous model too — a particle or a translucent draw
-moves with the camera only — and `uploadPrevious` falls back to "nothing moved", with one
-warning, if a path ever forgets. Terrain and water move with their entity; water's waves are
-vertex motion no model matrix carries.
+**Motion vectors.** Motion blur, TAA and a picture rebuilt over time ("Render scale") need, for
+every pixel, where what it shows was on the last frame. ⚠ A project without a
+`rendering.resolution` block has them as zigame 1.0 worked them out, so its blur and its TAA are
+the ones its author saw: whole meshes and the camera move, nothing else does, nothing is doubted
+(`gpu/mesh_velocity.zig`; `gpu/older_look_render_tests.zig` holds the two apart). The rest of this
+part, and "What has no surface" below, is for a project with the block, whatever is in it.
+
+Most of a frame moves with the camera alone, and that is worked out from the
+depth buffer: the pixel's clip position through `velocity_pass.reprojection` (this frame's
+camera to the last one's, in doubles since the two nearly cancel, and no motion at all for a
+camera that stood still). `gpu/velocity_pass.zig` draws again only what moved **by itself**,
+with both frames' positions, into an `RG16Float` target: the move in uv since the last frame,
+16 where nothing moved by itself. It has no depth buffer of its own: a pixel counts only
+where the main pass's depth is this surface's, so a wall in front, a cutout's holes and a
+crossfade's dither are right without being drawn. A frame where nothing moved by itself draws
+no vectors. What each thing keeps of the last frame:
+
+| What moves | Kept |
+| --- | --- |
+| a mesh | its matrix (`WorldRenderer.previousWorld`; at the end of a frame those that moved are written) |
+| a skeleton | the joints: the frame's joint buffer changes places with the last one's (`JointStore`), and the pass skins each vertex twice |
+| a morph, water, cloth | the vertices it was drawn with: this frame writes into the buffer of the one before (`gpu/world_motion.zig`); a morph that was at rest comes from its mesh |
+| a crowd's units, near, mid-distance and as cards | the place every instance was drawn at, kept on the GPU by the unit's stable id (`gpu/crowd_motion.zig`, `shaders/crowd_motion.wgsl`), and the walk baked at the last frame's time |
+| mesh particles | each particle's matrix, while it is the same particle |
+| an outline | the motion of the mesh under it |
+| a sprite, a tile map | where it was, and which part of which picture it showed (`gpu/sprite_motion.zig`) |
+
+A new thing, one that was away or hidden on the last frame, one whose model was swapped, one that
+has the id of something gone (after a rollback too), a level of detail that just changed or a new
+world has no last frame and moves with the camera. On a window that has just been given another size
+nothing has one, nor has the camera: the same point was elsewhere on it. A mesh in the same pose, or
+with the same morph weights, as on the last frame did not move. A frame without motion blur, TAA or a
+rebuilt picture keeps nothing and draws no vectors.
+
+⚠ Most draws are not made anew for a frame ("Kept draws"), and what nobody sees is not made at all
+("Unseen characters"). So a frame notes every visible entity it draws, kept or not, or something that
+stood still would come from nowhere on the frame it begins to move; a row that did not change is not
+asked where it was; and a morph or a cloth that comes back into view has no last shape
+(`world_motion.noteUnseen`). ⚠ Two lines of frames are drawn from one table, the window's and the
+pictures somebody asks for (`gpu/frame_past.zig`): when the window goes on, every row that moved since its
+own last frame is looked at again (`noteKeptMoved`). Each line has its own mesh of what is rewritten
+on the CPU, and its own places of a crowd: with one for both, a picture asked for in between was what
+the window's next frame measured from. The pictures' are let go when the window goes on. Until then
+they cost 80 bytes for each instance of a crowd (0.8 MB for 10,000 units) and a second mesh for each
+morph, sheet and lake they show: 5.8 MB for a lake of the finest grid (256 a side), 2.1 of them in
+main memory.
+
+Sprites leave no depth, so the pass draws them after the meshes, in their own order, and what a
+cutout leaves open shows the motion of what is under it. Seen without perspective by a camera that
+does not tilt, the picture slides as one whatever its depth, and only the sprites that move by
+themselves are drawn. A sprite that turns to another cell of its sheet says so where the two cells
+differ, in the last digit of its motion (`as_kept` of `velocity.wgsl`): what it showed there is no
+past of what it shows now. The history is counted in **viewer frames**
+(`WorldRenderer.view_frame`), never in `frame_index`: a reflection probe's capture draws the
+world before the frame does, and moves `frame_index` too. Captures are never jittered, keep
+nothing, and let go of no shape: what a probe does not see, the frame after it may.
+⚠ An instance laid out outside `pushDraw` appends its previous model too
+(`instance_previous`, in step with the instance buffer); a path that forgets falls back to
+"nothing moved", with one warning. ⚠ A path that writes a drawn mesh's vertices goes through
+`world_motion.rewrite`, or its last shape is lost.
+
+Measured (`gpu/velocity_render_tests.zig`, 256×192, one thing moving under a still camera):
+the mean change of its pixels since the last frame, and what is left of it once the vectors
+carry the last picture along. What is left is edges without anti-aliasing, what came out from
+behind them, and light that changed.
+
+| | change | carried along |
+| --- | --- | --- |
+| a textured cube, by its transform | 71.1 | 3.0 |
+| a walking fox, by its skeleton alone | 7.3 | 3.7 |
+| a morph | 15.8 | 0.7 |
+| cloth in a gust | 6.2 | 1.2 |
+| a crowd: cubes, animated models, cards | 12.2, 27.9, 30.3 | 2.5, 8.5, 8.7 |
+| mesh particles | 35.6 | 18.0 |
+| an outline | 57.9 | 5.3 |
+| water, against its own waves | | 1,595 of 1,600 points within half a pixel |
+
+**What has no surface.** Particles, glass and every other blended layer but the sprites leave
+neither a depth nor a vector, so their pixels follow whatever is behind them. TAA would then keep a
+spark's place for frames after it flew on, and show it at a tenth of its light.
+`gpu/layer_change.zig` marks those pixels as not to be trusted. The picture's luma is kept before
+the first layer is drawn and taken again after the last, at half size (and around the sprites, which
+have vectors and count for nothing here); the difference is the light the layers added, and
+`shaders/layer_change.wgsl` holds it against what they added on the last frame, texel by texel over
+the 3×3 around. More of this frame is taken where over 65 % of that light is there on only one of
+the two frames, so that it has moved (all of it from 95 %), and the texel itself changed enough to be
+seen, by over 4 % of the light there (all of it from 15 %): where the spark is and where it was.
+⚠ How much light the layers have as a whole says nothing. A fade, a flash and a lamp that flickers
+change it and stay where they are, and what is around them says what their past may look like, as for
+a surface; doubted for that, still things shimmered. ⚠ Of a pane of glass that slides, half is where
+the other half was, and by that rule nothing has moved. So where a see-through mesh moved by itself
+on the screen (`gpu/moved_panes.zig`: up to 16 rectangles, and a windscreen that goes along with the
+camera is none), it is enough that the change can be seen. The jitter alone moves every still edge by
+up to a pixel, so what is compared with is an average of the last frames that starts again where
+something did change. A window that stands still adds the same every frame and goes on being smoothed.
+It runs only on frames that keep a history and draw such a layer, and on the one after.
+
+Measured (`gpu/layer_change_render_tests.zig`): additive sparks flying three pixels a frame keep
+**all** of their light through TAA (54 % without the mark) and leave none behind them, and small ones
+over a bright wall **96 %** (26 % before their own rule). Bars of coloured glass sliding by are
+**7.4** of 255 off through TAA, and 12.6 before the rectangles. Smoke, a fade, a flash and a sprite
+that turns its pages are at most **1.3** further off than one frame drawn alone, and an edge creeping
+behind a still window is smoothed as before (flicker energy **1.61 → 0.16**).
 
 **Motion blur** (`motion_blur` 0–1: the share of the frame's motion smeared — a film
 shutter; 0.5 is 180°). `fs_motion_blur` is McGuire et al.'s reconstruction filter ("A
@@ -3632,11 +4193,11 @@ pixel's motion carries it over the tap and the tap is behind, or where both blur
 Streaks are capped at 48 px. Measured (`gpu/motion_blur_render_tests.zig`, 320×240, a white
 cube 0.6 m (35 px) further right in the second of two frames): pixels between 10 % and 90 %
 across the row through it **0 → 25**, down the column **0 → 0**; the camera panning 0.6 m
-past a still cube **33** across and **0** down, a still frame **0**. Left: skinned meshes
-blur with the camera only (no previous pose is kept); the jitter reads as grain on a single
-frame (TAA smooths it).
+past a still cube **33** across and **0** down, a still frame **0**. Left: the jitter reads as
+grain on a single frame (TAA smooths it), and a sprite or a particle blurs with what is behind it.
 
-**TAA** (`taa` bool). The scene's camera — only the main, sprite and particle passes; the
+**TAA** (`taa` bool; a project with `rendering.resolution` has "Render scale" → "Over time" in its
+place). The scene's camera — only the main, sprite and particle passes; the
 shadow fit, the motion vectors, the effects and the editor's gizmo overlay keep the true one —
 is shifted by a sub-pixel offset every frame (`gpu/taa_jitter.zig`: Halton (2, 3), eight
 offsets, applied to the projection so it works for orthographic cameras too;
@@ -3644,7 +4205,10 @@ offsets, applied to the projection so it works for orthographic cameras too;
 the nearest-depth pixel of the 3×3 (so an edge moves with the object in front), clamps it to
 the colour range of this frame's 3×3 neighbourhood (a ghost — what the history holds and this
 frame cannot — is cut off), and blends in 10 % of this frame, comparing and blending in
-Karis's `c / (1 + max)` space so one bright pixel cannot keep a neighbourhood alight. The
+Karis's `c / (1 + max)` space so one bright pixel cannot keep a neighbourhood alight; where a
+layer without a surface changed it takes as much of this frame as changed (above). In a project
+with the block it also takes up to 70 % of this frame right beside what moves by itself: the past
+there saw something else, and a running animal had a pale rim. The
 history is two `RGBA16Float` surfaces ping-ponged inside `PostEffects`, good only for the very
 next frame of the same world at the same size (otherwise the frame passes through as it is).
 Motion blur and depth of field run on TAA's output. A single render (a screenshot) is frame 1:
@@ -3684,11 +4248,259 @@ post-processing off (~7 MB at 720p) rather than freed, and so are the effects' s
 
 Of the screen-space effects: SSAO darkens every light, not only the ambient term (it runs
 after lighting); depth of field has no near field (a blurred foreground does not spread over
-an in-focus background); skinned meshes, sprites and particles move only with the camera in
-the motion vectors; TAA's neighbourhood clamp drops detail thinner than a pixel. Run
+an in-focus background); TAA's neighbourhood clamp drops detail thinner than a pixel. Run
 together the effects are memory-bound (the cost table above) — a two-channel velocity target is the obvious saving. The browser build runs the
 same shaders, but `node tools/web/check.mjs` only exercises the default frame, so of the
-effects only the reflections have been compared there ("Screen-space reflections", next).
+effects only the reflections have been compared there ("Screen-space reflections", below).
+
+## Render scale
+
+`project.json` → `rendering.resolution` draws the scene at a share of the screen's size and shows
+it at the screen's own. Half the side is a quarter of the pixels for everything the scene shades,
+and the text stays as sharp as ever. Without the block, or at a `scale` of 1 with the `spatial`
+upscaler, a frame is drawn as it always was, byte for byte, and nothing is made for it.
+
+| Field | Default | What |
+| --- | --- | --- |
+| `scale` | 1 | the drawn picture's side against the screen's, 0.33 to 2; above 1 every pixel of the screen is the average of several (four at 2) |
+| `min_scale`, `max_scale` | 0.5, 1 | what a player's own choice stays between; `scale` itself is always allowed |
+| `frame_rate` | 0 | frames a second a window holds by changing the scale between those two; 0 leaves it alone ("Holding a frame rate" below) |
+| `upscaler` | `temporal` | `temporal` rebuilds the picture from the frames before it, and is the better anti-aliasing at a `scale` of 1; `spatial` enlarges each frame alone, and at 1 leaves it as it is |
+| `sharpness` | 0.5 | how much of the sharpness an average over time loses is given back, 0 to 1 |
+
+**What is drawn at which size.** At the drawn size: everything in the scene, decals, glass,
+reflections, SSAO, depth of field, the edges, the painterly pass and the god rays. At the screen's:
+motion blur (with `spatial` at the drawn size), small particles (below), bloom, exposure and the
+grade, FXAA, vignette, grain, the pixel and CRT stages, the HUD, a game's screens and text, debug
+lines and the editor's gizmos and outlines. `taa` does nothing under `temporal`, which takes its
+place. The air's grid goes by the screen's size too, and so do the lamps' maps in their atlas. The other
+shadow maps and a reflection probe's capture have sizes of their own and ignore it. A
+screenshot, `probe_pixels` and a replay filmed draw the project's scale like any other frame and
+answer in the size they were asked; a photo (`capture`) has every pixel.
+
+`gpu/render_scale.zig`'s `FrameSize` is both sizes of one frame, made from the settings and the
+target at the start of `renderWithSettings`. ⚠ A pass that reads the depth or the scene's picture
+takes `size.width` and `size.height`; one that draws on the target takes the target's. The drawn size
+is whole pixels, so its shape is a little off the screen's: the projection's aspect is always
+`size.aspect()`, the screen's, and a custom camera hook must not work it out from the drawn size.
+`zigame perf` tells both sizes, and names a lower `scale` as a step where the scene's pixels are what
+the graphics card is slow with (docs/TESTING.md → "Why is it slow?"). ⚠ A new pass at the screen's
+size is named in `harness/frame_report_words.zig` (`window_passes`), or it is held against the scene's.
+
+A frame with post-processing draws its scene and effects in the HDR intermediate at the drawn size,
+is enlarged there (`gpu/upscaler.zig`'s `light`), and goes on to bloom and the composite at the
+screen's size. One without draws on a picture of the target's own format, and `show` puts it on the
+target. The editor's lines test the smaller depth: below 1 a line is hidden only where the farthest
+of the four depths around it is in front, so a line on a surface does not break up.
+
+**Textures stay sharp.** A smaller picture would pick a coarser mip level, and the enlarged frame
+would look out of focus. `scene.mip_bias` is log2 of the scale (0 at 1 and above), and every read of
+a mipped texture in the scene's shaders takes it (`textureSampleBias`). What reads with gradients of
+its own scales them by `scene.gradient_scale`: the height ground, a surface with depth, detail, wear
+or a second layout of its textures (`pbr_surface.wgsl`), and a lit decal
+(`gpu/render_scale_surface_render_tests.zig` holds each of them to the noise of a picture that is drawn
+whole). Textures are streamed by the same level (docs/ASSETS.md → "Streamed textures"). A custom
+material that reads a texture of its own passes `scene.mip_bias` too. Models pick their level of
+detail by the larger of the two heights, so a scale that changes while the game runs never swaps a
+mesh.
+
+**One frame, enlarged** (`spatial`, `shaders/upscale.wgsl`) is a cubic through the 12 nearest pixels
+(Keys, 1981), turned along the edge it lies on: the four pixels in the middle say which way the
+picture changes (steering kernels: Takeda, Farsiu and Milanfar, 2007), and along the edge the filter
+is wide, across it sharp. The result stays between those four, so nothing rings. It works on colours
+squeezed to 0 to 1, so one very bright pixel does not grow; a lamp two or three drawn pixels across
+has about half of its glow. Above 1 it is the plain average of the area a pixel covers.
+
+**Small particles** (`gpu/small_particles.zig`, `shaders/particles_small.wgsl`). A spark two pixels
+wide is one drawn pixel at half the side, and somewhere else on the next frame: nothing can be
+rebuilt from that, and it came out softer, dimmer or not at all. So a particle less than 6 drawn
+pixels high is left out of the scene and drawn onto the whole picture afterwards, from 6 to 10 a
+part of it with each, and a larger one with the scene. The scene's depth hides them, by the drawn
+pixel. Ribbons, mesh particles and an emitter behind a pane stay with the scene, and so do all of
+them under depth of field and the painterly pass, which are done to the scene as a whole. ⚠ They lie
+over whatever blended layer is in front of them, smoke too.
+
+**A flat game**: sprites or tile maps before an orthographic camera, and nothing with a surface
+(`world_sprites.isFlat`). Drawn with every pixel, each pixel of it is its artist's own and nothing
+is left to rebuild, so at a `scale` of 1 `temporal` leaves it as it is, byte for byte. Below 1 it is
+rebuilt over time like any scene, and so it is at 1 while a `frame_rate` is held, since the next
+frame may be smaller and the look has to stay. ⚠ `spatial` is the worse choice for pixel art at a
+size in between: at 0.67 or 0.8 of the side one frame has some of the artist's pixels drawn twice and
+others once, and every edge is uneven.
+
+**The player's own.** A `Setting` widget named `render_scale` puts it on an options screen
+(docs/UI.md → "Options"): the choice is kept with the player's progress and replaces the project's
+`scale` wherever the game is played (`gameflow_ops.renderingSettings`: the game's window, the
+browser). Screenshots, the bench and tests keep the project's, whoever played before them.
+
+### Over time
+
+`temporal` (`gpu/temporal_upscaler.zig`, `shaders/temporal.wgsl`) moves the camera by a part of a
+pixel every frame and keeps the picture so far at the screen's size. The places in a pixel are a
+Halton sequence's, as many as give every pixel of the screen eight samples (`taa_jitter.turned`: 32
+at half the side), shuffled inside every four, another way on every turn. ⚠ In their own order they
+fall into step with ground that comes down the screen by two thirds of a drawn pixel a frame: the
+samples land on the same spots of it again and again, a line between them goes unseen for 26 frames
+instead of 3, and a band of the paving had no joints while the camera walked. Every regular order has
+such speeds; shuffled, none is left.
+
+Three passes add a frame to it:
+
+1. **Follow**, at the drawn size: where every pixel was on the last frame. An edge moves with what
+   is in front of it, so the motion is the nearest surface's of the 3×3 around, unless they are one
+   surface on a slope. The past does not show a pixel that was behind everything around it then.
+   ⚠ Around what moves by itself that is not enough: a leg is thinner than those nine, so nothing
+   there was "behind". Such a place is marked instead: the ground starts anew once the leg has gone,
+   and right beside the leg the past counts for a third. What crosses the screen by itself also
+   forgets up to a third of its past every frame, since its light changes as it turns; a character
+   the camera follows does not.
+2. **Gather**, at the screen's: the past, read with a cubic and clipped to two standard deviations
+   of the nine samples around, and this frame's samples, each counted by how near the middle of the
+   screen's pixel it fell. That Gaussian is as wide as a drawn pixel where the past is gone or was
+   clipped, and as wide as the screen's from one whole sample on (⚠ narrow from the start, it gives
+   the pixel a sample fell on ten times what its neighbours get, and fast things are a grid of
+   dots). ⚠ While the camera moves a pixel never has more than one or two, and a line that comes
+   down the screen was a row of dots for the same reason: along a line, where the picture changes
+   far less than across it, the Gaussian stays wide until there are three. The alpha counts the
+   samples a pixel has, 8 at the most. ⚠ Reading the past between its pixels makes it a little
+   softer every time, which adds up while the camera moves: a read half-way between two pixels costs
+   a fifth of the samples, so a moving picture is made anew as fast as it blurs. The cubic is
+   steeper than Keys' own as well (-0.7, not -0.5), which is meant for a picture that is read once:
+   of stripes two pixels wide such a read keeps 95 % instead of 88 %. ⚠ On rough ground a shadow
+   that has gone is within two deviations, like one more dark stone. So the mean of the past over
+   the nine samples' own area is compared with theirs as well, twice as strictly. ⚠ Light is
+   compared squeezed into 0 to 1, where 1 is light without end, and a cubic swings past an edge:
+   beside a lamp a pixel came out at 65504, and bloom spread it over the screen. So nothing gets
+   more light than the brightest around it, not even a little: every pixel of a small lamp has an
+   edge beside it, so a quarter more was taken on every frame, and far lamps glowed up to half as
+   much again. Left: the mean of squeezed light is darker than that of light, so a lamp two drawn
+   pixels across has nine tenths of its glow and one of a single pixel half.
+3. **Sharpen**: away from the mean of the four neighbours and never past the brightest or the
+   darkest of them, and less where a pixel has fewer than two samples: there is nothing to give
+   back.
+
+**Thin things.** A wire thinner than a drawn pixel is in the picture only on some frames, and
+clipping would take it out on the others. A pixel that stands out from every 2×2 block it is in is
+held: the past may stray from what is around it by the wire's own contrast, and by less with every
+frame no sample falls on it. What is held moves by the wire's distance, not by that of what is seen
+behind it. ⚠ While the camera moves, a wire was in front of another place of the wall behind it on
+the last frame, so it is not found where that wall was, and a cable before the sky lost half of
+itself at a run. It is looked for up to seven drawn pixels on, the way nearer things go, and only a
+thing that is as much nearer as those pixels take counts. Nothing that moves by itself is held. ⚠
+Nor may a wire take the distance of what is in front of it: held at a post's, a cable was drawn once
+more beside itself on every frame of a walk, and the copies lived off the real one. So of the four
+notes around a place only those of one thing count, and what a nearer thing parts from on the screen
+is let go. ⚠ A shadow must not be held: it leaves a streak of small squares behind whatever runs.
+Its soft edge is unlike all of its neighbours too, but thin it is not, since the block on one side
+is no darker and the one on the other no brighter. Its tip is thin, and so are painted lines, which
+do need holding: with nothing held a still picture is 8.8 of 255 off instead of 6.6. What tells them
+apart is the place a sample falls on. One that misses a line fell beside it, and the longer it is
+missed the thinner it must be, so the past shows little of it there; where a shadow has gone, the
+past still shows it right there, and it is let go at once. Left: where the edge of a running
+animal's shadow has just passed over a joint thinner than a drawn pixel, that joint is broken for one
+to three frames, until a sample falls on it in the new light.
+
+**Stripes as fine as a drawn pixel.** All the samples of a place fall on the same part of its
+stripes: it is all dark on one frame and all light on the next. Nothing around says that the past was
+right, so it was clipped away each time, and a band of a printed chart flashed in a picture where
+nothing moved: two frames were 38 of 255 apart there, 3 now. The first pass notes how light every
+drawn pixel was on the last three frames. A place that went dark, light, dark and light on four in a
+row swings, and for about a second its past may stray that far (`unrest_of`). ⚠ A wire comes and goes
+too, but then the nine samples are further apart than two frames are, and such a frame counts as one
+where nothing changed. A light that goes out, a flash and a shadow never go back and forth. Left:
+what is lit on every other frame only is shown half as bright. ⚠ In an order of the samples that
+comes back, some stripes never swing four frames in a row.
+
+**What has no surface** (large sparks, smoke, glass) is taken from this frame where it changed
+(`layer_change.zig`, "Motion vectors" above); small sparks are not in this picture at all ("Small
+particles" above). A sprite and a tile map are followed like a mesh, and where a sprite shows another
+part of its picture than on the last frame, it starts anew.
+
+**Textures** are read one mip level finer than their size on the screen: many samples a pixel can
+carry that.
+
+**A frame without a past** has its samples in the middle of its pixels and is shown by `spatial`: the
+first one, a cut (the camera looks more than 40 degrees elsewhere at once), a gap of over a quarter
+of a second, another scene or size of the screen. ⚠ A picture somebody asks for (a screenshot, a
+photo, `probe_pixels`, a play test's) never has one, so two of the same moment are the same picture
+however many were asked for before: only a film goes on from its last picture
+(`WorldRenderer.film`). It is worked out in rooms of its own (`gpu/frame_past.zig`) and changes
+nothing in the window's. Above 1 and in the browser the upscaler is always `spatial`.
+
+**Another `scale`** keeps the past, since that has the screen's size, and for three frames nothing is
+clipped from it. ⚠ The samples fall on other places than before, and what is as fine as the new pixels
+flashed until it was known to swing.
+
+It keeps three pictures of the screen's size and three of the drawn one, 8 bytes a pixel, and two of
+the drawn one at 4: 66 MB at 1080p and 265 MB at 4K, drawn at half the side. One of the three is the
+finished picture (`Upscaler.wholeView`), which `spatial` fills too, and which the window and the pictures
+asked for in between share. A window that is drawn at its own size again gives them all back.
+
+**What it costs.** A street of lit stalls with reflections, shadows, SSAO and bloom takes a Radeon
+8060S 30 ms a frame at 3840x2160 with every pixel drawn, 21 at 0.67, 13 at 0.5, and 41 rebuilt at 1
+(the best frame of eight runs in turns). The three passes are 2.5 ms of that at half the side and 4 at
+1, and `spatial` 1, whatever the scene costs. Reflections take a third more where the picture is
+rebuilt at 1, a seventh at half the side: finer textures scatter the rays, and those are averaged.
+⚠ So a cheap scene takes longer with it: Sky Climb 0.7 ms with every pixel drawn and 2.5 at 0.5.
+Afterimage, at 3.9 and 4.2, is about where it begins to pay. Vertices and shadow maps cost the same at
+every scale: a hundred thousand objects in a street, most of their time the sun's shadow map, gain
+nothing at 1080p. The processor's work grows by less than 1 %.
+
+**How near the truth.** The same yard (wires, leaves, a printed chart, a paved ground, a running fox)
+against 16 samples a pixel, 384×216, root mean square of 255
+(`gpu/temporal_upscaler_render_tests.zig`, `gpu/render_scale_render_tests.zig`):
+
+| Drawn at | standing | walking |
+| --- | --- | --- |
+| every pixel, no block | 11.5 | 11.7 |
+| every pixel, `taa` | 9.4 | 11.9 |
+| 0.5, `spatial` | 13.8 | 14.2 |
+| 0.33, `temporal` | 7.8 | 10.7 |
+| 0.5, `temporal` | 6.5 | 8.7 |
+| 0.67, `temporal` | 6.1 | 8.0 |
+| 1, `temporal` | 5.6 | 7.2 |
+| 2, averaged | 5.0 | |
+
+An edge that creeps by a twentieth of a pixel a frame flickers with an energy of 129 as it is, 20
+through TAA, 18 rebuilt at 1 and 14 at 0.5 (`gpu/taa_render_tests.zig`). The running fox is 14.2 of
+255 off drawn with every pixel, 27.2 through the TAA of a project without the block, 19.1 through
+that of one with it, 17.9 rebuilt at 0.5 and 10.9 at 1. Of it and its shadow 10 % is still seen where
+they were through the first, and 2 % rebuilt at 0.5.
+
+### Holding a frame rate
+
+With a `frame_rate`, a window draws its scene as large as the GPU has time for: 60 on a screen of 60
+Hz keeps a heavy view smooth and an empty one sharp. The scale starts at `scale` and stays between
+`min_scale` and `max_scale`. A player can choose the rate themselves (a `Setting` named `frame_rate`:
+Off, 30, 60, 90, 120, 144); with a `render_scale` of their own, that is the most. While the window
+waits for its screen (`vsync`), the screen's own rate is the most that is held: 144 on a screen of 60
+Hz is 60.
+
+`gpu/scale_hold.zig` decides, from how long the GPU worked on each frame (its passes on its own
+clock; the vertices and pixels are not counted for this). It aims at 85 % of a frame's time, since
+the HUD, the desktop and a frame dearer than the last need the rest.
+
+- **Down as soon as the GPU is a frame behind**, as far as the pixels' cost says. What a frame takes
+  too long adds up, what the next one takes less makes up for it, and none counts for more than a
+  third of a frame. So a view twice too dear is drawn smaller after three frames, one late frame
+  changes nothing, and nor do frames that waver but are in time on the whole.
+- **Up after a second** in which a larger picture would have been in time on the whole: as much larger
+  as is sure to fit, and a fifth at the most.
+- **A size that was too large** is left alone for a few seconds, twice as long each time it fails
+  within ten seconds, up to a minute. So a view on the edge does not swing, and a GPU that something
+  slows down every few seconds stays at what fits then.
+- The GPU answers a few frames late, so a frame carries the number of the size it was drawn at, and
+  only answers about the present size count.
+
+Every five seconds the game's window logs what it holds, after its pacing line ("Smooth motion"):
+`holding 60 frames a second: drawn at 0.66 of the screen's side, 13.2 ms of GPU work a frame of the
+14.2 it may take`.
+
+⚠ **Only a window does this.** A host whose frames a player watches sets
+`WorldRenderer.frame_rate.on`: `zigame run` and a packaged game. A screenshot, a capture, a replay's
+check, a test and `zigame bench` draw at `scale` on every machine. A device that cannot time its passes
+and a browser stay at `scale` too. `gpu/scale_hold_tests.zig` holds it against a GPU made of two
+numbers, `gpu/frame_rate_render_tests.zig` on a device.
 
 ## Screen-space reflections
 
@@ -3742,6 +4554,22 @@ is nothing to resolve. Under TAA the rays follow the jittered camera like everyt
 the history smooths them; there is no noise to hide, so a screenshot and a still frame look
 the same without it. Depth of field, motion blur and bloom see the reflections as part of the
 surface that carries them.
+
+**In a project with `rendering.resolution`** ("Render scale", above) two more things hold, so that
+a neon tube is still in the wet street at half the side, with about 70 % of the light it has there
+when every pixel is drawn:
+
+- *A thing a single drawn pixel wide is mirrored* (`stands_alone`). Which way a face is turned is
+  told from the pixels beside it, and a lamp down the street has only the sky beside it. It counts
+  for half, as of a lamp close by half the pixels are turned to the ray.
+- *The rays of up to eight frames are averaged* where the picture is rebuilt over time
+  (`fs_trace_over_time`, the solid run only). One frame's ray finds a small lamp from one pixel of
+  the floor in ten, ten times as bright as the floor should be there, and rebuilding takes that for
+  a mistake and cuts it off. The mean is looked for where the mirrored thing was on the last frame,
+  begins again where the surface or what it mirrors moved by itself, and is of fewer frames the
+  more polished the surface is. ⚠ So a light that goes out fades from a rough floor within half a
+  second, not at once. The last frame's rays are kept for it: 24 bytes a drawn pixel, 50 MB at 4K
+  drawn at half the side.
 
 **It costs nothing off.** With `ssr` at 0, or with no mesh in view smooth enough, no pipeline
 is compiled, no texture is made and the frame is what it was (tested). A
@@ -4025,16 +4853,25 @@ and returns linear radiance and alpha. `Surface` carries `world_position`, `norm
 `uv`, the vertex `color` (`COLOR_0`, white without one), `base_color` (with its map) and
 `base_factor` (without), `alpha`, `metallic`, `roughness`, `emissive` and `emissive_factor`,
 `occlusion` (baked shading from an ORM picture, 1 without one), `time`,
-`screen_uv`, `clip_position` and `receive_shadows`; three helpers are in scope — `pbr_lighting(in)`
+`screen_uv`, `clip_position` and `receive_shadows`. A texture the file samples itself takes
+`textureSampleBias(…, scene.mip_bias)`, or it blurs when the scene is drawn smaller than the screen
+("Render scale"). Three helpers are in scope — `pbr_lighting(in)`
 (the engine's own PBR of that surface, with the metal, roughness and occlusion `in` holds; call it
-once and unconditionally: it samples the maps),
+once and unconditionally: it samples the maps, and Direct3D 12 can refuse it inside a `switch`),
 `direct_light(in)` (every light's radiance × N·L × its shadow) and `ambient_light(in)` — and so is
-everything `pbr.wgsl` defines (`light_radiance`, `light_shadow`, the environment functions). The
+everything `pbr.wgsl` defines (`light_radiance`, `light_shadow`, the environment functions). It may
+ask for the shadow of a place far from what it draws, so in a scene that has one no caster is left out
+of a map for throwing its shadow where nobody looks ("Culling"). The
 engine's module is concatenated AHEAD of the file (the scene bindings, the lights, `pbr.wgsl`, the
 `Surface` builder) and the two entry points AFTER it (`fs_custom`: fog, ACES, gamma for the LDR path;
 `fs_custom_hdr`: linear), so the file may declare helpers and constants but not bindings
 (`@group`), entry points (`@vertex`/`@fragment`/`@compute`) or the engine's names; `shader_check`
 finds the first breach with its line and `zigame check` prints it as `<file>:<line>: <message>`.
+
+**The engine's names are those 1.0.0 had** (`src/surface/1.0.0-shaders.txt`): in this major version
+each of them keeps what it takes and gives, and a file may declare any other. Where a newer zigame
+has a function of the name a file gave its own helper, the module that file is compiled in calls one
+of the two something else (`gpu/custom_module.zig`), on the same line.
 
 `WorldRenderer.customFor` reads the file through the asset cache (`readText`), runs the contract
 check, and compiles the module under a validation error scope
@@ -4045,7 +4882,7 @@ colours (the attribute slots are full). The pipelines are cached by path and dro
 `invalidateAsset` (the watcher's asset change), so an edited shader shows on the next frame. **A
 shader that fails** — unreadable, a breach, a compile error — draws the surface **unlit magenta**
 (`failed_shader_material`), logs ONE line (`<file>:<line>: <compiler message>`, the line mapped back
-from the composed module by `customErrorLine`) and is not tried again until the file changes.
+from the composed module by `custom_module.errorLine`) and is not tried again until the file changes.
 Measured (`custom_material_render_tests.zig`, 256²): the stripes fixture reads yellow at x = 0.25 and
 dark at 0.75, and the whole frame matches its recorded picture; a broken shader is magenta with `custom_failures` 1 after two frames;
 `pbr_lighting` from a custom material is the engine's PBR within 2/255 over the whole frame; a
@@ -4054,19 +4891,99 @@ bridge; Tint is stricter than naga about uniform control flow, so a shader that 
 inside a branch compiles natively and not in a browser — the file comment on `zg_surface` says why
 the engine samples first.
 
+## Views of what a picture costs
+
+`zigame perf` names what costs the most ("Why is it slow?", docs/TESTING.md). A view shows **where on
+the picture**: the same meshes, sprites and particles, in the colours of one question, darker where a
+surface turns away so that you see what you are looking at.
+
+| View | The colour of a pixel | What to do where it is dear |
+| --- | --- | --- |
+| `overdraw` | how many times it is drawn: meshes, sprites and particles over one another | fewer or smaller particles, fewer see-through layers |
+| `lights` | how many lights reach it | a shorter `range`, or fewer lights there |
+| `detail` | the detail level its model is drawn at; red is a model of 5,000 triangles or more that has none | its detail levels on ("Level of detail"), or a `Lod` |
+| `shadows` | the triangles that its mesh, with all its copies, adds to the shadow maps this frame draws: what stands still is kept in them ("Kept shadow maps") and adds none | `cast_shadows` off, or fewer lights that cast a shadow |
+| `textures` | the texels of its base colour picture under one pixel, along one side | that picture at half its size; where it is dark blue, a larger one, or more room for all of them |
+| `hidden` | grey is drawn; an orange box is a thing that an `Occluder` hides | with few boxes: an `Occluder` on the walls and floors that stand in front of much |
+
+```bash
+zigame screenshot . --view overdraw --out overdraw.png
+```
+
+```
+What is drawn is drawn 5.3 times, and 20% of it ten times or more.
+Next: Where it is red, draw less over the same place: fewer or smaller particles, fewer see-through layers, or an `alpha_mode` of cutout in place of a see-through one.
+
+  light blue  50%        twice
+  dark blue   30%        drawn once
+  red         20%        ten times or more
+```
+
+- **In the editor** the performance panel (`F3`) has a **Views** page: a press shows the view in the
+  game's place, live, with what each colour is under it. Closing the panel gives the game back.
+- **`zigame screenshot --view <name>`** and the `screenshot` tool's `view` make a picture of one and say
+  in words what it shows: `says`, `next` and each colour's share of what is drawn.
+- **`set_debug_draw`** with `view` shows the person one: the panel opens on that page.
+  `get_debug_draw` tells which is shown.
+
+A screenshot that names no view is the game's picture, whatever the editor shows. A view changes no
+file, nothing of the game and no digest.
+
+**How it is drawn** (`gpu/frame_views.zig`, `shaders/frame_views.wgsl`). The frame is drawn as ever.
+Then its draw lists are drawn once more, through the frame's own vertex stages, into a picture of
+numbers (`rgba16float`, with a depth buffer of its own), and `frame_view_colors.wgsl` puts a colour in
+the place of each number. So a view is of what the frame drew: what was culled is not in it, and a crowd
+is what its passes on the graphics card left. The light in the air, the fog and the sky are in no view, so
+thick fog hides nothing in one. `debug_draw/views.zig` has every name, colour and word.
+It has the window's size at any `scale` ("Render scale"), and none of the shift by a part of a pixel that
+tells the frames of a rebuilt picture (or TAA's) apart: in the editor a view of a still scene stands still.
+⚠ A new vertex stage in the frame needs its line in `frame_views.Stage`, or what it draws is missing
+from every view; `frame_views_tests.zig` draws one of each kind.
+
+**What is counted.**
+
+- `overdraw` counts what the graphics card shades, in the order the frame draws it: a mesh behind one
+  that is drawn already is not. The holes of a cut-out are: they are shaded and thrown away.
+- In the other views the nearest thing gives the colour, a see-through one too.
+- `lights` counts the lights whose `range` and cone reach the pixel, the sun among them. A scene without
+  a light has the renderer's own sun.
+- `detail` and `shadows` are of the levels the game draws, in a screenshot too, where the game's picture
+  has every mesh whole.
+- `textures` reads the base colour picture as it is on the graphics card: where only its smaller levels
+  are there, for the moment or for want of room (docs/ASSETS.md → "Streamed textures"), the largest of
+  those. The smaller ones that a pixel far off is read from do not count. It lies as the surface lays it:
+  in metres with `mapping`, larger far off with `far_scale` ("Close and far").
+
+**What is not:** outlines, decals, screen effects, 2D lights and the game's screens; the layers of a
+terrain's ground; a material's other maps. A custom material is counted by its mesh. The holes of a
+cut-out are where its mesh's own layout has them, also with `mapping` or `far_scale` on it; `textures`
+alone lays them as the surface does. `hidden` is about
+what an `Occluder` hides: what the graphics card leaves out by itself, a crowd's units among it, has no box,
+and of a crowd it is told in words how many.
+
+**What it costs.** Nothing while no view is shown: no texture, no buffer, no pipeline and no pass is
+made, and what the last one took is given back (`frame_views_tests.zig`, "with none asked for").
+Shown, in four of the templates at 1920x1080 on a Radeon 8060S: up to 0.15 ms of the graphics card for
+the numbers and 0.1 ms for the colours, whichever the view, and 12 bytes a pixel, 25 MB there. The CPU
+writes the frame's draws once more.
+
 ## Capture
 
 `capture` (`ops/capture_ops.zig`; `zigame capture`, the `capture` MCP tool, `/capture`) is the photo
 mode and the marketing capture. A **still** renders one frame of the session — the game camera, the
 editor's view or a saved camera view — at any size up to 8192 on a side (3840×2160 by default)
-through the session's renderer into a PNG at that size: full resolution, never scaled. A **sequence**
+through the session's renderer into a PNG at that size: full resolution, never scaled. A project
+that draws its scene smaller (`rendering.resolution`) has every pixel here all the same, and one
+with a `scale` above 1 keeps it (`rendering_settings.Settings.forPhoto`). A **sequence**
 (`--replay r.replay`, the command line only: `api.CaptureRequest.replay`, which the tool never sets)
 re-runs the recording in a **second `Session`** — the live world is untouched, exactly as `replay`
 does, with the header's screens and local players and every row (controllers, the join screen)
-injected as `replay` injects it — and renders every fixed step (every second one at `--fps 30`) into `out/frame_00001.png` …,
+injected as `replay` injects it — and renders every fixed step (every second one at `--fps 30`), at
+the project's own scale and rebuilt over time if that is how the game is played, into `out/frame_00001.png` …,
 each frame's state digest taken before the step, the same digest the recording's checkpoints hold, so
 a frame's picture is what the game state at that frame is; the result names the first frame that
-disagreed. When ffmpeg is on PATH (`util/program_path.find`) the frames are joined into
+disagreed. A recording from another zigame is drawn by this one, and a `note:` says so
+(docs/TESTING.md → "Who plays a recording"). When ffmpeg is on PATH (`util/program_path.find`) the frames are joined into
 `out/capture.mp4` at `--fps` (`libx264`, `yuv420p`, crf 18); without it the result says `no_ffmpeg`
 and the frames are kept; `--no-video` skips it. A 4K frame is encoded at deflate's fastest level
 (33 MB of pixels a frame). The gate (`gpu/gate22_tests.zig`) captures a two-second replay at 4K: 120
@@ -4181,8 +5098,12 @@ first eight, then one in a hundred) and counted, and the work recorded since the
 dropped: `submit.submitEncoder` does not hand that command buffer to `wgpuQueueSubmit`, which
 wgpu-native treats as fatal for an invalid buffer, callback or not. The next frame records afresh
 and draws, so a frame that fails every time shows the last good picture and the editor stays
-usable (undo the change that broke it) rather than stopping the preview. With crash reports on,
-the first few messages are also written beside them as `gpu-error-<UTC time>.txt` (docs/PRIVACY.md).
+usable (undo the change that broke it) rather than stopping the preview. What the GPU works out
+ahead of a frame ("Kept draws", "What hides what") is submitted with it, so both are dropped or
+neither, and the instances it keeps are written again after that. A height map's tiles and a
+reflection probe's capture, submitted by themselves, are made again in the next frame. With crash
+reports on, the first few messages are also written beside them as `gpu-error-<UTC time>.txt`
+(docs/PRIVACY.md).
 
 A lost device is said plainly ("save your work and restart") and nothing is submitted after it:
 wgpu-native's `wgpuQueueSubmit` to a lost device is fatal whatever it is handed. wgpu-native (v29)
@@ -4325,6 +5246,15 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   template), so the reconstructed "frustum corners" were not the frustum. Depths now come
   from the camera's own `view_proj`, which also makes the fit projection-agnostic
   (orthographic cameras work without a special case).
+- ⚠ **A `var<workgroup>` starts with whatever the last group left in it.** WebGPU says it starts at
+  zero, and a browser sees to it; wgpu-native does not. One graphics card happened to hand it over
+  clean, Mesa's software driver did not, and there nothing was hidden behind anything, with every
+  picture right. Write it first and put a `workgroupBarrier()` before the first use
+  (`kept_hide.wgsl`'s `hide`).
+- ⚠ **A depth bias of a few steps is not enough for a face seen nearly edge on.** Its depth changes
+  so much from one pixel to the next that a driver which works it out from a corner of the picture
+  rounds those steps away, and the face then loses to its own depth: a pixel of wall was missing.
+  Give it a slope scale too (`depth_pyramid.zig`'s `pixels_back`).
 - ⚠ **Matrices upload untransposed.** zmath is row-major with row vectors (`p * M`); that
   memory layout is exactly what WGSL reads as a column-major `mat4x4` used as `M * p`. See
   `math.matToColMajor` — transposing here would only be right for a `p * M` shader.
@@ -4388,9 +5318,14 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   Two `discard`s in a row after a texture sample made it answer "internal error: argument
   pulled into unrelated predicate", so `pbr.wgsl`'s `shade_maps` tests the alpha cut-out and
   the occluder fade and throws the pixel away with ONE `discard`. Keep a pixel shader to one
-  `discard` per path. `gpu/d3d12_fxc_pipelines_tests.zig` builds every lit, layered and custom
-  variant, the passes a frame builds on first use and one frame with an outline, a crowd and GPU
-  particles on a Direct3D 12 device that compiles with FXC (Windows only; WARP will do).
+  `discard` per path. It refuses `shade_maps` (so `pbr_lighting`) and `shade_toon` inside a
+  `switch`, and a `switch` that calls functions with a `switch` of their own ("no storage type for
+  block output"): an `if` in its place compiles. And each call that goes over the lights costs
+  it time: a custom shader with six took 50 s. `gpu/d3d12_fxc_pipelines_tests.zig` builds every
+  lit, layered and custom variant, the passes a frame builds on first use, one frame with an
+  outline, a crowd and GPU particles, each view of what a picture costs over one of everything
+  there is to draw, and a few frames of kept draws with some hidden, on a Direct3D 12 device that
+  compiles with FXC (Windows only; WARP will do).
 
 ## Runtime camera, animation, particles, and tilemap APIs
 

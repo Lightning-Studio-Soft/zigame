@@ -6,8 +6,10 @@
 //! what it does with the numbers before and after.
 const std = @import("std");
 const gpu_times = @import("gpu_times.zig");
+const budget_readings = @import("budget_readings.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const newer_file = @import("../project/newer_file.zig");
 const harness = @import("../harness/harness.zig");
 const log = @import("../util/log.zig").scoped(.bench);
 
@@ -85,22 +87,26 @@ pub fn identity(session: *const Session) machine.Identity {
 /// For the tool it is a `.json` inside the project by the rule a screenshot's
 /// path follows (`Project.resolve`: no `..` anywhere, absolute only under the
 /// root), and a write never replaces a file that is not already a baseline.
+/// Neither writes over one that a newer zigame wrote.
 pub fn resolve(session: *const Session, allocator: Allocator, request: api.BenchRequest) api.Error![]u8 {
     const named = if (request.baseline.len == 0) bench.baseline_path else request.baseline;
-    if (request.allow_outside_project) {
-        return harness.output_file.resolvePath(allocator, session.project.root, named) catch |err| switch (err) {
+    const absolute = if (request.allow_outside_project)
+        harness.output_file.resolvePath(allocator, session.project.root, named) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.PathEscapesProject => return fail("bench: baseline climbs out of the project (give an absolute path)", named, error.InvalidField),
+        }
+    else inside: {
+        if (!std.ascii.endsWithIgnoreCase(named, ".json")) return fail("bench: baseline must end in .json", named, error.InvalidField);
+        break :inside session.project.resolveForWrite(allocator, named) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.PathEscapesProject => return fail("bench: baseline is outside the project", named, error.InvalidField),
         };
-    }
-    if (!std.ascii.endsWithIgnoreCase(named, ".json")) return fail("bench: baseline must end in .json", named, error.InvalidField);
-    const absolute = session.project.resolveForWrite(allocator, named) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.PathEscapesProject => return fail("bench: baseline is outside the project", named, error.InvalidField),
     };
     errdefer allocator.free(absolute);
-    if (request.write_baseline and !isBaselineOrMissing(session.io, allocator, absolute)) {
-        return fail("bench: baseline names a file that is not a bench baseline", named, error.InvalidField);
+    if (request.write_baseline) {
+        // Before the frames are measured; `write` asks again.
+        if (newer_file.leaves(allocator, session.io, "bench", .baseline, absolute, named)) return error.NewerFile;
+        if (!request.allow_outside_project and !isBaselineOrMissing(session.io, allocator, absolute)) return fail("bench: baseline names a file that is not a bench baseline", named, error.InvalidField);
     }
     return absolute;
 }
@@ -126,13 +132,15 @@ pub fn read(session: *const Session, allocator: Allocator, absolute: []const u8,
     defer allocator.free(text);
     return bench.parseBaseline(allocator, text) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.UnsupportedVersion => fail("bench: the baseline was written by a newer zigame", shown, error.InvalidJson),
+        error.UnsupportedVersion => newer_file.refused(allocator, "bench", .baseline, shown, text),
         else => fail("bench: baseline is not valid JSON", shown, error.InvalidJson),
     };
 }
 
-/// Write `baseline` (header included) to `absolute`, making its folder.
+/// Write `baseline` (header included) to `absolute`, making its folder. One
+/// that a newer zigame wrote is left as it is.
 pub fn write(session: *const Session, allocator: Allocator, absolute: []const u8, shown: []const u8, baseline: bench.Baseline) api.Error!void {
+    if (newer_file.leaves(allocator, session.io, "bench", .baseline, absolute, shown)) return error.NewerFile;
     const encoded = try bench.encodeBaseline(allocator, baseline);
     defer allocator.free(encoded);
     const cwd = std.Io.Dir.cwd();
@@ -225,6 +233,7 @@ pub fn freeBenchResult(allocator: Allocator, result: api.BenchResult) void {
     if (result.systems.len != 0) allocator.free(result.systems);
     if (result.gpu) |gpu| gpu_times.free(allocator, gpu);
     if (result.baseline_note.len != 0) allocator.free(result.baseline_note);
+    if (result.budgets.len != 0) budget_readings.free(allocator, result.budgets);
 }
 
 // ─── Bench ───────────────────────────────────────────────────────────
@@ -335,6 +344,18 @@ pub fn opBench(ctx: *anyopaque, allocator: Allocator, request: api.BenchRequest)
     var measured: bench_mod.Baseline = .{};
     var worst_frame_ms: f64 = 0;
     var gpu_best: harness.gpu_timings.Timings = .{};
+    // The times above are a wall clock's, so what other programs took of the
+    // processor is in them. It is counted beside them, and the frame's budget
+    // is held against the rest.
+    var work: harness.WorkClock = .init(self.perfClock());
+    defer work.deinit();
+    self.work_clock = work.clock();
+    defer self.work_clock = null;
+    var others_ns_best: u64 = std.math.maxInt(u64);
+    // What a frame of the best run takes for the budget: without that wait,
+    // the CPU's for the graphics card, and what stood out. The first pictures
+    // are drawn cold, and are no measure of the game (`harness/steady.zig`).
+    var steady_best: budget_readings.Measured = .{ .tick_ms = std.math.inf(f64) };
     var run: u32 = 0;
     while (run < runs) : (run += 1) {
         try self.ops().setPlayState(.stopped);
@@ -342,13 +363,28 @@ pub fn opBench(ctx: *anyopaque, allocator: Allocator, request: api.BenchRequest)
         self.timings.reset();
         self.gpu_timings.reset();
         self.timings.spans = if (run == 0) (if (timeline) |*ring| ring else null) else null;
+        var ticks: harness.steady.Running = .{};
+        var draws: harness.steady.Running = .{};
+        var pictures: harness.steady.Running = .{};
+        const run_waited = work.waited();
         var remaining = frames;
         while (remaining > 0) : (remaining -= 1) {
             // Rendered BEFORE the tick, so every render is billed to a
             // measured frame (`noteRender` bills the next tick to close).
-            if (render_size) |size| try benchRender(self, size[0], size[1]);
+            if (render_size) |size| {
+                const picture = try benchRender(self, size[0], size[1]);
+                draws.add(picture.cpu_ns);
+                if (picture.gpu_ns) |ns| pictures.add(ns);
+            }
+            const waited_before = work.waited();
+            const ticked_before = self.timings.frame_total_ns;
             tick_ops.tickSystems(self, Session.fixed_dt);
+            // A level loaded in it has started the sum again.
+            const ticked = self.timings.frame_total_ns -| ticked_before;
+            if (self.timings.frames != 0) ticks.add(ticked -| (work.waited() - waited_before));
         }
+        others_ns_best = @min(others_ns_best, work.waited() - run_waited);
+        steady_best.keepBest(.{ .tick_ms = ticks.meanMs() orelse 0, .draw_ms = draws.meanMs(), .gpu_ms = pictures.meanMs() });
         const this_run = bench_mod.toBaseline(&self.timings);
         if (run == 0) {
             measured = this_run;
@@ -388,10 +424,13 @@ pub fn opBench(ctx: *anyopaque, allocator: Allocator, request: api.BenchRequest)
         .mesh_bytes = if (render_size != null) self.render_stats.mesh_bytes else 0,
         .textures = if (render_size != null) self.render_stats.textures else null,
         .runs = runs,
+        .other_programs_ms = eachOf(others_ns_best, frames),
     };
     errdefer if (result.baseline_note.len != 0) allocator.free(result.baseline_note);
     if (render_size != null) result.gpu = try gpu_times.collect(allocator, &gpu_best);
     errdefer if (result.gpu) |gpu| gpu_times.free(allocator, gpu);
+    result.budgets = try budget_readings.collect(allocator, self, steady_best);
+    errdefer budget_readings.free(allocator, result.budgets);
 
     // What was measured, as a baseline's header says it.
     const scenario = bench_mod.Scenario{
@@ -420,9 +459,15 @@ pub fn opBench(ctx: *anyopaque, allocator: Allocator, request: api.BenchRequest)
     return result;
 }
 
+/// Milliseconds a frame, of what `frames` of them took together.
+fn eachOf(ns: u64, frames: u32) f64 {
+    return @as(f64, @floatFromInt(ns)) / @as(f64, @floatFromInt(frames)) / std.time.ns_per_ms;
+}
+
 /// One offscreen frame for `bench --render`: timed on the session's clock
-/// and billed like any host's render (`noteRender`).
-fn benchRender(self: *Session, width: u32, height: u32) api.Error!void {
+/// and billed like any host's render (`noteRender`). What it took of the CPU
+/// before the wait for the graphics card, and of the card where it is timed.
+fn benchRender(self: *Session, width: u32, height: u32) api.Error!struct { cpu_ns: u64, gpu_ns: ?u64 } {
     const renderer = self.renderer orelse return error.NotSupported;
     const clock = self.perfClock();
     const started = clock.now();
@@ -433,6 +478,7 @@ fn benchRender(self: *Session, width: u32, height: u32) api.Error!void {
     const elapsed = clock.now() - started;
     stats.ns = if (elapsed > 0) @intCast(elapsed) else 0;
     self.noteRender(stats);
+    return .{ .cpu_ns = stats.encode_ns orelse stats.ns, .gpu_ns = if (stats.gpu) |timed| timed.span_ns else null };
 }
 
 test {

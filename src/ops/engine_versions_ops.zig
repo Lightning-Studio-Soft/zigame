@@ -68,6 +68,8 @@ pub const Report = struct {
     running: []const u8,
     /// The version the project names; null with no project.
     project: ?[]const u8 = null,
+    /// The version it runs on, when that one stands in for the one it names.
+    stand_in: ?[]const u8 = null,
     /// The newest fix on the project's line, when one is known.
     patch: ?[]const u8 = null,
     engines: []const Row,
@@ -96,6 +98,8 @@ pub const Project = struct {
 pub fn report(arena: Allocator, store: *const Store, ours: []const u8, project: ?Project) Allocator.Error!Report {
     var rows: std.ArrayList(Row) = .empty;
     for (try store.releases(arena)) |release| {
+        // One another release stands in for is never fetched.
+        if (!std.mem.eql(u8, (try store.release(arena, release.version)).?.version, release.version)) continue;
         try rows.append(arena, .{
             .version = release.version,
             .state = if (release.entry == null) .no_build else .not_here,
@@ -114,10 +118,12 @@ pub fn report(arena: Allocator, store: *const Store, ours: []const u8, project: 
             return engine_store.versionOrder(left.version, right.version) == .lt;
         }
     }.older);
-    const patch = if (project) |open| try store.patchFor(arena, open.engine) else null;
+    const runs_on = if (project) |open| (if (try store.release(arena, open.engine)) |release| release.version else open.engine) else "";
+    const patch = if (project != null) try store.patchFor(arena, runs_on) else null;
     return .{
         .running = ours,
         .project = if (project) |open| open.engine else null,
+        .stand_in = if (project) |open| (if (std.mem.eql(u8, open.engine, runs_on)) null else runs_on) else null,
         .patch = if (patch) |found| found.version else null,
         .engines = rows.items,
         .folder = store.dir,
@@ -132,7 +138,12 @@ fn rowOf(arena: Allocator, rows: *std.ArrayList(Row), name: []const u8) Allocato
 
 /// The words `zigame engine ls` prints.
 pub fn writeReport(out: *std.Io.Writer, found: Report) std.Io.Writer.Error!void {
-    if (found.project) |named| try out.print("this project runs on zigame {s}\n", .{named});
+    if (found.project) |named| {
+        if (found.stand_in) |other|
+            try out.print("this project names zigame {s} and runs on {s} here: the same version, built to start on every computer\n", .{ named, other })
+        else
+            try out.print("this project runs on zigame {s}\n", .{named});
+    }
     for (found.engines) |row| {
         try out.print("  {s}  ", .{row.version});
         switch (row.state) {
@@ -143,8 +154,15 @@ pub fn writeReport(out: *std.Io.Writer, found: Report) std.Io.Writer.Error!void 
         }
         try out.writeByte('\n');
     }
+    if (found.stand_in) |other| if (stateOf(found, other) == .not_here and stateOf(found, found.project.?) == .kept)
+        try out.print("until {s} is here, the {s} on this machine opens it if this computer can start it\n", .{ other, found.project.? });
     if (found.patch) |patch| try out.print("zigame {s} fixes {s}. Nothing takes it by itself: to use it, set \"engine\" to \"{s}\" in project.json\n", .{ patch, found.project.?, patch });
     if (found.folder) |folder| try out.print("kept in {s}; nothing there is ever deleted by zigame\n", .{folder});
+}
+
+fn stateOf(found: Report, name: []const u8) ?State {
+    for (found.engines) |row| if (std.mem.eql(u8, row.version, name)) return row.state;
+    return null;
 }
 
 /// What the editor says when an older project opened in this zigame after all,
@@ -194,6 +212,39 @@ pub fn storeOf(session: *Session, arena: Allocator) Store {
     };
 }
 
+/// The zigame that a file or a project needs.
+pub const Needed = union(enum) {
+    /// It is on this machine, and was checked just now.
+    ready: engine_store.Engine,
+    /// Why there is none to start, with the command that gets one when there
+    /// is one to get.
+    away: []const u8,
+};
+
+/// **Where zigame `version` is on this machine, or what gets it.** Fetches
+/// nothing. Lives in `arena`.
+pub fn needed(arena: Allocator, store: *const Store, project_root: ?[]const u8, wanted: []const u8) Allocator.Error!Needed {
+    return switch (try store.locate(arena, project_root, wanted)) {
+        .ready => |engine| .{ .ready = engine },
+        .missing => |release| .{ .away = try std.fmt.allocPrint(arena, "zigame {s}{s} is not on this computer: `zigame engine fetch {s}` gets it ({d} MB)", .{
+            release.version, try inPlaceOf(arena, wanted, release.version), release.version, megabytes(if (release.entry) |entry| entry.size else 0),
+        }) },
+        .damaged => |found| .{ .away = try std.fmt.allocPrint(arena, "the copy of zigame {s}{s} on this computer is not the one released: `zigame engine fetch {s}` replaces it", .{
+            found.release.version, try inPlaceOf(arena, wanted, found.release.version), found.release.version,
+        }) },
+        .no_build => .{ .away = try std.fmt.allocPrint(arena, "zigame {s} has no program for this computer", .{wanted}) },
+        // Its list may be older than the release: a fetch reads it anew.
+        .unknown => .{ .away = try std.fmt.allocPrint(arena, "no zigame {s} was released, as far as this zigame knows (`zigame engine fetch {s}` looks for it in the list of releases)", .{ wanted, wanted }) },
+    };
+}
+
+/// Why `started` is started where `wanted` was asked for, as words after its
+/// name (`Store.stand_ins`); "" when it is that one.
+pub fn inPlaceOf(arena: Allocator, wanted: []const u8, started: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.eql(u8, wanted, started)) return "";
+    return std.fmt.allocPrint(arena, " (the same version as {s}, built for every computer)", .{wanted});
+}
+
 /// `list_engines` (the vtable entry): JSON, caller frees.
 pub fn opListEngines(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
     const session = from(ctx);
@@ -241,8 +292,15 @@ fn startFetch(session: *Session, host: *Host, arena: Allocator, wanted: []const 
         answer.note = "this host cannot keep engines";
         return answer;
     }
-    if (std.mem.eql(u8, wanted, host.ours)) {
-        answer.note = "that is the zigame running now";
+    const store = storeOf(session, arena);
+    if (try store.release(arena, wanted)) |release| {
+        answer.version = release.version;
+        answer.bytes = if (release.entry) |entry| entry.size else 0;
+    }
+    // Which version comes, and why another than the one asked for.
+    const why = if (try engine_start.standInNote(arena, wanted, answer.version)) |text| try std.fmt.allocPrint(arena, "{s} ", .{text}) else "";
+    if (std.mem.eql(u8, answer.version, host.ours)) {
+        answer.note = try std.fmt.allocPrint(arena, "{s}that is the zigame running now", .{why});
         return answer;
     }
     if (host.job) |job| {
@@ -253,11 +311,10 @@ fn startFetch(session: *Session, host: *Host, arena: Allocator, wanted: []const 
         job.destroy();
         host.job = null;
     }
-    const store = storeOf(session, arena);
-    const known = try store.release(arena, wanted);
-    if (known) |release| answer.bytes = if (release.entry) |entry| entry.size else 0;
     switch (try store.locate(arena, null, wanted)) {
-        .ready => {
+        .ready => |engine| {
+            answer.version = engine.version;
+            answer.bytes = engine.bytes;
             answer.note = engine_store.Outcome.already.describe();
             return answer;
         },
@@ -268,7 +325,7 @@ fn startFetch(session: *Session, host: *Host, arena: Allocator, wanted: []const 
         .missing, .damaged, .unknown => {},
     }
     host.job = engine_job.Job.start(session.allocator, store, .{
-        .version = wanted,
+        .version = answer.version,
         .bytes = answer.bytes,
         .fetcher = host.fetcher,
         .now_seconds = host.now_seconds,
@@ -280,11 +337,11 @@ fn startFetch(session: *Session, host: *Host, arena: Allocator, wanted: []const 
         },
     };
     answer.started = true;
-    answer.note = "downloading; list_engines says when it is here. It is checked against what its release published before it is kept";
+    answer.note = try std.fmt.allocPrint(arena, "{s}downloading; list_engines says when it is here. It is checked against what its release published before it is kept", .{why});
     return answer;
 }
 
-/// What `keep_engine` and `zigame engine keep` answer.
+/// What `keep_engine` answers.
 pub const KeepAnswer = struct {
     kept: bool,
     version: []const u8,
@@ -295,13 +352,14 @@ pub const KeepAnswer = struct {
     note: []const u8,
 };
 
-pub fn keepAnswer(done: engine_keep.Kept) KeepAnswer {
+fn keepAnswer(arena: Allocator, done: engine_keep.Kept) Allocator.Error!KeepAnswer {
+    const why = try engine_start.standInNote(arena, done.named, done.version);
     return .{
         .kept = done.outcome.ok(),
         .version = done.version,
         .bytes = done.bytes,
         .folder = if (done.outcome.ok()) engine_store.project_dir else "",
-        .note = done.outcome.describe(),
+        .note = if (why) |text| try std.fmt.allocPrint(arena, "{s}. {s}", .{ done.outcome.describe(), text }) else done.outcome.describe(),
     };
 }
 
@@ -312,7 +370,7 @@ pub fn opKeepEngine(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const store = storeOf(session, arena);
-    return reportJson(allocator, keepAnswer(try engine_keep.keep(&store, arena, session.project.root)));
+    return reportJson(allocator, try keepAnswer(arena, try engine_keep.keep(&store, arena, session.project.root)));
 }
 
 test {

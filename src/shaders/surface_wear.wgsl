@@ -20,7 +20,10 @@ struct Wear {
     // .x water; .y bare edges; .z patches of noise a metre; .w who painted
     // where it lies (0 nobody, 1 a picture, 2 the mesh's own colours).
     more: vec4<f32>,
-    // Linear RGB each; .a of the edge: how much of a metal it is.
+    // Linear RGB each; .a of the edge: how much of a metal it is; .a of the
+    // dirt: 1 where it stays on the skin of what bends; .a of the dust, the moss
+    // and the snow: how many times 500 patches the world's origin has moved
+    // along x, y and z, beyond what `place` adds.
     dirt: vec4<f32>,
     dust: vec4<f32>,
     moss: vec4<f32>,
@@ -40,13 +43,22 @@ struct Wear {
 @group(3) @binding(2) var wear_texture: texture_2d<f32>;
 // The mesh's own colours, four bytes a vertex; one white one for a mesh without.
 @group(3) @binding(3) var<storage, read> vertex_colors: array<u32>;
+// Where the vertices of a morphed mesh are at rest, three numbers each; one
+// number for a mesh whose own positions say so.
+@group(3) @binding(4) var<storage, read> rest_positions: array<f32>;
 
-/// `lit_vertex` with the mesh's own colours.
+/// `lit_vertex` with the mesh's own colours, and where it would be if no bone
+/// and no morph moved it.
 fn worn_vertex(in: VertexIn, index: u32) -> VertexOut {
     var out = lit_vertex(in);
     if (index < arrayLength(&vertex_colors)) {
         out.color = unpack4x8unorm(vertex_colors[index]);
     }
+    var rest = in.position;
+    if (index * 3u + 2u < arrayLength(&rest_positions)) {
+        rest = vec3<f32>(rest_positions[index * 3u], rest_positions[index * 3u + 1u], rest_positions[index * 3u + 2u]);
+    }
+    out.at_rest = (mat4x4<f32>(in.model_c0, in.model_c1, in.model_c2, in.model_c3) * vec4<f32>(rest, 1.0)).xyz;
     return out;
 }
 
@@ -65,15 +77,15 @@ fn scrambled(sums: vec4<u32>) -> vec4<f32> {
     return vec4<f32>((v ^ (v >> vec4<u32>(15u))) >> vec4<u32>(8u)) / 16777216.0;
 }
 
-/// Smooth noise of 0 to 1, a value a unit.
-fn soft_noise(at: vec3<f32>) -> f32 {
+/// Smooth noise of 0 to 1, a value a unit, `far` whole ones from `at`.
+fn soft_noise(at: vec3<f32>, far: vec3<u32>) -> f32 {
     let whole = floor(at);
     let part = at - whole;
     let blend = part * part * (3.0 - 2.0 * part);
     // A step along each axis adds an odd number of its own, so the eight
     // corners of a cell are sums and not eight times three products. They start
     // from a number, or the world's middle would always have nothing.
-    let cell = bitcast<vec3<u32>>(vec3<i32>(whole)) * vec3<u32>(0x9e3779b1u, 0x85ebca77u, 0xc2b2ae3du);
+    let cell = (bitcast<vec3<u32>>(vec3<i32>(whole)) + far) * vec3<u32>(0x9e3779b1u, 0x85ebca77u, 0xc2b2ae3du);
     let near = vec4<u32>(cell.x + cell.y + cell.z) + vec4<u32>(0x3c6ef372u, 0xdaa66d23u, 0xc25abde9u, 0x6092379au);
     let face = mix(scrambled(near), scrambled(near + 0xc2b2ae3du), blend.z);
     let edge = mix(face.xz, face.yw, blend.x);
@@ -87,25 +99,60 @@ struct Seen01 {
     lost: f32,
 };
 
-/// Two sizes of noise, spread over 0 to 1, for a pixel `pixel` units wide.
-fn seen_noise(at: vec3<f32>, pixel: f32) -> Seen01 {
+/// Two sizes of noise, spread over 0 to 1, for a pixel `pixel` units wide, that
+/// lies `turns` hundreds of units from `at`: both sizes are whole there.
+fn seen_noise(at: vec3<f32>, pixel: f32, turns: vec3<u32>) -> Seen01 {
     let shown = saturate(2.0 - 2.5 * pixel);
     if (shown <= 0.0) {
         return Seen01(0.5, 1.0);
     }
-    var value = soft_noise(at);
+    var value = soft_noise(at, turns * 100u);
     let fine = saturate(2.0 - 7.0 * pixel);
     if (fine > 0.0) {
-        value = mix(value, soft_noise(at * 2.83 + 17.3), 0.36 * fine);
+        value = mix(value, soft_noise(at * 2.83 + 17.3, turns * 283u), 0.36 * fine);
     }
     return Seen01(mix(0.5, smoothstep(0.2, 0.8, value), shown), 1.0 - shown);
 }
 
+// How far one of these noises is from its mean, as a standard deviation.
+const ONE_NOISE: f32 = 0.28;
+
+/// Two noises in one, `part` of it the finer; `lost` is a standard deviation.
+fn mixed(coarse: Seen01, fine: Seen01, part: f32) -> Seen01 {
+    let unseen = vec2<f32>(coarse.lost * (2.0 - coarse.lost), fine.lost * (2.0 - fine.lost));
+    return Seen01(mix(coarse.value, fine.value, part), ONE_NOISE * length(vec2<f32>(1.0 - part, part) * sqrt(unseen)));
+}
+
+/// `x` of -1 to 1, times itself sixteen times: next to nothing but at the ends.
+fn at_ends(x: f32) -> f32 {
+    let square = x * x;
+    let eighth = square * square * square * square;
+    return x * eighth * eighth;
+}
+
+/// What `amount` of a surface has more of than this, of two noises `mixed` with
+/// a third or so of the finer: measured, half way between a floor at 0, where
+/// the numbers are spread widest, and one at any other height.
+fn above_which(amount: f32) -> f32 {
+    let x = 1.0 - 2.0 * amount;
+    return 0.5 + x * (0.318 + 0.07 * x * x) + 0.112 * at_ends(x);
+}
+
+/// How much is covered of a place that has `over` more of what a thing gathers
+/// by than the `amount` of the surface that has most of it, over an edge `soft`
+/// wide: so `amount` is the share of it all, nothing at 0 and everything at 1.
+/// `unseen` is the standard deviation of what the pixel only knows the mean of:
+/// the edge is as much wider about the same middle, which is how much of it is
+/// covered on average.
+fn share_covered(amount: f32, over: f32, soft: f32, unseen: f32) -> f32 {
+    let wide = sqrt(soft * soft + 16.0 * unseen * unseen);
+    return smoothstep(-0.5 * wide, 0.5 * wide, over - 0.5 * soft * at_ends(1.0 - 2.0 * amount));
+}
+
 /// How much of a surface is covered, for `amount` of a thing that gathers where
 /// `field` is high, both 0 to 1: nothing at 0, all of it at 1, and between the
-/// two the highest of `field` first, over an edge `soft` wide. `unseen` is how
-/// much of `field` the pixel only knows the mean of: the edge is as much wider
-/// about the same middle, which is how much of it is covered on average.
+/// two the highest of `field` first, over an edge `soft` wide. What that comes
+/// to is up to `field`. `unseen` is as in `share_covered`, but four times it.
 fn covered(amount: f32, field: f32, soft: f32, unseen: f32) -> f32 {
     let wide = sqrt(soft * soft + unseen * unseen);
     return smoothstep(0.0, wide, field + amount * (1.0 + soft) - 1.0 + (wide - soft) * 0.5);
@@ -129,24 +176,28 @@ struct Place {
     line: f32,
 };
 
-/// `side` is how wide the pixel is on the surface, in metres.
-fn place_of(in: VertexOut, wear: Wear, mesh_normal: vec3<f32>, side: f32, bend: f32, duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> Place {
-    let point = vec4<f32>(in.world_position, 1.0);
+/// `side` is how wide the pixel is on the surface, in metres; `read_x` and
+/// `read_y` are what the mesh's first layout is read with.
+fn place_of(in: VertexOut, wear: Wear, mesh_normal: vec3<f32>, side: f32, bend: f32, read_x: vec2<f32>, read_y: vec2<f32>) -> Place {
+    let point = vec4<f32>(select(in.world_position, in.at_rest, wear.dirt.a > 0.5), 1.0);
     let at = vec3<f32>(dot(wear.place_x, point), dot(wear.place_y, point), dot(wear.place_z, point)) * wear.more.z;
     let pixel = side * wear.more.z;
+    // 500 patches are five hundreds of the first noise, and as many times that
+    // of the others as those are finer.
+    let rounds = bitcast<vec3<u32>>(vec3<i32>(vec3<f32>(wear.dust.a, wear.moss.a, wear.snow.a)));
     var place: Place;
-    place.patches = seen_noise(at, pixel);
-    place.grit = seen_noise(at * 23.0 + 5.1, pixel * 23.0);
+    place.patches = seen_noise(at, pixel, rounds * 5u);
+    place.grit = seen_noise(at * 23.0 + 5.1, pixel * 23.0, rounds * 115u);
     // Only a wall has them, and only dirt.
     if (wear.amounts.x > 0.0 && abs(mesh_normal.y) < 0.9999) {
-        place.runs = seen_noise(at * vec3<f32>(11.0, 0.8, 11.0) + 9.7, pixel * 11.0);
+        place.runs = seen_noise(at * vec3<f32>(11.0, 0.8, 11.0) + 9.7, pixel * 11.0, rounds * vec3<u32>(55u, 4u, 55u));
     }
     place.bend = bend;
     place.painted = vec4<f32>(1.0);
     if (wear.more.w > 1.5) {
         place.painted = in.color;
     } else if (wear.more.w > 0.5) {
-        place.painted = textureSampleGrad(wear_texture, material_sampler, in.uv.xy * wear.mask.xy + wear.mask.zw, duv_dx * wear.mask.xy, duv_dy * wear.mask.xy);
+        place.painted = textureSampleGrad(wear_texture, material_sampler, in.uv.xy * wear.mask.xy + wear.mask.zw, read_x * wear.mask.xy, read_y * wear.mask.xy);
     }
     // Water stands from an amount of 0.4 on, in the lower patches first, and
     // only on what is level.
@@ -228,10 +279,10 @@ fn bare_at(amount: f32, edge: f32, place: Place) -> f32 {
 }
 
 /// How much of a place is dirty that lies in a hollow by `hollow`, which counts
-/// for `weight` of it; `runs` is the noise it is spread by.
-fn dirt_at(amount: f32, hollow: f32, weight: f32, runs: Seen01, grit: Seen01) -> f32 {
+/// for `weight` of it; `noise` is what it is spread by besides.
+fn dirt_at(amount: f32, hollow: f32, weight: f32, noise: Seen01) -> f32 {
     let rest = 1.0 - weight;
-    return covered(amount, weight * hollow + rest * (0.64 * runs.value + 0.36 * grit.value), 0.28, rest * length(vec2<f32>(0.64 * runs.lost, 0.36 * grit.lost)));
+    return share_covered(amount, weight * (hollow - 1.0 + amount) + rest * (noise.value - above_which(amount)), 0.28, rest * noise.lost);
 }
 
 /// `seen` with `wear` on it.
@@ -259,9 +310,10 @@ fn worn(seen: Seen, wear: Wear, place: Place, lie: Lie) -> Seen {
     var grime = 0.0;
     if (soiled > 0.0) {
         let runs = Seen01(mix(patches, place.runs.value, 0.7 * wall_like), mix(place.patches.lost, place.runs.lost, 0.7 * wall_like));
+        let noise = mixed(runs, place.grit, 0.36);
         grime = mix(
-            dirt_at(soiled, hollow, GATHERS * max(lie.told, hollow), runs, place.grit),
-            mix(dirt_at(soiled, 0.0, GATHERS, runs, place.grit), dirt_at(soiled, 1.0, GATHERS, runs, place.grit), HOLLOWS),
+            dirt_at(soiled, hollow, GATHERS * max(lie.told, hollow), noise),
+            mix(dirt_at(soiled, 0.0, GATHERS, noise), dirt_at(soiled, 1.0, GATHERS, noise), HOLLOWS),
             lie.hollow.lost,
         );
         out.albedo = mix(out.albedo, wear.dirt.rgb * (0.6 + 0.8 * mix(grit, patches, 0.35)), grime);
@@ -269,11 +321,14 @@ fn worn(seen: Seen, wear: Wear, place: Place, lie: Lie) -> Seen {
         out.roughness = mix(out.roughness, 0.82 + 0.16 * grit, grime);
     }
 
-    // Moss: where water stays, on nothing that faces down.
+    // Moss: where water stays, less of a wall, on nothing that faces down, and
+    // where snow would come last: half of each is seen side by side.
     let grown = wear.amounts.z * place.painted.y;
     var moss = 0.0;
     if (grown > 0.0) {
-        moss = covered(grown, patches * 0.45 + (0.07 + hollow * 0.2) + floor_like * 0.1 + grit * 0.18, 0.14, length(vec3<f32>(0.45 * place.patches.lost, 0.18 * place.grit.lost, 0.1 * lie.hollow.lost)))
+        let noise = mixed(place.patches, place.grit, 0.333);
+        let steep = 0.4 * (1.0 - grown) * (1.0 - grown) * (1.0 - floor_like);
+        moss = share_covered(grown, 0.63 * (1.0 - noise.value - above_which(grown)) + 0.2 * hollow - steep, 0.14, length(vec2<f32>(0.63 * noise.lost, 0.025 * lie.hollow.lost)))
             * smoothstep(-0.45, 0.1, seen.mesh_normal.y);
         out.albedo = mix(out.albedo, wear.moss.rgb * (0.45 + 1.1 * grit), moss);
         out.metallic = mix(out.metallic, 0.0, moss);
@@ -312,15 +367,17 @@ fn worn(seen: Seen, wear: Wear, place: Place, lie: Lie) -> Seen {
     var snow = 0.0;
     if (fallen > 0.0) {
         let low = 0.4 * lie.told;
-        snow = covered(fallen, low * (1.0 - lie.high) + (1.0 - low) * (0.667 * patches + 0.333 * grit), 0.16, length(vec3<f32>((1.0 - low) * 0.667 * place.patches.lost, (1.0 - low) * 0.333 * place.grit.lost, 0.5 * low * lie.hollow.lost)))
+        let noise = mixed(place.patches, place.grit, 0.333);
+        snow = share_covered(fallen, low * (fallen - lie.high) + (1.0 - low) * (noise.value - above_which(fallen)), 0.16, length(vec2<f32>((1.0 - low) * noise.lost, 0.125 * low * lie.hollow.lost)))
             * smoothstep(0.32, 0.66, mix(seen.mesh_normal.y, seen.normal.y, 0.6) + 0.25 * (grit - 0.5));
         out.albedo = mix(out.albedo, wear.snow.rgb, snow);
         out.metallic = mix(out.metallic, 0.0, snow);
         out.roughness = mix(out.roughness, 0.75, snow);
         out.occlusion = mix(out.occlusion, 1.0, snow * 0.7);
     }
-    // What lies thick rounds off what is under it.
+    // What lies thick rounds off what is under it, and hides what is behind.
     normal = mix(normal, out.mesh_normal, max(snow * 0.85, moss * 0.4));
+    out.alpha = mix(out.alpha, 1.0, max(snow, moss));
     out.normal = normalize(normal);
     out.emissive = out.emissive * (1.0 - max(max(snow, moss), grime));
     return out;

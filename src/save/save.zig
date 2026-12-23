@@ -26,11 +26,10 @@
 //! is what lets a test assert on it and a person read a `git diff` of one.
 //! "When was this written" comes from the filesystem, in `list_saves`.
 //!
-//! **Versioned, with a migration hook.** `zigame_save` is the document version.
-//! `migrate` is given the parsed document and the version it was written at and
-//! brings it forward; a version this engine does not know is refused by name
-//! rather than half-read. Unknown keys are ignored, so a field added later
-//! still loads in an older build.
+//! **Numbered.** `zigame_save` is the document's number: an older save is
+//! brought forward as it is read (`project/formats.zig`), and a newer one is
+//! refused by name rather than half-read. Unknown keys are ignored, so a field
+//! added later still loads in an older build.
 //!
 //! Loading applies the document onto the LIVE world: every entity in the save
 //! is found by id and the same `Persist.key`, or by a key only it has (or
@@ -44,7 +43,10 @@ const sparse_set = @import("../ecs/sparse_set.zig");
 const serialization = @import("../scene/serialization.zig");
 const components = @import("../components/mod.zig");
 const json_depth = @import("../util/json_depth.zig");
+const formats = @import("../project/formats.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
 const device_names = @import("../package/name.zig");
+const sample = @import("sample.zig");
 
 const World = world_mod.World;
 const ComponentRegistry = registry_mod.ComponentRegistry;
@@ -54,9 +56,11 @@ const Value = std.json.Value;
 
 const log = @import("../util/log.zig").scoped(.save);
 
-/// The document version. Bumped when a field's meaning changes; `migrate`
-/// brings older ones forward and a newer one is refused.
-pub const version: u32 = 1;
+/// The document's number. An older one is brought to it as it is read, and a
+/// newer one is refused (`project/formats.zig`). A field that is new needs no
+/// step (what a save does not say keeps its default); one whose meaning
+/// changed does.
+pub const version: u32 = formats.released(.save);
 
 /// Longest slot name. It is a file name, so it stays short and boring.
 pub const max_slot_len: usize = 48;
@@ -124,6 +128,10 @@ pub fn slotFromFileName(name: []const u8) ?[]const u8 {
 pub const Header = struct {
     engine: []const u8 = @import("../version.zig").engine,
     project: []const u8 = "",
+    /// The game's own version (`version` in its project.json), so that a later
+    /// one knows whose save it reads (`zigame.save.on_load`). Not written
+    /// while the game has none.
+    version: []const u8 = "",
     /// The scene the save was made in, so loading it in another one can say so.
     scene: []const u8 = "",
     /// Simulated seconds of play.
@@ -240,16 +248,23 @@ fn writeDocument(
     extras: Extras,
 ) Stringify.Error!void {
     try jws.beginObject();
-    try jws.objectField("zigame_save");
-    try jws.write(version);
+    try formats.write(jws, .save);
     try jws.objectField("engine");
     try jws.write(header.engine);
     try jws.objectField("project");
     try jws.write(header.project);
+    if (header.version.len > 0) {
+        try jws.objectField("version");
+        try jws.write(header.version);
+    }
     try jws.objectField("scene");
     try jws.write(header.scene);
     try jws.objectField("playtime");
     try jws.write(header.playtime);
+    if (floating_origin.stateOf(world)) |state| {
+        try jws.objectField("origin");
+        try jws.write(.{ .x = state.origin[0], .y = state.origin[1], .z = state.origin[2], .cell = state.cell });
+    }
 
     try jws.objectField("variables");
     if (findVariables(world)) |entity| {
@@ -329,11 +344,27 @@ pub const Summary = struct {
     version: u32 = 0,
     engine: []const u8 = "",
     project: []const u8 = "",
+    /// The game's own version then; "" when the save does not say.
+    game_version: []const u8 = "",
     scene: []const u8 = "",
     playtime: f64 = 0,
     entities: u32 = 0,
     variables: u32 = 0,
+    /// Where the scene's floating origin was: what the positions are counted from. Null when the
+    /// scene has none, and in a save of zigame 1.0.
+    origin: ?floating_origin.Place = null,
 };
+
+/// A save as this zigame would have written it: parsed, and brought forward
+/// from an older format. Lives in `arena`.
+pub fn parse(arena: std.mem.Allocator, text: []const u8) Error!Value {
+    if (json_depth.exceeds(text, json_depth.max_depth)) return error.NotASave;
+    const written = std.json.parseFromSliceLeaky(Value, arena, text, .{ .allocate = .alloc_always }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.NotASave,
+    };
+    return .{ .object = try documentOf(arena, written) };
+}
 
 /// Read the header and the counts, without touching the world. The returned
 /// strings point INTO `text`, so keep it alive (or copy them).
@@ -345,18 +376,15 @@ pub fn summarize(allocator: std.mem.Allocator, text: []const u8) Error!Summary {
         else => return error.NotASave,
     };
     defer parsed.deinit();
-    const object = switch (parsed.value) {
-        .object => |object| object,
-        else => return error.NotASave,
-    };
-    const declared = readVersion(object) orelse return error.NotASave;
-    if (declared > version) return error.UnsupportedVersion;
+    const object = try documentOf(parsed.arena.allocator(), parsed.value);
 
-    var summary = Summary{ .version = declared };
+    var summary = Summary{ .version = formats.numberIn(.save, parsed.value) catch return error.NotASave };
     summary.engine = try dupeField(allocator, object, "engine");
     summary.project = try dupeField(allocator, object, "project");
+    summary.game_version = try dupeField(allocator, object, "version");
     summary.scene = try dupeField(allocator, object, "scene");
     if (object.get("playtime")) |value| summary.playtime = playtimeOf(value);
+    if (object.get("origin")) |value| summary.origin = originOf(value);
     if (object.get("entities")) |value| switch (value) {
         .array => |array| summary.entities = std.math.cast(u32, array.items.len) orelse std.math.maxInt(u32),
         else => {},
@@ -373,6 +401,26 @@ pub fn summarize(allocator: std.mem.Allocator, text: []const u8) Error!Summary {
     return summary;
 }
 
+fn originOf(value: Value) ?floating_origin.Place {
+    const object = switch (value) {
+        .object => |object| object,
+        else => return null,
+    };
+    var cells: floating_origin.Cells = undefined;
+    for (&cells, [_][]const u8{ "x", "y", "z" }) |*cell, axis| {
+        cell.* = switch (object.get(axis) orelse return null) {
+            .integer => |whole| std.math.cast(i32, whole) orelse return null,
+            else => return null,
+        };
+    }
+    const cell: f32 = switch (object.get("cell") orelse return null) {
+        .integer => |whole| @floatFromInt(whole),
+        .float => |number| @floatCast(number),
+        else => return null,
+    };
+    return .{ .cells = cells, .cell = floating_origin.sanitisedCell(cell) };
+}
+
 fn dupeField(allocator: std.mem.Allocator, object: std.json.ObjectMap, key: []const u8) error{OutOfMemory}![]const u8 {
     const value = object.get(key) orelse return "";
     return switch (value) {
@@ -385,6 +433,7 @@ fn dupeField(allocator: std.mem.Allocator, object: std.json.ObjectMap, key: []co
 pub fn freeSummary(allocator: std.mem.Allocator, summary: Summary) void {
     if (summary.engine.len != 0) allocator.free(summary.engine);
     if (summary.project.len != 0) allocator.free(summary.project);
+    if (summary.game_version.len != 0) allocator.free(summary.game_version);
     if (summary.scene.len != 0) allocator.free(summary.scene);
 }
 
@@ -436,6 +485,38 @@ pub fn readWith(
     text: []const u8,
     out_extras: ?*RestoredExtras,
 ) Error!Applied {
+    return readBy(allocator, world, registry, text, .{ .extras = out_extras });
+}
+
+/// How `readBy` puts a save back.
+pub const Options = struct {
+    /// Whether a row and a live entity need the same `Persist.key` to be one:
+    /// `strict_save_keys` in `project/behaviour.zig`. Without it, it is
+    /// 1.0.0's way in all four places that ask, so a game finished on 1.0.0
+    /// loads its players' saves as it always did: no key stands for any key, a
+    /// row that is re-created may take the id of an entity this load destroyed,
+    /// and one whose own `Persist` says it is not saved stays so.
+    strict_keys: bool = true,
+    /// Whether a variable the save does not know has the scene's value, which is
+    /// `keep_new_variables` in `project/behaviour.zig`. 1.0.0 took it away.
+    keep_new_variables: bool = true,
+    /// The variables as the scene has them; null when they still are as they
+    /// were before the load.
+    start: ?*const components.Variables = null,
+    /// Where `readWith`'s extras go.
+    extras: ?*RestoredExtras = null,
+    /// Told what the load leaves out, and why (a check of a sample save).
+    lost: ?*sample.Losses = null,
+};
+
+/// `read`, the way `options` says.
+pub fn readBy(
+    allocator: std.mem.Allocator,
+    world: *World,
+    registry: *const ComponentRegistry,
+    text: []const u8,
+    options: Options,
+) Error!Applied {
     // `script_states` is written back out below with std's `Stringify`, which
     // holds 256 levels under safety checks (one more indexed out of bounds)
     // and recurses in every build: a stranger's 300-deep save took the
@@ -447,16 +528,7 @@ pub fn readWith(
         else => return error.NotASave,
     };
     defer parsed.deinit();
-    var object = switch (parsed.value) {
-        .object => |object| object,
-        else => return error.NotASave,
-    };
-    const declared = readVersion(object) orelse return error.NotASave;
-    if (declared > version) {
-        log.err("save: written by a newer engine (version {d}; this build reads {d})", .{ declared, version });
-        return error.UnsupportedVersion;
-    }
-    try migrate(allocator, &object, declared);
+    const object = try documentOf(parsed.arena.allocator(), parsed.value);
 
     var applied = Applied{};
     if (object.get("scene")) |value| switch (value) {
@@ -471,6 +543,7 @@ pub fn readWith(
 
     // The variables first: a reaction row that reads one during the same frame
     // sees the loaded value, not the one it is replacing.
+    const had: ?components.Variables = if (components.variables_mod.tableConst(world)) |table| table.* else null;
     if (object.get("variables")) |value| switch (value) {
         .object => try applyVariables(world, registry, value),
         .null => {},
@@ -487,10 +560,12 @@ pub fn readWith(
     // Every lookup below goes through tables built once: an 8 MiB save holds
     // ~330k entities, and walking the document (or the world) once per
     // entity was a hang on load (`Matcher`).
-    var matcher: Matcher = .{};
+    var matcher: Matcher = .{ .strict = options.strict_keys };
     defer matcher.deinit(allocator);
     try matcher.indexSaved(allocator, entities);
     try matcher.countLive(allocator, world);
+
+    if (options.lost) |lost| try lost.before(world);
 
     // Everything marked `Persist` that this save does not carry is gone: it did
     // not exist when the player saved. Collected first, because creating
@@ -508,6 +583,7 @@ pub fn readWith(
         doomed.append(allocator, entity) catch return error.OutOfMemory;
     }
     for (doomed.items) |entity| {
+        if (options.lost) |lost| lost.takenAway(entity);
         _ = world.destroyEntity(entity);
         applied.removed += 1;
     }
@@ -530,7 +606,8 @@ pub fn readWith(
         const saved_key = entityKey(entity_object);
 
         // Resolve target entity:
-        // 1. Exact ID match on an unclaimed live `Persist` entity with the same key.
+        // 1. Exact ID match on an unclaimed live `Persist` entity with the same
+        //    key (`Matcher.same`).
         // 2. Unique `Persist.key` match on an unclaimed live `Persist` entity (survives scene renumbering).
         // 3. Re-create at `saved_id` if free, else allocate a fresh ID (never stomp a non-Persist entity).
         //
@@ -542,24 +619,26 @@ pub fn readWith(
         var created_now = false;
         const exact_ok = world.isAlive(saved_id) and !matcher.claimed.contains(saved_id) and blk: {
             const mark = world.getComponent(saved_id, components.Persist) orelse break :blk false;
-            break :blk std.mem.eql(u8, saved_key, mark.getKey());
+            break :blk matcher.same(saved_key, mark.getKey());
         };
         if (exact_ok) {
             live_id = saved_id;
+            if (options.lost) |lost| try lost.putOnto(saved_id, rowName(entity_object), saved_key);
         } else if (saved_key.len > 0 and matcher.savedKeyCount(saved_key) == 1) {
             if (matcher.takeLiveByKey(saved_key)) |matched| {
                 live_id = matched;
             } else {
-                live_id = try createOrAlloc(world, saved_id);
+                live_id = try createOrAlloc(world, saved_id, options.strict_keys);
                 created_now = true;
             }
         } else {
-            live_id = try createOrAlloc(world, saved_id);
+            live_id = try createOrAlloc(world, saved_id, options.strict_keys);
             created_now = true;
         }
 
         if (created_now) {
             applied.created += 1;
+            if (options.lost) |lost| try lost.madeAnew(saved_id, rowName(entity_object), saved_key);
             if (entity_object.get("name")) |name_value| switch (name_value) {
                 .string => |name| world.setName(live_id, name) catch return error.OutOfMemory,
                 else => {},
@@ -578,7 +657,7 @@ pub fn readWith(
         }
 
         applied.restored += 1;
-        try applyComponents(world, registry, live_id, entity_object);
+        try applyComponents(world, registry, live_id, entity_object, saved_id, options.lost);
         // Every row's entity ends the load as an active `Persist` carrying
         // the row's `key`: that is what the row was matched by, and what the
         // writer writes the row from. A file whose `Persist` says another
@@ -589,14 +668,18 @@ pub fn readWith(
         // one had re-created the row, its name and components came back with
         // it, and saving after the load wrote different bytes (fuzz `save`).
         const mark = world.getComponentMut(live_id, components.Persist) orelse blk: {
+            if (!options.strict_keys) continue;
             world.setComponent(live_id, components.Persist, .{}) catch return error.OutOfMemory;
             break :blk world.getComponentMut(live_id, components.Persist) orelse unreachable;
         };
         mark.key = @splat(0);
         @memcpy(mark.key[0..saved_key.len], saved_key);
         mark.key_len = @intCast(saved_key.len);
-        mark.active = true;
+        if (options.strict_keys) mark.active = true;
     }
+    // After the rows: the table may be a `Persist` entity's, which has just
+    // brought its own copy of it.
+    if (options.start orelse if (had) |*before| before else null) |start| try keepNewVariables(world, start, options);
 
     // Second pass: restore parent-child hierarchy links now that all entities exist.
     for (parent_links.items) |link| {
@@ -610,7 +693,7 @@ pub fn readWith(
         }
     }
 
-    if (out_extras) |extras| {
+    if (options.extras) |extras| {
         extras.deinit();
         extras.mappings = mappings.toOwnedSlice(allocator) catch return error.OutOfMemory;
         extras.by_saved = matcher.first_live;
@@ -666,18 +749,16 @@ pub fn readWith(
     return applied;
 }
 
-/// **The migration hook.** A document written at `from` is brought forward to
-/// `version` in place, one step at a time, before anything is applied. Adding a
-/// field is not a migration (unknown keys are ignored on read and a missing one
-/// takes its default); a field whose MEANING changed is.
-///
-/// There is nothing to do yet — version 1 is the first — and the shape is the
-/// point: the next change adds one `if (from < 2) …` block here and a test that
-/// loads a version-1 document.
-pub fn migrate(allocator: std.mem.Allocator, document: *std.json.ObjectMap, from: u32) Error!void {
-    _ = allocator;
-    _ = document;
-    if (from == 0) return error.NotASave;
+/// A parsed save as this engine would have written it, in `arena` when an older
+/// one had to be brought forward.
+fn documentOf(arena: std.mem.Allocator, written: Value) Error!std.json.ObjectMap {
+    if (written != .object) return error.NotASave;
+    const document = formats.today(arena, .save, written) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoNumber => error.NotASave,
+        error.NewerFile => error.UnsupportedVersion,
+    };
+    return if (document == .object) document.object else error.NotASave;
 }
 
 /// Seconds of play out of a save: a finite number, or 0. A `.number_string`
@@ -696,15 +777,6 @@ fn playtimeOf(value: Value) f64 {
     return seconds;
 }
 
-fn readVersion(object: std.json.ObjectMap) ?u32 {
-    const value = object.get("zigame_save") orelse return null;
-    return switch (value) {
-        // Past `u32` is still "newer than this engine", never a crash.
-        .integer => |number| if (number > 0) std.math.cast(u32, number) orelse std.math.maxInt(u32) else null,
-        else => null,
-    };
-}
-
 fn entityId(object: std.json.ObjectMap) ?Entity {
     const value = object.get("id") orelse return null;
     return switch (value) {
@@ -714,8 +786,8 @@ fn entityId(object: std.json.ObjectMap) ?Entity {
     };
 }
 
-/// A row's `components` applied onto `entity`.
-fn applyComponents(world: *World, registry: *const ComponentRegistry, entity: Entity, row: std.json.ObjectMap) Error!void {
+/// A row's `components` applied onto `entity`, which the save calls `saved_id`.
+fn applyComponents(world: *World, registry: *const ComponentRegistry, entity: Entity, row: std.json.ObjectMap, saved_id: Entity, lost: ?*sample.Losses) Error!void {
     const components_value = row.get("components") orelse return;
     const table = switch (components_value) {
         .object => |table| table,
@@ -729,12 +801,19 @@ fn applyComponents(world: *World, registry: *const ComponentRegistry, entity: En
             // newer game, or a component that was removed. Say so and keep
             // the rest of the entity rather than failing the whole load.
             log.warn("save: entity {d} has no component called \"{s}\" in this build; skipped", .{ entity, entry.key_ptr.* });
+            if (lost) |losses| try losses.tell(saved_id, rowName(row), entry.key_ptr.*, "the game has no such component");
             continue;
         };
+        if (serialization.saidAnew(table, entry.key_ptr.*, meta)) continue;
         const ptr = world.ensureComponentByMeta(entity, meta) catch return error.OutOfMemory;
-        var diag = serialization.Diag{};
+        var diag = serialization.Diag{ .hold_range = true };
         serialization.applyComponentJsonRegistryDiag(registry, meta, ptr, entry.value_ptr.*, &diag) catch {
             log.warn("save: entity {d} {s}: {s}", .{ entity, meta.name, diag.message() });
+            if (lost) |losses| {
+                var words: [320]u8 = undefined;
+                const why = std.fmt.bufPrint(&words, "{s}, so none of it is read", .{diag.message()}) catch diag.message();
+                try losses.tell(saved_id, rowName(row), meta.name, why);
+            }
         };
     }
 }
@@ -742,8 +821,9 @@ fn applyComponents(world: *World, registry: *const ComponentRegistry, entity: En
 /// The row's own id when it is free, else an id no entity has had yet. Not a
 /// recycled one: that can be the id of an entity this load just destroyed,
 /// and the next load, finding the row's key at that entity's id, kept the
-/// scene's entity for the row instead of re-creating it (fuzz `save`).
-fn createOrAlloc(world: *World, wanted: Entity) Error!Entity {
+/// scene's entity for the row instead of re-creating it (fuzz `save`). Without
+/// `unused_only` it is the world's next one, recycled or not.
+fn createOrAlloc(world: *World, wanted: Entity, unused_only: bool) Error!Entity {
     if (!world.isAlive(wanted)) {
         if (world.createEntityWithId(wanted)) |_| {
             return wanted;
@@ -753,7 +833,7 @@ fn createOrAlloc(world: *World, wanted: Entity) Error!Entity {
         }
     }
     const unused = world.entities.next;
-    if (unused <= serialization.max_entity_id) {
+    if (unused_only and unused <= serialization.max_entity_id) {
         if (world.createEntityWithId(unused)) |_| {
             return unused;
         } else |err| switch (err) {
@@ -763,6 +843,11 @@ fn createOrAlloc(world: *World, wanted: Entity) Error!Entity {
     }
     // Past the bound a save can name, a recycled id is the one that loads.
     return world.createEntity() catch return error.OutOfMemory;
+}
+
+fn rowName(row: std.json.ObjectMap) ?[]const u8 {
+    const value = row.get("name") orelse return null;
+    return if (value == .string) value.string else null;
 }
 
 fn entityKey(object: std.json.ObjectMap) []const u8 {
@@ -779,6 +864,8 @@ fn entityKey(object: std.json.ObjectMap) []const u8 {
 /// the walks were O(N^2), the key match O(N^3)). It answers exactly what the
 /// walks did: the same counts, the same first unclaimed entity per key.
 const Matcher = struct {
+    /// `Options.strict_keys`.
+    strict: bool,
     /// Saved rows per non-empty `key` (every row of the document counts).
     saved_keys: std.StringHashMapUnmanaged(u32) = .empty,
     /// Saved ids, each with whether some row of that id has no key.
@@ -859,15 +946,22 @@ const Matcher = struct {
         }
     }
 
+    /// Whether a row with `saved_key` is the live entity with its id, whose
+    /// key is `live_key`.
+    fn same(self: *const Matcher, saved_key: []const u8, live_key: []const u8) bool {
+        if (!self.strict and (saved_key.len == 0 or live_key.len == 0)) return true;
+        return std.mem.eql(u8, saved_key, live_key);
+    }
+
     fn savedKeyCount(self: *const Matcher, key: []const u8) u32 {
         return self.saved_keys.get(key) orelse 0;
     }
 
     /// Whether the save carries the live `entity`: a row with its id and the
-    /// same key (no key only for no key), or its key is the only one of its
-    /// kind on both sides.
+    /// same key (`same`), or its key is the only one of its kind on both sides.
     fn mentions(self: *const Matcher, entity: Entity, live_key: []const u8) bool {
         if (self.saved_ids.get(entity)) |has_unkeyed| {
+            if (!self.strict and (live_key.len == 0 or has_unkeyed)) return true;
             const same_key = if (live_key.len == 0) has_unkeyed else self.saved_pairs.contains(.{ .id = entity, .key = live_key });
             if (same_key) return true;
         }
@@ -923,14 +1017,41 @@ fn applyVariables(world: *World, registry: *const ComponentRegistry, value: Valu
     const meta = &components.variables_meta;
     const entity = findVariables(world) orelse return;
     const ptr = world.getComponentByMetaMut(entity, meta) orelse return;
-    var diag = serialization.Diag{};
+    var diag = serialization.Diag{ .hold_range = true };
     serialization.applyComponentJsonRegistryDiag(registry, meta, ptr, value, &diag) catch {
         log.warn("save: variables not restored: {s}", .{diag.message()});
         return error.Malformed;
     };
 }
 
+/// **A save's variables replace the scene's as a whole**, so one the game has
+/// gained since is gone: it comes back after them with the value the scene has
+/// for it (`start`), so a load gives the same game whatever was played before.
+/// A save that knows every variable changes nothing here.
+fn keepNewVariables(world: *World, start: *const components.Variables, options: Options) Error!void {
+    if (!options.keep_new_variables and options.lost == null) return;
+    const now = components.variables_mod.tableConst(world) orelse return;
+    for (start.all()) |*row| {
+        if (now.get(row.getName()) != null) continue;
+        const table = components.variables_mod.table(world).?;
+        const full = table.var_count >= table.vars.len;
+        if (options.keep_new_variables and !full) {
+            table.vars[table.var_count] = row.*;
+            table.var_count += 1;
+            continue;
+        }
+        const losses = options.lost orelse continue;
+        var words: [96]u8 = undefined;
+        const what = std.fmt.bufPrint(&words, "the variable {s}", .{row.getName()}) catch continue;
+        try losses.add("", what, if (options.keep_new_variables)
+            "the save is from before the game had it, and the save's own variables fill the table"
+        else
+            "the save is from before the game had it, and a load takes away what the save does not know; `zigame behaviour <dir> on keep_new_variables` gives it the scene's value");
+    }
+}
+
 test {
+    _ = sample;
     _ = @import("save_tests.zig");
     _ = @import("review_save_tests.zig");
     _ = @import("paths.zig");

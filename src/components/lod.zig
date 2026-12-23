@@ -55,10 +55,21 @@ pub const Lod = struct {
     /// `MeshRenderer`'s mesh), one of the two levels, or null — hidden.
     /// A NaN distance draws `base`: a broken camera shows the full mesh.
     pub fn choose(self: *const Lod, base: []const u8, distance: f32) ?[]const u8 {
-        if (self.cull_distance > 0 and distance >= self.cull_distance) return null;
-        if (distance >= self.distance2 and self.mesh2_len > 0) return self.getMesh2();
-        if (distance >= self.distance1 and self.mesh1_len > 0) return self.getMesh1();
-        return base;
+        return switch (self.steps().at(distance)) {
+            .base => base,
+            .mesh1 => self.getMesh1(),
+            .mesh2 => self.getMesh2(),
+            .hidden => null,
+        };
+    }
+
+    /// What the choice is made from, without the names.
+    pub fn steps(self: *const Lod) Steps {
+        return .{
+            .distance1 = if (self.mesh1_len > 0) self.distance1 else null,
+            .distance2 = if (self.mesh2_len > 0) self.distance2 else null,
+            .cull_distance = if (self.cull_distance > 0) self.cull_distance else null,
+        };
     }
 
     fn setName(buffer: *[128]u8, len: *u8, name: []const u8) void {
@@ -66,6 +77,23 @@ pub const Lod = struct {
         @memcpy(buffer[0..copy_len], name[0..copy_len]);
         buffer[copy_len] = 0;
         len.* = @intCast(copy_len);
+    }
+};
+
+/// Which of its meshes a `Lod` draws.
+pub const Level = enum { base, mesh1, mesh2, hidden };
+
+/// Where each of a `Lod`'s levels begins; null for one it does not have.
+pub const Steps = struct {
+    distance1: ?f32,
+    distance2: ?f32,
+    cull_distance: ?f32,
+
+    pub fn at(self: Steps, distance: f32) Level {
+        if (self.cull_distance) |from| if (distance >= from) return .hidden;
+        if (self.distance2) |from| if (distance >= from) return .mesh2;
+        if (self.distance1) |from| if (distance >= from) return .mesh1;
+        return .base;
     }
 };
 

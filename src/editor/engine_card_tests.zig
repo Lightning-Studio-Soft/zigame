@@ -10,6 +10,7 @@ const dvui = @import("dvui");
 const engine_card = @import("engine_card.zig");
 const ui_dump = @import("ui_dump.zig");
 const harness_mod = @import("pane_test_harness.zig");
+const engine_store = @import("../package/engine_store.zig");
 const store_testing = @import("../package/engine_store_testing.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
@@ -187,11 +188,42 @@ test "the engine card: a download that fails says why and can be tried again, an
     try expectEqual(null, bench.scene.sheet.takeOpened());
 }
 
+test "the engine card: where another version runs the project's own, it is the one offered and the card says why" {
+    var bench: Bench = undefined;
+    try bench.init(1);
+    defer bench.deinit();
+    try bench.releases.standIn();
+    bench.versions.store = bench.releases.store();
+    try bench.pick();
+    try expect(try bench.drawn(engine_card.card_tag));
+    var card = &bench.scene.sheet.engine.?;
+    try expectEqualStrings("1.0.1", card.question.version);
+    try expect(std.mem.startsWith(u8, card.get_caption, "Get zigame 1.0.1 ("));
+    try expect(std.mem.indexOf(u8, card.stand_in_note.?, "1.0.1 is the same version") != null);
+    // project.json goes on naming 1.0.0.
+    try expect(std.mem.indexOf(u8, card.stand_in_note.?, "This project names zigame 1.0.0") != null);
+    try expect(std.mem.indexOf(u8, card.here_note, "still names 1.0.0") != null);
+    try expectEqual(null, card.patch_note);
+
+    // Here and damaged: the same reason, and the same name in project.json.
+    const arena = bench.releases.arena.allocator();
+    const entry = (try bench.versions.store.release(arena, "1.0.0")).?.entry.?;
+    try store_testing.writeProgram(try engine_store.programPath(arena, bench.releases.dir, "1.0.1", entry, store_testing.target), "\x7fELF something else");
+    try bench.pick();
+    card = &bench.scene.sheet.engine.?;
+    try expect(card.question.damaged);
+    try expect(std.mem.startsWith(u8, card.get_caption, "Get zigame 1.0.1 ("));
+    try expect(std.mem.indexOf(u8, card.stand_in_note.?, "This project names zigame 1.0.0") != null);
+    try expect(std.mem.indexOf(u8, card.here_note, "still names 1.0.0") != null);
+}
+
 test "the engine card: its buttons are keyboard stops, and it lints clean at 1.0 and 1.75" {
     for (ui_dump.scales) |scale| {
-        for ([_]struct { name: []const u8, damaged: bool = false, patch: ?[]const u8 = null, failure: ?[]const u8 = null, fetching: bool = false }{
+        for ([_]struct { name: []const u8, version: []const u8 = "1.0.0", named: ?[]const u8 = null, damaged: bool = false, patch: ?[]const u8 = null, failure: ?[]const u8 = null, fetching: bool = false }{
             .{ .name = "missing" },
             .{ .name = "patch", .patch = "1.0.1" },
+            .{ .name = "stand-in", .version = "1.0.1", .named = "1.0.0" },
+            .{ .name = "stand-in-damaged", .version = "1.0.1", .named = "1.0.0", .damaged = true, .patch = "1.0.2" },
             .{ .name = "damaged", .damaged = true },
             .{ .name = "failed", .failure = "The download failed; check the network and try again." },
             .{ .name = "fetching", .fetching = true },
@@ -199,18 +231,23 @@ test "the engine card: its buttons are keyboard stops, and it lints clean at 1.0
             var bench: Bench = undefined;
             try bench.init(scale);
             defer bench.deinit();
+            bench.harness.drawn = true;
             var go_on: std.atomic.Value(bool) = .init(false);
             defer go_on.store(true, .release);
             // A path of no real machine, and the real 1.0.0's size.
             bench.scene.sheet.askEngine(&bench.versions, .{
                 .project = "/home/player/games/Sky-Climb",
-                .version = "1.0.0",
+                .version = state.version,
                 .bytes = 219_324_992,
+                .named = state.named,
                 .patch = state.patch,
                 .damaged = state.damaged,
             });
             const card = &bench.scene.sheet.engine.?;
             card.failure = state.failure;
+            // Both have a line of their own.
+            try expectEqual(state.named != null, card.stand_in_note != null);
+            try expectEqual(state.patch != null, card.patch_note != null);
             if (state.fetching) {
                 bench.releases.net.go_on = &go_on;
                 card.get();
@@ -262,8 +299,7 @@ fn focusedWidget(harness: *harness_mod.Harness) ?u64 {
 
 /// For a person to look at (`.zig-cache/ui-review/`).
 fn writePicture(harness: *harness_mod.Harness, name: []const u8) !void {
-    const headless = @import("../gpu/headless.zig");
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path_buffer: [128]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/engine-card-{s}-{d:.2}.png", .{ name, harness.scale });

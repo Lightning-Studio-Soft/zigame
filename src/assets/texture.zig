@@ -87,6 +87,14 @@ pub const Texture = struct {
     top: u8 = 0,
     /// Where it gets those from, when it can.
     stream: ?*texture_stream.Streamed = null,
+    /// `mip_chain.Chain.whole`: the picture's own size, when it is more than a texture's.
+    whole: ?[2]u32 = null,
+
+    /// The size of the picture itself, which whoever counts its pixels (a tile
+    /// of a sheet) goes by. The texture's own, but for one too big to be a texture.
+    pub fn pictureSize(self: *const Texture) [2]u32 {
+        return self.whole orelse .{ self.width, self.height };
+    }
 
     /// Upload tightly packed RGBA8 pixels (rows top to bottom, `width * height * 4`
     /// bytes) in `space`, level 0 only.
@@ -107,8 +115,8 @@ pub const Texture = struct {
         const texture = createTexture(device, chain.width(), chain.height(), chain.wanted, space, chain.coding);
         for (chain.levels(), 0..) |level, index| writeLevel(queue, texture, @intCast(index), level.width, level.height, level.rgba, chain.coding);
         const view = wgpu.wgpuTextureCreateView(texture, null);
-        const whole = chain.whole();
-        return .{ .texture = texture, .view = view, .width = whole.width, .height = whole.height, .space = space, .mip_levels = chain.built + chain.skipped, .coding = chain.coding, .top = chain.skipped };
+        const largest = chain.largest();
+        return .{ .texture = texture, .view = view, .width = largest.width, .height = largest.height, .space = space, .mip_levels = chain.built + chain.skipped, .coding = chain.coding, .top = chain.skipped, .whole = chain.whole };
     }
 
     /// The larger side of the first level that is here.

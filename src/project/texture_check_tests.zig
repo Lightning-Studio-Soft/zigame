@@ -204,6 +204,8 @@ test "texture check: a picture that a script, a screen or the manifest names may
     for ([_]Case{
         .{ .file = "scripts/zoom.lua", .text = "local shown = \"assets/dice_n.png\"\n", .large = false },
         .{ .file = "scripts/zoom.lua", .text = "local shown = 'assets/' .. 'dice_n' .. '.png'\n", .large = false },
+        // A script may lie in any folder.
+        .{ .file = "levels/one/zoom.lua", .text = "local shown = \"assets/dice_n.png\"\n", .large = false },
         // A name that only holds it, and one that is no file's.
         .{ .file = "scripts/zoom.lua", .text = "local shown = \"assets/big_dice_n.png\"\nlocal dice_n = 1\n", .large = true },
         .{ .file = "ui/shop.json", .text = "{\"image\": \"assets/dice_n.png\"}", .large = false },
@@ -348,6 +350,28 @@ test "texture check: a large picture whose sides no block fits is named with the
     try expectEqual(@as(usize, 0), try folder.count("cannot be compressed"));
     try folder.map("assets/wall_n.png", 1026, 1023);
     try folder.project.writeFile("assets/wall_n.png.import.json", "{\"compress\": false}");
+    try expectEqual(@as(usize, 0), try folder.count("cannot be compressed"));
+}
+
+test "texture check: a picture no texture can hold is judged by the copy it is drawn from" {
+    var folder: Folder = undefined;
+    try folder.init();
+    defer folder.deinit();
+    try folder.scene(dice ++
+        \\, {"id": 2, "name": "Wall", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube"}, "Material": {"normal_texture": "assets/wall_n.png"}}}
+    );
+    // 8192 on a side is the most: its memory is that of the copy, and not four times it.
+    try folder.map("assets/dice_n.png", 16384, 16384);
+    try folder.map("assets/wall_n.png", 12000, 9000);
+    const found = try folder.check();
+    defer validate.freeDiagnostics(allocator, found);
+    const said = try only(found, too_large);
+    try std.testing.expectEqualStrings("16384x16384 is more than is ever seen of it: \"Dice\" (id 1) in scenes/main.json shows it the largest, 40960 of its texels to a metre, and a 4K screen shows 3741 of what is half a metre away. At 1024x1024 it looks the same and takes 1.4 MB instead of 89.5 MB", said.message);
+    try expectEqual(@as(usize, 0), mentions(found, "cannot be compressed"));
+    // Sides that no block fits once they are halved, and what it says to do about them.
+    try folder.map("assets/wall_n.png", 12002, 9002);
+    try expectEqual(@as(usize, 1), try folder.count("12002x9002 cannot be compressed, for that takes sides that are multiples of 4: it takes 144.1 MB instead of 36.0 MB. Save it as 6000x4500"));
+    try folder.map("assets/wall_n.png", 6000, 4500);
     try expectEqual(@as(usize, 0), try folder.count("cannot be compressed"));
 }
 

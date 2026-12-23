@@ -34,13 +34,15 @@ pub const Stepped = struct {
 /// fit, at least one.
 pub const budget_ns: u64 = @intFromFloat(@as(f64, Session.fixed_dt) * std.time.ns_per_s);
 
-/// Run the whole steps `accumulator` holds, taking each step's time out of
-/// it, and add each step's seconds to `simulated_seconds`; stop at
-/// `limit_seconds` of simulated time (`zigame run --seconds`). Each step is
-/// timed on the session's perf clock; once the frame's steps have cost
-/// `budget_ns`, the whole steps left are dropped and less than a step is
-/// kept (where between two steps the frame draws).
-pub fn run(session: *Session, accumulator: *f64, simulated_seconds: *f64, limit_seconds: ?f64) Stepped {
+/// Take `real_seconds` since the last picture, run the whole steps
+/// `accumulator` then holds, taking each step's time out of it, and add each
+/// step's seconds to `simulated_seconds`; stop at `limit_seconds` of simulated
+/// time (`zigame run --seconds`). Each step is timed on the session's perf
+/// clock; once the frame's steps have cost `budget_ns`, the whole steps left
+/// are dropped and less than a step is kept (where between two steps the frame
+/// draws).
+pub fn run(session: *Session, real_seconds: f64, accumulator: *f64, simulated_seconds: *f64, limit_seconds: ?f64) Stepped {
+    owe(session, accumulator, real_seconds);
     var stepped: Stepped = .{};
     const clock = session.perfClock();
     const started = clock.now();
@@ -65,6 +67,22 @@ pub fn run(session: *Session, accumulator: *f64, simulated_seconds: *f64, limit_
         }
     }
     return stepped;
+}
+
+/// The steps `run` takes for `real_seconds`, when their cost allows: asked before the input they
+/// share is read (`input_map.Look`).
+pub fn due(session: *const Session, accumulator: f64, real_seconds: f64) u32 {
+    var owed = accumulator;
+    owe(session, &owed, real_seconds);
+    return @intFromFloat(@max(0, @floor(owed / Session.fixed_dt)));
+}
+
+/// **Real time as the game's**: at the speed the player and the scripts chose
+/// (`Session.windowScale`), as `Session.advance` counts it for the editor and
+/// the browser. A watched recording goes as fast as it did for who played it.
+/// A match has everybody's time instead, and `advance` counts that.
+pub fn owe(session: *const Session, accumulator: *f64, real_seconds: f64) void {
+    accumulator.* += real_seconds * session.windowScale();
 }
 
 test {

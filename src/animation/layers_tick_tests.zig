@@ -104,6 +104,29 @@ fn addLayer(world: *World, entity: Entity, name: []const u8, clip: []const u8, b
     return layer;
 }
 
+test "a looping clip's clock runs on past the field's range, and what is kept of it is the same moment of the clip" {
+    const stage = try Stage.init("Slash");
+    defer stage.deinit();
+    const animator = stage.animator();
+    // Slash is half a second long.
+    for ([_][3]f32{ .{ 3599.9, 1, 0.15 }, .{ 7200.1, 1, 0.35 }, .{ 0.1, -1, 0.35 }, .{ -100.2, -1, 0.05 } }) |case| {
+        const from, const speed, const moment = case;
+        animator.time = from;
+        animator.speed = speed;
+        stage.tick(0.25);
+        try testing.expectApproxEqAbs(from + speed * 0.25, animator.time, 1e-3);
+        const kept = animator.keptTime();
+        try testing.expect(kept >= 0 and kept <= components.animator_mod.max_time);
+        try testing.expectApproxEqAbs(moment, @mod(kept, 0.5), 2e-3);
+    }
+    // Inside the range it is the clock itself, and nothing looks for the clip.
+    animator.* = .{};
+    animator.setClip("Slash");
+    stage.tick(0.25);
+    try testing.expectEqual(@as(f32, 0.25), animator.keptTime());
+    try testing.expectEqual(@as(f32, 0), animator.cycle);
+}
+
 test "each layer runs on its own clock, beside the Animator's" {
     const stage = try Stage.init("Walk");
     defer stage.deinit();

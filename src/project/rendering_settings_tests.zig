@@ -150,3 +150,69 @@ test "the project fallback carries the stylized stages an art style writes" {
         } else |_| {}
     }
 }
+
+test "rendering_settings: a render scale is a block of its own, in range, and null when nobody asked" {
+    const settings_mod = @import("rendering_settings.zig");
+    const plain = try manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"post_process\":{}}}");
+    defer plain.deinit();
+    try std.testing.expect(plain.value.rendering.?.resolution == null);
+    const patch = try settings_mod.manifestPatch(allocator, "{\"resolution\":{\"scale\":0.67}}");
+    defer allocator.free(patch);
+    const document = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",{s}}}", .{patch[1 .. patch.len - 1]});
+    defer allocator.free(document);
+    const parsed = try manifest.parse(allocator, document);
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(f32, 0.67), parsed.value.rendering.?.resolution.?.scale);
+    const encoded = try manifest.encode(allocator, parsed.value);
+    defer allocator.free(encoded);
+    const reopened = try manifest.parse(allocator, encoded);
+    defer reopened.deinit();
+    try std.testing.expectEqualDeep(parsed.value.rendering, reopened.value.rendering);
+    for ([_][]const u8{ "0.32", "2.1", "0", "-1", "1e30", "\"half\"", "true" }) |scale| {
+        const json = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",\"rendering\":{{\"resolution\":{{\"scale\":{s}}}}}}}", .{scale});
+        defer allocator.free(json);
+        if (manifest.parse(allocator, json)) |unexpected| {
+            unexpected.deinit();
+            std.debug.print("accepted a render scale of {s}\n", .{scale});
+            return error.InvalidSettingsAccepted;
+        } else |_| {}
+    }
+    for ([_][]const u8{ "{\"resolution\":{\"size\":1}}", "{\"resolution\":0.5}", "{\"scale\":0.5}" }) |unknown|
+        try std.testing.expectError(error.InvalidRenderingSettings, settings_mod.manifestPatch(allocator, unknown));
+    const spatial = try manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"resolution\":{\"upscaler\":\"spatial\",\"sharpness\":0}}}");
+    defer spatial.deinit();
+    try std.testing.expectEqual(settings_mod.Resolution.Upscaler.spatial, spatial.value.rendering.?.resolution.?.upscaler);
+    for ([_][]const u8{ "\"upscaler\":\"best\"", "\"sharpness\":1.1", "\"sharpness\":-0.1" }) |field| {
+        const json = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",\"rendering\":{{\"resolution\":{{{s}}}}}}}", .{field});
+        defer allocator.free(json);
+        if (manifest.parse(allocator, json)) |unexpected| {
+            unexpected.deinit();
+            std.debug.print("accepted a render scale with {s}\n", .{field});
+            return error.InvalidSettingsAccepted;
+        } else |_| {}
+    }
+    // A frame rate to hold: none by default, and one a window can have.
+    try std.testing.expectEqual(@as(f32, 0), (settings_mod.Resolution{}).frame_rate);
+    for ([_]f32{ 0, 15, 60, 500 }) |rate| try (settings_mod.Resolution{ .frame_rate = rate }).validate();
+    for ([_]f32{ -60, 1, 501, std.math.inf(f32), std.math.nan(f32) }) |rate|
+        try std.testing.expectError(error.InvalidRenderingSettings, (settings_mod.Resolution{ .frame_rate = rate }).validate());
+    // The limits a player's choice keeps to: the project's own scale is always
+    // one of them, and the least is never over the most.
+    try std.testing.expectEqual([2]f32{ 0.5, 1 }, (settings_mod.Resolution{}).limits());
+    try std.testing.expectEqual([2]f32{ 0.4, 1.5 }, (settings_mod.Resolution{ .scale = 1.5, .min_scale = 0.4 }).limits());
+    try std.testing.expectError(error.InvalidRenderingSettings, (settings_mod.Resolution{ .min_scale = 0.8, .max_scale = 0.6 }).validate());
+}
+
+test "air_quality is saved beside the post-processing, and only by a name it knows" {
+    const patch = try @import("rendering_settings.zig").manifestPatch(allocator, "{\"air_quality\":\"medium\"}");
+    defer allocator.free(patch);
+    const document = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",{s}}}", .{patch[1 .. patch.len - 1]});
+    defer allocator.free(document);
+    const parsed = try manifest.parse(allocator, document);
+    defer parsed.deinit();
+    try std.testing.expectEqual(.medium, parsed.value.rendering.?.air_quality.?);
+    if (manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"air_quality\":\"best\"}}")) |unexpected| {
+        unexpected.deinit();
+        return error.InvalidSettingsAccepted;
+    } else |_| {}
+}

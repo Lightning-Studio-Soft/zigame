@@ -284,7 +284,12 @@ fn drawQuestionCard() ?Answer {
     defer frame.deinit();
     var card = ds.card(@src()).variant(.outlined).gap(theme.space_sm).padding(theme.space_md).expand(.horizontal).draw();
     defer card.deinit();
-    ds.label(@src(), question_title).style(.title).padding(0).draw();
+    // Not a label: in the narrow chat it ended in "zi…".
+    theme_dvui.words(@src(), question_title, .{
+        .padding = dvui.Rect.all(0),
+        .font = dvui.themeGet().font_title,
+        .color_text = .{ .color = theme.text_primary },
+    });
     theme_dvui.words(@src(), question_body, .{
         .padding = dvui.Rect.all(0),
         .font = ds.font(theme.font_size_md),

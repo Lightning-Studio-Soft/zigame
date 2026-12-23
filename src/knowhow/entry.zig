@@ -7,6 +7,8 @@ const component_meta = @import("../ecs/component_meta.zig");
 const api = @import("../ops/api.zig");
 const recipes = @import("../project/agent_recipes.zig");
 const templates = @import("../project/templates.zig");
+const features = @import("../project/features.zig");
+const facts = @import("../project/facts.zig");
 
 pub const Kind = enum {
     /// A component, built in or the project's native one.
@@ -28,6 +30,10 @@ pub const Kind = enum {
     game,
     /// One of the project's own files: a script, a prefab, a screen.
     project_file,
+    /// What zigame can do for a person (`project/features.zig`).
+    feature,
+    /// What a person asks about zigame that is no feature (`project/facts.zig`).
+    fact,
 
     /// The word an answer puts before a hit's name.
     pub fn label(self: Kind) []const u8 {
@@ -42,6 +48,8 @@ pub const Kind = enum {
             .doc => "doc",
             .game => "template",
             .project_file => "this project",
+            .feature => "zigame can",
+            .fact => "about zigame",
         };
     }
 };
@@ -53,6 +61,8 @@ pub const Source = union(enum) {
     tool: *const api.Tool,
     recipe: *const recipes.Recipe,
     game: *const templates.Template,
+    feature: *const features.Feature,
+    fact: *const facts.Fact,
 };
 
 /// A fenced code block of a doc (`sources.zig`).

@@ -25,6 +25,7 @@ const credits_mod = @import("../assets/credits.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const newer_file = @import("../project/newer_file.zig");
 
 const sfx = sound_design.sfx;
 const music = sound_design.music;
@@ -344,6 +345,13 @@ fn targetPath(session: *Session, arena: Allocator, result: *api.MadeAudio, reque
     const sidecar = try recipe.sidecarPath(arena, path);
     if (!session.project.exists(sidecar)) {
         result.refused = try std.fmt.allocPrint(arena, "{s} is already there and was not made by the engine (it has no recipe): pick another path", .{path});
+        return null;
+    }
+    // Before the sound: a new one beside the old recipe could not be made again.
+    const beside = session.project.resolve(arena, sidecar) catch return .{ .path = path, .remade = true };
+    var words: [newer_file.max_words]u8 = undefined;
+    if (newer_file.why(arena, session.io, .recipe, beside, &words)) |why| {
+        result.refused = try std.fmt.allocPrint(arena, "{s}: {s}", .{ sidecar, why });
         return null;
     }
     return .{ .path = path, .remade = true };

@@ -82,6 +82,37 @@ test "level_file: a header comes back as it was written; cut short, changed or o
     try std.testing.expect(Table.read(fewer.write(&buffer)) == null);
 }
 
+test "level_file: levels of another picture, place, format or length are not those there is room for" {
+    const allocator = std.testing.allocator;
+    var chains: [3]mip_chain.Chain = undefined;
+    for (&chains, [_][2]u32{ .{ 256, 128 }, .{ 512, 128 }, .{ 256, 64 } }) |*chain, size| {
+        const rgba = try allocator.alloc(u8, @as(usize, size[0]) * size[1] * 4);
+        @memset(rgba, 90);
+        chain.* = try mip_chain.build(allocator, rgba, size[0], size[1], .linear, true);
+    }
+    defer for (&chains) |*chain| chain.deinit(allocator);
+    const table = Table.sizesOf(&chains[0]);
+    try std.testing.expect(table.describes(&chains[0], 0, 9));
+    try std.testing.expect(!table.describes(&chains[0], 0, 8));
+    try std.testing.expect(!table.describes(&chains[1], 0, chains[1].built));
+    try std.testing.expect(!table.describes(&chains[2], 0, 9));
+    var blocks = table;
+    blocks.coding = .bc7;
+    try std.testing.expect(!blocks.describes(&chains[0], 0, 9));
+    // The smaller levels alone, of this picture and of the one twice as wide:
+    // from its second level on that has this one's width.
+    chains[0].drop(allocator, 2);
+    try std.testing.expect(table.describes(&chains[0], 2, 9));
+    try std.testing.expect(!table.describes(&chains[0], 1, 8));
+    chains[1].drop(allocator, 1);
+    try std.testing.expect(!table.describes(&chains[1], 1, chains[1].built + 1));
+    // A level that is not as long as its size says.
+    const last = &chains[0].slots[0].rgba;
+    last.len -= 4;
+    try std.testing.expect(!table.describes(&chains[0], 2, 9));
+    last.len += 4;
+}
+
 test "level_file: a level that is not the one kept is known by its checksum" {
     const allocator = std.testing.allocator;
     const rgba = try allocator.alloc(u8, 256 * 128 * 4);

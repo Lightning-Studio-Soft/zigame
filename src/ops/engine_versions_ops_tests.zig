@@ -159,6 +159,65 @@ test "engine versions: the words say the size, the command and the fix, and what
     try expectEqual(219, engine_versions_ops.megabytes(219_324_992));
 }
 
+test "engine versions: a project another version runs says so, and is not offered the one that does not start" {
+    var fixture: testing.Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const arena = fixture.arena.allocator();
+    try fixture.standIn();
+    const store = fixture.store();
+    const found = try engine_versions_ops.report(arena, &store, "1.2.0", .{ .root = fixture.sandbox.path(), .engine = "1.0.0" });
+    try expectEqualStrings("1.0.0", found.project.?);
+    try expectEqualStrings("1.0.1", found.stand_in.?);
+    try expect(found.patch == null);
+    var out = std.Io.Writer.Allocating.init(allocator);
+    defer out.deinit();
+    try engine_versions_ops.writeReport(&out.writer, found);
+    try expectSays(out.written(), "this project names zigame 1.0.0 and runs on 1.0.1 here");
+    try expectSays(out.written(), "1.0.1  not here (zigame engine fetch 1.0.1: 1 MB)");
+    try expect(std.mem.indexOf(u8, out.written(), "engine fetch 1.0.0") == null);
+    try expect(std.mem.indexOf(u8, out.written(), "until 1.0.1 is here") == null);
+    // A 1.0.0 that is here already still opens it, where it starts.
+    const own = try testing.programOf("1.0.0", testing.target);
+    defer allocator.free(own);
+    try testing.writeProgram(try engine_store.programPath(arena, fixture.dir, "1.0.0", try testing.entryFor(arena, "1.0.0", own), testing.target), own);
+    out.clearRetainingCapacity();
+    try engine_versions_ops.writeReport(&out.writer, try engine_versions_ops.report(arena, &store, "1.2.0", .{ .root = fixture.sandbox.path(), .engine = "1.0.0" }));
+    try expectSays(out.written(), "until 1.0.1 is here, the 1.0.0 on this machine opens it if this computer can start it");
+}
+
+test "engine versions: where another version runs the project's own, the agent's fetch and keep name the one they bring, and say why" {
+    var bench: Bench = .{};
+    try bench.init();
+    defer bench.deinit();
+    try bench.fixture.standIn();
+    bench.session.engine_versions_host.store = bench.fixture.store();
+    const ops = bench.session.ops();
+    const absent = try ops.keepEngine(allocator);
+    defer allocator.free(absent);
+    try expectSays(absent, "\"kept\":false,\"version\":\"1.0.1\"");
+    try expectSays(absent, "This project names zigame 1.0.0");
+
+    const started = try ops.fetchEngine(allocator, "1.0.0");
+    defer allocator.free(started);
+    try expectSays(started, "\"started\":true,\"version\":\"1.0.1\"");
+    try expectSays(started, "This project names zigame 1.0.0");
+    try expectEqual(engine_store.Outcome.fetched, bench.waitForFetch());
+    const listed = try ops.listEngines(allocator);
+    defer allocator.free(listed);
+    try expectSays(listed, "\"stand_in\":\"1.0.1\"");
+    try expectSays(listed, "{\"version\":\"1.0.1\",\"state\":\"kept\"");
+    try expectSays(listed, "\"fetching\":{\"version\":\"1.0.1\",\"state\":\"fetched\"");
+
+    const again = try ops.fetchEngine(allocator, "1.0.0");
+    defer allocator.free(again);
+    try expectSays(again, "\"started\":false,\"version\":\"1.0.1\"");
+    try expectSays(again, "already on this machine");
+    const kept = try ops.keepEngine(allocator);
+    defer allocator.free(kept);
+    try expectSays(kept, "\"kept\":true,\"version\":\"1.0.1\"");
+}
+
 test "engine versions: the editor says why an older project opened here" {
     var bench: Bench = .{};
     try bench.init();

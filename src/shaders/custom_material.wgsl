@@ -140,7 +140,7 @@ fn fs_custom(in: VertexOut) -> @location(0) vec4<f32> {
     if (fog > 0.0) {
         color = mix(color, env.fog_color.rgb, fog);
     }
-    color = aces_filmic(color);
+    color = aces_filmic(air_over(color, in.world_position));
     color = pow(saturate(color), vec3<f32>(1.0 / 2.2));
     return vec4<f32>(color, out.a);
 }
@@ -156,5 +156,5 @@ fn fs_custom_hdr(in: VertexOut) -> @location(0) vec4<f32> {
     if (fog > 0.0) {
         color = mix(color, env.fog_color.rgb, fog);
     }
-    return vec4<f32>(color, out.a);
+    return vec4<f32>(air_over(color, in.world_position), out.a);
 }

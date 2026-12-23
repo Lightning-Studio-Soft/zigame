@@ -10,9 +10,10 @@
 //! - The levels are read on threads of the stream's own, from the files
 //!   `assets/texture_cook.zig` kept, and what they were read into is given back
 //!   there too. `assets/texture_plan.zig` says which.
-//! - Every draw says what it needs of a texture (`Streamed.ask`). A finer level
-//!   counts at once; a coarser one waits `patience` frames, so that two views
-//!   drawn in turn do not undo each other.
+//! - Every draw says what it needs of a texture (`Streamed.ask`), and those kept
+//!   from frame to frame in turns, some a frame (`Streamed.askKept`). A finer
+//!   level counts at once; a coarser one waits `patience` frames, so that two
+//!   views drawn in turn do not undo each other.
 //! - A picture that is read back waits for its levels (`settle`).
 //!
 //! Presentation only: no tick reads what is loaded.
@@ -28,6 +29,7 @@ const mip_chain = @import("../assets/mip_chain.zig");
 const texture_cook = @import("../assets/texture_cook.zig");
 const texture_mod = @import("../assets/texture.zig");
 const texture_plan = @import("../assets/texture_plan.zig");
+const memory_report = @import("../harness/memory_report.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 
 const Allocator = std.mem.Allocator;
@@ -59,6 +61,10 @@ pub const Allowance = struct {
 
 /// Frames a texture keeps the level it was last asked for.
 pub const patience = 16;
+/// And how many while it is asked for hardly less, by up to `sway` of a level
+/// past the step: an eye that sways as somebody breathes is back before that.
+pub const lasting = 128;
+const sway = 0.25;
 /// How much of the screen is taken to show a texture whose user cannot say.
 pub const unknown_cover = 0.02;
 /// Bytes of a level uploaded in one go.
@@ -76,6 +82,9 @@ const most_flying_bytes = 96 * 1024 * 1024;
 const most_early = most_flying / 2;
 const most_early_bytes = most_flying_bytes / 2;
 const readers = 2;
+/// Frames until a texture whose upload was dropped is tried again, at most, as
+/// a power of two.
+const most_drops = 10;
 /// Pictures loaded again at a time for the levels no file has.
 const most_renewing = 2;
 
@@ -86,6 +95,8 @@ pub const Numbers = struct {
     /// What every other texture takes.
     fixed: u64 = 0,
     budget: u64 = 0,
+    /// How much of the budget is for these.
+    room: u64 = 0,
     /// What the levels take that the draws ask for, those behind the camera
     /// too, and how much of what the screen shows has no room.
     wanted: u64 = 0,
@@ -101,6 +112,29 @@ pub const Numbers = struct {
     uploaded: u64 = 0,
 };
 
+/// What some draws need of a texture together.
+const Asked = struct {
+    /// The finest level, which may be a fraction.
+    level: f32 = none,
+    /// How much of the screen they fill, and whether there were any.
+    cover: f32 = 0,
+    noted: bool = false,
+
+    const none = std.math.inf(f32);
+
+    fn add(self: *Asked, level: f32, cover: f32) void {
+        // What is no number asks for all of it.
+        self.level = @min(self.level, if (level > 0) level else 0);
+        self.cover += cover;
+        self.noted = true;
+    }
+
+    /// What the same draws needed in either of two rounds.
+    fn either(self: Asked, other: Asked) Asked {
+        return .{ .level = @min(self.level, other.level), .cover = @max(self.cover, other.cover), .noted = self.noted or other.noted };
+    }
+};
+
 /// One texture the stream keeps.
 pub const Streamed = struct {
     stream: *Stream,
@@ -108,19 +142,29 @@ pub const Streamed = struct {
     texture: ?*Texture = null,
     /// log2 of the side of a square as large as the picture.
     size_log: f32,
-    /// The finest level asked for since the last frame, which may be a fraction,
-    /// and by how much of the screen.
-    asked: f32 = none,
-    noted: bool = false,
-    asked_cover: f32 = 0,
+    /// What the draws of the last frame need.
+    asked: Asked = .{},
+    /// What the kept draws need: as of the last round in which each was asked,
+    /// and of those that were since.
+    kept: [2]Asked = @splat(.{}),
+    /// How often it was replaced by one of more or fewer levels: what holds a
+    /// view of it, or a group with one, looks it up again.
+    changed: u32 = 0,
     /// Whether the last frame's screen shows it.
     shown: bool = false,
     /// Frames since `Item.need` was last asked for.
     eased: u8 = 0,
+    /// The largest level asked for in those frames.
+    meanwhile: u8 = std.math.maxInt(u8),
     index: usize,
     raise: ?*Raise = null,
     /// Its file is spoiled: it stays as it is.
     stuck: bool = false,
+    /// How often in a row what was uploaded of it was dropped, and the frame
+    /// that tries it again: later each time, for a graphics card that has no
+    /// memory for it.
+    drops: u5 = 0,
+    again_at: u32 = 0,
     /// It is in no file (nobody made its levels yet): for more of them the
     /// picture is loaded again. `rest` is its sizes alone then.
     loose: bool = false,
@@ -130,15 +174,28 @@ pub const Streamed = struct {
     /// Whose it is, as the cache names it.
     key: []u8,
 
-    const none = std.math.inf(f32);
-
     /// A draw needs levels from `level` on, which may be a fraction or under 0,
     /// and fills `cover` of the screen.
     pub fn ask(self: *Streamed, level: f32, cover: f32) void {
-        // What is no number asks for all of it.
-        self.asked = @min(self.asked, if (level > 0) level else 0);
-        self.asked_cover += cover;
-        self.noted = true;
+        self.asked.add(level, cover);
+    }
+
+    /// The same for a kept draw, which says so once in a while and means it
+    /// until the round after (`Stream.turn`).
+    pub fn askKept(self: *Streamed, level: f32, cover: f32) void {
+        self.kept[1].add(level, cover);
+    }
+
+    /// And for one that said what it covers, and may need more by now.
+    pub fn askLevel(self: *Streamed, level: f32, _: f32) void {
+        self.asked.add(level, 0);
+    }
+
+    /// What all of them need: those of the last frame, and the kept ones in
+    /// either of their rounds.
+    pub fn needed(self: *const Streamed) Asked {
+        const kept = self.kept[0].either(self.kept[1]);
+        return .{ .level = @min(self.asked.level, kept.level), .cover = self.asked.cover + kept.cover, .noted = self.asked.noted or kept.noted };
     }
 
     /// The texture is at `texture` from now on.
@@ -149,6 +206,29 @@ pub const Streamed = struct {
     /// The level there is room for it to start at.
     pub fn planned(self: *const Streamed) u8 {
         return self.stream.first.items[self.index];
+    }
+
+    /// Why not all of it is here; null when it is.
+    pub fn lack(self: *const Streamed) ?memory_report.Part.Why {
+        const held = self.texture orelse return null;
+        if (held.top == 0) return null;
+        if (self.raise != null or self.renewing or self.planned() < held.top) return .coming;
+        if (self.isBlurred(held)) return .blurred;
+        return if (held.top == self.stream.items.items[self.index].finest) .card else .budget;
+    }
+
+    /// Whether the screen shows it with fewer levels than it asks for.
+    fn isBlurred(self: *const Streamed, held: *const Texture) bool {
+        const item = &self.stream.items.items[self.index];
+        return self.shown and held.top > @max(item.need, item.finest);
+    }
+
+    /// The texture its next levels are uploaded to, while they are: it is there
+    /// beside the one it takes the place of.
+    pub fn arriving(self: *const Streamed) wgpu.WGPUTexture {
+        const raise = self.raise orelse return null;
+        const target = raise.target orelse return null;
+        return target.texture;
     }
 
     /// The texture is about to go.
@@ -280,8 +360,13 @@ pub const Stream = struct {
     complete: bool = false,
     /// Whether a texture came that `settle` has not seen.
     fresh: bool = false,
+    /// Whether the last `settle` gave up: what it uploaded was dropped, so a
+    /// texture is without the levels it was asked for.
+    dropped: bool = false,
     /// How many frames in a row were.
     known: u8 = 0,
+    /// The frame in which needs last eased (`takeNeeds`).
+    eased_in: u32 = std.math.maxInt(u32),
     /// The views let go since the cache last looked, or `gone_unknown` for any
     /// of them; it empties this.
     gone: std.AutoHashMapUnmanaged(usize, void) = .empty,
@@ -357,6 +442,7 @@ pub const Stream = struct {
             item.cover = old.cover;
             item.idle = old.idle;
             record.eased = before.eased;
+            record.meanwhile = before.meanwhile;
             record.shown = before.shown;
         };
         self.records.appendAssumeCapacity(record);
@@ -374,13 +460,26 @@ pub const Stream = struct {
         self.complete = self.asking;
     }
 
+    /// What becomes of what the kept draws asked for so far, before they are
+    /// asked on: a round is over (`next`), one is begun anew before it was
+    /// (`again`), or nothing of it is true any more (`never`).
+    pub fn turn(self: *Stream, to: enum { next, again, never }) void {
+        for (self.records.items) |record| {
+            record.kept = .{ switch (to) {
+                .next => record.kept[1],
+                .again => record.kept[0].either(record.kept[1]),
+                .never => .{},
+            }, .{} };
+        }
+    }
+
     /// Once a frame, before anything is bound: take what was read, upload a
     /// few milliseconds of it, plan with what the last frame asked for, let go
     /// and ask for more. `fixed` is what every other texture takes.
     pub fn pump(self: *Stream, fixed: u64) void {
         self.frame +%= 1;
         self.takeRead();
-        self.upload(self.allowance);
+        _ = self.upload(self.allowance);
         if (self.complete) {
             self.complete = false;
             self.takeNeeds();
@@ -402,6 +501,17 @@ pub const Stream = struct {
         self.renew();
     }
 
+    /// Whether levels are on their way, or not every texture can be whole.
+    pub fn isBusy(self: *const Stream) bool {
+        return self.asking or self.flying.items.len > 0;
+    }
+
+    /// Whether there is room for every level of every texture, and one is still
+    /// to come.
+    pub fn isFilling(self: *const Stream) bool {
+        return self.sum.whole and self.wanting();
+    }
+
     /// Whether a texture has fewer levels than the plan gives it.
     fn wanting(self: *const Stream) bool {
         if (self.flying.items.len > 0) return true;
@@ -420,6 +530,7 @@ pub const Stream = struct {
         const before = self.raised + self.lowered;
         const complete = self.complete;
         self.complete = false;
+        self.dropped = false;
         if (complete) self.takeNeeds();
         self.replan(fixed, true);
         if (!complete and !(all and self.sum.whole)) {
@@ -437,7 +548,8 @@ pub const Stream = struct {
                 const wanted = if (all) planned else @max(planned, self.items.items[index].need);
                 if (record.stuck or wanted >= held.top) continue;
                 if (record.loose) {
-                    self.loadAgain(index);
+                    // Each round of this comes by here.
+                    if (!record.renewing) self.loadAgain(index);
                     continue;
                 }
                 if (record.raise == null) {
@@ -459,7 +571,11 @@ pub const Stream = struct {
                 for (self.flying.items) |raise| loader.claim(&raise.node, blocking_io.io());
             }
             self.takeEvery();
-            self.upload(.unlimited);
+            // After a GPU error, or without a device, the next try is no better.
+            if (!self.upload(.unlimited)) {
+                self.dropped = true;
+                break;
+            }
         }
         return self.raised + self.lowered != before;
     }
@@ -469,6 +585,7 @@ pub const Stream = struct {
             .textures = self.records.items.len,
             .fixed = self.fixed,
             .budget = self.rules.budget,
+            .room = self.room(),
             .wanted = self.sum.wanted,
             .loading = self.flying.items.len,
             .loading_bytes = self.flying_bytes,
@@ -482,7 +599,7 @@ pub const Stream = struct {
             if (record.renewing) out.loading += 1;
             if (!record.shown) continue;
             const need = @max(item.need, item.finest);
-            if (held.top > need) out.blurred += 1;
+            if (record.isBlurred(held)) out.blurred += 1;
             const planned = self.first.items[index];
             if (planned > need) out.short += item.bytes[need] - item.bytes[planned];
         }
@@ -491,26 +608,36 @@ pub const Stream = struct {
 
     // ─── What is needed ───────────────────────────────────────────────────
 
+    /// What the draws asked for since it was last taken. What nobody asks for
+    /// any more is given up by frames: one whose picture waits for its levels is
+    /// collected more than once, and so is each side of a probe before it.
     fn takeNeeds(self: *Stream) void {
+        const passes = self.eased_in != self.frame;
+        self.eased_in = self.frame;
         for (self.records.items, self.items.items) |record, *item| {
-            const asked: u8 = @intFromFloat(@min(record.asked, @as(f32, @floatFromInt(item.last))));
-            const next: f32 = if (record.asked_cover > 0) record.asked - @as(f32, @floatFromInt(asked)) else 1;
+            const needed = record.needed();
+            const eased = record.eased + @intFromBool(passes);
+            const asked: u8 = @intFromFloat(@min(needed.level, @as(f32, @floatFromInt(item.last))));
+            const next: f32 = if (needed.cover > 0) needed.level - @as(f32, @floatFromInt(asked)) else 1;
             // Two views in turn: neither forgets what the other shows.
-            item.cover = @max(@min(record.asked_cover, 1), item.cover * 0.9);
-            if (asked < item.need or (asked > item.need and record.eased + 1 >= patience)) {
-                item.need = asked;
-                item.next = next;
+            item.cover = @max(@min(needed.cover, 1), if (passes) item.cover * 0.9 else item.cover);
+            record.meanwhile = if (asked > item.need) @min(record.meanwhile, asked) else std.math.maxInt(u8);
+            const hardly = needed.level < @as(f32, @floatFromInt(item.need)) + 1 + sway;
+            const waits: u8 = if (hardly) lasting else patience;
+            if (asked < item.need or (asked > item.need and eased >= waits)) {
+                // One of those frames may have shown more than this one.
+                item.need = @min(asked, record.meanwhile);
+                item.next = if (item.need == asked) next else 1;
+                record.meanwhile = std.math.maxInt(u8);
                 record.eased = 0;
                 self.stale = true;
             } else {
-                item.next = @min(if (asked == item.need) next else 1, item.next + 1.0 / @as(f32, patience));
-                record.eased = if (asked == item.need) 0 else record.eased + 1;
+                item.next = @min(if (asked == item.need) next else 1, if (passes) item.next + 1.0 / @as(f32, patience) else item.next);
+                record.eased = if (asked == item.need) 0 else eased;
             }
-            record.shown = record.asked_cover > 0;
-            item.idle = if (record.noted) 0 else item.idle +| 1;
-            record.asked = Streamed.none;
-            record.asked_cover = 0;
-            record.noted = false;
+            record.shown = needed.cover > 0;
+            item.idle = if (needed.noted) 0 else item.idle +| @intFromBool(passes);
+            record.asked = .{};
         }
     }
 
@@ -545,7 +672,7 @@ pub const Stream = struct {
         var best: ?usize = null;
         var most: f32 = 0;
         for (self.records.items, self.items.items, 0..) |record, *item, index| {
-            if (record.loose != loose or record.raise != null or record.renewing or record.stuck or record.texture == null) continue;
+            if (record.loose != loose or record.raise != null or record.renewing or record.stuck or record.texture == null or self.rests(record)) continue;
             const to = if (loose) self.first.items[index] else self.stepOf(index);
             if (to >= item.held) continue;
             const urgency = texture_plan.urgency(item, to);
@@ -554,6 +681,11 @@ pub const Stream = struct {
             most = urgency;
         }
         return best;
+    }
+
+    /// Whether `record` is not tried yet after an upload that was dropped.
+    fn rests(self: *const Stream, record: *const Streamed) bool {
+        return record.drops > 0 and @as(i32, @bitCast(record.again_at -% self.frame)) > 0;
     }
 
     /// How far a texture is raised next: a blurred one gets something fast.
@@ -639,7 +771,8 @@ pub const Stream = struct {
     fn arrived(self: *Stream, raise: *Raise) void {
         if (raise.spent) return raise.destroy();
         const record = raise.record orelse return self.end(raise);
-        if (raise.chain == null) {
+        // The texture it goes into is made from the table: it has room for that.
+        if (raise.chain == null or !raise.rest.table.describes(&raise.chain.?, raise.to, raise.from)) {
             record.stuck = true;
             if (self.allocator.dupe(u8, record.key)) |key| {
                 self.again.append(self.allocator, .{ .key = key, .spoiled = record.rest.key }) catch self.allocator.free(key);
@@ -682,7 +815,8 @@ pub const Stream = struct {
         loader.hurry(&raise.node);
     }
 
-    fn upload(self: *Stream, allowance: Allowance) void {
+    /// Upload what `allowance` allows. False when the work was dropped.
+    fn upload(self: *Stream, allowance: Allowance) bool {
         var left = Left.of(allowance);
         while (self.uploads.items.len > 0) {
             const raise = self.uploads.items[0];
@@ -697,7 +831,7 @@ pub const Stream = struct {
             _ = self.uploads.orderedRemove(0);
             self.copyInto(&change);
         }
-        self.finish();
+        return self.finish();
     }
 
     /// The plan may have changed while it was read: then the levels it has no
@@ -767,11 +901,11 @@ pub const Stream = struct {
             bytes += item.bytes[to];
             // The old ones go as these come.
             if (bytes > slice_bytes * 8) {
-                self.finish();
+                _ = self.finish();
                 bytes = 0;
             }
         }
-        self.finish();
+        _ = self.finish();
     }
 
     // ─── Changing places ──────────────────────────────────────────────────
@@ -796,9 +930,11 @@ pub const Stream = struct {
     }
 
     /// Submit the copies, and put each new texture in its old one's place.
-    fn finish(self: *Stream) void {
+    /// False when the work was dropped (`submit.zig`): then every texture is as
+    /// it was.
+    fn finish(self: *Stream) bool {
         const encoder = self.encoder;
-        if (encoder == null) return;
+        if (encoder == null) return true;
         self.encoder = null;
         // Work that was dropped leaves the new ones without their small levels.
         const there = submit.submitEncoderChecked(self.queue, encoder, "texture levels");
@@ -815,13 +951,21 @@ pub const Stream = struct {
                 held.view = change.target.view;
                 held.top = change.to;
                 item.held = change.to;
-            } else if (change.raise == null) change.target.release();
+                change.record.drops = 0;
+                change.record.changed +%= 1;
+            } else if (change.raise == null) {
+                change.target.release();
+            } else {
+                change.record.drops = @min(change.record.drops + 1, most_drops);
+                change.record.again_at = self.frame +% (@as(u32, 1) << change.record.drops);
+            }
             if (change.raise) |raise| {
                 if (there) raise.target = null;
                 self.end(raise);
             }
         }
         self.changes.clearRetainingCapacity();
+        return there;
     }
 };
 

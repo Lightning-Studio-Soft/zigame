@@ -8,6 +8,7 @@ const ops_mod = @import("ops.zig");
 const project_mod = @import("../project/project.zig");
 const templates = @import("../project/templates.zig");
 const prompts = @import("../project/prompts.zig");
+const components = @import("../components/mod.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
 const Session = ops_mod.Session;
@@ -25,6 +26,72 @@ test "there are at least two example projects, each grown from a template that s
         // Found by name like a template, which is how `Project.create` makes it.
         try expectEqual(@as(?*const templates.Template, templates.findExample(example.name)), templates.find(example.name));
     }
+}
+
+test "every example has a menu on a key and on a controller, with the player's controls and accessibility on it" {
+    var without: std.ArrayList([]const u8) = .empty;
+    defer without.deinit(allocator);
+    for (templates.examples) |example| {
+        if (!try leadsToSettings(example.name)) try without.append(allocator, example.name);
+    }
+    for (without.items) |name| std.debug.print("{s}: no way to the player's own controls\n", .{name});
+    try expectEqual(@as(usize, 0), without.items.len);
+}
+
+/// Pressed as a player would: the menu opens over the running game, each of
+/// the two pages from its button, back to the menu, and back to the game.
+fn leadsToSettings(name: []const u8) !bool {
+    errdefer std.debug.print("{s}\n", .{name});
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = try std.fs.path.join(allocator, &.{ buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)], name });
+    defer allocator.free(root);
+    var project = try project_mod.Project.createWithOptions(allocator, root, name, "Copy", .{ .git = false });
+    project.deinit();
+    const session = try Session.open(allocator, blocking_io.io(), root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+
+    const opens = session.input_map.find("pause") orelse return false;
+    var key, var button = .{ false, false };
+    for (opens.slice()) |*binding| {
+        key = key or binding.source == .key;
+        button = button or binding.source == .button;
+    }
+    try expect(key and button);
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(3);
+    try tap(session, "pause");
+    for ([_][]const u8{ "controls", "accessibility" }) |page| {
+        if (!try walkTo(session, page)) return false;
+        try tap(session, "ui_accept");
+        try std.testing.expectEqualStrings(page, session.screens.front().?.name());
+        try tap(session, "ui_back");
+        try std.testing.expectEqualStrings("pause", session.screens.front().?.name());
+    }
+    try tap(session, "ui_back");
+    try expect(session.screens.front() == null);
+    return true;
+}
+
+fn tap(session: *Session, action: []const u8) !void {
+    try session.ops().injectInput(.{ .kind = .action, .name = action, .frames = 2 });
+    try session.ops().step(4);
+}
+
+/// Down the menu that is up, to the button that shows `page`.
+fn walkTo(session: *Session, page: []const u8) !bool {
+    for (0..8) |_| {
+        const menu = session.screens.front() orelse return false;
+        if (menu.world.getComponent(menu.focus, components.Button)) |button| {
+            for (&button.reactions) |*row| {
+                if (row.do == .show_screen and std.mem.eql(u8, row.getTarget(), page)) return true;
+            }
+        }
+        try tap(session, "ui_down");
+    }
+    return false;
 }
 
 test "every example opens as a copy that checks clean and passes its own play tests" {

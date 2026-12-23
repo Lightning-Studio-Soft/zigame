@@ -280,8 +280,9 @@ pub const commands = [_]Command{
     .{ .name = "new", .usage = "/new <name>", .help = "Spawn an empty entity." },
     .{ .name = "ui-dump", .usage = "/ui-dump", .help = "Write this frame's widget tree and lint findings to .zigame/ui/." },
     .{ .name = "login", .usage = "/login", .help = "Sign the agent in again: its own sign-in, in your browser." },
-    .{ .name = "tour", .usage = "/tour", .help = "The five-step tour: the chat, the picture, the checkpoints, Play and the agent picker." },
-    .{ .name = "help", .usage = "/help", .help = "List these commands." },
+    .{ .name = "features", .usage = "/features [words]", .help = "What zigame can do: every feature, how it is done, and a button that shows it to you." },
+    .{ .name = "tour", .usage = "/tour [making|playing|agent|sharing]", .help = "A short tour of the window, or of what zigame can do there. Any other words show the feature they mean: /tour split screen." },
+    .{ .name = "help", .usage = "/help [words]", .help = "List these commands, or look something up: /help trailer." },
 };
 
 /// `/` completions for `query`, into `out`. Same shape as `mentionCandidates`,
@@ -375,9 +376,13 @@ pub const ParsedCommand = union(enum) {
     /// Sign the agent in again, on purpose (`ChatPane.signInAgain`); `/signin`
     /// says the same.
     login,
-    /// Start the first-launch tour again (`editor/tour.zig`).
-    tour,
-    help,
+    /// Open the sheet "What zigame can do", on what the words after it find.
+    features: []const u8,
+    /// Start the tour, with the words after it: a chapter's or a feature's name
+    /// (`editor/tour.zig`).
+    tour: []const u8,
+    /// What to look up ("photo to 3d"); "" lists the commands.
+    help: []const u8,
     /// The bare word after `/` that matched no built-in (or `theme` with an
     /// argument): the pane tries the ops doors (`slash_commands.zig`) next.
     unknown: []const u8,
@@ -425,8 +430,9 @@ pub fn parseCommand(text: []const u8) ?ParsedCommand {
     if (std.mem.eql(u8, head, "new")) return .{ .new = tail };
     if (std.mem.eql(u8, head, "ui-dump")) return .ui_dump;
     if (std.mem.eql(u8, head, "login") or std.mem.eql(u8, head, "signin")) return .login;
-    if (std.mem.eql(u8, head, "tour")) return .tour;
-    if (std.mem.eql(u8, head, "help")) return .help;
+    if (std.mem.eql(u8, head, "tour")) return .{ .tour = tail };
+    if (std.mem.eql(u8, head, "features")) return .{ .features = tail };
+    if (std.mem.eql(u8, head, "help")) return .{ .help = tail };
     return .{ .unknown = head };
 }
 

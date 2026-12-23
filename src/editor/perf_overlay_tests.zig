@@ -13,7 +13,7 @@ const perf_fixture = @import("perf_test_fixture.zig");
 const perf_overlay = @import("perf_overlay.zig");
 const preview_pane = @import("preview_pane.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
+const png_fixture = @import("../image/png_fixture.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const harness = @import("../harness/harness.zig");
 
@@ -116,24 +116,20 @@ test "the overlay is sized to its content and measures clean at 1.0 and 1.75" {
         const panel = perf_fixture.tagged(&dump, perf_overlay.panel_tag) orelse return error.NoOverlay;
         try std.testing.expectApproxEqAbs(perf_overlay.panelHeight(scale), panel.border.h, 0.01);
         try std.testing.expectApproxEqAbs(perf_overlay.panel_width, panel.border.w, 0.01);
-        var findings = try dump.lint(allocator, .{});
-        defer findings.deinit();
-        for (findings.items) |finding| {
-            std.debug.print("@{d}: {s}:{d} {s} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.widget, finding.message });
-        }
-        try expectEqual(@as(usize, 0), findings.items.len);
+        try perf_fixture.expectPageLook(&dump, scale, .{ .at_edge = &.{perf_overlay.summary_tag}, .paragraphs = &.{perf_overlay.summary_tag} });
     }
 }
 
 test "the overlay looks like its fixture" {
     const fixture = try openFixture(1.75);
     defer fixture.deinit();
+    fixture.harness().drawn = true;
     try playSlow(fixture, 90);
     var dump = try fixture.capture();
     defer dump.deinit();
     const panel = perf_fixture.tagged(&dump, perf_overlay.panel_tag) orelse return error.NoOverlay;
     const run_harness = fixture.harness();
-    const full = try headless.readback(allocator, run_harness.device.instance, run_harness.device.device, run_harness.device.queue, &run_harness.target);
+    const full = try run_harness.readback(allocator);
     defer allocator.free(full);
     var shot = try cropTo(full, run_harness.width, run_harness.height, panel.physical);
     defer shot.deinit(allocator);
@@ -180,6 +176,46 @@ fn maskRect(pixels: []u8, width: u32, height: u32, rect: @import("ui_lint.zig").
     for (top..bottom) |row| {
         @memset(pixels[(row * width + left) * 4 ..][0 .. (right - left) * 4], 0);
     }
+}
+
+test "the panel grows with its page at once, and gets shorter when less has been enough for a while" {
+    const Fit = perf_overlay.Fit;
+    var fit: Fit = .{ .at_once = 0 };
+    for ([_]f32{ 200, 260 }) |needed| {
+        fit.take(needed, 400);
+        try expectEqual(needed, fit.height);
+    }
+    // Numbers that change every second do not make it jump.
+    for (0..Fit.patience - 1) |_| fit.take(180, 400);
+    fit.take(255, 400);
+    fit.take(260, 400);
+    for (0..Fit.patience) |_| {
+        fit.take(180, 400);
+        try expectEqual(260, fit.height);
+        try expectEqual(260, fit.seen);
+    }
+    fit.take(180, 400);
+    try expectEqual(180, fit.height);
+    // What was pressed is waited for by nobody.
+    fit.take(260, 400);
+    fit.followAtOnce();
+    fit.take(180, 400);
+    try expectEqual(180, fit.height);
+    // With a page that is longer than the room it ends under a whole line.
+    fit.whole = 390;
+    fit.take(900, 400);
+    try expectEqual(390, fit.height);
+    try expectEqual(390, fit.seen);
+    // A line less is not a jump either, and no half line is seen meanwhile.
+    fit.at_once = 0;
+    fit.whole = 374;
+    fit.take(900, 400);
+    try expectEqual(390, fit.height);
+    try expectEqual(374, fit.seen);
+    // A window made smaller is not waited for.
+    fit.take(900, 300);
+    try expectEqual(300, fit.height);
+    try expectEqual(300, fit.seen);
 }
 
 test "the summary line says what the newest frame cost against the line" {
@@ -255,6 +291,17 @@ test "the memory lines: the total against the budget, red over it, and where the
     const fixture = try openFixture(1);
     defer fixture.deinit();
     try playSlow(fixture, 30);
+    // From here the preview draws, and the tower wears a picture: what is held
+    // is its renderer's word, not zero beside zero.
+    const texels: [32 * 32 * 4]u8 = @splat(160);
+    const picture = try png_fixture.encodeStored(allocator, 32, 32, &texels);
+    defer allocator.free(picture);
+    try fixture.session.project.writeFile("assets/wall.png", picture);
+    try fixture.session.ops().setComponent(.{ .entity = fixture.tower, .component = "MeshRenderer", .fields_json = "{\"mesh\":\"cube\",\"material\":\"assets/wall.png\"}" });
+    fixture.run.scene.live_preview = true;
+    try fixture.settle(20);
+    try expect(fixture.session.render_stats.texture_bytes > 0);
+    try expect(fixture.session.render_stats.mesh_bytes > 0);
 
     // No budget: the total and a plain "no budget".
     var model = perf_overlay.modelOf(fixture.session);
@@ -262,6 +309,9 @@ test "the memory lines: the total against the budget, red over it, and where the
     var buffers: [perf_overlay.count_lines][64]u8 = undefined;
     var lines = perf_overlay.formatCounts(&buffers, &model);
     try expect(std.mem.endsWith(u8, lines[perf_overlay.first_memory_line], "· no budget"));
+    // The Memory page has a larger number, of everything: this one says whose
+    // it is.
+    try expect(std.mem.startsWith(u8, lines[perf_overlay.first_memory_line], "the game's own memory "));
     try expect(std.mem.startsWith(u8, lines[perf_overlay.first_memory_line + 1], "GPU: textures "));
     try expect(std.mem.startsWith(u8, lines[perf_overlay.first_memory_line + 2], "CPU: ECS "));
     // The preview's renderer reported what it holds with its render, and the
@@ -269,10 +319,19 @@ test "the memory lines: the total against the budget, red over it, and where the
     try expectEqual(fixture.session.render_stats.texture_bytes, model.memory.of(.gpu_textures));
     try expectEqual(@as(u64, fixture.session.world.storageBytes()), model.memory.of(.ecs));
     try expectEqual(fixture.session.render_stats.mesh_bytes, model.memory.of(.meshes));
+    // How the textures stand is that renderer's word too (`get_perf`'s
+    // `textures`), within what the project gives them.
+    const mb = 1024 * 1024;
+    const textures = fixture.session.render_stats.textures orelse return error.NoTextureUse;
+    try expectEqual(@as(u64, 2048 * mb), textures.budget_bytes);
+    try expectEqual(fixture.session.render_stats.texture_bytes, textures.held_bytes);
+    try fixture.session.ops().setRenderingSettings("{\"textures\":{\"budget_mb\":1536}}");
+    try fixture.settle(2);
+    try expectEqual(@as(u64, 1536 * mb), fixture.session.render_stats.textures.?.budget_bytes);
 
     // A budget smaller than what is held: over it, and the line says so.
     try fixture.session.ops().setPerfSettings("{\"memory_budget_mb\":16}");
-    fixture.session.noteRender(.{ .texture_bytes = 64 * 1024 * 1024 });
+    fixture.session.noteRender(.{ .texture_bytes = 64 * mb });
     model = perf_overlay.modelOf(fixture.session);
     try expect(model.overMemory());
     lines = perf_overlay.formatCounts(&buffers, &model);
@@ -285,4 +344,9 @@ test "the memory lines: the total against the budget, red over it, and where the
     defer dump.deinit();
     const drawn = perf_fixture.tagged(&dump, perf_overlay.counts_tags[perf_overlay.first_memory_line]) orelse return error.NoMemoryLine;
     try expect(std.mem.endsWith(u8, drawn.text, " of 16.0 MB"));
+    // The longest there is goes into its buffer.
+    model.memory.bytes = @splat(400 << 30);
+    model.memory_budget_bytes = 400 << 30;
+    lines = perf_overlay.formatCounts(&buffers, &model);
+    try expect(std.mem.endsWith(u8, lines[perf_overlay.first_memory_line], " of 409600.0 MB"));
 }

@@ -3,14 +3,17 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const compute = @import("compute.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const headless = @import("headless.zig");
 const submit = @import("submit.zig");
 const texture_stream = @import("texture_stream.zig");
 const cooked = @import("../assets/cooked.zig");
 const decode = @import("../assets/decode.zig");
+const loader_mod = @import("../assets/loader.zig");
 const mip_chain = @import("../assets/mip_chain.zig");
 const texture_cook = @import("../assets/texture_cook.zig");
 const Texture = @import("../assets/texture.zig").Texture;
+const Why = @import("../harness/memory_report.zig").Part.Why;
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -31,6 +34,8 @@ const Shelf = struct {
     root: [:0]u8,
     stream: *Stream,
     held: std.ArrayList(*Texture) = .empty,
+    /// What textures that are not streamed take.
+    fixed: u64 = 0,
 
     fn init(budget: u64) !Shelf {
         return initWith(allocator, budget);
@@ -102,7 +107,7 @@ const Shelf = struct {
     fn frame(self: *Shelf, asks: []const Ask) void {
         self.stream.begin();
         for (asks) |ask| ask[0].stream.?.ask(ask[1], ask[2]);
-        self.stream.pump(0);
+        self.stream.pump(self.fixed);
     }
 
     /// Frames until nothing is on its way.
@@ -165,6 +170,7 @@ test "texture_stream: a texture starts with its small levels and gets the ones a
     try expectLevels(wall, 1);
     try std.testing.expectEqual(wall.byteCount(), shelf.stream.numbers().held);
     try std.testing.expectEqual(@as(usize, 0), shelf.stream.numbers().blurred);
+    try std.testing.expectEqual(Why.budget, wall.stream.?.lack().?);
 
     // Nobody looks closer, nothing is loaded that nobody asked for; from
     // further away it stays, for there is room.
@@ -179,6 +185,7 @@ test "texture_stream: with room for all of them every texture is whole, asked fo
     try shelf.frames(&.{});
     for (shelf.held.items, 0..) |texture, picture| {
         try std.testing.expectEqual(@as(u8, 0), texture.top);
+        try std.testing.expectEqual(@as(?Why, null), texture.stream.?.lack());
         try expectLevels(texture, @intCast(picture));
     }
     // Then nobody has to say what they need.
@@ -200,6 +207,7 @@ test "texture_stream: it stays within its budget, what the screen shows least of
     var numbers = shelf.stream.numbers();
     try std.testing.expect(numbers.held <= budget and numbers.short > 0);
     try std.testing.expectEqual(@as(usize, 2), numbers.blurred);
+    for (walls, [_]?Why{ null, null, .blurred, .blurred }) |wall, why| try std.testing.expectEqual(why, wall.stream.?.lack());
 
     // The camera turned: the other two are close now.
     try shelf.frames(&.{ .{ walls[2], 0, 0.5 }, .{ walls[3], 0, 0.4 } });
@@ -207,6 +215,8 @@ test "texture_stream: it stays within its budget, what the screen shows least of
     numbers = shelf.stream.numbers();
     try std.testing.expect(numbers.held <= budget and numbers.lowered > 0);
     try std.testing.expectEqual(@as(usize, 0), numbers.blurred);
+    // Nothing shows the first two now, and there is no room for all of them.
+    for (walls, [_]?Why{ .budget, .budget, null, null }) |wall, why| try std.testing.expectEqual(why, wall.stream.?.lack());
     for (walls, 0..) |wall, picture| try expectLevels(wall, @intCast(picture));
 
     // Less room from one frame to the next: down at once.
@@ -217,6 +227,26 @@ test "texture_stream: it stays within its budget, what the screen shows least of
     shelf.stream.setRules(.{ .budget = 4 << 20, .on = false });
     try shelf.frames(&.{});
     for (walls) |wall| try std.testing.expectEqual(@as(u8, 0), wall.top);
+}
+
+test "texture_stream: what other textures take is taken off the budget" {
+    // Whole, the two take 11.2 MB of 14; other textures have 7 of those.
+    const budget = 14 << 20;
+    var shelf = try Shelf.init(budget);
+    defer shelf.deinit();
+    const near = try shelf.add(1, 1024, 1024);
+    const far = try shelf.add(2, 1024, 1024);
+    const asks = [_]Ask{ .{ near, 0, 0.5 }, .{ far, 0, 0.001 } };
+    try shelf.frames(&asks);
+    try std.testing.expectEqual([2]u8{ 0, 0 }, .{ near.top, far.top });
+    shelf.fixed = 7 << 20;
+    try shelf.frames(&asks);
+    const numbers = shelf.stream.numbers();
+    try std.testing.expect(numbers.held + shelf.fixed <= budget);
+    try std.testing.expectEqual(shelf.fixed, numbers.fixed);
+    // What the screen shows most of keeps all of it.
+    try std.testing.expectEqual(@as(u8, 0), near.top);
+    try std.testing.expect(far.top > 0);
 }
 
 test "texture_stream: walking up to a wall, its next level is there when the screen asks for it" {
@@ -275,11 +305,15 @@ test "texture_stream: a level that takes several frames to upload is not shown b
         const part = for (shelf.stream.flying.items) |raise| {
             if (raise.target != null) break true;
         } else false;
+        // What it goes into is there beside it, for whoever counts the memory.
+        try std.testing.expectEqual(part, wall.stream.?.arriving() != null);
         if (part) {
             waited += 1;
             try std.testing.expectEqual(@as(u8, 3), wall.top);
             try expectLevels(wall, 3);
+            try std.testing.expectEqual(@as(u32, 1024), wgpu.wgpuTextureGetWidth(wall.stream.?.arriving()));
         }
+        try std.testing.expectEqual(if (wall.top == 0) @as(?Why, null) else .coming, wall.stream.?.lack());
         if (wall.top == 0) break;
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
     } else return error.NeverSharp;
@@ -360,6 +394,74 @@ test "texture_stream: a picture that is read back has its levels at once, and is
     try expectLevels(far, 2);
 }
 
+test "texture_stream: what is in no file is loaded again once for a picture, however long it waits for the others" {
+    var shelf = try Shelf.init(roomy);
+    defer shelf.deinit();
+    const filed = try shelf.add(1, 512, 512);
+    const loose = try shelf.add(2, 512, 512);
+    loose.stream.?.loose = true;
+    shelf.stream.begin();
+    for ([_]*Texture{ filed, loose }) |texture| texture.stream.?.ask(0, 0.5);
+    _ = shelf.stream.settle(0, false);
+    try std.testing.expectEqual(@as(u8, 0), filed.top);
+    try std.testing.expectEqual(@as(usize, 1), shelf.stream.again.items.len);
+}
+
+test "texture_stream: a need that eases does not forget what was asked for meanwhile" {
+    // Too little room for all of it, so every frame says what it needs.
+    var shelf = try Shelf.init(1024 * 1024);
+    defer shelf.deinit();
+    const texture = try shelf.add(1, 512, 512);
+    const item = &shelf.stream.items.items[0];
+    for (0..3) |_| shelf.frame(&.{.{ texture, 0, 0.5 }});
+    try std.testing.expectEqual(@as(u8, 0), item.need);
+    for (0..texture_stream.patience) |index| shelf.frame(&.{.{ texture, if (index == 5) 1 else 2, 0.5 }});
+    try std.testing.expectEqual(@as(u8, 1), item.need);
+    for (0..texture_stream.patience) |_| shelf.frame(&.{.{ texture, 2.5, 0.5 }});
+    try std.testing.expectEqual(@as(u8, 2), item.need);
+}
+
+test "texture_stream: an eye that sways over the step to a level makes none come and go, and once it stays past it one goes" {
+    // Whole, one takes 1.4 MB: there is room for that and the small levels of the other.
+    var shelf = try Shelf.init(2 << 20);
+    defer shelf.deinit();
+    const near = try shelf.add(1, 512, 512);
+    const other = try shelf.add(2, 512, 512);
+    try shelf.frames(&.{ .{ near, 0.8, 0.5 }, .{ other, 0.5, 0.1 } });
+    try std.testing.expectEqual([2]u8{ 0, 1 }, .{ near.top, other.top });
+    const before = shelf.stream.raised + shelf.stream.lowered;
+    // Five breaths of two seconds at 60 frames a second.
+    for (0..600) |index| {
+        const along = std.math.tau * @as(f32, @floatFromInt(index)) / 120;
+        shelf.frame(&.{ .{ near, 1 + 0.2 * @sin(along), 0.5 }, .{ other, 0.5, 0.1 } });
+    }
+    try std.testing.expectEqual(before, shelf.stream.raised + shelf.stream.lowered);
+    const past = [_]Ask{ .{ near, 1.2, 0.5 }, .{ other, 0.5, 0.1 } };
+    for (0..texture_stream.lasting) |_| shelf.frame(&past);
+    try shelf.frames(&past);
+    try std.testing.expectEqual([2]u8{ 1, 0 }, .{ near.top, other.top });
+}
+
+test "texture_stream: a need is given up by frames, however often the pictures of one wait for their levels" {
+    // Too little room for all of it, so every draw says what it needs.
+    var shelf = try Shelf.init(1024 * 1024);
+    defer shelf.deinit();
+    const texture = try shelf.add(1, 512, 512);
+    const item = &shelf.stream.items.items[0];
+    for (0..3) |_| shelf.frame(&.{.{ texture, 0, 0.5 }});
+    // The sides of a few probes that do not see it.
+    for (0..2 * texture_stream.patience) |_| {
+        shelf.stream.begin();
+        _ = shelf.stream.settle(0, false);
+    }
+    try std.testing.expectEqual(@as(u8, 0), item.need);
+    try std.testing.expectEqual(@as(f32, 0.5), item.cover);
+    // Frames that do not.
+    for (0..texture_stream.patience) |_| shelf.frame(&.{});
+    try std.testing.expectEqual(item.last, item.need);
+    try std.testing.expect(item.cover < 0.1);
+}
+
 test "texture_stream: a spoiled file is said once, and the texture stays as it was" {
     var shelf = try Shelf.init(roomy);
     defer shelf.deinit();
@@ -379,6 +481,124 @@ test "texture_stream: a spoiled file is said once, and the texture stays as it w
     try std.testing.expectEqual(wall.stream.?.rest.key, shelf.stream.again.items[0].spoiled.?);
     try std.testing.expect(cooked.remove(allocator, io, shelf.root, shelf.stream.again.items[0].spoiled.?));
     try std.testing.expectError(error.FileNotFound, shelf.tmp.dir.access(io, path, .{}));
+}
+
+test "texture_stream: another picture's file in the place of its own is not taken for it" {
+    var shelf = try Shelf.init(roomy);
+    defer shelf.deinit();
+    const wall = try shelf.add(4, 512, 512);
+    // As many texels, in levels of other sizes.
+    const strip = try shelf.add(5, 1024, 256);
+    var folder = try shelf.tmp.dir.openDir(io, cooked.folder, .{});
+    defer folder.close(io);
+    try folder.copyFile(&strip.stream.?.rest.key, folder, &wall.stream.?.rest.key, io, .{});
+    try shelf.frames(&.{ .{ wall, 0, 1 }, .{ strip, 0, 1 } });
+    try std.testing.expectEqual(@as(u8, 2), wall.top);
+    try expectLevels(wall, 4);
+    try std.testing.expectEqual(@as(u8, 0), strip.top);
+    try expectLevels(strip, 5);
+    try std.testing.expectEqual(@as(usize, 1), shelf.stream.again.items.len);
+    try std.testing.expectEqual(wall.stream.?.rest.key, shelf.stream.again.items[0].spoiled.?);
+}
+
+test "texture_stream: levels of other sizes than the texture has room for are not put into it" {
+    var shelf = try Shelf.init(roomy);
+    defer shelf.deinit();
+    const wall = try shelf.add(4, 512, 256);
+    for (0..100) |_| {
+        shelf.frame(&.{.{ wall, 0, 1 }});
+        if (shelf.stream.flying.items.len > 0) break;
+    }
+    const raise = shelf.stream.flying.items[0];
+    // The sums in the file's table let no such levels through: once they were
+    // read, the largest is made to lie on its side.
+    const loader = shelf.stream.loader.?;
+    loader.claim(&raise.node, io);
+    const level = &raise.chain.?.slots[0];
+    std.mem.swap(u32, &level.width, &level.height);
+    raise.node.run = struct {
+        fn run(_: *loader_mod.Job, _: std.Io) void {}
+    }.run;
+    loader.submit(&raise.node);
+    try shelf.frames(&.{.{ wall, 0, 1 }});
+    try std.testing.expectEqual(@as(u8, 2), wall.top);
+    try expectLevels(wall, 4);
+    try std.testing.expectEqual(@as(usize, 1), shelf.stream.again.items.len);
+}
+
+/// A graphics card that takes nothing that is uploaded to it: with `lost` it is
+/// gone, else an error comes with every read.
+pub const Refusal = struct {
+    lost: bool,
+    reads: std.atomic.Value(u32) = .init(0),
+
+    /// Far more than one try at each texture takes. Then it is well again, so
+    /// who waits for it for ever fails, and does not hang.
+    const patience = 60;
+
+    pub fn begin(self: *Refusal) decode.Reader {
+        gpu_errors.resetForTest();
+        gpu_errors.test_expects_errors = true;
+        if (self.lost) gpu_errors.reportLost(wgpu.WGPUDeviceLostReason_Unknown, "made up by a test");
+        return .{ .ctx = self, .rangeFn = range };
+    }
+
+    fn range(ctx: ?*anyopaque, with: std.Io, path: []const u8, buffer: []u8, offset: u64) anyerror!usize {
+        const self: *Refusal = @ptrCast(@alignCast(ctx.?));
+        const before = self.reads.fetchAdd(1, .monotonic);
+        if (before == patience) {
+            gpu_errors.resetForTest();
+        } else if (before < patience and !self.lost) gpu_errors.report("validation", "made up by a test");
+        return decode.Reader.disk.rangeFn.?(null, with, path, buffer, offset);
+    }
+};
+
+test "texture_stream: a picture does not wait for a graphics card that takes nothing, or is gone" {
+    for ([_]bool{ true, false }) |lost| {
+        var shelf = try Shelf.init(roomy);
+        defer shelf.deinit();
+        const wall = try shelf.add(1, 512, 512);
+        try std.testing.expect(shelf.stream.settle(0, false));
+        var refusal = Refusal{ .lost = lost };
+        shelf.stream.reader = refusal.begin();
+        defer gpu_errors.resetForTest();
+        shelf.stream.begin();
+        wall.stream.?.ask(0, 1);
+        try std.testing.expect(!shelf.stream.settle(0, false));
+        try std.testing.expect(shelf.stream.dropped);
+        try std.testing.expect(refusal.reads.load(.monotonic) < 10);
+        try std.testing.expectEqual(@as(u8, 2), wall.top);
+        gpu_errors.resetForTest();
+        shelf.stream.reader = .disk;
+
+        // It is well again: the next picture has all of them.
+        shelf.stream.begin();
+        wall.stream.?.ask(0, 1);
+        try std.testing.expect(shelf.stream.settle(0, false));
+        try std.testing.expect(!shelf.stream.dropped);
+        try std.testing.expectEqual(@as(u8, 0), wall.top);
+        try expectLevels(wall, 1);
+    }
+}
+
+test "texture_stream: a window does not read every frame what the graphics card has no memory for, and has it once there is some" {
+    var shelf = try Shelf.init(roomy);
+    defer shelf.deinit();
+    const wall = try shelf.add(1, 512, 512);
+    var refusal = Refusal{ .lost = false };
+    shelf.stream.reader = refusal.begin();
+    defer gpu_errors.resetForTest();
+    try shelf.frames(&.{.{ wall, 0, 1 }});
+    try std.testing.expectEqual(@as(u8, 2), wall.top);
+    try std.testing.expect(refusal.reads.load(.monotonic) < 20);
+
+    gpu_errors.resetForTest();
+    shelf.stream.reader = .disk;
+    // It rests longer each time: some 60 frames by now.
+    for (0..200) |_| shelf.frame(&.{.{ wall, 0, 1 }});
+    try shelf.frames(&.{.{ wall, 0, 1 }});
+    try std.testing.expectEqual(@as(u8, 0), wall.top);
+    try expectLevels(wall, 1);
 }
 
 /// A disk that waits until it is let go.
@@ -451,6 +671,7 @@ test "texture_stream: a picture larger than the graphics card takes starts at th
     try std.testing.expectEqual(@as(u8, 1), wall.top);
     try expectLevels(wall, 6);
     try std.testing.expect(!shelf.stream.asking);
+    try std.testing.expectEqual(Why.card, wall.stream.?.lack().?);
     // And a picture that is no larger than what every texture starts with is no business of the stream's.
     const small = try shelf.add(7, 128, 64);
     try std.testing.expect(small.stream == null and small.top == 0);

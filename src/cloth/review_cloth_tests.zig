@@ -16,6 +16,7 @@ const cloth = @import("cloth.zig");
 const ops = @import("../ops/ops.zig");
 const project_mod = @import("../project/project.zig");
 const state_snapshot = @import("../net/state_snapshot.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const garment = cloth.garment;
 const solver = cloth.solver;
@@ -253,7 +254,7 @@ test "review_cloth_c8_huge_mesh_garment_is_refused" {
 test "review_cloth_c9_out_of_memory_mid_tick_leaves_nothing_dangling" {
     var fail_at: usize = 0;
     while (fail_at < 20_000) : (fail_at += 1) {
-        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
         const alloc = failing.allocator();
         var world = World.init(alloc);
         defer world.deinit();

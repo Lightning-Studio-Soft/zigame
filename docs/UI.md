@@ -70,6 +70,7 @@ of every one.
 | `SaveSlots` | the saved games as buttons: a list to load or delete from, or one Continue (below) |
 | `LevelSelect` | the game's levels as buttons: open, locked, best times; a press starts one ("A finished game's menus") |
 | `Setting` | one of the player's options: a volume or full screen, kept for the player |
+| `SettingsPage` | everything a player can change, as a page: their keys and buttons, looking, timing, text size, colours, subtitles (docs/CONTROLS.md → "The controls page") |
 | `Credits` | one line per record of `credits.json` |
 
 ### The eight fields every widget has
@@ -227,6 +228,10 @@ That is a deliberate split. A person loading `scenes/main.json` in the editor wa
 level, not a full-screen title over it; a person double-clicking the game wants the title.
 Both are one call apart, and `show_screen` is the door either can take.
 
+**Stop puts the screens back as they were at Play**: a pause screen the game left up is down,
+and a screen that was up to be worked on is up again, as its file has it. The mouse a script
+locked or hid is free.
+
 **A level loaded UNDER the persistent scene does not touch the screens** (docs/PROJECT_FORMAT.md → "Several scenes at once"). The screens belong to the base — the
 persistent scene whose `Screens` list the game reads — and an `additive` load, an `unload`
 or a `swap` door changes the world in place: play goes on, nothing comes down, and the HUD
@@ -244,6 +249,9 @@ base's ids are the lowest). Only a `replace` takes the screens down, as above. T
 | `pauses_world` | physics, the behaviours and the scripts' `on_update`, timers and coroutines do not run (their event listeners still hear events, on the next frame); the frame still counts, the UI still reads its input. Scripts still **load** — `on_start` runs behind the title, so a game set up in `on_start` is ready when Play hides it (`src/ops/start_screen_scripts_tests.zig`). A script whose `Script` sets `runs_while_paused` keeps running: the menu's own logic, animation and sounds (below) |
 | `captures_input` | the game's own actions read as nothing — a `Shooter`, a `PlayerController`, a `Switch` and `zigame.input` all see them up. The six `ui_` actions and the pause action still get through |
 | `dim` | how much of what is behind is darkened, 0…1 |
+
+**In a network match a menu somebody opens is theirs alone**: the game goes on behind it, and what is
+pressed in it is not sent (docs/NETWORKING.md → "A menu in a match").
 
 The UI phase runs **before** the world in the tick order, so a menu shown by the key
 pressed this frame freezes the world in the same frame — otherwise the pause screen comes
@@ -271,7 +279,9 @@ rules make that safe (`src/ops/screen_input_tests.zig` holds every press for fiv
   it stays up, for scripts and behaviours alike, until the key or button behind it is
   released. South is both `ui_accept` and `jump`, so without this the A that pressed
   Resume was a jump on the frame the menu went away. Axis actions just read 0 while
-  captured and follow the stick again afterwards;
+  captured and follow the stick again afterwards. What one press keeps down (a `toggle`, the
+  player's own *Press once*) is up behind the menu, no press there turns it, and it is down
+  again on the frame after the menu went;
 - **a scene load spends every edge.** What is held when a scene loads — the click or the
   Enter that asked for it, a movement key — stays held across it but is not new on the
   next scene's first frame (`InputSnapshot.carryHeld`); a held menu direction waits for
@@ -333,11 +343,12 @@ Two things still do **not** cross from a screen, on purpose:
 
 ## Bindings
 
-Three ways for a widget to show something that changes, and one for a number:
+Four ways for a widget to show something that changes, and one for a number:
 
 ```
 "@play"                     a key in strings.json                    Text, Button, Label
 "Coins: {coins} / {total}"  the game's variables                     Text, Button, Label
+"{action:jump} jumps"       the button the player presses, drawn     Text, Button, Label
 "{coins}"                   a variable, as a number                  Bar.source
 "Player/Health.current"     a component field of a game entity       Bar.source
 "Health.current"            …of the lowest-id entity that has one    Bar.source
@@ -345,11 +356,20 @@ Three ways for a widget to show something that changes, and one for a number:
 
 `@key` is resolved first, so a translated line may itself hold `{name}` bindings.
 
+**A `Text` and a `Button` have room for 191 bytes**: 191 letters of English, 95 of Russian, 63 of Thai or
+Japanese. A longer one in a screen's file is an error. A longer translation, or one a script sets, ends
+with the last whole letter there is room for: make two widgets of it.
+
 **What is authored is what is saved.** The braces stay in the component and in the file;
 the substituted line lives in a runtime `display` buffer nothing serialises, so the drawer
 still edits what was written and the state digest never sees the resolved text. That is
 the arrangement `Label` has used (docs/HUD.md → "The text may be a
 binding").
+
+**`{action:jump}`** is a picture in the line: a key, a controller's button by its maker, the button on
+the glass, whichever the player touched last (docs/CONTROLS.md → "Button prompts"). It keeps to the
+text's size, font and colour, a line never breaks inside one, and `zigame screen <p> layout` writes it
+`[Space]`. `zigame check` names one no action answers.
 
 A `Bar` whose source nothing answers **reads empty, never full**, and `zigame check` says
 which widget and why. A `@key` the table does not answer is drawn as written (`@play`
@@ -460,6 +480,8 @@ One of the player's options in a row: the `label` on the left and the value on t
 | --- | --- | --- |
 | `volume.<bus>` — `volume.master`, `volume.music`, `volume.sfx`, `volume.ui`, `volume.voice` or a bus `project.json` adds | a bar and `80%`: the player's share of the mix the project makes (100% is the project's own) | left and right on the focused row move it by `step`; a click on the bar sets it where the pointer is |
 | `fullscreen` | `On` / `Off` | accept, left, right or a click flips it |
+| `frame_rate` | `60` / `Off`: the frame rate the scene is drawn small enough to hold (docs/RENDERING.md → "Holding a frame rate"); the project's own until the player chooses | left and right go to the next lower or higher of Off, 30, 60, 90, 120 and 144; accept or a click goes on to the next, from the last to Off |
+| `render_scale` | a bar and `70%`: how large the scene is drawn against the screen, between `rendering.resolution`'s `min_scale` and `max_scale` (0.5 to 1 without them); the project's own `scale` until the player chooses | like a volume |
 
 ⚠ Left and right on a focused setting change it INSTEAD of walking the focus:
 `gameflow_ops.settingInput` takes `ui_left` / `ui_right` before the focus walk sees them. The
@@ -467,11 +489,16 @@ choice is the player's: written at once to `progress.json` beside the saves, the
 once, and every launch starts with it (`zigame run` and a packaged game switch their window to full
 screen and back — a window host keeps a `gameflow_ops.DisplayFollower` and calls it once a
 frame). What the row shows is a binding, so any `Text` can show it too: `{setting.volume.music}`
-reads `80%`, `{setting.fullscreen}` reads `On`; a `Bar` whose `source` is `{setting.volume.music}`
-reads 0.8. `zigame check` refuses a `setting` that is neither, or a bus the project does not have.
+reads `80%`, `{setting.fullscreen}` reads `On`, `{setting.render_scale}` reads `70%`,
+`{setting.frame_rate}` reads `60`; a `Bar` whose
+`source` is `{setting.volume.music}` reads 0.8. `zigame check` refuses a `setting` that is none of
+these, or a bus the project does not have. The scene's size is the player's in the game's window and
+the browser; a screenshot and a test keep the project's (docs/RENDERING.md -> "Render scale").
 
-The controls a player needs are a `Text` on the same screen; rebinding them is the project's
-(`/input`, docs/PROJECT_FORMAT.md -> "Input map"), not yet the player's.
+The player's own controls and the other options every game has (looking speed, text size, colours,
+subtitles) are two screens the engine has ready, `controls` and `accessibility`. A game lists neither;
+a button shows one with `{ "on": "click", "do": "show_screen", "target": "controls" }`
+(docs/CONTROLS.md → "The controls page").
 
 ### Credits
 
@@ -495,7 +522,7 @@ credits screen tomorrow, with nothing edited. `check` warns about a `Credits` in
 | `{level.time}` | its time so far, `m:ss` (a pause does not count; it stops at the completion) |
 | `{level.best_time}`, `{level.best_score}` | the player's best on it (`-` before there is one) |
 | `{level.next}` | the next level's name (empty after the last) |
-| `{setting.volume.<bus>}`, `{setting.fullscreen}` | the player's options, above |
+| `{setting.volume.<bus>}`, `{setting.fullscreen}`, `{setting.render_scale}`, `{setting.frame_rate}` | the player's options, above |
 
 The `level.` and `setting.` names are the engine's and are answered before the game's variables:
 the host hands them to the bindings as `ui.bindings.Extra`.
@@ -513,11 +540,12 @@ A game for two or more local players begins a person's Play on the engine's **jo
 (the rules are docs/PROJECT_FORMAT.md -> "The join screen"): "Who's playing?", then a card
 a seat, each showing who holds it — the device's name ("Keyboard", "Xbox Wireless Controller"),
 or a keyboard hand's label ("Left hand", "Right hand") when the game splits one keyboard — or what
-takes it ("Press A or Enter"; "Press A, F or J" with the join key of each hand not yet seated), and under them
-what Start does now ("Start or Enter: play", or "Waiting for 1 more to join") and what Back does
-("B or Esc: give your seat back", or with nobody seated "B or Esc: back", which leaves the
+takes it: *Press*, then the buttons themselves, drawn as every controller here has them printed and
+as keys (`[A] or [Enter]`; `[A], [F] or [J]` with the join key of each hand not yet seated). Under
+them is what Start does now (`[Menu] or [Enter]: play`, or "Waiting for 1 more to join") and what Back
+does (`[B] or [Esc]: give your seat back`, or with nobody seated `[B] or [Esc]: back`, which leaves the
 screen), all in the game's own keys when it rebinds `ui_join_start`, `ui_join_leave` or its join
-actions ("Y or P: play").
+actions (`[Y] or [P]: play`).
 It is an ordinary screen named `join`, order 900, `pauses_world` and `captures_input`, kept in
 `src/ui/join_screen.json` and put up and kept current by `src/ops/join_ops.zig`; it needs no
 file in the game. Its colours are **theme roles** — `surface` cards with a `muted` border that
@@ -535,7 +563,7 @@ looks as it did before styles. Five to eight players get a second row of cards.
 one instead, filling the widgets it names as its own, **of any kind** (a picture, a button, a
 panel of art): `Seat1` … `Seat8` (hidden past the game's players; a `Panel`'s `border_color`
 goes `accent` when taken and `muted` when not), `Seat1Name` … (a `Text`'s words or a `Button`'s
-label: the holder's name or what takes the seat, "Press A or Enter"; its colour goes `text` /
+label: the holder's name or what takes the seat, `Press [A] or [Enter]`; its colour goes `text` /
 `muted`), `Seat1Taken` …
 and `Seat1Empty` … (shown while the seat is taken, or free: a "ready" picture, a "press A"
 prompt), `SeatsBottom` (shown only past four players), `Hint` and `Leave` (a `Text` or a
@@ -544,6 +572,29 @@ prompt), `SeatsBottom` (shown only past four players), `Hint` and `Leave` (a `Te
 is the game's to draw. Before 2026-12-09 a card had to be a `Panel` and a name a `Text`, or it
 was left alone. `zigame screen <dir> layout join --size 800x600` measures whichever one the
 game would show.
+
+## The screen of a lost controller
+
+A game with `"lost_controller": "pause"` (docs/PROJECT_FORMAT.md → "A controller that is gone")
+waits on a screen the engine has ready, `lost_controller`: a heading, whose controller it is, what
+to do about it, and the button **Go on**. It is an ordinary screen, order 950, `pauses_world` and
+`captures_input`, kept in `src/ui/lost_controller_screen.json` and filled by
+`src/ops/lost_pad_ops.zig`; the game's theme and its styles `title` and `backdrop` draw it, the
+words on a band in the theme's `surface`. They are English until the game's `strings.json` has its
+own:
+
+| key | says |
+| --- | --- |
+| `lost_controller.title`, `lost_controller.go_on` | Controller disconnected; Go on |
+| `lost_controller.yours`, `lost_controller.one`, `lost_controller.several` | in a game for one; for more, with `{player}` where the number goes; and for several at once |
+| `lost_controller.yours_back`, `lost_controller.one_back`, `lost_controller.several_back` | the same once it is back |
+| `lost_controller.hint` | what to do, until it is back |
+
+**A game's own.** List a screen called `lost_controller` in the scene's `Screens` and the engine
+shows that one instead, and writes into the widgets it calls `Lost` and `Hint` (a `Text` or a
+`Button`). It goes when something hides it: a `Button` with `"do": "hide_screen"` is its way on.
+`zigame screen <dir> layout lost_controller --size 800x600` measures whichever one the game would
+show, and `show_screen` puts it up for a look at it.
 
 ## Navigation
 
@@ -799,11 +850,27 @@ The same three steps the HUD takes, with one more list:
 `gpu/hud_dvui.zig` owns both. What it draws is exactly what `screen_layout`, the lint and
 (later) the editor's hit test see — there is no second idea of where a button is.
 
+### What is drawn over what
+
+From the back to the front, in every host: the world; its labels, name tags and the HUD (docs/HUD.md); the
+shown screens, the first one up at the back; the subtitles (docs/AUDIO.md → "Subtitles"), but under a
+screen that pauses the game, since what was being said waits there with it; a scene's fade over all of
+them. The player's change of colours (docs/CONTROLS.md → "Colours") goes over the finished picture.
+
+How large it all is comes before that. A screen is laid out as if the window were smaller by the player's
+`text.size`, as far as everything on it stays whole (`ui/enlarge.zig`), so what `screen_layout` and the lint
+measure in a run where a player asked for larger words is what that player sees.
+
 Words are painted by **one** function, `hud_dvui.paintLine` — a `Text`, a `Button`'s label
 and a HUD `Label` alike: the shadow, then the outline (the letters grown by a disc), then
 the text. A `Label`'s `weight`, `outline` and `shadow` (docs/HUD.md → "Weight, outline and
 shadow") therefore mean exactly what a `Text`'s do, and an outline authored at 1080p is at
 least one pixel at any window size (`layout.strokePixels`).
+
+A drawn button in a line (`{action:jump}`) is a few characters no font has (`ui/button_run.zig`): what
+it is made of is `ui/button_picture.zig`, shapes in the size of the letters around it, and
+`gpu/button_pictures.zig` measures and paints a line that has one. A line without one goes the way it
+always did. The browser draws the same shapes from the frame it is handed (`web/zigame-ui.js`).
 
 A glow ("Styles and glow") is drawn before the words or the panel it lights, from a blurred
 picture `hud_dvui.drawGlow` keeps until what it was made from changes; a panel's picture is
@@ -823,12 +890,15 @@ in `web/zigame-ui.js` with the canvas's own blur and `drawImage`.
 | `src/ui/stack.zig` | the screens that are up |
 | `src/ui/dump.zig` | those rectangles through the layout lint |
 | `src/ui/world_label.zig` | a `Label` over the entity it names |
+| `src/ui/button_prompt.zig`, `src/ui/button_run.zig`, `src/ui/button_picture.zig`, `src/gpu/button_pictures.zig` | a button in a line: which one, its place in the text, its drawing, its painter |
+| `src/components/settings_page.zig`, `src/ui/settings_page.zig`, `src/ops/settings_page_ops.zig` | the page of a player's own controls and options, and the two screens that show it (`src/ui/settings_screen.json`) |
 | `src/components/save_slots.zig`, `src/ui/save_slots.zig` | the slot picker: the component, then saves in → rows of buttons out, presses in → loads and deletes out |
 | `src/gpu/hud_dvui.zig` | the painter (both hosts), its glow and a panel's picture |
 | `src/ui/glow_render_tests.zig` | a glow drawn, over dark and light, and none without one (GPU) |
 | `src/project/ui_validate.zig` | `zigame check` over the screens, the theme and the table |
 | `src/ops/gate11_tests.zig` | a game's screens, end to end |
 | `src/ui/join_screen.json`, `src/ops/join_ops.zig` | the engine's join screen: its file, and showing and filling it |
+| `src/ui/lost_controller_screen.json`, `src/ops/lost_pad_ops.zig` | the screen of a lost controller: the same two |
 
 ## Limits
 
@@ -839,7 +909,7 @@ Written down so nobody is surprised:
 - **a column or row centres its children as a group** — a stack that must hug an edge is
   an `absolute` panel;
 - **no scrolling widget** and no list view: a screen is a menu, not a document — a
-  `SaveSlots` shows its newest eight at most;
+  `SaveSlots` shows its newest eight at most, and a `SettingsPage` moves its own rows;
 - **no text input widget** yet (the editor has one; a game does not);
 - **`quit_game` has no target** — it shares the screen field, which is ignored;
 - **a screen's own reactions cannot read the game's components** except through a `Bar`

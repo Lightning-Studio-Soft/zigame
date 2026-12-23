@@ -17,6 +17,8 @@ const texture_mod = @import("../assets/texture.zig");
 const particles = @import("../particles/particles.zig");
 const crowd_draw_mod = @import("crowd_draw.zig");
 const particle_pipeline_mod = @import("particle_pipeline.zig");
+const small_particles_mod = @import("small_particles.zig");
+const FrameSize = @import("render_scale.zig").FrameSize;
 const velocity_pass_mod = @import("velocity_pass.zig");
 const culling = @import("culling.zig");
 const transparency = @import("transparency.zig");
@@ -34,9 +36,12 @@ const default_roughness = world_materials.default_roughness;
 const ResolvedMaterial = world_materials.ResolvedMaterial;
 
 /// One particle pass over emitter draws `[range.start, range.end)` (in
-/// the plan's order); nothing at all for an empty range.
-pub fn renderParticles(self: *WorldRenderer, color_view: wgpu.WGPUTextureView, range: transparency.Range, hdr: bool) void {
+/// the plan's order); nothing at all for an empty range. `leaves_small`: the small
+/// particles are `renderSmallParticles`'.
+pub fn renderParticles(self: *WorldRenderer, color_view: wgpu.WGPUTextureView, range: transparency.Range, hdr: bool, leaves_small: bool) void {
     if (range.end <= range.start) return;
+    const began = self.work.begin(true);
+    defer self.work.end(.drawn_particles, began);
     self.particle_pipeline.render(
         self.pipeline.scene_bind_group,
         color_view,
@@ -45,7 +50,31 @@ pub fn renderParticles(self: *WorldRenderer, color_view: wgpu.WGPUTextureView, r
         self.strip_buffer,
         self.particle_draws.items[range.start..range.end],
         hdr,
+        if (leaves_small) smallParticles(self) else null,
     );
+}
+
+fn smallParticles(self: *WorldRenderer) *small_particles_mod.SmallParticles {
+    if (self.small_particles == null) self.small_particles = small_particles_mod.SmallParticles.init(self.device, self.queue);
+    return &self.small_particles.?;
+}
+
+/// The small particles of the same draws, onto the whole picture `target`
+/// (`small_particles.zig`).
+pub fn renderSmallParticles(self: *WorldRenderer, target: wgpu.WGPUTextureView, light: bool, range: transparency.Range, size: FrameSize, jitter: [2]f32) void {
+    if (range.end <= range.start) return;
+    const began = self.work.begin(true);
+    defer self.work.end(.drawn_particles, began);
+    smallParticles(self).render(&self.particle_pipeline, .{
+        .target = target,
+        .light = light,
+        .scene = self.pipeline.scene_bind_group,
+        .depth = self.pipeline.depth_view,
+        .size = size,
+        .jitter = jitter,
+        .instances = self.particle_instance_buffer,
+        .draws = self.particle_draws.items[range.start..range.end],
+    });
 }
 
 /// **Mesh particles** (`ParticleEmitter.render = mesh`): every live
@@ -57,6 +86,8 @@ pub fn renderParticles(self: *WorldRenderer, color_view: wgpu.WGPUTextureView, r
 /// cast shadows); translucent, each particle is a draw of its own in the
 /// sorted translucent queue, so it sorts against translucent meshes too.
 pub fn collectMeshParticles(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
+    defer self.work.end(.drawn_particles, began);
     for (world.entitiesWith(components.ParticleEmitter)) |entity| {
         const emitter = world.getComponent(entity, components.ParticleEmitter) orelse continue;
         if (emitter.render != .mesh) continue;
@@ -70,6 +101,7 @@ pub fn collectMeshParticles(self: *WorldRenderer, world: *const World, camera_po
 
         var parts_buffer: [1]MeshPart = undefined;
         const parts = try self.meshParticleParts(emitter.getMesh(), &parts_buffer) orelse continue;
+        const history = self.motion.particles(self, entity, cap);
         for (parts.items) |part| {
             const first: u32 = @intCast(self.instances.items.len);
             var count: u32 = 0;
@@ -91,15 +123,15 @@ pub fn collectMeshParticles(self: *WorldRenderer, world: *const World, camera_po
                 };
                 const material = ResolvedMaterial{ .params = params, .maps = .{ .base_color = texture }, .filter = filter };
                 const matrix = math.mul(part.transform, placement);
-                // A particle keeps no history: in the motion vectors it
-                // moves with the camera only (docs/RENDERING.md →
-                // "Screen-space effects").
                 if (translucent) {
                     _ = try self.pushDraw(part.buffer, matrix, matrix, material, .{}, false, camera_pos, null, 0, null);
                     continue;
                 }
                 try self.instances.append(self.allocator, InstanceData.fromMatrixWithFlags(matrix, material.params, .{}));
-                if (self.velocity_frame) try self.instance_previous.append(self.allocator, velocity_pass_mod.PreviousModel.of(matrix));
+                if (self.velocity_frame) {
+                    const before = if (history) |places| places.step(slot, particle.age, placement) else placement;
+                    try self.instance_previous.append(self.allocator, velocity_pass_mod.PreviousModel.of(math.mul(part.transform, before)));
+                }
                 count += 1;
             }
             if (count == 0) continue;
@@ -242,6 +274,8 @@ pub fn crossSortedParticleDraws(self: *const WorldRenderer) u32 {
 /// blends `alpha`, exactly as before cross-emitter sorting existed: a
 /// scene with one emitter renders byte for byte as it did.
 pub fn collectParticles(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
+    defer self.work.end(.drawn_particles, began);
     self.particle_instances.clearRetainingCapacity();
     self.particle_draws.clearRetainingCapacity();
     self.particle_cross_sorted_draws = 0;
@@ -415,6 +449,8 @@ pub fn noteBillboardDepths(self: *WorldRenderer, camera_pos: Vec) void {
 /// its texture and blend as a CPU emitter's. Unsorted within the emitter
 /// — `additive` is what a GPU emitter is for.
 pub fn collectGpuParticles(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
+    defer self.work.end(.drawn_particles, began);
     for (world.entitiesWith(components.ParticleEmitter)) |entity| {
         const emitter = world.getComponent(entity, components.ParticleEmitter) orelse continue;
         if (emitter.simulation != .gpu) continue;
@@ -445,6 +481,8 @@ pub fn collectGpuParticles(self: *WorldRenderer, world: *const World, camera_pos
 /// 1 at the tail); the default soft dot is sampled down its middle column,
 /// which is its soft-edged profile.
 pub fn collectStrips(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
+    defer self.work.end(.drawn_particles, began);
     self.strip_vertices.clearRetainingCapacity();
     const StripRun = struct {
         draw: particle_pipeline_mod.DrawCommand,

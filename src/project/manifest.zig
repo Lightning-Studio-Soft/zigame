@@ -17,7 +17,11 @@
 //! holds a project that lists a tool here to asking about it. Unknown keys are
 //! ignored on read (older engines stay compatible) and reported by `validate`.
 const std = @import("std");
+const builtin = @import("builtin");
 const json_depth = @import("../util/json_depth.zig");
+const json_rewrite = @import("../util/json_rewrite.zig");
+const formats = @import("formats.zig");
+const old_keys = @import("old_keys.zig");
 pub const physics_settings = @import("physics_settings.zig");
 pub const audio_settings = @import("audio_settings.zig");
 pub const rendering_settings = @import("rendering_settings.zig");
@@ -153,6 +157,12 @@ pub const Manifest = struct {
     /// leniently (a style a newer engine drew is `check`'s warning, never a
     /// project that will not open) and `set_art_style` writes it.
     art_style: ?std.json.Value = null,
+    /// Whose behaviour the project has, where zigame does something else now
+    /// than an older one did: `{"as": "1.0.0", "strict_save_keys": true}`
+    /// (docs/PROJECT_FORMAT.md → "Behaviour"); absent is `engine`'s. Raw JSON
+    /// for the same reason as `editor`: `behaviour.zig` reads it leniently, and
+    /// `set_behaviour` and an upgrade write it.
+    behaviour: ?std.json.Value = null,
     /// The random seed every run starts from: Lua's `math.random`, particles
     /// and anything else that draws randomness (docs/TESTING.md ->
     /// "Determinism"). Fixed by default so two runs of the same replay produce
@@ -210,6 +220,43 @@ pub const Manifest = struct {
     }
 };
 
+/// The keys above that have another name now, each said beside the new one
+/// (`old_keys.zig`).
+pub const renamed = old_keys.of(Manifest);
+
+/// A test's own (`old_keys.zig`): until it is set back.
+pub var pretend_renamed: []const old_keys.OldKey = &.{};
+
+/// Every old key this zigame reads.
+pub fn oldKeys() []const old_keys.OldKey {
+    return if (builtin.is_test and pretend_renamed.len != 0) pretend_renamed else renamed;
+}
+
+/// **`json` as this zigame would have written it**, in `arena` or `json`
+/// itself: an older file brought forward (`formats.zig`), an old key by the
+/// name it has now. What is no JSON is answered as it is. Whoever parses the
+/// file asks this first; `Project.readFile` does it for its callers. It says its
+/// number, which stays in the file when a caller writes it back.
+pub fn today(arena: std.mem.Allocator, json: []const u8) formats.Error![]const u8 {
+    var now = try formats.text(arena, .project, json);
+    if (now.ptr != json.ptr) now = try formats.stamp(arena, .project, try arena.dupe(u8, now));
+    return old_keys.rewrite(arena, oldKeys(), now);
+}
+
+/// `today` for a text that is the caller's: takes `json`, and the answer is the
+/// caller's to free. A newer zigame's file is answered as it is: `parse`
+/// refuses it.
+pub fn ownedToday(allocator: std.mem.Allocator, json: []u8) error{OutOfMemory}![]u8 {
+    errdefer allocator.free(json);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const now = today(arena.allocator(), json) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else json;
+    if (now.ptr == json.ptr) return json;
+    const owned = try allocator.dupe(u8, now);
+    allocator.free(json);
+    return owned;
+}
+
 /// Parse a manifest; the returned `Parsed` owns every string (nothing aliases
 /// `json`, which may be freed right after), `deinit` frees them.
 pub fn parse(allocator: std.mem.Allocator, json: []const u8) !std.json.Parsed(Manifest) {
@@ -217,7 +264,9 @@ pub fn parse(allocator: std.mem.Allocator, json: []const u8) !std.json.Parsed(Ma
     // whole document, and std.json.Stringify panics past depth 256:
     // a file nested past `json_depth.max_depth` is refused.
     if (json_depth.exceeds(json, json_depth.max_depth)) return error.NestedTooDeep;
-    const parsed = try std.json.parseFromSlice(Manifest, allocator, json, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const parsed = try std.json.parseFromSlice(Manifest, allocator, try today(arena.allocator(), json), .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
     errdefer parsed.deinit();
     if (parsed.value.window) |window| try window.validate();
     _ = try parsed.value.physicsSettings();
@@ -236,7 +285,7 @@ pub fn encode(allocator: std.mem.Allocator, manifest: Manifest) error{OutOfMemor
     defer out.deinit();
     std.json.Stringify.value(manifest, .{ .whitespace = .indent_2, .emit_null_optional_fields = false }, &out.writer) catch return error.OutOfMemory;
     out.writer.writeByte('\n') catch return error.OutOfMemory;
-    return out.toOwnedSlice();
+    return formats.stamp(allocator, .project, try out.toOwnedSlice());
 }
 
 /// **Why a `project.json` is refused, and where**: the 1-based line and column
@@ -254,10 +303,16 @@ pub const Problem = struct {
 /// A JSON syntax or type error is placed by the scanner at the token it
 /// stopped on; a value that parses but a settings model refuses is placed on
 /// the line of its top-level key.
-pub fn diagnose(allocator: std.mem.Allocator, json: []const u8) error{OutOfMemory}!?Problem {
-    if (json_depth.exceeds(json, json_depth.max_depth)) {
+pub fn diagnose(allocator: std.mem.Allocator, written: []const u8) error{OutOfMemory}!?Problem {
+    if (json_depth.exceeds(written, json_depth.max_depth)) {
         return .{ .line = 1, .column = 1, .message = try std.fmt.allocPrint(allocator, "project.json nests arrays and objects deeper than {d} levels; nothing the engine writes comes near that", .{json_depth.max_depth}) };
     }
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const json = today(arena.allocator(), written) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NewerFile, error.NoNumber => return try newerProblem(allocator, arena.allocator(), written),
+    };
     var diagnostics: std.json.Diagnostics = .{};
     var scanner = std.json.Scanner.initCompleteInput(allocator, json);
     defer scanner.deinit();
@@ -283,13 +338,53 @@ pub fn diagnose(allocator: std.mem.Allocator, json: []const u8) error{OutOfMemor
     };
     if (value.audio) |audio| audio.validate() catch |err| return try keyProblem(allocator, json, "audio", "the audio buses are not valid", err);
     if (value.rendering) |rendering| rendering.validate() catch |err| return try keyProblem(allocator, json, "rendering", "the rendering settings are out of range", err);
-    if (value.perf) |perf| perf.validate() catch |err| return try keyProblem(allocator, json, "perf", "the frame budget must be 1 to 1000 ms and a memory budget 16 to 262144 MB", err);
+    if (value.perf) |perf| perf.validate() catch |err| return try keyProblem(allocator, json, "perf", perf_settings.limits_text, err);
     if (value.net) |net| net.validate() catch |err| return try keyProblem(allocator, json, "net", "the lockstep tick rate is 60, 30, 20 or 15", err);
     if (value.publish) |publish| publish.validate() catch |err| return try keyProblem(allocator, json, "publish", "the publish settings are not valid (targets, an itch.io user/game page, channels, an https:// update URL)", err);
     _ = value.metadataSettings() catch |err| {
         const key = if (value.icon != null) "icon" else if (value.version != null) "version" else "author";
         return try keyProblem(allocator, json, key, "the project details are not valid", err);
     };
+    return null;
+}
+
+/// A project whose number this zigame does not read, on that number's line.
+fn newerProblem(allocator: std.mem.Allocator, arena: std.mem.Allocator, json: []const u8) error{OutOfMemory}!Problem {
+    const place = keyPlace(json, formats.formatOf(.project).member);
+    return .{ .line = place.line, .column = place.column, .message = try allocator.dupe(u8, try formats.whyNot(arena, .project, json) orelse "it is not JSON") };
+}
+
+/// The first key some object of `json` has twice, in words and with both
+/// lines, owned: `"//" twice, on lines 2 and 3`. Null for none. Zigame reads
+/// such a file, as it leaves out the keys it does not know; whoever writes it
+/// anew could keep one of the two.
+pub fn repeatedKey(allocator: std.mem.Allocator, json: []const u8) error{OutOfMemory}!?[]u8 {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const file = try json_rewrite.read(arena.allocator(), json) orelse return null;
+    const first, const second = try repeatedIn(arena.allocator(), &file) orelse return null;
+    return try std.fmt.allocPrint(allocator, "\"{s}\" twice, on lines {d} and {d}", .{
+        first.key,
+        1 + std.mem.countScalar(u8, json[0..first.start], '\n'),
+        1 + std.mem.countScalar(u8, json[0..second.start], '\n'),
+    });
+}
+
+/// As deep as `json_rewrite.read` goes.
+fn repeatedIn(arena: std.mem.Allocator, node: *const json_rewrite.Node) error{OutOfMemory}!?struct { json_rewrite.Member, json_rewrite.Member } {
+    switch (node.what) {
+        .object => |members| {
+            var seen: std.StringHashMapUnmanaged(json_rewrite.Member) = .empty;
+            for (members) |*member| {
+                const entry = try seen.getOrPut(arena, member.key);
+                if (entry.found_existing) return .{ entry.value_ptr.*, member.* };
+                entry.value_ptr.* = member.*;
+                if (try repeatedIn(arena, &member.node)) |two| return two;
+            }
+        },
+        .array => |items| for (items) |*item| if (try repeatedIn(arena, item)) |two| return two,
+        else => {},
+    }
     return null;
 }
 
@@ -351,5 +446,6 @@ fn describeJsonError(err: anyerror) []const u8 {
 
 test {
     _ = @import("manifest_tests.zig");
+    _ = old_keys;
     _ = net_settings;
 }

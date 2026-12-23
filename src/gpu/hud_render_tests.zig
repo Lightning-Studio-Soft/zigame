@@ -20,6 +20,7 @@ const project_fonts = @import("../project/fonts.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
 const ui_layout = @import("../ui/layout.zig");
 const png = @import("../image/png.zig");
+const held_memory = @import("held_memory.zig");
 const reference_picture = @import("reference_picture.zig");
 
 const allocator = std.testing.allocator;
@@ -371,6 +372,59 @@ test "an Image whose texture leaves the project draws its tint, never the file" 
     try std.testing.expect((try hud_dvui.imagePath(allocator, "root", "")) == null);
 }
 
+test "an Image and a Panel draw a picture longer than a texture may be, its frame counted in its own pixels" {
+    const device = try headless.sharedDevice();
+    const overlay = hud_dvui.HudOverlay.create(allocator, device.device, device.queue, world_renderer.target_format, true) catch return error.SkipZigTest;
+    defer overlay.destroy();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root_len = try tmp.dir.realPath(std.testing.io, &root_buffer);
+    overlay.asset_root = root_buffer[0..root_len];
+    // Blue, with 64 red pixels at either end: 32 once it is halved.
+    const long = 16_384;
+    const high = 256;
+    const picture = try allocator.alloc([4]u8, long * high);
+    defer allocator.free(picture);
+    for (picture, 0..) |*pixel, index| pixel.* = if (index % long < 64 or index % long >= long - 64) .{ 255, 0, 0, 255 } else .{ 0, 0, 255, 255 };
+    const encoded = try png.encodeRgba(allocator, long, high, std.mem.sliceAsBytes(picture));
+    defer allocator.free(encoded);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "long.png", .data = encoded });
+
+    const half = @as(f32, @floatFromInt(width)) / 2;
+    const high_box: f32 = @floatFromInt(height);
+    const nodes = [_]ui_layout.Node{
+        .{ .kind = .image, .rect = .{ .x = 0, .y = 0, .w = half, .h = high_box }, .color = .{ 1, 1, 1, 1 }, .texture = "long.png", .fit = .stretch },
+        .{ .kind = .panel, .rect = .{ .x = half, .y = 0, .w = half, .h = high_box }, .color = .{ 0, 0, 0, 0 }, .texture = "long.png", .image_slice = 64, .image_inset = 40 },
+    };
+    var target = try world_renderer.ColorTarget.create(device.device, width, height);
+    defer target.deinit();
+    for (0..3) |_| overlay.drawScreens(&nodes, target.view, width, height);
+    try std.testing.expectEqual(@as(u64, 1), overlay.image_reads);
+    // What it holds is told by its file, not as letters (`zigame perf`).
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var list: held_memory.List = .init(arena.allocator());
+    try held_memory.screens(&list, overlay);
+    try std.testing.expectEqualStrings("long.png", list.held.items[0].name);
+    try std.testing.expectEqual(@as(u32, long / 2), list.held.items[0].about.texture.width);
+    try std.testing.expectEqual(@as(u64, long / 2 * high / 2 * 4), list.held.items[0].room.beside);
+    const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
+    defer allocator.free(pixels);
+    const at = struct {
+        fn pixel(all: []const u8, x: u32, y: u32) [4]u8 {
+            return all[(y * width + x) * 4 ..][0..4].*;
+        }
+    }.pixel;
+    const middle = at(pixels, width / 4, height / 2);
+    try std.testing.expect(middle[2] > 200 and middle[0] < 60);
+    // The panel's border, 40 wide, is the picture's own 64 red pixels and no more.
+    const inside = at(pixels, width / 2 + 36, height / 2);
+    const past = at(pixels, width / 2 + 60, height / 2);
+    try std.testing.expect(inside[0] > 200 and inside[2] < 60);
+    try std.testing.expect(past[2] > 200 and past[0] < 60);
+}
+
 test "two Images show their own pictures, and a still screen reads each file once" {
     // dvui caches an imageFile texture by the bytes' ADDRESS, and the HUD read
     // each file every frame and freed it after the draw: a 16 MB read sixty
@@ -416,6 +470,41 @@ test "two Images show their own pictures, and a still screen reads each file onc
     const right = pixels[(row * width + width / 2 + side / 2) * 4 ..][0..4];
     try std.testing.expect(left[0] > 200 and left[2] < 60);
     try std.testing.expect(right[2] > 200 and right[0] < 60);
+}
+
+test "a text with half a letter in it is drawn, on a label and on a screen" {
+    // What a script writes when it cuts a line by bytes (`line:sub(2)`): the
+    // rest of a letter whose beginning is gone.
+    const device = try headless.sharedDevice();
+    const overlay = try styleOverlay(device);
+    defer overlay.destroy();
+    project_fonts.reset();
+
+    var empty_world = World.init(allocator);
+    defer empty_world.deinit();
+    const empty = try renderHud(device, overlay, &empty_world);
+    defer allocator.free(empty);
+    for ([_][]const u8{ "\x9Fривет", "При\xD0 128", "Score \xF0\x9F\x8E 128", "\xFF\xFE", "128 \xE0\xB8" }) |broken| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        var label = components.Label{ .size = 96, .anchor = .top_left };
+        label.setText(broken);
+        try world.setComponent(try world.createNamedEntity("Readout"), components.Label, label);
+        const pixels = try renderHud(device, overlay, &world);
+        defer allocator.free(pixels);
+        try std.testing.expect(inkedPixels(pixels, empty) > 50);
+
+        const nodes = [_]ui_layout.Node{.{
+            .kind = .text,
+            .rect = .{ .x = 8, .y = 8, .w = width - 16, .h = 48 },
+            .text = broken,
+            .text_size = 32,
+            .text_color = .{ 1, 1, 1, 1 },
+        }};
+        var target = try world_renderer.ColorTarget.create(device.device, width, height);
+        defer target.deinit();
+        for (0..2) |_| overlay.drawScreens(&nodes, target.view, width, height);
+    }
 }
 
 test "a bold Label inks more of the frame than a regular one" {

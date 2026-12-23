@@ -17,11 +17,19 @@ const approval_text = @import("approval_text.zig");
 const permissions = @import("../project/permissions.zig");
 const permission_ops = @import("../ops/permission_ops.zig");
 const harness_cards = @import("harness_cards.zig");
+const help = @import("../knowhow/help.zig");
+const about = @import("../knowhow/about.zig");
+const features = @import("../project/features.zig");
 const console_mod = @import("console.zig");
 const Session = @import("../ops/ops.zig").Session;
+const ThisComputer = @import("../ops/this_computer.zig");
 const api = @import("../ops/api.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
+const theme_dvui = @import("theme_dvui.zig");
+const tip_line = @import("tip_line.zig");
+const tour_steps = @import("tour_steps.zig");
+const feature_find = @import("feature_find.zig");
 const ChatPane = chat_pane.ChatPane;
 const HistorySheet = chat_pane.HistorySheet;
 const Followup = chat_pane.Followup;
@@ -47,6 +55,8 @@ pub fn pollUiDump(self: *ChatPane) void {
 /// with a **card** instead — the test run and the events peek carry rows
 /// and buttons a note cannot — so they run before the note path.
 pub fn runCommand(self: *ChatPane, command: mentions.ParsedCommand) void {
+    const before = self.convo.count();
+    defer readFromStart(self, before);
     switch (command) {
         .run_tests => |filter| return self.runTests(filter),
         .events => |kind| return self.showEvents(kind),
@@ -60,10 +70,29 @@ pub fn runCommand(self: *ChatPane, command: mentions.ParsedCommand) void {
         self.convo.appendSystemFmt("command failed: {s}", .{@errorName(err)}) catch {};
         return;
     };
-    self.convo.appendSystem(note) catch |err| log.err("could not show the command result: {s}", .{@errorName(err)});
+    showNote(self, command, note) catch |err| log.err("could not show the command result: {s}", .{@errorName(err)});
 }
 
-/// The system note `runCommand` shows. Every command-specific failure
+/// What `command` answered: a note, or, to `/help <words>`, an answer under what was asked.
+fn showNote(self: *ChatPane, command: mentions.ParsedCommand, note: []const u8) !void {
+    if (command != .help or command.help.len == 0) return self.convo.appendSystem(note);
+    try self.convo.appendAnswer(try self.convo.ownFmt("/help {s}", .{command.help}), note);
+}
+
+/// What a command said since entry `before` came at once: longer than the view, it is
+/// read from its beginning (`transcript_scroll.Scroll.readFrom`). Not a list whose newest
+/// line is its last (`/events`, `/replays`), nor a card that asks: their end is in view.
+fn readFromStart(self: *ChatPane, before: usize) void {
+    const entries = self.convo.entries.items;
+    if (before >= entries.len) return;
+    for (entries[before..]) |*entry| switch (entry.*) {
+        .system, .checkpoint => {},
+        else => return,
+    };
+    self.scroll.readFrom(before, entries.len);
+}
+
+/// The note, or the answer, `runCommand` shows. Every command-specific failure
 /// (a bad checkpoint, a rejected screenshot, …) is folded into the
 /// returned text; only allocation failure propagates as a Zig error.
 pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const u8 {
@@ -117,6 +146,7 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
             };
             defer Session.freeUndoResult(self.allocator, result);
             self.latest_checkpoint = null;
+            tip_line.noteUndo(self);
             const subject = if (std.mem.startsWith(u8, result.subject, Session.checkpoint_prefix)) result.subject[Session.checkpoint_prefix.len..] else result.subject;
             break :blk try self.convo.ownFmt("Undone — \"{s}\" ({d} file{s} reverted, scene reloaded)", .{
                 subject,
@@ -156,19 +186,20 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
             // request to the preview — the same pointer-passing the Keep
             // card and the recording offer use.
             self.assets_request = .{};
-            const length = @min(filter.len, self.assets_request.?.filter.len);
-            @memcpy(self.assets_request.?.filter[0..length], filter[0..length]);
-            self.assets_request.?.filter_len = length;
+            theme_dvui.fillField(&self.assets_request.?.filter, filter);
             break :blk "Assets: every file in the project, over the preview.";
         },
         .input => |filter| blk: {
             // Same handoff as `/assets`: the sheet lives over the PICTURE,
             // so the chat asks and `Shell.update` hands it over.
             self.sheet_request = .{ .which = .input };
-            const length = @min(filter.len, self.sheet_request.?.filter.len);
-            @memcpy(self.sheet_request.?.filter[0..length], filter[0..length]);
-            self.sheet_request.?.filter_len = length;
+            theme_dvui.fillField(&self.sheet_request.?.filter, filter);
             break :blk "Input: every action and what pushes it, over the preview.";
+        },
+        .features => |words| blk: {
+            self.sheet_request = .{ .which = .features };
+            theme_dvui.fillField(&self.sheet_request.?.filter, words);
+            break :blk "What zigame can do, over the preview.";
         },
         .settings => blk: {
             self.sheet_request = .{ .which = .settings };
@@ -216,8 +247,7 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
         },
         .history => |filter| blk: {
             var sheet: HistorySheet = .{ .tab = .checkpoints };
-            const length = @min(filter.len, sheet.filter.len - 1);
-            @memcpy(sheet.filter[0..length], filter[0..length]);
+            theme_dvui.fillField(&sheet.filter, filter);
             self.sheet = sheet;
             if (self.history_problem.len > 0) break :blk self.history_problem;
             break :blk try self.convo.ownFmt("History: {d} checkpoint{s} on {s}.", .{
@@ -240,18 +270,45 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
         // They answer with a card of their own (`runCommand` routes them
         // before this switch); listing them keeps it exhaustive.
         .run_tests, .events, .replays, .login => "",
-        .tour => blk: {
-            self.tour_requested = true;
+        .tour => |words| blk: {
+            self.tour_requested = tour_steps.Request.parse(words) orelse meant: {
+                // Not a name of the tour's own: the feature the words mean.
+                const found = feature_find.find(tour_steps.list(), words);
+                if (found.count > 0) break :meant .{ .feature = found.buffer[0] };
+                break :blk try self.convo.ownFmt(
+                    "There is no tour of \"{s}\". /tour shows the window; /tour making, playing, agent or sharing shows what zigame can do.",
+                    .{words},
+                );
+            };
             break :blk "The tour: Enter or the arrow keys step through it, Esc closes it.";
         },
-        .help => try self.commandListText("Commands (new here? /tour shows the five things to know):"),
-        .unknown => |name| blk: {
-            var report: std.Io.Writer.Allocating = .init(self.convo.arena.allocator());
-            try report.writer.print("Unknown command: /{s}\n", .{name});
-            try report.writer.writeAll(try self.commandListText("Commands:"));
-            break :blk report.written();
-        },
+        .help => |asked| if (asked.len == 0)
+            try self.commandListText("New here? /features shows what zigame can do, /tour shows the window. Looking for something? /help and a word: /help trailer.")
+        else
+            try helpText(self, asked),
+        .unknown => |name| try self.convo.ownFmt("Unknown command: /{s}. To look it up: /help {s}. All the commands: /help.", .{ name, name }),
     };
+}
+
+/// `/help <words>`: where that is in zigame, what it needs and whether this
+/// computer has it (`knowhow/help.zig`), with a link that shows it. The agent is
+/// not asked: it costs nothing.
+fn helpText(self: *ChatPane, asked: []const u8) ![]const u8 {
+    const computer: ThisComputer = .of(self.session);
+    const text = try help.answer(self.allocator, .chat, asked, computer.here());
+    defer self.allocator.free(text);
+    if (about.isOverview(asked)) {
+        // The chat opens a long answer at its beginning (`readFromStart`), so the way
+        // to all of it stands under the first sentence and not after the last one.
+        const first = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
+        return self.convo.ownFmt("{s}\n\n[See the whole list]({s})\n{s}", .{ text[0..first], features.list_link, text[first..] });
+    }
+    // Under the row that answers, over the ones that are near it.
+    const end = std.mem.indexOf(u8, text, "\nAlso:\n") orelse text.len;
+    var first: [1]*const features.Feature = undefined;
+    const rows = features.rowsIn(text[0..end], &first);
+    if (rows.len == 0) return self.convo.own(text);
+    return self.convo.ownFmt("{s}\n[Show me]({s}{s})\n{s}", .{ text[0..end], features.show_link, rows[0].key, text[end..] });
 }
 
 /// `/test [filter]`: run the project's play tests through `ops.runTests` —
@@ -292,6 +349,7 @@ fn showTestRun(self: *ChatPane, answer: api.Error!api.TestRunResult, filter: []c
         return;
     };
     self.stick_to_bottom = true;
+    if (result.ok() and result.passed > 0) tip_line.noteTestsPassed(self);
 
     if (self.test_card) |index| {
         if (self.convo.testRunAt(index)) |card| {
@@ -303,6 +361,8 @@ fn showTestRun(self: *ChatPane, answer: api.Error!api.TestRunResult, filter: []c
             }
         }
     }
+    // Its count comes first, then what failed.
+    defer if (self.test_card) |index| self.scroll.readFrom(index, index + 1);
     self.test_card = self.convo.appendTestRun(result, filter) catch |err| blk: {
         log.err("test card not shown: {s}", .{@errorName(err)});
         break :blk null;
@@ -396,14 +456,46 @@ pub fn followRecordings(self: *ChatPane, shelf: *@import("recordings.zig").Shelf
 /// nothing they had open. It blocks the owner thread for the run, exactly
 /// as `bench` does; a recording is a few hundred headless frames.
 ///
+/// One that another zigame made plays on that version, off the frame
+/// (`ops/replay_background.zig`): its verdict comes when it is done
+/// (`pumpReplay`), and until then the button on its card stops it.
+///
 /// This used to spawn `zigame run . --replay <file> --digest` in a console
 /// card and read `DIVERGED at frame N` back out of its stdout. The op
 /// answers with the frame and both digests, so there is no child process,
 /// no parse, and nothing that can drift between what the CLI prints and
 /// what the card says.
-pub fn runReplay(self: *ChatPane, path: []const u8) !void {
+pub fn runReplay(self: *ChatPane, request: api.ReplayRequest) !void {
     self.stick_to_bottom = true;
-    const result = self.session.ops().replay(self.allocator, .{ .path = path }) catch |err| {
+    switch (self.session.replays.startForPerson(self.session, request)) {
+        .started => try self.convo.appendSystemFmt("Playing {s} on the zigame that recorded it…", .{request.path}),
+        .busy => try self.convo.appendSystem("Another recording is still being played: wait for it, or stop it on its card."),
+        .in_line => {
+            const answer = self.session.ops().replay(self.allocator, request);
+            defer if (answer) |result| Session.freeReplayResult(self.allocator, result) else |_| {};
+            try showReplay(self, request.path, answer);
+        },
+    }
+}
+
+/// `/replay` of a recording that another version plays: its card, whose
+/// button is the way to stop it.
+pub fn replayElsewhere(self: *ChatPane, request: api.ReplayRequest, frames: u64) !void {
+    self.offerRecording(frames, 0, request.path);
+    try self.runReplay(request);
+}
+
+/// Each frame: the verdict of a recording another version has played.
+pub fn pumpReplay(self: *ChatPane) void {
+    const answer = self.session.replays.takePerson() orelse return;
+    defer answer.deinit(self.session);
+    self.stick_to_bottom = true;
+    const result = answer.result orelse return self.convo.appendSystemFmt("Stopped playing {s}.", .{answer.path}) catch {};
+    showReplay(self, answer.path, result) catch |err| log.err("could not show a replay's verdict: {s}", .{@errorName(err)});
+}
+
+fn showReplay(self: *ChatPane, path: []const u8, answer: api.Error!api.ReplayResult) !void {
+    const result = answer catch |err| {
         const reason: []const u8 = switch (err) {
             error.NotFound => "there is no such .replay file in this project",
             error.InvalidJson => "that .replay file is not one this build can read",
@@ -413,14 +505,13 @@ pub fn runReplay(self: *ChatPane, path: []const u8) !void {
         try self.convo.appendSystemFmt("could not replay {s}: {s}", .{ path, reason });
         return;
     };
-    defer Session.freeReplayResult(self.allocator, result);
     try self.convo.appendReplay(path, result);
 }
 
 /// **The `/` commands for the log drawer's console**:
 /// the same parse and the same `runCommand` the composer
 /// uses, so a command typed in either place does one thing. What it answers
-/// is also echoed in the console — a note verbatim, a card as a pointer.
+/// is also echoed in the console — a note verbatim, a card and an answer as a pointer.
 pub fn consoleCommands(self: *ChatPane) console_mod.CommandRunner {
     return .{ .ctx = self, .run = runConsoleCommand };
 }
@@ -437,7 +528,7 @@ pub fn runConsoleCommand(ctx: *anyopaque, line: []const u8) []const u8 {
     // then its checkpoint, and the row is what the console should echo.
     for (entries[before..]) |entry| {
         switch (entry) {
-            .system => |note| return note.text,
+            .system => |note| return if (note.answer) "the answer is in the chat" else note.text,
             else => {},
         }
     }
@@ -463,6 +554,8 @@ pub const slash_request_prefix = "slash:";
 /// card a person-only op goes through. No agent turn in any case. False
 /// when no ops door has that name.
 pub fn runSlash(self: *ChatPane, line: []const u8, confirmed: bool) bool {
+    const before = self.convo.count();
+    defer readFromStart(self, before);
     var arena_state = std.heap.ArenaAllocator.init(self.allocator);
     defer arena_state.deinit();
     // Every prompt skipped: a command's own card does not come up.
@@ -488,6 +581,7 @@ pub fn runSlash(self: *ChatPane, line: []const u8, confirmed: bool) bool {
             .publish_sheet => self.sheet_request = .{ .which = .publish },
             .permissions_page => self.sheet_request = .{ .which = .permissions },
             .blender_card => self.openBlenderCard(),
+            .replay_elsewhere => |replay| self.replayElsewhere(replay.request, replay.frames) catch |err| log.err("could not show the replay: {s}", .{@errorName(err)}),
             .turn_off_bypass => turnOffBypass(self),
             .turbo => |name| if (std.ascii.eqlIgnoreCase(name, chat_turbo.off_word)) chat_turbo.turnOff(self) else {
                 _ = chat_turbo.turnOn(self, if (name.len == 0) chat_turbo.default_policy else name);
@@ -590,16 +684,20 @@ pub fn answerSlash(self: *ChatPane, followup: Followup) bool {
     return true;
 }
 
-/// `header` followed by one `usage — help` line per `mentions.commands`,
-/// then the name of every ops door (`slash_commands.commands`).
-pub fn commandListText(self: *ChatPane, header: []const u8) ![]const u8 {
+/// `opening`, then one `usage — help` line per `mentions.commands`, then the name of
+/// every ops door (`slash_commands.commands`): the chat opens at the beginning of a list
+/// this long (`readFromStart`), so what is worth reading first comes first.
+pub fn commandListText(self: *ChatPane, opening: []const u8) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(self.convo.arena.allocator());
-    try out.writer.print("{s}\n", .{header});
+    try out.writer.print("{s}\n\nThe chat's own commands:\n", .{opening});
     for (mentions.commands) |command| try out.writer.print("{s} — {s}\n", .{ command.usage, command.help });
-    try out.writer.writeAll("\nEvery engine tool is a command too — type / and a few letters to find one, or /<name> --help for its arguments:\n");
+    try out.writer.writeAll("\nEvery engine tool is a command too. Type / and a few letters to find one, or /<name> --help for its arguments:\n");
     for (slash_commands.commands, 0..) |command, index| {
         try out.writer.print("{s}/{s}", .{ if (index == 0) "" else ", ", command.name });
     }
-    try out.writer.writeByte('\n');
     return out.written();
+}
+
+test {
+    _ = @import("chat_commands_tests.zig");
 }

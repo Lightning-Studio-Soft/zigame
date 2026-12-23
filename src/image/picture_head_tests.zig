@@ -55,22 +55,40 @@ test "picture head: a PNG and a JPEG say how large they are in their first bytes
     try expectEqual(null, picture_head.of(""));
 }
 
+/// `start`, its header changed at `at`, with the checksum of what it says now.
+fn changed(start: *const [picture_head.png_bytes]u8, at: usize, to: []const u8) [picture_head.png_bytes]u8 {
+    var out = start.*;
+    @memcpy(out[at..][0..to.len], to);
+    std.mem.writeInt(u32, out[29..33], std.hash.Crc32.hash(out[12..29]), .big);
+    return out;
+}
+
 test "picture head: a PNG the engine does not read says why, before anything is decoded" {
     const bytes = try made(8, 8, Paint.slope, null);
     defer allocator.free(bytes);
     // Sixteen bits, a palette, and rows out of order.
     for ([_][2]u8{ .{ 24, 16 }, .{ 25, 3 }, .{ 28, 1 } }) |change| {
-        var start = bytes[0..picture_head.png_bytes].*;
-        start[change[0]] = change[1];
+        const start = changed(bytes[0..picture_head.png_bytes], change[0], change[1..]);
         const head = picture_head.of(&start).?;
         try expectEqual(@as(u32, 8), head.width);
         try expect(std.mem.indexOf(u8, head.refused, "save it as 8-bit RGB or RGBA") != null);
         try expectEqual(null, try picture_head.meanOf(allocator, &start));
     }
     // No sides at all.
-    var start = bytes[0..picture_head.png_bytes].*;
-    @memset(start[16..20], 0);
-    try expectEqual(null, picture_head.of(&start));
+    try expectEqual(null, picture_head.of(&changed(bytes[0..picture_head.png_bytes], 16, &.{ 0, 0, 0, 0 })));
+}
+
+test "picture head: a header `decode` would not take says nothing" {
+    const bytes = try made(8, 8, Paint.slope, null);
+    defer allocator.free(bytes);
+    // Its checksum is of another size, and it is not as long as a header.
+    for ([_]usize{ 19, 11 }) |at| {
+        const copy = try allocator.dupe(u8, bytes);
+        defer allocator.free(copy);
+        copy[at] +%= 1;
+        try expect(if (picture.decode(allocator, copy)) |_| false else |_| true);
+        try expectEqual(null, picture_head.of(copy));
+    }
 }
 
 test "picture head: the mean is of the rows that are there, however they are written" {
@@ -102,9 +120,9 @@ test "picture head: a file that is cut or lies gives a mean of what is there, or
     // It says it is far larger than what follows could be: its rows are not there.
     const copy = try allocator.dupe(u8, bytes);
     defer allocator.free(copy);
-    std.mem.writeInt(u32, copy[16..20], 0x7fffffff, .big);
+    copy[0..picture_head.png_bytes].* = changed(bytes[0..picture_head.png_bytes], 16, &.{ 0x7f, 0xff, 0xff, 0xff });
     try expectEqual(null, try picture_head.meanOf(allocator, copy));
-    std.mem.writeInt(u32, copy[16..20], 30000, .big);
+    copy[0..picture_head.png_bytes].* = changed(bytes[0..picture_head.png_bytes], 16, &.{ 0, 0, 0x75, 0x30 });
     _ = try picture_head.meanOf(allocator, copy);
     // A chunk as long as it can say.
     @memcpy(copy, bytes);

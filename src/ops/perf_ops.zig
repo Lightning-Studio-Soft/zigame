@@ -9,6 +9,7 @@ const std = @import("std");
 const gpu_times = @import("gpu_times.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const frame_history_ops = @import("frame_history_ops.zig");
 const harness = @import("../harness/harness.zig");
 const components = @import("../components/mod.zig");
 const particles = @import("../particles/particles.zig");
@@ -316,7 +317,7 @@ pub fn setSettings(session: *Session, json: []const u8) api.Error!void {
     const patch = perf_settings.manifestPatch(allocator, json) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            log.err("set_perf_settings: expected {{\"budget_ms\": 1..1000 or null, \"memory_budget_mb\": 16..262144 or null}}", .{});
+            log.err("set_perf_settings: expected {s}", .{perf_settings.patch_text});
             return error.InvalidField;
         },
     };
@@ -330,7 +331,7 @@ pub fn setSettings(session: *Session, json: []const u8) api.Error!void {
     const parsed = manifest_mod.parse(allocator, candidate) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            log.err("set_perf_settings: the frame budget must be {d} to {d} ms, a memory budget {d} to {d} MB", .{ perf_settings.min_budget_ms, perf_settings.max_budget_ms, perf_settings.min_memory_budget_mb, perf_settings.max_memory_budget_mb });
+            log.err("set_perf_settings: {s}", .{perf_settings.limits_text});
             return error.InvalidField;
         },
     };
@@ -343,7 +344,7 @@ pub fn setSettings(session: *Session, json: []const u8) api.Error!void {
     };
     session.perf.budget_ms = settings.budget_ms;
     session.perf.memory_budget_bytes = perf.mbToBytes(settings.memory_budget_mb orelse 0);
-    log.info("frame budget saved: {d:.1} ms", .{settings.budget_ms});
+    log.info("budgets saved to {s}", .{manifest_mod.file_name});
 }
 
 fn from(ctx: *anyopaque) *Session {
@@ -355,6 +356,37 @@ fn from(ctx: *anyopaque) *Session {
 /// The clock frame times are read from (see `perf_clock`).
 pub fn perfClock(self: *const Session) bench_mod.Clock {
     return self.perf_clock orelse .{ .real = self.io };
+}
+
+/// What times the parts of a system's slice (`harness/parts.zig`).
+pub fn partTiming(self: *Session) harness.parts.Timing {
+    return .{ .parts = &self.parts, .allocator = self.host_allocator, .clock = self.perfClock() };
+}
+
+/// Pictures a host has drawn since the last frame, whose time
+/// `SystemTimings.addRender` holds too: how many, what they took, and what
+/// painting the game's screens took of them.
+pub const Billed = struct { pictures: u32 = 0, render_ns: u64 = 0, screens_ns: u64 = 0 };
+
+/// They are this frame's.
+pub fn takeBilled(self: *Session, sample: *perf_mod.Sample) void {
+    sample.pictures += self.billed.pictures;
+    sample.screens_ns += self.billed.screens_ns;
+    self.billed = .{};
+}
+
+/// What painting the game's screens took of the picture just drawn: told
+/// once, so that a picture without any has none.
+pub fn takeScreensDrawn(self: *Session) u64 {
+    defer self.screens_drawn_ns = 0;
+    return self.screens_drawn_ns;
+}
+
+/// The clock the work of a frame is read from: `perfClock`, without what
+/// other programs had the processor for while a bench measures
+/// (`bench_ops.zig`).
+pub fn workClock(self: *const Session) bench_mod.Clock {
+    return self.work_clock orelse self.perfClock();
 }
 
 /// Time this session's frames and scripts on `clock` (null: the real
@@ -378,12 +410,6 @@ pub fn setHostGpu(self: *Session, name: []const u8, driver: []const u8) void {
     self.host_gpu_driver.set(driver);
 }
 
-/// **The host rendered a frame** (the editor's preview, `zigame run`'s
-/// window): its CPU time is billed to the next frame the tick closes —
-/// the `render` system of `timings` and of the perf monitor — and its
-/// counts are kept for the overlay. Only while PLAYING: a stopped or
-/// paused editor renders every display frame and ticks none, and those
-/// renders would all land on the first frame after Play.
 /// **A window host's frame begins** (docs/TESTING.md → "The perf monitor"):
 /// the steps until `endHostFrame` are one frame to the monitor, however many
 /// the frame owed.
@@ -395,21 +421,70 @@ pub fn beginHostFrame(self: *Session) void {
 /// pictures but wait for the swapchain (`frame_ns`), and its drawing
 /// (`render_ns`). A frame while the game is not playing is not judged.
 pub fn endHostFrame(self: *Session, frame_ns: u64, render_ns: u64) void {
-    if (self.play_state != .playing) {
+    endFrame(self, frame_ns, render_ns, self.play_state == .playing);
+}
+
+fn endFrame(self: *Session, frame_ns: u64, render_ns: u64, played: bool) void {
+    const picture_others_ns = frame_history_ops.takePicture(self);
+    if (!played) {
         self.perf.host_frame = null;
         return;
     }
+    if (self.perf.host_frame) |*frame| {
+        frame.others_ns += picture_others_ns;
+        frame.picture_others_ns += picture_others_ns;
+        takeBilled(self, frame);
+    }
     if (self.perf.endHostFrame(frame_ns, render_ns)) |verdict| raise(self, verdict);
+    if (self.perf.left_out) return frame_history_ops.leftOut(self);
     if (self.perf.observeMemory()) |verdict| raise(self, verdict);
+    frame_history_ops.hostFrameEnded(self);
+    // Play ended in it, and the monitor begins again with the next.
+    if (self.play_state == .stopped) self.perf.reset();
 }
 
+/// **…and ends, in the editor**, whose window does much that is no part of the
+/// game. The frame is the steps it ran, with a level they loaded
+/// (`stepped_ns`), and the picture its pane drew of them. `played`: the game
+/// was playing when they began. In the editor a level that is loaded ends
+/// play, and that frame is the last of the game that was played.
+pub fn endPreviewFrame(self: *Session, stepped_ns: u64, played: bool) void {
+    if (!self.perf.inHostFrame()) return;
+    const render_ns = self.billed.render_ns;
+    endFrame(self, stepped_ns + render_ns, render_ns, played);
+}
+
+/// **The host rendered a frame** (the editor's preview, `zigame run`'s
+/// window): its CPU time is billed to the frame that is open, or without one
+/// to the next the tick closes — the `render` system of `timings` and of the
+/// perf monitor — and its counts are kept for the overlay. Only while
+/// PLAYING: a stopped or paused editor renders every display frame and ticks
+/// none, and those renders would all land on the first frame after Play.
 pub fn noteRender(self: *Session, stats: perf_mod.RenderStats) void {
     self.render_stats = stats;
     // The renderer's own frame: added up now, not kept past this call.
     if (stats.gpu) |frame| self.gpu_timings.note(frame);
+    self.host_times_gpu = stats.gpu != null;
     self.render_stats.gpu = null;
     self.timings.draw_calls = stats.draw_calls;
-    if (self.play_state == .playing) self.timings.addRender(stats.ns);
+    const screens_ns = takeScreensDrawn(self);
+    if (self.play_state != .playing) return;
+    self.timings.addRender(stats.ns);
+    self.billed.pictures += 1;
+    self.billed.render_ns += stats.ns;
+    self.billed.screens_ns += screens_ns;
+    notePictureWork(self, &stats.work);
+    frame_history_ops.pictureEnds(self);
+}
+
+/// What of the picture just drawn is timed for itself (`picture_work.zig`).
+pub fn notePictureWork(self: *Session, work: *const harness.picture_work.Times) void {
+    self.picture_parts.beginStep(false);
+    for (std.enums.values(harness.parts.Kind)) |kind| {
+        const ns = work.get(kind);
+        if (ns != 0) self.picture_parts.add(self.host_allocator, kind, "", ns);
+    }
+    self.picture_parts.endStep();
 }
 
 /// The `getPerf` op: `Session.ops()` calls it through the vtable.

@@ -32,6 +32,8 @@ test "surface: a component, a tool, a command, a script's names and project.json
     try expectLine(text, "lua math.sin\ttype=function");
     try expectLine(text, "project window.width\ttype=integer\tdefault=1280");
     try expectLine(text, "format scene\tversion=1");
+    try expectLine(text, "shader light_radiance\tkind=fn\tparameters=(GpuLight, vec3<f32>)\tresult=vec3<f32>");
+    try expectLine(text, "shader Surface.uv\ttype=vec2<f32>");
 }
 
 test "surface: two builds of one engine write the same text, whose lines are sorted and say each name once" {
@@ -53,16 +55,15 @@ test "surface: this engine has everything each release of its major version had"
     var broken: usize = 0;
     for (releases.all) |release| {
         if (!releases.holds(version.semantic, release)) continue;
-        for (try compare.compare(arena, release.surface, now)) |change| {
+        const changes = try compare.compare(arena, release.surface, now);
+        for (changes) |change| {
             if (change.kind != .breaks) continue;
             broken += 1;
             std.debug.print("since {s}: {s} {s}\n", .{ release.version, change.name, change.what });
         }
+        for (compare.advice(changes)) |sentence| std.debug.print("{s}", .{sentence});
     }
-    if (broken != 0) {
-        std.debug.print("Only a new major version may take these from a project that uses them: keep the old name or default beside the new one (docs/PROJECT_FORMAT.md -> \"What a version promises\").\n", .{});
-        return error.PublicSurfaceBroken;
-    }
+    if (broken != 0) return error.PublicSurfaceBroken;
 }
 
 test "surface: the version this engine says it is has its surface frozen" {
@@ -110,7 +111,10 @@ test "surface compare: another default, type, word or version breaks" {
     try expectBreaks("field A.b its default went from 1 to 2\n", "field A.b\tdefault=1\n", "field A.b\tdefault=2\n");
     try expectBreaks("field A.b no longer takes the type string\n", "field A.b\ttype=string\n", "field A.b\ttype=number\n");
     try expectBreaks("field A.b no longer takes the word spot\n", "field A.b\tvalues=point|spot\n", "field A.b\tvalues=point|area\n");
-    try expectBreaks("format scene its version went from 1 to 2\n", "format scene\tversion=1\n", "format scene\tversion=2\n");
+    try expectBreaks("abi native its version went from 1 to 2\n", "abi native\tversion=1\n", "abi native\tversion=2\n");
+    // A file of an earlier number is carried forward; one of a later is refused.
+    try expectBreaks("", "format scene\tversion=1\n", "format scene\tversion=2\n");
+    try expectBreaks("format scene its version went from 2 back to 1, so a file that was read is refused\n", "format scene\tversion=2\n", "format scene\tversion=1\n");
 }
 
 test "surface compare: a narrower range breaks and a wider one does not" {

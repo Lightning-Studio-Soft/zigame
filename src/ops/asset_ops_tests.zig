@@ -328,6 +328,24 @@ test "a photo whose EXIF asks for a turn is imported as stored, and the import s
     } else return error.NothingSaid;
 }
 
+test "a picture longer than a texture may be is imported, and the import says what is drawn" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const rgba = try allocator.alloc(u8, 16_384 * 4 * 4);
+    defer allocator.free(rgba);
+    @memset(rgba, 90);
+    const wide = try @import("../image/png.zig").encodeRgba(allocator, 16_384, 4, rgba);
+    defer allocator.free(wide);
+    const source = try fixture.drop("wide.png", wide);
+    defer allocator.free(source);
+    const says = "16384x4 pixels are more than a texture holds (8192 on a side), so it is drawn from a copy of 8192x2";
+    const alone = try fixture.ops().importAsset(allocator, .{ .source_path = source, .checkpoint = false });
+    defer Session.freeImportResult(allocator, alone);
+    for (alone.warnings) |warning| {
+        if (std.mem.indexOf(u8, warning, says) != null) break;
+    } else return error.NothingSaid;
+}
+
 /// A JPEG from the fuzz corpus: 35 x 27 (`src/image/jpeg_tests.zig`).
 fn jpegSeed(name: []const u8) []const u8 {
     for (@import("fuzz_corpus").seedsOf("jpeg")) |seed| {
@@ -591,6 +609,72 @@ test "list_assets names a material file as a material, and an unknown file as ot
         }
     }
     try expect(saw_material and saw_other);
+}
+
+test "remove_asset refuses a file that a script names beside another text, in every way to write it" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    for (@import("../assets/usage_tests.zig").beside_other_texts) |line| {
+        errdefer std.debug.print("of {s}\n", .{line});
+        try fixture.session.project.writeFile("assets/a.png", "a");
+        try fixture.session.project.writeFile("scripts/a.lua", line);
+        const list = try fixture.ops().listAssets(allocator);
+        defer Session.freeAssetSummaries(allocator, list);
+        try expectEqual(1, list.len);
+        try expectEqual(1, list[0].used_by);
+        try std.testing.expectError(error.InvalidField, fixture.ops().removeAsset(.{ .path = "assets/a.png" }));
+        try expect(fixture.session.project.exists("assets/a.png"));
+    }
+}
+
+test "one line that puts names together keeps no picture from being told as what it is" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const project = &fixture.session.project;
+    try project.writeFile("assets/a.png", "a");
+    try project.writeFile("assets/b.png", "b");
+    try project.writeFile("scripts/a.lua", "play(\"assets/a.png\")\n\nload(\"assets/\" .. file)\n");
+    const wide = try fixture.ops().listAssets(allocator);
+    defer Session.freeAssetSummaries(allocator, wide);
+    try expectEqual(2, wide.len);
+    // Named, and the pattern fits it too.
+    try expectEqual(2, wide[0].used_by);
+    try expect(!wide[0].may_be_used);
+    try expectEqualStrings("scripts/a.lua:1", wide[0].used_in);
+    try expectEqual(1, wide[1].used_by);
+    try expect(wide[1].may_be_used);
+    try expectEqualStrings("scripts/a.lua:3", wide[1].used_in);
+    for (wide) |*summary| try std.testing.expectError(error.InvalidField, fixture.ops().removeAsset(.{ .path = summary.path }));
+
+    // A text that a path is compared with is no use of any file.
+    try project.writeFile("scripts/a.lua", "play(\"assets/a.png\")\nif path:sub(1, 7) == \"assets/\" then load(path) end\n");
+    const tested = try fixture.ops().listAssets(allocator);
+    defer Session.freeAssetSummaries(allocator, tested);
+    try expectEqual(1, tested[0].used_by);
+    try expectEqual(0, tested[1].used_by);
+    try expect(!tested[1].may_be_used);
+    try expectEqualStrings("", tested[1].used_in);
+    try fixture.ops().removeAsset(.{ .path = "assets/b.png" });
+    try expect(!project.exists("assets/b.png"));
+}
+
+test "remove_asset refuses a file that anything of the project has the name of" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const project = &fixture.session.project;
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "data/prices.json", "{\"assets/a.png\":3}" },
+        .{ "data/prices.csv", "name,price\na.png,3\n" },
+        .{ "scripts/a.lua", "load(\"assets/A.png\")" },
+        .{ "scripts/a.lua", "load([[assets/a.png]])" },
+    }) |case| {
+        errdefer std.debug.print("of {s}: {s}\n", .{ case[0], case[1] });
+        try project.writeFile("assets/a.png", "a");
+        try project.writeFile(case[0], case[1]);
+        try std.testing.expectError(error.InvalidField, fixture.ops().removeAsset(.{ .path = "assets/a.png" }));
+        try project.writeFile(case[0], "");
+    }
+    try fixture.ops().removeAsset(.{ .path = "assets/a.png" });
 }
 
 test "an unused asset is removed without --force" {

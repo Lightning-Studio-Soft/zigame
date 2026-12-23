@@ -1071,6 +1071,7 @@ fn buildGroup(session: *Session, scratch: Allocator, options: BuildOptions, arte
         for (report.diagnostics) |diagnostic| {
             if (diagnostic.severity == .err) log.err("publish: {s}: {s}", .{ diagnostic.path orelse "project", diagnostic.message });
         }
+        if (err == error.NameOfGameDir) log.err("publish: {s}; give the project another name", .{bundle.name_of_game_dir_words});
         log.err("publish: the {s} build failed ({s})", .{ platform.key(), @errorName(err) });
         return switch (err) {
             error.OutOfMemory => error.OutOfMemory,

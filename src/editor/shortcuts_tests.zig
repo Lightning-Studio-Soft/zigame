@@ -47,6 +47,16 @@ test "a window chord is answered by one lookup and never by the other" {
     try expectEqual(Action.undo, shortcuts.lookup(.z, ctrl).?);
 }
 
+test "the key marked delete on a Mac, which sends Backspace, deletes the selection there and nowhere else" {
+    try expectEqual(dvui.enums.Key.delete, shortcuts.asMarked(.backspace, true));
+    try expectEqual(dvui.enums.Key.backspace, shortcuts.asMarked(.backspace, false));
+    try expectEqual(dvui.enums.Key.w, shortcuts.asMarked(.w, true));
+    try expectEqual(Action.delete, shortcuts.lookup(.delete, .none).?);
+    try expectEqual(@as(?Action, if (shortcuts.primary_is_command) .delete else null), shortcuts.lookup(.backspace, .none));
+    // Held with Cmd or Ctrl it is nobody's, like Delete.
+    try expectEqual(@as(?Action, null), shortcuts.lookup(.backspace, ctrl));
+}
+
 test "every window row is a chord that holds Ctrl, or a function key" {
     // Half of what makes rule 3 safe: a bare letter could never be a window
     // row, because a focused field types it; a function key it never does

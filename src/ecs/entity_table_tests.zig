@@ -91,6 +91,18 @@ test "clear kills every id and keeps the births and the flat side's length" {
     try std.testing.expectEqual(@as(u64, 8), table.birth(900_000));
 }
 
+test "an id's birth can be moved, near or far, and its neighbours' stay" {
+    var table: EntityTable = .{};
+    defer table.deinit(allocator);
+    for ([_]Entity{ 3, 4, 900_000, 900_001 }) |entity| try table.markAlive(allocator, entity, 7);
+    table.setBirth(4, 21);
+    table.setBirth(900_001, 22);
+    for ([_]Entity{ 3, 4, 900_000, 900_001 }, [_]u64{ 7, 21, 7, 22 }) |entity, born| {
+        try std.testing.expectEqual(born, table.birth(entity));
+        try std.testing.expect(table.isAlive(entity));
+    }
+}
+
 test "the alive bytes are a byte per id below the limit, and put the same ids back" {
     var table: EntityTable = .{};
     defer table.deinit(allocator);

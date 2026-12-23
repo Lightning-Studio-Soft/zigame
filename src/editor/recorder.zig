@@ -35,8 +35,10 @@ const harness = @import("../harness/harness.zig");
 const input_map = @import("../runtime/input_map.zig");
 const local_players = @import("../runtime/local_players.zig");
 const ops_mod = @import("../ops/ops.zig");
+const frame_history_ops = @import("../ops/frame_history_ops.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const cards = @import("harness_cards.zig");
+const log = @import("../util/log.zig").scoped(.editor);
 
 const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;
@@ -109,10 +111,12 @@ pub const Recorder = struct {
             .engine = manifest_mod.engine_version,
             .viewport = .{ session.ui_width, session.ui_height },
             .screens = screens,
+            .actions = true,
             .local_players = if (session.controllers.players == session.input_map.local_players) 0 else session.controllers.players,
         }) catch return error.OutOfMemory;
         self.recorded = .{};
         self.session = session;
+        frame_history_ops.recordingBegins(session);
         self.start_frame = session.frame;
         self.frames = 0;
         self.last_digest_frame = 0;
@@ -171,6 +175,7 @@ pub const Recorder = struct {
         const path = cards.replayPath(allocator, millis) catch return error.OutOfMemory;
         errdefer allocator.free(path);
         session.project.writeFile(path, text) catch return error.WriteFailed;
+        saveFrames(allocator, session, path) catch |err| log.warn("what the frames of {s} took was not saved: {s}", .{ path, @errorName(err) });
         self.cancel();
         // `frames` ticks put the closing digest at frame `frames`; the span
         // from frame 0 is one more (the Finished.frames doc).
@@ -191,6 +196,16 @@ pub const Recorder = struct {
         self.last_digest_frame = 0;
     }
 };
+
+/// What the player saw, beside what they pressed (docs/TESTING.md → "The last
+/// ten minutes").
+fn saveFrames(allocator: Allocator, session: *Session, path: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const beside = try frame_history_ops.besideRecording(session, arena.allocator(), path) orelse return;
+    try session.project.writeFile(beside.path, beside.text);
+    try frame_history_ops.leaveOut(session, arena.allocator());
+}
 
 test {
     _ = @import("recorder_tests.zig");

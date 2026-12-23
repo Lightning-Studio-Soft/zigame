@@ -1662,7 +1662,13 @@ body (`false`, `nil`, no hits):
   NaN or a length-2 one is refused (it would draw the mesh four times its collider), and
   one within rounding reaches the engine, and the entity's `Transform`, normalized;
   `overlap_box`'s rotation is normalized, a zero one is identity;
-- a 2D character pushes a crate no faster than Box2D's own 400 m/s limit.
+- a 2D character pushes a crate no faster than Box2D's own 400 m/s limit;
+- a 3D body moves at most 500 m/s and turns at most 47 rad/s, Jolt's own limits. A script may
+  set more and reads it back until the next step, which holds the body to the limit; the log
+  says so once a play. What has to be faster than that is a raycast, not a body;
+- a `Transform` with a NaN or an infinity in it is no place: a body the entity has stays where it
+  is, and a new one is made once there is a place for it; the log says so once a play. A body is
+  put no farther out than 1e14 m on any axis (`types.farthest`).
 
 Jolt's C glue (`JoltPhysicsC_Zigame.cpp`, the query functions) applies the same rules
 again for any other caller. `src/physics/review_phys_tests.zig` swaps in counting assert

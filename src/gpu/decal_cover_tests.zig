@@ -20,6 +20,22 @@ fn from(random: std.Random, low: f32, high: f32) f32 {
     return low + (high - low) * random.float(f32);
 }
 
+fn withLane(vector: math.Vec, axis: usize, value: f32) math.Vec {
+    var lanes: [4]f32 = vector;
+    lanes[axis] = value;
+    return lanes;
+}
+
+/// The outermost cells of `cells`, side by side.
+fn edges(cells: Cells) [4]Cells {
+    var out: [4]Cells = @splat(cells);
+    out[0].right = cells.left;
+    out[1].left = cells.right;
+    out[2].high = cells.low;
+    out[3].low = cells.high;
+    return out;
+}
+
 /// The cell a point of the picture is in, null when it is outside of it.
 fn cellOf(to_clip: math.Mat, point: [3]f32) ?Cells {
     var clip = to_clip[3];
@@ -64,6 +80,81 @@ test "decal cover: no point of a box is seen outside its cells, before the eye, 
     // It was tried on what is seen, and on boxes the eye is in or beside.
     try expect(seen > 20_000);
     try expect(round_the_eye > 100);
+}
+
+test "decal cover: eight boxes asked about at once are told apart as each is alone, and none over a covered cell is missed" {
+    var state = std.Random.DefaultPrng.init(5);
+    const random = state.random();
+    var asked: usize = 0;
+    var alone: usize = 0;
+    var together: usize = 0;
+    for ([_]components.ProjectionMode{ .perspective, .orthographic }) |mode| {
+        var camera = eye;
+        camera.mode = mode;
+        camera.ortho_size = 6;
+        const view_proj = camera.camera().viewProjection(1.6);
+        // How large a cell is out there, whatever its distance.
+        const cell = [2]f32{ 1 / (32 * view_proj[0][0]), 1 / (32 * view_proj[1][1]) };
+        for (0..1500) |round| {
+            var cover = Cover{};
+            for (0..round % 5) |_| {
+                const left = random.uintLessThan(u6, 60);
+                const low = random.uintLessThan(u6, 60);
+                cover.add(.{ .left = left, .right = left + random.uintAtMost(u6, 3), .low = low, .high = low + random.uintAtMost(u6, 3) });
+            }
+            var min: [3][decal_cover.lane_count]f32 = undefined;
+            var max = min;
+            // Where each is by itself: as it lies, and as the box round it does.
+            var cells_of: [decal_cover.lane_count][2]?Cells = undefined;
+            for (&cells_of, 0..) |*found, lane| {
+                const turn = math.normalize3(math.vec3(from(random, -1, 1), from(random, -1, 1), from(random, -1, 1) + 1e-3));
+                var transform = Transform.ident
+                    .withScaleVec(math.vec3(from(random, 0.05, 2), from(random, 0.05, 2), from(random, 0.05, 2)))
+                    .withRotation(turn, from(random, 0, std.math.tau))
+                    .translate(math.vec3(from(random, -12, 12), from(random, -8, 8), from(random, -40, 2)));
+                // Some have their sides where cells end: the two ways to work it
+                // out round to either side of that.
+                if (mode == .orthographic and lane % 2 == 0) {
+                    transform.rotation = Transform.ident.rotation;
+                    for (cell, 0..) |size, axis| {
+                        const wide: f32 = @floatFromInt(random.intRangeAtMost(i32, 1, 5));
+                        const first: f32 = @floatFromInt(random.intRangeAtMost(i32, -32, 26));
+                        transform.scale = withLane(transform.scale, axis, wide * size);
+                        transform.position = withLane(transform.position, axis, (first + wide / 2) * size);
+                    }
+                }
+                const placed = transform.toMat4();
+                const box = culling.transformBox(unit, placed);
+                for (0..3) |axis| {
+                    min[axis][lane] = box.min[axis];
+                    max[axis][lane] = box.max[axis];
+                }
+                found.* = .{ Cells.of(unit, math.mul(placed, view_proj)), Cells.of(box, view_proj) };
+            }
+            const answers: [decal_cover.lane_count]bool = cover.meetsEach(&min, &max, &view_proj);
+            for (answers, cells_of, 0..) |answer, found, lane| {
+                var over = [2]bool{ false, false };
+                for (found, &over) |by_itself, *is_over| {
+                    const cells = by_itself orelse continue;
+                    is_over.* = cover.meets(cells);
+                    // Nor is one missed that only its last cells are over.
+                    if (round % 8 == 0) for (edges(cells)) |edge| {
+                        var strip = Cover{};
+                        strip.add(edge);
+                        const there: [decal_cover.lane_count]bool = strip.meetsEach(&min, &max, &view_proj);
+                        try expect(there[lane]);
+                    };
+                }
+                try expect(answer or !(over[0] or over[1]));
+                asked += 1;
+                alone += @intFromBool(over[1]);
+                together += @intFromBool(answer);
+            }
+        }
+    }
+    // One box alone is not said to be there much oftener, and most are not.
+    std.debug.print("decal cover: of {d} boxes, {d} may be over a covered cell; asked about together, {d}\n", .{ asked, alone, together });
+    try expect(alone > 1000 and together < alone * 5 / 4 and together * 2 < asked);
 }
 
 test "decal cover: a box takes the cells it is seen in and no more, and one off the picture takes none" {

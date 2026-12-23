@@ -176,6 +176,11 @@ struct VatFrame {
 };
 
 fn vat_frame(placed: Placed) -> VatFrame {
+    return vat_frame_at(placed, crowd.camera.w);
+}
+
+// `vat_frame` on another clock: the last frame's, for the motion vectors.
+fn vat_frame_at(placed: Placed, clock: f32) -> VatFrame {
     var frame: VatFrame;
     let moving = placed.speed > crowd.vat_more.w && crowd.vat.z > 0u;
     var start = crowd.vat.w;
@@ -187,7 +192,7 @@ fn vat_frame(placed: Placed) -> VatFrame {
         start = crowd.clips.z;
         count = crowd.clips.w;
     }
-    var cycle = fract(crowd.camera.w * crowd.vat_more.y / max(f32(count), 1.0) + placed.phase);
+    var cycle = fract(clock * crowd.vat_more.y / max(f32(count), 1.0) + placed.phase);
     if (placed.state == SHOW_MOVE && (moving || count == 0u)) {
         start = crowd.vat.y;
         count = max(crowd.vat.z, 1u);

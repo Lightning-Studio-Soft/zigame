@@ -149,7 +149,7 @@ pub fn drawRecordingChip(self: *PreviewPane, id_extra: usize) bool {
     chip.drawFocus();
     const rect = chip.data().borderRectScale().r;
     {
-        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_xs) }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
+        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
         defer row.deinit();
         const side = layout.snap(10);
         var square = dvui.box(@src(), .{}, .{
@@ -253,16 +253,22 @@ pub fn drawWatching(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHan
     var all_buffer: [24]u8 = undefined;
     const all = recording_card.clock(&all_buffer, watch.last_frame + 1);
     const now = recording_card.clock(&now_buffer, @min(session.frame, watch.last_frame));
-    const tail = if (watch.project_changed) "the project has changed since, so it may differ" else "Esc or Stop ends it";
+    var tail_buffer: [80]u8 = undefined;
+    const tail = if (watch.recorded_on.len > 0)
+        std.fmt.bufPrint(&tail_buffer, "recorded on zigame {s}, so it may differ", .{watch.recorded_on}) catch "it may differ"
+    else if (watch.project_changed)
+        "the project has changed since, so it may differ"
+    else
+        "Esc or Stop ends it";
     var buffer: [160]u8 = undefined;
     const text = std.fmt.bufPrint(&buffer, "Watching the recording {s} / {s} · {s}", .{ now, all, tail }) catch "Watching the recording";
-    // As wide as the widest digits make it, so it stands still while the clock
+    // As wide as the widest digits make its clock, so it stands still while that
     // runs (a 1 is narrower than a 0) and its end is never cut.
     var widest_buffer: [160]u8 = undefined;
     const widest = widest_buffer[0..text.len];
-    for (widest, text) |*wide, letter| wide.* = if (std.ascii.isDigit(letter)) '0' else letter;
+    for (widest, text, 0..) |*wide, letter, at| wide.* = if (at + tail.len < text.len and std.ascii.isDigit(letter)) '0' else letter;
     const font = ds.fontMedium(theme.font_size_md);
-    const gap = layout.snap(theme.space_xs);
+    const gap = layout.snap(theme.space_2xs);
     const side = layout.snap(theme.space_md);
     const words_width = layout.snapUp(font.textSize(widest).w);
     const width = @min(free.w, words_width + theme.icon_sm + gap + 2 * (side + theme.border_width));

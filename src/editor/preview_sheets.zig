@@ -16,6 +16,8 @@ const prefabs_sheet_mod = @import("prefabs_sheet.zig");
 const prefab_mod = @import("../scene/prefab.zig");
 const input_sheet_mod = @import("input_sheet.zig");
 const settings_sheet_mod = @import("settings_sheet.zig");
+const features_sheet_mod = @import("features_sheet.zig");
+const feature_door = @import("feature_door.zig");
 const scenes_sheet_mod = @import("scenes_sheet.zig");
 const publish_sheet_mod = @import("publish_sheet.zig");
 const math = @import("../math/vec.zig");
@@ -29,8 +31,11 @@ const shortcut_key_width = preview_pane.shortcut_key_width;
 const shortcut_scrollbar_width = preview_pane.shortcut_scrollbar_width;
 const shortcut_sheet_tag = preview_pane.shortcut_sheet_tag;
 const shortcut_tour_tag = preview_pane.shortcut_tour_tag;
+const shortcut_features_tag = preview_pane.shortcut_features_tag;
+const shortcut_first_key_tag = preview_pane.shortcut_first_key_tag;
 const version_caption_tag = preview_pane.version_caption_tag;
 const sheetRect = preview_pane.sheetRect;
+const fittedSheetRect = preview_pane.fittedSheetRect;
 const entityNamesAsset = preview_pane.entityNamesAsset;
 
 /// **Open the `/assets` sheet** — the chat's `/assets` command and the F1
@@ -46,31 +51,51 @@ pub fn openAssets(self: *PreviewPane, filter: []const u8) void {
 /// one underneath shows around its edges — `/settings` over `/input` read
 /// as a rendering fault rather than as two panels (live drive at 175 %,
 /// 2026-09-06). Opening one closes the others; Esc and each sheet's own `×`
-/// still close whatever is up.
+/// still close whatever is up. One that was put away keeps what it holds.
 pub fn closeSheets(self: *PreviewPane) void {
-    self.assets.open = false;
-    self.input.open = false;
-    self.input.listening = null;
-    self.settings_sheet.open = false;
-    self.theme_sheet.open = false;
-    self.style_sheet.open = false;
-    self.screens_sheet.open = false;
-    self.scenes_sheet.open = false;
-    self.scenes_sheet.renaming = null;
-    self.camera_sheet.open = false;
-    self.camera_sheet.renaming = null;
-    self.prefabs_sheet.open = false;
-    self.sound_sheet.open = false;
-    self.state_graph_sheet.open = false;
+    if (self.scenes_sheet.open) self.scenes_sheet.renaming = null;
+    if (self.camera_sheet.open) self.camera_sheet.renaming = null;
     if (self.publish_sheet.open) self.publish_sheet.close();
-    self.upgrade_card.open = false;
-    self.show_shortcuts = false;
-    self.show_snapshots = false;
-    self.merge_sheet.close();
+    if (self.merge_sheet.isOpen()) self.merge_sheet.close();
+    for (std.enums.values(Sheet)) |sheet| sheet.flag(self).* = false;
+    self.input.listening = null;
 }
 
-/// **The shortcuts sheet opened, or closed when it is up**: `F1` and the
-/// keyboard button in the status bar.
+/// What `putAway` took off the screen.
+pub const PutAway = struct {
+    sheet: ?Sheet = null,
+    /// The merge sheet, over the copies.
+    merge: bool = false,
+    /// The words the key bindings were searched for: that sheet and Settings show
+    /// the same ones, and opening either shows them all.
+    key_filter: ?[input_sheet_mod.filter_bytes]u8 = null,
+};
+
+/// **The sheet that is up, put away for a moment** (the tour shows another
+/// place): off the screen with all that was typed and chosen there, for
+/// `bringBack`. Closing one forgets it: a name half typed, the files that were
+/// just built, the parts of a merge.
+pub fn putAway(self: *PreviewPane) PutAway {
+    const away: PutAway = .{ .sheet = openedSheet(self), .merge = self.merge_sheet.isOpen(), .key_filter = self.input.filter };
+    if (away.sheet) |sheet| sheet.flag(self).* = false;
+    if (away.merge) self.merge_sheet.away = true;
+    // A key that is pressed now is not the one it waited for.
+    self.input.listening = null;
+    return away;
+}
+
+/// **Back again, as it was**, in place of whatever is up now.
+pub fn bringBack(self: *PreviewPane, away: PutAway) void {
+    if (away.sheet == null and !away.merge) return;
+    self.closeSheets();
+    if (away.key_filter) |words| self.input.filter = words;
+    if (away.sheet) |sheet| sheet.flag(self).* = true;
+    if (away.merge) self.merge_sheet.away = false;
+    self.still_revision +%= 1;
+}
+
+/// **The shortcuts sheet opened, or closed when it is up**: `F1`, and the help
+/// button's menu.
 pub fn toggleShortcuts(self: *PreviewPane) void {
     const opening = !self.show_shortcuts;
     self.closeSheets();
@@ -110,24 +135,31 @@ pub const Sheet = enum {
     scenes,
     publish,
     upgrade,
+    features,
 
     pub fn isOpen(self: Sheet, pane: *const PreviewPane) bool {
+        return self.flag(pane).*;
+    }
+
+    /// Whether it is up, where the pane keeps it.
+    fn flag(self: Sheet, pane: anytype) @TypeOf(&pane.show_shortcuts) {
         return switch (self) {
-            .shortcuts => pane.show_shortcuts,
-            .snapshots => pane.show_snapshots,
-            .assets => pane.assets.open,
-            .input => pane.input.open,
-            .settings => pane.settings_sheet.open,
-            .theme => pane.theme_sheet.open,
-            .style => pane.style_sheet.open,
-            .camera => pane.camera_sheet.open,
-            .prefabs => pane.prefabs_sheet.open,
-            .sound => pane.sound_sheet.open,
-            .@"state-graph" => pane.state_graph_sheet.open,
-            .screens => pane.screens_sheet.open,
-            .scenes => pane.scenes_sheet.open,
-            .publish => pane.publish_sheet.open,
-            .upgrade => pane.upgrade_card.open,
+            .shortcuts => &pane.show_shortcuts,
+            .snapshots => &pane.show_snapshots,
+            .assets => &pane.assets.open,
+            .input => &pane.input.open,
+            .settings => &pane.settings_sheet.open,
+            .theme => &pane.theme_sheet.open,
+            .style => &pane.style_sheet.open,
+            .camera => &pane.camera_sheet.open,
+            .prefabs => &pane.prefabs_sheet.open,
+            .sound => &pane.sound_sheet.open,
+            .@"state-graph" => &pane.state_graph_sheet.open,
+            .screens => &pane.screens_sheet.open,
+            .scenes => &pane.scenes_sheet.open,
+            .publish => &pane.publish_sheet.open,
+            .upgrade => &pane.upgrade_card.open,
+            .features => &pane.features_sheet.open,
         };
     }
 };
@@ -135,10 +167,37 @@ pub const Sheet = enum {
 /// **Whether a sheet is up over the picture**: what the scrim under the sheets
 /// fades toward (`PreviewPane.drawPanels`).
 pub fn sheetOpen(self: *const PreviewPane) bool {
+    return openedSheet(self) != null;
+}
+
+/// The sheet that is up, or null.
+pub fn openedSheet(self: *const PreviewPane) ?Sheet {
     for (std.enums.values(Sheet)) |sheet| {
-        if (sheet.isOpen(self)) return true;
+        if (sheet.isOpen(self)) return sheet;
     }
-    return false;
+    return null;
+}
+
+/// **Open a sheet by its name**, as its own command or button does.
+pub fn openSheet(self: *PreviewPane, sheet: Sheet) void {
+    switch (sheet) {
+        .shortcuts => if (!self.show_shortcuts) self.toggleShortcuts(),
+        .snapshots => if (!self.show_snapshots) self.toggleSnapshots(),
+        .assets => self.openAssets(""),
+        .input => self.openInput(""),
+        .settings => self.openSettings(),
+        .theme => self.openTheme(),
+        .style => self.openStyle(),
+        .camera => self.openCamera(),
+        .prefabs => self.openPrefabs(),
+        .sound => self.openSounds(),
+        .@"state-graph" => self.openStateGraph(null),
+        .screens => self.openScreens(),
+        .scenes => self.openScenes(),
+        .publish => self.openPublish(),
+        .upgrade => self.openUpgrade(),
+        .features => self.openFeatures(""),
+    }
 }
 
 /// **Open the `/input` sheet** — the chat's `/input` command and the F1
@@ -175,6 +234,13 @@ fn closeSettings(self: *PreviewPane) void {
 pub fn openPermissions(self: *PreviewPane) void {
     self.openSettings();
     self.settings_sheet.go(.permissions, self.scene.session, self.allocator);
+}
+
+/// **Open Settings on one page.** When it is up already it only turns the page,
+/// and a change typed there and not applied yet stays.
+pub fn openSettingsAt(self: *PreviewPane, page: settings_sheet_mod.Page) void {
+    if (!self.settings_sheet.open) self.openSettings();
+    if (self.settings_sheet.page != page) self.settings_sheet.go(page, self.scene.session, self.allocator);
 }
 
 pub fn openTheme(self: *PreviewPane) void {
@@ -224,7 +290,7 @@ pub fn openStateGraph(self: *PreviewPane, entity: ?@import("../ops/api.zig").Ent
 
 /// The `/prefabs` sheet, and what it asked for.
 pub fn drawPrefabsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    const rect = sheetRect(free, prefabs_sheet_mod.sheet_width, prefabs_sheet_mod.sheet_height);
+    const rect = fittedSheetRect(free, .{ .tag = prefabs_sheet_mod.sheet_tag, .list = prefabs_sheet_mod.list_tag, .width = prefabs_sheet_mod.sheet_width });
     const outcome = self.prefabs_sheet.draw(scene, rect, self.prefabSubject());
     self.showPrefabDrag();
     switch (outcome) {
@@ -334,6 +400,39 @@ pub fn openUpgrade(self: *PreviewPane) void {
     self.still_revision +%= 1;
 }
 
+/// **Open the `/features` sheet**, "What zigame can do", where it was left; with
+/// words, on what they find.
+pub fn openFeatures(self: *PreviewPane, words: []const u8) void {
+    self.closeSheets();
+    self.features_sheet.show(words, self.scene.session);
+    self.still_revision +%= 1;
+}
+
+/// The same sheet on what came with this version.
+pub fn openNews(self: *PreviewPane) void {
+    self.openFeatures("");
+    self.features_sheet.showNew();
+}
+
+/// The `/features` sheet, and what it asked for.
+pub fn drawFeaturesSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
+    const rect = sheetRect(free, features_sheet_mod.sheet_width, features_sheet_mod.sheet_height);
+    switch (self.features_sheet.draw(.{ .has_project = true, .scene = scene, .rect = rect })) {
+        .none => {},
+        .close => self.features_sheet.open = false,
+        .show => |request| self.tour_requested = request,
+        .ask => |feature| {
+            self.features_sheet.open = false;
+            self.words_requested = feature.ask;
+        },
+        .open => |feature| feature_door.open(feature.opens, self, false),
+        .connect => |feature| {
+            feature_door.open(feature.opens, self, false);
+            feature_door.connect(feature.opens, self);
+        },
+    }
+}
+
 pub fn openScreens(self: *PreviewPane) void {
     self.closeSheets();
     self.screens_sheet.show(self.scene.session);
@@ -357,7 +456,8 @@ pub fn openPublish(self: *PreviewPane) void {
 
 pub fn drawPublishSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
     const rect = sheetRect(free, publish_sheet_mod.sheet_width, publish_sheet_mod.sheet_height);
-    switch (self.publish_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
+    const asked = self.publish_sheet.draw(self.scene.session, self.allocator, scene, rect);
+    switch (asked) {
         .none => {},
         .close => self.publish_sheet.close(),
         // A target, the itch.io page: one direct edit, captioned
@@ -368,10 +468,12 @@ pub fn drawPublishSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassScen
         .building => self.flushCheckpoint(),
         .released, .uploaded, .workflow, .connected => |caption| self.setNotice(caption),
     }
+    // Building is what the chat may have an offer about (`tips.zig`).
+    if (asked == .released) self.built = true;
 }
 
 pub fn drawScenesSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    const rect = sheetRect(free, scenes_sheet_mod.sheet_width, scenes_sheet_mod.sheet_height);
+    const rect = fittedSheetRect(free, .{ .tag = scenes_sheet_mod.sheet_tag, .list = scenes_sheet_mod.list_tag, .width = scenes_sheet_mod.sheet_width });
     switch (self.scenes_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
         .none => {},
         .close => {
@@ -475,7 +577,7 @@ pub fn openScreenFile(self: *PreviewPane, path: []const u8) void {
 
 /// The `/camera` sheet, and what it asked for.
 pub fn drawCameraSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    const rect = sheetRect(free, camera_sheet_mod.sheet_width, camera_sheet_mod.sheet_height);
+    const rect = fittedSheetRect(free, .{ .tag = camera_sheet_mod.sheet_tag, .list = camera_sheet_mod.list_tag, .width = camera_sheet_mod.sheet_width });
     switch (self.camera_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
         .none => {},
         .close => {
@@ -502,7 +604,10 @@ pub fn drawAssetsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassScene
         .deleted => |count| {
             if (count == 0) return;
             var buffer: [notice_bytes]u8 = undefined;
-            self.recordDirectEdit(std.fmt.bufPrint(&buffer, "Deleted {d} unused asset(s)", .{count}) catch "Deleted the unused assets");
+            const caption = std.fmt.bufPrint(&buffer, "Deleted {d} unused asset(s)", .{count}) catch "Deleted the unused assets";
+            self.recordDirectEdit(caption);
+            // Stop does not bring files back, so this is a version while playing too.
+            if (self.scene.session.play_state != .stopped) self.checkpoint(caption);
         },
         .reimported => |path| {
             var buffer: [notice_bytes]u8 = undefined;
@@ -555,6 +660,7 @@ pub fn drawSettingsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
         .audio_saved => self.recordDirectEdit("Updated audio settings"),
         .rendering_saved => self.recordDirectEdit("Updated rendering settings"),
         .metadata_saved => self.recordDirectEdit("Updated project details"),
+        .behaviour_turned => |caption| self.recordDirectEdit(caption),
         // The gizmo re-reads the steps from the live manifest every frame
         // (`loadSnap`), so the next Ctrl-drag already uses them.
         .snap_saved => self.recordDirectEdit("Updated snapping steps"),
@@ -644,15 +750,6 @@ pub fn drawShortcutSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
             .gravity_y = 0.5,
         });
         ds.spacer(@src());
-        // The first-launch tour again:
-        // the F1 sheet is where a person looks for "how does this work".
-        var tour_wrap = dvui.box(@src(), .{}, .{ .gravity_y = 0.5, .tag = shortcut_tour_tag });
-        const tour = layout.button(@src(), "Take the tour", .ghost).draw();
-        tour_wrap.deinit();
-        if (tour) {
-            self.tour_requested = true;
-            self.show_shortcuts = false;
-        }
         // Which engine this is: the one place the editor names itself,
         // quiet beside the close button, for a bug report or a question.
         dvui.labelNoFmt(@src(), version_caption, .{}, .{
@@ -662,6 +759,23 @@ pub fn drawShortcutSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
             .gravity_y = 0.5,
         });
         if (ds.iconButton(@src(), "close_shortcuts", ds.icons.x).variant(.ghost).draw()) self.show_shortcuts = false;
+    }
+    {
+        // What zigame can do, and the first-launch tour again: the F1 sheet is
+        // where a person looks for "how does this work". A line of its own,
+        // since the header has no room for both in a small window.
+        const ways = dvui.box(@src(), .{ .dir = .vertical }, .{
+            .expand = .horizontal,
+            .padding = .{ .y = layout.snap(theme.space_sm), .h = layout.snap(theme.space_sm) },
+        });
+        defer ways.deinit();
+        const row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{});
+        defer row.deinit();
+        if (layout.button(@src(), "What zigame can do", .outlined).tag(shortcut_features_tag).draw()) self.openFeatures("");
+        if (layout.button(@src(), "Take the tour", .outlined).tag(shortcut_tour_tag).draw()) {
+            self.tour_requested = .basics;
+            self.show_shortcuts = false;
+        }
     }
 
     var scroll = ds.scrollArea(@src()).expand(.both).draw();
@@ -689,6 +803,7 @@ pub fn drawShortcutSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
             var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_md }, .{
                 .id_extra = group_index * 1000 + row,
                 .expand = .horizontal,
+                .tag = if (row == 0) shortcut_first_key_tag else null,
             });
             defer line.deinit();
             var key_buffer: [40]u8 = undefined;

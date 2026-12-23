@@ -11,6 +11,7 @@ test {
 const project_mod = @import("project.zig");
 const manifest_mod = @import("manifest.zig");
 const templates = @import("templates.zig");
+const log = @import("../util/log.zig");
 const validate = @import("validate.zig");
 const action_map = @import("../runtime/action_map.zig");
 const agent_files = @import("agent_files.zig");
@@ -535,6 +536,8 @@ test "create lays down the template, manifest, gitignore, agent files and schema
     // checkpoint would otherwise commit (run 6).
     try std.testing.expect(std.mem.indexOf(u8, gitignore, "\n__pycache__/\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, gitignore, "\n*.pyc\n") != null);
+    // A measurement of one computer is no part of a project.
+    try std.testing.expect(std.mem.indexOf(u8, gitignore, "\n*.replay.perf.json\n") != null);
 
     // Re-open from the same directory and from a relative form of it.
     var reopened = try Project.open(std.testing.allocator, dir);
@@ -592,6 +595,31 @@ test "a project.json nested past 64 levels is refused at open, and a deep settin
     const problem = (try manifest_mod.diagnose(std.testing.allocator, text.items)) orelse return error.TestExpectedProblem;
     defer std.testing.allocator.free(problem.message);
     try std.testing.expect(std.mem.indexOf(u8, problem.message, "64") != null);
+}
+
+test "a setting of a project.json that says a key twice is not written, and the log names the key and its lines" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const text = "{\n  \"//\": \"the game\",\n  \"name\": \"Two comments\",\n  \"their_own\": { \"a\": [ { \"b\": 1 } ] },\n  \"//\": \"and more of it\"\n}\n";
+    try sandbox.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "project.json", .data = text });
+    var project = try Project.open(std.testing.allocator, sandbox.path());
+    defer project.deinit();
+    var line: [512]u8 = undefined;
+    _ = log.last.take(&line);
+    try std.testing.expectError(error.InvalidManifest, project.setManifestKey(std.testing.allocator, "author", "\"Ada\""));
+    const said = log.last.take(&line);
+    try std.testing.expect(std.mem.indexOf(u8, said, "project.json says \"//\" twice, on lines 2 and 5") != null);
+    try std.testing.expectError(error.InvalidManifest, project.setFont(std.testing.allocator, "title", "assets/title.ttf"));
+    try std.testing.expect(std.mem.indexOf(u8, log.last.take(&line), "\"//\" twice") != null);
+    const after = try project.readFile(std.testing.allocator, "project.json", manifest_mod.max_bytes);
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(text, after);
+
+    const deeper = (try manifest_mod.repeatedKey(std.testing.allocator, "{\"a\": [1, {\n\"b\": 1, \"c\": {},\n\"b\": 2}]}")).?;
+    defer std.testing.allocator.free(deeper);
+    try std.testing.expectEqualStrings("\"b\" twice, on lines 2 and 3", deeper);
+    try std.testing.expect(try manifest_mod.repeatedKey(std.testing.allocator, "{\"a\": {\"b\": 1}, \"b\": {\"a\": 1}}") == null);
+    try std.testing.expect(try manifest_mod.repeatedKey(std.testing.allocator, "no JSON") == null);
 }
 
 test "creating a project writes nothing outside it: every template path is safe" {
@@ -932,6 +960,12 @@ test "asset references must exist and parse: glTF meshes, #Node selectors, PNG m
     } else unreachable;
     try project.writeFile("assets/photo.jpg", photo);
     try project.writeFile("assets/half.jpeg", photo[0 .. photo.len - 60]);
+    const wide_pixels = try std.testing.allocator.alloc(u8, 9000 * 4 * 4);
+    defer std.testing.allocator.free(wide_pixels);
+    @memset(wide_pixels, 90);
+    const wide = try @import("../image/png.zig").encodeRgba(std.testing.allocator, 9000, 4, wide_pixels);
+    defer std.testing.allocator.free(wide);
+    try project.writeFile("assets/wide.png", wide);
 
     try project.writeFile("scenes/main.json",
         \\{"zigame_scene": 1, "entities": [
@@ -944,7 +978,8 @@ test "asset references must exist and parse: glTF meshes, #Node selectors, PNG m
         \\  {"id": 6, "name": "MissingTex", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/missing.png"}}},
         \\  {"id": 7, "name": "Escape", "components": {"Transform": {}, "MeshRenderer": {"mesh": "assets/../cube.glb"}}},
         \\  {"id": 8, "name": "Photo", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/photo.jpg"}}},
-        \\  {"id": 9, "name": "HalfPhoto", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/half.jpeg"}}}
+        \\  {"id": 9, "name": "HalfPhoto", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/half.jpeg"}}},
+        \\  {"id": 10, "name": "Wide", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/wide.png"}}}
         \\]}
     );
     const diagnostics = try validate.validateProject(std.testing.allocator, &project, &registry);
@@ -960,6 +995,8 @@ test "asset references must exist and parse: glTF meshes, #Node selectors, PNG m
     try std.testing.expect(hasError(diagnostics, "mesh \"assets/broken.glb\": GLB"));
     try std.testing.expect(hasError(diagnostics, "assets/notpng.png is not a PNG or JPEG file"));
     try std.testing.expect(hasError(diagnostics, "assets/half.jpeg is a JPEG that is cut short"));
+    // Drawn, from a smaller copy: a warning and no more.
+    try std.testing.expect(hasWarning(diagnostics, "assets/wide.png: 9000x4 pixels are more than a texture holds (8192 on a side), so it is drawn from a copy of 4500x2"));
     try std.testing.expect(hasError(diagnostics, "assets/missing.png does not exist"));
     try std.testing.expect(hasError(diagnostics, "leaves the project"));
 }
@@ -1178,6 +1215,28 @@ test "check says what of web.touch the page would skip, as warnings: the game st
     }
 }
 
+test "check says when a row emits an event with a longer name than an event keeps" {
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const dir = try sandbox.sub(std.testing.allocator, "Events");
+    defer std.testing.allocator.free(dir);
+    var project = try Project.create(std.testing.allocator, dir, "empty", "Events");
+    defer project.deinit();
+    try project.writeFile("scenes/main.json",
+        \\{"zigame_scene": 1, "entities": [
+        \\  {"id": 0, "name": "Bell", "components": {"Transform": {}, "Timer": {"reactions": [
+        \\    {"on": "timer", "do": "emit_event", "target": "the_bell_of_the_tower_has_rung"},
+        \\    {"on": "timer", "do": "emit_event", "target": "the_bell_of_the_old_tower_has_rung"}]}}}
+        \\]}
+    );
+    const diagnostics = try validate.validateProject(std.testing.allocator, &project, &registry);
+    defer validate.freeDiagnostics(std.testing.allocator, diagnostics);
+    try std.testing.expect(hasWarning(diagnostics, "emits \"the_bell_of_the_old_tower_has_rung\", and an event keeps 31 bytes of its name (\"the_bell_of_the_old_tower_has_r\")"));
+    for (diagnostics) |diagnostic| try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "\"the_bell_of_the_tower") == null);
+}
+
 test "check names a script that reads a raw key instead of an action" {
     var registry = try builtinRegistry();
     defer registry.deinit();
@@ -1318,14 +1377,17 @@ test "an example's own project.json keys survive the copy, with the new project'
     const input = parsed.value.object.get("input").?.object;
     try std.testing.expect(input.get("light") != null);
     try std.testing.expect(input.get("p2_light") != null);
-    // A template with nothing beyond the name writes exactly what it always did.
+    // The emptiest one says one thing beyond the name: a game waits for a
+    // controller that goes.
     const plain_root = try std.fs.path.join(std.testing.allocator, &.{ buffer[0..length], "plain" });
     defer std.testing.allocator.free(plain_root);
     var plain = try Project.createWithOptions(std.testing.allocator, plain_root, "empty", "Plain", .{ .git = false });
     defer plain.deinit();
     const plain_text = try plain.readFile(std.testing.allocator, manifest_mod.file_name, manifest_mod.max_bytes);
     defer std.testing.allocator.free(plain_text);
-    const expected = try manifest_mod.encode(std.testing.allocator, .{ .name = "Plain" });
+    const bare = try manifest_mod.encode(std.testing.allocator, .{ .name = "Plain" });
+    defer std.testing.allocator.free(bare);
+    const expected = try std.mem.concat(std.testing.allocator, u8, &.{ bare[0 .. bare.len - "\n}\n".len], ",\n  \"input\": {\n    \"lost_controller\": \"pause\"\n  }\n}\n" });
     defer std.testing.allocator.free(expected);
     try std.testing.expectEqualStrings(expected, plain_text);
 }

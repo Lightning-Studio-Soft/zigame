@@ -57,7 +57,7 @@ pub const Replicated = struct {
 };
 
 pub const fields = [_]FieldDescriptor{
-    .{ .name = "fields", .display_name = "Fields", .field_type = .string, .len_field = "fields_len", .tooltip = "What the host sends: components (Transform) or single fields (Rope.length), comma-separated. Empty is Transform." },
+    .{ .name = "fields", .display_name = "Fields", .field_type = .string, .len_field = "fields_len", .names = .list, .tooltip = "What the host sends: components (Transform) or single fields (Rope.length), comma-separated. Empty is Transform." },
     .{ .name = "velocity", .display_name = "Velocity", .field_type = .bool, .tooltip = "Send the physics body's velocity too: clients extrapolate with it and correct their own player by it." },
     .{ .name = "priority", .display_name = "Priority", .field_type = .float, .min = 0.0, .max = 100.0, .speed = 0.1, .tooltip = "How much this entity matters next to the others when a snapshot is full; nearer the player and longer unsent count too." },
     .{ .name = "precision", .display_name = "Precision", .field_type = .float, .min = 0.0001, .max = 1.0, .speed = 0.0001, .tooltip = "The step a position is sent in, metres: 0.001 is a millimetre." },

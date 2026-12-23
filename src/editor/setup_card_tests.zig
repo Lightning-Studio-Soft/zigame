@@ -24,7 +24,6 @@ const harness_mod = @import("pane_test_harness.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
-const headless = @import("../gpu/headless.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 
 const ChatPane = chat_pane.ChatPane;
@@ -299,7 +298,7 @@ fn tabIntoTranscript(fixture: *Fixture, harness: *Harness) !void {
 
 /// The pane as a PNG in `.zig-cache/ui-review/`, for a person to look at.
 fn writeReview(harness: *Harness, name: []const u8) !void {
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
     try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}", .{name}));
@@ -330,6 +329,28 @@ fn expectLintClean(fixture: *Fixture, harness: *Harness, label: []const u8) !voi
 fn installFinished(fixture: *Fixture) bool {
     const card = fixture.console(.install) orelse return false;
     return card.handled_exit;
+}
+
+test "the setup card opens at its title, with Claude Code's Install in view" {
+    // A chat opens at its end, and so did this card, taller than the chat: in a
+    // window of 1280 x 720 its title and the first CLI's name were out of view.
+    for (scales) |scale| {
+        var harness = try openHarness(scale);
+        defer harness.deinit();
+        var fixture = try Fixture.create();
+        defer fixture.destroy();
+        try harness.settle(fixture, 12);
+        // The chat goes back to its end by itself when it is there: not here.
+        fixture.ctx.now += 5;
+        try harness.settle(fixture, 6);
+        const list = &fixture.pane.scroll_info;
+        try expect(list.virtual_size.h > list.viewport.h + 20);
+        if (fixture.pane.scroll.wrote != 0) {
+            std.debug.print("@{d}: the card opens {d:.0} px under its title\n", .{ scale, fixture.pane.scroll.wrote });
+            return error.TitleOutOfView;
+        }
+        try expect(try fixture.onScreen(&harness, chat_pane.setup_install_tags[claude_index]));
+    }
 }
 
 test "arming Install keeps a scrolled-up chat where it is: Confirm install stays on screen and a second click installs" {
@@ -405,6 +426,7 @@ test "after Install finds the CLI, the card stays with Sign in and Check again, 
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
         try harness.settle(fixture, 6);
@@ -488,6 +510,7 @@ test "a sign-in whose browser never opens: the whole link with Open and Copy lin
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
         // Open link and Copy link reach this, never the desktop's browser or
@@ -595,6 +618,7 @@ test "the keyboard's focus ring stays inside the list: a focused button scrolled
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         harness.fixed_clock = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
@@ -646,14 +670,14 @@ test "the keyboard's focus ring stays inside the list: a focused button scrolled
         list_rect = (dvui.tagGet(chat_pane.messages_tag) orelse return error.NoList).rect;
         fixture.draw();
         try harness.close();
-        const focused = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const focused = try harness.readback(allocator);
         defer allocator.free(focused);
         try harness.open();
         dvui.focusWidget(null, null, null);
         fixture.draw();
         try harness.close();
         try harness.settle(fixture, 3);
-        const unfocused = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const unfocused = try harness.readback(allocator);
         defer allocator.free(unfocused);
 
         const outside = differOutside(focused, unfocused, harness.width, list_rect);
@@ -679,11 +703,13 @@ fn showsText(fixture: *Fixture, harness: *Harness, needle: []const u8, whole: bo
     return false;
 }
 
-test "the setup card names each CLI as the header does, and says it needs an account and spends the person's plan or credits" {
+test "the setup card names each CLI as the header does, and says what account it needs and what the work spends" {
     // The first-hour walk (2026-12-05, F5): the rows read "claude" and
     // "codex" under a header whose pills say "Claude" and "Codex", and
     // nothing said a newcomer needs an account, or that the agent's work is
-    // paid from their plan or their API credits.
+    // paid from their plan or their API credits. Which account, as each maker
+    // has it: a free Claude account is not enough, a free ChatGPT one is, and
+    // Gemini CLI takes no personal Google account.
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
@@ -697,7 +723,7 @@ test "the setup card names each CLI as the header does, and says it needs an acc
             }
         }
         for ([_][]const u8{ "claude", "codex" }) |name| try expect(!try showsText(fixture, &harness, name, true));
-        for ([_][]const u8{ "Needs a Claude account or an Anthropic API key", "Needs a ChatGPT account or an OpenAI API key", "your plan or API credits" }) |needle| {
+        for ([_][]const u8{ "Needs a paid Claude plan or an Anthropic API key", "Works with a ChatGPT account, a free one too", "your plan or API credits", "Needs a paid Gemini API key", "Google closed it to personal accounts" }) |needle| {
             if (!try showsText(fixture, &harness, needle, false)) {
                 std.debug.print("@{d}: the card does not say \"{s}\"\n", .{ scale, needle });
                 return error.AccountNotSaid;

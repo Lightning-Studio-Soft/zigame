@@ -17,6 +17,7 @@ src/net/
 │   └── Mux           several transports as one: a host's UDP socket and WebSocket listener
 ├── channel.zig       messages over datagrams: unreliable, reliable-ordered; acks, resends, the protocol version + game identity
 ├── session.zig       who is in the game: host/join, peer ids and player slots, pings, timeouts, the host's relay
+├── about.zig         what two copies say of themselves when they meet: which is older, in words ("Two versions that meet")
 ├── input_frame.zig   one player's tick in its input map's own size: pages of 64 digital and 8 axis actions
 ├── input_wire.zig    the input message, lockstep's and rollback's: acks for every slot + the frames a link lacks, run-length coded
 ├── input_links.zig   what both models share of it: each peer's acks, the message a link is owed, the host re-encoding per client
@@ -86,6 +87,16 @@ which is what makes the simulation a function of the frames alone. A networked g
 reads **actions**; a raw key (`zigame.input.down("Space")`, deprecated anyway) and the pointer
 never cross the wire.
 
+**A tap, a hold, a combo and a chord are worked out before the wire**, on the machine whose player
+pressed, from their own keys and in their own time: a frame says that `throw` went down, never that E
+has been held for 0.4 s. So they cost no byte more than the action they are (`zigame net simulate` of a
+game with nine actions, two players, 150 ms and 5 % loss: 2,998 bytes a second for each in lockstep and
+4,618 in state sync, with plain buttons and with taps, holds, double taps, repeats and contexts alike),
+a match that waits does not make a hold longer, and two players may have quite different keys. This
+machine's keys are read once a tick, so a tap and a hold are as long at 240 pictures a second as at 20. The
+**contexts** are the world's (`InputContext`, docs/PROJECT_FORMAT.md → "Contexts"): each machine reads
+those of the player it is in the match, the host's say in state sync.
+
 ## The determinism contract, as it applies here
 
 Lockstep and rollback only work if every machine computes the same bits from the same frames.
@@ -130,7 +141,7 @@ and the input message's button change may pass 32 bits; 5 since 2026-12-08: a `h
 the `welcome` names, `start` carries the digest interval, and another version is answered in
 its own, "Sessions" below; 4 since 2026-12-06: the `hello` names the joiner's sync model; 3 since
 2026-10-03: rollback's input message became `input_wire.zig`'s too, as lockstep's did in 2 on
-2026-10-02; a peer on another one is refused as "wrong version"), flags, the sender's peer id, the **game identity** (`game_id.zig`: a hash of
+2026-10-02; a peer on another one is turned away in words, "Two versions that meet" below), flags, the sender's peer id, the **game identity** (`game_id.zig`: a hash of
 `project.json` with its `name` left out, written back compactly, and the open scene — the GAME,
 not the copy, so two people's copies of one example meet whatever each named theirs; any other
 manifest key or scene byte is another game), this packet's `seq`, the newest packet `ack`ed and a
@@ -174,17 +185,10 @@ and the host logs whom it turned away (`net: turned away a joiner at <address>: 
 lockstep, and this match is state_sync`) and plays on. A name a script or a row gives that is no
 model plays the host's, and the log says so.
 
-**Another zigame version.** A `hello` on another `protocol_version`, for this game, is answered
-in the joiner's own version (`session.answerOtherVersion`: its header, acknowledging its packet,
-one reliable `refuse` with `wrong_version` and the host's version — the header and the message
-framing are what every version reads alike), where a packet of this version would be refused
-unread. From protocol 5 the joiner says `net: the host refused the join: it runs another version
-of zigame (network protocol 6, this one 5); both sides need the same version`; a build before 5
-reads "the host gave a reason this build does not know". The host logs `net: turned away a joiner
-at <address>: it runs another version of zigame (network protocol 4, this one 5)` and plays on. A
-host before 5 answers a newer joiner with nothing, so the joiner's no-answer line (after 10 s)
-asks whether it is this version of zigame. A peer id is never one a player still holds (the
-counter wraps after 254 joins and
+**Another version of the game, or of zigame,** is turned away in words that say which copy is
+older: "Two versions that meet", below.
+
+A peer id is never one a player still holds (the counter wraps after 254 joins and
 skips held ids). A relay or broadcast tries every peer: one whose reliable window is full misses that
 message (a reliable custom message is not resent to it) and costs the others nothing. The host tells everyone of everyone (`peer_joined`, `peer_left`), says `start` with the
 player count when the match begins, and **relays**: a client's frames and digests reach the
@@ -203,6 +207,51 @@ non-finite (`NaN`/`Inf`) floats on the wire.
 and counted (`Stats.inbox_dropped`), a kind nobody here reads is never kept, a match with no
 `Planet` drops edit messages and one with no scripts custom ones, and the scripts are handed at
 most 64 custom messages a frame (`live.max_custom_per_frame`).
+
+## Two versions that meet
+
+One player updated the game yesterday and the other did not. Two copies play together only when
+they are the same game (the game identity: `project.json` less its `name`, and the open scene) on a
+zigame that speaks the same protocol. When they are not, both sides say in a player's words which
+copy is the older one and who has to update. Nobody is told a protocol number.
+
+| Who | What it says |
+| --- | --- |
+| a joiner whose copy is older | `update the game: the host has a newer version (1.2.0; this is 1.1.0)` |
+| a joiner whose copy is newer | `the host has an older version of the game (1.1.0; this is 1.2.0): ask them to update it` |
+| the host of the older copy | `update the game: a player with a newer version (1.2.0; this is 1.1.0) could not join` |
+| the host of the newer copy | `a player with an older version of the game (1.1.0; this is 1.2.0) could not join: ask them to update it` |
+| both, with nothing to tell them apart by | the joiner: `the host's copy of the game is not the same as this one: update the game on both sides` |
+
+The versions are the game's own (`version` in `project.json`, so raise it with each build players
+get), or where those are the same or missing, the zigames the copies were made with: `(made with
+zigame 1.2.0; this one with 1.1.0)`. When the names differ too it may be another game altogether,
+and the words say both: `the host plays another game, or a newer version of this one (…)`. The host
+plays on.
+
+**Whoever joins may be a stranger**, and so may a host. Of what another copy says of its version only
+the numbers are shown, and that it is a `pre-release` when it is one: the rest of a version can be made
+to read as a web address. A text that is no version (`1.2.0`, `1.2.0-rc.1`) is taken for none. A host
+answers every joiner it turns away, and is told of one an address for the same answer in ten minutes,
+never two within five seconds (`src/net/turned_away.zig`).
+
+**How the two find out** (`src/net/about.zig`). A `hello`, a `welcome` and a refusal end with what
+the copy says of itself: the zigame it runs on, the game's version and its name, each a length and
+its bytes, 48 at most. A reader that knows nothing of it stops before it, so 1.0.0 reads the
+messages it always read. A `hello` on another protocol, or for another game identity, is answered
+in the joiner's own version and for the joiner's own game (`session.answerOther`): the header and
+the message framing are what every version reads alike, and any other packet would be dropped
+unread. ⚠ Every later version keeps that part where it is and adds after it.
+
+**A zigame before 1.1.0** says nothing of itself:
+
+- as the joiner it is told what it can read, and prints its own words for it;
+- as the host it answers another version with nothing. After 10 s the joiner says `no answer from
+  the host: it is off, out of reach, or has an older version of the game (ask them to update it)`.
+
+**Two zigames can play one match** when both speak the same protocol and the game is the same (one
+of the two ran it with `--this-engine`). Each side logs that they differ, and a desync between them
+says so first: a different zigame may compute a different world from the same input.
 
 ## Lockstep
 
@@ -291,7 +340,8 @@ slower ticks (`--delay 3` at 30 Hz is 100 ms), a digest stays once a second, and
 count the driver answers (`net_simulate`'s `ticks`, the live log, gate 25c) stays in fixed
 steps. A button pressed in a frame no tick sends (between two ticks, or during a stall) goes
 out with the next frame sent, so a one-frame tap still reaches the game
-(`tick_rate_tests.zig`). Rollback and state sync ignore it: they send and step every frame.
+(`tick_rate_tests.zig`); in rollback one pressed in a wait frame does too. Rollback and state sync
+ignore the rate: they send and step every frame.
 Swarmfall runs at 30 Hz, as its crowd always stepped.
 
 ## Rollback
@@ -344,7 +394,10 @@ message's window": stuck at tick 140 with 260 waits; now 378 ticks, 22 waits).
   entities — a hidden store (a particle pool) rides along — the entity allocator's next id
   and free list (so an entity made after a restore gets the id it got on the first
   timeline), the alive table, every name, parent, child list and the root order; restored
-  through `World.clear`, one revision bump;
+  through `World.clear`, one revision bump. An entity stays who it was for whatever follows it by
+  its id. One that comes back on an id another entity had since counts as born then
+  (`World.bornAfter`): it starts its own sound over, and has no last place on the screen to be
+  blurred from;
 - the frame counter, the simulated clock and the scene fade;
 - the events waiting for the next frame's reaction rows (a script's `zigame.emit` and the
   variables it wrote): the frame a rollback goes back to hears what the one before it said;
@@ -373,7 +426,7 @@ tables, `self.state` and locals of numbers, strings and tables.
 
 While the driver re-simulates ticks it has run once, `Session.resimulating` is set, so the
 injectors do not count their presses down a second time: an injected `press` of three frames
-is still three real ticks long.
+is still three real ticks long. A controller feels a rumble once, for as long as it was asked for.
 
 **Physics-free scenes only, in this phase.** Jolt and Box2D keep their state on their own
 heaps, and a `Cloth` its side table; a scene carrying a `RigidBody`, `Collider`, `CharacterBody`,
@@ -728,8 +781,8 @@ may only come down.
 
 | Door | What |
 | --- | --- |
-| `zigame net host <dir> [--port N] [--ws-port N] [--model lockstep\|rollback\|state_sync] [--players N] [--delay N] [--headless] [--seconds N]` | host a match on this machine: binds UDP `--port` (4242; 0 for any free one, the address is printed) and, with `--ws-port`, takes WebSocket joiners there too (a browser page; [below](#the-browser-transport)), the window (or `--headless`) waits until `--players` (2) have joined, then the game runs. The person's command: it opens a socket (docs/PRIVACY.md) |
-| `zigame net join <dir> <host:port\|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]` | join one — the same project; it plays the host's model, which the welcome names (`--model` names one, and a host on another refuses the join, ["Sessions"](#sessions)); in lockstep the host's `--delay` is the match's (a joiner's is not used); `--bot` presses a seeded random walk instead of the keys ("A dedicated server") |
+| `zigame net host <dir> [--port N] [--ws-port N] [--model lockstep\|rollback\|state_sync] [--players N] [--delay N] [--headless] [--seconds N]` | host a match on this machine: binds UDP `--port` (4242; 0 for any free one), prints what the others type to join (this machine's own address and the port) and, with `--ws-port`, takes WebSocket joiners there too (a browser page; [below](#the-browser-transport)), the window (or `--headless`) waits until `--players` (2) have joined, then the game runs. The person's command: it opens a socket (docs/PRIVACY.md) |
+| `zigame net join <dir> <host:port\|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]` | join one, by the host's address and its port (one without a port is refused) — the same project; it plays the host's model, which the welcome names (`--model` names one, and a host on another refuses the join, ["Sessions"](#sessions)); in lockstep the host's `--delay` is the match's (a joiner's is not used); `--bot` presses a seeded random walk instead of the keys ("A dedicated server") |
 | `zigame serve <dir> [--port N] [--bind ADDR] [--max-players N] [--seconds N]` | a dedicated server: state sync with no player of its own, headless, up to 16 joiners who come and go ("A dedicated server", below). The person's command: it opens a socket |
 | `net_status` (tool), `/net_status` | the live match: role, model (empty on a joiner until the host's welcome names it), address (and `ws_address`, the `ws://` address a page joins, on a host with `--ws-port`; empty otherwise), players with their round trips and `transport` (`udp`, `ws`, or `sim` in the harness), the tick, the delay, rollbacks / re-simulated ticks or stalls, bytes each way, a desync tick, and the last thing that happened; in state sync a client's corrections (max, mean cm) and interpolation delay and the snapshots sent or received; `NotSupported` with none |
 | the **network pill** in the preview's status strip (tag `net-pill`) | `net: 2/2 · 306 ms · 12 rb` while a match is live on the editor's session (`waiting 1/2` before it starts, red once a peer left); a state-sync client shows its largest correction (`· 2.1 cm`), the host its clients' late inputs (`· 0 late`) |
@@ -818,6 +871,9 @@ too: the same sessions, channels and sync models run over it unchanged.
   holding the host up — the session's resends and timeouts cover it as they cover loss.
   Pings are answered; a close is echoed. Any page's `Origin` is accepted: the game id in
   every packet is what refuses another game.
+- **A host that stops says so** (1001): what is queued for its joiners has half a second to go
+  out, then the host ends every connection itself, one that has said nothing since it connected
+  too, so no joiner can keep the host from stopping.
 - **A native joiner**: `zigame net join <dir> ws://host:port` (`Ws.connect`; the ops layer's
   `net_ops.join` takes the same text). A host's peer over WebSocket shows as `ws://<address>:<port>` in
   `net_status`, with `transport` `ws`, a UDP one as `<address>:<port>` with `udp`; the host's
@@ -844,7 +900,7 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
 
 - **`zigame.net.*` (and read-only `net.*` in the console / watches):** scripts query
   `is_networked()`, `is_host()`, `role()` (`"offline"` / `"host"` / `"client"`), `model()` (nil on a
-  joiner until the host's welcome names it),
+  joiner until the host's welcome names it), `state()` and `note()` ("A game's own menus", below),
   `local_slot()`, `peer_count()`, `rtt()`, and `players()` (`{ { peer, slot, rtt_ms }, ... }`).
   Write-mode scripts can also start or stop sessions via `host(port [, { model, players, max_players }])`,
   `join(address [, { model }])` (no `model`: the host's, "Sessions"), and `leave()` (asked from inside the match's own tick — `on_update`,
@@ -871,9 +927,13 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
   - `CharacterBody` owned players are measured and smoothly reconciled via `PhysicsWorld.shiftBody`
     alongside `RigidBody` players.
   - `Variables.number` and an `AnimationStates` parameter step discretely rather than
-    float-interpolating, and `Animator.time` (an `AnimationLayers` row's, an `AnimationStates`
-    row's time and fade) avoids backwards wrap interpolation; `root_motion` of either is
-    suppressed on `.proxy` entities.
+    float-interpolating, and an animation's clock (`Animator.time`, an `AnimationLayers` row's,
+    an `AnimationStates` row's time and fade) is drawn between two snapshots only the way it
+    runs: backwards for a clip with a `speed` below 0, never for one that started again;
+    `root_motion` of either is suppressed on `.proxy` entities.
+  - A looping clip's clock runs on for ever, past the hour `Animator.time` holds, and below 0
+    when it plays backwards: what is sent is the same moment of the clip inside the field's
+    range (`Animator.keptTime`).
   - **Late join & drop-in/out:** hosts started with `max_players > expected_players` admit late
     joiners after match start (`StateSync.Host.addLatePeer`), sending all dynamically spawned
     replicated entities in parent-before-child order, and continue running if a client leaves.
@@ -891,6 +951,68 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
 - **LAN beacon encoding (`src/net/lan_discovery.zig`):** compact `ZGL1` beacon encode/decode and
   TTL-pruned `LobbyTable` for local server browsers; it lists at most 64 games
   (`max_lobby_entries`: beacons are anyone's UDP, so a flood of made-up hosts stops there).
+
+### A game's own menus
+
+A game that hosts or joins from its own menu has a player waiting in front of it, and zigame draws no
+screen for that: the browser page and the editor say how a match stands, a packaged game says what its
+own screens say. Two calls tell a script:
+
+| `zigame.net.state()` | when |
+| --- | --- |
+| `"offline"` | there is no match |
+| `"joining"` | the host has not answered |
+| `"waiting"` | hosting, or in, and the match has not started |
+| `"playing"` | the match runs |
+| `"refused"` | the host turned this copy away |
+| `"stopped"` | the match is over: a player left, or the host did |
+
+`zigame.net.note()` is the match's last words, written for a player to read: who joined or left, that
+nobody answers, or which side has to update the game ("Two versions that meet"). It is `nil` when there
+are none.
+
+**While a match the game opened doesn't run, the world waits and the menus go on**, as behind a screen
+that pauses it: the screens answer, and the scripts with `runs_while_paused` run. A game finished on
+1.0.0 stands still as it did then, until you turn `online_menus` on (docs/PROJECT_FORMAT.md →
+"Behaviour"). A match that a command or a page opened always holds the whole game until it runs.
+
+What the game has to do itself is one script with `runs_while_paused` on its menu:
+
+```lua
+function on_update(self, dt)
+  local state = zigame.net.state()
+  if state == "playing" then
+    zigame.ui.hide("title")
+  elseif state ~= "offline" then
+    zigame.ui.set_text("status", zigame.net.note() or "Waiting for the other player")
+  end
+  if state == "refused" or state == "stopped" then zigame.net.leave() end
+end
+```
+
+- **Take the menu away on `"playing"`**, which every side reads first on the match's first tick. Taken
+  away while it waits, it can go a tick earlier on one side than on the other, and the two worlds differ.
+- **Leave a match that was refused or is over**: until then `host` and `join` answer false. They may
+  follow `leave()` in the same frame, for a "Try again" button.
+
+### A menu in a match
+
+**A menu somebody opens is theirs alone**, in every model: the scene's pause screen, a screen a button
+shows, and the engine's `controls` and `accessibility`. The match goes on behind it, on that machine as
+on the others, whatever its `pauses_world` says. What is pressed in it is not sent, so their player
+stands still, and a key that was down when it closed is no press until it is let go. A rollback that
+plays old ticks again does not press anything in it twice.
+
+A screen **the game** shows (`zigame.ui.show` in a script, a `show_screen` row on a trigger) is part of
+the match: it comes up on every machine in the same tick, and one with `pauses_world` stops them all.
+One that a person has open already becomes everybody's then. So open a person's own menu with the pause
+key or a button's row, not from a script. And take down from the script what the script shows
+(`zigame.ui.hide`): a person who closes it closes it on their machine alone, and that puts the match
+out of sync.
+
+`zigame.ui.shown` and the `screen_shown` event speak of the machine they run on, and a button's rows
+act on that one alone. In lockstep and rollback nothing in the world may depend on them: a button whose
+row is `load_scene` or `set_field` puts the match out of sync.
 
 ## Procedural worlds over the network
 
@@ -917,8 +1039,9 @@ lockstep co-op, and the end-to-end test (`src/crowd/gate25c_tests.zig`) plays it
 at 150 ms / 20 ms jitter / 5 % loss — scripted play from both players and `net_simulate`'s
 random walk — in sync for a simulated minute (ten under `ZIGAME_NET_LONG=1`). Its lockstep runs
 at 30 Hz (`net.tick_rate`, as its crowd steps), and four players average about 3.5 KB/s a peer
-("Bandwidth" above). Nothing on its
-screens pauses or captures input: a menu that froze one machine's world would freeze the match.
+("Bandwidth" above). Its title and
+its HUD neither pause nor capture input: the game shows them, so they would stop everybody. The menu
+on Esc is its player's own ("A menu in a match" above).
 Rollback refuses it (its walls are colliders); a crowd's rows are in no rollback save yet.
 
 ## A dedicated server
@@ -931,7 +1054,7 @@ connected; players join late and leave whenever they like.
 
 It is the person's command. It binds UDP `--port` (4242; 0 for any free one) on `--bind`
 (every interface, `0.0.0.0`, unless told otherwise; the tests and the soak bind `127.0.0.1`)
-and prints what to type to join (`zigame net join <dir> <address>`, no model: a joiner plays the
+and prints what to type to join (`zigame net join <dir> <address>:<port>`, no model: a joiner plays the
 server's; bound to
 every interface it says so and leaves this machine's address to the person). Like
 hosting, it is never an MCP tool; `net_status` reads it.
@@ -980,7 +1103,7 @@ stops.
   tick time: `tick_p50_us` and `tick_p99_us` over its last 3,600 ticks (a minute) and
   `tick_max_us`, the longest since it started. `zigame serve` prints the same as a line every
   ten seconds, and once at the end (`server done: …`).
-- **Bots.** `zigame net join <dir> <address> --headless --bot [--seed N]`
+- **Bots.** `zigame net join <dir> <address>:<port> --headless --bot [--seed N]`
   joins as a player whose hands are a seeded random walk over the input map (`net/bot.zig`),
   over UDP (`<address>` is `ip:port`) or WebSocket (`ws://ip:port`, a server with `--ws-port`).
   It is the same walk `net simulate`'s peers press, and the same seed presses the same

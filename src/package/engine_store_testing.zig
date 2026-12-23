@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const runtimes = @import("runtimes.zig");
 const store_mod = @import("engine_store.zig");
 const list_mod = @import("engine_store_list.zig");
+const pins_mod = @import("engine_store_pins.zig");
 const testing = @import("update_engine_testing.zig");
 
 const allocator = std.testing.allocator;
@@ -78,8 +79,10 @@ pub fn listOf(arena: std.mem.Allocator, versions: []const []const u8, seed: u8, 
 /// A network with the fake releases behind it: the list at its URL, and each
 /// release's program at its own.
 pub const FakeNet = struct {
-    /// What the list's URL serves; "" is a 404.
+    /// What the newest release serves as the list; "" is a 404.
     list: []const u8 = "",
+    /// What the pre-release channel's release serves as the list.
+    channel_list: []const u8 = "",
     /// Fail every request, as a machine with no network does.
     offline: bool = false,
     /// Serve these bytes for every program instead of the release's own.
@@ -87,25 +90,32 @@ pub const FakeNet = struct {
     /// Wait before the program's last byte until this is true.
     go_on: ?*std.atomic.Value(bool) = null,
     asked: std.ArrayList([]u8) = .empty,
+    /// How long each of `asked` was given.
+    limits: std.ArrayList(update.Limits) = .empty,
 
     const update = @import("update.zig");
 
     pub fn fetcher(self: *FakeNet) update.Fetcher {
-        return .{ .context = self, .vtable = &.{ .fetch = fetch } };
+        return .{ .context = self, .vtable = &.{ .fetch = fetch, .fetchWithin = fetchWithin } };
     }
 
     fn fetch(context: *anyopaque, url: []const u8, sink: *std.Io.Writer) update.FetchError!void {
+        return fetchWithin(context, url, sink, .{});
+    }
+
+    fn fetchWithin(context: *anyopaque, url: []const u8, sink: *std.Io.Writer, limits: update.Limits) update.FetchError!void {
         const self: *FakeNet = @ptrCast(@alignCast(context));
         {
             const copy = allocator.dupe(u8, url) catch return error.OutOfMemory;
             errdefer allocator.free(copy);
+            self.limits.append(allocator, limits) catch return error.OutOfMemory;
             self.asked.append(allocator, copy) catch return error.OutOfMemory;
         }
         if (self.offline) return error.FetchFailed;
-        if (std.mem.eql(u8, url, list_mod.latest_url)) {
-            if (self.list.len == 0) return error.FetchFailed;
-            return sink.writeAll(self.list) catch error.WriteFailed;
-        }
+        for (list_mod.places, [_][]const u8{ self.list, self.channel_list }) |place, list| if (std.mem.eql(u8, url, place)) {
+            if (list.len == 0) return error.FetchFailed;
+            return sink.writeAll(list) catch error.WriteFailed;
+        };
         const start = "https://example.invalid/v";
         if (!std.mem.startsWith(u8, url, start) or !std.mem.endsWith(u8, url, "/zigame")) return error.FetchFailed;
         const version = url[start.len .. url.len - "/zigame".len];
@@ -124,8 +134,17 @@ pub const FakeNet = struct {
     pub fn deinit(self: *FakeNet) void {
         for (self.asked.items) |url| allocator.free(url);
         self.asked.deinit(allocator);
+        self.limits.deinit(allocator);
     }
 };
+
+/// 1.0.1 runs 1.0.0's projects on `for_target`, but on a CPU with "fast_math".
+pub fn standInOn(comptime for_target: runtimes.Target) []const pins_mod.StandIn {
+    return &.{.{ .version = "1.0.0", .target = for_target, .by = "1.0.1", .needs = &.{ "fast_math", "wide" } }};
+}
+/// What a CPU says of itself, with what `standInOn`'s 1.0.0 needs and without.
+pub const new_cpu = "fpu fast_math sse wide";
+pub const old_cpu = "fpu sse wider fast_math2 wide";
 
 /// A store in a temp folder that knows 1.0.0 by its pin, and what it fetches from.
 pub const Fixture = struct {
@@ -133,6 +152,8 @@ pub const Fixture = struct {
     arena: std.heap.ArenaAllocator,
     public: @import("manifest_sign.zig").PublicText = undefined,
     pins: [1][]const u8 = undefined,
+    /// After `standIn`: 1.0.0's pin and 1.0.1's.
+    both: ?[2][]const u8 = null,
     dir: []const u8 = undefined,
     net: FakeNet = .{},
 
@@ -153,8 +174,25 @@ pub const Fixture = struct {
         self.sandbox.deinit();
     }
 
+    /// From here on 1.0.1 is released too, and runs 1.0.0's projects.
+    pub fn standIn(self: *Fixture) !void {
+        const program = try programOf("1.0.1", target);
+        defer allocator.free(program);
+        self.both = .{ self.pins[0], try pinFor(self.arena.allocator(), "1.0.1", target, program) };
+    }
+
+    /// On a CPU 1.0.0 does not start on, once 1.0.1 stands in for it.
     pub fn store(self: *Fixture) store_mod.Store {
-        return .{ .allocator = allocator, .io = io, .dir = self.dir, .public_key = &self.public, .pins = &self.pins, .target = target };
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .dir = self.dir,
+            .public_key = &self.public,
+            .pins = if (self.both) |*both| both else &self.pins,
+            .stand_ins = if (self.both == null) &.{} else comptime standInOn(target),
+            .target = target,
+            .cpu = old_cpu,
+        };
     }
 
     pub fn fetch(self: *Fixture, version: []const u8) !store_mod.Fetched {

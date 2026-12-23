@@ -28,6 +28,7 @@ const registry_mod = @import("../ecs/component_registry.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const serialization = @import("../scene/serialization.zig");
 const event_bus = @import("../components/event_bus.zig");
+const parts = @import("../harness/parts.zig");
 const log = @import("../util/log.zig").scoped(.native);
 
 pub const sdk = @import("sdk.zig");
@@ -475,9 +476,12 @@ pub const Native = struct {
         };
         for (declared.systems) |system| {
             self.pending = false;
+            const began = if (context.timing) |timing| timing.begin(true) else null;
             // A failure reported with no guard to jump back to (the browser
             // build has none) still faults the module: `pending` says so.
-            if (guard.call(system.run, &raw) and !self.pending) continue;
+            const done = guard.call(system.run, &raw) and !self.pending;
+            if (context.timing) |timing| timing.end(.native, system.name, began);
+            if (done) continue;
             var fault = if (self.pending) self.pending_fault else Fault{};
             if (!self.pending) {
                 const unexplained = "the system stopped without saying why";
@@ -566,6 +570,8 @@ pub const TickContext = struct {
     frame: u64,
     dt: f32,
     time: f64,
+    /// Where each system's time goes (docs/TESTING.md → "Why is it slow?").
+    timing: ?parts.Timing = null,
 };
 
 /// The world a system call reaches through `WorldApi` (`sdk.RawContext.world`).

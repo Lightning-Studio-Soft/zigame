@@ -129,6 +129,11 @@ fn runWebp(allocator: Allocator, input: []const u8) anyerror!void {
     defer run.arena.deinit();
     const picture = webp_mod.decode(run.arena.allocator(), &run.budget, input) catch |err| return run.refused(err);
     try expectWhole(picture.width, picture.height, picture.pixels.len, input);
+    // The box around a picture may say its size too.
+    if (input.len < 30 or !std.mem.eql(u8, input[12..16], "VP8X")) return;
+    const width = @as(u32, std.mem.readInt(u24, input[24..27], .little)) + 1;
+    const height = @as(u32, std.mem.readInt(u24, input[27..30], .little)) + 1;
+    if (width != picture.width or height != picture.height) return common.oracleRefused("webp: the picture is not the size its canvas says", input, error.WrongSize);
 }
 
 fn expectWhole(width: u32, height: u32, pixels: usize, input: []const u8) error{FuzzOracle}!void {

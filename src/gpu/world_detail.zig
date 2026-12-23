@@ -5,7 +5,7 @@
 //!
 //! The choice is `detail_choice.zig`'s. A picture read back (a screenshot, a
 //! golden, a thumbnail) always draws the full mesh, so none depends on the
-//! frames before it.
+//! frames before it; a view of the detail levels chooses them afresh.
 const std = @import("std");
 const wgpu = @import("wgpu");
 const cooker = @import("../assets/cooker.zig");
@@ -28,6 +28,9 @@ pub const Detail = struct {
     choices: detail_choice.Choices = .{},
     /// This frame's camera; null draws every mesh in full.
     view: ?detail_choice.View = null,
+    /// How many pixels tall the picture is seen, for a choice made apart from
+    /// `view` (a `Terrain` on a height map).
+    height: u32 = 0,
 };
 
 /// One or two meshes to draw in a primitive's place.
@@ -56,13 +59,16 @@ pub const Use = enum {
     packaged,
     /// The same with everything made before the first frame, to be measured.
     measured,
+    /// Detail levels as the game draws them, and every texel: a picture of
+    /// what the frame costs (`frame_view_reading.zig`).
+    viewed,
 };
 
 /// Draw for `use` from now on. What was loaded for another loads again.
 pub fn setAssetUse(self: *WorldRenderer, use: Use) void {
     const levels = use != .still;
     const blocks = wgpu.wgpuDeviceHasFeature(self.device, wgpu.WGPUFeatureName_TextureCompressionBC) != 0;
-    const textures: texture_cook.Mode = if (use == .still or !blocks)
+    const textures: texture_cook.Mode = if (use == .still or use == .viewed or !blocks)
         .exact
     else if (use == .measured and cooker.worthwhile) .cook else .kept;
     self.assets.cooks = use == .live and cooker.worthwhile;
@@ -76,7 +82,8 @@ pub fn setAssetUse(self: *WorldRenderer, use: Use) void {
 
 pub fn beginDetail(self: *WorldRenderer, view_proj: math.Mat, eye: math.Vec, height: u32) void {
     self.detail.view = null;
-    if (!self.detail.on or self.readback or self.capturing) return;
+    self.detail.height = height;
+    if (!self.detail.on or self.capturing or (self.readback and !self.views.needsLevels())) return;
     self.detail.choices.begin();
     self.detail.view = .of(.{ view_proj[0], view_proj[1], view_proj[2], view_proj[3] }, .{ eye[0], eye[1], eye[2] }, height);
 }
@@ -86,9 +93,12 @@ pub fn beginDetail(self: *WorldRenderer, view_proj: math.Mat, eye: math.Vec, hei
 /// full mesh; so is one the occluder fade is drawing through.
 pub fn partsOf(self: *WorldRenderer, entity: Entity, index: usize, mesh: *const forward.MeshBuffer, bounds: ?culling.Box, model: math.Mat, fade: f32) !Parts {
     const full = Parts{ .meshes = .{ mesh.*, mesh.* }, .fades = .{ fade, 0 } };
-    if (mesh.level_count == 0) return full;
+    if (mesh.level_count == 0 or self.kept.recorder != null) return full;
     const view = self.detail.view orelse return full;
     const box = bounds orelse return full;
+    // A mesh that is kept is chosen with the others (`Kept.chooseLevels`),
+    // drawn anew this frame or not.
+    if (self.kept.ready) if (self.kept.table.shownLevel(entity, @intCast(index))) |shown| return partsFor(mesh, shown, fade);
     var errors: [forward.most_levels]f32 = undefined;
     for (mesh.levels[0..mesh.level_count], errors[0..mesh.level_count]) |level, *slot| slot.* = level.err;
 
@@ -99,7 +109,10 @@ pub fn partsOf(self: *WorldRenderer, entity: Entity, index: usize, mesh: *const 
     for (0..3) |axis| scale = @max(scale, math.length3(model[axis])[0]);
     const middle = placed.center();
     const allowed = view.allowed(.{ middle[0], middle[1], middle[2] }, @sqrt(radius), scale, pixels);
-    const shown = try self.detail.choices.show(self.allocator, .{ .entity = @intCast(entity), .primitive = @intCast(index) }, errors[0..mesh.level_count], allowed);
+    return partsFor(mesh, try self.detail.choices.show(self.allocator, .{ .entity = @intCast(entity), .primitive = @intCast(index) }, errors[0..mesh.level_count], allowed), fade);
+}
+
+fn partsFor(mesh: *const forward.MeshBuffer, shown: detail_choice.Shown, fade: f32) Parts {
     const leaving = if (fade > 0) null else shown.leaving;
     var parts = Parts{ .meshes = .{ atLevel(mesh, shown.level), mesh.* }, .fades = .{ fade, 0 } };
     if (leaving) |level| {

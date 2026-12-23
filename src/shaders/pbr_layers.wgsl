@@ -62,13 +62,13 @@ fn code_uv(in: VertexOut, code: u32) -> vec2<f32> {
 
 /// Map `code` of the numbers, white without one. In uniform control flow.
 fn number_map(in: VertexOut, code: u32) -> vec4<f32> {
-    let texel = textureSample(layer_numbers, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u));
+    let texel = textureSampleBias(layer_numbers, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u), scene.mip_bias);
     return select(vec4<f32>(1.0), texel, code != 0u);
 }
 
 /// Map `code` of the colours, white without one. In uniform control flow.
 fn color_map(in: VertexOut, code: u32) -> vec3<f32> {
-    let texel = textureSample(layer_colors, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u));
+    let texel = textureSampleBias(layer_colors, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u), scene.mip_bias);
     return select(vec3<f32>(1.0), texel.rgb, code != 0u);
 }
 
@@ -483,7 +483,7 @@ fn fs_layers(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(
     if (shaded.fog > 0.0) {
         color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(pow(saturate(aces_filmic(color)), vec3<f32>(1.0 / 2.2)), shaded.alpha);
+    return vec4<f32>(pow(saturate(aces_filmic(air_over(color, in.world_position))), vec3<f32>(1.0 / 2.2)), shaded.alpha);
 }
 
 @fragment
@@ -493,8 +493,9 @@ fn fs_layers_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade_layers(surf);
+    var color = shaded.color;
     if (shaded.fog > 0.0) {
-        return vec4<f32>(mix(shaded.color, env.fog_color.rgb, shaded.fog), shaded.alpha);
+        color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(shaded.color, shaded.alpha);
+    return vec4<f32>(air_over(color, in.world_position), shaded.alpha);
 }

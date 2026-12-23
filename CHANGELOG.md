@@ -21,6 +21,44 @@ commits; the next release lists the commits since that tag.
 
 ## [Unreleased]
 
+### Added
+
+#### The editor and the agent
+
+- **A tour that shows what zigame can do:** six bubbles on the first launch, then four short chapters: `/tour making`, `playing`, `agent` and `sharing`. Each step opens the real sheet or settings page and points at the real control. Nothing starts by itself.
+- **What zigame can do, in one list:** `/features`, or the help button in the status strip, has every feature by area with a search, what it needs, and whether this computer has that. **Show me** points at it in the window, **Try it** puts a sentence for it in the chat box, and the agent's answers link to the same places.
+- **Tips, each once:** one line over the chat box when zigame can do more for what you are doing, such as a model from your own picture with Tripo. Settings → Appearance → **Tips** turns them off.
+- **What is new, after an update:** a card in the chat names the best of it, once.
+
+### Changed
+
+#### The editor and the agent
+
+- **What each agent needs, as its maker has it today:** the setup screen, `/help` and the agent say that Codex works with a free ChatGPT account, within small limits, that Claude Code needs a paid plan or an API key, and that Google closed Gemini CLI to personal accounts in June 2026: it needs a paid Gemini API key or a company's licence, and the chat says where the key goes.
+- **What a feature needs, said before you rely on it:** `/help`, `zigame features` and the agent say which features need an agent or git, that there is no Undo without git, which Blender they found and for which system a certificate is; an ffmpeg that does not start no longer counts as here.
+- **Answers to more questions:** `/help`, `zigame features` and the agent now say what to do when zigame itself does not start, shows a black picture or is refused by Windows or a Mac, how to remove it and what stays, whether it is safe for children, how a class hands its games in, whether a game is 3D or 2D, what an agent is, how big a game is to download, and how to get a hero who walks and jumps. "Can I make a game like …" gets an answer too, whatever name follows. "It does not work" is answered with how to find out what is wrong; before it got a list of everything zigame can do.
+- **The setup screen in plain words:** it says what an agent is, and that it asks in the chat before it does what you have not allowed.
+- **A mistyped command line** is answered with what is wrong and how that command is written; before the whole help came after it, hundreds of lines, and the reason had scrolled away.
+- **`/help` guesses less:** a real word ("stream", "plane", "crouch") is no longer read as another one, and an answer with words for less than half of a question is called the nearest.
+- **Settings and the sound sheet in a small window:** they keep room for their settings and buttons, a page opened at one setting shows that setting, and a narrow column no longer breaks a word in the middle.
+- **The delete key of a Mac** deletes the selection in the picture; before it took fn as well.
+
+#### Multiplayer
+
+- **Joining a match by its address:** `zigame net host` prints what the others type, this machine's own address and the port, and `zigame net join` refuses an address without its port and says which one it is; before it failed and did not say why.
+
+#### Publishing and platforms
+
+- **The publish sheet in a small window:** all of it scrolls, and no label or button is cut; before, a few pixels were left for the form.
+- **A game nobody signed, as Windows treats it today:** the publish sheet says that every new version of it starts again from nothing, and that a Windows 11 PC with Smart App Control on refuses it, while a signed one runs. A browser that cannot run a web game names the ones that can, Safari 26 among them.
+
+### Fixed
+
+#### The editor and the agent
+
+- A message that was not sent, because there is no agent yet or it stopped, stays in the chat box, and the chat says why.
+- A long search after `/input`, `/assets` or `/history` no longer stops the editor when its field ends inside a letter, such as é.
+
 ## [1.1.0-rc.3] - 2026-12-22
 
 The editor again: settings you can find, a picture of every checkpoint, a Record that ends with a
@@ -102,6 +140,27 @@ running on zigame 1.0.0 until you upgrade it.
 - The edit trail credits each file to the right side, you or the agent. <!-- 5d0b370 -->
 - A save made after a load reads back the same: a load matches a saved entity only by its own key. <!-- 8b7aa56 -->
 - An entity at a far id costs memory for its own page, not for every id below it. <!-- 7689e6a -->
+
+## [1.0.2] - 2026-12-23
+
+### Fixed
+
+- **"Delete unused" keeps the files your game uses:** `/assets` → Delete unused, and `zigame asset rm`, called a file unused when only a screen, a theme, a moveset, a state graph, a table in `data/`, a package or native code named it, or when a script puts its name together from parts, and deleted it. A file stays now when its name is anywhere in the project's files, when a script can put its name together, and when it is a Blender file, or the licence or README of files that are there. A name that is made in a way zigame can't follow is still called unused, so look through the list before you delete.
+- **"Delete unused" saves a version first:** it saved one only afterwards, so a file that was in no version yet was gone for good. Undo brings the files back now, and a file that no version holds, because `.gitignore` leaves it out, stays where it is. What 1.0.0 or 1.0.1 deleted is in the project's history when a version was saved while the file was there.
+- **A game that is a folder takes its updates:** one built with `--update` and without `--single-file` refused every new version, because of the licences beside it. If your players have the game as one file, go on building with `--single-file`: a copy made with 1.0.0 or 1.0.1 takes a folder too, and its `game/` replaces anything else of that name beside the copy.
+- **An update may take as long as it needs to download:** a game gave up after three seconds, however large the file was. It gives up now when nothing comes for 30 seconds, and has to stay open until the download is done. Copies of a game that you built with 1.0.0 or 1.0.1 still have the three seconds, for their next version too.
+- **An update that is stopped half-way is finished at the next start:** on Windows, a game that is a folder and was started a second time during its update got the new launcher and kept the old game. And a version that can't be put in place yet is no longer downloaded again at every start.
+- **The start that puts an update in place plays the new version with its own engine:** the old engine went on until the start after it. In copies of a game that you built with 1.0.0 or 1.0.1 it still does, for their next version.
+- **A Mac app no longer tries to update itself:** one made with `--mac-app` and `--update` would now have put the new version into the app, which ends its signature. A new version of an app is a new download, as `/publish` always made it. An app made with 1.0.0 or 1.0.1 still puts your next version into itself.
+- **`zigame.require` takes the longest name it allows:** a module's name of 117 to 120 letters wrote past the end of a buffer.
+- **A model reads only files in its own folder:** a file name encoded twice (`%252e%252e/x`) passed the check and opened a file one folder up.
+
+## [1.0.1] - 2026-12-22
+
+### Fixed
+
+- **zigame and the games it packages start on any 64-bit Linux PC:** the 1.0.0 Linux downloads were built for a CPU with AVX-512 and stopped at once with "illegal instruction" on the many PCs without it. A Linux game packaged with 1.0.0 has the same fault: build it again with 1.0.1. The 1.0.0 Mac download was built for an M5 and stopped the same way on every older Mac, and so does a Mac game packaged with it. Windows and browser builds never had it.
+- **zigame no longer closes on a Windows PC whose graphics driver has no Vulkan:** there it draws with Direct3D 12, whose compiler refused a shader, and the first 3D scene ended the program. Nothing looks different.
 
 ## [1.0.0] - 2026-12-15
 
@@ -286,4 +345,6 @@ by area.
 [1.1.0-rc.3]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.2...v1.1.0-rc.3
 [1.1.0-rc.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.1.0-rc.1
+[1.0.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.0

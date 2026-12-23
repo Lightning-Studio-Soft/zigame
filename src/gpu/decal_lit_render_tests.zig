@@ -7,6 +7,7 @@
 const std = @import("std");
 const surface_render = @import("surface_render_tests.zig");
 const world_renderer = @import("world_renderer.zig");
+const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const Entity = @import("../ecs/world.zig").Entity;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
@@ -158,7 +159,7 @@ test "lit decal: it is what a sheet of its material would be, lying there, in ev
     flat.setMesh("plane");
     flat.setMaterial("#ffffff");
 
-    const Setting = enum { sun, lamp, own_shade, sky, probe, graded };
+    const Setting = enum { sun, lamp, own_shade, sky, probe, atlas, air, graded };
     // Each with all that was there before it.
     for (std.enums.values(Setting)) |setting| {
         switch (setting) {
@@ -183,6 +184,12 @@ test "lit decal: it is what a sheet of its material would be, lying there, in ev
                 try slab.world.setComponent(probe, Transform, .{ .position = math.vec3(0, 0.5, 0) });
                 try slab.world.setComponent(probe, components.ReflectionProbe, .{ .size = .{ 2.2, 2.2, 2.2, 0 }, .resolution = 64 });
             },
+            .atlas, .air => {
+                const weather = slab.world.getComponentMut(slab.world.entitiesWith(components.Environment)[0], components.Environment).?;
+                if (setting == .atlas) weather.shadow_lights = 8;
+                if (setting == .air) weather.air = true;
+                weather.air_density = 0.1;
+            },
             .graded => {
                 const eye = try slab.world.createNamedEntity("Camera");
                 try slab.world.setComponent(eye, components.CameraComponent, .{ .active = true });
@@ -197,10 +204,14 @@ test "lit decal: it is what a sheet of its material would be, lying there, in ev
         for ([_]EntityCamera{ overhead, oblique, low }, [_][]const u8{ "overhead", "oblique", "low" }) |camera, view| {
             slab.world.getComponentMut(decal, Decal).?.color[3] = 0;
             try slab.world.setComponent(sheet, components.MeshRenderer, flat);
+            // Both with maps of their own: what the lamps' were for the last
+            // picture has a hand in how large they are.
+            slab.renderer.shadow_maps.forget();
             const paper = try slab.draw(camera);
             defer paper.deinit();
             slab.world.getComponentMut(decal, Decal).?.color[3] = 1;
             slab.world.removeComponent(sheet, components.MeshRenderer);
+            slab.renderer.shadow_maps.forget();
             const marked = try slab.draw(camera);
             defer marked.deinit();
             const off = apart(marked, paper, &camera, 0.46, 0);
@@ -347,6 +358,96 @@ test "decal: one for its parent lies on it and on what hangs under it, and on no
         try expect(redder(spared, clean, on_cart) > 90 and redder(spared, clean, on_floor) > 90);
         slab.world.getComponentMut(stranger, components.MeshRenderer).?.receive_decals = true;
     }
+}
+
+test "decal: one for its parent lies on the nearest thing over it that has a mesh" {
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try bareFloor(&slab, .{ .base_color = .{ 0.4, 0.4, 0.4, 1 }, .roughness = 1 });
+    const arm = try cube(&slab, "Arm", 0.4, math.vec3(-0.5, 0.2, 0));
+    const lamp = try cube(&slab, "Lamp", 0.3, math.vec3(0.5, 0.15, 0));
+    const on_arm = [3]f32{ -0.5, 0.4, 0 };
+    const on_lamp = [3]f32{ 0.5, 0.3, 0 };
+    const on_floor = [3]f32{ 0, 0, 0.5 };
+    const clean = try slab.draw(overhead);
+    defer clean.deinit();
+
+    // A badge on a holder on a holder on the arm; neither has a mesh.
+    const outer = try slab.world.createNamedEntity("Outer");
+    const inner = try slab.world.createNamedEntity("Inner");
+    try slab.world.setComponent(outer, Transform, .ident);
+    try slab.world.setComponent(inner, Transform, .ident);
+    try slab.world.setParent(outer, arm);
+    try slab.world.setParent(inner, outer);
+    const badge = try put(&slab, "Badge", .ident, .{ .size = .{ 6, 6, 6, 0 }, .color = .{ 1, 0, 0, 1 }, .normal_fade = 0, .only_parent = true }, null);
+    try slab.world.setParent(badge, inner);
+    const held = try slab.draw(overhead);
+    defer held.deinit();
+    std.debug.print("decal: under a holder on the arm: {d:.0} redder on that, {d:.0} on the lamp, {d:.0} on the floor\n", .{ redder(held, clean, on_arm), redder(held, clean, on_lamp), redder(held, clean, on_floor) });
+    try expect(redder(held, clean, on_arm) > 90);
+    try expect(@abs(redder(held, clean, on_lamp)) < 1 and @abs(redder(held, clean, on_floor)) < 1);
+
+    // A holder with meshes under it is what it lies on, both of them.
+    const pair = try slab.world.createNamedEntity("Pair");
+    try slab.world.setComponent(pair, Transform, .ident);
+    try slab.world.setParent(arm, pair);
+    try slab.world.setParent(lamp, pair);
+    try slab.world.setParent(badge, pair);
+    try slab.world.setComponent(badge, Transform, .{ .scale = math.vec3(1, 1, 1) });
+    const shared = try slab.draw(overhead);
+    defer shared.deinit();
+    try expect(redder(shared, clean, on_arm) > 90 and redder(shared, clean, on_lamp) > 90);
+    try expect(@abs(redder(shared, clean, on_floor)) < 1);
+}
+
+test "decal: a mesh that takes none has none with a shader of the game's own either" {
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try bareFloor(&slab, .{ .base_color = .{ 0.4, 0.4, 0.4, 1 }, .roughness = 1 });
+    try slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/own.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> {\n    return vec4<f32>(pbr_lighting(in).rgb, in.alpha);\n}\n" });
+    slab.renderer.assets.clear();
+    const crate = try cube(&slab, "Crate", 0.4, math.vec3(0.3, 0.2, 0));
+    slab.world.getComponentMut(crate, Material).?.setShader("assets/own.wgsl");
+    const on_crate = [3]f32{ 0.3, 0.4, 0 };
+    const clean = try slab.draw(overhead);
+    defer clean.deinit();
+    _ = try put(&slab, "Red", .ident, .{ .size = .{ 2, 2, 2, 0 }, .color = .{ 1, 0, 0, 1 }, .normal_fade = 0 }, null);
+    for ([_]bool{ true, false }) |takes| {
+        slab.world.getComponentMut(crate, components.MeshRenderer).?.receive_decals = takes;
+        const marked = try slab.draw(overhead);
+        defer marked.deinit();
+        std.debug.print("decal: a crate with a shader of its own, taking them {}, is {d:.0} redder under one\n", .{ takes, redder(marked, clean, on_crate) });
+        try expect(if (takes) redder(marked, clean, on_crate) > 90 else @abs(redder(marked, clean, on_crate)) < 1);
+        try expect(redder(marked, clean, .{ -0.5, 0, 0.5 }) > 90);
+    }
+}
+
+test "decal: a mesh lies in shadow however many others have decals of their own" {
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try bareFloor(&slab, .{ .base_color = .{ 0.4, 0.4, 0.4, 1 }, .roughness = 1 });
+    // A roof over the camera: all that is seen is in its shadow.
+    const roof = try cube(&slab, "Roof", 1, math.vec3(0, 7, 0));
+    try slab.world.setComponent(roof, Transform, .{ .position = math.vec3(0, 7, 0), .scale = math.vec3(40, 0.2, 40) });
+    const mark = Decal{ .size = .{ 0.02, 0.02, 0.02, 0 }, .color = .{ 1, 0, 0, 1 }, .only_parent = true };
+    // 510 owners get the numbers 2 to 511, the one after them 512.
+    for (0..510) |index| {
+        const at = math.vec3(-0.9 + 0.036 * @as(f32, @floatFromInt(index % 51)), 0.01, -0.9 + 0.05 * @as(f32, @floatFromInt(index / 51)));
+        const one = try cube(&slab, "One", 0.02, at);
+        try slab.world.setParent(try put(&slab, "Mark", .ident, mark, null), one);
+    }
+    const last = try cube(&slab, "Last", 0.4, math.vec3(0.3, 0.2, 0.5));
+    const on_last = [3]f32{ 0.4, 0.4, 0.6 };
+    const clean = try slab.draw(overhead);
+    defer clean.deinit();
+    try slab.world.setParent(try put(&slab, "Mark", .ident, mark, null), last);
+    const marked = try slab.draw(overhead);
+    defer marked.deinit();
+    std.debug.print("decal: a crate in a roof's shadow reads {d:.0}, and {d:.0} once it is the 511th with a decal of its own\n", .{ clean.at(&overhead, on_last), marked.at(&overhead, on_last) });
+    try expect(@abs(clean.at(&overhead, on_last) - marked.at(&overhead, on_last)) < 2);
 }
 
 test "decal: it fades out over the last fifth of its distance and is gone past it" {
@@ -528,6 +629,118 @@ test "lit decal: those of one look are one draw, and the order they land in is t
     try expect(second.rednessAt(&overhead, spot) < -60);
 }
 
+fn redPaint(_: f32, _: f32) Texel {
+    return .{ 0.9, 0.05, 0.05 };
+}
+
+fn bluePaint(_: f32, _: f32) Texel {
+    return .{ 0.05, 0.1, 0.9 };
+}
+
+test "lit decal: which of two lies on top does not change with who else is there, in view or half faded" {
+    // Two pictures, and one in two colours.
+    for ([_]bool{ true, false }) |two_pictures| {
+        var slab: Slab = undefined;
+        try slab.init();
+        defer slab.deinit();
+        try slab.paint("red", redPaint);
+        try slab.paint("blue", bluePaint);
+        try bareFloor(&slab, .{ .base_color = .{ 0.4, 0.4, 0.4, 1 }, .roughness = 1 });
+        var red = Decal{ .size = .{ 0.5, 0.2, 0.5, 0 }, .lit = true };
+        var blue = red;
+        if (two_pictures) {
+            red.setTexture("assets/red.png");
+            blue.setTexture("assets/blue.png");
+        } else {
+            red.color = .{ 0.9, 0.05, 0.05, 1 };
+            blue.color = .{ 0.05, 0.1, 0.9, 1 };
+        }
+        // Made in this order, all of order 0: a red one to the side, a blue one,
+        // and a red one over half of that.
+        const place = Transform.ident.translate(math.vec3(-0.7, 0, 0));
+        const aside = try put(&slab, "Aside", place, red, null);
+        _ = try put(&slab, "Blue", Transform.ident.translate(math.vec3(0.2, 0, 0)), blue, null);
+        _ = try put(&slab, "Red", Transform.ident.translate(math.vec3(0.45, 0, 0)), red, null);
+        const both = [3]f32{ 0.33, 0, 0 };
+        const first = try slab.draw(overhead);
+        defer first.deinit();
+        try expect(@abs(first.rednessAt(&overhead, both)) > 60);
+        var same = true;
+        for (std.enums.values(enum { away, fading, faded, gone, another })) |change| {
+            switch (change) {
+                .away => try slab.world.setComponent(aside, Transform, Transform.ident.translate(math.vec3(40, 0, 0))),
+                // It is 4.06 metres from the camera.
+                .fading => {
+                    try slab.world.setComponent(aside, Transform, place);
+                    slab.world.getComponentMut(aside, Decal).?.fade_distance = 4.4;
+                },
+                .faded => slab.world.getComponentMut(aside, Decal).?.fade_distance = 3,
+                .gone => slab.world.destroyEntity(aside),
+                .another => {
+                    try slab.paint("another", redPaint);
+                    var other = red;
+                    other.setTexture("assets/another.png");
+                    _ = try put(&slab, "Another", place, other, null);
+                },
+            }
+            const now = try slab.draw(overhead);
+            defer now.deinit();
+            const redness = [2]f32{ first.rednessAt(&overhead, both), now.rednessAt(&overhead, both) };
+            std.debug.print("decal: where two overlap, two pictures {}: {d:.0} redder than blue, and {d:.0} with a third one {t}\n", .{ two_pictures, redness[0], redness[1], change });
+            if (@abs(redness[0] - redness[1]) > 2) same = false;
+        }
+        try expect(same);
+    }
+}
+
+test "lit decal: two of one model lie under it each in a pose of its own" {
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    const bytes = try anim_fixtures.walkerGlb(allocator);
+    defer allocator.free(bytes);
+    try slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/walker.glb", .data = bytes });
+    slab.world.destroyEntity(slab.floor);
+    try slab.sunFrom(.{ 0, 0.3, 1 });
+    const ahead = EntityCamera.lookingAt(math.vec3(0, 0.7, 3), math.vec3(0, 0.7, 0));
+    // One stands. The other is on its way: half a metre nearer, a leg out.
+    var walkers: [2]Entity = undefined;
+    for (&walkers, [2]f32{ -0.5, 0.5 }, [2]f32{ 0, 0.25 }) |*walker, x, time| {
+        walker.* = try slab.world.createEntity();
+        try slab.world.setComponent(walker.*, Transform, Transform.ident.translate(math.vec3(x, 0, 0)));
+        var mesh = components.MeshRenderer{ .cast_shadows = false };
+        mesh.setMesh("assets/walker.glb");
+        try slab.world.setComponent(walker.*, components.MeshRenderer, mesh);
+        var animator = components.Animator{ .time = time };
+        animator.setClip("Walk");
+        try slab.world.setComponent(walker.*, components.Animator, animator);
+    }
+    const bare = try slab.draw(ahead);
+    defer bare.deinit();
+    // From the front, over both.
+    _ = try put(&slab, "Paint", Transform.ident.withRotation(math.vec3_right, math.toRadians(90)).translate(math.vec3(0, 0.6, 0.25)), .{ .size = .{ 3, 2, 3, 0 }, .color = .{ 0, 1, 0, 1 }, .lit = true, .normal_fade = 0 }, null);
+    const both = try slab.draw(ahead);
+    defer both.deinit();
+    for (0..2) |half| {
+        // What each half shows when the other one is behind the camera.
+        const other = slab.world.getComponentMut(walkers[1 - half], Transform).?;
+        other.position[2] += 60;
+        const alone = try slab.draw(ahead);
+        defer alone.deinit();
+        slab.world.getComponentMut(walkers[1 - half], Transform).?.position[2] -= 60;
+        var painted: usize = 0;
+        var different: usize = 0;
+        for (0..size) |row| for (half * size / 2..(half + 1) * size / 2) |column| {
+            const at = (row * size + column) * 4;
+            painted += @intFromBool(!std.mem.eql(u8, alone.pixels[at..][0..4], bare.pixels[at..][0..4]));
+            different += @intFromBool(!std.mem.eql(u8, alone.pixels[at..][0..4], both.pixels[at..][0..4]));
+        };
+        errdefer std.debug.print("\nhalf {d}: {d} pixels painted, {d} not as they are alone\n", .{ half, painted, different });
+        try expect(painted > 200);
+        try std.testing.expectEqual(0, different);
+    }
+}
+
 test "decal: only what one that is lit lies on is drawn a second time, and nothing for a picture on what is flat" {
     var slab: Slab = undefined;
     try slab.init();
@@ -546,26 +759,19 @@ test "decal: only what one that is lit lies on is drawn a second time, and nothi
     slab.world.getComponentMut(mark, Decal).?.lit = true;
     const lit = try slab.draw(overhead);
     defer lit.deinit();
-    try std.testing.expectEqual(1, asked(&slab));
+    try std.testing.expectEqual(1, slab.renderer.decal_marks.list.items.len);
     try expect(pipelines(&slab) > 4);
     // Off the picture there is nothing to know.
     try slab.world.setComponent(mark, Transform, Transform.ident.translate(math.vec3(40, 0, 0)));
     const away = try slab.draw(overhead);
     defer away.deinit();
-    try std.testing.expectEqual(0, asked(&slab));
+    try std.testing.expectEqual(0, slab.renderer.decal_marks.list.items.len);
     try std.testing.expectEqualSlices(u8, none.pixels, away.pixels);
 }
 
 /// The pipelines decals have: four from the start on, for those that are not lit.
 fn pipelines(slab: *const Slab) usize {
     var count: usize = 0;
-    for (slab.renderer.decal_pipeline.pipelines) |made| count += @intFromBool(made != null);
-    return count;
-}
-
-/// The draws of the last frame a decal had to know more of.
-fn asked(slab: *const Slab) usize {
-    var count: usize = 0;
-    for (slab.renderer.draws.items) |draw| count += @intFromBool(draw.decals);
+    for (slab.renderer.decal_pipeline.pipelines) |made| count += @intFromBool(made.pipeline != null);
     return count;
 }

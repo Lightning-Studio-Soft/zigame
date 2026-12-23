@@ -3,7 +3,8 @@
 Every build step and every `zigame` subcommand, one line each with what it does. This was the
 command reference. `zigame --help` is generated from the same op
 contract (`cli/args.zig`'s usage lines, the tool rows in `api.tools`), so it is the authority on
-a command's flags; the doc named at the end of a line explains the behaviour. Every command is
+a command's flags; the doc named at the end of a line explains the behaviour. A line it cannot read
+is answered with what is wrong and how that command is written, and ends with exit code 2. Every command is
 one op with an MCP tool and a `/` row in the editor's chat beside it (AGENTS.md → "Adding a
 capability"). Run every `zig` through `tools/zig`, which runs whatever `.zigversion` names.
 
@@ -23,9 +24,8 @@ tools/zig build -Doptimize=ReleaseFast --prefix zig-out-release   # the zigame t
 tools/zig build zigame -Doptimize=ReleaseFast --prefix zig-out-release   # zigame alone, without game-template: half the time and memory
 tools/zig build run -- <args>   # run zigame; no args = the editor when the cwd is a project
 tools/zig build test            # unit tests — core only, no C deps, fast (CI)
-tools/zig build test:all        # all tests, needs GPU deps (headless render, stb cross-check); also COMPILES the browser
-                                # game (`web`'s wasm32-wasi module): a thread or process spawn reachable from the Session
-                                # fails there and nowhere else — `web-check` covers the core tier only
+tools/zig build test:all        # all tests, needs GPU deps (headless render, stb cross-check); also builds the browser
+                                # game (`web`'s wasm32-wasi module): `web-check` only reads it for the compiler's errors
 tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose name contains this: 30 s, not 17 min
 tools/watch.sh start test:core a_tests b_tests   # keep those tests built and run them again 1 to 5 seconds after every save (`test:engine` for the
                                 # GPU ones); `tools/watch.sh wait` prints what is wrong, `stop` ends it (docs/TESTING.md -> "Seconds after a save")
@@ -66,6 +66,10 @@ tools/zig build docs-site [-- --ref <git ref>]   # README, AGENTS.md, CHANGELOG.
 tools/zig build fixtures -- --scale <project> [--static N] [--scripted N] [--asset-mb N]   # the scale scene (docs/TESTING.md -> "Targets")
 tools/zig build fixtures -- --crowd <project>   # the 100,000-unit crowd demo as scenes/crowd.json (docs/SCALE.md)
 tools/zig build fixtures -- --dense <project>   # a town in a forest: a few thousand placed models, 36 distinct, with pictures (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --street <project> [--objects N]   # a street of 100,000 still objects, nearly all behind the walls of its houses (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --town <project> [--objects N]   # that street with a turning sun, forty lamps and a crowd: what shadow maps are measured on
+tools/zig build fixtures -- --land <project> [--side N]   # an 8 km landscape with a forest, rocks and bushes grown on it; its map is 134 MB (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --air <project>   # four scenes made of air and sky: a night street of a hundred lamps, a valley, a church, a cave
 tools/zig build -Dtracy=true -Dtracy-src=../tracy   # the Tracy profiler client in zigame (zones in the tick and the render; free when off) — docs/TESTING.md
 tools/graph show|outline|def|refs|callers|calls|examples|cap|tests|imports|importers|doc <name|path>… [--limit N] [--all] [--full] [--json] [-- <query> …]
                                 # the code in one short answer, from the pinned compiler's own parser: a declaration's source, a
@@ -135,8 +139,10 @@ zig-out/bin/zigame drive <file> status | transcript [--since N] [--detail] | sen
                                                # frame thread. A thin MCP client like `ui dump`, NOT an ops function: it drives the
                                                # editor's window, not the project. Exit 0, 1 refused/no editor, 2 usage
 zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors. Warns of a texture too large for where it
-                                               # is used, worn without its smaller sizes or in the wrong color space, too (docs/ASSETS.md ->
-                                               # "Pictures that cost more than they show")
+                                               # is used, worn without its smaller sizes or in the wrong color space (docs/ASSETS.md ->
+                                               # "Pictures that cost more than they show"), and of a game past its download budget
+                                               # (perf.download_budget_mb). `info` lines at the end say what the game lacks for the
+                                               # people who play it (docs/CONTROLS.md -> "What a game lacks")
 zig-out/bin/zigame native <dir> [--force] [--json]   # build the project's native code (src/root.zig, Zig) with the pinned compiler and load it:
                                                # its components, systems and any src/root.zig:<line> error (the build_native op,
                                                # docs/PROJECT_FORMAT.md -> "Native code"). Opening any session builds a changed src/ too
@@ -152,7 +158,8 @@ zig-out/bin/zigame mcp <dir> [--port N]        # headless MCP host on the port .
 zig-out/bin/zigame how-to <dir> "<question>" [--detail]   # how the engine does something ("make a door open when the player is near"), or a name
                                                # ("Door", "zigame.ui", "t."): the component and its fields, the Lua function, the tool or the recipe, the
                                                # smallest real example in a bundled game, and the lines to read for more; says so when the engine has no such
-                                               # feature. The same text as the `how_to` tool and /how_to
+                                               # feature. A question about zigame itself ("can I sell my game", "where are the settings") answers where
+                                               # to click, what it needs and whether this computer has it. The same text as the `how_to` tool and /how_to
 zig-out/bin/zigame schema <dir> [Component|ImportSettings]   # JSON Schema of one component, the import sidecar, or the scene
 zig-out/bin/zigame permissions <dir> ls [--json] | rm <tool> | reset   # what you ALWAYS ALLOW the agent in this project: kept per user in
                                                # %APPDATA%\zigame\permissions.json, never in the project; rm makes one tool ask again,
@@ -163,6 +170,10 @@ zig-out/bin/zigame permissions <dir> add|deny <tool> [--all-projects]   # your o
 zig-out/bin/zigame permissions <dir> bypass on|off   # skip EVERY permission prompt in this project (dangerous): trusted projects only,
                                                # kept per user (never in the project), says what will run unasked; off asks again
 zig-out/bin/zigame docs components [--out <file>]            # the component reference, generated from the registry
+zig-out/bin/zigame docs features [--out docs/FEATURES.md]    # what zigame can do, as a page; a test says when the list has moved on
+zig-out/bin/zigame features [words]                          # what zigame can do; with words (`zigame features photo to 3d`, no quotes needed)
+                                               # where that is, what it needs and whether this computer has it: the chat's `/help <words>`,
+                                               # with no project and no agent. Both read one list, src/project/features.zig
 zig-out/bin/zigame --version                                 # `zigame <engine version>` (src/version.zig; `zigame version` is the NAMED versions)
 zig-out/bin/zigame update check [--json]                     # is a newer zigame out? asks GitHub once, now (the editor's Check for updates):
                                                # this version, the newest and its release page; installs nothing; exit 1 when
@@ -183,7 +194,13 @@ zig-out/bin/zigame update new-key <secret-key-file>          # maintainers: make
                                                # the public half printed, for src/package/update_release_key.zig
 zig-out/bin/zigame update sign <downloads-dir> <version> <secret-key-file>   # maintainers: write the release's signed
                                                # zigame-update.json beside its downloads (size, SHA-256, URL of each); it expires
-                                               # 180 days after signing: sign a release that is still the newest again before then
+                                               # 180 days after signing: sign a release that is still the newest again before then.
+                                               # A key whose public half is not the one built into this zigame signs nothing
+zig-out/bin/zigame update sign-engines <pins-dir> <out-dir> <secret-key-file>   # maintainers: write the signed list of every
+                                               # release, zigame-engines.json, from one runtimes.json a release (<version>.json);
+                                               # tools/release/engine_list.sh gathers them from GitHub and runs this.
+                                               # --replaced 1.0.1/macos-aarch64: take that one program although the published
+                                               # list names another, as its file was replaced on purpose since
 zig-out/bin/zigame update finish-msi <install-dir> [start [<project-dir>]]   # started by zigame itself from a copy outside the install:
                                                # waits for its editors to close, checks the .msi against its signed list again,
                                                # runs msiexec /qn on it, keeps it for rollback, and opens the project again
@@ -200,7 +217,8 @@ zig-out/bin/zigame trust ls | add <dir> | rm <dir>   # the folders this user tru
                                                # stderr); a script is never asked and stays untrusted (no native code, no project
                                                # tools). --trust / ZIGAME_TRUST=1 answer ahead (docs/PRIVACY.md -> "Trusting a project")
 zig-out/bin/zigame <any command> <dir> --this-engine   # open the project in THIS zigame, this time, whatever version its project.json
-                                               # names; without it a release passes a command on an older project to that version
+                                               # names; without it a release passes a command on an older project to that version,
+                                               # and a command or flag that version doesn't have ends with exit 1 and when it came
                                                # (ZIGAME_THIS_ENGINE=1 is the same; docs/PROJECT_FORMAT.md -> "The engine version")
 zig-out/bin/zigame lanes <dir> [ls] | new [name] [--agent-id ID] [--label TEXT] | stop <name> | rm <name> [--force] [--discard]
                                                # the project's lanes: copies of it in .claude/worktrees/<name> on
@@ -342,10 +360,10 @@ zig-out/bin/zigame tripo <dir> generate <preset> <picture>... [--name JOB]   # t
                                                # each step printed as it starts ("uploading … (1 of 4)", "creating the task"; download: "downloading the model");
                                                # the terminal waits on each (in the editor they run in the background, on the chat's Tripo card)
 zig-out/bin/zigame tripo <dir> poll|download <job>     # one look at the task; bring a finished one into art/tripo/<job>/
-zig-out/bin/zigame tripo <dir> clean <job> [--fit-height M] [--turn DEGREES]   # free, headless Blender on this machine: the download (a quad
+zig-out/bin/zigame tripo <dir> clean <job> [--fit-height M] [--turn DEGREES]   # free, headless Blender on this machine: the download (GLB, or a quad
                                                # model's FBX) becomes art/tripo/<job>/clean/<job>.glb, feet at the origin, seams welded, and <job>.blend;
                                                # then drawn the engine's way (three_quarter, front, left, back) into .zigame/captures/views/tripo-<job>/, its sheet printed
-zig-out/bin/zigame tripo <dir> import <job> [--into F] [--fit-height M]   # into assets/models/tripo/ through import_assets, credited
+zig-out/bin/zigame tripo <dir> import <job> [--into F] [--fit-height M]   # into assets/models/tripo/ through import_assets, credited; cleaned or not
 zig-out/bin/zigame tripo <dir> jobs | budget [credits] # every job, the presets and what is spent; the project's cap (500 until you set one; yours alone)
 zig-out/bin/zigame asset <dir> add <file> [--kind texture|model|sound|font|hdri] [--at x,y,z] [--onto <id>] [--fit-height M] [--license L --author A --source S] [--json]
                                                # bring a picture/model/sound/font into assets/ (deduplicated by
@@ -364,8 +382,9 @@ zig-out/bin/zigame asset <dir> fetch <https-url> [same flags]   # download a fil
 zig-out/bin/zigame asset <dir> credit <path> [--license L --author A --source S --title T --attribution TEXT] | --remove | --refresh
                                                # credits.json -> CREDITS.md (shipped beside a packaged game's exe);
                                                # `check` warns about a CC-BY asset with no attribution
-zig-out/bin/zigame asset <dir> ls [--json]     # every asset: kind, size, sidecar, how many files reference it
-zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one; refuses while something uses it (no MCP tool: a
+zig-out/bin/zigame asset <dir> ls [--json]     # every asset: kind, size, sidecar, how often the project names it and
+                                               # where first ("may be used": a name put together fits it)
+zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one; refuses while something uses it, or may (no MCP tool: a
                                                # person's file is the person's to throw away)
                                                # In the editor the same three ops are a DROP on the picture, the
                                                # drawer's "Import settings" card and the `/assets` sheet
@@ -420,15 +439,24 @@ zig-out/bin/zigame theme <dir> fonts [--json] | fonts add <name>...   # every fa
 zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/size/fullscreen/vsync; partial patches, null resets a field
 zig-out/bin/zigame physics <dir> ls|set <json-object>       # mode/gravity/collision matrix; partial patches, apply only while stopped
 zig-out/bin/zigame audio <dir> ls|set <json-object>         # saved bus names/starting gains; null resets/removes a bus; stopped Apply
-zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback; camera overrides keep priority; and
+zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback (camera overrides keep priority), air_quality, and {"resolution": {"scale": 0.67}}, which draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale");
                                                # textures: how much graphics memory textures may take, e.g.
                                                # '{"textures": {"budget_mb": 4096}}' (docs/ASSETS.md -> "Streamed textures")
-zig-out/bin/zigame perf <dir> ls|set <json-object>          # the frame budget (perf.budget_ms, 16.6 by default) the editor's perf
-                                               # overlay (tool bar chip, F3) and its chat warning hold the game to; the live
-                                               # numbers and warnings are the overlay and the get_perf tool (no CLI: a CLI
-                                               # process has no live session) — docs/TESTING.md -> "The perf monitor".
-                                               # perf.memory_budget_mb is the memory budget (GPU textures, meshes, ECS,
-                                               # Lua heap, decoded audio together; none by default), warned about the same way
+zig-out/bin/zigame perf <dir> [--frames N | --replay R] [--frame N] [--scene S] [--render WxH] [--json]   # why a game is slow: the verdict, what
+                                               # costs the most (the script and its line, the light, the texture, the effect)
+                                               # and the next step, then the tables. Plays the saved scene (300 frames) or a
+                                               # recording twice, in the slowest second of it: docs/TESTING.md -> "Why is it slow?"
+                                               # The frames it stuttered at are listed with what happened in them, and --frame N
+                                               # opens one: docs/TESTING.md -> "The last ten minutes"
+zig-out/bin/zigame perf <dir> --memory [--frames N | --replay R] [--json]   # what holds the memory, by kind and by file, and
+                                                            # what grew at every look (docs/TESTING.md → "What holds the memory?")
+zig-out/bin/zigame perf <dir> ls|set <json-object>          # the budgets (project.json perf). budget_ms is one frame's, 16.6 by default:
+                                               # the editor's perf overlay (tool bar chip, F3) and its chat warning hold the
+                                               # game being played to it (docs/TESTING.md -> "The perf monitor").
+                                               # memory_budget_mb is the memory's (GPU textures, meshes, ECS, Lua heap, decoded
+                                               # audio together; none by default), warned about the same way.
+                                               # download_budget_mb is what the game's own files may take in a build (none by
+                                               # default), which check and a build warn past. A bench holds a run to all three
 zig-out/bin/zigame network <dir> ls|set <json-object>       # how the game plays over the network (project.json net): tick_rate, lockstep's
                                                # ticks a second (60 by default; 30, 20, 15 send fewer frames while the game still
                                                # steps at 60 Hz) — get_net_settings / set_net_settings; refused while a match is live
@@ -438,10 +466,22 @@ zig-out/bin/zigame progress <dir> ls [--json] | reset   # the start scene's Leve
                                                # is a tool too (live state, no CLI) — docs/PROJECT_FORMAT.md -> "Levels and progression"
 zig-out/bin/zigame strings <dir> ls|set <key> <value>|rm <key>  # strings.json: the table a game is translated by (@key)
 zig-out/bin/zigame input <dir> ls [--json]     # the project's input map: every named action and what presses it
-zig-out/bin/zigame input <dir> set <action> [--keys A,B] [--negative-keys A,B] [--mouse left] [--buttons south,dpright] [--negative-buttons dpleft] [--axes leftx,-lefty] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F] | rm <action>
+zig-out/bin/zigame input <dir> set <action> [--keys A,B] [--negative-keys A,B] [--mouse left] [--buttons south,dpright] [--negative-buttons dpleft] [--axes leftx,-lefty] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F] ['<row-json>'] | rm <action>
                                                # rebind one action in project.json (a game binds an ACTION, never a key —
-                                               # docs/PROJECT_FORMAT.md -> "Input map"); each list REPLACES that source
+                                               # docs/PROJECT_FORMAT.md -> "Input map"); each list REPLACES that source; the rest
+                                               # of its row is JSON: '{"trigger":"hold","seconds":0.4,"contexts":["on_foot"]}'
+zig-out/bin/zigame input <dir> context <name> [priority=N] [on] [alone] [menus] | <name> rm
+                                               # one context of the input map (input.contexts): what a button does on foot, driving,
+                                               # in a menu (docs/PROJECT_FORMAT.md -> "Contexts"); on=off undoes a word
 zig-out/bin/zigame input <dir> haptics on|off  # the project's rumble switch (input.haptics): off records every rumble and sends none
+zig-out/bin/zigame input <dir> rumble <name> <low,high,seconds[,left,right]>... | <name> rm
+                                               # a rumble pattern of the project's own (input.rumbles): beats one after the other, which
+                                               # a `rumble` row, a script and `zigame rumble` then take by its name
+zig-out/bin/zigame input <dir> lights off|<rrggbb>...
+                                               # the colour of each player's controller, 2b7bff ff4030 (input.lights)
+zig-out/bin/zigame input <dir> lost_controller pause|go_on
+                                               # what happens when the controller of somebody who plays is gone (input.lost_controller)
+zig-out/bin/zigame input <dir> drop_in on|off  # a controller nobody holds takes a free seat while the game plays (input.drop_in)
 zig-out/bin/zigame input <dir> players <1-8>   # how many people play at this machine (input.local_players): with more than one, each controller drives its own player
 zig-out/bin/zigame input <dir> controllers [--json]
                                                # this machine's controllers and the player each would drive in this project
@@ -457,8 +497,34 @@ zig-out/bin/zigame input <dir> hands off|<prefix>[=<label>]...
 zig-out/bin/zigame input <dir> join_actions default|<action>...
                                                # what takes a seat on the join screen (input.join_actions): default A, Start,
                                                # Enter, Space, a click; a hand presses one with its own key (light: F, J)
-zig-out/bin/zigame rumble <dir> [--low L] [--high H] [--seconds N] [--player N] [--pad N] [--json]
-                                               # shake THIS machine's controller once through the `rumble` op ("does the pad
+zig-out/bin/zigame input <dir> controls all|<action>...
+                                               # which actions a player has (input.controls): the controls page and a touch
+                                               # screen show these alone (controls Horizontal jump); all is every one again
+zig-out/bin/zigame player <dir> ls [player=N] [--json]
+                                               # what a player changed for themselves, and everything they can: their keys and
+                                               # buttons, looking, timing, text size, colours, subtitles (docs/CONTROLS.md). One
+                                               # file beside the saves, never the project; player 1 unless player=N
+zig-out/bin/zigame player <dir> bind <control> <input> [swap|take|both] [slot=2]
+                                               # another key or button for one control (J, Mouse2, west, righttrigger): one that
+                                               # somebody has is refused with whose it is, until a word says what becomes of them
+zig-out/bin/zigame player <dir> clear <control> keyboard|pad [slot=2] | once <control> on|off
+zig-out/bin/zigame player <dir> set <option> <value> | reset [controls|options|<control>]
+                                               # an option (text.size 1.5, colors deutan, one_hand left, read_aloud on), or
+                                               # back to the game as it is. A change that cannot be written fails with why
+zig-out/bin/zigame subtitles <dir> ls [--json] # the words of the project's sounds (subtitles.json, docs/AUDIO.md -> "Subtitles"),
+                                               # and the sounds that have none
+zig-out/bin/zigame subtitles <dir> set <sound> <words> [speaker=<who>] [at=<seconds>] [seconds=<seconds>] | rm <sound> [at=<seconds>]
+                                               # what a sound says; at= is one line of a longer recording, seconds= how long it
+                                               # stays (left out: as long as it takes to read)
+zig-out/bin/zigame subtitles <dir> speaker <who> [#rrggbb] [name=<what the player reads>] | rm speaker=<who>
+zig-out/bin/zigame subtitles <dir> place bottom|top
+zig-out/bin/zigame colorblind <dir> <picture.png> [see=protan|deutan|tritan] [helped] [out=<seen.png>] [--json]
+                                               # which colours of a picture in the project look alike to somebody who sees less
+                                               # red, green or blue; see= also writes it as they see it, helped with their own
+                                               # option on (docs/CONTROLS.md -> "Colours")
+zig-out/bin/zigame rumble <dir> [pattern] [--strength S] [--low L] [--high H] [--left L] [--right R] [--seconds N] [--player N] [--pad N] [--json]
+                                               # shake THIS machine's controller once through the `rumble` op, with a pattern (hit,
+                                               # explosion, the project's own) or the motors' own strengths ("does the pad
                                                # rumble at all"; exit 1 when nothing took it). Whether the GAME rumbles is a
                                                # `rumble` trace row: `zigame events <dir> --kind rumble`, `t.rumbles()` in a
                                                # play test, the `rumble` MCP tool on the live editor (docs/PROJECT_FORMAT.md -> "Rumble")
@@ -470,7 +536,8 @@ zig-out/bin/zigame rumble <dir> [--low L] [--high H] [--seconds N] [--player N] 
 zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]
                                                # photo mode and capture (docs/RENDERING.md -> "Capture"): one frame at any size
                                                # (3840x2160 by default) to a PNG at FULL resolution, never scaled; --replay re-runs a
-                                               # recording in a second session and writes every fixed step (every second one at --fps 30)
+                                               # recording in a second session and writes every fixed step (every second one at --fps 30),
+                                               # drawn at the project's own render scale as the game is,
                                                # as frame_00001.png... with the replay's own digests, joined into capture.mp4 when
                                                # ffmpeg is on PATH ("no ffmpeg" otherwise). The MCP `capture` tool and `/capture` take
                                                # stills only; a long sequence is the person's command line.
@@ -478,6 +545,9 @@ zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera gam
                                                # the game's sound, 1280x720 at 30 fps unless told: the video the editor's Record makes
                                                # (.mp4 needs ffmpeg on PATH, else the .avi is written). --progress prints progress 120/300
 zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<saved view name or slot>] [--debug colliders,triggers,...|all]
+                              [--view overdraw|lights|detail|shadows|textures|hidden]
+                                               # --view draws what the picture costs in its place, and says what that shows
+                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
                                                # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth —):
                                                # how you SEE a collider that is missing, thin, grey (no
@@ -517,10 +587,11 @@ zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [-
                                                # are the same op — how the agent verifies netcode with no second machine (docs/NETWORKING.md)
 zig-out/bin/zigame net host <dir> [--port N] [--ws-port N] [--model M] [--players N] [--delay N] [--headless] [--seconds N]   # host a match over UDP
                                                # (4242); --ws-port N also takes WebSocket joiners (a browser page, ?join=ws://<host>:N) into
-                                               # the same match, plain ws:// (wss:// through a TLS proxy); 0 picks a free port, both are printed.
+                                               # the same match, plain ws:// (wss:// through a TLS proxy); 0 picks a free port, both are printed,
+                                               # and under them what the others type: this machine's own address and the port.
                                                # The window (or --headless) waits for --players, then runs; a digest line every 5 s of ticks in the log
 zig-out/bin/zigame net join <dir> <host:port|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]   # join one over UDP, or
-                                               # over WebSocket by its ws:// URL (same project; it plays the host's model, which the
+                                               # over WebSocket by its ws:// URL (an address without its port is refused; same project; it plays the host's model, which the
                                                # host names as it lets it in, so a join line names none; --model names one, refused by a host on another). The
                                                # person's commands; no tool hosts or joins on its own (`allow_game_network` opens only what the
                                                # game asked in the agent's run, on the person's yes; docs/PRIVACY.md); `net_status` / `/net_status`
@@ -555,7 +626,9 @@ zig-out/bin/zigame bench <dir> [--scene S] [--frames N] [--render WxH] [--runs N
                                                # --chrome-trace also writes every frame as a timeline (Perfetto / chrome://tracing);
                                                # --runs keeps each timing's best of N; a baseline (bench/baseline.json or --baseline) records the
                                                # machine, build and scenario, so another machine's gates the counts only and another build's or
-                                               # scenario's is refused (exit 1) — docs/TESTING.md
+                                               # scenario's is refused (exit 1) — docs/TESTING.md;
+                                               # the last lines hold it to the budgets of project.json (perf): OVER BUDGET says what
+                                               # is passed and what to do, and leaves the exit code alone
 zig-out/bin/zigame snapshot <dir> <name>|ls    # save the live world to snapshots/<name>.json, or list what is there
 zig-out/bin/zigame replay <dir> ls             # the recordings in replays/ (frames, seed, scene); run one with `run --replay`
 zig-out/bin/zigame run <dir> [--headless] [--seconds N] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]
@@ -567,6 +640,8 @@ zig-out/bin/zigame run <dir> [--headless] [--seconds N] [--record out.replay] [-
                                                # PROJECT (not the shell), and may not climb out with `..` — the rule `screenshot --out` has.
                                                # --replay is the `replay` op: it runs in a SECOND Session on the same project, so a
                                                # live world (the editor's, a `zigame mcp` host's) is never touched by reproducing a bug;
+                                               # a recording another zigame made is played by that version when it is on this computer
+                                               # (docs/TESTING.md -> "Who plays a recording"; --this-engine plays it on this one);
                                                # --replay --watch instead plays it in THIS window in real time and ends on the same final
                                                # digest. Every 5 s the window logs its pacing line (frame intervals, steps per frame, how
                                                # evenly the picture moved — docs/RENDERING.md -> "Smooth motion")
@@ -635,11 +710,23 @@ zig-out/bin/zigame upgrade <dir> [--to <version>] [--try] [--json]
                                                # every difference is printed, the worst first; then it is taken as ONE checkpoint,
                                                # `upgrade: <old> → <new>`, that `zigame undo` reverts. --try stops before taking it.
                                                # An old engine not on this computer is not fetched: the report is one-sided
-                                               # (docs/PACKAGING.md -> "Upgrading a project"). The agent's upgrade_project asks you
+                                               # (docs/PACKAGING.md -> "Upgrading a project"). Exit 1 when the try could not go on, with
+                                               # what stopped it, or when it is refused. The agent's upgrade_project asks you
 zig-out/bin/zigame upgrade <dir> again|report|take|leave [--json]
                                                # the try's next step: again plays the copy again after a fix made in it, report
                                                # prints what it found, take writes it into the project (refused while the game plays
                                                # or when a file it changes was changed in the project since), leave deletes the copy
+zig-out/bin/zigame behaviour <dir> [ls] [--json]
+                                               # what this zigame does otherwise than an older one with the same game: each change by
+                                               # name, whether the project has it, and what both ways do. An upgraded project keeps the
+                                               # old way until you turn one on (docs/PROJECT_FORMAT.md -> "Behaviour")
+zig-out/bin/zigame behaviour <dir> on|off <name|all> [--json]   # turn one, or all, on or off as ONE edit: checkpoint
+zig-out/bin/zigame saves <dir> [ls] [--json]   # the project's saved games, the newest first
+zig-out/bin/zigame saves <dir> keep <slot|progress> [--name <name>]   # copy one to tests/saves/ as a sample every later version
+                                               # has to open (docs/PROJECT_FORMAT.md -> "Sample saves")
+zig-out/bin/zigame saves <dir> check [<name>] [--json]
+                                               # load each sample as a player's game does, let the scripts bring it forward
+                                               # (zigame.save.on_load), and say what is lost; exit 1 when one does not load whole
 zig-out/bin/zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]
                                                # "Publish from GitHub" (the write_publish_workflow op/tool): writes
                                                # .github/workflows/zigame-publish.yml — on every v* tag, one job per PINNED
@@ -681,7 +768,8 @@ zig-out/bin/zigame publish <dir> [--bump none|patch|minor|major|<version>] [--up
 docs/WEB.md is the reference; `web-check` runs whenever the core tier changes.
 
 ```bash
-./tools/zig build web-check                    # compiles the browser-clean tier (src/core_web.zig) for wasm32-freestanding and asserts zero imports — docs/WEB.md
+./tools/zig build web-check                    # compiles the browser-clean tier (src/core_web.zig) for wasm32-freestanding and asserts zero imports, and the whole
+                                               # web game as far as the compiler's errors go (no module) — docs/WEB.md
 ./tools/zig build mac-check                    # compiles AND links the core tier's tests for aarch64-macos, never runs them: the macOS check a non-Mac can make
                                                # (no Apple SDK; miniaudio's CoreAudio left out of that one build) — docs/RENDERING.md -> "The surface, per platform"
 ./tools/zig build web                          # the game for the browser: zig-out/web/zigame.wasm, a wasm32-wasi reactor exporting the zigame_web_* ABI, Jolt in

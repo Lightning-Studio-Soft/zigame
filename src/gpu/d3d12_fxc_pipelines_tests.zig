@@ -27,7 +27,13 @@ const gpu_types = @import("gpu_types.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const post_effects = @import("post_effects.zig");
 const post_reflections = @import("post_reflections.zig");
+const shadow_contact = @import("shadow_contact.zig");
 const velocity_pass = @import("velocity_pass.zig");
+const mesh_velocity = @import("mesh_velocity.zig");
+const small_particles = @import("small_particles.zig");
+const layer_change = @import("layer_change.zig");
+const upscaler = @import("upscaler.zig");
+const temporal_upscaler = @import("temporal_upscaler.zig");
 const window_corners = @import("window_corners.zig");
 const overlay_surface = @import("overlay_surface.zig");
 const surface_present = @import("surface_present.zig");
@@ -39,6 +45,8 @@ const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const crowd = @import("../crowd/crowd.zig");
+const kept_tests = @import("kept_draws_render_tests.zig");
+const view_tests = @import("frame_views_tests.zig");
 
 const allocator = std.testing.allocator;
 const max_polls: u32 = 100_000;
@@ -311,9 +319,12 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     checker.open();
     var effects = post_effects.PostEffects.init(gpu.device, gpu.queue);
     defer effects.deinit();
+    for ([_]bool{ false, true }) |follows_all| _ = effects.movingPasses(follows_all);
     var reflections = post_reflections.Reflections.init(gpu.device, gpu.queue);
     defer reflections.deinit();
-    var velocity = velocity_pass.VelocityPass.init(gpu.device, gpu.queue);
+    for ([_]bool{ false, true }) |small_things| _ = reflections.tracePipeline(small_things);
+    _ = reflections.settlingPipeline();
+    var velocity = velocity_pass.VelocityPass.init(std.testing.allocator, gpu.device, gpu.queue);
     defer velocity.deinit();
     var corners = window_corners.Corners.init(gpu.device, gpu.queue, surface_format.offscreen_format);
     defer corners.deinit();
@@ -323,6 +334,8 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     defer copy.deinit();
     var decode = surface_present.Presenter.init(gpu.device, gpu.queue, .{ .surface_format = surface_format.bgra8_unorm_srgb, .route = .present_pass, .decode_srgb = true });
     defer decode.deinit();
+    var contact = shadow_contact.ContactPass.init(gpu.device, gpu.queue, surface_format.offscreen_format, renderer.pipeline.scene_bind_group_layout);
+    defer contact.deinit();
     renderer.particle_pipeline.ensureStrips();
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close("the passes a frame builds on first use", .{});
@@ -336,14 +349,13 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
         var draw = layeredDraw(.empty);
         draw.surface = if (index == 0) .empty else part_sets[index - 1];
         draw.instance_count = 1;
-        draw.decals = true;
         checker.open();
-        reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
-        under.pass.prepare(&renderer.pipeline, &.{draw}, &smooth, 0, true);
+        _ = reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
+        _ = under.pass.prepare(&renderer.pipeline, &.{draw}, &smooth, 0, true);
         checker.close("what the surface with parts {any} is", .{draw.surface.bits.mask});
     }
     checker.open();
-    renderer.decal_pipeline.makeAll();
+    renderer.decal_pipeline.makeAll(&renderer.pipeline.builder);
     checker.close("decals, lit and unlit", .{});
 
     // The procedural-terrain compute pipelines.
@@ -372,6 +384,39 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     const pixels = try headless.renderToPixels(allocator, &renderer, gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
     allocator.free(pixels);
     checker.close("a frame with an outline, a crowd and GPU particles", .{});
+
+    // The views of what a picture costs, over one of everything there is to draw.
+    checker.open();
+    const drawn = view_tests.drawThroughEveryPipeline(&renderer);
+    checker.close("the views of what a picture costs", .{});
+    try drawn;
+
+    // The motion vectors, whose pipelines a frame makes one by one as things
+    // move in new ways (the crowd's layout is the frame's above), and where
+    // what has no surface changed.
+    checker.open();
+    velocity.warmUp(renderer.pipeline.joint_bind_group_layout, renderer.crowd_draw.render_layout.?, renderer.pipeline.material_bind_group_layout);
+    var meshes = mesh_velocity.MeshVelocity.init(gpu.device, gpu.queue);
+    defer meshes.deinit();
+    var layers = layer_change.LayerChange.init(gpu.device, gpu.queue);
+    defer layers.deinit();
+    checker.close("the motion vectors and the layers' change", .{});
+
+    checker.open();
+    var scaler = upscaler.Upscaler.init(gpu.device, gpu.queue, surface_format.offscreen_format);
+    defer scaler.deinit();
+    scaler.warmUp();
+    var temporal = temporal_upscaler.TemporalUpscaler.init(gpu.device, gpu.queue, surface_format.offscreen_format);
+    defer temporal.deinit();
+    var small = small_particles.SmallParticles.init(gpu.device, gpu.queue);
+    defer small.deinit();
+    small.warmUp(&renderer.particle_pipeline);
+    checker.close("a scene of another size than the screen", .{});
+
+    // What lays out the draws that are kept, and leaves out the hidden ones.
+    checker.open();
+    try kept_tests.drawThroughEveryPipeline(&renderer);
+    checker.close("frames of kept draws, some of them hidden", .{});
 
     std.debug.print("FXC: {d} build steps, {d} failed\n", .{ checker.steps, checker.failures });
     try std.testing.expectEqual(@as(usize, 0), checker.failures);

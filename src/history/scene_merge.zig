@@ -30,6 +30,8 @@ const sparse_set = @import("../ecs/sparse_set.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const serialization = @import("../scene/serialization.zig");
+const formats = @import("../project/formats.zig");
+const json_depth = @import("../util/json_depth.zig");
 const entity_remap = @import("../scene/entity_remap.zig");
 const instance_merge = @import("instance_merge.zig");
 
@@ -265,11 +267,16 @@ pub fn idsNamed(arena: Allocator, text: []const u8, name: []const u8) error{OutO
     return ids.items;
 }
 
-/// A scene document, or null when the text is not one.
+/// A scene document at today's number, or null when the text is not one.
 fn parse(arena: Allocator, text: []const u8) error{OutOfMemory}!?Value {
-    const document = std.json.parseFromSliceLeaky(Value, arena, text, .{}) catch |err| switch (err) {
+    const written = json_depth.parseLeaky(arena, text, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
+    };
+    const document = formats.today(arena, .scene, written) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // A newer one, or one that says no number, as its reader refuses it.
+        error.NewerFile, error.NoNumber => return null,
     };
     if (document != .object) return null;
     const entities = document.object.get("entities") orelse return null;

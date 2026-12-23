@@ -85,6 +85,23 @@ test "png_gray: 8 bits are widened to the whole range and named as 8; alpha is n
     try std.testing.expectEqualSlices(u16, &.{ 0x0102, 0x0304 }, second.samples);
 }
 
+test "png_gray: a second header, which would say another size, is refused wherever it is" {
+    const whole = try png_gray.encode(allocator, 4, 3, &steps);
+    defer allocator.free(whole);
+    const start = png.signature.len;
+    var narrow: [13]u8 = whole[start + 8 ..][0..13].*;
+    std.mem.writeInt(u32, narrow[0..4], 2, .big);
+    for ([_]usize{ start, start + 25, whole.len - 12 }) |at| {
+        var twice: std.Io.Writer.Allocating = .init(allocator);
+        defer twice.deinit();
+        try twice.writer.writeAll(whole[0..at]);
+        try png.writeChunk(&twice.writer, "IHDR", &narrow);
+        try twice.writer.writeAll(whole[at..]);
+        errdefer std.debug.print("at byte {d}\n", .{at});
+        try expectError(error.BadChunk, png_gray.decode(allocator, twice.written(), 16));
+    }
+}
+
 test "png_gray: a colour picture, a palette, odd depths and a lying header are refused" {
     const raw = [_]u8{ 0, 1, 2, 3 };
     const cases = [_]struct { bits: u8, color: u8, err: anyerror }{

@@ -1019,6 +1019,28 @@ test "rollback with save-first keeps the uncommitted work as its own checkpoint"
     try expectEqualStrings("print('work in progress')\n", kept_text);
 }
 
+test "what is saved first leaves out what names the computer it was measured on" {
+    try requireGit();
+    var repo = try seeded();
+    defer repo.deinit();
+    const allocator = std.testing.allocator;
+    const first = try repo.git(&.{ "rev-list", "--max-parents=0", "HEAD" });
+    defer allocator.free(first);
+    try repo.write("scripts/a.lua", "print('work in progress')\n");
+    try repo.write("replays/bug.replay", "zigame_replay 1\n");
+    try repo.write("replays/bug.replay.perf.json", "{\"machine\":{\"cpu\":\"this one\"}}\n");
+    var subject = try repo.open();
+    defer subject.deinit();
+    const result = try subject.rollback(allocator, first, .{ .deleted = .keep_aside, .dirty = .save_first });
+    defer result.deinit();
+    const saved = try repo.git(&.{ "ls-tree", "-r", "--name-only", result.saved_commit.? });
+    defer allocator.free(saved);
+    try expect(std.mem.indexOf(u8, saved, "replays/bug.replay\n") != null);
+    try expect(std.mem.indexOf(u8, saved, "perf.json") == null);
+    // It is where it was: nothing is lost by it.
+    try expect(repo.exists("replays/bug.replay.perf.json"));
+}
+
 test "an untracked file is reported but never touched" {
     try requireGit();
     var repo = try seeded();

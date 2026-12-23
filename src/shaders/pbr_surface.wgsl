@@ -3,7 +3,8 @@
 // goes on past the mesh into a height map, so stones stand up and joints sink;
 // bumps finer than the maps show up close; and the maps are laid down so that
 // no tile shows from afar, or from three sides where a mesh has no layout.
-// What lies on all of that is `surface_wear.wgsl`'s, after this.
+// Where the maps lie is `surface_layout.wgsl`'s, before this, and what lies on
+// all of it `surface_wear.wgsl`'s, after.
 //
 // After `pbr.wgsl` in a module of its own (`gpu/surface_pipeline.zig`), as the
 // layers are: the shader every other surface is drawn with does not hold a
@@ -15,58 +16,10 @@ override SURFACE_DEPTH: bool = false;
 override SURFACE_CUT: bool = false;
 // A second normal map, many times over in one repeat of the others.
 override SURFACE_DETAIL: bool = false;
-// The maps again, larger, where a repeat gets small on the screen.
-override SURFACE_FAR: bool = false;
 // The maps in patches, each shifted its own way.
 override SURFACE_SCATTER: bool = false;
-// Laid out in metres from three sides, whatever the mesh's UVs are.
-override SURFACE_WORLD: bool = false;
-
-/// The numbers of one surface. Mirrors `SurfaceParams` in
-/// `gpu/surface_pipeline.zig`, 112 bytes.
-struct Surface {
-    // .x how far under the mesh black lies, in metres; .y how dark a height's
-    // shadow is; .z how hard the heights bend the normal (0: the normal map does).
-    depth: vec4<f32>,
-    // The mesh's first UV layout as it is read here: .xy the least, .zw the most.
-    bounds: vec4<f32>,
-    // .x how often the detail repeats in one repeat of the maps; .y how hard it
-    // bends the normal; .z how many times larger the maps are laid each time a
-    // repeat is that many times smaller on the screen; .w which of `wears` it has.
-    range: vec4<f32>,
-    // Laid out in metres: .xy repeats a metre, .zw what is added to that.
-    tile: vec4<f32>,
-    // The metres it is laid out in: the rows of what takes a point there.
-    place_x: vec4<f32>,
-    place_y: vec4<f32>,
-    place_z: vec4<f32>,
-};
-
-/// The frame's surfaces, by the instance's `flags.w`: none of them is toon.
-@group(3) @binding(0) var<storage, read> surfaces: array<Surface>;
 
 // ─── How a surface lies under a pixel ───────────────────────────────────────
-
-/// What a metre over the surface does to a layout of the maps.
-struct Lay {
-    // The way u grows, and v, a metre.
-    along_u: vec3<f32>,
-    along_v: vec3<f32>,
-};
-
-/// From how the position and the UV change across the pixel quad, as
-/// `bend_normal` has its frame. All 0 where they do not.
-fn lay_of(normal: vec3<f32>, dp_dx: vec3<f32>, dp_dy: vec3<f32>, duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> Lay {
-    let across_x = cross(dp_dy, normal);
-    let across_y = cross(normal, dp_dx);
-    let area = dot(dp_dx, across_x);
-    var lay: Lay;
-    if (abs(area) > 1e-20) {
-        lay.along_u = (across_x * duv_dx.x + across_y * duv_dy.x) / area;
-        lay.along_v = (across_x * duv_dx.y + across_y * duv_dy.y) / area;
-    }
-    return lay;
-}
 
 /// A pixel's shorter side on the surface, in metres: that of the ellipse it is.
 fn pixel_side(dp_dx: vec3<f32>, dp_dy: vec3<f32>) -> f32 {
@@ -78,11 +31,6 @@ fn pixel_side(dp_dx: vec3<f32>, dp_dy: vec3<f32>) -> f32 {
     return sqrt(square / max(mean + sqrt(max(mean * mean - square, 0.0)), 1e-20));
 }
 
-/// How far the UV goes with a metre along `way`.
-fn uv_along(lay: Lay, way: vec3<f32>) -> vec2<f32> {
-    return vec2<f32>(dot(lay.along_u, way), dot(lay.along_v, way));
-}
-
 /// How a tangent-space normal leans the surface it is on, `strength` times: the
 /// sum of all that lean it, added to the mesh's normal, is the shading normal.
 /// The same frame as `bend_normal`'s: red leans the way u grows, green the way
@@ -91,6 +39,61 @@ fn lean_of(lay: Lay, tangent_normal: vec3<f32>, strength: f32) -> vec3<f32> {
     let widest = max(dot(lay.along_u, lay.along_u), dot(lay.along_v, lay.along_v));
     let way = lay.along_u * tangent_normal.x - lay.along_v * tangent_normal.y;
     return way * (strength * inverseSqrt(max(widest, 1e-16)) / max(tangent_normal.z, 0.05));
+}
+
+/// One size the maps are laid in, `scale` times as often as they would be. In a
+/// world whose origin has moved that starts from where it was, or the maps would
+/// lie elsewhere after each move: `turn` is what to add, in repeats without the
+/// whole ones, and on the patches' grid the whole `cells` and the `rest` of one.
+struct Laid {
+    scale: f32,
+    turn: vec2<f32>,
+    cells: vec2<i32>,
+    rest: vec2<f32>,
+};
+
+/// A surface's `away`, `scale` times: whole numbers, and what is over.
+struct Turned {
+    whole: vec4<i32>,
+    over: vec4<f32>,
+};
+
+fn turned(id: u32, scale: f32) -> Turned {
+    // Twelve bits of one number times twelve of another are all in a product of
+    // 32 bits: nothing is rounded, however far away it is.
+    let high = bitcast<f32>(bitcast<u32>(scale) & 0xfffff000u);
+    let low = scale - high;
+    var out: Turned;
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+        let more = surfaces[id].away[i] * high;
+        let less = surfaces[id].away[i] * low;
+        out.whole = out.whole + vec4<i32>(floor(more)) + vec4<i32>(floor(less));
+        out.over = out.over + fract(more) + fract(less);
+    }
+    out.whole = out.whole + vec4<i32>(floor(out.over));
+    out.over = fract(out.over);
+    return out;
+}
+
+fn laid(scale: f32, side: Side, id: u32) -> Laid {
+    var out: Laid;
+    out.scale = scale;
+    if (SURFACE_WORLD && surfaces[id].depth.w > 0.5) {
+        let there = turned(id, scale);
+        let u = side.across.xz;
+        let v = side.down.yz;
+        out.turn = vec2<f32>(dot(u, there.over.xy), dot(v, there.over.zw));
+        if (SURFACE_SCATTER) {
+            // `patched`'s grid, where a repeat is two of u and 2.309 of v.
+            let skewed = turned(id, scale * 1.15470054);
+            let along = dot(vec2<i32>(u), there.whole.xy);
+            let up = dot(vec2<i32>(v), skewed.whole.zw);
+            let up_rest = dot(v, skewed.over.zw);
+            out.cells = vec2<i32>(2 * along - up, 2 * up);
+            out.rest = vec2<f32>(2.0 * out.turn.x - up_rest, 2.0 * up_rest);
+        }
+    }
+    return out;
 }
 
 /// The unit vector from `at` to the eye: a camera without perspective looks
@@ -138,13 +141,19 @@ const PATCHES: f32 = 2.0;
 /// with a patch of its own round it (Heitz and Neyret 2018, "High-Performance
 /// By-Example Noise using a Histogram-Preserving Blending Operator"; weights
 /// as Mikkelsen 2022, "Practical Real-Time Hex-Tiling").
-fn patched(spot: Spot) -> Spot {
+fn patched(spot: Spot, one: Laid) -> Spot {
     let at = spot.uv * PATCHES;
-    let skewed = vec2<f32>(at.x - at.y * 0.57735027, at.y * 1.15470054);
+    var skewed = vec2<f32>(at.x - at.y * 0.57735027, at.y * 1.15470054);
+    if (SURFACE_WORLD) {
+        skewed = skewed + one.rest;
+    }
     let cell = floor(skewed);
     let part = skewed - cell;
     let left = 1.0 - part.x - part.y;
-    let first = vec2<i32>(cell);
+    var first = vec2<i32>(cell);
+    if (SURFACE_WORLD) {
+        first = first + one.cells;
+    }
     var out = spot;
     if (left > 0.0) {
         out.share = vec3<f32>(left, part.y, part.x);
@@ -166,14 +175,17 @@ fn patched(spot: Spot) -> Spot {
     return out;
 }
 
-/// `spot` with the maps laid `scale` times as often.
-fn scaled(spot: Spot, scale: f32) -> Spot {
+/// `spot` with the maps laid as `one` says.
+fn scaled(spot: Spot, one: Laid) -> Spot {
     var out = spot;
-    out.uv = spot.uv * scale;
-    out.dx = spot.dx * scale;
-    out.dy = spot.dy * scale;
+    out.uv = spot.uv * one.scale;
+    out.dx = spot.dx * one.scale;
+    out.dy = spot.dy * one.scale;
     if (SURFACE_SCATTER) {
-        out = patched(out);
+        out = patched(out, one);
+    }
+    if (SURFACE_WORLD) {
+        out.uv = out.uv + one.turn;
     }
     return out;
 }
@@ -207,34 +219,12 @@ fn tap(map: texture_2d<f32>, spot: Spot) -> vec4<f32> {
     return textureSampleGrad(map, material_sampler, spot.uv, spot.dx, spot.dy);
 }
 
-/// Which sizes of the maps a pixel reads: laid `near` times as often, and
-/// `far` times, that one's share.
+/// Which sizes of the maps a pixel reads: `near`, and `far`, that one's share.
 struct Grain {
-    near: f32,
-    far: f32,
+    near: Laid,
+    far: Laid,
     share: f32,
 };
-
-// A repeat of the maps smaller than this in the picture, of its height, gives
-// way to a larger one.
-const WIDEST_REPEAT: f32 = 0.2;
-
-/// Each time a repeat gets `step` times smaller, the maps are laid `step` times
-/// larger, so one is never smaller than `WIDEST_REPEAT / step`. By how far off
-/// it is, whatever way it faces and however many pixels there are: nothing
-/// changes as the eye turns, or in a picture drawn at half its size.
-fn grain_of(at: vec3<f32>, lay: Lay, step: f32) -> Grain {
-    // The metres that are as high there as the picture is.
-    var high = 2.0 / length(vec3<f32>(scene.view_proj[0].y, scene.view_proj[1].y, scene.view_proj[2].y));
-    if (scene.orthographic == 0u) {
-        high = high * length(scene.camera_pos - at);
-    }
-    let repeats = high * sqrt(length(cross(lay.along_u, lay.along_v)));
-    let octave = max(log2(max(repeats * WIDEST_REPEAT, 1e-6)) / log2(step), 0.0);
-    let whole = floor(octave);
-    let near = exp2(-whole * log2(step));
-    return Grain(near, near / step, smoothstep(0.25, 1.0, octave - whole));
-}
 
 // ─── Depth ──────────────────────────────────────────────────────────────────
 
@@ -252,44 +242,41 @@ const LIGHT_SPREAD: f32 = 0.12;
 /// Which texels of the heights a pixel reads.
 struct Heights {
     grain: Grain,
-    // The level of what is laid `grain.near` times.
+    // The level of what is laid as `grain.near` says.
     level: f32,
     // How high water stands in them: a ray comes down on that.
     water: f32,
 };
 
-fn height_tap(uv: vec2<f32>, level: f32) -> f32 {
+fn height_tap(uv: vec2<f32>, one: Laid, level: f32) -> f32 {
+    var spot: Spot;
+    spot.uv = uv;
+    spot = scaled(spot, one);
     if (SURFACE_SCATTER) {
-        var spot: Spot;
-        spot.uv = uv;
-        spot = patched(spot);
         var height = 0.0;
         if (spot.share.x > 0.0) {
-            height = textureSampleLevel(ramp_texture, material_sampler, uv + spot.shift_a, level).r * spot.share.x;
+            height = textureSampleLevel(ramp_texture, material_sampler, spot.uv + spot.shift_a, level).r * spot.share.x;
         }
         if (spot.share.y > 0.0) {
-            height += textureSampleLevel(ramp_texture, material_sampler, uv + spot.shift_b, level).r * spot.share.y;
+            height += textureSampleLevel(ramp_texture, material_sampler, spot.uv + spot.shift_b, level).r * spot.share.y;
         }
         if (spot.share.z > 0.0) {
-            height += textureSampleLevel(ramp_texture, material_sampler, uv + spot.shift_c, level).r * spot.share.z;
+            height += textureSampleLevel(ramp_texture, material_sampler, spot.uv + spot.shift_c, level).r * spot.share.z;
         }
         return height;
     }
-    return textureSampleLevel(ramp_texture, material_sampler, uv, level).r;
+    return textureSampleLevel(ramp_texture, material_sampler, spot.uv, level).r;
 }
 
 /// The height at `uv`, 0 to 1 at the mesh itself. In the toon ramp's place: a
 /// toon surface has no depth.
 fn height_at(uv: vec2<f32>, heights: Heights) -> f32 {
-    if (SURFACE_FAR) {
-        let near = height_tap(uv * heights.grain.near, heights.level);
-        if (heights.grain.share <= 0.0) {
-            return near;
-        }
-        let far_level = max(heights.level + log2(heights.grain.far / heights.grain.near), 0.0);
-        return mix(near, height_tap(uv * heights.grain.far, far_level), heights.grain.share);
+    let near = height_tap(uv, heights.grain.near, heights.level);
+    if (SURFACE_FAR && heights.grain.share > 0.0) {
+        let far_level = max(heights.level + log2(heights.grain.far.scale / heights.grain.near.scale), 0.0);
+        return mix(near, height_tap(uv, heights.grain.far, far_level), heights.grain.share);
     }
-    return height_tap(uv, heights.level);
+    return near;
 }
 
 /// `height_at`, or the water over it.
@@ -315,7 +302,7 @@ fn height_level(duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> f32 {
 /// How many steps take a ray over `shift` of the heights without missing much
 /// that a pixel shows.
 fn steps_over(shift: vec2<f32>, heights: Heights, fewest: f32, most: f32) -> f32 {
-    return clamp(ceil(length(shift * height_size()) * (heights.grain.near * exp2(-heights.level) * 0.75)), fewest, most);
+    return clamp(ceil(length(shift * height_size()) * (heights.grain.near.scale * exp2(-heights.level) * 0.75)), fewest, most);
 }
 
 /// Where a ray from `uv` lands that moves `shift` on its way down to height 0:
@@ -374,7 +361,7 @@ fn light_past_heights(uv: vec2<f32>, shift: vec2<f32>, heights: Heights, rise: f
 
 /// How the heights lean the surface at `uv`, `depth` metres from black to white.
 fn lean_of_heights(lay: Lay, uv: vec2<f32>, heights: Heights, depth: f32) -> vec3<f32> {
-    let texel = exp2(heights.level) / (height_size() * heights.grain.near);
+    let texel = exp2(heights.level) / (height_size() * heights.grain.near.scale);
     let along_u = height_at(uv + vec2<f32>(texel.x, 0.0), heights) - height_at(uv - vec2<f32>(texel.x, 0.0), heights);
     let along_v = height_at(uv + vec2<f32>(0.0, texel.y), heights) - height_at(uv - vec2<f32>(0.0, texel.y), heights);
     return (lay.along_u * (along_u / (2.0 * texel.x)) + lay.along_v * (along_v / (2.0 * texel.y))) * -depth;
@@ -388,25 +375,35 @@ struct Landing {
     height: f32,
     depth: f32,
     heights: Heights,
+    // The size its detail is laid in.
+    detail: Laid,
     // The point of the mesh right over it.
     over: vec3<f32>,
 };
 
 /// `depth` metres under the mesh at the most; `step` as `grain_of` has it;
 /// `water` how high that stands, 0 to 1.
-fn landing_at(at: vec3<f32>, mesh_normal: vec3<f32>, lay: Lay, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, depth: f32, step: f32, water: f32) -> Landing {
+fn landing_at(at: vec3<f32>, mesh_normal: vec3<f32>, side: Side, dx: vec2<f32>, dy: vec2<f32>, depth: f32, step: f32, water: f32, id: u32) -> Landing {
+    let lay = side.lay;
+    let uv = side.uv;
     var landing: Landing;
     landing.lay = lay;
     landing.uv = uv;
     landing.height = 1.0;
     landing.over = at;
-    landing.heights.grain = Grain(1.0, 1.0, 0.0);
+    var sizes = vec3<f32>(1.0, 1.0, 0.0);
     if (SURFACE_FAR) {
-        landing.heights.grain = grain_of(at, lay, step);
+        sizes = grain_of(at, lay, step);
+        landing.heights.grain.far = laid(sizes.y, side, id);
+    }
+    landing.heights.grain.near = laid(sizes.x, side, id);
+    landing.heights.grain.share = sizes.z;
+    if (SURFACE_DETAIL) {
+        landing.detail = laid(surfaces[id].range.x, side, id);
     }
     landing.heights.water = water;
     if (SURFACE_DEPTH || SURFACE_HOLLOWS) {
-        landing.heights.level = height_level(dx * landing.heights.grain.near, dy * landing.heights.grain.near);
+        landing.heights.level = height_level(dx * sizes.x, dy * sizes.x);
     }
     if (SURFACE_DEPTH) {
         landing.depth = depth;
@@ -514,11 +511,11 @@ fn look_at(in: VertexOut, landing: Landing, dx: vec2<f32>, dy: vec2<f32>, second
         look = added(added(none, look, 1.0 - grain.share), larger, grain.share);
     }
     if (SURFACE_DETAIL) {
-        let often = surfaces[id].range.x;
+        let often = landing.detail.scale;
         let hard = surfaces[id].range.y;
         // In the face shadow's place, which only a toon surface has. Its blue
         // is what its smaller levels leave out (`assets/detail_map.zig`).
-        let fine = textureSampleGrad(face_shadow_texture, material_sampler, landing.uv * often, dx * often, dy * often);
+        let fine = textureSampleGrad(face_shadow_texture, material_sampler, landing.uv * often + landing.detail.turn, dx * often, dy * often);
         look.lean = look.lean + lean_of(landing.lay, texel_normal(vec3<f32>(fine.xy, 0.0)), hard);
         look.spread = look.spread + fine.b * fine.b * hard * hard;
     }
@@ -529,35 +526,6 @@ fn look_at(in: VertexOut, landing: Landing, dx: vec2<f32>, dy: vec2<f32>, second
         }
     }
     return look;
-}
-
-/// A layout in metres, on one side of the place's own axes.
-struct Side {
-    lay: Lay,
-    uv: vec2<f32>,
-};
-
-/// The side that faces along `axis` (0 x, 1 y, 2 z), as someone before it sees
-/// it: u to the right and v down; on a floor and a ceiling v goes to +z.
-fn side_at(axis: u32, at: vec3<f32>, facing: vec3<f32>, id: u32) -> Side {
-    let forward = select(vec3<f32>(-1.0), vec3<f32>(1.0), facing >= vec3<f32>(0.0));
-    var across = vec3<f32>(forward.z, 0.0, 0.0);
-    var down = vec3<f32>(0.0, -1.0, 0.0);
-    if (axis == 0u) {
-        across = vec3<f32>(0.0, 0.0, -forward.x);
-    } else if (axis == 1u) {
-        across = vec3<f32>(forward.y, 0.0, 0.0);
-        down = vec3<f32>(0.0, 0.0, 1.0);
-    }
-    let tile = surfaces[id].tile;
-    let x = surfaces[id].place_x.xyz;
-    let y = surfaces[id].place_y.xyz;
-    let z = surfaces[id].place_z.xyz;
-    var side: Side;
-    side.uv = vec2<f32>(dot(across, at), dot(down, at)) * tile.xy + tile.zw;
-    side.lay.along_u = (x * across.x + y * across.y + z * across.z) * tile.x;
-    side.lay.along_v = (x * down.x + y * down.y + z * down.z) * tile.y;
-    return side;
 }
 
 /// `roughness` with slopes too small to see, as far apart as `spread` says.
@@ -590,6 +558,12 @@ fn see(in: VertexOut) -> Seen {
     let dp_dy = dpdy(in.world_position);
     let duv_dx = dpdx(in.uv);
     let duv_dy = dpdy(in.uv);
+    // What the maps are read with, and how wide a pixel is taken to be: as sharp
+    // as the screen, however large the scene is drawn. A layout is worked out
+    // from the four above, which belong together.
+    let read_x = duv_dx * scene.gradient_scale;
+    let read_y = duv_dy * scene.gradient_scale;
+    let pixel = pixel_side(dp_dx, dp_dy) * scene.gradient_scale;
     let id = u32(in.style + 0.5);
     let mesh_normal = normalize(in.world_normal);
     var seen: Seen;
@@ -599,17 +573,17 @@ fn see(in: VertexOut) -> Seen {
     var depth = 0.0;
     if (SURFACE_DEPTH) {
         depth = surfaces[id].depth.x;
-        depth = depth * saturate(depth / max(pixel_side(dp_dx, dp_dy), 1e-8) - 0.75);
+        depth = depth * saturate(depth / max(pixel, 1e-8) - 0.75);
     }
     var water = 0.0;
     var place: Place;
     if (SURFACE_WEAR) {
-        place = place_of(in, wears[u32(surfaces[id].range.w)], mesh_normal, pixel_side(dp_dx, dp_dy), bend_of(dpdx(in.world_normal), dpdy(in.world_normal), dp_dx, dp_dy), duv_dx.xy, duv_dy.xy);
+        place = place_of(in, wears[u32(surfaces[id].range.w)], mesh_normal, pixel, bend_of(dpdx(in.world_normal), dpdy(in.world_normal), dp_dx, dp_dy), read_x.xy, read_y.xy);
         water = place.line;
     }
     var second: Second;
     if (LIT_UV1) {
-        second.spot = Spot(in.uv.zw, duv_dx.zw, duv_dy.zw, vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(1.0, 0.0, 0.0));
+        second.spot = Spot(in.uv.zw, read_x.zw, read_y.zw, vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(1.0, 0.0, 0.0));
         if (on_second(in, UV1_NORMAL)) {
             second.lay = lay_of(mesh_normal, dp_dx, dp_dy, duv_dx.zw, duv_dy.zw);
         }
@@ -617,9 +591,9 @@ fn see(in: VertexOut) -> Seen {
 
     var look: Look;
     var outside = false;
-    // How the layout `seen.landing` is in changes across the pixel quad.
-    var across_x = duv_dx.xy;
-    var across_y = duv_dy.xy;
+    // What the layout `seen.landing` is in is read with.
+    var across_x = read_x.xy;
+    var across_y = read_y.xy;
     let step = surfaces[id].range.z;
     if (SURFACE_WORLD) {
         let point = vec4<f32>(in.world_position, 1.0);
@@ -635,9 +609,9 @@ fn see(in: VertexOut) -> Seen {
             let share = dot(shares, vec3<f32>(vec3<u32>(axis) == vec3<u32>(0u, 1u, 2u)));
             if (share > 0.0) {
                 let side = side_at(axis, at, facing, id);
-                let dx = uv_along(side.lay, dp_dx);
-                let dy = uv_along(side.lay, dp_dy);
-                let landing = landing_at(in.world_position, mesh_normal, side.lay, side.uv, dx, dy, depth, step, water);
+                let dx = uv_along(side.lay, dp_dx) * scene.gradient_scale;
+                let dy = uv_along(side.lay, dp_dy) * scene.gradient_scale;
+                let landing = landing_at(in.world_position, mesh_normal, side, dx, dy, depth, step, water, id);
                 look = added(look, look_at(in, landing, dx, dy, second, id), share);
                 if (share > most) {
                     most = share;
@@ -648,16 +622,16 @@ fn see(in: VertexOut) -> Seen {
             }
         }
     } else {
-        let lay = lay_of(mesh_normal, dp_dx, dp_dy, duv_dx.xy, duv_dy.xy);
-        seen.landing = landing_at(in.world_position, mesh_normal, lay, in.uv.xy, duv_dx.xy, duv_dy.xy, depth, step, water);
-        look = look_at(in, seen.landing, duv_dx.xy, duv_dy.xy, second, id);
+        let whole = Side(lay_of(mesh_normal, dp_dx, dp_dy, duv_dx.xy, duv_dy.xy), in.uv.xy, vec3<f32>(0.0), vec3<f32>(0.0));
+        seen.landing = landing_at(in.world_position, mesh_normal, whole, across_x, across_y, depth, step, water, id);
+        look = look_at(in, seen.landing, across_x, across_y, second, id);
         if (SURFACE_CUT) {
             outside = any(seen.landing.uv < surfaces[id].bounds.xy) || any(seen.landing.uv > surfaces[id].bounds.zw);
         }
     }
 
     seen.albedo = in.material.xyz * look.base.rgb;
-    seen.alpha = in.material.w * look.base.a;
+    seen.alpha = in.material.w;
     seen.emissive = in.emissive.xyz * look.emissive;
     seen.metallic = clamp(in.pbr.x * look.surface.b, 0.0, 1.0);
     seen.roughness = max(in.pbr.y * look.surface.g, 0.04);
@@ -672,10 +646,12 @@ fn see(in: VertexOut) -> Seen {
             lie = lie_in_heights(seen.landing.uv, seen.landing.heights);
         } else if (in.emissive.w != 0.0 && !on_second(in, UV1_NORMAL)) {
             let near = seen.landing.heights.grain.near;
-            lie = lie_in_normals(Spot(seen.landing.uv * near, across_x * near, across_y * near, vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(1.0, 0.0, 0.0)));
+            lie = lie_in_normals(Spot(seen.landing.uv * near.scale + near.turn, across_x * near.scale, across_y * near.scale, vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(1.0, 0.0, 0.0)));
         }
         seen = worn(seen, wears[u32(surfaces[id].range.w)], place, lie);
     }
+    // Last, so that nothing lies where the picture has a hole.
+    seen.alpha = seen.alpha * look.base.a;
     seen.gone = outside || (LIT_HOLES && ((in.alpha_cutoff > 0.0 && seen.alpha < in.alpha_cutoff) || faded_out(in.fade, in.clip_position.xy)));
     return seen;
 }
@@ -718,7 +694,7 @@ fn shade_surface(in: VertexOut) -> Shaded {
             let rise = max(facing, LEAST_RISE);
             let slide = (light_dir - seen.mesh_normal * facing) / rise;
             enters = seen.landing.over + slide * under;
-            if (receives_shadows && light.params.z > 0.5 && max(max(contribution.r, contribution.g), contribution.b) > 0.0) {
+            if (receives_shadows && height_shadow > 0.0 && light.params.z > 0.5 && max(max(contribution.r, contribution.g), contribution.b) > 0.0) {
                 let past = light_past_heights(seen.landing.uv, uv_along(seen.landing.lay, slide) * seen.landing.depth, seen.landing.heights, rise);
                 contribution = contribution * mix(1.0, past, height_shadow);
             }
@@ -737,14 +713,14 @@ fn fs_surface(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location
     }
     let shaded = shade_surface(surf);
     var color = shaded.color;
-    // As `fs_main`: a lit pixel meets the fog as radiance, an unlit one as the
-    // picture shows it.
+    // As `fs_main`: a lit pixel meets the fog and the air as radiance, an unlit
+    // one as the picture shows it.
     if (!shaded.unlit) {
-        color = aces_filmic(mix(color, env.fog_color.rgb, shaded.fog));
-    } else if (shaded.fog > 0.0) {
-        color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog);
+        color = aces_filmic(air_over(mix(color, env.fog_color.rgb, shaded.fog), in.world_position));
+    } else {
+        color = air_over_shown(mix(color, aces_filmic(env.fog_color.rgb), shaded.fog), in.world_position);
     }
-    return vec4<f32>(pow(saturate(color), vec3<f32>(1.0 / 2.2)), shaded.alpha);
+    return vec4<f32>(air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position), shaded.alpha);
 }
 
 @fragment
@@ -754,8 +730,6 @@ fn fs_surface_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @loca
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade_surface(surf);
-    if (shaded.fog > 0.0) {
-        return vec4<f32>(mix(shaded.color, env.fog_color.rgb, shaded.fog), shaded.alpha);
-    }
-    return vec4<f32>(shaded.color, shaded.alpha);
+    let color = mix(shaded.color, env.fog_color.rgb, shaded.fog);
+    return vec4<f32>(air_over(color, in.world_position), shaded.alpha);
 }

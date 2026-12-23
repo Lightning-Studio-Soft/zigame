@@ -124,9 +124,10 @@ pub const Options = struct {
 pub const git_change_path = ".git";
 
 /// **The project's own files at its root** that hot reload follows
-/// (`Options.root_files`): the manifest and the strings table. The agent
-/// files, `.mcp.json` and the rest of the root are not watched.
-pub const project_root_files = [_][]const u8{ "project.json", "strings.json" };
+/// (`Options.root_files`): the manifest, the strings table and the words of
+/// the sounds. The agent files, `.mcp.json` and the rest of the root are not
+/// watched.
+pub const project_root_files = [_][]const u8{ "project.json", "strings.json", "subtitles.json" };
 
 pub const InitError = Allocator.Error || std.Thread.SpawnError;
 

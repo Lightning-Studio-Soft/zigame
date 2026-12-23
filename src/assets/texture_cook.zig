@@ -458,10 +458,14 @@ pub const ArrayWork = struct {
             const work = Work.of(self.store, chain.levels()[0].rgba, role, .{ .encoding = role.encoding(), .mips = self.mips }).sized(chain.width(), chain.height());
             made[count] = found: {
                 if (work.fetch(allocator, everything)) |kept| {
-                    if (kept.coding.isBlocks()) break :found kept;
-                    var tried = kept;
-                    tried.deinit(allocator);
-                    return;
+                    var held = kept;
+                    var room = level_file.Table.sizesOf(chain);
+                    room.coding = held.coding;
+                    if (room.coding.isBlocks() and room.describes(&held, 0, room.count)) break :found held;
+                    const blocks = held.coding.isBlocks();
+                    held.deinit(allocator);
+                    // Texels: it was tried. Blocks of another size: a stranger's.
+                    if (!blocks) return;
                 }
                 if (self.mode == .kept) {
                     self.uncooked.* = true;

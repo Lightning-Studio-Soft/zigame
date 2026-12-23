@@ -1,4 +1,4 @@
-//! The frame budget in `project.json`: its default, its range and its patch.
+//! The budgets in `project.json`: their defaults, their ranges and their patch.
 const std = @import("std");
 const perf_settings = @import("perf_settings.zig");
 const manifest = @import("manifest.zig");
@@ -48,6 +48,44 @@ test "a patch names only budget_ms, and null resets it" {
     try std.testing.expectError(error.InvalidPerfSettings, perf_settings.manifestPatch(allocator, "[16]"));
 }
 
+test "whoever writes a budget wrong is told every one there is and its limits" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Limit = struct { key: []const u8, words: []const u8, unit: []const u8, least: f64, most: f64 };
+    const limits = [_]Limit{
+        .{ .key = "budget_ms", .words = "the frame budget must be", .unit = "ms", .least = perf_settings.min_budget_ms, .most = perf_settings.max_budget_ms },
+        .{ .key = "memory_budget_mb", .words = "a memory budget", .unit = "MB", .least = perf_settings.min_memory_budget_mb, .most = perf_settings.max_memory_budget_mb },
+        .{ .key = "download_budget_mb", .words = "a download budget", .unit = "MB", .least = perf_settings.min_download_budget_mb, .most = perf_settings.max_download_budget_mb },
+    };
+    try std.testing.expectEqual(std.meta.fieldNames(perf_settings.Settings).len, limits.len);
+    // Whichever is wrong in a project's file: `zigame check` tells it so.
+    for (limits) |limit| {
+        const text = try std.fmt.allocPrint(arena, "{{\"name\":\"G\",\"perf\":{{\"{s}\":0}}}}", .{limit.key});
+        const problem = (try manifest.diagnose(arena, text)) orelse return error.NoProblem;
+        for (limits) |told| {
+            const words = try std.fmt.allocPrint(arena, "{s} {d} to {d} {s}", .{ told.words, told.least, told.most, told.unit });
+            try std.testing.expect(std.mem.indexOf(u8, problem.message, words) != null);
+        }
+        const shape = try std.fmt.allocPrint(arena, "\"{s}\": {d}..{d} or null", .{ limit.key, limit.least, limit.most });
+        try std.testing.expect(std.mem.indexOf(u8, perf_settings.patch_text, shape) != null);
+    }
+}
+
+test "what the game is held to is said in words" {
+    const cases = [_]struct { perf_settings.Settings, []const u8 }{
+        .{ .{}, "a frame may take 16.6 ms" },
+        .{ .{ .budget_ms = 8.3, .download_budget_mb = 50 }, "a frame may take 8.3 ms, its own files may take 50 MB in a build" },
+        .{ .{ .memory_budget_mb = 256, .download_budget_mb = 0.5 }, "a frame may take 16.6 ms, the game may hold 256 MB, its own files may take 0.5 MB in a build" },
+    };
+    for (cases) |case| {
+        var written: std.Io.Writer.Allocating = .init(allocator);
+        defer written.deinit();
+        try case[0].writeText(&written.writer);
+        try std.testing.expectEqualStrings(case[1], written.written());
+    }
+}
+
 test "the settings print with their defaults filled in" {
     const text = try (perf_settings.Settings{}).json(allocator);
     defer allocator.free(text);
@@ -75,4 +113,26 @@ test "a memory budget is optional, in megabytes, and refused outside what a mach
     defer allocator.free(reset);
     try std.testing.expectEqualStrings("{\"perf\":{\"memory_budget_mb\":null}}", reset);
     try std.testing.expectError(error.InvalidPerfSettings, perf_settings.manifestPatch(allocator, "{\"memory_budget_mb\":\"big\"}"));
+}
+
+test "a download budget is optional, in megabytes, and refused where no game's files are" {
+    try std.testing.expectEqual(@as(?f64, null), (perf_settings.Settings{}).download_budget_mb);
+    for ([_]f64{ 0, 0.05, -20, 300_000, std.math.inf(f64), std.math.nan(f64) }) |budget| {
+        try std.testing.expectError(error.InvalidPerfSettings, perf_settings.Settings.validate(.{ .download_budget_mb = budget }));
+    }
+    for ([_]f64{ 0.1, 8, 200, 262_144 }) |budget| try perf_settings.Settings.validate(.{ .download_budget_mb = budget });
+
+    const parsed = try manifest.parse(allocator, "{\"name\":\"G\",\"perf\":{\"download_budget_mb\":50}}");
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(?f64, 50), parsed.value.perf.?.download_budget_mb);
+    try std.testing.expectEqual(@as(?f64, null), parsed.value.perf.?.memory_budget_mb);
+    try std.testing.expectError(error.InvalidPerfSettings, manifest.parse(allocator, "{\"name\":\"G\",\"perf\":{\"download_budget_mb\":0}}"));
+
+    const patch = try perf_settings.manifestPatch(allocator, "{\"download_budget_mb\":50}");
+    defer allocator.free(patch);
+    try std.testing.expectEqualStrings("{\"perf\":{\"download_budget_mb\":50}}", patch);
+    const reset = try perf_settings.manifestPatch(allocator, "{\"download_budget_mb\":null}");
+    defer allocator.free(reset);
+    try std.testing.expectEqualStrings("{\"perf\":{\"download_budget_mb\":null}}", reset);
+    try std.testing.expectError(error.InvalidPerfSettings, perf_settings.manifestPatch(allocator, "{\"download_budget_mb\":\"small\"}"));
 }

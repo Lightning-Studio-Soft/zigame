@@ -31,6 +31,7 @@ const log = @import("../util/log.zig").scoped(.render);
 const world_renderer = @import("world_renderer.zig");
 const world_camera = @import("world_camera.zig");
 const world_instances = @import("world_instances.zig");
+const world_motion = @import("world_motion.zig");
 const world_surface = @import("world_surface.zig");
 const Primitive = world_renderer.Primitive;
 const placedMatrix = world_renderer.placedMatrix;
@@ -104,6 +105,8 @@ pub const WaterMesh = struct {
 /// resolved like a `MeshRenderer`'s: the `material` name, then a
 /// `Material` component or file over it.
 pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.Terrain).len != 0);
+    defer self.work.end(.drawn_ground, began);
     self.height_terrains.begin();
     defer self.height_terrains.finish(self.allocator, self.device, self.queue);
     self.height_scatter.begin(self.allocator);
@@ -174,7 +177,7 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
         .scale = scale,
         .stretch = stretch,
         .eye = .{ eye[0], eye[1], eye[2] },
-        .pixels = self.pipeline.height,
+        .pixels = self.detail.height,
         .whole = self.chunk_stream_on_render or self.readback,
         .glance = self.capturing,
     });
@@ -311,6 +314,8 @@ fn pruneGrounds(self: *WorldRenderer) void {
 /// chunk's version changed and kept otherwise (docs/PROCGEN.md → "Drawing").
 pub fn collectChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
     const registry = self.chunk_source orelse return;
+    const began = self.work.begin(registry.count() != 0);
+    defer self.work.end(.drawn_ground, began);
     var instances = registry.iterator();
     while (instances.next()) |entry| {
         const instance = entry.*;
@@ -424,6 +429,8 @@ pub fn dropChunkBuffers(self: *WorldRenderer) void {
 /// when the clock or the water changed, so a stopped scene's water costs
 /// nothing (docs/RENDERING.md → "Terrain and water").
 pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.Water).len != 0);
+    defer self.work.end(.waves, began);
     for (world.entitiesWith(components.Water)) |entity| {
         const water = world.getComponent(entity, components.Water) orelse continue;
         const resolution = std.math.clamp(water.resolution, 2, 256);
@@ -446,7 +453,9 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
             @bitCast(water.wave_speed),  @bitCast(water.direction),
             @bitCast(self.frame_time),   resolution,
         };
+        const key = world_motion.ShapeKey{ .shape = .water, .entity = entity };
         if (!std.mem.eql(u32, &written, &mesh.written)) {
+            self.motion.rewrite(self, key, &mesh.buffer.vertex_buffer, mesh.buffer.vertex_count);
             self.writeWater(mesh, water, resolution);
             mesh.written = written;
         }
@@ -459,8 +468,9 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         const material = self.resolveMaterial(params, null, world.getComponent(entity, components.MaterialComponent), .linear);
         const model = self.world_matrices.worldOf(entity);
         self.draw_scene_group = self.probeGroupFor(model);
-        // The waves are vertex motion no model matrix carries: the water
-        // moves with its entity (and the camera) in the motion vectors.
+        // The waves are vertex motion no model matrix carries: the motion
+        // vectors read them out of the last frame's grid.
+        mesh.buffer.previous_vertex_buffer = self.motion.shapeBefore(self, key, mesh.buffer.vertex_count);
         if (try self.pushDraw(&mesh.buffer, model, self.previousWorld(entity, model), material, .{}, true, camera_pos, null, 0, mesh.bounds) == .drawn) {
             self.noteHeaviest(entity, meshTriangles(mesh.buffer));
         }
@@ -565,7 +575,16 @@ pub fn dropTerrainAndWater(self: *WorldRenderer) void {
     }
     self.grounds.clearAndFree(self.allocator);
     self.height_scatter.deinit(self.allocator);
-    var waters = self.water_meshes.valueIterator();
-    while (waters.next()) |mesh| self.dropWater(mesh);
-    self.water_meshes.clearRetainingCapacity();
+    dropWaters(self, self.allocator);
+}
+
+/// Release every water grid of a line of frames: the renderer's own, or a
+/// `frame_past.FramePast`.
+pub fn dropWaters(line: anytype, allocator: std.mem.Allocator) void {
+    var waters = line.water_meshes.valueIterator();
+    while (waters.next()) |mesh| {
+        mesh.buffer.deinit();
+        allocator.free(mesh.vertices);
+    }
+    line.water_meshes.clearRetainingCapacity();
 }

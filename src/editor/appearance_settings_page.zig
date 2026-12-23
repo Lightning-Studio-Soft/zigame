@@ -18,6 +18,8 @@ const settings = @import("settings.zig");
 pub const transparency_tag = "settings-transparency";
 /// The reduced-motion switch.
 pub const motion_tag = "settings-motion";
+/// The switch for the offers over the chat box (`tips.zig`).
+pub const tips_tag = "settings-tips";
 /// The interface size's `−` and `+` buttons and the readout between them.
 pub const ui_smaller_tag = "settings-ui-smaller";
 pub const ui_larger_tag = "settings-ui-larger";
@@ -66,6 +68,11 @@ pub const Page = struct {
                 current.reduced_motion = still;
                 changed = true;
             }
+        }
+        {
+            var card = rows.card(@src(), 2, "The chat");
+            defer card.end();
+            if (card.toggle(@src(), .tips, tips_tag, &current.tips.on)) changed = true;
         }
         return changed;
     }

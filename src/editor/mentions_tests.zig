@@ -147,7 +147,8 @@ test "parseCommand reads step, new and unknown commands" {
     try expectEqual(mentions.ParsedCommand{ .step = 1 }, mentions.parseCommand("/step soon").?);
 
     try expectEqual(mentions.ParsedCommand.play, mentions.parseCommand("/play").?);
-    try expectEqual(mentions.ParsedCommand.help, mentions.parseCommand("/help").?);
+    try expectEqualStrings("", mentions.parseCommand("/help").?.help);
+    try expectEqualStrings("photo to 3d", mentions.parseCommand("/help  photo to 3d ").?.help);
     try expectEqual(mentions.ParsedCommand.clear, mentions.parseCommand("/clear").?);
 
     const new_command = mentions.parseCommand("/new My Entity").?;

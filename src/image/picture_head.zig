@@ -12,7 +12,7 @@ const span = @import("../util/span.zig");
 const flate = std.compress.flate;
 
 /// The bytes that say all of it for a PNG.
-pub const png_bytes = 33;
+pub const png_bytes = png.header_bytes;
 /// As many of a JPEG: a small picture and colour profiles may come first.
 pub const jpeg_bytes = 256 * 1024;
 
@@ -28,17 +28,16 @@ pub const Head = struct {
 /// or ends before it says how large it is.
 pub fn of(start: []const u8) ?Head {
     const format = picture.formatOf(start) orelse return null;
-    const head: Head = switch (format) {
+    return switch (format) {
         .png => blk: {
-            // The signature, and then always the header chunk.
-            if (start.len < png_bytes or !std.mem.eql(u8, start[12..16], "IHDR")) return null;
-            const reads = start[24] == 8 and start[28] == 0 and switch (start[25]) {
+            const header = png.readHeader(start) catch return null;
+            const reads = header.bit_depth == 8 and header.interlace == 0 and switch (header.color_type) {
                 0, 2, 4, 6 => true,
                 else => false,
             };
             break :blk .{
-                .width = std.mem.readInt(u32, start[16..20], .big),
-                .height = std.mem.readInt(u32, start[20..24], .big),
+                .width = header.width,
+                .height = header.height,
                 .refused = if (reads) "" else picture.explain(start, error.Unsupported),
             };
         },
@@ -47,7 +46,6 @@ pub fn of(start: []const u8) ?Head {
             break :blk .{ .width = info.width, .height = info.height };
         },
     };
-    return if (head.width == 0 or head.height == 0) null else head;
 }
 
 /// The widest picture `meanOf` reads a row of.

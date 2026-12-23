@@ -49,8 +49,8 @@ under a load of 13-22), ms a frame, before → after:
 In the game window (`zigame run`, vsync, a headless compositor) 100,000 native-moved sprites
 went from a picture every 115-121 ms to every 17 ms, and 10,000 Lua-moved ones hold 60 fps.
 What costs most next at 100,000, by profile: reading the sorted sprites back in order (a third
-of the sprite pass), the motion record's copies (`snapshotRows` in
-`src/scene/world_matrices.zig`, 5-9 %), the world matrices' update (5-10 %), and the native
+of the sprite pass), the motion record (`src/scene/smooth_motion.zig`,
+5-9 %), the world matrices' update (5-10 %), and the native
 `get` itself (7 %). Lua's limit is the interpreter (docs/SCRIPTING.md → "What a
 script costs").
 
@@ -450,10 +450,16 @@ upload and the draws), then `CrowdDraw.dispatch` once for every crowd (the cull,
    draws the mesh list with `drawIndexedIndirect` through a PBR pipeline spliced like a custom
    material's (`crowd_vs.wgsl` + `pbr.wgsl`), the card list with `drawIndirect`; every shadow
    pass draws its own list (a closed primitive's back faces culled — the same map for half the
-   triangles). The velocity pass skips them (no instances in the instance buffer): their pixels
-   take the camera's motion from the depth buffer, as part 1's "no history" draw did.
+   triangles).
    ⚠ A GPU-driven draw (`forward.DrawCommand.indirect` set) has no instances in the instance
    buffer, so any pass that walks the draws and reads `instance_offset` must skip it.
+4. **The motion**, only on a frame that draws motion vectors (motion blur, TAA; docs/RENDERING.md →
+   "Motion vectors"): after the cull, `shaders/crowd_motion.wgsl` goes over the instances once
+   more, hands each the place it was drawn at on the last frame and keeps this one, 48 bytes an
+   instance on the GPU. A place belongs to a unit's stable id, so a unit whose row moved up when
+   another died keeps its own, and one that is new or was not drawn last frame starts where it
+   stands. The motion pass then draws the camera's lists from both places, and an animated unit
+   in the pose its clip had on the last frame.
 
 The GPU builds the matrix part 1's walk built, so **the GPU-driven frame is part 1's picture,
 shadows included**, and a culled frame equals an unculled one
@@ -563,35 +569,26 @@ weight before it hands a crowd the model, and a refusal names the missing file o
 ### Occlusion
 
 A unit hidden behind the level's walls is left out of the camera's lists: **Hi-Z occlusion**
-(`gpu/crowd_draw_hiz.zig`, `shaders/crowd_hiz.wgsl`, `crowd_occluder.wgsl`,
-`crowd_occlusion.wgsl`; `WorldRenderer.crowd_hiz`, on). The crowds' cull passes run in
-`CrowdDraw.dispatch`, once every crowd is prepared and the frame's opaque draws are uploaded,
-in one encoder before any pass draws a crowd — `render` calls it after the instance upload and
-before the shadow and main passes. ⚠ `CrowdDraw.prepare` only uploads: a new caller of
+(`WorldRenderer.crowd_hiz`, on), against the pyramid of the frame's own depth that everything is
+tested against: docs/RENDERING.md → "What hides what" says how the occluders are chosen, drawn and
+made into it. The crowds' cull passes run in `CrowdDraw.dispatch`, once every crowd is prepared,
+the frame's opaque draws are uploaded and the pyramid is recorded, before any pass draws a crowd
+(`world_hiding.layOutOnGpu`). ⚠ `CrowdDraw.prepare` only uploads: a new caller of
 `prepare` must call `dispatch` too, or its lists stay empty and nothing is drawn.
 
-1. **The occluders' depth.** Every opaque draw of the frame that is not a crowd, not skinned,
-   not cut out, not a custom material and in the picture (`isOccluder`), drawn depth only from
-   the camera through the scene's own view-projection with `standard_vs.wgsl`'s arithmetic,
-   faces culled as the main pass culls them (a one-sided plane turned away occludes nothing),
-   into the forward pipeline's depth texture, which the main pass then clears. No depth
-   prepass existed to reuse; with no occluder draw there is no pass.
-2. **The pyramid**: the farthest depth of every 2 × 2 block, level after level down to one
-   texel (1920 × 1080 is eleven levels), in one storage buffer — a compute dispatch a level.
-3. **The test**, in the cull pass, for every instance the camera's frustum keeps (a unit and
-   each of its followers by its own sphere): the eight corners of the sphere's box projected,
-   the rectangle they span widened by a pixel each way, the finest level whose texels cover it
-   in at most 4 × 4 (read 2 × 2, a coarser texel reached over the top of the wall in front of a
-   unit to the farther depths beyond and kept 15 % more units than it had to), and their
-   farthest depth; the instance is hidden when its nearest corner is
-   farther than that (by 10⁻⁶, for the occluder pass and the main pass compiling the same
-   arithmetic apart). A corner behind the camera plane or past the near plane keeps it.
+- **A frame with a crowd in it always looks**, however few triangles there are otherwise: what a
+  crowd draws counts as what could be hidden. A one-sided plane turned away hides nothing, as the
+  main pass draws nothing of it.
+- **The test**, in the cull pass, for every instance the camera's frustum keeps (a unit and
+  each of its followers by its own sphere): `hidden` of `shaders/depth_hidden.wgsl`, with the
+  sphere's box. It reads up to 8 × 8 texels: read 2 × 2, a coarser texel reached over the top of the
+  wall in front of a unit to the farther depths beyond.
 
 It is conservative and has no history, so nothing pops in: a hidden unit's every pixel would
 have failed the main pass's depth test against an occluder, so the frame is the frame without
 the test (`crowd/render_tests.zig`: 900 units in front of and behind a 16 m
-wall, 406 of the 768 in the frustum hidden, 0 bytes differ; the same wall as a one-sided
-plane turned away hides none; with two followers each, 1,166 hidden). **Units
+wall, 426 of the 768 in the frustum hidden, 0 bytes differ; the same wall as a one-sided
+plane turned away hides none; with two followers each, 1,192 hidden). **Units
 never occlude each other** — only the occluders' depth is in the pyramid, and a dense swarm's
 own depth would need the swarm drawn first. The shadow lists are untouched: a hidden unit
 still casts. Hidden instances are counted (`Counts.occluded`, `get_perf`'s `crowd_occluded`,
@@ -661,7 +658,8 @@ was made for: a valley, two walls with a gap, a base, two gates sending ten grow
 team's credits and fire into the swarm, in **lockstep** co-op. Everything the swarm does is
 the engine's — the `Crowd`'s field and attacks, the `CrowdWaves` gates; the scripts keep
 score, fly the builders and fire the turrets (`zigame.crowd.nearest` + `zigame.crowd.damage`).
-Nothing on screen pauses or captures input, so a lockstep match never freezes on one machine.
+The screens the game shows neither pause nor capture input, so a lockstep match never stands still; the
+menu on Esc is open on one machine, and the others play on (docs/NETWORKING.md → "A menu in a match").
 
 The crowd ticks at 30 Hz (its `tick_rate`), and since 2026-10-02 so does the lockstep that
 carries it (`project.json` → `"net": { "tick_rate": 30 }`, docs/NETWORKING.md → "The lockstep

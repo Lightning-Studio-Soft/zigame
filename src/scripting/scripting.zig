@@ -48,11 +48,15 @@ test {
     _ = @import("runtime_tests.zig");
     _ = @import("bindings_tests.zig");
     _ = @import("sandbox_tests.zig");
+    _ = @import("lost_memory_tests.zig");
     _ = @import("input_tests.zig");
     _ = @import("player_input_tests.zig");
+    _ = @import("player_bindings.zig");
     _ = @import("snapshot.zig");
     _ = @import("behaviour_bindings_tests.zig");
     _ = @import("script_fields_tests.zig");
+    // A name of the API that changed goes on working.
+    _ = @import("old_lua.zig");
     // The console's Lua: the watch language, read-only and write modes.
     _ = @import("console_tests.zig");
     // Project tools: loading, the schema subset, the JSON conversions.
@@ -60,6 +64,8 @@ test {
     _ = @import("tool_schema_tests.zig");
     _ = @import("lua_json_tests.zig");
     _ = @import("fields_registry_tests.zig");
+    // The old names a script says, found without running it.
+    _ = @import("lua_old_names.zig");
     // The agent's Lua (D24 as amended): the writing door's sandbox and budget.
     _ = @import("run_lua_tests.zig");
     // The pre-release review's Lua findings.
@@ -70,4 +76,7 @@ test {
     _ = @import("block_pool.zig");
     // zigame's Lua patch: linked in, and counting as stock Lua 5.4.8 does.
     _ = @import("lua_patch_tests.zig");
+    // The line a script's time goes to, and what the scripts keep.
+    _ = @import("line_finder_tests.zig");
+    _ = @import("heap_walk_tests.zig");
 }

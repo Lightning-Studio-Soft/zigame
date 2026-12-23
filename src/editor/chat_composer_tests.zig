@@ -21,7 +21,6 @@ const Shell = @import("shell.zig").Shell;
 const permissions = @import("../project/permissions.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 
 const AgentSession = session_mod.AgentSession;
 const ChatPane = chat_pane.ChatPane;
@@ -124,7 +123,7 @@ const Window = struct {
     fn shot(self: *Window, harness: *Harness, name: []const u8) !void {
         try harness.settle(self, 24);
         const folder = std.c.getenv("ZIGAME_COMPOSER_SHOTS") orelse return;
-        const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const pixels = try harness.readback(allocator);
         defer allocator.free(pixels);
         var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}@{d:.2}.png", .{ std.mem.span(folder), name, harness.scale });
@@ -207,6 +206,7 @@ test "the composer in every state a person meets, in the whole window at 1.0 and
     for (scales) |scale| {
         var harness = try harness_mod.openShared(allocator, 1280, 720);
         defer harness.deinit();
+        harness.drawn = std.c.getenv("ZIGAME_COMPOSER_SHOTS") != null;
         harness.scale = scale;
         harness.fixed_clock = true;
         const window = try Window.create(&harness);

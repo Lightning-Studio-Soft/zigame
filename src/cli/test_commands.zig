@@ -13,6 +13,7 @@ const harness = @import("../harness/harness.zig");
 const headless = @import("../gpu/headless.zig");
 const bench_ops = @import("../ops/bench_ops.zig");
 const gpu_times = @import("../ops/gpu_times.zig");
+const budget_readings = @import("../ops/budget_readings.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -399,6 +400,11 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         };
         // As the game window does: the pipelines a player's frames go through.
         renderer.?.world.warmUp();
+        // A test switch: every shadow map drawn whole, every frame, for what
+        // keeping them saves (docs/RENDERING.md → "Kept shadow maps").
+        if (std.c.getenv("ZIGAME_TEST_SHADOWS")) |raw| if (std.mem.eql(u8, std.mem.span(raw), "whole")) {
+            renderer.?.world.keep_shadow_maps = false;
+        };
         session.setRenderer(renderer.?.renderer());
     }
     if (uses_baseline) {
@@ -460,6 +466,10 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         try json.write(result.ms_per_frame);
         try json.objectField("worst_frame_ms");
         try json.write(result.worst_frame_ms);
+        if (budget_readings.heldUp(&result)) {
+            try json.objectField("other_programs_ms");
+            try json.write(result.other_programs_ms);
+        }
         try json.objectField("entities");
         try json.write(result.entities);
         try json.objectField("allocations_per_frame");
@@ -520,6 +530,7 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
             try json.objectField("chrome_trace");
             try json.write(path);
         }
+        try budget_readings.writeField(&json, result.budgets);
         try json.endObject();
         try out.writeByte('\n');
     } else {
@@ -530,6 +541,7 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
             if (cost_ms > 0) 1000 / cost_ms else 0,
             result.worst_frame_ms,
         });
+        if (budget_readings.heldUp(&result)) try out.print("  a busy computer: other programs had the processor for {d:.3} ms of each frame, and the times here have that in them\n", .{result.other_programs_ms});
         if (result.load_ms) |load_ms| {
             try out.print("  load         {d:.1} ms (open {d:.1} ms + scene {d:.1} ms)\n", .{ open_ms + load_ms, open_ms, load_ms });
         }
@@ -578,6 +590,7 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
             }
         }
         if (timeline) |path| try out.print("  timeline     {s} (open it in https://ui.perfetto.dev)\n", .{path});
+        try budget_readings.writeText(out, result.budgets);
     }
     return if (result.regressed or refused) exit_failure else exit_ok;
 }

@@ -26,6 +26,7 @@ pub const photo_width: u32 = 3840;
 pub const photo_height: u32 = 2160;
 const preview_scene = @import("preview_scene.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
+const frame_costs = @import("../gpu/frame_costs.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const input_map = @import("../runtime/input_map.zig");
 const local_players = @import("../runtime/local_players.zig");
@@ -53,6 +54,7 @@ const model_bounds = @import("../assets/model_bounds.zig");
 const assets_sheet_mod = @import("assets_sheet.zig");
 const input_sheet_mod = @import("input_sheet.zig");
 const settings_sheet_mod = @import("settings_sheet.zig");
+const features_sheet_mod = @import("features_sheet.zig");
 const glass_capture = @import("glass_capture.zig");
 const theme_sheet_mod = @import("theme_sheet.zig");
 const style_sheet_mod = @import("style_sheet.zig");
@@ -106,7 +108,7 @@ pub const notice_share: f32 = 0.4;
 /// that a person who stops to look has already been saved.
 const checkpoint_quiet_seconds: f64 = 0.7;
 /// Longest status-strip note.
-const notice_bytes: usize = context_mod.DirectEdits.caption_bytes;
+pub const notice_bytes: usize = context_mod.DirectEdits.caption_bytes;
 /// The `F1` sheet: how wide it is, how much of that the chord column takes, and
 /// the scroll bar the rows must not run under.
 ///
@@ -503,6 +505,10 @@ pub fn planBar(room: BarRoom) BarPlan {
 pub const shortcut_sheet_tag = "preview-shortcut-sheet";
 /// The F1 sheet's "Take the tour" button (`tour.zig`).
 pub const shortcut_tour_tag = "preview-shortcut-tour";
+/// Beside it: the sheet "What zigame can do".
+pub const shortcut_features_tag = "preview-shortcut-features";
+/// The first key on that sheet: what the tour points at there.
+pub const shortcut_first_key_tag = "preview-shortcut-first-key";
 /// The engine's name and version in the F1 sheet's header.
 pub const version_caption_tag = "preview-shortcut-version";
 /// What that caption says: `zigame 1.0.0`, from `version.zig`.
@@ -584,6 +590,65 @@ pub fn sheetRect(free: dvui.Rect, width: f32, height: f32) dvui.Rect {
     };
 }
 
+/// What a sheet as tall as what is in it is sized by (`fittedSheetRect`).
+pub const Fitted = struct {
+    /// The panel's own tag.
+    tag: []const u8,
+    /// The tag of the list in it, for a sheet that keeps the list in a box of
+    /// `layout.list_viewport`. Without one, the rows under a list are placed
+    /// first, from the bottom (`gravity_y = 1`), so that a list too long for
+    /// `most` pushes nothing out.
+    list: ?[]const u8 = null,
+    width: f32,
+    /// It never gets taller than this, nor than the window: the list scrolls.
+    most: f32 = dvui.max_float_safe,
+};
+
+/// What `fittedSheetRect` gave a sheet in the last frame.
+const Placed = struct {
+    height: f32,
+    /// Its top, from the top of the room it was given, and that room's height.
+    top: f32,
+    room: f32,
+};
+
+/// `sheetRect` for a sheet as tall as what is in it: the height its panel, and
+/// the list in it, asked for in the last frame. It opens in the middle; from
+/// then on its top stays where it is while there is room under it, so what was
+/// clicked stays under the pointer. One on its way out keeps the height it had:
+/// the frame that closes it is cut short.
+pub fn fittedSheetRect(free: dvui.Rect, fitted: Fitted) dvui.Rect {
+    const key = motion.id("fitted-sheet").update(fitted.tag);
+    const placed = dvui.dataGet(null, key, "placed", Placed);
+    const asked = heightFor(fitted) orelse {
+        // Nothing is known of it yet: measured out of sight, and in its place from the next pass on.
+        var hidden = sheetRect(free, fitted.width, layout.control_height);
+        hidden.y -= 2 * (free.y + free.h);
+        return hidden;
+    };
+    const height = if (placed != null and ds.anim.inert()) placed.?.height else asked;
+    var rect = sheetRect(free, fitted.width, height);
+    if (placed) |last| if (last.room == free.h) {
+        const margin = layout.snap(ds.tokens.current.space_md);
+        rect.y = @max(free.y + margin, @min(free.y + last.top, free.y + free.h - margin - rect.h));
+    };
+    dvui.dataSet(null, key, "placed", Placed{ .height = height, .top = rect.y - free.y, .room = free.h });
+    return rect;
+}
+
+fn heightFor(fitted: Fitted) ?f32 {
+    const panel = heightAsked(fitted.tag) orelse return null;
+    const list = if (fitted.list) |tag| heightAsked(tag) orelse 0 else 0;
+    return @min(fitted.most, panel + @max(0, list - layout.list_viewport));
+}
+
+/// The height the widget tagged `tag` asked for in the last frame.
+pub fn heightAsked(tag: []const u8) ?f32 {
+    const last = dvui.tagGet(tag) orelse return null;
+    const asked = dvui.minSizeGet(last.id) orelse return null;
+    return asked.h;
+}
+
 /// **The scene switcher at its natural width**: the name in the face it is
 /// drawn in, plus the switcher's padding, icons and gaps. What `planBar`
 /// starts from before the ladder takes any of it away.
@@ -615,6 +680,7 @@ const preview_recording = @import("preview_recording.zig");
 const recordings_mod = @import("recordings.zig");
 const preview_toolbar = @import("preview_toolbar.zig");
 const preview_status = @import("preview_status.zig");
+const tour_steps = @import("tour_steps.zig");
 
 /// Every file the preview pane's code lives in: this one and the siblings its methods
 /// moved to. What a test means by "drawn by this pane" when it filters widgets or
@@ -631,6 +697,7 @@ pub const source_files = [_][]const u8{
     "recording_card.zig",
     "preview_toolbar.zig",
     "preview_status.zig",
+    "help_menu.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -759,6 +826,10 @@ pub const PreviewPane = struct {
     screen_drag: ?screen_edit.Drag = null,
     game_taps: input_map.HostInput = .{},
     game_input_frame: u64 = std.math.maxInt(u64),
+    /// The mouse's motion no step of the game has had, and how many this frame
+    /// runs.
+    game_look: input_map.Look = .{},
+    game_steps: u32 = 1,
     /// What the keyboard and the controllers hold, borrowed from a test; null
     /// polls the real devices (`sdl_keys.collectHeld`). A person's key is down
     /// for several frames and a harness key event for one, so a test that
@@ -810,9 +881,9 @@ pub const PreviewPane = struct {
     keep_offer: ?u32 = null,
     /// The F1 / `?` shortcut sheet is showing.
     show_shortcuts: bool = false,
-    /// The F1 sheet's "Take the tour" was pressed, waiting for the shell,
-    /// which owns the tour (`tour.zig`).
-    tour_requested: bool = false,
+    /// What a sheet's button asked the tour for, waiting for the shell, which
+    /// owns the tour (`tour.zig`).
+    tour_requested: ?tour_steps.Request = null,
     /// Direct edits waiting to become one checkpoint (`PendingCheckpoint`), and
     /// this frame's clock, so every verb can reach it without threading `ctx`
     /// through five call sites.
@@ -858,6 +929,10 @@ pub const PreviewPane = struct {
     seen_error_trips: u32 = 0,
     /// `gpu_errors.count()` as last seen: a new GPU error is a note, once.
     seen_gpu_errors: u32 = 0,
+    /// What the steps of the window's frame took (`advanceFrame`).
+    stepped_ns: u64 = 0,
+    /// The game was playing as they began.
+    stepped_play: bool = false,
     /// The tool bar drew its compact tier this frame (`BarPlan.compact`): the
     /// `⋯` menu then carries Speed, the axes and the camera as well.
     bar_compact: bool = false,
@@ -865,6 +940,11 @@ pub const PreviewPane = struct {
     /// (`bar_overflow_width`), and closed again the moment the pane is wide
     /// enough for the buttons themselves.
     show_overflow: bool = false,
+    /// The help button's menu is open, and where the button is.
+    show_help_menu: bool = false,
+    help_anchor: dvui.Rect.Natural = .{},
+    /// The last page a press opened in the browser. A test opens none and reads this.
+    opened_page: ?[]const u8 = null,
     /// The debug-draw menu is open.
     show_debug_menu: bool = false,
     /// The project's debug-draw layers have been read from its
@@ -884,6 +964,8 @@ pub const PreviewPane = struct {
     perf_overlay: perf_overlay_mod.PerfOverlay = .{},
     snapshot_rows: [max_snapshot_rows]SnapshotRow = @splat(.{}),
     snapshot_row_count: usize = 0,
+    /// Snapshots the sheet has no row for: the last line of its list says how many.
+    snapshots_left_out: usize = 0,
     /// **The `/assets` sheet** (docs/ASSETS.md): every file in the project,
     /// with its kind, size, where-used count and thumbnail. Transient, like
     /// every other sheet — it opens on a command and closes on Esc.
@@ -894,6 +976,12 @@ pub const PreviewPane = struct {
     /// **The `/settings` sheet**: the editor's own preferences and the
     /// project's mix.
     settings_sheet: settings_sheet_mod.SettingsSheet = .{},
+    /// "What zigame can do" (`/features`).
+    features_sheet: features_sheet_mod.FeaturesSheet = .{},
+    /// Words a sheet's button has for the chat box, waiting for the shell.
+    words_requested: ?[]const u8 = null,
+    /// The Publish sheet built the game since the shell last asked (`takeBuilt`).
+    built: bool = false,
     /// Settings → Art tools asked for the chat's Set up Blender card;
     /// the shell takes it (`takeBlenderCardRequest`).
     blender_card_request: bool = false,
@@ -1010,7 +1098,16 @@ pub const PreviewPane = struct {
 
     /// Create the scene over the session; the target is created on the first frame with a size.
     pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, instance: wgpu.WGPUInstance, renderer: *dvui.render_backend, session: *Session) PreviewPane {
-        return .{
+        var pane: PreviewPane = undefined;
+        pane.initInPlace(allocator, device, queue, instance, renderer, session);
+        return pane;
+    }
+
+    /// `init`, written straight to where the pane stays. The pane is half a
+    /// megabyte, and a Debug build puts one on the stack for every function
+    /// that hands it on (docs/TESTING.md → "The stack a call takes").
+    pub fn initInPlace(self: *PreviewPane, allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, instance: wgpu.WGPUInstance, renderer: *dvui.render_backend, session: *Session) void {
+        self.* = .{
             .allocator = allocator,
             .scene = PreviewScene.init(allocator, device, queue, instance, session),
             .renderer = renderer,
@@ -1043,6 +1140,7 @@ pub const PreviewPane = struct {
         // texture cache on their pointer).
         self.style_sheet.deinit(self.allocator);
         self.merge_sheet.deinit();
+        self.perf_overlay.deinit();
         self.state_graph_sheet.deinit(self.allocator);
         if (self.lane_views) |views| views.destroy(self.renderer);
         self.lane_views = null;
@@ -1057,6 +1155,30 @@ pub const PreviewPane = struct {
     fn releaseTexture(self: *PreviewPane) void {
         if (self.texture) |texture| self.renderer.textureUnwrap(texture);
         self.texture = null;
+    }
+
+    /// **The game's part of a frame of the window**: the steps it owes, then
+    /// `drawFrame`. To the perf monitor the two are one frame, as they are in
+    /// the game's own window (docs/TESTING.md → "The perf monitor").
+    pub fn advanceFrame(self: *PreviewPane, seconds: f64) u32 {
+        const session = self.scene.session;
+        const clock = session.perfClock();
+        session.beginHostFrame();
+        self.stepped_play = session.play_state == .playing;
+        const began = clock.now();
+        const steps = session.advance(seconds);
+        self.stepped_ns = @intCast(@max(clock.now() - began, 0));
+        return steps;
+    }
+
+    /// The picture of those steps, and the end of the frame, drawn or not.
+    pub fn drawFrame(self: *PreviewPane, ctx: *Context) !void {
+        defer self.endFrame();
+        try self.renderScene(ctx);
+    }
+
+    pub fn endFrame(self: *PreviewPane) void {
+        self.scene.session.endPreviewFrame(self.stepped_ns, self.stepped_play);
     }
 
     /// Size the target to the settled pane rect (debounced) and render the world.
@@ -1090,18 +1212,25 @@ pub const PreviewPane = struct {
         const session = self.scene.session;
         const clock = session.perfClock();
         const started = clock.now();
+        session.pictureBegins();
+        self.perf_overlay.syncView(session);
         // The GPU's time, pass by pass, while somebody is reading it.
         const picture = &self.scene.renderer;
         const timed = self.perf_overlay.open;
         if (timed) picture.frame_clock.begin(picture.allocator, picture.device, picture.queue);
+        picture.work = .{ .clock = if (session.perf.enabled) clock else null };
+        defer picture.work = .{};
         const rendered = self.scene.render();
         if (timed) picture.frame_clock.end();
         try rendered;
         self.noteGpuErrors();
         const stats = self.scene.renderer.frameStats();
         const elapsed = clock.now() - started;
+        defer self.perf_overlay.pictureDrawn(session);
         session.noteRender(.{
             .gpu = if (timed) picture.frame_clock.latest() else null,
+            .made = frame_costs.madeBy(picture),
+            .work = picture.work.times,
             .ns = if (elapsed > 0) @intCast(elapsed) else 0,
             .draw_calls = stats.draw_calls,
             .triangles = stats.triangles,
@@ -1109,6 +1238,7 @@ pub const PreviewPane = struct {
             .heaviest_triangles = stats.heaviest_triangles,
             .texture_bytes = stats.texture_bytes,
             .mesh_bytes = stats.mesh_bytes,
+            .textures = stats.textures,
             .crowd_meshes = stats.crowd.mesh,
             .crowd_lod_meshes = stats.crowd.lod,
             .crowd_cards = stats.crowd.impostor,
@@ -1220,6 +1350,7 @@ pub const PreviewPane = struct {
         if (!self.photo_mode) {
             self.drawStatusStrip(ctx);
             if (self.show_logs) self.drawLogDrawer();
+            self.drawHelpMenu();
         }
     }
 
@@ -1413,6 +1544,7 @@ pub const PreviewPane = struct {
                 .none => {},
                 .close => self.perf_overlay.open = false,
                 .budget => |milliseconds| self.setFrameBudget(milliseconds),
+                .select => |entity| if (self.scene.session.world.isAlive(entity)) self.drawer.state.selection.set(entity),
             }
         }
         // A finished recording's notice, and the line while one is watched:
@@ -1482,7 +1614,7 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // The op makes its own checkpoint: nothing to record here.
-            switch (self.style_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), 620, 600))) {
+            switch (self.style_sheet.draw(self.scene.session, self.allocator, scene, fittedSheetRect(fade.lift(area), .{ .tag = style_sheet_mod.sheet_tag, .width = style_sheet_mod.sheet_width }))) {
                 .none => {},
                 .close => self.style_sheet.open = false,
                 .changed => self.still_revision +%= 1,
@@ -1502,7 +1634,7 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // The ops make their own checkpoint: nothing to record here.
-            switch (self.sound_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), 560, 640))) {
+            switch (self.sound_sheet.draw(self.scene.session, self.allocator, scene, fittedSheetRect(fade.lift(area), .{ .tag = sound_sheet_mod.sheet_tag, .list = sound_sheet_mod.list_tag, .width = 704, .most = 640 }))) {
                 .none => {},
                 .close => self.sound_sheet.open = false,
             }
@@ -1510,7 +1642,10 @@ pub const PreviewPane = struct {
         if (motion.present("state-graph", self.state_graph_sheet.open, .sheet)) |p| {
             const fade = ds.appear(p);
             defer fade.end();
-            switch (self.state_graph_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), state_graph_sheet_mod.wanted_width, state_graph_sheet_mod.wanted_height))) {
+            const graph = &self.state_graph_sheet;
+            const width = if (graph.hasPicture(self.scene.session)) state_graph_sheet_mod.wanted_width else state_graph_sheet_mod.note_width;
+            const rect = fittedSheetRect(fade.lift(area), .{ .tag = state_graph_sheet_mod.sheet_tag, .width = width, .most = state_graph_sheet_mod.wanted_height });
+            switch (graph.draw(self.scene.session, self.allocator, scene, rect)) {
                 .none => {},
                 .close => self.state_graph_sheet.open = false,
             }
@@ -1518,7 +1653,7 @@ pub const PreviewPane = struct {
         if (motion.present("screens", self.screens_sheet.open, .sheet)) |p| {
             const fade = ds.appear(p);
             defer fade.end();
-            switch (self.screens_sheet.draw(scene, sheetRect(fade.lift(area), 380, 380))) {
+            switch (self.screens_sheet.draw(scene, fittedSheetRect(fade.lift(area), .{ .tag = screens_sheet_mod.sheet_tag, .width = 380 }))) {
                 .none => {},
                 .close => self.screens_sheet.open = false,
                 .open => |path| self.openScreenFile(path),
@@ -1538,11 +1673,16 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // Taking it is its own checkpoint, and reloads what it changed.
-            switch (self.upgrade_card.draw(self.scene.session, scene, sheetRect(fade.lift(area), 560, 600))) {
+            switch (self.upgrade_card.draw(self.scene.session, scene, fittedSheetRect(fade.lift(area), .{ .tag = upgrade_card_mod.card_tag, .width = upgrade_card_mod.width, .most = upgrade_card_mod.max_height }))) {
                 .none => {},
                 .close => self.upgrade_card.open = false,
                 .taken => self.still_revision +%= 1,
             }
+        }
+        if (motion.present("features", self.features_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawFeaturesSheet(fade.lift(area), scene);
         }
         // The drop pill last of the panels: it is the answer to a gesture
         // in progress and must not be under anything.
@@ -1689,7 +1829,7 @@ pub const PreviewPane = struct {
         defer merge_fade.restore();
         var merge_area = whole;
         merge_area.y += ds.anim.Appear.offset(merge_phase);
-        self.merge_sheet.draw(views.source, sheetRect(merge_area, merge_sheet_mod.sheet_width, merge_sheet_mod.sheet_height));
+        self.merge_sheet.draw(views.source, fittedSheetRect(merge_area, .{ .tag = merge_sheet_mod.sheet_tag, .list = merge_sheet_mod.list_tag, .width = merge_sheet_mod.sheet_width }));
     }
 
     /// **Open the merge sheet on lane `name`** (one sheet at a time).
@@ -1818,6 +1958,7 @@ pub const PreviewPane = struct {
         hash.update(std.mem.asBytes(&self.scene.show_hud));
         // A layer switched on or off changes the still picture too.
         hash.update(std.mem.asBytes(&session.debug_draw));
+        hash.update(std.mem.asBytes(&session.debug_view));
         hash.update(std.mem.asBytes(&session.play_state));
         hash.update(std.mem.asBytes(&session.frame));
         hash.update(std.mem.asBytes(&session.reloads));
@@ -1987,9 +2128,14 @@ pub const PreviewPane = struct {
     pub const toggleShortcuts = preview_sheets.toggleShortcuts;
     pub const toggleSnapshots = preview_sheets.toggleSnapshots;
     pub const sheetOpen = preview_sheets.sheetOpen;
+    pub const openedSheet = preview_sheets.openedSheet;
+    pub const openSheet = preview_sheets.openSheet;
+    pub const putAway = preview_sheets.putAway;
+    pub const bringBack = preview_sheets.bringBack;
     pub const openInput = preview_sheets.openInput;
     pub const openSettings = preview_sheets.openSettings;
     pub const openPermissions = preview_sheets.openPermissions;
+    pub const openSettingsAt = preview_sheets.openSettingsAt;
     pub const toggleSettings = preview_sheets.toggleSettings;
     pub const openTheme = preview_sheets.openTheme;
     pub const openStyle = preview_sheets.openStyle;
@@ -2006,6 +2152,9 @@ pub const PreviewPane = struct {
     pub const openScenes = preview_sheets.openScenes;
     pub const openPublish = preview_sheets.openPublish;
     pub const openUpgrade = preview_sheets.openUpgrade;
+    pub const openFeatures = preview_sheets.openFeatures;
+    pub const openNews = preview_sheets.openNews;
+    pub const drawFeaturesSheet = preview_sheets.drawFeaturesSheet;
     const drawPublishSheet = preview_sheets.drawPublishSheet;
     const drawScenesSheet = preview_sheets.drawScenesSheet;
     const noteSceneTarget = preview_sheets.noteSceneTarget;
@@ -2101,6 +2250,7 @@ pub const PreviewPane = struct {
     pub const setNotice = preview_status.setNotice;
     pub const shownNotice = preview_status.shownNotice;
     const drawStatusStrip = preview_status.drawStatusStrip;
+    const drawHelpMenu = preview_status.drawHelpMenu;
     pub const netSummary = preview_status.netSummary;
     pub const nowPlaying = preview_status.nowPlaying;
     pub const drawPerfTable = preview_status.drawPerfTable;
@@ -2108,11 +2258,33 @@ pub const PreviewPane = struct {
 
     // ─── Play-mode edits ────────────────────────────────────────────────────
 
-    /// "Take the tour" was pressed on the F1 sheet since the last call.
-    pub fn takeTourRequest(self: *PreviewPane) bool {
-        const asked = self.tour_requested;
-        self.tour_requested = false;
-        return asked;
+    /// **Whether the next key is the preview's**, whatever else is up: the game
+    /// plays and the person turned to it last, an action waits for the key it is
+    /// to have, a drag that Esc cancels is under way, or a menu of its bars is
+    /// open.
+    pub fn keepsKeys(self: *const PreviewPane, ctx: *const Context) bool {
+        return preview_input.gameHasKeys(self, ctx) or self.input.isListening() or
+            self.gizmo.isDragging() or self.screen_drag != null or
+            self.show_time_menu or self.show_overflow or self.show_debug_menu or self.show_help_menu or
+            (if (self.lane_views) |views| views.menuOpen() else false);
+    }
+
+    /// What the tour was asked for since the last call (`Tour.follow`).
+    pub fn takeTourRequest(self: *PreviewPane) ?tour_steps.Request {
+        defer self.tour_requested = null;
+        return self.tour_requested;
+    }
+
+    /// Words for the chat box since the last call: a feature's sentence to try.
+    pub fn takeWordsRequest(self: *PreviewPane) ?[]const u8 {
+        defer self.words_requested = null;
+        return self.words_requested;
+    }
+
+    /// Whether the game was built on the Publish sheet since the last call.
+    pub fn takeBuilt(self: *PreviewPane) bool {
+        defer self.built = false;
+        return self.built;
     }
 
     /// The pending "you changed N things while playing" offer, taken once.

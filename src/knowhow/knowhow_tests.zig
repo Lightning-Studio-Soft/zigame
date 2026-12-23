@@ -85,7 +85,7 @@ pub const mined = [_]Mined{
 
 /// Not from a recorded run: what a person asks of a first game, in words the
 /// engine does not use.
-const plain = [_]Mined{
+pub const plain = [_]Mined{
     .{ .ask = "wall jump", .hits = &.{"zigame.physics.wall"} },
     .{ .ask = "enemy patrols between two points", .hits = &.{"Mover"} },
     .{ .ask = "check if two things touch", .hits = &.{"zigame.physics.overlaps"} },
@@ -102,7 +102,17 @@ const plain = [_]Mined{
     .{ .ask = "fade to black between scenes", .hits = &.{ "SceneLoader", "zigame.ui.fade" } },
     .{ .ask = "change the game's title and icon", .hits = &.{ "set_window_settings", "set_metadata_settings" } },
     .{ .ask = "how fast does my game run", .hits = &.{ "bench", "perf", "get_perf_settings", "frame_stats" } },
+    .{ .ask = "why is my game slow", .hits = &.{ "get_perf", "zigame perf", "Why is it slow?" } },
+    .{ .ask = "my game stutters", .hits = &.{ "get_perf", "zigame perf", "The last ten minutes" } },
+    .{ .ask = "what takes up so much memory", .hits = &.{ "get_perf", "zigame perf", "What holds the memory?" } },
+    .{ .ask = "is there a memory leak in my scripts", .hits = &.{ "get_perf", "zigame perf", "What holds the memory?" } },
+    // The row says it in a few sentences and names that section.
+    .{ .ask = "how big is my download", .hits = &.{ "How big the download is", "How big a game is to download" } },
+    .{ .ask = "show me where the overdraw is", .hits = &.{ "screenshot", "set_debug_draw", "Views of what a picture costs" } },
+    .{ .ask = "how many lights reach each part of the picture", .hits = &.{ "screenshot", "set_debug_draw", "Views of what a picture costs" } },
+    .{ .ask = "which models have no detail levels", .hits = &.{ "screenshot", "set_debug_draw", "Views of what a picture costs" } },
     .{ .ask = "change the player's color", .hits = &.{"Material"} },
+    .{ .ask = "change the color of an object", .hits = &.{"Material"} },
     .{ .ask = "make an object glow", .hits = &.{ "Material", "PostProcess" } },
     .{ .ask = "turret that shoots the player", .hits = &.{"Shooter"} },
     .{ .ask = "day night cycle", .hits = &.{"Environment"} },
@@ -115,18 +125,39 @@ const plain = [_]Mined{
     .{ .ask = "climb a wall with hands and feet", .hits = &.{ "LimbIk", "zigame.animation.find", "zigame.animation.reach" } },
     .{ .ask = "make the head look at the player", .hits = &.{ "zigame.animation.look_at", "LimbIk" } },
     .{ .ask = "put a hand on a ledge", .hits = &.{ "LimbIk", "zigame.animation.find", "zigame.animation.reach" } },
+    // What the people who play it need.
+    .{ .ask = "let the player change the keys", .hits = &.{ "The controls page", "SettingsPage", "zigame.player.controls", "player_settings" } },
+    .{ .ask = "show which button to press", .hits = &.{ "Button prompts", "zigame.input.device" } },
+    .{ .ask = "subtitles for what a voice says", .hits = &.{ "Subtitles", "subtitles", "zigame.subtitles.say" } },
+    .{ .ask = "colors for color blind players", .hits = &.{ "Colours", "check_colorblind" } },
+    .{ .ask = "can a colour blind person play it", .hits = &.{ "Colours", "check_colorblind" } },
+    .{ .ask = "play the game with one hand", .hits = &.{"One hand"} },
+    .{ .ask = "read the menu aloud to a blind player", .hits = &.{ "Read aloud", "zigame.player.read_aloud" } },
+    .{ .ask = "double tap to dodge", .hits = &.{ "Input map", "set_input_map" } },
+    .{ .ask = "different buttons while driving a car", .hits = &.{ "Input map", "zigame.input.enter_context" } },
+    .{ .ask = "pause when the controller loses its battery", .hits = &.{ "Input map", "The screen of a lost controller" } },
+    .{ .ask = "aim by tilting the controller", .hits = &.{"Input map"} },
 };
+
+/// The index of this test binary, once it has one.
+var kept: ?*knowhow.Engine = null;
+
+/// **The engine's index, built once for every test of a run**: reading 2 MB of
+/// docs takes a Debug build seconds, and nothing writes to it afterwards.
+pub fn sharedEngine() !*const knowhow.Engine {
+    if (kept == null) kept = try knowhow.Engine.create(std.heap.page_allocator);
+    return kept.?;
+}
 
 const Found = struct {
     arena: std.heap.ArenaAllocator,
-    engine: *knowhow.Engine,
+    engine: *const knowhow.Engine,
 
     fn init() !Found {
-        return .{ .arena = .init(testing.allocator), .engine = try knowhow.Engine.create(testing.allocator) };
+        return .{ .arena = .init(testing.allocator), .engine = try sharedEngine() };
     }
 
     fn deinit(self: *Found) void {
-        self.engine.destroy();
         self.arena.deinit();
     }
 
@@ -138,12 +169,17 @@ const Found = struct {
     }
 };
 
-fn isHit(entry: *const knowhow.Entry, wanted: []const []const u8) bool {
+pub fn isHit(entry: *const knowhow.Entry, wanted: []const []const u8) bool {
     for (wanted) |name| {
         for (entry.names) |own| if (std.mem.eql(u8, own, name)) return true;
         if (entry.kind == .doc and std.mem.indexOf(u8, entry.section, name) != null) return true;
     }
     return false;
+}
+
+test "how_to: the index is built and let go with nothing left behind" {
+    const engine = try knowhow.Engine.create(testing.allocator);
+    engine.destroy();
 }
 
 test "how_to: a question agents took to the guides has its answer in the first three hits" {
@@ -164,6 +200,30 @@ test "how_to: a question agents took to the guides has its answer in the first t
     try testing.expectEqual(@as(usize, 0), missed);
 }
 
+test "how_to: who asks for a colour finds Material first" {
+    var found = try Found.init();
+    defer found.deinit();
+    for ([_][]const u8{ "change the player's color", "change the colour of a wall", "tint a mesh" }) |ask| {
+        errdefer std.debug.print("asked \"{s}\"\n", .{ask});
+        try testing.expectEqualStrings("Material", (try found.top(ask))[0].entry.name());
+    }
+}
+
+test "how_to: a sunset, light shafts and fog in a valley name the air and the full sky" {
+    var found = try Found.init();
+    defer found.deinit();
+    var missed: usize = 0;
+    for ([_][]const u8{ "sunset", "sky at dusk", "god rays", "light shafts", "fog in a valley" }) |ask| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = ask });
+        for ([_][]const u8{ "air that light shines through", "atmosphere_model full" }) |field| {
+            if (std.mem.indexOf(u8, text, field) != null) continue;
+            missed += 1;
+            std.debug.print("\"{s}\" does not name {s}:\n{s}\n", .{ ask, field, text });
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), missed);
+}
+
 test "how_to: answers stay under the ceiling" {
     var found = try Found.init();
     defer found.deinit();
@@ -175,15 +235,43 @@ test "how_to: answers stay under the ceiling" {
 }
 
 /// What the engine does not have, as a person asks for it, and the word the
-/// answer must own up to.
+/// answer must own up to. One the docs have in passing is among them ("a motor
+/// over USB and Bluetooth").
 const absent = [_]struct { ask: []const u8, word: []const u8 }{
-    .{ .ask = "voice chat between players", .word = "chat" },
-    .{ .ask = "vr headset support", .word = "vr" },
-    .{ .ask = "unlock a steam achievement", .word = "achievement" },
-    .{ .ask = "dialogue tree with choices", .word = "dialogue" },
-    .{ .ask = "in app purchases", .word = "purchases" },
-    .{ .ask = "ray traced global illumination", .word = "traced" },
+    .{ .ask = "webcam face tracking", .word = "webcam" },
+    .{ .ask = "gps position of the player", .word = "gps" },
+    .{ .ask = "hair grooming tool", .word = "grooming" },
+    .{ .ask = "connect two phones over bluetooth", .word = "bluetooth" },
 };
+
+/// What it does not have and people ask for so often that a row or a fact says
+/// so (`project/features.zig`, `project/facts.zig`): the first answer, with the no
+/// in it.
+const denied = [_]struct { ask: []const u8, says: []const u8 }{
+    .{ .ask = "vr headset support", .says = "No: zigame does not draw for a headset" },
+    .{ .ask = "unlock a steam achievement", .says = "achievements, friends, cloud saves, ads and purchases inside a game are not in zigame" },
+    .{ .ask = "in app purchases", .says = "purchases inside a game are not in zigame" },
+    .{ .ask = "voice chat between players", .says = "No accounts, lobbies, matchmaking, leaderboards or chat" },
+    .{ .ask = "dialogue tree with choices", .says = "A conversation with choices has no tool of its own" },
+    .{ .ask = "ray traced global illumination", .says = "There is no ray tracing" },
+    .{ .ask = "export to ios", .says = "No app for iPhone or Android" },
+    .{ .ask = "nintendo switch build", .says = "No: a game made with zigame runs on" },
+    .{ .ask = "does it have split screen", .says = "there is no split screen" },
+};
+
+test "how_to: what people ask for and zigame has not is denied in the first answer" {
+    var found = try Found.init();
+    defer found.deinit();
+    var wrong: usize = 0;
+    for (denied) |question| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question.ask });
+        const first = text[0 .. std.mem.indexOf(u8, text, "\n2. ") orelse text.len];
+        if (std.mem.indexOf(u8, first, question.says) != null) continue;
+        wrong += 1;
+        std.debug.print("\"{s}\" answers: {s}\n", .{ question.ask, text[0..@min(text.len, 600)] });
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
 
 test "how_to: what the engine does not have is said first, with the nearest it has" {
     var found = try Found.init();
@@ -196,7 +284,6 @@ test "how_to: what the engine does not have is said first, with the nearest it h
         wrong += 1;
         std.debug.print("\"{s}\" answers: {s}\n", .{ question.ask, first });
     }
-    try testing.expectEqual(@as(usize, 0), wrong);
     // And never of a thing it has.
     for (mined) |question| {
         const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question.ask });
@@ -211,7 +298,7 @@ test "how_to: a thing asked for by its name is the first answer" {
     var found = try Found.init();
     defer found.deinit();
     var wrong: usize = 0;
-    for (found.engine.index.entries) |*entry| {
+    for ([_][]const knowhow.Entry{ found.engine.index.entries, found.engine.about.index.entries }) |entries| for (entries) |*entry| {
         if (entry.kind == .doc) continue;
         var one: std.heap.ArenaAllocator = .init(testing.allocator);
         defer one.deinit();
@@ -224,7 +311,7 @@ test "how_to: a thing asked for by its name is the first answer" {
         if (entry.kind == .lua and std.mem.indexOf(u8, first, short) != null) continue;
         wrong += 1;
         std.debug.print("{s} {s} answers: {s}\n", .{ entry.kind.label(), entry.name(), text[0..@min(text.len, 160)] });
-    }
+    };
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 

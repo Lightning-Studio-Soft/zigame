@@ -21,6 +21,7 @@ const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const forward = @import("forward_pipeline.zig");
+const pipeline_builder = @import("pipeline_builder.zig");
 const math = @import("../math/vec.zig");
 
 /// One decal, per instance: its box (the entity's world matrix times
@@ -129,10 +130,13 @@ pub const Frame = struct {
     inv_view_proj: math.Mat,
     /// What the surfaces are, in a frame whose decals have to know.
     surfaces: ?Picture = null,
+    /// They have to know, and nothing can say it yet: what draws `surfaces` is
+    /// being made. The lit ones stay away until it is.
+    surfaces_wait: bool = false,
 };
 
 /// Which pipeline a run goes through.
-const Variant = packed struct(u4) {
+pub const Variant = packed struct(u4) {
     hdr: bool,
     blend: enum(u1) { alpha, multiply },
     lit: bool = false,
@@ -158,12 +162,24 @@ const plain_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("..
 /// The main pass's own lights, shadows and ambient.
 const lit_src = forward.main_shader_src ++ box_src ++ @embedFile("../shaders/decals_lit.wgsl");
 
+/// All that one of them is made from (`gpu/pipeline_builder.zig`).
+pub const Recipe = struct {
+    device: wgpu.WGPUDevice,
+    layout: wgpu.WGPUPipelineLayout,
+    format: wgpu.WGPUTextureFormat,
+    variant: Variant,
+
+    pub fn make(self: *const Recipe) wgpu.WGPURenderPipeline {
+        return createPipeline(self.device, self.layout, self.format, self.variant);
+    }
+};
+
 pub const DecalPipeline = struct {
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
     /// `[hdr]`.
     formats: [2]wgpu.WGPUTextureFormat,
-    pipelines: [1 << @bitSizeOf(Variant)]?wgpu.WGPURenderPipeline = @splat(null),
+    pipelines: [1 << @bitSizeOf(Variant)]pipeline_builder.Slot = @splat(.{}),
     layout: wgpu.WGPUPipelineLayout,
     frame_layout: wgpu.WGPUBindGroupLayout,
     frame_buffer: wgpu.WGPUBuffer,
@@ -221,15 +237,14 @@ pub const DecalPipeline = struct {
             .instance_buffer = createBuffer(device, "decal_instances", wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_CopyDst, @as(u64, initial_capacity) * @sizeOf(DecalInstance)),
             .instance_capacity = initial_capacity,
         };
-        for ([_]bool{ false, true }) |hdr| {
-            _ = self.pipelineFor(.{ .hdr = hdr, .blend = .alpha });
-            _ = self.pipelineFor(.{ .hdr = hdr, .blend = .multiply });
-        }
+        for ([_]bool{ false, true }) |hdr| for ([_]Variant{ .{ .hdr = hdr, .blend = .alpha }, .{ .hdr = hdr, .blend = .multiply } }) |variant| {
+            self.slotOf(variant).pipeline = self.recipeOf(variant).make();
+        };
         return self;
     }
 
     pub fn deinit(self: *DecalPipeline) void {
-        for (self.pipelines) |pipeline| if (pipeline) |built| pipeline_share.releaseRenderPipeline(built);
+        for (&self.pipelines) |*slot| slot.release();
         if (self.frame_group) |group| wgpu.wgpuBindGroupRelease(group);
         pipeline_share.releasePipelineLayout(self.layout);
         pipeline_share.releaseBindGroupLayout(self.frame_layout);
@@ -240,8 +255,9 @@ pub const DecalPipeline = struct {
     }
 
     /// Draw `draws` over `instances` into the frame's target, projected onto
-    /// its depth. A no-op with no draws: no encoder, no pass.
-    pub fn render(self: *DecalPipeline, frame: *const Frame, instances: []const DecalInstance, draws: []const DrawCommand) void {
+    /// its depth. A no-op with no draws: no encoder, no pass. What is missing
+    /// `builder` makes; a run of lit ones is not drawn until it is there.
+    pub fn render(self: *DecalPipeline, builder: *pipeline_builder.Builder, frame: *const Frame, instances: []const DecalInstance, draws: []const DrawCommand) void {
         if (draws.len == 0 or instances.len == 0) return;
         self.ensureCapacity(@intCast(instances.len));
         wgpu.wgpuQueueWriteBuffer(self.queue, self.instance_buffer, 0, instances.ptr, instances.len * @sizeOf(DecalInstance));
@@ -270,15 +286,22 @@ pub const DecalPipeline = struct {
         var current: ?wgpu.WGPURenderPipeline = null;
         var current_scene: wgpu.WGPUBindGroup = null;
         for (draws) |draw| {
-            const pipeline = self.pipelineFor(.{
+            const variant = Variant{
                 .hdr = frame.hdr,
                 .blend = switch (draw.blend) {
                     .alpha => .alpha,
                     .multiply => .multiply,
                 },
                 .lit = draw.lit,
-                .surfaces = frame.surfaces != null,
-            });
+                .surfaces = frame.surfaces != null or frame.surfaces_wait,
+            };
+            const wanted = self.ask(builder, variant);
+            const pipeline = (if (frame.surfaces_wait) null else wanted) orelse plain: {
+                // One that no light falls on can do without knowing: those are
+                // always there.
+                if (draw.lit) continue;
+                break :plain self.slotOf(.{ .hdr = variant.hdr, .blend = variant.blend }).pipeline;
+            };
             if (current != pipeline) {
                 wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
                 current = pipeline;
@@ -298,14 +321,21 @@ pub const DecalPipeline = struct {
 
     /// Make every pipeline a decal can ask for; a frame makes the lit ones as
     /// they are first asked for.
-    pub fn makeAll(self: *DecalPipeline) void {
-        for (0..self.pipelines.len) |bits| _ = self.pipelineFor(@bitCast(@as(u4, @intCast(bits))));
+    pub fn makeAll(self: *DecalPipeline, builder: *pipeline_builder.Builder) void {
+        for (0..self.pipelines.len) |bits| _ = self.ask(builder, @bitCast(@as(u4, @intCast(bits))));
     }
 
-    fn pipelineFor(self: *DecalPipeline, variant: Variant) wgpu.WGPURenderPipeline {
-        const slot = &self.pipelines[@as(u4, @bitCast(variant))];
-        if (slot.* == null) slot.* = createPipeline(self.device, self.layout, self.formats[@intFromBool(variant.hdr)], variant);
-        return slot.*.?;
+    /// The pipeline of such a decal, or null: it is still being made.
+    pub fn ask(self: *DecalPipeline, builder: *pipeline_builder.Builder, variant: Variant) ?wgpu.WGPURenderPipeline {
+        return builder.get(self.slotOf(variant), .{ .decal = self.recipeOf(variant) });
+    }
+
+    fn slotOf(self: *DecalPipeline, variant: Variant) *pipeline_builder.Slot {
+        return &self.pipelines[@as(u4, @bitCast(variant))];
+    }
+
+    fn recipeOf(self: *const DecalPipeline, variant: Variant) Recipe {
+        return .{ .device = self.device, .layout = self.layout, .format = self.formats[@intFromBool(variant.hdr)], .variant = variant };
     }
 
     /// Grow the instance buffer (2x) to hold `count` decals. Called once per

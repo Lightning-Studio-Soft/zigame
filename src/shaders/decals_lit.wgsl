@@ -161,9 +161,11 @@ fn mark_at(in: LitDecalOut) -> Mark {
         return mark;
     }
 
-    // The picture spans local X (width) and Z (height; its top row at -Z).
-    let grow_x = vec2<f32>(dot(in.into_x.xyz, across), dot(in.into_z.xyz, across)) * in.uv.xy;
-    let grow_y = vec2<f32>(dot(in.into_x.xyz, along), dot(in.into_z.xyz, along)) * in.uv.xy;
+    // The picture spans local X (width) and Z (height; its top row at -Z). It is
+    // read as sharp as the screen, however large the scene is drawn.
+    let shows = in.uv.xy * scene.gradient_scale;
+    let grow_x = vec2<f32>(dot(in.into_x.xyz, across), dot(in.into_z.xyz, across)) * shows;
+    let grow_y = vec2<f32>(dot(in.into_x.xyz, along), dot(in.into_z.xyz, along)) * shows;
     // A picture may be a part of a larger one: half a texel stays off its edge.
     let size = smallest_picture();
     let texels = max(max(length(grow_x * size), length(grow_y * size)), 1.0);
@@ -243,7 +245,7 @@ fn light_on(mark: Mark, at: vec2<f32>) -> Lit {
 
 // ─── A surface of its own ───────────────────────────────────────────────────
 
-/// The decal's radiance, before the fog.
+/// The decal's radiance, before the fog and the air.
 fn painted(mark: Mark, at: vec2<f32>) -> vec3<f32> {
     if (mark.unlit) {
         return mark.albedo + mark.emissive;
@@ -259,12 +261,13 @@ fn fs_lit_decal(in: LitDecalOut) -> @location(0) vec4<f32> {
     }
     let fog = fog_factor(mark.world);
     var color = painted(mark, in.clip_position.xy);
-    // As `fs_main`: a lit pixel meets the fog as radiance, an unlit one as the
-    // picture shows it.
+    // As `fs_main`: a lit pixel meets the fog and the air as radiance, an unlit
+    // one as the picture shows it. What is under the decal has met them too, so
+    // the mix of both is behind them once.
     if (!mark.unlit) {
-        color = aces_filmic(mix(color, env.fog_color.rgb, fog));
+        color = aces_filmic(air_over(mix(color, env.fog_color.rgb, fog), mark.world));
     } else {
-        color = mix(color, aces_filmic(env.fog_color.rgb), fog);
+        color = air_over_shown(mix(color, aces_filmic(env.fog_color.rgb), fog), mark.world);
     }
     return vec4<f32>(pow(saturate(color), vec3<f32>(1.0 / 2.2)), mark.cover);
 }
@@ -275,7 +278,8 @@ fn fs_lit_decal_hdr(in: LitDecalOut) -> @location(0) vec4<f32> {
     if (mark.cover <= 0.0) {
         discard;
     }
-    return vec4<f32>(mix(painted(mark, in.clip_position.xy), env.fog_color.rgb, fog_factor(mark.world)), mark.cover);
+    let color = mix(painted(mark, in.clip_position.xy), env.fog_color.rgb, fog_factor(mark.world));
+    return vec4<f32>(air_over(color, mark.world), mark.cover);
 }
 
 // ─── A tint of what is under it ─────────────────────────────────────────────
@@ -296,7 +300,7 @@ fn tint_of(in: LitDecalOut, mark: Mark) -> vec3<f32> {
         let lit = light_on(grey, in.clip_position.xy);
         tint = tint * min(lit.marked / max(lit.bare, vec3<f32>(1e-4)), vec3<f32>(MOST_LIGHTER));
     }
-    return mix(vec3<f32>(1.0), tint, mark.cover * (1.0 - fog_factor(mark.world)));
+    return mix(vec3<f32>(1.0), tint, mark.cover * (1.0 - fog_factor(mark.world)) * air_through(mark.world));
 }
 
 @fragment

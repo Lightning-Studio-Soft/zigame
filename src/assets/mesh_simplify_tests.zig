@@ -3,6 +3,7 @@
 //! last or not at all.
 const std = @import("std");
 const simplify = @import("mesh_simplify.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const allocator = std.testing.allocator;
 
@@ -289,10 +290,9 @@ test "mesh_simplify: the same mesh gives the same levels, and running out of mem
         try std.testing.expectEqual(a.err, b.err);
         try std.testing.expectEqualSlices(u32, a.indices, b.indices);
     }
-    // Not `checkAllAllocationFailures`: whether the scratch memory can grow in
-    // place differs from run to run, so the number of requests does too.
+    // Not `checkAllAllocationFailures`: `release` gives the levels back past `failing`.
     for (0..10_000) |fail_index| {
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = fail_index });
         const levels = simplify.chain(failing.allocator(), failing.allocator(), shape.input(), .{}) catch |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
             continue;

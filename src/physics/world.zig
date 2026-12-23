@@ -498,6 +498,14 @@ pub const PhysicsWorld = struct {
         };
     }
 
+    /// Whether the entity's body moves this step and costs its share of it: one
+    /// at rest sleeps, and one that never moves is never awake.
+    pub fn isAwake(self: *const PhysicsWorld, entity: Entity) bool {
+        return switch (self.backend) {
+            inline else => |backend| backend.isAwake(entity),
+        };
+    }
+
     /// Live characters.
     pub fn characterCount(self: *const PhysicsWorld) usize {
         return switch (self.backend) {
@@ -811,12 +819,13 @@ pub const PhysicsWorld = struct {
 fn readManifest(allocator: std.mem.Allocator, project_dir: []const u8) ?[]u8 {
     const path = std.fs.path.join(allocator, &.{ project_dir, "project.json" }) catch return null;
     defer allocator.free(path);
-    return std.Io.Dir.cwd().readFileAlloc(
+    const bytes = std.Io.Dir.cwd().readFileAlloc(
         blocking_io.io(),
         path,
         allocator,
         .limited(max_manifest_bytes),
-    ) catch null;
+    ) catch return null;
+    return @import("../project/manifest.zig").ownedToday(allocator, bytes) catch null;
 }
 
 /// The engine `project_dir`'s manifest asks for (tests read it directly).

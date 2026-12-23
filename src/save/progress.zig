@@ -32,12 +32,15 @@
 //! `git diff` of one reads. Pure: no I/O here; the Session reads and writes
 //! the file (`ops/gameflow_ops.zig`).
 const std = @import("std");
+const formats = @import("../project/formats.zig");
+const Resolution = @import("../project/rendering_settings.zig").Resolution;
 
 const Stringify = std.json.Stringify;
 const Value = std.json.Value;
 
-/// The document version. A field whose meaning changes bumps it.
-pub const version: u32 = 1;
+/// The document's number: an older one is brought to it as it is read
+/// (`project/formats.zig`).
+pub const version: u32 = formats.released(.progress);
 
 /// The file, in the save folder.
 pub const file_name = "progress.json";
@@ -116,6 +119,12 @@ pub const Progress = struct {
     /// The player chose full screen (true) or a window (false); null is the
     /// project's own `window.fullscreen`.
     fullscreen: ?bool = null,
+    /// How large the player has the scene drawn against the screen; null is
+    /// the project's own `rendering.resolution.scale`.
+    render_scale: ?f32 = null,
+    /// The frame rate the player has that scale held for, 0 for none; null is
+    /// the project's own `rendering.resolution.frame_rate`.
+    frame_rate: ?f32 = null,
 
     pub fn records(self: *const Progress) []const LevelRecord {
         return self.levels[0..@min(self.level_count, max_levels)];
@@ -127,7 +136,7 @@ pub const Progress = struct {
 
     /// Nothing earned and nothing chosen: what a first launch reads.
     pub fn isEmpty(self: *const Progress) bool {
-        return self.level_count == 0 and self.volume_count == 0 and self.fullscreen == null;
+        return self.level_count == 0 and self.volume_count == 0 and self.fullscreen == null and self.render_scale == null and self.frame_rate == null;
     }
 
     /// The record for a level's scene, or null when it was never completed.
@@ -248,8 +257,7 @@ fn volumeLess(progress: *const Progress, left: u8, right: u8) bool {
 
 fn writeDocument(jws: *Stringify, progress: *const Progress, levels: []const u8, volumes: []const u8) Stringify.Error!void {
     try jws.beginObject();
-    try jws.objectField("zigame_progress");
-    try jws.write(version);
+    try formats.write(jws, .progress);
     try jws.objectField("levels");
     try jws.beginArray();
     for (levels) |index| {
@@ -284,6 +292,14 @@ fn writeDocument(jws: *Stringify, progress: *const Progress, levels: []const u8,
         try jws.objectField("fullscreen");
         try jws.write(fullscreen);
     }
+    if (progress.render_scale) |scale| {
+        try jws.objectField("render_scale");
+        try jws.write(scale);
+    }
+    if (progress.frame_rate) |rate| {
+        try jws.objectField("frame_rate");
+        try jws.write(rate);
+    }
     try jws.endObject();
     try jws.endObject();
 }
@@ -302,16 +318,15 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) Error!Progress {
         else => return error.NotProgress,
     };
     defer parsed.deinit();
-    const object = switch (parsed.value) {
+    const document = formats.today(parsed.arena.allocator(), .progress, parsed.value) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoNumber => error.NotProgress,
+        error.NewerFile => error.UnsupportedVersion,
+    };
+    const object = switch (document) {
         .object => |object| object,
         else => return error.NotProgress,
     };
-    const declared: u32 = switch (object.get("zigame_progress") orelse return error.NotProgress) {
-        .integer => |number| std.math.cast(u32, number) orelse return error.NotProgress,
-        else => return error.NotProgress,
-    };
-    if (declared == 0) return error.NotProgress;
-    if (declared > version) return error.UnsupportedVersion;
 
     var progress = Progress{};
     if (object.get("levels")) |levels| switch (levels) {
@@ -333,6 +348,12 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) Error!Progress {
             if (fields.get("fullscreen")) |value| switch (value) {
                 .bool => |flag| progress.fullscreen = flag,
                 else => {},
+            };
+            if (fields.get("render_scale")) |value| if (numberOf(value)) |scale| {
+                if (scale >= Resolution.least_scale and scale <= Resolution.most_scale) progress.render_scale = @floatCast(scale);
+            };
+            if (fields.get("frame_rate")) |value| if (numberOf(value)) |rate| {
+                if (rate == 0 or (rate >= Resolution.least_rate and rate <= Resolution.most_rate)) progress.frame_rate = @floatCast(rate);
             };
         },
         else => {},

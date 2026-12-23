@@ -100,3 +100,32 @@ test "engine_commands: keep fetches nothing, says what to type, and then what it
     try expectEqual(0, kept.code);
     try expectSays(kept.text, try std.fmt.allocPrint(arena, "{d} bytes", .{bytes}));
 }
+
+test "engine_commands: where another version runs the project's own, fetch brings that one and keep names it, both saying why" {
+    var fixture: testing.Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    try fixture.standIn();
+    const arena = fixture.arena.allocator();
+    const root = try std.fs.path.join(arena, &.{ fixture.sandbox.path(), "game" });
+    try testing.writeFile(try std.fs.path.join(arena, &.{ root, "project.json" }), "{\"name\":\"Game\",\"engine\":\"1.0.0\"}");
+    const absent = try runOn(&fixture, &.{ "engine", "keep", root });
+    defer allocator.free(absent.text);
+    try expectEqual(1, absent.code);
+    try expectSays(absent.text, "zigame 1.0.1");
+    try expectSays(absent.text, "This project names zigame 1.0.0");
+    try expectSays(absent.text, "zigame engine fetch 1.0.1");
+
+    const fetched = try runOn(&fixture, &.{ "engine", "fetch", "1.0.0" });
+    defer allocator.free(fetched.text);
+    try expectEqual(0, fetched.code);
+    try expectSays(fetched.text, "zigame 1.0.0 does not start on every computer with this system: 1.0.1 is the same version");
+    try expectSays(fetched.text, "zigame 1.0.1: 1 MB from https://example.invalid/v1.0.1/zigame");
+    try expectEqual(1, fixture.net.asked.items.len);
+
+    const kept = try runOn(&fixture, &.{ "engine", "keep", root });
+    defer allocator.free(kept.text);
+    try expectEqual(0, kept.code);
+    try expectSays(kept.text, "zigame 1.0.1");
+    try expectSays(kept.text, "This project names zigame 1.0.0");
+}

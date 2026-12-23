@@ -49,20 +49,14 @@ pub const Image = struct {
 
 /// Read the header alone. The first 33 bytes of a file are enough.
 pub fn header(bytes: []const u8) Error!Header {
-    var chunks = try png.ChunkIterator.init(bytes);
-    const first = try chunks.next() orelse return error.BadChunk;
-    if (!std.mem.eql(u8, &first.kind, "IHDR") or first.data.len != 13) return error.BadChunk;
-    const width = std.mem.readInt(u32, first.data[0..4], .big);
-    const height = std.mem.readInt(u32, first.data[4..8], .big);
-    if (width == 0 or height == 0) return error.BadChunk;
-    const bits = first.data[8];
-    const channels: u8 = switch (first.data[9]) {
+    const first = try png.readHeader(bytes);
+    const channels: u8 = switch (first.color_type) {
         0 => 1,
         4 => 2,
         else => return error.NotGray,
     };
-    if ((bits != 8 and bits != 16) or first.data[12] != 0) return error.Unsupported;
-    return .{ .width = width, .height = height, .bits = bits, .channels = channels };
+    if ((first.bit_depth != 8 and first.bit_depth != 16) or first.interlace != 0) return error.Unsupported;
+    return .{ .width = first.width, .height = first.height, .bits = first.bit_depth, .channels = channels };
 }
 
 /// Decode a grey PNG of at most `max_side` samples a side. `bytes` is the

@@ -15,12 +15,15 @@
 //!    side by side (`project/upgrade.zig`): every difference, the worst first.
 //! 5. **Taking it** writes the copy's changes into the project as ONE
 //!    checkpoint, `upgrade: <old> → <new>`; Undo of it brings back the files,
-//!    the old `engine` with them. Leaving it deletes the copy.
+//!    the old `engine` with them. It is written whole or not at all
+//!    (`upgrade_ops_take.zig`). Leaving it deletes the copy.
 //!
 //! Between 4 and 5 the agent may fix what the report names, in the copy, and
-//! play it again (`again`) without starting over. The playing runs on a
-//! thread of its own; every door asks `report` how far it is. Nothing here
-//! starts an agent's turn.
+//! play it again (`again`) without starting over. What the game itself writes
+//! while an engine plays it (`written_in_play`) is no part of the upgrade: it
+//! is put back as it was after each play. The playing runs on a thread of its
+//! own; every door asks `report` how far it is. Nothing here starts an agent's
+//! turn.
 const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("api.zig");
@@ -28,17 +31,23 @@ const ops_mod = @import("ops.zig");
 const upgrade = @import("../project/upgrade.zig");
 const migrate = @import("../project/upgrade_migrate.zig");
 const files_mod = @import("../project/upgrade_files.zig");
+const old_ways = @import("../project/old_ways.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const engine_store = @import("../package/engine_store.zig");
 const runtimes = @import("../package/runtimes.zig");
 const engine_versions_ops = @import("engine_versions_ops.zig");
-const checkpoint_ops = @import("checkpoint_ops.zig");
+const harness_ops = @import("harness_ops.zig");
+const scene_edited = @import("scene_edited.zig");
+const save_mod = @import("../save/save.zig");
 const answer_budget = @import("../mcp/answer_budget.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const child_run = @import("../util/child_run.zig");
 const git = @import("../history/git.zig");
 const history_mod = @import("../history/history.zig");
-const merge = @import("../history/merge.zig");
 pub const play = @import("upgrade_ops_play.zig");
+pub const take_mod = @import("upgrade_ops_take.zig");
+const end_mod = @import("upgrade_ops_end.zig");
+const git_words = @import("upgrade_ops_git.zig");
 
 const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
@@ -57,10 +66,13 @@ pub const Host = struct {
     folder: ?[]const u8 = null,
     /// How each side plays; null is the engine's own program.
     player: ?play.Player = null,
+    /// What starts the program a recording needs (`replay_engine.zig`); null
+    /// starts it.
+    runner: ?play.Runner = null,
     /// This zigame's program; null asks the system.
     own_program: ?[]const u8 = null,
-    /// The chain the copy is brought forward by.
-    migrations: []const migrate.Migration = &migrate.chain,
+    /// What the copy is brought forward by.
+    chain: migrate.Chain = .{},
     job: ?*Job = null,
 
     pub fn deinit(self: *Host) void {
@@ -107,11 +119,20 @@ pub const State = struct {
     one_sided_reason: []const u8 = "",
     /// Why the last run stopped, when it could not finish.
     failure: []const u8 = "",
+    /// What a take writes into the project, from before the first file until
+    /// the checkpoint is made: a zigame ended meanwhile left some of it there
+    /// (`upgrade_ops_end.zig`).
+    taking: []const upgrade.Change = &.{},
+    /// Those files as that take writes them.
+    wrote: []const files_mod.File = &.{},
+    /// The commit the project was on when it began.
+    taken_on: []const u8 = "",
 };
 
 /// What every door shows.
 pub const Answer = struct {
-    /// `started`, `running`, `reported`, `taken`, `left`, `none` or `refused`.
+    /// `started`, `running`, `reported`, `failed`, `taken`, `left`, `none` or
+    /// `refused`.
     state: []const u8,
     /// One sentence for a person, or the agent.
     note: []const u8,
@@ -128,10 +149,15 @@ pub const Answer = struct {
     differences: usize = 0,
     /// The checkpoint `take` made.
     checkpoint: []const u8 = "",
+    /// What was put back into the project before anything else, for a person: a
+    /// zigame was ended while it took the upgrade.
+    put_back: ?[]const u8 = null,
 };
 
 /// The differences an answer shows at most unless every one is asked for.
 pub const shown_differences = 12;
+/// And the changes the project was kept from (`get_behaviour` lists them all).
+const shown_kept = 3;
 /// Where a difference's words and name are cut in that answer: a project's
 /// own test can fail with a message of any length.
 const what_chars = 300;
@@ -141,6 +167,18 @@ const name_chars = 160;
 pub const state_file = "state.json";
 pub const report_file = "report.json";
 const record_file = "record.json";
+/// Where the copy's `written_in_play` are kept while an engine plays it.
+pub const aside_dir = "aside";
+/// Where the copy's `players_own` are kept until the try ends.
+const own_dir = "own";
+
+/// What an engine writes of the project while it plays it: the game's saves
+/// with the player's progress, the snapshots a play test takes, and
+/// `project.json`, where the scene that is pictured is the start scene.
+const written_in_play = players_own ++ .{manifest_mod.file_name};
+/// The player's of it. Somebody may play the copy too, to see the game on the
+/// new version, and what that game saves is not the project's either.
+const players_own = [_][]const u8{ save_mod.dir_name, harness_ops.snapshot_dir };
 
 // ─── The doors ───────────────────────────────────────────────────────────
 
@@ -169,14 +207,76 @@ const json_options: std.json.Stringify.Options = .{ .whitespace = .indent_2, .em
 pub fn act(session: *Session, arena: Allocator, request: api.UpgradeRequest) api.Error!Answer {
     const host = &session.upgrade_host;
     const folder = tryFolder(session, arena) orelse return refused("this machine has no folder for an upgrade's copy");
-    return switch (request.action) {
-        .start => start(session, host, arena, folder, request.to),
-        .again => again(session, host, arena, folder),
-        .report => report(host, arena, folder, request.detail),
-        .take => take(session, host, arena, folder),
-        .leave => leave(session, host, arena, folder),
+    // What runs has the turn until it ends, and `leave` ends it.
+    const was_running = running(host);
+    if (was_running and request.action != .leave) return underWay(arena, host.job.?, folder, request.action);
+    if (request.action != .report) host.deinit();
+    var turn: take_mod.Turn = .{};
+    defer turn.end(session.io);
+    var left: take_mod.Files.Left = .{};
+    // A report only looks, unless the try is not through.
+    if (request.action != .report or unfinished(arena, session.io, folder)) {
+        turn = try take_mod.Turn.begin(session.io, arena, folder, if (request.action == .report) .none else .some) orelse
+            return elsewhere(arena, session.io, folder, request.action);
+        switch (try settle(session, arena, folder, request.action)) {
+            .settled => |done| left = done,
+            .answer => |answer| return answer,
+        }
+    }
+    var answer = switch (request.action) {
+        .start => try start(session, host, arena, folder, request.to, &turn),
+        .again => try again(session, host, arena, folder, &turn),
+        .report => try report(host, arena, folder, request.detail),
+        .take => try take(session, arena, folder),
+        .leave => try leave(session.io, arena, folder, was_running, left.changed),
+    };
+    answer.put_back = try end_mod.putBackWords(arena, left);
+    return answer;
+}
+
+/// Whether the try in `folder` has no report yet, or a take of it is not through.
+fn unfinished(arena: Allocator, io: std.Io, folder: []const u8) bool {
+    const state = readState(arena, io, folder) orelse return false;
+    if (state.taking.len > 0 or state.failure.len > 0) return true;
+    return !files_mod.isThere(io, std.fs.path.join(arena, &.{ folder, report_file }) catch return false);
+}
+
+/// This zigame's own try, while it runs.
+fn underWay(arena: Allocator, job: *const Job, folder: []const u8, action: api.UpgradeAction) Allocator.Error!Answer {
+    const phase: Phase = @fromBackingInt(@intCast(job.phase.load(.acquire)));
+    return .{
+        .state = "running",
+        .note = switch (action) {
+            .start => "an upgrade is already being tried: upgrade_report says how far it is",
+            .again => "the try is still running: upgrade_report says how far it is",
+            .take => "the try is still running: take it once it reported",
+            .report, .leave => "the try is still running",
+        },
+        .phase = phase.words(),
+        .from = try arena.dupe(u8, job.options.from),
+        .to = try arena.dupe(u8, job.options.to),
+        .copy = try copyPath(arena, folder),
     };
 }
+
+/// Another zigame has the turn: a second window, or a command line beside one.
+fn elsewhere(arena: Allocator, io: std.Io, folder: []const u8, action: api.UpgradeAction) Allocator.Error!Answer {
+    const state = readState(arena, io, folder) orelse return refused("another zigame is at this project's upgrade right now: ask again once it is done");
+    if (state.taking.len > 0) return refused("another zigame is writing this upgrade into the project right now: ask again once it is done");
+    if (action != .report) return refused("another zigame is playing this project's try right now: ask again once it is done, or stop it there");
+    return .{
+        .state = "running",
+        .note = "another zigame is playing it: ask again once it is done",
+        .phase = played_elsewhere,
+        .from = state.from,
+        .to = state.to,
+        .copy = try copyPath(arena, folder),
+    };
+}
+
+/// The phase of a try that runs in another zigame, which does not say how far
+/// it is.
+pub const played_elsewhere = "another zigame is playing it";
 
 fn refused(note: []const u8) Answer {
     return .{ .state = "refused", .note = note };
@@ -207,25 +307,28 @@ fn personFolder(arena: Allocator) ?[]const u8 {
 
 // ─── Start ───────────────────────────────────────────────────────────────
 
-fn start(session: *Session, host: *Host, arena: Allocator, folder: []const u8, wanted: ?[]const u8) api.Error!Answer {
+/// `turn` goes to the try once it runs.
+fn start(session: *Session, host: *Host, arena: Allocator, folder: []const u8, wanted: ?[]const u8, turn: *take_mod.Turn) api.Error!Answer {
     if (comptime !possible) return refused("this build cannot try an upgrade");
-    if (running(host)) return .{ .state = "running", .note = "an upgrade is already being tried: upgrade_report says how far it is", .phase = phaseOf(host).words() };
-    if (readState(arena, session.io, folder) != null) return .{
+    // One that stopped before its files were forward has nothing to lose.
+    if (readState(arena, session.io, folder)) |state| if (state.migrated.len > 0) return .{
         .state = "refused",
         .note = "an upgrade of this project was tried already: take it, leave it, or play it again",
         .copy = try copyPath(arena, folder),
     };
     if (!session.trusted) return refused("the project is not trusted, and an upgrade plays its own code: trust it first");
+    if (try twiceIn(session, arena)) |twice| return refused(try std.fmt.allocPrint(arena, "project.json says {s}, and an upgrade, which writes it anew, could keep only one of the two: give one another name, then start again", .{twice}));
+    if (try files_mod.isLink(arena, session.io, session.project.root, manifest_mod.file_name)) return refused("project.json is a link here, and an upgrade writes it anew: put the file itself in its place, then start again");
+    if (try files_mod.linkedFolder(arena, session.io, session.project.root)) |link| return refused(try std.fmt.allocPrint(
+        arena,
+        "{s} is a link to a folder, and an upgrade is tried on a copy of the project, which would be without it: put the folder itself in its place, then start again. The link can go back once the upgrade is taken",
+        .{link},
+    ));
     const old = session.project.manifest().engine;
     const ours = session.engine_versions_host.ours;
     const to = wanted orelse ours;
-    if (old.len == 0) return refused("project.json names no engine version to upgrade from");
     if (std.SemanticVersion.parse(to)) |_| {} else |_| return refused("that is not a version: give one such as 1.1.0");
-    switch (engine_store.versionOrder(to, old)) {
-        .eq => return refused(try std.fmt.allocPrint(arena, "the project is already on zigame {s}", .{old})),
-        .lt => return refused(try std.fmt.allocPrint(arena, "zigame {s} is older than the project's {s}: an upgrade never goes back (Undo of an upgrade does)", .{ to, old })),
-        .gt => {},
-    }
+    if (try nothingFor(session, arena, to)) |why| return refused(why);
     if (engine_store.versionOrder(to, ours) == .gt) return refused(try std.fmt.allocPrint(arena, "zigame {s} is newer than this one ({s}): upgrade with that zigame", .{ to, ours }));
 
     const store = engine_versions_ops.storeOf(session, arena);
@@ -252,11 +355,13 @@ fn start(session: *Session, host: *Host, arena: Allocator, folder: []const u8, w
         .new_program = new_program,
         .trusted = session.trusted,
         .player = host.player,
-        .migrations = host.migrations,
+        .chain = host.chain,
+        .turn = turn.*,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NotStarted => return refused("the try could not be started"),
     };
+    turn.* = .{};
     return .{
         .state = "started",
         .note = "copying the project and playing it on both engines; upgrade_report says how far it is and what it found",
@@ -265,6 +370,30 @@ fn start(session: *Session, host: *Host, arena: Allocator, folder: []const u8, w
         .copy = try copyPath(arena, folder),
         .phase = Phase.copying.words(),
     };
+}
+
+/// Why an upgrade of the project to the version `to` has nothing to do; null when
+/// it has. `start` refuses with it, and the editor's card says it where its
+/// button would be.
+pub fn nothingFor(session: *Session, arena: Allocator, to: []const u8) error{OutOfMemory}!?[]const u8 {
+    const old = session.project.manifest().engine;
+    if (old.len == 0) return "project.json names no engine version to upgrade from";
+    return switch (engine_store.versionOrder(to, old)) {
+        // `zigame check` says this writes the new names, on any version.
+        .eq => if (try old_ways.anyToWrite(session.allocator, session.project.root, session.upgrade_host.chain.registry orelse &session.registry))
+            null
+        else
+            try std.fmt.allocPrint(arena, "the project is already on zigame {s}, and nothing in it is written the way an older one wrote it", .{old}),
+        .lt => try std.fmt.allocPrint(arena, "zigame {s} is older than the project's {s}: an upgrade never goes back (Undo of an upgrade does)", .{ to, old }),
+        .gt => null,
+    };
+}
+
+/// The key `project.json` has twice, in words (`manifest.repeatedKey`).
+fn twiceIn(session: *Session, arena: Allocator) error{OutOfMemory}!?[]const u8 {
+    const path = try std.fs.path.join(arena, &.{ session.project.root, manifest_mod.file_name });
+    const bytes = Dir.cwd().readFileAlloc(session.io, path, arena, .limited(manifest_mod.max_bytes)) catch return null;
+    return manifest_mod.repeatedKey(arena, bytes);
 }
 
 /// This program, absolute; null when the system does not say.
@@ -276,11 +405,11 @@ fn ownProgram(arena: Allocator, io: std.Io) ?[]const u8 {
 
 // ─── Again ───────────────────────────────────────────────────────────────
 
-fn again(session: *Session, host: *Host, arena: Allocator, folder: []const u8) api.Error!Answer {
+fn again(session: *Session, host: *Host, arena: Allocator, folder: []const u8, turn: *take_mod.Turn) api.Error!Answer {
     if (comptime !possible) return refused("this build cannot try an upgrade");
-    if (running(host)) return .{ .state = "running", .note = "the try is still running: upgrade_report says how far it is", .phase = phaseOf(host).words() };
     const state = readState(arena, session.io, folder) orelse return .{ .state = "none", .note = "no upgrade of this project is being tried: start one first" };
-    if (state.migrated.len == 0) return refused("this try never finished bringing the files forward: leave it and start again");
+    // It stopped before its files were forward: there is no copy to play yet.
+    if (state.migrated.len == 0) return start(session, host, arena, folder, state.to, turn);
     if (!session.trusted) return refused("the project is not trusted, and an upgrade plays its own code: trust it first");
     const ours = session.engine_versions_host.ours;
     const store = engine_versions_ops.storeOf(session, arena);
@@ -301,11 +430,13 @@ fn again(session: *Session, host: *Host, arena: Allocator, folder: []const u8) a
         .new_program = new_program,
         .trusted = session.trusted,
         .player = host.player,
-        .migrations = host.migrations,
+        .chain = host.chain,
+        .turn = turn.*,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NotStarted => return refused("the try could not be started"),
     };
+    turn.* = .{};
     return .{
         .state = "started",
         .note = "playing the copy again; upgrade_report says what it found",
@@ -320,26 +451,22 @@ fn again(session: *Session, host: *Host, arena: Allocator, folder: []const u8) a
 
 fn report(host: *Host, arena: Allocator, folder: []const u8, detail: bool) api.Error!Answer {
     const io = blocking_io.io();
-    if (running(host)) {
-        const state = readState(arena, io, folder);
-        return .{
-            .state = "running",
-            .note = "the try is still running",
-            .phase = phaseOf(host).words(),
-            .from = if (state) |known| known.from else "",
-            .to = if (state) |known| known.to else "",
-            .copy = try copyPath(arena, folder),
-        };
-    }
+    if (host.job) |job| if (job.untold.len > 0) return .{
+        .state = "failed",
+        .note = try arena.dupe(u8, job.untold),
+        .from = try arena.dupe(u8, job.options.from),
+        .to = try arena.dupe(u8, job.options.to),
+    };
     reap(host);
     const state = readState(arena, io, folder) orelse return .{ .state = "none", .note = "no upgrade of this project is being tried" };
     const copy = try copyPath(arena, folder);
-    const found = readReport(arena, io, folder) orelse return .{
+    const found = readReport(arena, io, folder, state) orelse return .{
         .state = "failed",
-        .note = if (state.failure.len > 0) state.failure else "the try stopped before it compared the two: leave it and start again",
+        .note = if (state.failure.len > 0) state.failure else if (state.migrated.len == 0) closed_early else closed_late,
         .from = state.from,
         .to = state.to,
-        .copy = copy,
+        // Before its files are forward there is nothing in it to fix or to play.
+        .copy = if (state.migrated.len == 0) "" else copy,
     };
     if (detail) return reported(arena, state, found, found, copy);
     // `lean` measures each row alone; the copy's path, the pictures' paths and
@@ -358,13 +485,15 @@ fn report(host: *Host, arena: Allocator, folder: []const u8, detail: bool) api.E
 /// whole one.
 fn reported(arena: Allocator, state: State, found: upgrade.Report, shown: upgrade.Report, copy: []const u8) Allocator.Error!Answer {
     const real = found.real();
+    const missed = found.compared.missed;
     const rest = found.differences.len - shown.differences.len;
     return .{
         .state = "reported",
-        .note = try std.fmt.allocPrint(arena, "{d} difference{s}{s}, the worst first; take it, leave it, or fix the copy and play it again{s}", .{
+        .note = try std.fmt.allocPrint(arena, "{d} difference{s}{s}{s}, the worst first; take it, leave it, or fix the copy and play it again{s}", .{
             real,
             if (real == 1) "" else "s",
             if (found.one_sided) " on the new side alone (one-sided)" else "",
+            if (missed > 0) try std.fmt.allocPrint(arena, " in what was compared ({d} thing{s} could not be: the rows with severity missed say why)", .{ missed, if (missed == 1) "" else "s" }) else "",
             if (rest > 0) try std.fmt.allocPrint(arena, ". {d} more, and each file brought forward, with detail: true", .{rest}) else "",
         }),
         .from = state.from,
@@ -383,6 +512,12 @@ fn reported(arena: Allocator, state: State, found: upgrade.Report, shown: upgrad
 fn lean(arena: Allocator, found: upgrade.Report) Allocator.Error!upgrade.Report {
     var shown: std.ArrayList(upgrade.Difference) = .empty;
     var used: usize = 0;
+    const kept = try arena.dupe(upgrade.Kept, found.kept[0..@min(found.kept.len, shown_kept)]);
+    for (kept) |*change| {
+        change.now = answer_budget.cut(change.now, what_chars);
+        change.before = answer_budget.cut(change.before, what_chars);
+        used += (try std.json.Stringify.valueAlloc(arena, change.*, json_options)).len;
+    }
     for (found.differences) |difference| {
         if (shown.items.len == shown_differences) break;
         var row = difference;
@@ -399,11 +534,15 @@ fn lean(arena: Allocator, found: upgrade.Report) Allocator.Error!upgrade.Report 
     compact.differences = shown.items;
     compact.steps = steps;
     compact.fixed = &.{};
+    compact.kept = kept;
     return compact;
 }
 
-/// The report the try wrote, read back into `arena`.
-pub fn readReport(arena: Allocator, io: std.Io, folder: []const u8) ?upgrade.Report {
+/// The report the try wrote, read back into `arena`. What lies there beside a
+/// run that stopped is an earlier one's, which another program kept from being
+/// deleted.
+fn readReport(arena: Allocator, io: std.Io, folder: []const u8, state: State) ?upgrade.Report {
+    if (state.failure.len > 0) return null;
     const path = std.fs.path.join(arena, &.{ folder, report_file }) catch return null;
     const bytes = Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20)) catch return null;
     return upgrade.parseReport(arena, bytes);
@@ -428,164 +567,283 @@ pub fn copyPath(arena: Allocator, folder: []const u8) Allocator.Error![]const u8
 
 // ─── Take and leave ──────────────────────────────────────────────────────
 
-fn leave(session: *Session, host: *Host, arena: Allocator, folder: []const u8) api.Error!Answer {
-    const was_running = running(host);
-    host.deinit();
-    const there = readState(arena, session.io, folder) != null or was_running;
-    files_mod.removeTree(session.io, folder);
+/// `changed`: files a take that was cut short wrote and somebody changed since.
+fn leave(io: std.Io, arena: Allocator, folder: []const u8, was_running: bool, changed: []const []const u8) Allocator.Error!Answer {
+    const there = readState(arena, io, folder) != null or was_running;
+    if (!forgetTry(io, arena, folder)) return refused(try std.fmt.allocPrint(arena, "the try could not be left: {s} in {s} could not be deleted, as another program has it open. Ask again once it is closed", .{ state_file, folder }));
     if (!there) return .{ .state = "none", .note = "no upgrade of this project was being tried" };
-    return .{ .state = "left", .note = "the copy is deleted; the project is as it was" };
+    const copy = if (files_mod.isThere(io, folder))
+        try std.fmt.allocPrint(arena, "the try is over; {s} could not be deleted yet, as another program has a file of it open, and the next upgrade deletes it", .{folder})
+    else
+        "the copy is deleted";
+    if (changed.len == 0) return .{ .state = "left", .note = try std.fmt.allocPrint(arena, "{s}; the project is as it was", .{copy}) };
+    return .{ .state = "left", .note = try std.fmt.allocPrint(
+        arena,
+        "{s}; the project is as it was but for {s}, changed since the upgrade wrote it: the last checkpoint has what it was",
+        .{ copy, try someOf(arena, changed) },
+    ) };
 }
 
-/// **Take it**: the copy's changes, written into the project as one
-/// checkpoint. Refused when a file the upgrade changes was changed in the
-/// project since the copy was made.
-fn take(session: *Session, host: *Host, arena: Allocator, folder: []const u8) api.Error!Answer {
-    if (running(host)) return .{ .state = "running", .note = "the try is still running: take it once it reported", .phase = phaseOf(host).words() };
-    reap(host);
-    const io = session.io;
-    const state = readState(arena, io, folder) orelse return .{ .state = "none", .note = "no upgrade of this project is being tried: start one first" };
-    const found = readReport(arena, io, folder) orelse return refused("the try has not compared the two yet: play it again, or leave it");
-    const root = session.project.root;
-    if (!std.mem.eql(u8, root, state.project)) return refused("that try was made from another folder");
-    if (session.play_state != .stopped) return refused("the game is playing, and taking it rewrites files under it: stop it first");
-    // The live world is on disk before it is compared, as a checkpoint has it:
-    // an edit not saved yet is a change made in the project since the copy.
-    _ = try checkpoint_ops.saveOpenScene(session);
-    const copy = try copyPath(arena, folder);
-    const copied = files_mod.files(arena, io, copy) catch return refused("the copy could not be read");
-    const changes = try files_mod.changes(arena, state.files, copied);
-    if (changes.len == 0) return refused("the copy changes nothing in the project");
-
-    // A file the upgrade writes that was changed in the project meanwhile
-    // would be lost: say which, and write nothing.
-    var moved: std.ArrayList([]const u8) = .empty;
-    for (changes) |change| {
-        const now = files_mod.digestAt(arena, io, root, change.path) catch return error.IoFailed;
-        const then = files_mod.digestIn(state.files, change.path);
-        const same = if (now) |digest| (then != null and std.mem.eql(u8, digest, then.?)) else then == null;
-        if (!same) try moved.append(arena, change.path);
+/// **A take that did not get through, seen to before anything else**
+/// (`upgrade_ops_end.zig`): a zigame that was ended while it wrote left some of
+/// the files, or it was ended right after its checkpoint. `answer` is the whole
+/// answer to `action` then.
+fn settle(session: *Session, arena: Allocator, folder: []const u8, action: api.UpgradeAction) api.Error!union(enum) { settled: take_mod.Files.Left, answer: Answer } {
+    // Read in this zigame's turn: the one before may have got through.
+    const state = readState(arena, session.io, folder) orelse return .{ .settled = .{} };
+    if (state.taking.len == 0) return .{ .settled = .{} };
+    const files = try takeFiles(session, arena, folder, state, state.taking);
+    var runner: git.Runner = .{ .io = session.io, .root = session.project.root };
+    switch (try end_mod.end(&files, state, &runner, if (action == .report) .none else .some)) {
+        .back => |left| {
+            if (left.back.len > 0) log.warn("upgrade: zigame was closed while it took one; put back as before it: {s}", .{try someOf(arena, left.back)});
+            return .{ .settled = left };
+        },
+        .not_yet => |why| return .{ .answer = refused(try std.fmt.allocPrint(arena, "taking the upgrade was cut short, and {s}", .{why})) },
+        .in_checkpoint => |commit| {
+            log.info("upgrade: the one taken last is in the checkpoint {s}", .{commit[0..@min(commit.len, 7)]});
+            if (!forgetTry(session.io, arena, folder)) log.warn("upgrade: {s} could not be deleted yet", .{folder});
+            // Undone since, or left for the next one: there is no try any more.
+            if (action == .start or !std.mem.eql(u8, session.project.manifest().engine, state.to)) return .{ .settled = .{} };
+            return .{ .answer = try takenAnswer(arena, state, commit, "") };
+        },
     }
-    if (moved.items.len > 0) return .{
-        .state = "refused",
-        .note = try std.fmt.allocPrint(arena, "changed in the project since the copy was made: {s}. Leave this try and start again", .{try std.mem.join(arena, ", ", moved.items)}),
-        .from = state.from,
-        .to = state.to,
-        .copy = copy,
+}
+
+/// The files of a take of the try in `folder`.
+pub fn takeFiles(session: *Session, arena: Allocator, folder: []const u8, state: State, changes: []const upgrade.Change) Allocator.Error!take_mod.Files {
+    return .{ .session = session, .arena = arena, .folder = folder, .copy = try copyPath(arena, folder), .changes = changes, .before = state.files, .wrote = state.wrote };
+}
+
+/// Keep what the project has of `files`, and note that they are being written
+/// and on which commit. Answers the note.
+pub fn beginTaking(files: *take_mod.Files, state: State, watch: files_mod.Watch) files_mod.Error!State {
+    const arena = files.arena;
+    const io = files.session.io;
+    try files.keep(watch);
+    var wrote: std.ArrayList(files_mod.File) = .empty;
+    for (files.changes) |change| {
+        const digest = try files_mod.digestAt(arena, io, files.copy, change.path, watch) orelse continue;
+        try wrote.append(arena, .{ .path = change.path, .sha256 = digest });
+    }
+    files.wrote = wrote.items;
+    var runner: git.Runner = .{ .io = io, .root = files.session.project.root };
+    var taking = state;
+    taking.taking = files.changes;
+    taking.wrote = files.wrote;
+    taking.taken_on = switch (try git_words.headOf(arena, &runner)) {
+        .commit => |commit| commit,
+        .refused => return watch.failed(".git", .read, error.GitFailed),
     };
+    writeJson(arena, io, files.folder, state_file, taking) catch |err| return watch.failed(try std.fs.path.join(arena, &.{ files.folder, state_file }), .written, err);
+    return taking;
+}
 
-    var runner: git.Runner = .{ .io = io, .root = root };
-    const head = runner.probe(arena, &.{ "rev-parse", "--verify", "HEAD" }) catch return error.GitFailed;
-    if (head == null) return refused("the project has no checkpoint history, so an upgrade could not be undone: make a checkpoint first");
-    var paths: std.ArrayList([]const u8) = .empty;
-    for (changes) |change| try paths.append(arena, change.path);
-    try saveFirst(arena, &runner, paths.items, state.from, state.to);
+/// The note that `files` are being written, gone. False when it could not be
+/// written: the next look asks again.
+pub fn clearNote(files: *const take_mod.Files, state: State) bool {
+    var settled = state;
+    settled.taking = &.{};
+    settled.wrote = &.{};
+    settled.taken_on = "";
+    writeJson(files.arena, files.session.io, files.folder, state_file, settled) catch |err| {
+        log.warn("upgrade: the note in {s} could not be written: {s}", .{ files.folder, @errorName(err) });
+        return false;
+    };
+    return true;
+}
 
-    const scene = session.scene_path;
-    const scene_changed = if (scene) |open| contains(paths.items, open) else false;
-    if (scene_changed) if (session.watcher) |watcher| watcher.expectWrite(scene.?) catch {};
-    var written: std.ArrayList([]const u8) = .empty;
-    var removed: std.ArrayList([]const u8) = .empty;
-    for (changes) |change| {
-        const native = try files_mod.nativePath(arena, change.path);
-        const target = try std.fs.path.join(arena, &.{ root, native });
-        if (change.how == .removed) {
-            Dir.cwd().deleteFile(io, target) catch |err| switch (err) {
-                error.FileNotFound => {},
-                else => return error.IoFailed,
-            };
-            try removed.append(arena, change.path);
-            continue;
+/// The try and its copy, gone: its note first, so that what a system does not
+/// delete yet is no try. False when the note stays.
+fn forgetTry(io: std.Io, arena: Allocator, folder: []const u8) bool {
+    const note = std.fs.path.join(arena, &.{ folder, state_file }) catch return false;
+    files_mod.deleteOne(io, note) catch |err| {
+        // No folder is no note.
+        if (files_mod.isThere(io, note)) {
+            log.warn("upgrade: could not delete {s}: {s}", .{ note, @errorName(err) });
+            return false;
         }
-        const source = try std.fs.path.join(arena, &.{ copy, native });
-        const bytes = Dir.cwd().readFileAlloc(io, source, arena, .unlimited) catch return error.IoFailed;
-        if (std.mem.eql(u8, change.path, manifest_mod.file_name)) {
-            // Through the project, so the watcher does not apply it twice.
-            session.project.replaceManifest(bytes) catch return error.IoFailed;
-        } else {
-            if (std.fs.path.dirname(target)) |parent| Dir.cwd().createDirPath(io, parent) catch return error.IoFailed;
-            engine_store.writeWhole(arena, io, target, bytes) catch return error.IoFailed;
-        }
-        try written.append(arena, change.path);
-    }
-    if (scene_changed) if (session.watcher) |watcher| watcher.confirmWrite(scene.?) catch {};
-
-    const subject = try std.fmt.allocPrint(arena, "{s}{s} → {s}", .{ history_mod.prefix.upgrade, state.from, state.to });
-    const body = try std.fmt.allocPrint(arena, "Tried on a copy first: {d} difference{s}{s}.", .{
-        found.real(), if (found.real() == 1) "" else "s", if (found.one_sided) ", the new side alone" else "",
-    });
-    const commit = try commitOnly(arena, &runner, folder, written.items, removed.items, paths.items, subject, body);
-    if (scene_changed) session.reloadScene() catch {};
-    session.noteHistoryChanged();
+    };
     files_mod.removeTree(io, folder);
-    log.info("upgrade: took {s} → {s} as {s} ({d} files)", .{ state.from, state.to, commit[0..@min(commit.len, 7)], paths.items.len });
+    return true;
+}
+
+/// `paths` for a sentence, five of them at most.
+pub fn someOf(arena: Allocator, paths: []const []const u8) Allocator.Error![]const u8 {
+    const named = @min(paths.len, 5);
+    const names = try std.mem.join(arena, ", ", paths[0..named]);
+    return if (paths.len > named) std.fmt.allocPrint(arena, "{s} and {d} more", .{ names, paths.len - named }) else names;
+}
+
+pub fn pathsOf(arena: Allocator, changes: []const upgrade.Change) Allocator.Error![]const []const u8 {
+    const paths = try arena.alloc([]const u8, changes.len);
+    for (changes, paths) |change, *path| path.* = change.path;
+    return paths;
+}
+
+/// The first line of the upgrade's checkpoint.
+pub fn subjectOf(arena: Allocator, state: State) Allocator.Error![]const u8 {
+    if (std.mem.eql(u8, state.from, state.to)) return std.fmt.allocPrint(arena, "{s}written as zigame {s} writes it", .{ history_mod.prefix.upgrade, state.to });
+    return std.fmt.allocPrint(arena, "{s}{s} → {s}", .{ history_mod.prefix.upgrade, state.from, state.to });
+}
+
+/// `left` is what stays as it is of what the copy changed, in words.
+fn takenAnswer(arena: Allocator, state: State, commit: []const u8, left: []const u8) Allocator.Error!Answer {
     return .{
         .state = "taken",
-        .note = try std.fmt.allocPrint(arena, "the project runs on zigame {s} now, as one checkpoint; Undo brings back {s}", .{ state.to, state.from }),
+        .note = if (std.mem.eql(u8, state.from, state.to))
+            try std.fmt.allocPrint(arena, "every old name is written anew, as one checkpoint; Undo brings the old ones back{s}", .{left})
+        else
+            try std.fmt.allocPrint(arena, "the project runs on zigame {s} now, as one checkpoint; Undo brings back {s}{s}", .{ state.to, state.from, left }),
         .from = state.from,
         .to = state.to,
         .checkpoint = commit,
     };
 }
 
-/// The project's unsaved changes to `paths` made a checkpoint of their own
-/// first, so the upgrade's holds only the upgrade and Undo of it leaves them.
-fn saveFirst(arena: Allocator, runner: *git.Runner, paths: []const []const u8, old: []const u8, new: []const u8) api.Error!void {
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(arena, &.{ git.only_look, "status", "--porcelain", "-z", "--untracked-files=all", "--" });
-    for (paths) |path| try argv.append(arena, try literal(arena, path));
-    const status = runner.run(arena, argv.items) catch return error.GitFailed;
-    if (!status.ok) return error.GitFailed;
-    if (std.mem.trim(u8, status.stdout, "\x00 \n").len == 0) return;
-    var add: std.ArrayList([]const u8) = .empty;
-    try add.appendSlice(arena, &.{ "add", "-A", "--" });
-    for (paths) |path| try add.append(arena, try literal(arena, path));
-    const added = runner.run(arena, add.items) catch return error.GitFailed;
-    if (!added.ok) return error.GitFailed;
-    var commit: std.ArrayList([]const u8) = .empty;
-    const subject = try std.fmt.allocPrint(arena, "{s}saved before upgrading {s} → {s}", .{ history_mod.prefix.direct_edit, old, new });
-    try commit.appendSlice(arena, &.{ "commit", "-q", "--no-verify", "-m", subject, "--" });
-    for (paths) |path| try commit.append(arena, try literal(arena, path));
-    const committed = runner.run(arena, commit.items) catch return error.GitFailed;
-    if (!committed.ok) {
-        log.warn("upgrade: saving first failed: {s}", .{committed.trimmedErr()});
-        return error.GitFailed;
-    }
+/// A take that stopped before the first file of the project was touched.
+fn nothingWritten(arena: Allocator, err: files_mod.Error, trouble: files_mod.Trouble) Allocator.Error!Answer {
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    return refused(try std.fmt.allocPrint(arena, "{s}. Nothing was written: take it again once that is seen to", .{try trouble.words(arena)}));
 }
 
-/// Stage `written` and `removed` and commit only `paths`, whatever else the
-/// project has unsaved. The commit's sha, in `arena`.
-fn commitOnly(arena: Allocator, runner: *git.Runner, folder: []const u8, written: []const []const u8, removed: []const []const u8, paths: []const []const u8, subject: []const u8, body: []const u8) api.Error![]const u8 {
-    if (written.len > 0) {
-        var add: std.ArrayList([]const u8) = .empty;
-        try add.appendSlice(arena, &.{ "add", "--" });
-        for (written) |path| try add.append(arena, try literal(arena, path));
-        const added = runner.run(arena, add.items) catch return error.GitFailed;
-        if (!added.ok) return error.GitFailed;
+/// **Take it**: the copy's changes, written into the project as one
+/// checkpoint. Refused when a file the upgrade changes was changed in the
+/// project since the copy was made. Whatever fails, the project is as it was.
+fn take(session: *Session, arena: Allocator, folder: []const u8) api.Error!Answer {
+    const io = session.io;
+    const state = readState(arena, io, folder) orelse return .{ .state = "none", .note = "no upgrade of this project is being tried: start one first" };
+    const found = readReport(arena, io, folder, state) orelse return refused("the try has not compared the two yet: play it again, or leave it");
+    const root = session.project.root;
+    if (!std.mem.eql(u8, root, state.project)) return refused("that try was made from another folder");
+    if (session.play_state != .stopped) return refused("the game is playing, and taking it rewrites files under it: stop it first");
+    const copy = try copyPath(arena, folder);
+    var trouble: files_mod.Trouble = .{};
+    const watch: files_mod.Watch = .{ .trouble = &trouble };
+    putPlayersOwn(arena, io, folder, watch) catch |err| return nothingWritten(arena, err, trouble);
+    const copied = files_mod.filesWith(arena, io, copy, watch) catch |err| return nothingWritten(arena, err, trouble);
+    const every = try files_mod.changes(arena, state.files, copied);
+    if (every.len == 0) return refused("the copy changes nothing in the project");
+    const own, const linked = try withoutLinks(arena, io, root, every);
+    if (own.len == 0) return refused(try std.fmt.allocPrint(arena, "all that the copy changes are links here, which an upgrade leaves as they are: {s}", .{try someOf(arena, linked)}));
+
+    var runner: git.Runner = .{ .io = io, .root = root };
+    switch (try git_words.headOf(arena, &runner)) {
+        .refused => return refused(git_words.git_away ++ ", so no checkpoint could be made. Nothing was written"),
+        .commit => |commit| if (commit.len == 0) return refused(if (git_words.isRepository(arena, &runner))
+            "the project has no checkpoint yet, so an upgrade could not be undone: make a checkpoint first"
+        else
+            "the project has no git history of its own, so an upgrade could not be undone: run `git init` in its folder, make a checkpoint, then take it"),
     }
-    if (removed.len > 0) {
-        var rm: std.ArrayList([]const u8) = .empty;
-        try rm.appendSlice(arena, &.{ "rm", "-q", "--cached", "--ignore-unmatch", "--" });
-        for (removed) |path| try rm.append(arena, try literal(arena, path));
-        const gone = runner.run(arena, rm.items) catch return error.GitFailed;
-        if (!gone.ok) return error.GitFailed;
+    const can, const ignored = git_words.checkpointable(arena, &runner, own) catch |err| return if (err == error.GitFailed) refused("git could not say which of the files it ignores (the log says why). Nothing was written") else err;
+    if (can.len == 0 or contains(ignored, manifest_mod.file_name)) return refused(try std.fmt.allocPrint(
+        arena,
+        "git ignores {s} here, so no checkpoint has what the upgrade writes and Undo could not bring it back: take it out of .gitignore and make a checkpoint first",
+        .{if (can.len == 0) ignored[0] else manifest_mod.file_name},
+    ));
+
+    // A file the upgrade writes that was changed in the project meanwhile
+    // would be lost: say which, and write nothing. One that both have alike
+    // needs no writing: zigame's own guides, written anew in the two.
+    var due: std.ArrayList(upgrade.Change) = .empty;
+    var moved: std.ArrayList([]const u8) = .empty;
+    for (can) |change| {
+        const now = files_mod.digestAt(arena, io, root, change.path, watch) catch |err| return nothingWritten(arena, err, trouble);
+        if (take_mod.same(now, files_mod.digestIn(state.files, change.path))) {
+            try due.append(arena, change);
+        } else if (!take_mod.same(now, files_mod.digestIn(copied, change.path))) try moved.append(arena, change.path);
     }
-    // The paths go through a file, so a thousand of them are no command line
-    // Windows refuses.
-    var list: std.Io.Writer.Allocating = .init(arena);
-    for (paths) |path| list.writer.print("{s}{s}\x00", .{ merge.literal_magic, path }) catch return error.OutOfMemory;
-    const list_path = try std.fs.path.join(arena, &.{ folder, "paths" });
-    engine_store.writeWhole(arena, runner.io, list_path, list.written()) catch return error.IoFailed;
-    const committed = runner.run(arena, &.{ "commit", "-q", "--no-verify", "-m", subject, "-m", body, "--pathspec-from-file", list_path, "--pathspec-file-nul" }) catch return error.GitFailed;
-    if (!committed.ok) {
-        log.warn("upgrade: the checkpoint failed: {s}", .{committed.trimmedErr()});
-        return error.GitFailed;
-    }
-    return runner.output(arena, &.{ "rev-parse", "HEAD" }) catch error.GitFailed;
+    const changes = due.items;
+    const paths = try pathsOf(arena, changes);
+    // And one that is open here with an edit no file has yet.
+    const edited = try scene_edited.among(session, arena, paths);
+    if (moved.items.len + edited.len > 0) return .{
+        .state = "refused",
+        .note = if (moved.items.len > 0)
+            try std.fmt.allocPrint(arena, "changed in the project since the copy was made: {s}. Leave this try and start again", .{try std.mem.join(arena, ", ", moved.items)})
+        else
+            try std.fmt.allocPrint(arena, "open here with changes that are not saved yet: {s}. Save it, leave this try and start again", .{try std.mem.join(arena, ", ", edited)}),
+        .from = state.from,
+        .to = state.to,
+        .copy = copy,
+    };
+    if (changes.len == 0) return refused("the project has all that the copy changes already: leave this try");
+
+    const saved_first = try std.fmt.allocPrint(arena, "{s}saved before upgrading {s} → {s}", .{ history_mod.prefix.direct_edit, state.from, state.to });
+    if (try git_words.saveFirst(arena, &runner, folder, paths, saved_first)) |why| return refused(try std.fmt.allocPrint(
+        arena,
+        "what the project has not saved yet could not be made a checkpoint first: {s}. Nothing was written: take it again once that is seen to",
+        .{why},
+    ));
+    const commit = git_words.Commit.of(arena, io, folder, changes, &trouble) catch |err| return nothingWritten(arena, err, trouble);
+    var files = try takeFiles(session, arena, folder, state, changes);
+    const noted = beginTaking(&files, state, watch) catch |err| return nothingWritten(arena, err, trouble);
+
+    const scene = session.scene_path;
+    const scene_changed = if (scene) |open| contains(paths, open) else false;
+    if (scene_changed) if (session.watcher) |watcher| watcher.expectWrite(scene.?) catch {};
+    // Written or put back, the scene's file is as zigame left it.
+    defer if (scene_changed) if (session.watcher) |watcher| watcher.confirmWrite(scene.?) catch {};
+
+    const missed = found.compared.missed;
+    const body = try std.fmt.allocPrint(arena, "Tried on a copy first: {d} difference{s}{s}{s}.", .{
+        found.real(),
+        if (found.real() == 1) "" else "s",
+        if (found.one_sided) ", the new side alone" else "",
+        if (missed > 0) try std.fmt.allocPrint(arena, ", {d} thing{s} not compared", .{ missed, if (missed == 1) "" else "s" }) else "",
+    });
+    const stopped = if (try files.write()) |why|
+        why
+    else if (try commit.make(arena, &runner, try subjectOf(arena, state), body)) |why|
+        try std.fmt.allocPrint(arena, "git made no checkpoint of it: {s}", .{why})
+    else
+        null;
+    const checkpoint = if (stopped) |why| switch (try end_mod.end(&files, noted, &runner, .some)) {
+        // It said no after it had made it.
+        .in_checkpoint => |made| made,
+        .not_yet => |more| return refused(try std.fmt.allocPrint(arena, "{s}. And {s}", .{ why, more })),
+        .back => |left| return refused(try std.fmt.allocPrint(arena, "{s}. The project is as it was{s}, and the try is still here: take it again once that is seen to", .{ why, try butFor(arena, left) })),
+    } else switch (try git_words.headOf(arena, &runner)) {
+        .commit => |made| made,
+        .refused => "",
+    };
+    // What is left of it says the upgrade is in a checkpoint, whoever asks.
+    if (!forgetTry(io, arena, folder)) log.warn("upgrade: it is taken, and {s} could not be deleted yet", .{folder});
+    if (scene_changed) session.reloadScene() catch {};
+    session.noteHistoryChanged();
+    log.info("upgrade: took {s} → {s} as {s} ({d} files)", .{ state.from, state.to, checkpoint[0..@min(checkpoint.len, 7)], paths.len });
+    return takenAnswer(arena, state, checkpoint, try leftAsTheyWere(arena, ignored, linked));
 }
 
-fn literal(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
-    return std.fmt.allocPrint(arena, "{s}{s}", .{ merge.literal_magic, path });
+/// What of the project is not as it was, after `the project is as it was`.
+fn butFor(arena: Allocator, left: take_mod.Files.Left) Allocator.Error![]const u8 {
+    const others = try std.mem.concat(arena, []const u8, &.{ left.changed, left.saved });
+    return if (others.len == 0) "" else std.fmt.allocPrint(arena, " but for {s}, changed meanwhile", .{try someOf(arena, others)});
+}
+
+/// The copy's `players_own` as the upgrade's steps left them, whatever a game
+/// that somebody played in the copy wrote since.
+fn putPlayersOwn(arena: Allocator, io: std.Io, folder: []const u8, watch: files_mod.Watch) files_mod.Error!void {
+    try files_mod.restore(arena, io, try copyPath(arena, folder), &players_own, try std.fs.path.join(arena, &.{ folder, own_dir }), watch);
+}
+
+/// `changes` without the files that are links in the project, and those: what
+/// they lead to may be others' too, so they stay links.
+fn withoutLinks(arena: Allocator, io: std.Io, root: []const u8, changes: []const upgrade.Change) Allocator.Error!struct { []const upgrade.Change, []const []const u8 } {
+    var own: std.ArrayList(upgrade.Change) = .empty;
+    var linked: std.ArrayList([]const u8) = .empty;
+    for (changes) |change| {
+        if (try files_mod.isLink(arena, io, root, change.path)) try linked.append(arena, change.path) else try own.append(arena, change);
+    }
+    return .{ own.items, linked.items };
+}
+
+/// What an answer says of the files `checkpointable` and `withoutLinks` left
+/// out; "" for none.
+fn leftAsTheyWere(arena: Allocator, ignored: []const []const u8, linked: []const []const u8) Allocator.Error![]const u8 {
+    const by_git = if (ignored.len == 0) "" else try std.fmt.allocPrint(arena, ". Left as they were, as git ignores them and Undo could not bring them back: {s}", .{try someOf(arena, ignored)});
+    if (linked.len == 0) return by_git;
+    return std.fmt.allocPrint(arena, "{s}. Left as {s} here: {s}", .{ by_git, if (linked.len == 1) "it was, as it is a link" else "they were, as they are links", try someOf(arena, linked) });
 }
 
 fn contains(list: []const []const u8, wanted: []const u8) bool {
@@ -628,6 +886,11 @@ pub const Job = struct {
     phase: std.atomic.Value(u8) = .init(@backingInt(Phase.copying)),
     finished: std.atomic.Value(bool) = .init(false),
     cancelled: std.atomic.Value(bool) = .init(false),
+    /// Which file stopped it, when one did.
+    trouble: files_mod.Trouble = .{},
+    /// Why it stopped, where its folder takes no file that says so. Read once
+    /// it is `finished`.
+    untold: []const u8 = "",
     thread: if (possible) ?std.Thread else void = if (possible) null else {},
 
     pub const Kind = enum { start, again };
@@ -643,10 +906,13 @@ pub const Job = struct {
         new_program: []const u8,
         trusted: bool,
         player: ?play.Player,
-        migrations: []const migrate.Migration,
+        chain: migrate.Chain,
+        /// This zigame's turn at the try, let go when it ends.
+        turn: take_mod.Turn = .{},
     };
 
     /// Start it. Every string is copied; whoever starts it calls `destroy`.
+    /// `options.turn` is the caller's still when it did not start.
     pub fn start(gpa: Allocator, options: Options) error{ OutOfMemory, NotStarted }!*Job {
         if (comptime !possible) return error.NotStarted;
         const job = try gpa.create(Job);
@@ -688,6 +954,12 @@ pub const Job = struct {
         self.phase.store(@backingInt(phase), .release);
     }
 
+    /// Whoever holds it lets it go, or the editor closes, which ends the engine
+    /// that plays before that (`util/child_run.zig`).
+    fn stopped(self: *const Job) bool {
+        return self.cancelled.load(.acquire) or child_run.closing();
+    }
+
     fn run(self: *Job) void {
         const gpa = std.heap.page_allocator;
         var threaded: std.Io.Threaded = .init(gpa, .{});
@@ -701,16 +973,32 @@ pub const Job = struct {
             .start => self.tryIt(arena, io),
             .again => self.playAgain(arena, io),
         };
-        if (ended) |_| self.enter(.done) else |err| {
-            self.enter(.failed);
-            log.warn("upgrade: the try stopped: {s}", .{@errorName(err)});
-            if (readState(arena, io, self.options.folder)) |state| {
-                var failed = state;
-                failed.failure = std.fmt.allocPrint(arena, "the try stopped: {s}", .{@errorName(err)}) catch "the try stopped";
-                writeJson(arena, io, self.options.folder, state_file, failed) catch {};
-            }
-        }
+        if (ended) |_| self.enter(.done) else |err| self.fail(arena, io, err);
+        self.options.turn.end(io);
         self.finished.store(true, .release);
+    }
+
+    /// It stopped: `report` says why, in the try's folder or, where that takes
+    /// no file, from `untold`.
+    fn fail(self: *Job, arena: Allocator, io: std.Io, err: anyerror) void {
+        const options = self.options;
+        self.enter(.failed);
+        var state = readState(arena, io, options.folder) orelse State{ .project = options.project, .from = options.from, .to = options.to };
+        state.failure = if (self.stopped())
+            if (state.migrated.len == 0) closed_early else closed_late
+        else if (self.trouble.path.len > 0)
+            std.fmt.allocPrint(arena, "the try stopped: {s}", .{self.trouble.words(arena) catch "a file of it could not be read or written"}) catch "the try stopped"
+        else
+            std.fmt.allocPrint(arena, "the try stopped: {s}", .{@errorName(err)}) catch "the try stopped";
+        log.warn("upgrade: {s}", .{state.failure});
+        writeJson(arena, io, options.folder, state_file, state) catch {
+            self.untold = self.arena_state.allocator().dupe(u8, state.failure) catch "the try stopped";
+        };
+    }
+
+    /// Who stops its copying, and where it says which file it stopped at.
+    fn watch(self: *Job) files_mod.Watch {
+        return .{ .stop = &self.cancelled, .trouble = &self.trouble };
     }
 
     fn player(self: *Job, program: *play.ProgramPlayer) play.Player {
@@ -730,8 +1018,22 @@ pub const Job = struct {
             .trusted = self.options.trusted,
             .cancelled = &self.cancelled,
         });
+        // Cut short, it is no record: `again` would take it for the engine's answer.
+        if (self.stopped()) return error.Cancelled;
         const path = try std.fs.path.join(arena, &.{ out, record_file });
         try engine_store.writeWhole(arena, io, path, try upgrade.recordJson(arena, record));
+        return record;
+    }
+
+    /// `side`, for the copy that may be taken: what the game writes meanwhile
+    /// is put back as it was. So the next engine starts from the same saves,
+    /// and the project never gets those of a game nobody played.
+    fn sideOfCopy(self: *Job, arena: Allocator, io: std.Io, program: []const u8, version: []const u8, name: []const u8) !upgrade.Record {
+        const copy = try copyPath(arena, self.options.folder);
+        const aside = try std.fs.path.join(arena, &.{ self.options.folder, aside_dir });
+        try files_mod.setAside(arena, io, copy, &written_in_play, aside, self.watch());
+        const record = self.side(arena, io, program, version, copy, name);
+        try files_mod.putBack(arena, io, copy, &written_in_play, aside, self.watch());
         return record;
     }
 
@@ -741,42 +1043,41 @@ pub const Job = struct {
         store.allocator = arena;
         store.io = io;
         const version = self.options.from;
-        return switch (try store.locate(arena, self.options.project, version)) {
+        if (std.mem.eql(u8, version, self.options.to)) return .{ .ready = self.options.new_program };
+        return switch (try engine_versions_ops.needed(arena, &store, self.options.project, version)) {
             .ready => |engine| .{ .ready = engine.path },
-            .missing => |release| .{ .missing = try std.fmt.allocPrint(arena, "zigame {s} is not on this computer: `zigame engine fetch {s}` gets it ({d} MB), then play the try again", .{
-                version, version, engine_versions_ops.megabytes(if (release.entry) |entry| entry.size else 0),
-            }) },
-            .damaged => .{ .missing = try std.fmt.allocPrint(arena, "the zigame {s} on this computer is not the one released: `zigame engine fetch {s}` replaces it, then play the try again", .{ version, version }) },
-            .no_build => .{ .missing = try std.fmt.allocPrint(arena, "zigame {s} has no program for this computer", .{version}) },
-            .unknown => .{ .missing = try std.fmt.allocPrint(arena, "no zigame {s} was released, as far as this zigame knows", .{version}) },
+            .away => |why| .{ .missing = if (std.mem.indexOf(u8, why, "engine fetch") != null) try std.fmt.allocPrint(arena, "{s}, then play the try again", .{why}) else why },
         };
     }
 
     fn tryIt(self: *Job, arena: Allocator, io: std.Io) anyerror!void {
         const options = self.options;
-        files_mod.removeTree(io, options.folder);
-        try Dir.cwd().createDirPath(io, options.folder);
+        files_mod.deleteFolder(io, options.folder) catch |err| return self.watch().failed(options.folder, .deleted, err);
+        Dir.cwd().createDirPath(io, options.folder) catch |err| return self.watch().failed(options.folder, .written, err);
         const copy = try copyPath(arena, options.folder);
+        // Before the copy, which can fail: there is a try to say so of.
         var state: State = .{ .project = options.project, .from = options.from, .to = options.to };
-        state.files = try files_mod.copyTree(arena, io, options.project, copy);
-        try writeJson(arena, io, options.folder, state_file, state);
+        try self.note(arena, io, state_file, state);
+        state.files = try files_mod.copyProject(arena, io, options.project, copy, self.watch());
+        try self.note(arena, io, state_file, state);
 
         self.enter(.old_engine);
         var old: ?upgrade.Record = null;
         switch (try self.oldEngine(arena, io)) {
-            .ready => |program| old = try self.side(arena, io, program, options.from, copy, "old"),
+            .ready => |program| old = try self.sideOfCopy(arena, io, program, options.from, "old"),
             .missing => |reason| state.one_sided_reason = reason,
         }
-        if (self.cancelled.load(.acquire)) return error.Cancelled;
 
         self.enter(.bringing_forward);
-        state.steps = try migrate.bringForward(arena, io, copy, options.from, options.road, options.migrations);
-        state.migrated = try files_mod.files(arena, io, copy);
-        try writeJson(arena, io, options.folder, state_file, state);
+        var chain = options.chain;
+        chain.trouble = &self.trouble;
+        state.steps = try migrate.bringForward(arena, io, copy, options.from, options.road, chain);
+        try files_mod.setAside(arena, io, copy, &players_own, try std.fs.path.join(arena, &.{ options.folder, own_dir }), self.watch());
+        state.migrated = try files_mod.filesWith(arena, io, copy, self.watch());
+        try self.note(arena, io, state_file, state);
 
         self.enter(.new_engine);
-        const new = try self.side(arena, io, options.new_program, options.to, copy, "new");
-        if (self.cancelled.load(.acquire)) return error.Cancelled;
+        const new = try self.sideOfCopy(arena, io, options.new_program, options.to, "new");
 
         self.enter(.comparing);
         try self.compareAndWrite(arena, io, state, old, new, &.{});
@@ -787,11 +1088,19 @@ pub const Job = struct {
         var state = readState(arena, io, options.folder) orelse return error.NoTry;
         const copy = try copyPath(arena, options.folder);
         const report_path = try std.fs.path.join(arena, &.{ options.folder, report_file });
-        Dir.cwd().deleteFile(io, report_path) catch {};
+        files_mod.deleteOne(io, report_path) catch |err| return self.watch().failed(report_path, .deleted, err);
         state.failure = "";
+        // A play that was cut short left the copy as the game had it then, and
+        // so did a game that somebody played in it.
+        try files_mod.putBack(arena, io, copy, &written_in_play, try std.fs.path.join(arena, &.{ options.folder, aside_dir }), self.watch());
+        try putPlayersOwn(arena, io, options.folder, self.watch());
 
         self.enter(.old_engine);
         var old = readRecord(arena, io, options.folder, "old");
+        // What kept it from starting may be gone.
+        if (old) |record| if (record.nothingRan() != null) {
+            old = null;
+        };
         if (old == null) old_side: {
             // Its engine may be here now. It plays the project as it was
             // copied, which is the project still when nothing moved since.
@@ -802,39 +1111,53 @@ pub const Job = struct {
                     break :old_side;
                 },
             };
-            const now = try files_mod.files(arena, io, options.project);
+            const now = try files_mod.filesWith(arena, io, options.project, self.watch());
             if ((try files_mod.changes(arena, state.files, now)).len != 0) {
                 state.one_sided_reason = "the project changed since the copy was made, so its own engine cannot play it as it was: leave this try and start again";
                 break :old_side;
             }
             const before = try std.fs.path.join(arena, &.{ options.folder, "before" });
             files_mod.removeTree(io, before);
-            _ = try files_mod.copyTree(arena, io, options.project, before);
+            try files_mod.copyToPlay(arena, io, options.project, before, self.watch());
             defer files_mod.removeTree(io, before);
             old = try self.side(arena, io, program, options.from, before, "old");
             state.one_sided_reason = "";
         }
-        if (self.cancelled.load(.acquire)) return error.Cancelled;
 
         self.enter(.new_engine);
-        const new = try self.side(arena, io, options.new_program, options.to, copy, "new");
-        if (self.cancelled.load(.acquire)) return error.Cancelled;
+        const new = try self.sideOfCopy(arena, io, options.new_program, options.to, "new");
 
         self.enter(.comparing);
-        const fixed = try files_mod.changes(arena, state.migrated, try files_mod.files(arena, io, copy));
+        const fixed = try files_mod.changes(arena, state.migrated, try files_mod.filesWith(arena, io, copy, self.watch()));
         try self.compareAndWrite(arena, io, state, old, new, fixed);
     }
 
     fn compareAndWrite(self: *Job, arena: Allocator, io: std.Io, state: State, old: ?upgrade.Record, new: upgrade.Record, fixed: []const upgrade.Change) !void {
+        // A copy whose `project.json` a fix broke did not play: that is in the report.
+        const kept = if (migrate.behaviourAt(arena, io, try copyPath(arena, self.options.folder))) |said|
+            try migrate.behaviourKept(arena, said)
+        else |err| if (err == error.OutOfMemory) return err else &.{};
         const found = try upgrade.compare(arena, io, state.from, old, new, .{
             .one_sided_reason = state.one_sided_reason,
             .steps = state.steps,
             .fixed = fixed,
+            .kept = kept,
         });
-        try writeJson(arena, io, self.options.folder, state_file, state);
-        try writeJson(arena, io, self.options.folder, report_file, found);
+        try self.note(arena, io, state_file, state);
+        try self.note(arena, io, report_file, found);
+    }
+
+    /// `writeJson`, for a try that says which file it could not write.
+    fn note(self: *Job, arena: Allocator, io: std.Io, name: []const u8, value: anytype) !void {
+        const folder = self.options.folder;
+        writeJson(arena, io, folder, name, value) catch |err| return self.watch().failed(try std.fs.path.join(arena, &.{ folder, name }), .written, err);
     }
 };
+
+/// What a try says that ended with its zigame: before its files were forward,
+/// and after.
+const closed_early = "zigame closed before the try was done: it can be tried again";
+const closed_late = "zigame closed before the try was done; the copy can be played again";
 
 fn readRecord(arena: Allocator, io: std.Io, folder: []const u8, name: []const u8) ?upgrade.Record {
     const path = std.fs.path.join(arena, &.{ folder, name, record_file }) catch return null;
@@ -844,5 +1167,8 @@ fn readRecord(arena: Allocator, io: std.Io, folder: []const u8, name: []const u8
 
 test {
     _ = @import("upgrade_ops_tests.zig");
+    _ = @import("upgrade_ops_take_tests.zig");
+    _ = @import("upgrade_ops_end_tests.zig");
+    _ = @import("upgrade_ops_try_tests.zig");
     _ = play;
 }

@@ -10,6 +10,9 @@ struct OverlayUniforms {
     // zmath row-major memory, which WGSL reads as a column-major mat4x4 used as
     // `M * p` (docs/RENDERING.md → "Traps": no transpose on upload).
     view_proj: mat4x4<f32>,
+    // .xy the scene's depth pixels in one of these: 1 unless the scene is
+    // drawn at another size (docs/RENDERING.md -> "Render scale").
+    depth_scale: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> overlay: OverlayUniforms;
@@ -33,10 +36,28 @@ fn vs_main(input: VertexIn) -> VertexOut {
     return out;
 }
 
+// How far away the scene is at pixel `at` of the overlay. A scene of fewer
+// pixels answers with the farthest of the four around it: a line along the
+// edge of a surface would else be hidden every few pixels by the slope inside
+// one of the scene's.
+fn scene_at(at: vec2<f32>) -> f32 {
+    if (overlay.depth_scale.x >= 1.0) {
+        return textureLoad(scene_depth, vec2<i32>(at * overlay.depth_scale.xy), 0);
+    }
+    let last = vec2<i32>(textureDimensions(scene_depth)) - 1;
+    let corner = vec2<i32>(floor(at * overlay.depth_scale.xy - 0.5));
+    var farthest = 0.0;
+    for (var index = 0; index < 4; index = index + 1) {
+        let texel = clamp(corner + vec2<i32>(index & 1, index >> 1u), vec2<i32>(0), last);
+        farthest = max(farthest, textureLoad(scene_depth, texel, 0));
+    }
+    return farthest;
+}
+
 // The part of the overlay in front of the scene: exactly the colour asked for.
 @fragment
 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
-    if (input.clip_position.z > textureLoad(scene_depth, vec2<i32>(input.clip_position.xy), 0)) {
+    if (input.clip_position.z > scene_at(input.clip_position.xy)) {
         discard;
     }
     return input.color;
@@ -52,7 +73,7 @@ const occluded_alpha: f32 = 0.28;
 // visible pass, so there is no crack between the two classifications.
 @fragment
 fn fs_occluded(input: VertexOut) -> @location(0) vec4<f32> {
-    if (input.clip_position.z <= textureLoad(scene_depth, vec2<i32>(input.clip_position.xy), 0)) {
+    if (input.clip_position.z <= scene_at(input.clip_position.xy)) {
         discard;
     }
     return vec4<f32>(input.color.rgb, input.color.a * occluded_alpha);

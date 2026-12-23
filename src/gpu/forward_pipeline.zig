@@ -55,16 +55,20 @@ const math = @import("../math/vec.zig");
 const scene_mod = @import("../scene/scene.zig");
 const cluster_mod = @import("cluster.zig");
 const constants = @import("constants.zig");
+const culling = @import("culling.zig");
+const custom_module = @import("custom_module.zig");
+const shadow_cull = @import("shadow_cull.zig");
+const shadow_atlas = @import("shadow_atlas.zig");
 const shadow_system = @import("shadow_system.zig");
 const gltf = @import("../assets/gltf.zig");
 const outline_normals = @import("outline_normals.zig");
-const culling = @import("culling.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
 const environment_maps = @import("environment_maps.zig");
 const submit = @import("submit.zig");
 const jobs = @import("../util/jobs.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
+const pipeline_builder = @import("pipeline_builder.zig");
 const height_ground = @import("height_ground.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 
@@ -95,6 +99,19 @@ pub const DrawCommand = struct {
     instance_buffer: wgpu.WGPUBuffer,
     instance_offset: u32,
     instance_count: u32,
+    /// Where each instance was drawn last, at the same index, for a draw whose
+    /// instances are not in the frame's own buffer (`gpu/kept_gather.zig`): 1.0's
+    /// motion vectors draw every one of them (`gpu/mesh_velocity.zig`).
+    previous_buffer: ?wgpu.WGPUBuffer = null,
+    /// The roughness of the least rough of its lit instances, infinite with
+    /// none, where only the GPU has them; null: read them (`isGlossy`).
+    smoothest: ?f32 = null,
+    /// How many of its instances the camera sees, counted from the first, where
+    /// only the GPU knows (`gpu/kept_hide.zig`): the arguments of the camera's
+    /// own calls, `seen_at` bytes into this buffer. Null: all of them. The
+    /// shadow passes draw `instance_count` either way.
+    seen_args: ?wgpu.WGPUBuffer = null,
+    seen_at: u64 = 0,
     /// Group 1 (the four maps + the sampler) for the main pass; null binds the
     /// pipeline's all-fallback group (untextured).
     material_bind_group: wgpu.WGPUBindGroup = null,
@@ -125,9 +142,7 @@ pub const DrawCommand = struct {
     /// materials"): drawn through `GroundPipelines` with this group 3, or
     /// null for every other surface.
     ground: ?*const height_ground.Ground = null,
-    /// A decal of the frame may lie on it and has to know more of it than its
-    /// depth (`gpu/decal_surface.zig`).
-    decals: bool = false,
+
     /// Whether the shadow passes draw this command (`MeshRenderer.cast_shadows`).
     cast_shadows: bool = true,
     /// Alpha-blended: drawn with the depth write off, after every opaque draw.
@@ -157,10 +172,19 @@ pub const DrawCommand = struct {
     /// matrices were written at (a multiple of `constants.JOINT_DRAW_STRIDE_BYTES`).
     /// Ignored when `skin_vertex_buffer` is null.
     joint_offset: u32 = 0,
+    /// For the motion vectors (docs/RENDERING.md → "Motion vectors"): the mesh's
+    /// vertices as the last frame drew them, when its shape changed since.
+    previous_vertex_buffer: ?wgpu.WGPUBuffer = null,
+    /// And where its joints were in the last frame's joint buffer, when its
+    /// pose changed since.
+    previous_joint_offset: ?u32 = null,
     /// Out of the camera's view but able to throw a shadow into it
     /// (docs/RENDERING.md → "Culling"): the shadow passes draw it, the main
     /// pass skips it.
     shadow_only: bool = false,
+    /// Where in the world all of it is, for the shadow maps that are kept
+    /// (`gpu/world_shadows.zig`); null: it may be anywhere.
+    shadow_box: ?culling.Box = null,
     /// An outline draw's hull normals (`MeshBuffer.outline_normal_buffer`);
     /// set on every draw `renderOutlines` is handed, unused by the main pass.
     outline_normal_buffer: ?wgpu.WGPUBuffer = null,
@@ -191,6 +215,19 @@ pub const DrawCommand = struct {
     }
 };
 
+/// The instanced call of a pass that draws what the camera sees: its buffers
+/// are set, but for the indices.
+pub fn encodeSeen(pass: wgpu.WGPURenderPassEncoder, draw: *const DrawCommand) void {
+    if (draw.index_buffer) |indices| wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, indices, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
+    if (draw.seen_args) |arguments| {
+        if (draw.index_buffer != null) {
+            wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, arguments, draw.seen_at);
+        } else wgpu.wgpuRenderPassEncoderDrawIndirect(pass, arguments, draw.seen_at);
+    } else if (draw.index_buffer != null) {
+        wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
+    } else wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
+}
+
 /// The shadow passes a GPU-driven draw has a list for: one per sun cascade,
 /// then one shared by every point-light face and spot (docs/SCALE.md →
 /// "Drawing").
@@ -214,6 +251,34 @@ pub const IndirectDraw = struct {
     shadow: ?wgpu.WGPURenderPipeline = null,
     shadow_groups: [indirect_shadow_lists]wgpu.WGPUBindGroup = @splat(null),
     shadow_offsets: [indirect_shadow_lists]u64 = @splat(0),
+    /// What the velocity pass draws it with, on frames that have one.
+    motion: ?IndirectMotion = null,
+    /// For a view of what the picture costs (`gpu/frame_views.zig`): which of
+    /// the crowd's vertex stages it is, whether the crowd has a coarser one,
+    /// and how many copies each shadow list had when they were last counted.
+    stage: enum { mesh, vat, vat_lod, card } = .mesh,
+    has_further: bool = false,
+    shadow_copies: [indirect_shadow_lists]u32 = @splat(0),
+};
+
+/// A GPU-driven draw in the motion vectors (`gpu/velocity_pass.zig`): what its
+/// vertex stage does, and the group with every instance's place on the last
+/// frame (`gpu/crowd_motion.zig`).
+pub const IndirectMotion = struct {
+    shape: enum { mesh, animated, animated_lod, card },
+    places: wgpu.WGPUBindGroup,
+};
+
+/// A joint buffer, the group that binds it, and how many draws fit in it.
+pub const JointStore = struct {
+    buffer: wgpu.WGPUBuffer,
+    group: wgpu.WGPUBindGroup,
+    capacity: u32,
+
+    pub fn release(self: *JointStore) void {
+        wgpu.wgpuBindGroupRelease(self.group);
+        wgpu.wgpuBufferRelease(self.buffer);
+    }
 };
 
 /// The pipelines a custom material compiled to (docs/RENDERING.md → "Custom
@@ -271,6 +336,9 @@ pub const MeshBuffer = struct {
     /// (`uploadOutlineNormalsTo`, `gpu/outline_normals.zig`), for a mesh a
     /// `MeshRenderer` can name; the outline pass skips a mesh without them.
     outline_normal_buffer: ?wgpu.WGPUBuffer = null,
+    /// The vertices as the last frame drew them, of a mesh rewritten since (a
+    /// morph, water, cloth); not owned (`gpu/world_motion.zig`).
+    previous_vertex_buffer: ?wgpu.WGPUBuffer = null,
     /// Its detail levels, finest first: `levels[0..level_count]`.
     levels: [most_levels]MeshLevel = undefined,
     level_count: u8 = 0,
@@ -285,6 +353,9 @@ pub const MeshBuffer = struct {
     /// A morphed copy has no `color_buffer`: the colours a mask is read from
     /// all the same (`SurfaceWear.vertex_mask`), its mesh's own.
     mask_colors: wgpu.WGPUBuffer = null,
+    /// And where its vertices are at rest, three numbers each, for a wear that
+    /// stays on its skin (`SurfaceWear.moves`).
+    rest_positions: wgpu.WGPUBuffer = null,
 
     pub fn deinit(self: *MeshBuffer) void {
         for (self.levels[0..self.level_count]) |level| wgpu.wgpuBufferRelease(level.index_buffer);
@@ -405,6 +476,20 @@ pub const LitPipelines = struct {
     }
 };
 
+/// Work recorded after a frame's shadow passes and before its main pass, in
+/// the same submit.
+pub const AfterShadows = struct {
+    context: *anyopaque,
+    record: *const fn (*anyopaque, wgpu.WGPUCommandEncoder, *const ForwardPipeline) void,
+};
+
+/// A sky drawn in place of the plain one: its pipeline, for the frame's own
+/// target format, and its group 1.
+pub const SkyInstead = struct {
+    pipeline: wgpu.WGPURenderPipeline,
+    group: wgpu.WGPUBindGroup,
+};
+
 /// Forward rendering pipeline with instancing, clustered lighting, and multi-shadow.
 pub const ForwardPipeline = struct {
     device: wgpu.WGPUDevice,
@@ -417,6 +502,8 @@ pub const ForwardPipeline = struct {
     surfaced: surface_pipeline.SurfacePipelines = .{},
     /// The pipelines of terrains with ground materials; empty until one is drawn.
     ground: height_ground.GroundPipelines = .{},
+    /// Makes the pipelines of depth, wear and lit decals, beside the frame in a live window.
+    builder: pipeline_builder.Builder = .{},
     shadow_pipeline: wgpu.WGPURenderPipeline,
     /// The alpha-tested shadow variant: a fragment stage that samples the base
     /// colour and discards below the instance's cutoff. Only cutout draws use
@@ -433,6 +520,11 @@ pub const ForwardPipeline = struct {
     /// an `Environment` draws it.
     sky_pipeline: wgpu.WGPURenderPipeline,
     sky_pipeline_hdr: ?wgpu.WGPURenderPipeline = null,
+    /// What this frame puts between its shadow passes and its main pass, and
+    /// the sky it draws in place of the plain one (`gpu/world_air.zig`): set
+    /// before `renderWithSky`, which takes them.
+    after_shadows: ?AfterShadows = null,
+    sky_instead: ?SkyInstead = null,
     /// The outline pass's pipelines (docs/RENDERING.md → "Outlines"),
     /// `[skinned][hdr]`, each built the first frame an outline of that kind is
     /// drawn (`ensureOutlinePipeline`).
@@ -471,6 +563,10 @@ pub const ForwardPipeline = struct {
     /// Layers of the sun's map right now: one per cascade the sun asks for
     /// (`Light.shadow_cascades`, docs/RENDERING.md → "Cascades").
     sun_shadow_layers: u32 = CSM_CASCADE_COUNT,
+    /// How many textures there have been for the sun's maps: a new one may have the address of the last.
+    sun_shadow_made: u32 = 0,
+    /// Whether a game's own shader looks into the sun's map itself.
+    sun_map_read: bool = false,
 
     // Bind groups
     scene_bind_group_layout: wgpu.WGPUBindGroupLayout,
@@ -497,6 +593,7 @@ pub const ForwardPipeline = struct {
     cluster_indices_capacity: u32,
     cluster_offsets_buffer: wgpu.WGPUBuffer,
     shadow_data_buffer: wgpu.WGPUBuffer, // GpuShadowData uniform
+    shadow_atlas_buffer: wgpu.WGPUBuffer, // GpuAtlas uniform
     shadow_pass_uniform_buffer: wgpu.WGPUBuffer, // one light VP per 256-byte slot, per pass (`ShadowPassSlots`)
 
     // Skinned animation: the shared joint storage buffer (docs/RENDERING.md →
@@ -523,6 +620,16 @@ pub const ForwardPipeline = struct {
     /// `depth_view` can tell the view is new even when the new one landed at
     /// the old one's address (`overlay_surface.OverlaySurface.ensure`).
     depth_generation: u64 = 0,
+    /// The depth texture already holds the depth of some of the draws the next
+    /// main pass draws, a step further back than it draws them: the pass starts
+    /// from it (`world_hiding.layOutOnGpu`), and not from the far plane.
+    depth_begun: bool = false,
+    /// What the GPU does ahead of the next frame's passes, recorded already
+    /// (`world_hiding.layOutOnGpu`). They follow in it, so a GPU error drops
+    /// both or neither, and it is null again.
+    begun: ?wgpu.WGPUCommandEncoder = null,
+    /// Whether the last frame was submitted (docs/RENDERING.md → "GPU errors").
+    arrived: bool = true,
 
     // The sun's shadow map: a depth array, one layer per cascade (the passes
     // make a view of their layer per frame, like the cube faces).
@@ -539,11 +646,15 @@ pub const ForwardPipeline = struct {
     /// one-layer placeholder, so a scene without a casting spot pays nothing.
     spot_shadow_texture: wgpu.WGPUTexture,
     spot_shadow_view: wgpu.WGPUTextureView,
-    /// Whether `spot_shadow_texture` is the real array yet.
-    spot_shadow_maps_ready: bool = false,
+    /// This frame's shadow passes when the maps are kept from frame to frame
+    /// (`gpu/world_shadows.zig`); `renderWithSky` takes it.
+    shadow_work: ?shadow_cull.Work = null,
+    /// How many layers `spot_shadow_texture` has; 0 while it is no real array.
+    spot_shadow_layers: u32 = 0,
 
     // Shadow sampler (comparison)
     shadow_sampler: wgpu.WGPUSampler,
+    shadow_wrap_sampler: wgpu.WGPUSampler,
 
     config: ForwardConfig,
     /// The HDR pipeline variants' own clear colour (docs/RENDERING.md →
@@ -582,6 +693,8 @@ pub const ForwardPipeline = struct {
         const cluster_offsets_buffer = createBuffer(device, "cluster_offsets", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset));
 
         const shadow_data_buffer = createBuffer(device, "shadow_data", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(GpuShadowData));
+        // A new buffer holds zeros: no atlas.
+        const shadow_atlas_buffer = createBuffer(device, "shadow_atlas", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(shadow_atlas.GpuAtlas));
         // One 256-byte slot per shadow pass of a frame, bound by dynamic offset
         // (see `shadow_pass_slot_stride`).
         const shadow_pass_uniform_buffer = createBuffer(device, "shadow_pass_uniform", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @as(u64, max_shadow_passes) * shadow_pass_slot_stride);
@@ -616,6 +729,12 @@ pub const ForwardPipeline = struct {
             .maxAnisotropy = 1,
         };
         const shadow_sampler = wgpu.wgpuDeviceCreateSampler(device, &sampler_desc);
+        // The same for the sun's map, which goes round at its edges while it is kept.
+        var wrap_desc = sampler_desc;
+        wrap_desc.label = wgpu.WGPUStringView{ .data = "shadow_wrap", .length = 11 };
+        wrap_desc.addressModeU = wgpu.WGPUAddressMode_Repeat;
+        wrap_desc.addressModeV = wgpu.WGPUAddressMode_Repeat;
+        const shadow_wrap_sampler = wgpu.wgpuDeviceCreateSampler(device, &wrap_desc);
 
         // Depth texture for main pass
         const depth_texture = createDepthTexture(device, width, height, "depth");
@@ -647,7 +766,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuQueueWriteBuffer(queue, style_buffer, 0, std.mem.asBytes(&gpu_types.StyleParams.none), @sizeOf(gpu_types.StyleParams));
 
         // --- Scene bind group layout (group 0) ---
-        // Matches WGSL: bindings 0-14
+        // Matches WGSL: bindings 0-15
         const scene_bgl_entries = [_]wgpu.WGPUBindGroupLayoutEntry{
             // binding 0: SceneUniforms (uniform)
             bindGroupLayoutEntry(0, wgpu.WGPUShaderStage_Vertex | wgpu.WGPUShaderStage_Fragment, .{ .uniform = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_Uniform, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(SceneUniforms) } }),
@@ -675,6 +794,10 @@ pub const ForwardPipeline = struct {
             bindGroupLayoutEntry(13, wgpu.WGPUShaderStage_Fragment, .{ .texture = .{ .nextInChain = null, .sampleType = wgpu.WGPUTextureSampleType_Depth, .viewDimension = wgpu.WGPUTextureViewDimension_2DArray, .multisampled = @intFromBool(false) } }),
             // binding 14: the style buffer (toon / face shading; storage)
             bindGroupLayoutEntry(14, wgpu.WGPUShaderStage_Fragment, .{ .storage = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_ReadOnlyStorage, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(gpu_types.StyleParams) } }),
+            // binding 16: the lamps' maps in the spots' array (`gpu/shadow_atlas.zig`)
+            bindGroupLayoutEntry(16, wgpu.WGPUShaderStage_Fragment, .{ .uniform = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_Uniform, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(shadow_atlas.GpuAtlas) } }),
+            // binding 15: the sun map's own comparison sampler
+            bindGroupLayoutEntry(15, wgpu.WGPUShaderStage_Fragment, .{ .sampler = .{ .nextInChain = null, .type = wgpu.WGPUSamplerBindingType_Comparison } }),
         };
         const scene_bgl_desc = wgpu.WGPUBindGroupLayoutDescriptor{
             .nextInChain = null,
@@ -694,6 +817,8 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(5, .{ .textureView = csm_view }),
             bindGroupEntry(6, .{ .textureView = point_shadow_view }),
             bindGroupEntry(7, .{ .sampler = shadow_sampler }),
+            bindGroupEntry(15, .{ .sampler = shadow_wrap_sampler }),
+            bindGroupEntry(16, .{ .buffer = .{ .buffer = shadow_atlas_buffer, .offset = 0, .size = @sizeOf(shadow_atlas.GpuAtlas) } }),
             bindGroupEntry(8, .{ .buffer = .{ .buffer = env_uniform_buffer, .offset = 0, .size = @sizeOf(env_uniforms.EnvUniforms) } }),
             bindGroupEntry(9, .{ .textureView = env_views[0] }),
             bindGroupEntry(10, .{ .textureView = env_views[1] }),
@@ -797,7 +922,7 @@ pub const ForwardPipeline = struct {
         const skin_shadow_pipeline = createSkinShadowPipeline(device, shadow_bind_group_layout, joint_bind_group_layout, null, skin_shadow_shader_src);
         const skin_cutout_shadow_pipeline = createSkinShadowPipeline(device, shadow_bind_group_layout, joint_bind_group_layout, material_bind_group_layout, skin_shadow_shader_src);
 
-        const sky_pipeline = createSkyPipeline(device, scene_bind_group_layout, sky_shader_src, surface_format, "fs_sky");
+        const sky_pipeline = createSkyPipeline(device, scene_bind_group_layout, null, sky_shader_src, surface_format, "fs_sky");
 
         var self: ForwardPipeline = .{
             .device = device,
@@ -832,6 +957,7 @@ pub const ForwardPipeline = struct {
             .cluster_indices_capacity = initial_indices_capacity,
             .cluster_offsets_buffer = cluster_offsets_buffer,
             .shadow_data_buffer = shadow_data_buffer,
+            .shadow_atlas_buffer = shadow_atlas_buffer,
             .shadow_pass_uniform_buffer = shadow_pass_uniform_buffer,
             .joint_bind_group_layout = joint_bind_group_layout,
             .joint_buffer = joint_buffer,
@@ -846,6 +972,7 @@ pub const ForwardPipeline = struct {
             .spot_shadow_texture = spot_shadow_texture,
             .spot_shadow_view = spot_shadow_view,
             .shadow_sampler = shadow_sampler,
+            .shadow_wrap_sampler = shadow_wrap_sampler,
             .config = config,
             // The default look (`aces`, exposure 0); `setHdrClearColor` keeps
             // it in step with whatever the active camera actually asks for.
@@ -902,6 +1029,13 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuQueueWriteBuffer(self.queue, self.shadow_data_buffer, 0, bytes, @sizeOf(GpuShadowData));
     }
 
+    /// Where the lamps' maps are; null when each has a map of its own again.
+    pub fn uploadShadowAtlas(self: *ForwardPipeline, table: ?*const shadow_atlas.GpuAtlas) void {
+        const none: [4]u32 = @splat(0);
+        const bytes: []const u8 = if (table) |held| std.mem.asBytes(held) else std.mem.asBytes(&none);
+        wgpu.wgpuQueueWriteBuffer(self.queue, self.shadow_atlas_buffer, 0, bytes.ptr, bytes.len);
+    }
+
     /// Write this frame's `EnvUniforms` (`environment/uniforms.zig`): the
     /// packed `Environment`, or `env_uniforms.disabled` for a scene without one.
     pub fn uploadEnvironment(self: *ForwardPipeline, uniforms: *const env_uniforms.EnvUniforms) void {
@@ -951,6 +1085,7 @@ pub const ForwardPipeline = struct {
         self.csm_texture = createDepthTextureArray(self.device, size, size, wanted_layers, "csm_depth");
         self.csm_view = createLayeredView(self.csm_texture, wgpu.WGPUTextureViewDimension_2DArray, wanted_layers, "csm_view");
         self.sun_shadow_size = size;
+        self.sun_shadow_made +%= 1;
         self.sun_shadow_layers = wanted_layers;
         self.rebuildSceneBindGroup();
     }
@@ -972,10 +1107,10 @@ pub const ForwardPipeline = struct {
         return module.*.?;
     }
 
-    /// `ensureLit` for many at once, on several threads: a compile is tens of
-    /// milliseconds where the driver has none of them cached, and each fills
-    /// its own slot.
-    fn ensureLitTogether(self: *ForwardPipeline, variants: []const LitVariant) void {
+    /// `ensureLit` for many at once, each named once, on several threads: a
+    /// compile is tens of milliseconds where the driver has none of them
+    /// cached, and each fills its own slot.
+    pub fn ensureLitTogether(self: *ForwardPipeline, variants: []const LitVariant) void {
         const Work = struct {
             pipeline: *ForwardPipeline,
             variants: []const LitVariant,
@@ -1019,7 +1154,7 @@ pub const ForwardPipeline = struct {
             }
         }
         if (hdr and self.sky_pipeline_hdr == null) {
-            self.sky_pipeline_hdr = createSkyPipeline(self.device, self.scene_bind_group_layout, sky_shader_src, self.hdr_format, "fs_sky_hdr");
+            self.sky_pipeline_hdr = createSkyPipeline(self.device, self.scene_bind_group_layout, null, sky_shader_src, self.hdr_format, "fs_sky_hdr");
         }
     }
 
@@ -1041,12 +1176,20 @@ pub const ForwardPipeline = struct {
         height_ground.GroundPipelines.prepare(self, draws, hdr);
     }
 
-    /// A pipeline whose `module` holds more after `pbr.wgsl`: the layers
-    /// (`gpu/layered_pipeline.zig`), depth (`gpu/surface_pipeline.zig`).
+    /// What a pipeline of the main pass is made over.
+    pub fn base(self: *const ForwardPipeline) PipelineBase {
+        return .{
+            .device = self.device,
+            .scene = self.scene_bind_group_layout,
+            .material = self.material_bind_group_layout,
+            .joints = self.joint_bind_group_layout,
+            .formats = .{ self.surface_format, self.hdr_format },
+        };
+    }
+
+    /// `PipelineBase.createLayered` over this one's own.
     pub fn createLayeredPipeline(self: *const ForwardPipeline, module: wgpu.WGPUShaderModule, v: LitVariant, stage: LayeredStage) wgpu.WGPURenderPipeline {
-        const format = if (v.hdr) self.hdr_format else self.surface_format;
-        const create = if (v.skinned) &createSkinMainPipeline else &createMainPipeline;
-        return create(self.device, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, module, format, v, stage);
+        return self.base().createLayered(module, v, stage);
     }
 
     /// The pipeline `draw` goes through.
@@ -1070,7 +1213,9 @@ pub const ForwardPipeline = struct {
     /// mesh, the first post-processed frame or the first toon material
     /// mid-game does not stall on a shader compile. The variants for a second
     /// UV layout and for an occlusion texture of its own are not among them:
-    /// the first model that needs one compiles it, as it loads. The web never
+    /// a scene has those made that its materials name
+    /// (`WorldRenderer.warmScene`), and the first model that brings one
+    /// compiles it, as it loads. The web never
     /// calls it: a pipeline compiled at start-up is time a browser game waits
     /// on before it draws anything.
     pub fn warmUp(self: *ForwardPipeline) void {
@@ -1100,7 +1245,13 @@ pub const ForwardPipeline = struct {
     /// `SPOT_SHADOW_SIZE`²) the first time a spot casts, replacing binding 13's
     /// placeholder and rebuilding the scene bind group; a no-op afterwards.
     pub fn ensureSpotShadowMaps(self: *ForwardPipeline) void {
-        if (self.spot_shadow_maps_ready) return;
+        _ = self.ensureSpotShadowPages(MAX_SPOT_SHADOWS);
+    }
+
+    /// The same with at least `layers` of them. True when it is another texture
+    /// now, with nothing in it.
+    pub fn ensureSpotShadowPages(self: *ForwardPipeline, layers: u32) bool {
+        if (self.spot_shadow_layers >= layers) return false;
         wgpu.wgpuBindGroupRelease(self.scene_bind_group);
         wgpu.wgpuTextureViewRelease(self.spot_shadow_view);
         // Released, never destroyed: this runs inside the frame's render,
@@ -1108,10 +1259,11 @@ pub const ForwardPipeline = struct {
         // placeholder, and the draws inside a probe still name it. The last
         // of those groups frees it (`environment_land_tests.zig`).
         wgpu.wgpuTextureRelease(self.spot_shadow_texture);
-        self.spot_shadow_texture = createDepthTextureArray(self.device, SPOT_SHADOW_SIZE, SPOT_SHADOW_SIZE, MAX_SPOT_SHADOWS, "spot_shadow_depth");
-        self.spot_shadow_view = createLayeredView(self.spot_shadow_texture, wgpu.WGPUTextureViewDimension_2DArray, MAX_SPOT_SHADOWS, "spot_shadow_view");
-        self.spot_shadow_maps_ready = true;
+        self.spot_shadow_texture = createDepthTextureArray(self.device, SPOT_SHADOW_SIZE, SPOT_SHADOW_SIZE, layers, "spot_shadow_depth");
+        self.spot_shadow_view = createLayeredView(self.spot_shadow_texture, wgpu.WGPUTextureViewDimension_2DArray, layers, "spot_shadow_view");
+        self.spot_shadow_layers = layers;
         self.rebuildSceneBindGroup();
+        return true;
     }
 
     /// Point the HDR path's clear at `tonemap`/`exposure`: the background of
@@ -1143,6 +1295,22 @@ pub const ForwardPipeline = struct {
         self.joint_buffer = createBuffer(self.device, "joints_storage", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, @as(u64, new_capacity) * JOINT_DRAW_STRIDE_BYTES);
         self.joint_bind_group = createJointBindGroup(self.device, self.joint_bind_group_layout, self.joint_buffer);
         self.joint_buffer_capacity = new_capacity;
+    }
+
+    /// Hand over the joints this frame drew with, for the next frame's motion
+    /// vectors to read (`gpu/world_motion.zig`), and take `spare` in their
+    /// place: the ones handed over before, or null for a new buffer. Only
+    /// between frames: the poses in the buffer go with it.
+    pub fn swapJoints(self: *ForwardPipeline, spare: ?JointStore) JointStore {
+        const drawn = JointStore{ .buffer = self.joint_buffer, .group = self.joint_bind_group, .capacity = self.joint_buffer_capacity };
+        const next = spare orelse blk: {
+            const buffer = createBuffer(self.device, "joints_storage", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, @as(u64, drawn.capacity) * JOINT_DRAW_STRIDE_BYTES);
+            break :blk JointStore{ .buffer = buffer, .group = createJointBindGroup(self.device, self.joint_bind_group_layout, buffer), .capacity = drawn.capacity };
+        };
+        self.joint_buffer = next.buffer;
+        self.joint_bind_group = next.group;
+        self.joint_buffer_capacity = next.capacity;
+        return drawn;
     }
 
     /// Write one skinned draw's joint matrices (row-major `math.Mat`,
@@ -1210,6 +1378,8 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(5, .{ .textureView = self.csm_view }),
             bindGroupEntry(6, .{ .textureView = self.point_shadow_view }),
             bindGroupEntry(7, .{ .sampler = self.shadow_sampler }),
+            bindGroupEntry(15, .{ .sampler = self.shadow_wrap_sampler }),
+            bindGroupEntry(16, .{ .buffer = .{ .buffer = self.shadow_atlas_buffer, .offset = 0, .size = @sizeOf(shadow_atlas.GpuAtlas) } }),
             bindGroupEntry(8, .{ .buffer = .{ .buffer = self.env_uniform_buffer, .offset = 0, .size = @sizeOf(env_uniforms.EnvUniforms) } }),
             bindGroupEntry(9, .{ .textureView = self.env_views[0] }),
             bindGroupEntry(10, .{ .textureView = self.env_views[1] }),
@@ -1271,6 +1441,8 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(5, .{ .textureView = self.csm_view }),
             bindGroupEntry(6, .{ .textureView = self.point_shadow_view }),
             bindGroupEntry(7, .{ .sampler = self.shadow_sampler }),
+            bindGroupEntry(15, .{ .sampler = self.shadow_wrap_sampler }),
+            bindGroupEntry(16, .{ .buffer = .{ .buffer = self.shadow_atlas_buffer, .offset = 0, .size = @sizeOf(shadow_atlas.GpuAtlas) } }),
             bindGroupEntry(8, .{ .buffer = .{ .buffer = env_buffer, .offset = 0, .size = @sizeOf(env_uniforms.EnvUniforms) } }),
             bindGroupEntry(9, .{ .textureView = specular }),
             bindGroupEntry(10, .{ .textureView = self.env_views[1] }),
@@ -1304,7 +1476,7 @@ pub const ForwardPipeline = struct {
 
     /// Create an instance buffer for the given capacity.
     pub fn createInstanceBuffer(self: *ForwardPipeline, max_instances: u32) wgpu.WGPUBuffer {
-        return createBuffer(self.device, "instances", wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_CopyDst, @as(u64, max_instances) * @sizeOf(InstanceData));
+        return createBuffer(self.device, "instances", wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, @as(u64, max_instances) * @sizeOf(InstanceData));
     }
 
     /// Render a frame: the shadow passes, then the main pass.
@@ -1334,10 +1506,16 @@ pub const ForwardPipeline = struct {
     /// uploaded this frame's `EnvUniforms` (`uploadEnvironment`).
     pub fn renderWithSky(self: *ForwardPipeline, target_view: wgpu.WGPUTextureView, draws: []const DrawCommand, shadow_frame: ?*const shadow_system.ShadowFrameData, hdr: bool, sky: bool) void {
         self.ensureVariantsFor(draws, hdr);
-        const encoder = createEncoder(self.device);
+        const encoder = self.begun orelse createEncoder(self.device);
+        self.begun = null;
 
         // --- Shadow passes ---
-        if (shadow_frame) |frame| {
+        // Those of maps that are kept are planned already, and most often none.
+        const kept_work = self.shadow_work;
+        self.shadow_work = null;
+        if (kept_work) |work| {
+            work.drawer.encode(encoder, &work, self);
+        } else if (shadow_frame) |frame| {
             // ⚠ Every pass of the frame gets its OWN uniform slot, written once
             // before any pass is recorded and bound by dynamic offset. They used
             // to share one 64-byte buffer rewritten per pass — and every
@@ -1362,6 +1540,7 @@ pub const ForwardPipeline = struct {
             var slot: u32 = 0;
             // The sun's cascades, one layer each. Skipped when nothing casts: the
             // shader is told by `sun_enabled` and never samples the stale map.
+            passes.ofSun();
             for (0..cascades) |cascade| {
                 const layer_view = createArrayLayerView(self.csm_texture, @intCast(cascade), "csm_cascade");
                 defer wgpu.wgpuTextureViewRelease(layer_view);
@@ -1372,6 +1551,7 @@ pub const ForwardPipeline = struct {
             // Point light cubemap passes, one per face of each budgeted light.
             for (0..frame.local_shadow_count) |light_idx| {
                 const local = &frame.local_shadows[light_idx];
+                passes.ofLight(local.light_index);
                 for (0..local.face_count) |face_idx| {
                     const layer: u32 = @intCast(light_idx * 6 + face_idx);
                     const face_view = createArrayLayerView(self.point_shadow_texture, layer, "point_face");
@@ -1385,10 +1565,15 @@ pub const ForwardPipeline = struct {
             for (0..frame.spot_shadow_count) |spot_index| {
                 const layer_view = createArrayLayerView(self.spot_shadow_texture, @intCast(spot_index), "spot_layer");
                 defer wgpu.wgpuTextureViewRelease(layer_view);
+                passes.ofLight(frame.spot_shadows[spot_index].light_index);
                 self.renderShadowPass(encoder, slot, layer_view, "spot_shadow", draws, MAX_SUN_CASCADES);
                 slot += 1;
             }
+            passes.ofNobody();
         }
+
+        if (self.after_shadows) |step| step.record(step.context, encoder, self);
+        self.after_shadows = null;
 
         // --- Main pass ---
         {
@@ -1411,7 +1596,7 @@ pub const ForwardPipeline = struct {
             };
             const depth_attachment = wgpu.WGPURenderPassDepthStencilAttachment{
                 .view = self.depth_view,
-                .depthLoadOp = wgpu.WGPULoadOp_Clear,
+                .depthLoadOp = if (self.depth_begun) wgpu.WGPULoadOp_Load else wgpu.WGPULoadOp_Clear,
                 .depthStoreOp = wgpu.WGPUStoreOp_Store,
                 .depthClearValue = 1.0,
                 .depthReadOnly = @intFromBool(false),
@@ -1420,6 +1605,7 @@ pub const ForwardPipeline = struct {
                 .stencilClearValue = 0,
                 .stencilReadOnly = @intFromBool(true),
             };
+            self.depth_begun = false;
             const main_desc = wgpu.WGPURenderPassDescriptor{
                 .nextInChain = null,
                 .label = wgpu.WGPUStringView{ .data = "main", .length = 4 },
@@ -1462,7 +1648,7 @@ pub const ForwardPipeline = struct {
         // Submit, and give both handles back: this runs every frame the
         // preview draws, and it leaked an encoder and a command buffer each
         // time (`submit_tests.zig`).
-        submit.submitEncoder(self.queue, encoder, "frame");
+        self.arrived = submit.submitEncoderChecked(self.queue, encoder, "frame");
     }
 
     /// The `Environment`'s sky, where nothing has been drawn yet. Its layout is
@@ -1473,6 +1659,13 @@ pub const ForwardPipeline = struct {
         if (bound_scene.* != self.scene_bind_group) {
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.scene_bind_group, 0, null);
             bound_scene.* = self.scene_bind_group;
+        }
+        if (self.sky_instead) |instead| {
+            wgpu.wgpuRenderPassEncoderSetPipeline(pass, instead.pipeline);
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, instead.group, 0, null);
+            wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+            current.* = instead.pipeline;
+            return;
         }
         const sky_pipeline = if (hdr) self.sky_pipeline_hdr.? else self.sky_pipeline;
         wgpu.wgpuRenderPassEncoderSetPipeline(pass, sky_pipeline);
@@ -1543,12 +1736,7 @@ pub const ForwardPipeline = struct {
         if (draw.custom == null) if (draw.uv_pair_buffer) |uvs| {
             wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, uvPairSlot(skinned), uvs, 0, @as(u64, draw.vertex_count) * uv_pair_stride);
         };
-        if (draw.index_buffer) |ib| {
-            wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, ib, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-            wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
-        } else {
-            wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
-        }
+        encodeSeen(pass, &draw);
     }
 
     /// A GPU-driven draw in the main pass (docs/SCALE.md → "Drawing"): its
@@ -1723,8 +1911,8 @@ pub const ForwardPipeline = struct {
     }
 
     /// Compile a custom material (docs/RENDERING.md → "Custom materials"):
-    /// the engine's module with `source` (the project's `.wgsl`) spliced in
-    /// after `pbr.wgsl`, built into its LDR and HDR pipelines under a
+    /// the engine's module with `source` (the project's `.wgsl`) in it
+    /// (`custom_module.zig`), built into its LDR and HDR pipelines under a
     /// validation error scope. A shader that does not compile answers
     /// `.failed` with the compiler's first message (in `message`), and
     /// nothing is kept. `instance` lets the scope's callback be waited for;
@@ -1738,8 +1926,8 @@ pub const ForwardPipeline = struct {
         instance: ?wgpu.WGPUInstance,
         message: []u8,
     ) error{OutOfMemory}!CustomBuild {
-        const prefix: []const u8 = if (skinned) custom_skin_prefix else custom_prefix;
-        const module_source = try std.mem.concat(allocator, u8, &.{ prefix, source, "\n", custom_suffix });
+        if (std.mem.indexOf(u8, source, "sun_shadow_map") != null) self.sun_map_read = true;
+        const module_source = try custom_module.compose(allocator, source, skinned);
         defer allocator.free(module_source);
         var scope = ShaderScope.push(self.device, instance);
         const shader = createShaderModule(self.device, "custom_material", module_source);
@@ -1796,64 +1984,68 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.shadow_bind_group, 1, &dynamic_offset);
         var current = self.shadow_pipeline;
 
-        for (draws) |draw| {
-            if (!draw.cast_shadows) continue;
-            if (draw.indirect) |indirect| {
-                // A GPU-driven draw: its own depth-only pipeline (group 0 is
-                // the same light layout, so the bind group above stays), the
-                // list the cull pass filled for this pass as group 1.
-                const pipeline = indirect.shadow orelse continue;
-                if (current != pipeline) {
-                    wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
-                    current = pipeline;
-                }
-                wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, indirect.shadow_groups[indirect_list], 0, null);
-                if (!indirect.indexed) {
-                    // A card's shadow: vertex-pulled, no buffers.
-                    wgpu.wgpuRenderPassEncoderDrawIndirect(pass, indirect.args, indirect.shadow_offsets[indirect_list]);
-                    continue;
-                }
-                wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
-                wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, draw.index_buffer.?, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-                wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, indirect.args, indirect.shadow_offsets[indirect_list]);
-                continue;
-            }
-            const skinned = draw.skin_vertex_buffer != null;
-            const cutout = draw.alpha_cutoff > 0;
-            // Group 0 (the light VP) stays valid across this switch — every
-            // shadow pipeline starts its layout with `shadow_bind_group_layout`.
-            const pipeline = if (skinned)
-                (if (cutout) self.skin_cutout_shadow_pipeline else self.skin_shadow_pipeline)
-            else
-                (if (cutout) self.cutout_shadow_pipeline else self.shadow_pipeline);
-            if (current != pipeline) {
-                wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
-                current = pipeline;
-            }
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(InstanceData), @as(u64, draw.instance_count) * @sizeOf(InstanceData));
-            if (skinned) {
-                wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.skin_vertex_buffer.?, 0, @as(u64, draw.vertex_count) * @sizeOf(gltf.SkinVertex));
-                var joint_offset: u32 = draw.joint_offset;
-                // Group 1 in the shadow pass (see `createSkinShadowPipeline`'s doc comment).
-                wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, self.joint_bind_group, 1, &joint_offset);
-            }
-            // The alpha-tested variants read the base colour, so they need the
-            // very same group-1 layout the main pass uses — group 2 when the
-            // joints already took group 1.
-            if (cutout) {
-                const material = draw.material_bind_group orelse self.default_material_bind_group;
-                wgpu.wgpuRenderPassEncoderSetBindGroup(pass, if (skinned) 2 else 1, material, 0, null);
-            }
-            if (draw.index_buffer) |index_buffer| {
-                wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, index_buffer, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-                wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
-            } else {
-                wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
-            }
-        }
+        for (draws) |*draw| self.encodeShadowDraw(pass, draw, indirect_list, &current);
 
         passes.endRender(pass);
+    }
+
+    /// One draw into a shadow pass whose light is bound as group 0. `indirect_list`
+    /// names the casters of a GPU-driven draw, `current` the pipeline that is set.
+    pub fn encodeShadowDraw(self: *const ForwardPipeline, pass: wgpu.WGPURenderPassEncoder, draw: *const DrawCommand, indirect_list: u32, current: *wgpu.WGPURenderPipeline) void {
+        if (!draw.cast_shadows) return;
+        if (draw.indirect) |indirect| {
+            // A GPU-driven draw: its own depth-only pipeline (group 0 is
+            // the same light layout, so the bind group above stays), the
+            // list the cull pass filled for this pass as group 1.
+            const pipeline = indirect.shadow orelse return;
+            if (current.* != pipeline) {
+                wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+                current.* = pipeline;
+            }
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, indirect.shadow_groups[indirect_list], 0, null);
+            if (!indirect.indexed) {
+                // A card's shadow: vertex-pulled, no buffers.
+                wgpu.wgpuRenderPassEncoderDrawIndirect(pass, indirect.args, indirect.shadow_offsets[indirect_list]);
+                return;
+            }
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
+            wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, draw.index_buffer.?, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
+            wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, indirect.args, indirect.shadow_offsets[indirect_list]);
+            return;
+        }
+        const skinned = draw.skin_vertex_buffer != null;
+        const cutout = draw.alpha_cutoff > 0;
+        // Group 0 (the light VP) stays valid across this switch — every
+        // shadow pipeline starts its layout with `shadow_bind_group_layout`.
+        const pipeline = if (skinned)
+            (if (cutout) self.skin_cutout_shadow_pipeline else self.skin_shadow_pipeline)
+        else
+            (if (cutout) self.cutout_shadow_pipeline else self.shadow_pipeline);
+        if (current.* != pipeline) {
+            wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+            current.* = pipeline;
+        }
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(InstanceData), @as(u64, draw.instance_count) * @sizeOf(InstanceData));
+        if (skinned) {
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.skin_vertex_buffer.?, 0, @as(u64, draw.vertex_count) * @sizeOf(gltf.SkinVertex));
+            var joint_offset: u32 = draw.joint_offset;
+            // Group 1 in the shadow pass (see `createSkinShadowPipeline`'s doc comment).
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, self.joint_bind_group, 1, &joint_offset);
+        }
+        // The alpha-tested variants read the base colour, so they need the
+        // very same group-1 layout the main pass uses — group 2 when the
+        // joints already took group 1.
+        if (cutout) {
+            const material = draw.material_bind_group orelse self.default_material_bind_group;
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, if (skinned) 2 else 1, material, 0, null);
+        }
+        if (draw.index_buffer) |index_buffer| {
+            wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, index_buffer, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
+            wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
+        } else {
+            wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
+        }
     }
 
     /// Resize depth texture on window resize.
@@ -1872,6 +2064,7 @@ pub const ForwardPipeline = struct {
     }
 
     pub fn deinit(self: *ForwardPipeline) void {
+        self.builder.deinit();
         self.lit.deinit();
         self.layered.deinit();
         self.surfaced.deinit();
@@ -1904,6 +2097,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuBufferRelease(self.cluster_indices_buffer);
         wgpu.wgpuBufferRelease(self.cluster_offsets_buffer);
         wgpu.wgpuBufferRelease(self.shadow_data_buffer);
+        wgpu.wgpuBufferRelease(self.shadow_atlas_buffer);
         wgpu.wgpuBufferRelease(self.shadow_pass_uniform_buffer);
         wgpu.wgpuBufferRelease(self.env_uniform_buffer);
         wgpu.wgpuSamplerRelease(self.env_sampler);
@@ -1933,6 +2127,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuTextureDestroy(self.spot_shadow_texture);
         wgpu.wgpuTextureRelease(self.spot_shadow_texture);
         wgpu.wgpuSamplerRelease(self.shadow_sampler);
+        wgpu.wgpuSamplerRelease(self.shadow_wrap_sampler);
     }
 };
 
@@ -1942,35 +2137,10 @@ pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @emb
 pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 /// The sky pass.
 const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
+/// The sky behind the air (docs/RENDERING.md → "Air that light shines through").
+pub const sky_air_shader_src = sky_shader_src ++ @embedFile("../shaders/sky_air.wgsl");
 /// The outline pass (docs/RENDERING.md → "Outlines").
-const outline_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/outline.wgsl");
-/// A custom material's module: the engine's part ahead of the project's
-/// file (`custom_prefix`/`custom_skin_prefix`), the entry points after it
-/// (`custom_suffix`) — docs/RENDERING.md → "Custom materials".
-const custom_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/custom_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
-const custom_skin_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
-const custom_suffix = @embedFile("../shaders/custom_material.wgsl");
-
-/// How many lines of the engine's module come before the project's file in a
-/// custom material's module, so a compiler position maps back to the file.
-fn customPrefixLines(skinned: bool) usize {
-    const prefix: []const u8 = if (skinned) custom_skin_prefix else custom_prefix;
-    return std.mem.count(u8, prefix, "\n");
-}
-
-/// The line IN THE PROJECT'S FILE a compiler message points at, or null.
-/// naga writes positions as `wgsl:<line>:<column>` into the composed module.
-pub fn customErrorLine(message: []const u8, skinned: bool) ?usize {
-    const marker = "wgsl:";
-    const at = std.mem.indexOf(u8, message, marker) orelse return null;
-    var end = at + marker.len;
-    while (end < message.len and std.ascii.isDigit(message[end])) end += 1;
-    const module_line = std.fmt.parseInt(usize, message[at + marker.len .. end], 10) catch return null;
-    const prefix_lines = customPrefixLines(skinned);
-    if (module_line <= prefix_lines) return null;
-    return module_line - prefix_lines;
-}
-
+const outline_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/outline.wgsl");
 /// A validation error scope around a shader build: what `compute.ErrorScope`
 /// does, keeping the first message instead of printing it.
 const ShaderScope = struct {
@@ -2501,7 +2671,7 @@ fn createBufferWithData(device: wgpu.WGPUDevice, label: []const u8, usage: u32, 
     return handle;
 }
 
-fn createDepthTexture(device: wgpu.WGPUDevice, width: u32, height: u32, label: []const u8) wgpu.WGPUTexture {
+pub fn createDepthTexture(device: wgpu.WGPUDevice, width: u32, height: u32, label: []const u8) wgpu.WGPUTexture {
     const desc = wgpu.WGPUTextureDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
@@ -2565,7 +2735,7 @@ fn createLayeredView(texture: wgpu.WGPUTexture, dimension: wgpu.WGPUTextureViewD
     return wgpu.wgpuTextureCreateView(texture, &desc);
 }
 
-fn createArrayLayerView(texture: wgpu.WGPUTexture, layer: u32, label: []const u8) wgpu.WGPUTextureView {
+pub fn createArrayLayerView(texture: wgpu.WGPUTexture, layer: u32, label: []const u8) wgpu.WGPUTextureView {
     const desc = wgpu.WGPUTextureViewDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
@@ -2605,6 +2775,23 @@ pub const LayeredStage = struct {
 };
 
 const plain_vertex_entry = "vs_main";
+
+/// What every pipeline of the main pass is made over, on whatever thread.
+pub const PipelineBase = struct {
+    device: wgpu.WGPUDevice,
+    scene: wgpu.WGPUBindGroupLayout,
+    material: wgpu.WGPUBindGroupLayout,
+    joints: wgpu.WGPUBindGroupLayout,
+    /// `[hdr]`.
+    formats: [2]wgpu.WGPUTextureFormat,
+
+    /// A pipeline whose `module` holds more after `pbr.wgsl`: the layers
+    /// (`gpu/layered_pipeline.zig`), depth (`gpu/surface_pipeline.zig`).
+    pub fn createLayered(self: PipelineBase, module: wgpu.WGPUShaderModule, v: LitVariant, stage: LayeredStage) wgpu.WGPURenderPipeline {
+        const create = if (v.skinned) &createSkinMainPipeline else &createMainPipeline;
+        return create(self.device, self.scene, self.material, self.joints, module, self.formats[@intFromBool(v.hdr)], v, stage);
+    }
+};
 
 fn vertexEntry(layered: ?LayeredStage) wgpu.WGPUStringView {
     const name = if (layered) |stage| stage.vertex_entry else plain_vertex_entry;
@@ -2908,20 +3095,22 @@ fn createSkinMainPipeline(
 /// buffers (`vs_sky` makes a full-screen triangle from the vertex index), no
 /// culling, depth compare Always with the write off — it is drawn first and
 /// every mesh lands on top — against the main pass's depth format.
-fn createSkyPipeline(
+pub fn createSkyPipeline(
     device: wgpu.WGPUDevice,
     scene_bgl: wgpu.WGPUBindGroupLayout,
+    /// Group 1, for a sky with pictures of its own.
+    own_bgl: wgpu.WGPUBindGroupLayout,
     shader_src: []const u8,
     color_format: wgpu.WGPUTextureFormat,
     fragment_entry: []const u8,
 ) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "sky_shader", shader_src);
     defer pipeline_share.releaseShaderModule(shader);
-    const bind_group_layouts = [_]wgpu.WGPUBindGroupLayout{scene_bgl};
+    const bind_group_layouts = [_]wgpu.WGPUBindGroupLayout{ scene_bgl, own_bgl };
     const pl_desc = wgpu.WGPUPipelineLayoutDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "sky_pl", .length = 6 },
-        .bindGroupLayoutCount = bind_group_layouts.len,
+        .bindGroupLayoutCount = if (own_bgl == null) 1 else 2,
         .bindGroupLayouts = &bind_group_layouts,
     };
     const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);

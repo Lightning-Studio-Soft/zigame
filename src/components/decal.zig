@@ -45,8 +45,9 @@ pub const Decal = struct {
     /// gives it its maps: bumps, roughness, metal, glow. Off, it is as bright
     /// by night as by day.
     lit: bool = false,
-    /// It lies on its parent and on what hangs under that, never on what comes
-    /// into its box: a number on a moving car. Without a parent: on itself.
+    /// It lies on the nearest thing over it that has a mesh, its own or under
+    /// it, and on what hangs under that, never on what comes into its box: a
+    /// number on a moving car. Without a parent: on its own entity.
     only_parent: bool = false,
     /// Metres from the camera at which it is gone, faded over the last fifth of
     /// them; 0 never fades.
@@ -74,7 +75,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "normal_fade", .display_name = "Normal Fade", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .tooltip = "0 projects onto every surface in the box; 1 fades out surfaces turned away from the projection axis." },
     .{ .name = "order", .display_name = "Order", .field_type = .int, .tooltip = "Draw order among decals: higher lands on top where two overlap." },
     .{ .name = "lit", .display_name = "Lit", .field_type = .bool, .omit_default = true, .presentation = true, .since = "1.1.0", .tooltip = "The light falls on it, and a Material beside it gives it a normal, roughness, metal and glow map; off, it is as bright by night as by day." },
-    .{ .name = "only_parent", .display_name = "Only Parent", .field_type = .bool, .omit_default = true, .presentation = true, .since = "1.1.0", .tooltip = "Lies on its parent and what hangs under that, never on what else is in its box: a number on a moving car." },
+    .{ .name = "only_parent", .display_name = "Only Parent", .field_type = .bool, .omit_default = true, .presentation = true, .since = "1.1.0", .tooltip = "Lies on the nearest parent with a mesh and what hangs under that, never on what else is in its box: a number on a moving car." },
     .{ .name = "fade_distance", .display_name = "Fade Distance", .field_type = .float, .min = 0.0, .max = 100000.0, .speed = 0.5, .omit_default = true, .presentation = true, .since = "1.1.0", .tooltip = "Metres from the camera at which it is gone, faded over the last fifth; 0 never fades." },
 };
 

@@ -60,6 +60,18 @@ pub fn reset() void {
     setState(.off);
 }
 
+/// Whether the editor is closing: `endAll` ended what ran, so the last words
+/// of a child are cut short and no answer.
+pub fn closing() bool {
+    return stateNow() == .ended;
+}
+
+fn stateNow() State {
+    acquire();
+    defer lock.unlock();
+    return state;
+}
+
 fn setState(to: State) void {
     acquire();
     defer lock.unlock();
@@ -126,15 +138,15 @@ pub const Started = struct {
 /// `std.process.spawn`, held while the editor is open; `error.Canceled` once
 /// it is closing.
 pub fn spawn(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Started {
+    if (stateNow() == .off) return .{ .child = try std.process.spawn(io, options) };
+    return spawnTree(io, options);
+}
+
+/// `spawn`, whose child leads a tree of its own outside the editor too: for one
+/// that `kill` has to end whole anywhere (`tied_child.zig`).
+pub fn spawnTree(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Started {
     if (comptime !possible) return .{ .child = try std.process.spawn(io, options) };
-    acquire();
-    const now = state;
-    lock.unlock();
-    switch (now) {
-        .off => return .{ .child = try std.process.spawn(io, options) },
-        .ended => return error.Canceled,
-        .open => {},
-    }
+    if (closing()) return error.Canceled;
     var with_tree = options;
     with_tree.pgid = process_tree.spawn_pgid;
     with_tree.start_suspended = process_tree.start_suspended;
@@ -155,7 +167,17 @@ pub fn spawn(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnErr
 /// `std.process.run`, held while the editor is open: `endAll` ends it early,
 /// and it then answers as for any child a signal ended.
 pub fn run(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) std.process.RunError!std.process.RunResult {
-    var started = try spawn(io, .{
+    return collect(gpa, io, options, try spawn(io, piped(options)));
+}
+
+/// `run` of a program that the closing editor waits for: never held, so only
+/// its own limits end it.
+pub fn runUnheld(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) std.process.RunError!std.process.RunResult {
+    return collect(gpa, io, options, .{ .child = try std.process.spawn(io, piped(options)) });
+}
+
+fn piped(options: std.process.RunOptions) std.process.SpawnOptions {
+    return .{
         .argv = options.argv,
         .cwd = options.cwd,
         .environ_map = options.environ_map,
@@ -166,13 +188,19 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) 
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .pipe,
-    });
-    defer started.kill(io);
+    };
+}
 
+/// What `child` prints until it ends, or an error once it is over a limit.
+fn collect(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions, child: Started) std.process.RunError!std.process.RunResult {
+    var started = child;
     var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var reader: std.Io.File.MultiReader = undefined;
     reader.init(gpa, io, buffer.toStreams(), &.{ started.child.stdout.?, started.child.stderr.? });
     defer reader.deinit();
+    // Before the reader goes: on Windows it waits until each read has ended, and
+    // those of a program that says nothing end with the program.
+    defer started.kill(io);
     const stdout_reader = reader.reader(0);
     const stderr_reader = reader.reader(1);
     while (reader.fill(options.reserve_amount, options.timeout)) |_| {

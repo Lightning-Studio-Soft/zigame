@@ -93,6 +93,8 @@ pub const Option = enum {
     size,
     scene,
     frames,
+    frame,
+    memory,
     compare,
     write_baseline,
     baseline,
@@ -195,6 +197,8 @@ pub const Option = enum {
             .size => "--size",
             .scene => "--scene",
             .frames => "--frames",
+            .frame => "--frame",
+            .memory => "--memory",
             .compare => "--compare",
             .write_baseline => "--write-baseline",
             .baseline => "--baseline",
@@ -300,6 +304,8 @@ pub const Option = enum {
             .size => invocation.width != null,
             .scene => invocation.scene != null,
             .frames => invocation.frames != null,
+            .frame => invocation.frame != null,
+            .memory => invocation.memory,
             .compare => invocation.compare,
             .write_baseline => invocation.write_baseline,
             .baseline => invocation.baseline != null,
@@ -387,7 +393,7 @@ pub const Builder = enum {
     /// `vars [ls] | set <name> <value> | add <name> <number>` — the CLI's
     /// `zigame vars` group, word for word.
     vars,
-    /// `show|hide|only <layer,…>` for `set_debug_draw`.
+    /// `show|hide|only <layer,…>` or `view <name>` for `set_debug_draw`.
     debug_draw,
     /// `/checkpoint <caption>`: a checkpoint of the person's own, `edit:`.
     checkpoint,
@@ -544,11 +550,16 @@ pub const commands = [_]Command{
     .{ .name = "save_game", .tool = "save_game", .usage = "/save_game <slot>", .positionals = &.{"slot"}, .required = 1, .checkpoint = .never },
     .{ .name = "load_game", .tool = "load_game", .usage = "/load_game <slot>", .positionals = &.{"slot"}, .required = 1, .checkpoint = .never },
     .{ .name = "list_saves", .tool = "list_saves", .usage = "/list_saves" },
+    .{ .name = "keep_save", .tool = "keep_save", .usage = "/keep_save <slot|progress> [name]", .positionals = &.{ "slot", "name" }, .required = 1, .checkpoint = .never },
+    .{ .name = "check_saves", .tool = "check_saves", .usage = "/check_saves [name]", .positionals = &.{"name"} },
     // The levels and the player's progress (docs/PROJECT_FORMAT.md -> "Levels
     // and progression"): what is open, best times, the player's options.
     .{ .name = "get_progress", .tool = "get_progress", .usage = "/get_progress" },
     .{ .name = "reset_progress", .tool = "reset_progress", .usage = "/reset_progress", .checkpoint = .never },
     .{ .name = "start_level", .tool = "start_level", .usage = "/start_level [name|number|next|current]", .positionals = &.{"level"}, .checkpoint = .never },
+    // The player's own controls and options (docs/CONTROLS.md).
+    .{ .name = "player_settings", .tool = "player_settings", .usage = "/player_settings [option] [value]", .positionals = &.{ "option", "value" }, .checkpoint = .never },
+    .{ .name = "bind", .tool = "player_settings", .usage = "/bind <control> <input> [swap|take|both]", .positionals = &.{ "control", "input", "way" }, .required = 2, .checkpoint = .never },
     .{ .name = "snapshot", .tool = "snapshot", .usage = "/snapshot <name>", .positionals = &.{"name"}, .required = 1 },
     .{ .name = "load_snapshot", .tool = "load_snapshot", .usage = "/load_snapshot <name>", .positionals = &.{"name"}, .required = 1, .checkpoint = .never },
     .{ .name = "list_snapshots", .tool = "list_snapshots", .usage = "/list_snapshots" },
@@ -570,6 +581,8 @@ pub const commands = [_]Command{
     .{ .name = "set_theme", .tool = "set_theme", .usage = "/set_theme <clean|pixel|rounded> [theme-json]", .positionals = &.{ "preset", "theme" } },
     .{ .name = "get_strings", .tool = "get_strings", .usage = "/get_strings" },
     .{ .name = "set_string", .tool = "set_string", .usage = "/set_string <key> <text>", .positionals = &.{ "key", "value" }, .required = 1, .rest = true },
+    .{ .name = "subtitles", .tool = "subtitles", .usage = "/subtitles [<sound> <words>]", .positionals = &.{ "sound", "text" }, .rest = true },
+    .{ .name = "check_colorblind", .tool = "check_colorblind", .usage = "/check_colorblind <picture.png> [protan|deutan|tritan]", .positionals = &.{ "picture", "seen_by" }, .required = 1 },
     .{ .name = "get_input_map", .tool = "get_input_map", .usage = "/get_input_map" },
     .{ .name = "set_input_map", .tool = "set_input_map", .usage = "/set_input_map <action> [--keys A,B] [--buttons south] [--axes leftx] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F]", .positionals = &.{"action"}, .options = &.{ opt(.kind, "kind"), opt(.keys, "keys"), opt(.negative_keys, "negative_keys"), opt(.mouse_buttons, "mouse"), opt(.pad_buttons, "buttons"), opt(.negative_pad_buttons, "negative_buttons"), opt(.pad_axes, "axes"), opt(.dead_zone, "dead_zone"), opt(.invert, "invert"), opt(.scale, "scale") } },
     .{ .name = "inject_input", .tool = "inject_input", .usage = "/inject_input <name> [press|hold|release] [--kind key|action|…] [--frames N]", .positionals = &.{ "name", "phase" }, .options = &.{ opt(.kind, "kind"), opt(.frames, "frames") }, .checkpoint = .never },
@@ -617,7 +630,7 @@ pub const commands = [_]Command{
     .{ .name = "net_status", .tool = "net_status", .usage = "/net_status" },
     .{ .name = "fighter_frames", .tool = "fighter_frames", .usage = "/fighter_frames <moveset> [--move NAME]", .positionals = &.{"path"}, .required = 1, .options = &.{opt(.move, "move")} },
     .{ .name = "bake_vat", .tool = "bake_vat", .usage = "/bake_vat <model> [--clips A,B] [--fps N]", .positionals = &.{"model"}, .required = 1, .options = &.{ opt(.clips, "clips"), opt(.fps, "fps") } },
-    .{ .name = "get_perf", .tool = "get_perf", .usage = "/get_perf" },
+    .{ .name = "get_perf", .tool = "get_perf", .usage = "/get_perf [--memory] [--frames N] [--frame N] [--scene S] [{\"replay\":\"replays/x.replay\"}]", .options = &.{ opt(.memory, "memory"), opt(.frames, "frames"), opt(.frame, "frame"), opt(.scene, "scene") } },
     // Crowds (docs/SCALE.md): live rows, never a file, so no checkpoint.
     .{ .name = "crowd_stats", .tool = "crowd_stats", .usage = "/crowd_stats" },
     .{ .name = "crowd_spawn", .tool = "crowd_spawn", .usage = "/crowd_spawn <entity> [count] [--at x,y,z] [{\"radius\":R}]", .positionals = &.{ "entity", "count" }, .required = 1, .options = &.{opt(.at_position, "position")}, .checkpoint = .never },
@@ -628,7 +641,7 @@ pub const commands = [_]Command{
     .{ .name = "animation_graph", .tool = "animation_graph", .usage = "/animation_graph [entity] [--file assets/x.states.json] [--out x.png] [--scale S]", .positionals = &.{"entity"}, .options = &.{ opt(.file, "file"), opt(.out, "out"), opt(.scale, "scale") }, .checkpoint = .never },
     .{ .name = "limb_stats", .tool = "limb_stats", .usage = "/limb_stats [filter]", .positionals = &.{"filter"} },
     .{ .name = "get_debug_draw", .tool = "get_debug_draw", .usage = "/get_debug_draw" },
-    .{ .name = "set_debug_draw", .tool = "set_debug_draw", .usage = "/set_debug_draw show|hide|only <colliders,triggers,…|all>", .builder = .debug_draw },
+    .{ .name = "set_debug_draw", .tool = "set_debug_draw", .usage = "/set_debug_draw show|hide|only <colliders,triggers,…|all>, or view <overdraw|lights|…|none>", .builder = .debug_draw },
 
     // ─── History ───────────────────────────────────────────────────────────
     .{ .name = "checkpoint", .tool = "checkpoint", .usage = "/checkpoint <caption>", .help = "Commit what is on disk now as a checkpoint of your own.", .positionals = &.{"summary"}, .required = 1, .raw = true, .builder = .checkpoint },
@@ -650,7 +663,7 @@ pub const commands = [_]Command{
     .{ .name = "get_audio_settings", .tool = "get_audio_settings", .usage = "/get_audio_settings" },
     .{ .name = "set_audio_settings", .tool = "set_audio_settings", .usage = "/set_audio_settings {\"buses\":{…}}", .positionals = &.{"settings"}, .required = 1 },
     .{ .name = "get_rendering_settings", .tool = "get_rendering_settings", .usage = "/get_rendering_settings" },
-    .{ .name = "set_rendering_settings", .tool = "set_rendering_settings", .usage = "/set_rendering_settings {\"post_process\":{…}}", .positionals = &.{"settings"}, .required = 1 },
+    .{ .name = "set_rendering_settings", .tool = "set_rendering_settings", .usage = "/set_rendering_settings {\"post_process\":{…},\"textures\":{…}}", .positionals = &.{"settings"}, .required = 1 },
     .{ .name = "get_metadata_settings", .tool = "get_metadata_settings", .usage = "/get_metadata_settings" },
     .{ .name = "set_metadata_settings", .tool = "set_metadata_settings", .usage = "/set_metadata_settings {\"version\":…,\"author\":…,\"icon\":…}", .positionals = &.{"settings"}, .required = 1 },
     .{ .name = "get_physics_settings", .tool = "get_physics_settings", .usage = "/get_physics_settings" },
@@ -692,6 +705,8 @@ pub const commands = [_]Command{
     .{ .name = "list_engines", .tool = "list_engines", .usage = "/list_engines", .help = "The zigame versions on this computer and the one this project runs on.", .checkpoint = .never },
     .{ .name = "fetch_engine", .tool = "fetch_engine", .usage = "/fetch_engine <version>", .help = "Download a zigame version and keep it beside the others (asks first).", .positionals = &.{"version"}, .required = 1, .checkpoint = .never },
     .{ .name = "keep_engine", .tool = "keep_engine", .usage = "/keep_engine", .help = "Keep the zigame version this project runs on in the project, so it opens with no network (asks first).", .checkpoint = .never },
+    .{ .name = "get_behaviour", .tool = "get_behaviour", .usage = "/get_behaviour" },
+    .{ .name = "set_behaviour", .tool = "set_behaviour", .usage = "/set_behaviour <name|all> [true|false]", .positionals = &.{ "name", "on" }, .required = 1, .checkpoint = .never },
 
     // ─── Publishing ────────────────────────────────────────────────────────
     .{ .name = "get_publish_settings", .tool = "get_publish_settings", .usage = "/get_publish_settings" },
@@ -1268,6 +1283,7 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         .local => .{ .bool = false },
         .absolute => .{ .string = "absolute" },
         .flat, .sheet => .{ .bool = true },
+        .memory => .{ .bool = true },
         .group => .{ .string = invocation.group.? },
         .clear => .{ .bool = true },
         .space => .{ .string = @tagName(invocation.space) },
@@ -1308,6 +1324,7 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         },
         .scene => .{ .string = invocation.scene.? },
         .frames => .{ .integer = invocation.frames.? },
+        .frame => .{ .integer = std.math.cast(i64, invocation.frame.?) orelse std.math.maxInt(i64) },
         .baseline => .{ .string = invocation.baseline.? },
         .runs => .{ .integer = invocation.runs.? },
         .reason => .{ .string = invocation.reason.? },
@@ -1509,16 +1526,22 @@ fn buildVars(arena: Allocator, positionals: []const []const u8) !Built {
     return .{ .problem = try std.fmt.allocPrint(arena, "vars takes ls, set or add, not \"{s}\"", .{positionals[0]}) };
 }
 
-/// `show|hide|only <layers>` for `set_debug_draw`.
+/// `show|hide|only <layers>` or `view <name>` for `set_debug_draw`.
 fn buildDebugDraw(arena: Allocator, positionals: []const []const u8) !Built {
-    if (positionals.len == 0) return .{ .problem = "missing show, hide or only" };
+    if (positionals.len == 0) return .{ .problem = "missing show, hide, only or view" };
     const verb = positionals[0];
+    if (std.mem.eql(u8, verb, "view")) {
+        if (positionals.len != 2) return .{ .problem = "view takes one name: " ++ @import("../debug_draw/views.zig").names };
+        var chosen: ObjectMap = .empty;
+        try chosen.put(arena, "view", .{ .string = positionals[1] });
+        return .{ .call = .{ .tool = "set_debug_draw", .arguments = chosen } };
+    }
     const verbs = [_][]const u8{ "show", "hide", "only" };
     var known = false;
     for (verbs) |candidate| {
         if (std.mem.eql(u8, verb, candidate)) known = true;
     }
-    if (!known) return .{ .problem = try std.fmt.allocPrint(arena, "set_debug_draw takes show, hide or only, not \"{s}\"", .{verb}) };
+    if (!known) return .{ .problem = try std.fmt.allocPrint(arena, "set_debug_draw takes show, hide, only or view, not \"{s}\"", .{verb}) };
     if (positionals.len < 2) return .{ .problem = "missing the layers (colliders, triggers, … or all)" };
     var array = std.json.Array.init(arena);
     for (positionals[1..]) |word| {
@@ -1599,6 +1622,9 @@ pub const Route = union(enum) {
     permissions_page,
     /// Show the Set up Blender card in the chat.
     blender_card,
+    /// `/replay` of a recording another zigame made and plays: off the frame,
+    /// with its card (`ops/replay_background.zig`).
+    replay_elsewhere: struct { request: api.ReplayRequest, frames: u64 },
     /// Every permission prompt asks again: the store's switch is off
     /// already; the chat ends this run's flag too and says so.
     turn_off_bypass,
@@ -1651,7 +1677,7 @@ pub fn run(arena: Allocator, session: *Session, line: []const u8, options: RunOp
             try runPerson(arena, session, command, person, words.positionals, &words.invocation, shown)
         else
             try runCheckpoint(arena, session, words.positionals, shown),
-        .call => |call| try runTool(arena, session, command, call.tool, call.arguments, shown),
+        .call => |call| elsewhere(session, call.tool, call.arguments) orelse try runTool(arena, session, command, call.tool, call.arguments, shown),
         .help, .problem => unreachable,
     };
     if (always_allowed) |key| switch (outcome) {
@@ -1663,6 +1689,18 @@ pub fn run(arena: Allocator, session: *Session, line: []const u8, options: RunOp
         else => {},
     };
     return outcome;
+}
+
+/// The route of a `/replay` that another version plays; null for everything
+/// else, which runs in line.
+fn elsewhere(session: *Session, tool: []const u8, arguments: ObjectMap) ?Outcome {
+    if (!std.mem.eql(u8, tool, "replay")) return null;
+    const path = arguments.get("path") orelse return null;
+    const until = arguments.get("until") orelse .null;
+    if (path != .string or (until != .null and (until != .integer or until.integer < 0))) return null;
+    const request: api.ReplayRequest = .{ .path = path.string, .until = if (until == .integer) @intCast(until.integer) else null };
+    const frames = session.replays.framesElsewhere(session, request) orelse return null;
+    return .{ .route = .{ .replay_elsewhere = .{ .request = request, .frames = frames } } };
 }
 
 /// **What an Always allow on this command's confirmation card remembers**
@@ -1952,8 +1990,8 @@ fn readAnswer(arena: Allocator, result_json: []const u8) !Answer {
 }
 
 /// **One compact row**: what was typed, an arrow, and the answer — JSON lists
-/// one item per line, capped at `max_result_lines` / `max_result_bytes` with a
-/// count of what was left out.
+/// one item per line, a report's own two sentences, capped at
+/// `max_result_lines` / `max_result_bytes` with a count of what was left out.
 pub fn row(arena: Allocator, shown: []const u8, answer: []const u8) ![]const u8 {
     const body = try compact(arena, std.mem.trim(u8, answer, " \t\r\n"));
     if (body.len == 0) return std.fmt.allocPrint(arena, "{s} → done", .{shown});
@@ -1976,12 +2014,26 @@ fn compact(arena: Allocator, text: []const u8) ![]const u8 {
                     try std.json.Stringify.value(item, .{}, &lines.writer);
                 }
             },
-            else => try std.json.Stringify.value(value, .{}, &lines.writer),
+            else => if (try sentences(arena, value)) |said| {
+                try lines.writer.writeAll(said);
+            } else try std.json.Stringify.value(value, .{}, &lines.writer),
         }
     } else {
         try lines.writer.writeAll(text);
     }
     return cap(arena, lines.written());
+}
+
+/// A report (`get_perf`) says in its own words what it found (`why`) and what
+/// to do about it (`next`): a person reads those, as `zigame perf` begins, and
+/// the numbers under them are for an agent. Null for any other answer.
+fn sentences(arena: Allocator, answer: Value) !?[]const u8 {
+    if (answer != .object) return null;
+    const why = answer.object.get("why") orelse return null;
+    const next = answer.object.get("next") orelse return null;
+    if (why != .string or next != .string) return null;
+    const lead: []const u8 = if (std.mem.startsWith(u8, next.string, "Nothing ")) "" else "Next: ";
+    return try std.fmt.allocPrint(arena, "{s}\n{s}{s}", .{ why.string, lead, next.string });
 }
 
 /// The first `max_result_lines` lines and `max_result_bytes` bytes, and how

@@ -55,11 +55,14 @@ const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const replay_watch = @import("replay_watch.zig");
 const tests_background = @import("tests_background.zig");
 const merge_background = @import("merge_background.zig");
+const replay_background = @import("replay_background.zig");
 const asset_ops = @import("asset_ops.zig");
 const tripo_ops = @import("tripo_ops.zig");
 const engine_update_ops = @import("engine_update_ops.zig");
 const engine_versions_ops = @import("engine_versions_ops.zig");
 const upgrade_ops = @import("upgrade_ops.zig");
+const behaviour_ops = @import("behaviour_ops.zig");
+const sample_save_ops = @import("sample_save_ops.zig");
 /// Lanes: copies of the project and their workers.
 pub const lane_ops = @import("lane_ops.zig");
 pub const merge_lane_ops = @import("merge_lane_ops.zig");
@@ -75,6 +78,16 @@ const credits_mod = @import("../assets/credits.zig");
 const art_ops = @import("art_ops.zig");
 const hot_reload_ops = @import("hot_reload_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
+const player_ops = @import("player_ops.zig");
+const pad_ops = @import("pad_ops.zig");
+const settings_page_ops = @import("settings_page_ops.zig");
+const device_ops = @import("device_ops.zig");
+const lost_pad_ops = @import("lost_pad_ops.zig");
+const access_check = @import("../project/access_check.zig");
+const read_aloud_ops = @import("read_aloud_ops.zig");
+const subtitle_ops = @import("subtitle_ops.zig");
+const subtitle_file_ops = @import("subtitle_file_ops.zig");
+const color_ops = @import("color_ops.zig");
 const art_style_ops = @import("art_style_ops.zig");
 const eval_ops = @import("eval_ops.zig");
 const script_ops = @import("script_ops.zig");
@@ -100,6 +113,7 @@ const history_ops = @import("history_ops.zig");
 const art_ops_art_prefix = @import("../blender/art.zig").prefix;
 const packages_mod = @import("../packages/packages.zig");
 const project_mod = @import("../project/project.zig");
+const newer_file = @import("../project/newer_file.zig");
 const validate_mod = @import("../project/validate.zig");
 const watcher_mod = @import("../project/watcher.zig");
 const project_fonts = @import("../project/fonts.zig");
@@ -148,14 +162,19 @@ const golden_mod = harness.golden;
 const test_runner = harness.test_runner;
 const perf_mod = harness.perf;
 const perf_ops = @import("perf_ops.zig");
+const frame_report_ops = @import("frame_report_ops.zig");
+const memory_report_ops = @import("memory_report_ops.zig");
+const frame_history_ops = @import("frame_history_ops.zig");
 const net_ops = @import("net_ops.zig");
 const agent_model_ops = @import("agent_model_ops.zig");
 const net_live = @import("../net/live.zig");
 const bench_ops = @import("bench_ops.zig");
 const signing = @import("../package/signing.zig");
 const input_map = @import("../runtime/input_map.zig");
+const action_memory_mod = @import("../runtime/action_memory.zig");
 const action_map_mod = @import("../runtime/action_map.zig");
 const haptics_mod = @import("../runtime/haptics.zig");
+const voice_mod = @import("../runtime/voice.zig");
 const local_players = @import("../runtime/local_players.zig");
 const controller_ops = @import("controller_ops.zig");
 const ui = @import("../ui/mod.zig");
@@ -198,6 +217,16 @@ pub const Renderer = struct {
         /// Answers the renderer's counts; the caller times it. Null: the
         /// backend cannot, and such a bench answers `NotSupported`.
         renderFrame: ?*const fn (ctx: *anyopaque, session: *Session, width: u32, height: u32) anyerror!perf_mod.RenderStats = null,
+        /// What the last frame of `session` (`renderFrame`, or the host's own)
+        /// was made of, for the frame report: its lights, its models by mesh
+        /// and material, its textures (docs/TESTING.md → "Why is it slow?").
+        /// Everything is `arena`'s. Null: the backend cannot say.
+        describeFrame: ?*const fn (ctx: *anyopaque, arena: Allocator, session: *Session, width: u32, height: u32) anyerror!harness.frame_report.Picture = null,
+
+        /// What the renderer keeps on the graphics card, by file and by use
+        /// (docs/TESTING.md → "What holds the memory?"). Everything is
+        /// `arena`'s. Null: the backend cannot say.
+        describeMemory: ?*const fn (ctx: *anyopaque, arena: Allocator, session: *Session, width: u32, height: u32) anyerror![]const harness.memory_report.Held = null,
     };
 
     pub fn render(self: Renderer, allocator: Allocator, world: *const World, camera: api.CameraChoice, width: u32, height: u32, time: f32) anyerror![]u8 {
@@ -226,6 +255,20 @@ pub const Renderer = struct {
     pub fn renderFrame(self: Renderer, session: *Session, width: u32, height: u32) anyerror!perf_mod.RenderStats {
         const draw = self.vtable.renderFrame orelse return error.NotSupported;
         return draw(self.ctx, session, width, height);
+    }
+
+    /// What the last frame of `session` was made of (`VTable.describeFrame`),
+    /// or an empty picture where the backend cannot say.
+    pub fn describeFrame(self: Renderer, arena: Allocator, session: *Session, width: u32, height: u32) anyerror!harness.frame_report.Picture {
+        const describe = self.vtable.describeFrame orelse return .{};
+        return describe(self.ctx, arena, session, width, height);
+    }
+
+    /// What it keeps on the graphics card (`VTable.describeMemory`), or
+    /// nothing where the backend cannot say.
+    pub fn describeMemory(self: Renderer, arena: Allocator, session: *Session, width: u32, height: u32) anyerror![]const harness.memory_report.Held {
+        const describe = self.vtable.describeMemory orelse return &.{};
+        return describe(self.ctx, arena, session, width, height);
     }
 };
 
@@ -331,6 +374,8 @@ pub const Session = struct {
     play_state: api.PlayState = .stopped,
     /// Scene JSON captured at Play; Stop restores it.
     snapshot: ?[]u8 = null,
+    /// What the running game's variables started with (`play_ops.noteStartVariables`).
+    start_variables: ?play_ops.StartVariables = null,
     /// Simulated seconds since Play (shader time; screenshots use it too).
     elapsed: f32 = 0,
     /// **Plays begun since the session opened** (`play_ops.beginRun`). The
@@ -391,6 +436,15 @@ pub const Session = struct {
     /// options (`gameflow_ops.zig`, docs/PROJECT_FORMAT.md -> "Levels and
     /// progression").
     gameflow: gameflow_ops.State = .{},
+    /// The players' own controls and options, and the input map each plays
+    /// with (`player_ops.zig`, docs/CONTROLS.md).
+    players: player_ops.State = .{},
+    /// What the players' controllers are being told (`pad_ops.zig`).
+    pads: pad_ops.State = .{},
+    /// What a settings page is in the middle of, and what each player has in
+    /// their hands (`settings_page_ops.zig`, `device_ops.zig`).
+    settings_page: settings_page_ops.State = .{},
+    devices: device_ops.State = .{},
     /// What the person has selected, newest set replacing the last. The editor
     /// mirrors it into its own selection and `get_selection` reads it back;
     /// destroyed entities are pruned on read, never on destroy.
@@ -416,6 +470,21 @@ pub const Session = struct {
     /// it for its one call and clears it, so `probe_pixels`, a golden and
     /// `bench` — which render the same way — never measure debug lines.
     render_debug_draw: api.DebugDraw = .{},
+    /// What the render IN PROGRESS is: a picture of this moment that stands
+    /// alone (a screenshot, `probe_pixels`, a golden), the next picture of a film,
+    /// which goes on from the one before it, or a photo, which is drawn with every
+    /// pixel whatever the project's render scale (docs/RENDERING.md → "Render
+    /// scale").
+    picture: enum { moment, film, photo } = .moment,
+    /// **The view of what the picture costs that the editor's preview shows**
+    /// (docs/RENDERING.md → "Views of what a picture costs"). For as long as
+    /// somebody looks: no file has it, and closing the performance panel ends
+    /// it.
+    debug_view: api.DebugView = .none,
+    /// The same for the render IN PROGRESS, and where its numbers go:
+    /// `screenshot` sets both for its one call and clears them.
+    render_view: api.DebugView = .none,
+    render_view_seen: ?*api.DebugViewSeen = null,
     /// **What a person tuned while the scene was playing**:
     /// the drawer and the gizmo record
     /// into it while `play_state != .stopped`, a fresh Play empties it, a load
@@ -480,6 +549,9 @@ pub const Session = struct {
     /// **Merges off the frame** (`merge_background.Jobs`): the agent's
     /// `merge_lane` and the person's merge sheet, one at a time.
     merges: merge_background.Jobs = .{},
+    /// **Recordings another version plays, off the frame**
+    /// (`replay_background.Jobs`): the agent's `replay` and the person's.
+    replays: replay_background.Jobs = .{},
     /// The project's own play tests (`run_tests_ops.State`): the executable a
     /// long suite may start helpers from, and where a run started.
     play_tests: run_tests_ops.State = .{},
@@ -531,6 +603,10 @@ pub const Session = struct {
     /// What the engine knows about itself, indexed at the first `how_to`
     /// (`how_to_ops.zig`).
     knowhow: ?*knowhow.Engine = null,
+    /// **What this session's agent writes is read in the editor's chat**, where a
+    /// link can open a place (`features.show_link`), so `how_to` gives one. Off
+    /// everywhere else: a terminal has no such place.
+    links_open: bool = false,
     /// **What `run_lua` changed in the scene since the last checkpoint** —
     /// the lines that checkpoint's message body carries, so the commit that
     /// holds a chunk's change names it (`run_lua_ops.Notes`, D24 as amended).
@@ -605,6 +681,10 @@ pub const Session = struct {
     /// `scripts.update` finishes so a load never tears down the world mid-callback.
     pending_save_load: [save_mod.max_slot_len + 1]u8 = @splat(0),
     pending_save_load_len: u8 = 0,
+    /// Where this session's saves go instead of the project's own (borrowed):
+    /// a replay and a check of the sample saves play the game, and what the
+    /// game saves meanwhile is nobody's save.
+    save_folder: ?[]const u8 = null,
 
     // ─── Several scenes (docs/PROJECT_FORMAT.md) ────────────────────
 
@@ -665,8 +745,9 @@ pub const Session = struct {
     started_scene: [reactions_mod.max_scene_path + 1]u8 = @splat(0),
     started_scene_len: usize = 0,
     /// The input-free screens (the HUD) up at the last scene load.
-    overlays_at_load: [ui.stack.max_shown][ui.stack.max_name_len + 1]u8 = @splat(@splat(0)),
-    overlays_at_load_count: usize = 0,
+    overlays_at_load: screen_ops.Names = .{},
+    /// The screens that were up at Play, which Stop puts back.
+    screens_at_play: screen_ops.Names = .{},
 
     // ─── The harness (docs/TESTING.md) ──────────────────────────────────
 
@@ -694,6 +775,14 @@ pub const Session = struct {
     /// The rows a map of many actions lends each player's snapshot
     /// (`input_ops.InputRows`); empty for an ordinary game.
     input_rows: input_ops.InputRows = .{},
+    /// The input is a recording's that has the actions themselves
+    /// (`harness.Replay.Header.actions`): they are what its rows set, and the
+    /// map, the hands and the menus' latch have no say.
+    replayed_actions: bool = false,
+    /// What each player slot's actions remember between two frames: a hold's
+    /// time, a combo's step, the contexts that were on. Empty, and never
+    /// looked at, for a map with none of them (`ActionMap.remembers`).
+    action_memory: [inject_mod.max_players]action_memory_mod.Memory = @splat(.{}),
     /// The project's random seed (`project.json` `seed`): Lua's `math.random`
     /// and anything else that draws randomness start from it, so two runs of
     /// the same replay produce identical numbers.
@@ -711,6 +800,9 @@ pub const Session = struct {
     /// from: null is the real clock; a test injects a virtual one
     /// (`setPerfClock`) so a frame costs exactly what it says.
     perf_clock: ?bench_mod.Clock = null,
+    /// The same without what other programs had the processor for, while a
+    /// bench measures (`workClock`).
+    work_clock: ?bench_mod.Clock = null,
     /// **The GPU this host renders on**, for a bench baseline's header
     /// (docs/TESTING.md): the adapter's name and its
     /// driver as the host's device reports them (`setHostGpu`). Empty is "not
@@ -740,6 +832,28 @@ pub const Session = struct {
     /// handed it over with `noteRender` (docs/TESTING.md → "GPU time, pass by
     /// pass"). Empty while nobody times the passes.
     gpu_timings: harness.gpu_timings.Timings = .{},
+    /// What is timed for itself inside a system's slice of a step: native
+    /// code, the fights, the ground (docs/TESTING.md → "Why is it slow?").
+    parts: harness.parts.Parts = .{},
+    /// The same of a picture: a step of these is a picture (`noteRender`).
+    picture_parts: harness.parts.Parts = .{},
+    /// What the CPU painted the game's screens and labels in, of the picture
+    /// drawn last (`gpu/screen_overlay.zig`).
+    screens_drawn_ns: u64 = 0,
+    /// The pictures no frame has had yet (`noteRender`).
+    billed: perf_ops.Billed = .{},
+    /// Whether the host had the last picture it drew timed.
+    host_times_gpu: bool = false,
+    /// The last ten minutes a person played (docs/TESTING.md → "The last ten
+    /// minutes"), kept through a Stop and a scene load. Null: this host keeps
+    /// none (`frame_history_ops.keep`).
+    frame_history: ?*harness.frame_history.History = null,
+    /// What was kept when somebody last asked what holds the memory, for what
+    /// grew since (docs/TESTING.md → "What holds the memory?").
+    memory_looks: memory_report_ops.Looks = .{},
+    /// Moved by every return to frame 0 (`harness_ops.resetHarness`): what is
+    /// from before a scene load or a Stop is told from what is after it.
+    epoch: u32 = 0,
     /// The snapshot Play starts from instead of the scene, once
     /// `load_snapshot` set one (owned scene JSON).
     play_start_override: ?[]u8 = null,
@@ -765,6 +879,20 @@ pub const Session = struct {
     /// Which of them the running game knows are plugged in
     /// (`controller_ops.tick`); null before its first step.
     controllers_heard: ?[local_players.max_controllers]bool = null,
+    /// Who the running game knows is in, where people join as it runs
+    /// (`input.drop_in`); null before its first look, and while a join screen
+    /// says it instead.
+    players_heard: ?[local_players.max_players]bool = null,
+    /// Whose controller the game waits for (`lost_pad_ops.zig`).
+    lost_pad: lost_pad_ops.State = .{},
+    /// The words of the game's sounds, and which are up (`subtitle_ops.zig`).
+    subtitles: subtitle_ops.State = .{},
+    /// **The host's voice**, for a player who has the menus read aloud
+    /// (`runtime/voice.zig`). Output only, like `haptics`: what is said is a
+    /// row of the trace whether there is one or not.
+    voice: ?voice_mod.Voice = null,
+    /// What was last said of the screen that is up (`read_aloud_ops.zig`).
+    read_aloud: read_aloud_ops.State = .{},
     /// **People hold this game's controllers**: the editor's preview,
     /// `zigame run`'s window, a packaged game, the browser. Only such a run
     /// puts the join screen up on its own as play begins (`join_ops`); a play
@@ -785,6 +913,12 @@ pub const Session = struct {
     /// big one is. The session's, not the scene's: it survives Stop and
     /// scene loads and is never saved.
     time_scale: f32 = 1,
+    /// Whether `time_scale` counts in a game's own window too (`windowScale`):
+    /// `slow_motion_in_window` in `project/behaviour.zig`, set as a run begins.
+    window_has_scale: bool = true,
+    /// How the mouse turns the view (`input_map.Look`), for the host that collects it:
+    /// `even_mouse_look` in `project/behaviour.zig`, set as a run begins.
+    even_look: bool = true,
     /// Fixed steps owed to real time, in units of one step: what `advance`
     /// was given and has not simulated yet. Counting steps rather than
     /// seconds keeps 60 frames of 1/60 s at 0.25x exactly 15 steps — an f32
@@ -837,6 +971,10 @@ pub const Session = struct {
     /// The frames for the next tick, one per slot from 1, while `.network`.
     net_frames: [inject_mod.max_players]input_frame_mod.InputFrame = @splat(.{}),
     net_frame_count: u8 = 0,
+    /// The actions that were down while a menu of this person's own was up in
+    /// a network match, and are not let go yet, a bit each in the order their
+    /// frames have (`input_ops.holdBack`).
+    held_back: [input_frame_mod.max_pages]u64 = @splat(0),
     /// A rollback is re-simulating ticks it has already run once: the
     /// injectors do not count their presses down again (they did the first
     /// time), so a `press frames=3` is still three real ticks long.
@@ -1022,14 +1160,16 @@ pub const Session = struct {
         self.controllers.players = self.input_map.local_players;
         self.controllers.bindings = &self.input_map;
         for (&self.player_injected) |*injector| injector.map = &self.input_map;
+        for (1..inject_mod.max_players + 1) |slot| input_ops.playerInjector(self, @intCast(slot)).?.allocator = self.allocator;
         self.world = World.init(self.allocator);
         self.bus = components.EventBus.init(self.allocator);
         // Every call from another thread is the agent's (`agentOps`).
         self.mailbox = Mailbox.init(io, self.agentOps());
-        // Its merge_lane, run_tests, lane_new and Blender calls run off the frame once a host steps
-        // them (merge_background.zig hands on to tests_background.zig, it to
-        // lane_background.zig, and that to blender_background.zig).
-        self.mailbox.deferrer = merge_background.deferrer(self);
+        // Its replay (of another version's recording), merge_lane, run_tests, lane_new and Blender
+        // calls run off the frame once a host steps them (replay_background.zig hands on to
+        // merge_background.zig, it to tests_background.zig, then lane_background.zig and
+        // blender_background.zig).
+        self.mailbox.deferrer = replay_background.deferrer(self);
         log.info("project opened: {s} ({s})", .{ self.project.manifest().name, self.project.root });
         var engine_note: [192]u8 = undefined;
         if (scene_guard.newerEngineNote(self.project.manifest().engine, &engine_note)) |note| log.warn("this project was {s}", .{note});
@@ -1066,6 +1206,7 @@ pub const Session = struct {
             .project_dir = self.project.root,
             .buses = readBuses(self.allocator, &self.project),
         });
+        subtitle_ops.load(self);
         // Scripts reach the simulation and the mixer through `zigame.physics.*`
         // and `zigame.audio.*`.
         if (self.scripts) |scripts| {
@@ -1098,11 +1239,15 @@ pub const Session = struct {
             };
             // …and `zigame.input.rumble` reaches the same door the `rumble`
             // op and a reaction row take, so all three write one kind of row.
-            scripts.rumble_hook = .{ .ctx = self, .call = scriptRumble };
+            scripts.rumble_hook = .{ .ctx = self, .call = scriptRumble, .unknown = pad_ops.unknownPattern };
+            scripts.pad_hook = pad_ops.scriptHook(self);
             scripts.controllers_hook = controller_ops.scriptHook(self);
+            scripts.contexts_hook = .{ .ctx = self, .at = input_ops.scriptContext, .set = input_ops.scriptSetContext };
+            scripts.player_hook = player_ops.scriptHook(self);
             // …and `zigame.audio.play` writes the `audio_play` row the
             // `play_sound` op writes, so a play test counts a script's sounds.
             scripts.sound_hook = .{ .ctx = self, .call = scriptSound };
+            scripts.subtitle_hook = subtitle_ops.scriptHook(self);
             // …and `zigame.planet.*` reaches the same worlds the ops edit
             // (docs/PROCGEN.md -> "From a script").
             scripts.planet_hook = .{
@@ -1241,6 +1386,8 @@ pub const Session = struct {
         // A lane being made: its call fails, git finishes on its own.
         // A merge being written is waited for; one waiting fails.
         self.merges.deinit(self);
+        // Another version that plays a recording is ended.
+        self.replays.deinit(self);
         self.play_tests.jobs.deinit(self);
         self.lanes.jobs.deinit(self);
         self.pictures.deinit(allocator);
@@ -1280,12 +1427,20 @@ pub const Session = struct {
         self.selection.deinit(allocator);
         if (self.history_location) |*location| location.deinit(allocator);
         self.screens.deinit();
+        subtitle_ops.deinit(self);
         self.strings.deinit();
         self.ui_nodes.deinit(allocator);
         self.event_log.deinit(allocator);
         self.motion.deinit();
+        if (self.frame_history) |history| history.destroy(self.host_allocator);
+        self.memory_looks.deinit(self.host_allocator);
+        self.parts.deinit(self.host_allocator);
+        self.picture_parts.deinit(self.host_allocator);
         self.input_map.deinit();
         self.input_rows.deinit(allocator);
+        for (1..inject_mod.max_players + 1) |slot| input_ops.playerInjector(self, @intCast(slot)).?.deinit();
+        self.players.deinit(allocator);
+        for (&self.action_memory) |*memory| memory.deinit();
         self.world.deinit();
         self.prefabs.deinit();
         self.animation_library.deinit();
@@ -1335,6 +1490,7 @@ pub const Session = struct {
     /// apply what changed on disk (hot reload).
     pub fn pump(self: *Session) usize {
         // A host that pumps once a frame: lane_new's and merge_lane's git run off it.
+        replay_background.step(self, true);
         merge_background.step(self, true);
         tests_background.step(self, true);
         lane_background.step(self, true);
@@ -1356,6 +1512,7 @@ pub const Session = struct {
     /// wakes the mailbox), run them, then apply what changed on disk.
     pub fn pumpBlocking(self: *Session) usize {
         const ran = self.mailbox.pumpBlocking();
+        replay_background.step(self, false);
         merge_background.step(self, false);
         tests_background.step(self, false);
         lane_background.step(self, false);
@@ -1482,7 +1639,9 @@ pub const Session = struct {
     // The frame: `tick_ops.zig`.
     pub const tick = tick_ops.tick;
     pub const advance = tick_ops.advance;
+    pub const stepsDue = tick_ops.stepsDue;
     pub const stepScale = tick_ops.stepScale;
+    pub const windowScale = tick_ops.windowScale;
     pub const presentationAt = tick_ops.presentationAt;
     pub const presentation = tick_ops.presentation;
     pub const shownElapsed = tick_ops.shownElapsed;
@@ -1498,12 +1657,16 @@ pub const Session = struct {
     pub const captureInputPages = input_ops.captureInputPages;
     pub const setNetworkInputs = input_ops.setNetworkInputs;
     pub const setNetworkFrames = input_ops.setNetworkFrames;
+    pub const keepDevices = input_ops.keepDevices;
+    pub const putDevicesBack = input_ops.putDevicesBack;
     pub const useLocalInput = input_ops.useLocalInput;
     pub const reloadInputMap = input_ops.reloadInputMap;
     const scriptRumble = input_ops.scriptRumble;
     pub const requestRumble = input_ops.requestRumble;
     pub const setHaptics = input_ops.setHaptics;
+    pub const setVoice = read_aloud_ops.setVoice;
     pub const freeInputMap = input_ops.freeInputMap;
+    pub const freeInputContexts = input_ops.freeInputContexts;
 
     // Whose controller is whose: `controller_ops.zig`.
     pub const matchPlayer = controller_ops.matchPlayer;
@@ -1564,7 +1727,6 @@ pub const Session = struct {
     pub const findEntityByName = harness_ops.findEntityByName;
     pub const recordEvent = harness_ops.recordEvent;
     pub const snapshot_dir = harness_ops.snapshot_dir;
-    pub const snapshot_version = harness_ops.snapshot_version;
     pub const replay_dir = harness_ops.replay_dir;
     const beforeByBytes = harness_ops.beforeByBytes;
 
@@ -1601,11 +1763,15 @@ pub const Session = struct {
     // Performance (docs/TESTING.md -> "The perf monitor"): `perf_ops.zig`.
     pub const perfClock = perf_ops.perfClock;
     pub const setPerfClock = perf_ops.setPerfClock;
+    pub const workClock = perf_ops.workClock;
     pub const timingTrust = perf_ops.timingTrust;
     pub const setHostGpu = perf_ops.setHostGpu;
     pub const noteRender = perf_ops.noteRender;
     pub const beginHostFrame = perf_ops.beginHostFrame;
     pub const endHostFrame = perf_ops.endHostFrame;
+    pub const endPreviewFrame = perf_ops.endPreviewFrame;
+    pub const keepFrames = frame_history_ops.keep;
+    pub const pictureBegins = frame_history_ops.pictureBegins;
     pub const freePerfResult = perf_ops.freePerfResult;
 
     // `bench`: `bench_ops.zig`.
@@ -1716,6 +1882,7 @@ pub const Session = struct {
         .getStrings = settings_ops.opGetStrings,
         .setString = settings_ops.opSetString,
         .getInputMap = input_ops.opGetInputMap,
+        .getInputContexts = input_ops.opGetInputContexts,
         .setInputMap = input_ops.opSetInputMap,
         .saveGame = save_ops.opSaveGame,
         .loadGame = save_ops.opLoadGame,
@@ -1780,6 +1947,9 @@ pub const Session = struct {
         .injectInput = harness_ops.opInjectInput,
         .rumble = input_ops.opRumble,
         .controllers = controller_ops.opControllers,
+        .playerSettings = player_ops.opPlayerSettings,
+        .subtitles = subtitle_file_ops.opSubtitles,
+        .checkColorblind = color_ops.opCheckColorblind,
         .getState = harness_ops.opGetState,
         .events = harness_ops.opEvents,
         .probePixels = harness_ops.opProbePixels,
@@ -1799,6 +1969,8 @@ pub const Session = struct {
         .bakeVat = vat_ops.opBakeVat,
         .renderAsset = asset_render_ops.opRenderAsset,
         .getPerf = perf_ops.opGetPerf,
+        .perfReport = frame_report_ops.opPerfReport,
+        .memoryReport = memory_report_ops.opMemoryReport,
         .getPerfSettings = perf_ops.opGetPerfSettings,
         .setPerfSettings = perf_ops.opSetPerfSettings,
         .getNetSettings = net_ops.opGetNetSettings,
@@ -1814,6 +1986,8 @@ pub const Session = struct {
         .fetchEngine = engine_versions_ops.opFetchEngine,
         .keepEngine = engine_versions_ops.opKeepEngine,
         .upgradeProject = upgrade_ops.opUpgradeProject,
+        .behaviour = behaviour_ops.opBehaviour,
+        .sampleSaves = sample_save_ops.opSampleSaves,
         .reparent = entity_ops.opReparent,
         .duplicate = entity_ops.opDuplicate,
         .listPrefabs = prefab_ops.opListPrefabs,
@@ -1840,6 +2014,7 @@ pub const Session = struct {
         .getSelection = transform_ops.opGetSelection,
         .getDebugDraw = transform_ops.opGetDebugDraw,
         .setDebugDraw = transform_ops.opSetDebugDraw,
+        .debugView = transform_ops.opDebugView,
         .history = history_ops.opHistory,
         .planRollback = history_ops.opPlanRollback,
         .rollback = history_ops.opRollback,
@@ -1982,29 +2157,34 @@ pub const Session = struct {
         };
     }
 
-    fn opCheck(ctx: *anyopaque, allocator: Allocator) api.Error!api.CheckResult {
-        const self = from(ctx);
-        const generic = try validate_mod.validateProject(allocator, &self.project, &self.registry);
-        errdefer validate_mod.freeDiagnostics(allocator, generic);
+    /// What every part of the check finds in the project's files, in one list.
+    fn findings(self: *Session, allocator: Allocator) api.Error![]api.Diagnostic {
+        var parts: [4][]api.Diagnostic = undefined;
+        var count: usize = 0;
+        errdefer for (parts[0..count]) |part| validate_mod.freeDiagnostics(allocator, part);
+        parts[count] = try validate_mod.validateProject(allocator, &self.project, &self.registry);
+        count += 1;
         // The screens are judged separately, because they need what the generic
         // validator has no reason to know: the open world and the project's
         // strings table (`project/ui_validate.zig`).
-        const screens = try ui_validate.diagnose(allocator, &self.project, &self.registry, &self.world, &self.strings);
-        errdefer validate_mod.freeDiagnostics(allocator, screens);
+        parts[count] = try ui_validate.diagnose(allocator, &self.project, &self.registry, &self.world, &self.strings);
+        count += 1;
         // Native code: the last build's `path:line` errors, a system
         // failure, a stale build — reported, never built from here.
-        const native_found = try native_ops.diagnose(self, allocator);
-        errdefer validate_mod.freeDiagnostics(allocator, native_found);
-        const validated = if (screens.len == 0 and native_found.len == 0) generic else blk: {
-            const all = try allocator.alloc(api.Diagnostic, generic.len + screens.len + native_found.len);
-            @memcpy(all[0..generic.len], generic);
-            @memcpy(all[generic.len..][0..screens.len], screens);
-            @memcpy(all[generic.len + screens.len ..], native_found);
-            allocator.free(generic);
-            allocator.free(screens);
-            allocator.free(native_found);
-            break :blk all;
-        };
+        parts[count] = try native_ops.diagnose(self, allocator);
+        count += 1;
+        // Nothing broken: what somebody who needs other keys, larger words or
+        // subtitles would miss (docs/CONTROLS.md -> "What a game lacks").
+        parts[count] = try access_check.diagnose(allocator, &self.project, &self.strings);
+        count += 1;
+        const all = try std.mem.concat(allocator, api.Diagnostic, &parts);
+        for (parts) |part| allocator.free(part);
+        return all;
+    }
+
+    fn opCheck(ctx: *anyopaque, allocator: Allocator) api.Error!api.CheckResult {
+        const self = from(ctx);
+        const validated = try findings(self, allocator);
         errdefer validate_mod.freeDiagnostics(allocator, validated);
         var ok = true;
         for (validated) |diagnostic| {
@@ -2226,7 +2406,8 @@ fn readStrings(allocator: Allocator, project: *const Project) ui.Table {
         return ui.strings.empty(allocator);
     defer allocator.free(bytes);
     return ui.strings.fromJson(allocator, bytes) catch |err| {
-        log.warn("{s}: not read ({s}); @key lines will show as written", .{ ui.strings.file_name, @errorName(err) });
+        var words: [newer_file.max_words]u8 = undefined;
+        log.warn("{s}: not read ({s}); @key lines will show as written", .{ ui.strings.file_name, ui.strings.whyNot(err, allocator, bytes, &words) });
         return ui.strings.empty(allocator);
     };
 }
@@ -2305,12 +2486,20 @@ test {
     _ = @import("play_look_ops.zig");
     // `render_asset`: the views, the numbers, the refusals, the sheet.
     _ = @import("asset_render_ops.zig");
+    // The Lua on docs/SCRIPTING.md: every example of the page runs.
+    _ = @import("scripting_examples_tests.zig");
     // Which audio mode a host opens, and why a device cannot change a digest.
     _ = @import("audio_host_tests.zig");
     _ = @import("harness_ops_tests.zig");
+    // A project's JSON files nested without end, at every door.
+    _ = @import("deep_json_tests.zig");
     _ = @import("player_slots_ops_tests.zig");
     _ = @import("net_ops_tests.zig");
     _ = @import("perf_ops_tests.zig");
+    // Why it is slow: the report's run, its trials, and who it names.
+    _ = @import("frame_report_ops.zig");
+    _ = @import("memory_report_ops.zig");
+    _ = @import("frame_history_ops.zig");
     // `bench --chrome-trace` and a live session's timeline (docs/TESTING.md).
     _ = @import("chrome_trace_ops_tests.zig");
     // Phase 18's targets: the scale scene, the load time, `bench --render`.
@@ -2342,6 +2531,14 @@ test {
     _ = @import("engine_update_ops.zig");
     _ = @import("engine_versions_ops.zig");
     _ = @import("upgrade_ops.zig");
+    // An older game goes on: whose behaviour it has, the saves its players
+    // have, and the version a recording was made on.
+    _ = @import("behaviour_ops.zig");
+    _ = @import("sample_save_ops.zig");
+    _ = @import("save_ops.zig");
+    _ = @import("replay_engine.zig");
+    _ = @import("replay_background.zig");
+    _ = @import("../util/tied_child.zig");
     _ = @import("sound_design_ops.zig");
     // The authoring doors run 6 lacked: each file names its tests.
     _ = @import("aim_ops.zig");
@@ -2356,6 +2553,11 @@ test {
     _ = @import("controller_ops.zig");
     // The join screen: each person takes a seat with a press.
     _ = @import("join_ops.zig");
+    // A game that waits for the controller somebody lost.
+    _ = @import("lost_pad_ops.zig");
+    _ = @import("subtitle_ops.zig");
+    _ = @import("subtitle_file_ops.zig");
+    _ = @import("color_ops.zig");
     // A project declares as many input actions as it likes.
     _ = @import("input_ops.zig");
     // …and a script's `zigame.audio.play` writes an `audio_play` row, so a
@@ -2449,6 +2651,8 @@ test {
     // The games older versions made (docs/TESTING.md -> "The museum"): each opens,
     // checks, replays to the state its version recorded and saves unchanged.
     _ = @import("museum_tests.zig");
+    _ = @import("old_files_tests.zig");
+    _ = @import("newer_files_tests.zig");
     // …and the screens under presses of a person's length, not one frame.
     _ = @import("screen_input_tests.zig");
     // …and a scene load in a running game: which screens come back, and the
@@ -2472,6 +2676,11 @@ test {
     // `run_tests` gives back the world it found (it is on the agent's allowlist).
     _ = @import("run_tests_world_tests.zig");
     _ = @import("gameflow_ops.zig");
+    _ = @import("player_ops.zig");
+    _ = @import("pad_ops.zig");
+    _ = @import("settings_page_ops.zig");
+    _ = @import("read_aloud_ops.zig");
+    _ = @import("device_ops.zig");
     _ = @import("gameflow_gate_tests.zig");
     // The art styles (docs/RENDERING.md -> "Art styles"): the op, its
     // checkpoint and undo, the levels and prefabs on disk, new things.

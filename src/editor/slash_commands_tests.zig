@@ -96,6 +96,20 @@ test "the exclusions and built-in doors name real tools and say why" {
     }
 }
 
+test "/set_rendering_settings names every part it can set" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const command = for (&slash.commands) |*command| {
+        if (std.mem.eql(u8, command.name, "set_rendering_settings")) break command;
+    } else return error.NoCommand;
+    const schema = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), slash.toolOf(command).?.input_schema, .{});
+    const settings = schema.object.get("properties").?.object.get("settings").?;
+    for (settings.object.get("properties").?.object.keys()) |part| {
+        errdefer std.debug.print("{s} does not name {s}\n", .{ command.usage, part });
+        try expect(std.mem.indexOf(u8, command.usage, part) != null);
+    }
+}
+
 test "every row runs a real tool, and every positional and flag is one of its arguments" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -338,6 +352,7 @@ test "words take the types the tool's schema gives them" {
     // A Lua expression keeps its quotes and spaces.
     try expectEqualStrings("eval {\"expression\":\"\\\"a\\\" .. 'b'\"}", try built(arena, "/eval \"a\" .. 'b'"));
     try expectEqualStrings("set_debug_draw {\"only\":[\"colliders\",\"triggers\"]}", try built(arena, "/set_debug_draw only colliders,triggers"));
+    try expectEqualStrings("set_debug_draw {\"view\":\"overdraw\"}", try built(arena, "/set_debug_draw view overdraw"));
     try expectEqualStrings("set_variable {\"name\":\"alive\",\"flag\":true}", try built(arena, "/set_variable alive true"));
     try expectEqualStrings("set_variable {\"name\":\"hero\",\"text\":\"Ada\"}", try built(arena, "/vars set hero Ada"));
     try expectEqualStrings("set_variable {\"name\":\"coins\",\"number\":5,\"add\":true}", try built(arena, "/vars add coins 5"));
@@ -487,6 +502,24 @@ test "a result row is what was typed and the answer, JSON lists one item a line,
     try many.writer.writeByte(']');
     const capped = try slash.row(arena, "/x", many.written());
     try expect(std.mem.endsWith(u8, capped, "\n11\n… 8 more lines"));
+}
+
+test "a report is shown in its own two sentences, and no other answer is" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try expectEqualStrings(
+        "/get_perf →\nToo slow: a frame takes 20 ms.\nNext: Do less in scripts/slow.lua every frame.",
+        try slash.row(arena, "/get_perf", "{\"why\":\"Too slow: a frame takes 20 ms.\",\"next\":\"Do less in scripts/slow.lua every frame.\",\"frame_ms\":20.0,\"findings\":[]}"),
+    );
+    try expectEqualStrings(
+        "/get_perf →\nFast enough: a frame takes 2 ms.\nNothing has to be done.",
+        try slash.row(arena, "/get_perf", "{\"why\":\"Fast enough: a frame takes 2 ms.\",\"next\":\"Nothing has to be done.\"}"),
+    );
+    // Half of it is no report.
+    try expectEqualStrings("/x → {\"why\":\"a\"}", try slash.row(arena, "/x", "{\"why\": \"a\"}"));
+    try expectEqualStrings("/x → {\"why\":1,\"next\":2}", try slash.row(arena, "/x", "{\"why\": 1, \"next\": 2}"));
 }
 
 test "the popup's one line is the tool's own first sentence" {

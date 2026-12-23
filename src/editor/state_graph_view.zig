@@ -438,7 +438,8 @@ pub const status_tag = "state-graph.status";
 
 /// **The title line**, into a horizontal row the caller opened: "State
 /// graph", whose it is and where the file is, and whether the game plays.
-pub fn drawTitle(picture: ?*const Picture) void {
+/// `least` is the width that name and path ask for: they take what is left.
+pub fn drawTitle(picture: ?*const Picture, least: f32) void {
     const theme = ds.tokens.current;
     dvui.labelNoFmt(@src(), "State graph", .{}, .{ .font = ds.fontMedium(theme.font_size_lg), .color_text = .{ .color = theme_dvui.onGlass(.primary) }, .gravity_y = 0.5 });
     const found = picture orelse {
@@ -455,6 +456,7 @@ pub fn drawTitle(picture: ?*const Picture) void {
         .color_text = .{ .color = theme_dvui.onGlass(.muted) },
         .gravity_y = 0.5,
         .expand = .horizontal,
+        .max_size_content = .{ .w = least, .h = dvui.max_float_safe },
     });
     const playing = if (found.live) |live| live.playing else false;
     const paused = if (found.live) |live| live.paused else false;

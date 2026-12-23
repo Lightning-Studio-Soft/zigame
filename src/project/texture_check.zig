@@ -26,6 +26,7 @@ const asset_usage = @import("../assets/usage.zig");
 const gltf = @import("../assets/gltf.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const material_file = @import("../assets/material_file.zig");
+const mip_chain = @import("../assets/mip_chain.zig");
 const texture_cook = @import("../assets/texture_cook.zig");
 const uv_density = @import("../assets/uv_density.zig");
 const picture = @import("../image/picture.zig");
@@ -471,10 +472,11 @@ pub const Uses = struct {
         const head = one.head.?;
         // A crisp picture is meant to be seen texel by texel.
         if (settings.mipmaps or settings.filter == .nearest or @max(head.width, head.height) <= least_side) return;
+        const width, const height = sizeOf(head);
         const path = try import_settings.sidecarPath(self.arena.allocator(), one.settings);
         if ((try self.sidecars.getOrPut(self.allocator, path)).found_existing) return;
         try self.say(collector, .no_levels, path, "\"mipmaps\": false on a picture that a mesh wears ({s}): without its smaller sizes it flickers from afar, and all {f} of it stay in memory however far it is. Leave it out", .{
-            wearer.who, Megabytes{ .bytes = memoryOf(head.width, head.height, wearer.role, false, settings) },
+            wearer.who, Megabytes{ .bytes = memoryOf(width, height, wearer.role, false, settings) },
         });
     }
 
@@ -534,9 +536,18 @@ const Elsewhere = struct {
     screens: []u8,
 
     fn read(allocator: Allocator, project: *const Project) error{OutOfMemory}!Elsewhere {
-        const scripts = try textOf(allocator, project, &.{ .{ asset_usage.scripts_dir, ".lua" }, .{ "packages", ".lua" } }, &.{});
+        var lua: std.ArrayList([]u8) = .empty;
+        defer freeNames(allocator, &lua);
+        try asset_usage.listScripts(allocator, project, &lua);
+        const scripts = try textOf(allocator, project, lua.items);
         errdefer allocator.free(scripts);
-        return .{ .scripts = scripts, .screens = try textOf(allocator, project, &.{.{ "ui", ".json" }}, &.{manifest_mod.file_name}) };
+
+        var json: std.ArrayList([]u8) = .empty;
+        defer freeNames(allocator, &json);
+        try asset_usage.listFiles(allocator, project, "ui", ".json", &json);
+        try json.ensureUnusedCapacity(allocator, 1);
+        json.appendAssumeCapacity(try allocator.dupe(u8, manifest_mod.file_name));
+        return .{ .scripts = scripts, .screens = try textOf(allocator, project, json.items) };
     }
 
     fn deinit(self: *Elsewhere, allocator: Allocator) void {
@@ -576,22 +587,28 @@ const Wanted = struct {
     then: u64,
 };
 
+/// The size of its texture: its own, or that of the copy it is drawn from when no
+/// texture can be as large.
+fn sizeOf(head: picture_head.Head) [2]u32 {
+    return if (mip_chain.TooBig.of(head.width, head.height)) |big| big.drawn() else .{ head.width, head.height };
+}
+
 fn texelsAMetre(one: *const Picture) f32 {
-    const head = one.head.?;
-    return @sqrt(@as(f32, @floatFromInt(head.width)) * @as(f32, @floatFromInt(head.height))) * one.density;
+    const width, const height = sizeOf(one.head.?);
+    return @sqrt(@as(f32, @floatFromInt(width)) * @as(f32, @floatFromInt(height))) * one.density;
 }
 
 /// The size a picture had better have, or null when its own is right: the
 /// nearest that is compressed for one that is not for its sides, or else as
 /// small as shows all that is ever seen of it.
 fn wantedSize(one: *const Picture, settings: import_settings.Settings) ?Wanted {
-    const head = one.head.?;
+    const width, const height = sizeOf(one.head.?);
     const role = one.wearer().?.role;
-    var out = Wanted{ .kind = .too_large, .width = head.width, .height = head.height, .now = memoryOf(head.width, head.height, role, settings.mipmaps, settings), .then = undefined };
-    if (settings.compress and settings.filter != .nearest and !texture_cook.fits(head.width, head.height) and texture_cook.worthKeeping(head.width, head.height)) {
+    var out = Wanted{ .kind = .too_large, .width = width, .height = height, .now = memoryOf(width, height, role, settings.mipmaps, settings), .then = undefined };
+    if (settings.compress and settings.filter != .nearest and !texture_cook.fits(width, height) and texture_cook.worthKeeping(width, height)) {
         out.kind = .not_compressed;
-        out.width = nearestFour(head.width);
-        out.height = nearestFour(head.height);
+        out.width = nearestFour(width);
+        out.height = nearestFour(height);
     } else {
         if (one.unknown or one.largest.len == 0) return null;
         const levels = @floor(@log2(texelsAMetre(one) / most_texels));
@@ -668,23 +685,16 @@ fn readStart(allocator: Allocator, project: *const Project, rel: []const u8, out
     return file.readPositionalAll(io, out, 0) catch 0;
 }
 
-/// The files under each of `folders` that end as it says, and `files`, end to
-/// end.
-fn textOf(allocator: Allocator, project: *const Project, folders: []const [2][]const u8, files: []const []const u8) error{OutOfMemory}![]u8 {
-    var names: std.ArrayList([]u8) = .empty;
-    defer {
-        for (names.items) |name| allocator.free(name);
-        names.deinit(allocator);
-    }
-    for (folders) |folder| try asset_usage.listFiles(allocator, project, folder[0], folder[1], &names);
-    for (files) |file| {
-        const name = try allocator.dupe(u8, file);
-        errdefer allocator.free(name);
-        try names.append(allocator, name);
-    }
+fn freeNames(allocator: Allocator, names: *std.ArrayList([]u8)) void {
+    for (names.items) |name| allocator.free(name);
+    names.deinit(allocator);
+}
+
+/// These files, end to end.
+fn textOf(allocator: Allocator, project: *const Project, files: []const []const u8) error{OutOfMemory}![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
-    for (names.items) |name| {
+    for (files) |name| {
         const bytes = project.readFile(allocator, name, asset_usage.max_scan_bytes) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory else continue;
         defer allocator.free(bytes);
         try out.appendSlice(allocator, bytes);

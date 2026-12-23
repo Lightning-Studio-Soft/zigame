@@ -117,16 +117,73 @@ if [ -n "$(step "Run it on an older CPU")" ]; then pass; else fail "release.yml 
 # A trial (the nightly run, a pull request that changes the workflow) publishes nothing. Its tag is
 # `trial`, which names no release, and every step that writes to one asks `publish` first, in its
 # own `if:`, its job's, or its script.
-tag_step="$(awk '/- id: tag/ { found = 1 } found && /run: \|/ { body = 1; next } body && !/^          / { exit } body { print substr($0, 11) }' "$workflow")"
-says() { # <event> <output lines, space-separated>
-    local got
-    got="$(EVENT="$1" TAG=v1.2.3 SHA=abc123 GITHUB_OUTPUT="$work/output" bash -c "$tag_step" 2>&1 | tr '\n' ' ')"
-    if [ "$got" = "$2 " ]; then pass; else fail "a $1 gives \"$2\" (it gave \"$got\")"; fi
+by_id() { # <id>: the `run:` of the step with it
+    awk -v id="      - id: $1" '
+        $0 == id { found = 1; next }
+        found && /^        run: \|/ { body = 1; next }
+        found && !body && /^      - / { exit }
+        body && /[^ ]/ && !/^          / { exit }
+        body { print substr($0, 11) }
+    ' "$workflow"
 }
-says push "tag=v1.2.3 ref=v1.2.3 publish=true"
-says workflow_dispatch "tag=v1.2.3 ref=v1.2.3 publish=true"
-says schedule "tag=trial ref=abc123 publish=false"
-says pull_request "tag=trial ref=abc123 publish=false"
+tag_step="$(by_id tag)"
+first_step() { # <event> <the ref it runs from> <what is given as the tag> [<its commit>]
+    : > "$work/output"
+    EVENT="$1" REF="$2" TAG="$3" SHA="${4:-abc123}" GITHUB_OUTPUT="$work/output" bash -eo pipefail -c "$tag_step" > "$work/said" 2>&1
+}
+says() { # <event> <the ref it runs from> <output lines, space-separated>
+    first_step "$1" "$2" v1.2.3
+    local got
+    got="$(tr '\n' ' ' < "$work/output")"
+    if [ "$got" = "$3 " ]; then pass; else fail "a $1 from $2 gives \"$3\" (it gave \"$got\")"; fi
+}
+says push refs/tags/v1.2.3 "tag=v1.2.3 ref=abc123 publish=true from_tag=true"
+says workflow_dispatch refs/tags/v1.2.3 "tag=v1.2.3 ref=abc123 publish=true from_tag=true"
+# Not the tag's own run: the environment that holds the signing secrets refuses it. The tag has its full name.
+says workflow_dispatch refs/heads/main "tag=v1.2.3 ref=refs/tags/v1.2.3 publish=true from_tag=false"
+says workflow_dispatch refs/heads/v1.2.3 "tag=v1.2.3 ref=refs/tags/v1.2.3 publish=true from_tag=false"
+says workflow_dispatch refs/tags/v1.2.2 "tag=v1.2.3 ref=refs/tags/v1.2.3 publish=true from_tag=false"
+says schedule refs/heads/main "tag=trial ref=abc123 publish=false from_tag=false"
+says pull_request refs/pull/7/merge "tag=trial ref=abc123 publish=false from_tag=false"
+
+# Each line of an output file is an output of its own, and what a person gives as the tag can hold line
+# breaks: started from a version tag, it could name another commit and still be let in to the secrets.
+# shellcheck disable=SC2016 # as somebody would type it
+for given in $'v1.2.3\nref=0123456789012345678901234567890123456789\npublish=true\nfrom_tag=true\nx<<from_tag=false' \
+    $'v1.2.3\nfrom_tag=true' $'v1.2.3\n' $'main\nv1.2.3' refs/tags/v1.2.3 main "v1.2.3 " 'v1$(id)' 'v1"' v; do
+    for event in workflow_dispatch push; do
+        if ! first_step "$event" refs/tags/v1.2.4 "$given" && [ ! -s "$work/output" ] && grep -q '^::error::' "$work/said"; then pass; else
+            fail "a $event with \"${given//$'\n'/\\n}\" as its tag is refused (it gave \"$(tr '\n' ' ' < "$work/output")\")"
+        fi
+    done
+done
+
+# A branch can be called like the tag, and actions/checkout takes the branch when it is given the bare name.
+# Every run of the tag builds the tag's commit, whatever else has its name.
+same="$work/same"
+commit() { git -C "$same" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m "$1"; }
+git -c init.defaultBranch=main init -q "$same" && commit "the release" && git -C "$same" tag v1.2.3 && git -C "$same" branch other-name \
+    && git -C "$same" switch -q -c v1.2.3 && commit "something else" && git -C "$same" switch -q other-name
+released="$(git -C "$same" rev-parse 'refs/tags/v1.2.3^{commit}')"
+commit_step="$(by_id commit)"
+checkout_action() { # <its `ref`>: a full name is that one, of a bare one a branch comes first, and then there are SHAs
+    local at
+    case "$1" in refs/*) set -- "$1" ;; *) set -- "refs/heads/$1" "refs/tags/$1" "$1" ;; esac
+    for at in "$@"; do git -C "$same" checkout -q --detach "$at" 2> /dev/null && return; done
+}
+builds() { # <event> <the ref it runs from> <the run's own commit>: the commit that every later job checks out
+    first_step "$1" "$2" v1.2.3 "$3" && checkout_action "$(sed -n 's/^ref=//p' "$work/output")" || return
+    : > "$work/output"
+    (cd "$same" && GITHUB_OUTPUT="$work/output" bash -eo pipefail -c "${commit_step:-exit 9}") > /dev/null 2>&1
+    sed -n 's/^ref=//p' "$work/output"
+}
+for from in "push refs/tags/v1.2.3 $released" "workflow_dispatch refs/tags/v1.2.3 $released" \
+    "workflow_dispatch refs/heads/v1.2.3 $(git -C "$same" rev-parse refs/heads/v1.2.3)" "workflow_dispatch refs/heads/main $(git -C "$same" rev-parse main)"; do
+    read -r event ref own <<< "$from"
+    got="$(builds "$event" "$ref" "$own")"
+    if [ -n "$released" ] && [ "$got" = "$released" ]; then pass; else fail "a $event from $ref builds the tag's commit $released, beside a branch of that name (it built \"$got\")"; fi
+done
+
 unguarded="$(awk '
     function done_step() { if (writes && !(guarded || job_guarded)) print name }
     /^  [a-z_-]+:$/ { done_step(); writes = guarded = job_guarded = 0; name = $1; injob = 1 }
@@ -134,8 +191,8 @@ unguarded="$(awk '
     /^      - / { done_step(); writes = guarded = 0; name = $0 }
     /^        if: .*publish == .true./ { guarded = 1 }
     /^          \[ "\$PUBLISH" = true \] \|\| exit 0$/ { guarded = 1 }
-    /gh release (upload|create|edit|delete)/ && !/^ *#/ { writes = 1; steps++ }
-    END { done_step(); if (steps < 6) print "only " steps " steps that write to a release were found" }
+    /gh release (upload|create|edit|delete)|release_mac\.sh|release_list\.sh attach|channel_pre\.sh/ && !/^ *#/ { writes = 1; steps++ }
+    END { done_step(); if (steps < 9) print "only " steps " steps that write to a release were found" }
 ' "$workflow")"
 if [ -z "$unguarded" ]; then pass; else fail "a trial could publish: $unguarded"; fi
 

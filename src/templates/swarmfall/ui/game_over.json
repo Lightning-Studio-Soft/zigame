@@ -100,7 +100,7 @@
       "parent": 1,
       "components": {
         "Text": {
-          "text": "Press Enter or Start to play again",
+          "text": "Press {action:start} to play again",
           "text_size": 30,
           "color": "#3fd8ff",
           "text_align": "center",

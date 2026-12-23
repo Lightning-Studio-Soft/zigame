@@ -290,6 +290,8 @@ pub const Redraw = struct {
     total: usize,
     /// Pixels where any channel differs at all.
     differing: usize = 0,
+    /// How many of those differ by `faint_channel` at most.
+    faint: usize = 0,
     /// The largest difference of one channel, and the index of its pixel.
     worst: u8 = 0,
     worst_at: usize = 0,
@@ -300,13 +302,26 @@ pub const Redraw = struct {
     const most = 64;
     /// …by this much at most. The worst measured is 12.
     const channel = 16;
+    /// So little a film's history leaves of a difference some frames later.
+    const faint_channel = 2;
 
     pub fn same(self: Redraw) bool {
         return self.worst <= channel and self.differing <= @min(most, self.total / Redraw.pixels_per_stray);
     }
 
+    /// As near as an Apple GPU comes to itself where dense meshes are a few
+    /// pixels large: in 4,900 frames of 160x120 drawn both ways up to 58 values
+    /// differed, by up to 24, and never one surface from another. A film that
+    /// goes on from its last frames (TAA) takes each of them along, onto the
+    /// pixels beside it and fainter with every frame: 97 at once, by 2 at most.
+    /// For pictures that are the same bytes on every other GPU tried
+    /// (`reference_picture.expectExact`).
+    pub fn near(self: Redraw) bool {
+        return self.worst <= 32 and self.differing - self.faint <= 96 and self.faint <= self.total / 50;
+    }
+
     pub fn format(self: Redraw, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        try writer.print("{d} of {d} pixels differ (worst channel {d}, pixel {d})", .{ self.differing, self.total, self.worst, self.worst_at });
+        try writer.print("{d} of {d} pixels differ, {d} of them by {d} at most (worst channel {d}, pixel {d})", .{ self.differing, self.total, self.faint, faint_channel, self.worst, self.worst_at });
     }
 };
 
@@ -325,6 +340,7 @@ pub fn compareRedraw(one: []const u8, other: []const u8) Redraw {
         for (one[index * 4 ..][0..4], other[index * 4 ..][0..4]) |left, right| worst = @max(worst, absDiff(left, right));
         if (worst == 0) continue;
         result.differing += 1;
+        result.faint += @intFromBool(worst <= Redraw.faint_channel);
         if (worst > result.worst) {
             result.worst = worst;
             result.worst_at = index;

@@ -458,7 +458,6 @@ test "the log drawer holds still under a reader and under a hand on its thumb, w
         defer harness.deinit();
         harness.scale = scale;
         harness.fixed_clock = true;
-        harness.drawn = false;
         log_buffer.clear();
         const body = try Body.init(&harness);
         defer body.deinit();

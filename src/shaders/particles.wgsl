@@ -44,6 +44,7 @@ fn vs_main(in: ParticleIn) -> VertexOut {
     return billboard(in.vertex_index, in.position, in.size, in.color, in.rotation);
 }
 
+
 // One corner of a camera-facing quad — the billboard every particle vertex
 // stage draws (`vs_main` for the CPU's instances, `vs_gpu` for the GPU's).
 fn billboard(vertex_index: u32, position: vec3<f32>, size: f32, color: vec4<f32>, rotation: f32) -> VertexOut {
@@ -121,15 +122,28 @@ fn vs_gpu(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) ins
         out.world_position = vec3<f32>(0.0, 0.0, 0.0);
         return out;
     }
+    let now = gpu_particle_now(p);
+    return billboard(vertex_index, now.position, now.size, now.color, p.rotation);
+}
+
+// Where a living particle is, how large, and what colour.
+struct GpuParticleNow {
+    position: vec3<f32>,
+    size: f32,
+    color: vec4<f32>,
+};
+
+fn gpu_particle_now(p: GpuParticle) -> GpuParticleNow {
     let life = clamp(p.age / p.lifetime, 0.0, 1.0);
-    let size = mix(gpu_params.sizes.x, gpu_params.sizes.y, life);
-    let color = mix(gpu_params.color_start, gpu_params.color_end, life);
-    var world_pos = p.position;
+    var now: GpuParticleNow;
+    now.size = mix(gpu_params.sizes.x, gpu_params.sizes.y, life);
+    now.color = mix(gpu_params.color_start, gpu_params.color_end, life);
+    now.position = p.position;
     if (gpu_params.more.z != 0u) {
         let t = 2.0 * cross(gpu_params.orientation.xyz, p.position);
-        world_pos = gpu_params.origin.xyz + p.position + gpu_params.orientation.w * t + cross(gpu_params.orientation.xyz, t);
+        now.position = gpu_params.origin.xyz + p.position + gpu_params.orientation.w * t + cross(gpu_params.orientation.xyz, t);
     }
-    return billboard(vertex_index, world_pos, size, color, p.rotation);
+    return now;
 }
 
 @group(1) @binding(0) var particle_texture: texture_2d<f32>;
@@ -146,7 +160,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // only the same final gamma encode `pbr.wgsl`'s `unlit` path applies, so
     // a particle pass composites correctly against the already gamma-encoded
     // pixels the main pass left behind.
-    let sampled = textureSample(particle_texture, particle_sampler, in.uv);
+    let sampled = textureSampleBias(particle_texture, particle_sampler, in.uv, scene.mip_bias);
     let rgba = in.color * sampled;
     // Fog (docs/RENDERING.md → "Environment"): 0 without an Environment, so
     // this is the picture as it always was. A particle is not tone-mapped, so
@@ -156,6 +170,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if (fog > 0.0) {
         rgb = mix(rgb, aces_filmic(env.fog_color.rgb), fog);
     }
+    rgb = air_over_shown(rgb, in.world_position);
     return vec4<f32>(pow(saturate(rgb), vec3<f32>(1.0 / 2.2)), rgba.a);
 }
 
@@ -163,17 +178,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 /// turning into it (adding the fog colour would brighten a foggy frame).
 @fragment
 fn fs_additive(in: VertexOut) -> @location(0) vec4<f32> {
-    let sampled = textureSample(particle_texture, particle_sampler, in.uv);
+    let sampled = textureSampleBias(particle_texture, particle_sampler, in.uv, scene.mip_bias);
     let rgba = in.color * sampled;
-    let fade = 1.0 - fog_factor(in.world_position);
+    let fade = (1.0 - fog_factor(in.world_position)) * air_through(in.world_position);
     return vec4<f32>(pow(saturate(rgba.rgb), vec3<f32>(1.0 / 2.2)), rgba.a * fade);
 }
 
 @fragment
 fn fs_additive_hdr(in: VertexOut) -> @location(0) vec4<f32> {
-    let sampled = textureSample(particle_texture, particle_sampler, in.uv);
+    let sampled = textureSampleBias(particle_texture, particle_sampler, in.uv, scene.mip_bias);
     let rgba = in.color * sampled;
-    let fade = 1.0 - fog_factor(in.world_position);
+    let fade = (1.0 - fog_factor(in.world_position)) * air_through(in.world_position);
     return vec4<f32>(rgba.rgb, rgba.a * fade);
 }
 
@@ -184,11 +199,12 @@ fn fs_additive_hdr(in: VertexOut) -> @location(0) vec4<f32> {
 /// encodes the whole graded image once, not once per pass.
 @fragment
 fn fs_main_hdr(in: VertexOut) -> @location(0) vec4<f32> {
-    let sampled = textureSample(particle_texture, particle_sampler, in.uv);
+    let sampled = textureSampleBias(particle_texture, particle_sampler, in.uv, scene.mip_bias);
     let rgba = in.color * sampled;
     let fog = fog_factor(in.world_position);
+    var rgb = rgba.rgb;
     if (fog > 0.0) {
-        return vec4<f32>(mix(rgba.rgb, env.fog_color.rgb, fog), rgba.a);
+        rgb = mix(rgb, env.fog_color.rgb, fog);
     }
-    return rgba;
+    return vec4<f32>(air_over(rgb, in.world_position), rgba.a);
 }

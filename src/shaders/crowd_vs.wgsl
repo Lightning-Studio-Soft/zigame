@@ -331,9 +331,12 @@ fn fs_impostor(in: ImpostorOut) -> @location(0) vec4<f32> {
         if (shaded.fog > 0.0) {
             color = mix(color, env.fog_color.rgb, shaded.fog);
         }
-        color = aces_filmic(color);
-    } else if (shaded.fog > 0.0) {
-        color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog);
+        color = aces_filmic(air_over(color, in.world_position));
+    } else {
+        if (shaded.fog > 0.0) {
+            color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog);
+        }
+        color = air_over_shown(color, in.world_position);
     }
     color = pow(saturate(color), vec3<f32>(1.0 / 2.2));
     return vec4<f32>(color, shaded.alpha);
@@ -351,8 +354,9 @@ fn fs_impostor_hdr(in: ImpostorOut) -> @location(0) vec4<f32> {
         look = impostor_look(in, cells);
     }
     let shaded = shade(impostor_surface(in, texel, look));
+    var color = shaded.color;
     if (shaded.fog > 0.0) {
-        return vec4<f32>(mix(shaded.color, env.fog_color.rgb, shaded.fog), shaded.alpha);
+        color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(shaded.color, shaded.alpha);
+    return vec4<f32>(air_over(color, in.world_position), shaded.alpha);
 }

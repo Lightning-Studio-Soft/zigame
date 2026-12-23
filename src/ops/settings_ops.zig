@@ -10,6 +10,7 @@ const hot_reload_ops = @import("hot_reload_ops.zig");
 const bundled_font_ops = @import("bundled_font_ops.zig");
 const editor_settings = @import("../project/editor_settings.zig");
 const tag_colors = @import("../project/tag_colors.zig");
+const newer_file = @import("../project/newer_file.zig");
 const entity_filter = @import("../scene/entity_filter.zig");
 const signing = @import("../package/signing.zig");
 const ui = @import("../ui/mod.zig");
@@ -131,7 +132,7 @@ pub fn opSetRenderingSettings(ctx: *anyopaque, json: []const u8) api.Error!void 
     const self = from(ctx);
     const patch = @import("../project/rendering_settings.zig").manifestPatch(self.allocator, json) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => fail("set_rendering_settings", "expected known rendering fields", error.InvalidField),
+        else => fail("set_rendering_settings", "expected post_process and/or resolution, with known fields", error.InvalidField),
     };
     defer self.allocator.free(patch);
     const candidate = self.project.manifestWithPatch(self.allocator, patch) catch |err| return switch (err) {
@@ -142,7 +143,7 @@ pub fn opSetRenderingSettings(ctx: *anyopaque, json: []const u8) api.Error!void 
     defer self.allocator.free(candidate);
     const parsed = @import("../project/manifest.zig").parse(self.allocator, candidate) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => fail("set_rendering_settings", "a value is out of range or not of its type", error.InvalidField),
+        else => fail("set_rendering_settings", "a value is out of range or not of its type (resolution.scale is 0.33 to 2)", error.InvalidField),
     };
     defer parsed.deinit();
     self.project.replaceManifest(candidate) catch |err| return switch (err) {
@@ -471,7 +472,8 @@ fn checkStringsReadable(self: *Session) api.Error!void {
     if (std.mem.trim(u8, bytes, " \t\r\n").len == 0) return;
     var held = ui.strings.fromJson(self.allocator, bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return fail("set_string: not written: the file does not load, and writing it would lose its other lines. Fix it first", ui.strings.file_name, error.InvalidJson),
+        error.NewerFile => return newer_file.refused(self.allocator, "set_string", .strings, ui.strings.file_name, bytes),
+        error.NotJson => return fail("set_string: not written: the file does not load, and writing it would lose its other lines. Fix it first", ui.strings.file_name, error.InvalidJson),
     };
     held.deinit();
 }

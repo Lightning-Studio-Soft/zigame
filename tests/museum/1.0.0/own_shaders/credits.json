@@ -1,0 +1,19 @@
+{
+  "credits": [
+    {
+      "path": "assets/models/skinned-animated.gltf",
+      "source": "made for this game",
+      "license": "own"
+    },
+    {
+      "path": "assets/textures/rock.png",
+      "source": "drawn for this game",
+      "license": "own"
+    },
+    {
+      "path": "assets/textures/rock_normal.png",
+      "source": "drawn for this game",
+      "license": "own"
+    }
+  ]
+}

@@ -407,11 +407,11 @@ test "the tool bar's compact rung comes after the narrow one, and nothing comes 
 
 test "Settings → Updates lints clean at 1280x720, 1.0 and 1.75, and are photographed for review" {
     const update_notice = @import("update_notice.zig");
-    const headless = @import("../gpu/headless.zig");
     const ui_dump = @import("ui_dump.zig");
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(1280 * scale), @intFromFloat(720 * scale));
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         harness.fixed_clock = true;
         var fixture = try SheetFixture.init(&harness);
@@ -441,7 +441,7 @@ test "Settings → Updates lints clean at 1280x720, 1.0 and 1.75, and are photog
         try expectEqual(@as(usize, 0), ours);
         // For a person reviewing the look (not a golden): the lint is the
         // measurement, this is what it measured.
-        const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const pixels = try harness.readback(allocator);
         defer allocator.free(pixels);
         var path_buffer: [96]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/settings-updates@{d}.png", .{scale});

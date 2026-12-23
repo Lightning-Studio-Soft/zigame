@@ -11,6 +11,11 @@ pub const Row = struct {
     name: [64]u8 = @splat(0),
     path: [256]u8 = @splat(0),
 };
+/// The sheet's tag.
+pub const sheet_tag = "screens-sheet";
+/// What went wrong, when something did.
+pub const problem_tag = "screens.problem";
+
 pub const Outcome = union(enum) { none, close, open: []const u8 };
 
 pub const ScreensSheet = struct {
@@ -66,7 +71,7 @@ pub const ScreensSheet = struct {
 
     pub fn draw(self: *ScreensSheet, scene: ds.GlassSceneHandle, rect: dvui.Rect) Outcome {
         const theme = ds.tokens.current;
-        var sheet = ds.glass(@src()).rect(rect).scene(scene).tag("screens-sheet").padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
+        var sheet = ds.glass(@src()).rect(rect).scene(scene).tag(sheet_tag).padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
         defer sheet.deinit();
         chrome.focusGlassOnPress(sheet);
         {
@@ -76,9 +81,14 @@ pub const ScreensSheet = struct {
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_screens", ds.icons.x).variant(.ghost).draw()) return .close;
         }
+        // Over the list, where it is in sight however long the list is.
+        if (self.problem.len > 0) chrome.words(@src(), self.problem, .{ .tag = problem_tag, .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
         var scroll = ds.scrollArea(@src()).expand(.both).draw();
         defer scroll.deinit();
-        var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
+        var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
+            .expand = .horizontal,
+            .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(theme.space_md) },
+        });
         defer list.deinit();
         if (self.game_path[0] != 0) {
             if (ds.button(@src(), "Back to game scene").tag("screens.game").variant(.outlined).size(.sm).expand(.horizontal).draw()) return .{ .open = std.mem.sliceTo(&self.game_path, 0) };
@@ -90,8 +100,7 @@ pub const ScreensSheet = struct {
             if (index == 0) button = button.tag("screens.first");
             if (button.draw()) return .{ .open = std.mem.sliceTo(&row.path, 0) };
         }
-        if (self.count == 0) dvui.labelNoFmt(@src(), "No screens declared in this game scene.", .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.muted) } });
-        if (self.problem.len > 0) dvui.labelNoFmt(@src(), self.problem, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
+        if (self.count == 0) chrome.words(@src(), "No screens declared in this game scene.", .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.muted) } });
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
             if (event.evt.key.action == .down and event.evt.key.code == .escape) {

@@ -150,3 +150,15 @@ test "a variable that went on changing is read back as one row, as it ended, in 
     try std.testing.expectEqual(@as(usize, 2), (try output_file.traceRows(arena, clock_trace, .{ .kind = "variable_changed" })).len);
     try std.testing.expectEqual(@as(usize, 1), (try output_file.traceRows(arena, clock_trace, .{ .entity = 9 })).len);
 }
+
+test "a row of a trace nested without end is no row: what prints one writes its detail out again" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const levels = 5_000;
+    const deep = try arena.alloc(u8, 2 * levels);
+    @memset(deep[0..levels], '[');
+    @memset(deep[levels..], ']');
+    const text = try std.fmt.allocPrint(arena, "{{\"frame\":1,\"seq\":1,\"kind\":\"spawn\",\"detail\":{{\"at\":{s}}}}}\n{s}", .{ deep, clock_trace });
+    try std.testing.expectEqual((try output_file.traceRows(arena, clock_trace, .{})).len, (try output_file.traceRows(arena, text, .{})).len);
+}

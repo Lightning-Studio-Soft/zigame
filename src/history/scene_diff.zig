@@ -140,7 +140,12 @@ fn loadInto(
     // is not at hand for an old revision: it is compared as the one entity its
     // entry describes — its name, parent and overrides.
     var diag = serialization.Diag{};
-    serialization.worldFromValueDiag(world, registry, try prefab.shallowDocument(allocator, document), &diag) catch |err| {
+    const today = serialization.sceneOfToday(allocator, document, &diag) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        note.* = try std.fmt.allocPrint(allocator, "side {s} did not parse as a scene ({s})", .{ side, diag.message() });
+        return false;
+    };
+    serialization.worldFromValueDiag(world, registry, try prefab.shallowDocument(allocator, today), &diag) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         note.* = try std.fmt.allocPrint(allocator, "side {s} did not parse as a scene ({s})", .{ side, @errorName(err) });
         return false;

@@ -30,6 +30,7 @@ const velocity_pass_mod = @import("velocity_pass.zig");
 const occluder_fade = @import("occluder_fade.zig");
 const cube_lut = @import("../assets/cube_lut.zig");
 const shader_check = @import("../project/shader_check.zig");
+const custom_module = @import("custom_module.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
 const InstanceData = gpu_types.InstanceData;
@@ -143,7 +144,7 @@ fn parseHexColor(hex: []const u8) ?Vec {
 
 /// What `MeshRenderer.material` resolved to: an override for every drawn
 /// primitive, or nothing (`material` empty: glTF primitives keep their own).
-const MaterialChoice = struct {
+pub const MaterialChoice = struct {
     material: ?InstanceData.Material = null,
     texture: ?*const Texture = null,
     /// The sampler `texture`'s import sidecar asked for.
@@ -208,6 +209,13 @@ pub const ResolvedMaterial = struct {
     /// which is what keeps its shadow.
     pub fn isTranslucent(self: *const ResolvedMaterial) bool {
         return self.params.isTranslucent();
+    }
+
+    /// Whether any of its maps, or its layers', lies by the mesh's second UV
+    /// layout.
+    pub fn readsSecondUv(self: *const ResolvedMaterial) bool {
+        const worn = self.layers.numbers.worn();
+        return self.params.second_uv != 0 or (!worn.eql(.empty) and self.layers.readsSecondUv(worn, self.maps.second_uv));
     }
 
     /// Settle what the shader is told about the maps from the maps there are:
@@ -400,6 +408,33 @@ pub fn resolveMaterialMaps(
     return resolved;
 }
 
+/// What a primitive of a model is drawn in: what its file says it wears
+/// (`gltf.Primitive.wear`), under what the scene names.
+pub fn modelMaterial(
+    self: *WorldRenderer,
+    asset: *const asset_cache.MeshAsset,
+    wear: gltf.Wear,
+    choice: MaterialChoice,
+    overrides: ?*const components.MaterialComponent,
+) ResolvedMaterial {
+    const source = asset.materialOf(wear);
+    var maps = asset.mapsOf(wear);
+    if (choice.texture) |texture| maps.base_color = texture;
+    // A material the scene names is what the mesh is made of now.
+    if (choice.material != null) {
+        maps.metallic_roughness = null;
+        maps.emissive = null;
+    }
+    const base = if (choice.material) |named| bakedInto(named, source) else if (source) |file| materialFromGltf(file) else null;
+    const file_layers: SurfaceLayers = if (source != null and choice.material == null) .{ .numbers = source.?.layers, .textures = asset.layerTexturesOf(wear) } else .{};
+    var material = self.resolveMaterialMaps(base, maps, overrides, .linear, file_layers);
+    // The file's own two-sided sheets stay two-sided (a collar's inside).
+    if (choice.material == null) {
+        if (source) |file| material.double_sided = material.double_sided or file.double_sided;
+    }
+    return material;
+}
+
 // ─── Phase 22: toon, face shading, hit flash, custom materials, outlines ───
 
 /// The style, flash and custom shader of one draw (docs/RENDERING.md →
@@ -418,7 +453,7 @@ pub fn stylizeMaterial(
     skinned: bool,
 ) void {
     if (flash) |hit| {
-        material.params.emissive = material.params.emissive + hit.radiance();
+        material.params.emissive = material.params.emissive + hit.radiance() * math.splat(self.viewer.flash);
     }
     if (overrides) |authored| {
         if (authored.getShader().len > 0) {
@@ -486,6 +521,11 @@ pub fn stylizeMaterial(
 /// The index of `style` in this frame's buffer, adding it once; 0 (PBR)
 /// when the buffer's reserved room is used up (logged once).
 pub fn internStyle(self: *WorldRenderer, style: gpu_types.StyleParams) u32 {
+    // A kept draw holds its own entry: any number but the plain surface's does.
+    if (self.kept.recorder) |into| {
+        into.style = style;
+        return 1;
+    }
     const digest = std.hash.Wyhash.hash(0x5713e, std.mem.asBytes(&style));
     if (self.style_lookup.get(digest)) |index| {
         if (std.mem.eql(u8, std.mem.asBytes(&self.styles.items[index]), std.mem.asBytes(&style))) return index;
@@ -563,7 +603,7 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) ?*const 
     if (shader_check.check(source)) |finding| {
         entry.failed = true;
         self.custom_failures += 1;
-        log.err("{s}:{d}: {s}; drawing magenta", .{ entry.path, finding.line, finding.message });
+        log.err("{s}:{d}: {f}; drawing magenta", .{ entry.path, finding.line, finding });
         return null;
     }
     var message: [1024]u8 = undefined;
@@ -581,7 +621,7 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) ?*const 
         .failed => |text| {
             entry.failed = true;
             self.custom_failures += 1;
-            const where = forward.customErrorLine(text, skinned);
+            const where = custom_module.errorLine(text, skinned);
             var one_line_buffer: [512]u8 = undefined;
             const one_line = firstLine(text, &one_line_buffer);
             if (where) |line| {
@@ -630,6 +670,8 @@ pub fn pushOutline(
         .instance_count = 1,
         .skin_vertex_buffer = skin_vertex_buffer,
         .joint_offset = joint_offset,
+        .previous_vertex_buffer = mesh.previous_vertex_buffer,
+        .previous_joint_offset = if (skin_vertex_buffer != null) self.motion.pose_before else null,
         .color_buffer = mesh.color_buffer,
         .outline_normal_buffer = hull_normals,
     });

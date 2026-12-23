@@ -4,12 +4,15 @@
 //! Methods of `PreviewPane`, re-declared on it (`preview_pane.zig`), so `pane.name()` works as before.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const motion = @import("motion.zig");
 const layout = @import("layout.zig");
+const theme_dvui = @import("theme_dvui.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const shortcuts = @import("shortcuts.zig");
+const help_menu = @import("help_menu.zig");
 const bench = @import("../harness/bench.zig");
 const console_mod = @import("console.zig");
 const frame_readout = @import("frame_readout.zig");
@@ -21,6 +24,7 @@ const PreviewPane = preview_pane.PreviewPane;
 const drawer_height = preview_pane.drawer_height;
 const notice_seconds = preview_pane.notice_seconds;
 const notice_share = preview_pane.notice_share;
+const notice_bytes = preview_pane.notice_bytes;
 const NowPlaying = preview_pane.NowPlaying;
 const sound_pill_tag = preview_pane.sound_pill_tag;
 const net_pill_tag = preview_pane.net_pill_tag;
@@ -29,6 +33,9 @@ const errors_tag = preview_pane.errors_tag;
 const log_all_tag = preview_pane.log_all_tag;
 const log_list_tag = preview_pane.log_list_tag;
 const log_latest_tag = preview_pane.log_latest_tag;
+/// What stands over the log in its drawer.
+const log_over_tag = "preview.log-over";
+const log_drawer_tag = "preview.log-drawer";
 /// "merging <lane>…" with its spinner, while a merge runs off the frame.
 pub const merging_tag = "preview.merging";
 
@@ -69,6 +76,26 @@ pub fn updatePerfLine(self: *PreviewPane) void {
     self.perf_frames = timings.frames;
     self.perf_len = harness_cards.writePerfLine(&self.perf_text, timings).len;
     self.perf_warm = harness_cards.overBudgetOf(timings, self.scene.session.perf.budget_ms);
+}
+
+/// The help button's menu, over the strip, and what was picked in it.
+pub fn drawHelpMenu(self: *PreviewPane) void {
+    const item = help_menu.draw(self.help_anchor, &self.show_help_menu) orelse return;
+    switch (item) {
+        .features => self.openFeatures(""),
+        .tour => self.tour_requested = .basics,
+        .shortcuts => self.openSheet(.shortcuts),
+        .docs, .problem => openPage(self, item.page().?),
+    }
+}
+
+/// Open `page` in the person's browser: they pressed a button that says so.
+fn openPage(self: *PreviewPane, page: []const u8) void {
+    self.opened_page = page;
+    if (builtin.is_test) return;
+    if (dvui.openURL(.{ .url = page })) return;
+    var buffer: [notice_bytes]u8 = undefined;
+    self.setNotice(std.fmt.bufPrint(&buffer, "The browser did not open: {s}", .{page}) catch "The browser did not open.");
 }
 
 /// A one-line note in the status strip, for a few seconds.
@@ -147,16 +174,15 @@ pub fn drawStatusStrip(self: *PreviewPane, ctx: *Context) void {
     {
         var wrap = dvui.box(@src(), .{}, .{ .gravity_x = 1, .gravity_y = 0.5 });
         const wrap_rect = wrap.data().rectScale().r;
-        const clicked = ds.iconButton(@src(), "shortcuts", ds.icons.keyboard)
-            .variant(if (self.show_shortcuts) .accent_ghost else .ghost)
+        const clicked = ds.iconButton(@src(), "help", ds.icons.circle_question_mark)
+            .variant(if (self.show_help_menu) .accent_ghost else .ghost)
             .size(.sm)
+            .tag(help_menu.button_tag)
             .draw();
         wrap.deinit();
-        var tip_buffer: [48]u8 = undefined;
-        var key_buffer: [16]u8 = undefined;
-        const key = shortcuts.chordText(&key_buffer, .show_shortcuts);
-        ds.tooltip(@src(), wrap_rect).text(std.fmt.bufPrint(&tip_buffer, "Shortcuts ({s})", .{key}) catch "Shortcuts").draw();
-        if (clicked) self.toggleShortcuts();
+        self.help_anchor = .cast(dvui.windowRectScale().rectFromPhysical(wrap_rect));
+        if (!self.show_help_menu) ds.tooltip(@src(), wrap_rect).text("Help").draw();
+        if (clicked) self.show_help_menu = !self.show_help_menu;
     }
 
     // **A lane is being merged into main** (docs/HISTORY.md → "Merging"): git
@@ -458,7 +484,7 @@ pub fn nowPlaying(self: *PreviewPane) ?NowPlaying {
 pub fn drawPerfTable(self: *PreviewPane) void {
     const theme = ds.tokens.current;
     const timings = &self.scene.session.timings;
-    var table = dvui.box(@src(), .{ .dir = .vertical, .gap = 1 }, .{
+    var table = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
         .padding = ds.paddingXY(theme.space_md, theme.space_xs),
         // An explicit background: a bordered box with none makes dvui warn
@@ -479,13 +505,21 @@ pub fn drawPerfTable(self: *PreviewPane) void {
             timings.frameMs(),
             timings.worstFrameMs(),
         }) catch "frame timings";
-        dvui.labelNoFmt(@src(), head, .{}, .{
+        {
+            // First and from the right, so that a narrow pane cuts the words.
+            var corner = dvui.box(@src(), .{}, .{ .gravity_x = 1, .gravity_y = 0.5 });
+            defer corner.deinit();
+            if (ds.button(@src(), "hide").variant(.ghost).size(.sm).draw()) self.show_perf_table = false;
+        }
+        theme_dvui.oneLine(@src(), head, .{}, .{
             .font = ds.fontMono(theme.font_size_sm),
             .color_text = .{ .color = if (self.perf_warm) theme.destructive else theme.text_primary },
             .expand = .horizontal,
+            .gravity_y = 0.5,
         });
-        if (ds.button(@src(), "hide").variant(.ghost).size(.sm).draw()) self.show_perf_table = false;
     }
+    // The rows' words start under the heading's.
+    const row_padding: dvui.Rect = .{ .x = layout.text_inset, .w = layout.text_inset };
     inline for (@typeInfo(bench.System).@"enum".field_names, 0..) |name, index| {
         const system = @field(bench.System, name);
         var line_buffer: [64]u8 = undefined;
@@ -494,25 +528,81 @@ pub fn drawPerfTable(self: *PreviewPane) void {
             .id_extra = index,
             .font = ds.fontMono(theme.font_size_sm),
             .color_text = .{ .color = theme.text_secondary },
-            .padding = dvui.Rect.all(0),
+            // As wide as the table: as wide as its words, a number ended in "…".
+            .expand = .horizontal,
+            .padding = row_padding,
             .margin = dvui.Rect.all(0),
         });
     }
     // The counts a frame budget is really made of, under the split.
     var counts_buffer: [96]u8 = undefined;
-    const counts = std.fmt.bufPrint(&counts_buffer, "{s:<12}{d}   ·   {s} {d:.1}", .{
+    const counts = std.fmt.bufPrint(&counts_buffer, "{s:<12}{d}   ·   {d:.1} {s}", .{
         "entities",
         timings.entities,
-        "allocations/frame",
         timings.allocationsPerFrame(),
+        "allocations/frame",
     }) catch "";
-    dvui.labelNoFmt(@src(), counts, .{}, .{
+    // The numbers come first: a narrow pane cuts the last word.
+    theme_dvui.oneLine(@src(), counts, .{}, .{
         .font = ds.fontMono(theme.font_size_sm),
         .color_text = .{ .color = theme.text_muted },
-        .padding = dvui.Rect.all(0),
+        .expand = .horizontal,
+        .padding = row_padding,
         .margin = dvui.Rect.all(0),
     });
 }
+
+/// The least of the log a drawer with much over its list still shows: three lines.
+const least_list: f32 = 75;
+/// How much of the pane the log drawer may take at most.
+const drawer_share: f32 = 0.6;
+/// The least of the picture beside the Inspect panel: a row of its tree, its
+/// fields and its two buttons take 291 px of it (`drawer_layout.treeListHeight`).
+const least_picture: f32 = 300;
+
+/// **How tall the log drawer is**: `drawer_height`, and more only for what
+/// stands over the list (the frame-time table, the watches), so that a table
+/// asked for is whole and some of the log stays in view.
+const LogRoom = struct {
+    height: f32,
+    /// What stands over the list may take this much; the rest of it scrolls.
+    over: f32,
+
+    fn of(self: *const PreviewPane) LogRoom {
+        const asked = preview_pane.heightAsked(log_over_tag) orelse 0;
+        const line = preview_pane.heightAsked(console_mod.row_tag) orelse layout.control_height;
+        const wanted = @max(asked + line + least_list, held());
+        const height = @max(drawer_height, layout.snap(@min(wanted, most(self))));
+        // Rounded down, what fits was a pixel short at 175 % and got a scroll bar.
+        return .{ .height = height, .over = layout.snapUp(height - line - least_list) };
+    }
+
+    /// The most it may take. What opens over the picture has the picture's
+    /// height alone: the drawer is low while a sheet is up, and leaves the
+    /// Inspect panel what it needs.
+    fn most(self: *const PreviewPane) f32 {
+        const sheet = self.sheetOpen() or self.sheet_frost > 0;
+        // Its scrim keeps its last value once the lanes are gone: only the sheet counts.
+        const merge = self.laneViewsShown() and self.merge_sheet.isOpen();
+        if (sheet or merge) return drawer_height;
+        const share = dvui.parentGet().data().contentRect().h * drawer_share;
+        if (!self.drawer.visible()) return share;
+        const picture = self.content_rect orelse return share;
+        // The picture and the drawer have one room between them, however the
+        // last frame parted it.
+        const room = picture.h / dvui.windowNaturalScale() + (preview_pane.heightAsked(log_drawer_tag) orelse 0);
+        return @min(share, room - least_picture);
+    }
+
+    /// The height it had, while the pointer is in it. A drawer that gets
+    /// shorter takes what was clicked from under the pointer: after the cross
+    /// of a watch, the strip's "logs" would be there.
+    fn held() f32 {
+        const last = dvui.tagGet(log_drawer_tag) orelse return 0;
+        if (!last.rect.contains(dvui.currentWindow().mouse_pt)) return 0;
+        return dvui.dataGet(null, last.id, "height", f32) orelse 0;
+    }
+};
 
 /// The log drawer, with the full per-system frame-time table above the log
 /// lines when it was opened by clicking the perf line. The table is the
@@ -520,28 +610,42 @@ pub fn drawPerfTable(self: *PreviewPane) void {
 /// read one accumulator, so their numbers cannot disagree.
 pub fn drawLogDrawer(self: *PreviewPane) void {
     const theme = ds.tokens.current;
+    const room = LogRoom.of(self);
     var drawer = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
-        .min_size_content = .{ .w = 0, .h = drawer_height },
-        .max_size_content = .{ .w = dvui.max_float_safe, .h = drawer_height },
+        .min_size_content = .{ .w = 0, .h = room.height },
+        .max_size_content = .{ .w = dvui.max_float_safe, .h = room.height },
         .background = true,
         .color_fill = .{ .color = theme.surface_0 },
         .border = .{ .y = 1 },
         .color_border = .{ .color = theme.border_subtle },
+        .tag = log_drawer_tag,
     });
     defer drawer.deinit();
+    dvui.dataSet(null, drawer.data().id, "height", room.height);
 
-    if (self.show_perf_table) self.drawPerfTable();
-    if (self.log_view == .run_errors) drawRunErrors(self);
-    // The console's watches over the log, its input line under it.
-    self.console.drawWatches(self.scene.session);
-    defer if (self.console.drawInput(self.allocator, self.scene.session)) |edit| self.recordDirectEdit(edit.text());
+    // The console's line stands under the log and is drawn first, from the
+    // bottom: a box gives its room away in the order its children are drawn,
+    // and a log of seven lines left none for the line that came last.
+    if (self.console.drawInput(self.allocator, self.scene.session)) |edit| self.recordDirectEdit(edit.text());
+    // The console's watches are over the log.
+    if (self.show_perf_table or self.log_view == .run_errors or self.console.watch_count > 0) {
+        var most = dvui.box(@src(), .{}, .{ .expand = .horizontal, .max_size_content = .{ .w = dvui.max_float_safe, .h = room.over } });
+        defer most.deinit();
+        var scroll = ds.scrollArea(@src()).expand(.both).draw();
+        defer scroll.deinit();
+        var over = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = log_over_tag });
+        defer over.deinit();
+        if (self.show_perf_table) self.drawPerfTable();
+        if (self.log_view == .run_errors) drawRunErrors(self);
+        self.console.drawWatches(self.scene.session);
+    }
 
     // The list follows the newest line only while the person is at its
     // bottom: a wheel or a drag up stays put while new lines arrive, and the
     // "Jump to latest" button over the list's corner follows again
     // (`follow_scroll`). Drawn after the list, so it sits on top of it.
-    var stack = dvui.overlay(@src(), .{ .expand = .both });
+    var stack = dvui.overlay(@src(), .{ .expand = .both, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport } });
     defer stack.deinit();
     defer if (!self.log_follow.following) {
         var corner = dvui.box(@src(), .{}, .{

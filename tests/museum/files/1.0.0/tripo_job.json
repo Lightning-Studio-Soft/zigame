@@ -1,0 +1,39 @@
+{
+  "zigame_tripo_job": 1,
+  "name": "lantern",
+  "preset": "prop",
+  "endpoint": "/generation/image-to-model",
+  "options": {
+    "model": "v3.1-20260211",
+    "quad": false,
+    "face_limit": 10000,
+    "texture": true,
+    "pbr": true,
+    "texture_quality": "standard",
+    "auto_size": true
+  },
+  "inputs": [
+    {
+      "view": "image",
+      "path": "art/tripo/lantern/image.png",
+      "bytes": 48211,
+      "file_token": "file-0001"
+    }
+  ],
+  "sheet": "",
+  "expected_credits": 60,
+  "task_id": "task-0001",
+  "status": "imported",
+  "failure": "",
+  "credits_used": 60,
+  "balance_before": 700,
+  "submitted_at": "2026-01-01T00:00:00Z",
+  "submitted_unix": 1767225600,
+  "finished_at": "2026-01-01T00:03:20Z",
+  "model": "art/tripo/lantern/lantern.glb",
+  "preview": "art/tripo/lantern/preview.webp",
+  "cleaned": "",
+  "blend": "",
+  "imported": "assets/models/tripo/lantern.glb",
+  "terms": "Tripo's terms for what it generates depend on the person's plan: write here what this plan allows (commercial use, attribution) before the model ships in a game."
+}

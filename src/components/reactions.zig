@@ -22,6 +22,7 @@ const event_bus = @import("event_bus.zig");
 const variables = @import("variables.zig");
 const label_mod = @import("label.zig");
 const screen_mod = @import("screen.zig");
+const input_context = @import("input_context.zig");
 const log = @import("../util/log.zig").scoped(.reactions);
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
@@ -37,6 +38,8 @@ pub const Bus = event_bus.Bus;
 /// The JSON key (and field name) every reaction table uses. The runner finds
 /// tables by this name, so a component opts in by spelling it.
 pub const table_name = "reactions";
+/// The row field that says what a row does.
+pub const action_field = "do";
 
 /// Longest custom event name a row filters on.
 pub const max_event_len: usize = 23;
@@ -116,7 +119,26 @@ pub const Action = enum(u8) {
     join_game = 21,
     /// Leave the live multiplayer match and return to local play.
     leave_game = 22,
+    /// Turn a context of the input map on (docs/PROJECT_FORMAT.md ->
+    /// "Contexts"): `target` is its name, `value` the player, 1 when empty and
+    /// neither entity of the event is a player's (`PlayerSlot`).
+    enter_context = 23,
+    /// Turn it off again.
+    leave_context = 24,
+    /// The light of the controller a rumble would shake: `value` is a colour,
+    /// `#ff3300`, or one that is over in a moment, `#ff3300, 0.3`; empty is
+    /// back to the player's own. `target` is unused (docs/PROJECT_FORMAT.md ->
+    /// "The light").
+    pad_light = 25,
 };
+
+/// Whether a row that does this names a component in its `target`.
+pub fn namesComponent(action: Action) bool {
+    return switch (action) {
+        .set_field, .enable, .disable => true,
+        else => false,
+    };
+}
 
 /// Longest host/port address a `host_game` / `join_game` reaction carries.
 pub const max_net_target: usize = 63;
@@ -249,8 +271,8 @@ const row_fields = [_]FieldDescriptor{
     .{ .name = "on", .display_name = "On", .field_type = .enum_field, .tooltip = "Which event runs this row: enter, exit, stay, hit, timer, death, collect, variable or custom." },
     .{ .name = "event", .display_name = "Event", .field_type = .string, .len_field = "event_len", .tooltip = "For custom, the event name to match; for variable, which variable. Empty matches any." },
     .{ .name = "do", .display_name = "Do", .field_type = .enum_field, .tooltip = "What happens: destroy, set_field, add_to_variable, set_variable, play_sound, show_text, load_scene, emit_event, enable, disable, save_game, load_game, the screen actions, quit_game, rumble, start_level, complete_level or leave_level." },
-    .{ .name = "target", .display_name = "Target", .field_type = .string, .len_field = "target_len", .tooltip = "What it acts on: a variable name, Component.field, an entity name, a clip or a scene path. Empty means this entity." },
-    .{ .name = "value", .display_name = "Value", .field_type = .string, .len_field = "value_len", .tooltip = "The value, as text: a number, true/false, a word or an enum variant." },
+    .{ .name = "target", .display_name = "Target", .field_type = .string, .len_field = "target_len", .names = .reaction_target, .tooltip = "What it acts on: a variable name, Component.field, an entity name, a clip or a scene path. Empty means this entity." },
+    .{ .name = "value", .display_name = "Value", .field_type = .string, .len_field = "value_len", .names = .reaction_value, .tooltip = "The value, as text: a number, true/false, a word or an enum variant." },
 };
 
 /// The row table every behaviour component declares. `Timer`, `Lifetime`,
@@ -432,6 +454,8 @@ pub const Context = struct {
     sound: ?Sound = null,
     /// Optional: shake the controller (a `rumble` row).
     rumble: ?RumbleHook = null,
+    /// Optional: its light (a `pad_light` row).
+    pad_light: ?RumbleHook = null,
     /// Optional: a `Music` track started (the trace's `audio_play` row).
     music_started: ?MusicStarted = null,
     /// Optional: which input actions are down (`Shooter`, `Switch`).
@@ -440,6 +464,8 @@ pub const Context = struct {
     watch: ?event_bus.Watch = null,
     /// Optional: what `@key` in a `Label` means.
     strings: ?Strings = null,
+    /// Optional: the button `{action:jump}` in a `Label` shows.
+    prompts: ?@import("label.zig").Prompts = null,
     /// Optional: drive a `CharacterBody` (`PlayerController`). A hook rather
     /// than an import because the simulation belongs to the physics layer and
     /// the components tier must not depend on it; a session with no physics
@@ -755,13 +781,34 @@ fn perform(ctx: *Context, event: *const Event, row: *const Row) void {
         .toggle_screen => ctx.requestScreen(.toggle, screenTargetOf(ctx, event, row)),
         .quit_game => ctx.quit_requested = true,
         .rumble => if (ctx.rumble) |hook| hook.call(hook.ctx, ctx.world, event.source, row.getValue()),
+        .pad_light => if (ctx.pad_light) |hook| hook.call(hook.ctx, ctx.world, event.source, row.getValue()),
         .start_level => ctx.requestLevel(LevelRequest.init(.start, row.getTarget())),
         .complete_level => ctx.requestLevel(LevelRequest.init(.complete, "")),
         .leave_level => ctx.requestLevel(LevelRequest.init(.leave, "")),
         .host_game => ctx.net_request = NetRequest.init(.host, row.getTarget(), row.getValue()),
         .join_game => ctx.net_request = NetRequest.init(.join, row.getTarget(), row.getValue()),
         .leave_game => ctx.net_request = NetRequest.init(.leave, "", ""),
+        .enter_context, .leave_context => switchContext(ctx, event, row, row.do == .enter_context),
     }
+}
+
+/// An `enter_context` or `leave_context` row: the player the row names, else
+/// the one who came (the car's trigger knows who got in), else whose entity
+/// the row is on.
+fn switchContext(ctx: *Context, event: *const Event, row: *const Row, on: bool) void {
+    const world = ctx.gameWorld();
+    // A screen's widget is in its own world: its ids mean nothing in the game's.
+    const in_game = ctx.game == null;
+    const player: u8 = if (parseNumber(row.getValue())) |number| wanted: {
+        if (!(number >= 1 and number <= input_context.max_players)) {
+            log.warn("{s} {s}: \"{s}\" is not a player, 1 to {d}", .{ @tagName(row.do), row.getTarget(), row.getValue(), input_context.max_players });
+            return;
+        }
+        break :wanted @intFromFloat(number);
+    } else if (!in_game) 1 else (if (event.other != sparse_set.null_entity) input_context.slotOf(world, event.other) else null) orelse
+        input_context.slotOf(world, event.source) orelse 1;
+    const done = input_context.set(world, player, row.getTarget(), on, if (in_game) event.source else null) catch false;
+    if (!done) log.warn("{s} {s}: no room for it on player {d}'s InputContext, or no entity to put one on", .{ @tagName(row.do), row.getTarget(), player });
 }
 
 /// The screen a row means: its `target`, or - for a row ON a screen with no

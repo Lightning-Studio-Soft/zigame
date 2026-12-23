@@ -55,7 +55,7 @@ pub const Table = struct {
     /// The same without the checksums, for a chain that is in no file. Some of
     /// its largest levels may be gone.
     pub fn sizesOf(chain: *const Chain) Table {
-        const size = chain.whole();
+        const size = chain.largest();
         return .{ .width = size.width, .height = size.height, .count = @intCast(chain.built + chain.skipped), .coding = chain.coding };
     }
 
@@ -153,6 +153,17 @@ pub const Table = struct {
     /// Whether `bytes` are that level.
     pub fn holds(self: *const Table, level: usize, bytes: []const u8) bool {
         return bytes.len == self.bytesAt(level) and sumOf(bytes) == self.sums[level];
+    }
+
+    /// Whether `chain` is levels `first` up to `end` of a picture like this one,
+    /// each of its size: what a texture made from this table has room for.
+    pub fn describes(self: *const Table, chain: *const Chain, first: usize, end: usize) bool {
+        if (chain.coding != self.coding or chain.skipped != first or chain.built != end - first) return false;
+        for (chain.levels(), first..) |level, index| {
+            const size = self.sizeAt(index);
+            if (level.width != size.width or level.height != size.height or level.rgba.len != self.bytesAt(index)) return false;
+        }
+        return true;
     }
 };
 

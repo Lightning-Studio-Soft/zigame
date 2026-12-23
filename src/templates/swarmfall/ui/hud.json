@@ -208,7 +208,7 @@
       "parent": 0,
       "components": {
         "Text": {
-          "text": "WASD fly   Space build (100)   F fire",
+          "text": "{action:move_x,move_y} fly   {action:build} build (100)   {action:fire} fire",
           "text_size": 20,
           "color": "muted",
           "text_align": "right",

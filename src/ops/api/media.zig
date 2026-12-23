@@ -21,6 +21,20 @@ pub const DebugDraw = @import("../../debug_draw/toggles.zig").Toggles;
 /// One debug-draw layer, by name (the tools' enums are built from it).
 pub const DebugDrawLayer = @import("../../debug_draw/toggles.zig").Layer;
 
+/// A view of what a picture costs, in the picture's place: overdraw, lights,
+/// detail levels … (docs/RENDERING.md → "Views of what a picture costs").
+pub const DebugView = @import("../../debug_draw/views.zig").View;
+
+/// Their names as a JSON array, for the tools' schemas.
+pub const debug_view_names = blk: {
+    var names: []const u8 = "[";
+    for (@typeInfo(DebugView).@"enum".field_names, 0..) |name, index| names = names ++ (if (index == 0) "\"" else ",\"") ++ name ++ "\"";
+    break :blk names ++ "]";
+};
+
+/// What a drawn view says, in numbers and in words.
+pub const DebugViewSeen = @import("../../debug_draw/views.zig").Seen;
+
 /// `set_debug_draw`: `only` replaces the whole set first (null keeps what is
 /// on), then `show` switches layers on and `hide` switches them off.
 pub const DebugDrawRequest = struct {
@@ -54,11 +68,18 @@ pub const ScreenshotRequest = struct {
     /// colliders,triggers`). Null draws what the session has on — in the
     /// editor, what the person is looking at; in a fresh CLI session, nothing.
     debug_draw: ?DebugDraw = null,
+    /// A view of what the picture costs in its place, without the game's
+    /// screens over it (`zigame screenshot --view overdraw`). It is asked for
+    /// by name: one the editor shows is not in a picture that did not ask.
+    view: DebugView = .none,
+    /// Where what the view says goes, when somebody wants to read it.
+    seen: ?*DebugViewSeen = null,
 };
 
 /// A capture (docs/RENDERING.md → "Capture"): one frame at any size, full
 /// resolution and never scaled — or, with `replay`, a recording re-run in a
-/// second session at fixed steps and rendered frame by frame into `out/`
+/// second session at fixed steps and rendered frame by frame, at the project's
+/// own render scale, into `out/`
 /// (`frame_00001.png` …), the same digests the replay holds, and a video
 /// when ffmpeg is on PATH. The MCP tool takes stills only; the sequence is
 /// the person's command line (`zigame capture --replay`).
@@ -462,8 +483,9 @@ pub const AssetSummary = struct {
     path: []const u8,
     kind: AssetKind,
     bytes: u64,
-    /// Scenes and material files that name it. 0 means nothing points at this
-    /// file — the count `zigame asset rm` refuses on when it is not 0.
+    /// How often the project names it, for certain or maybe. 0 means nothing
+    /// points at this file — the count `zigame asset rm` refuses on when it is
+    /// not 0.
     used_by: u32,
     /// A `<file>.import.json` sits next to it.
     has_settings: bool,
@@ -477,6 +499,13 @@ pub const AssetSummary = struct {
     /// The engine made it (`make_sound`, `make_music`): a `<file>.recipe.json`
     /// sits beside it and `from` makes it again.
     made: bool = false,
+    /// Nothing names it for certain: a name that is put together as the game
+    /// runs fits it, a text has its name without its folder, or a file could
+    /// not be read.
+    may_be_used: bool = false,
+    /// The first place that names it, or may: "scripts/shop.lua:12". ""
+    /// when none does. Owned like `path`.
+    used_in: []const u8 = "",
 };
 
 /// Delete a file from `assets/`.

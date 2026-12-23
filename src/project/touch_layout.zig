@@ -177,12 +177,15 @@ pub fn fromManifestJson(allocator: Allocator, text: []const u8, map: *const Acti
 /// the left stick when a game action reads it (else the d-pad, else the keys
 /// of actions called left/right/up/down, else the left stick the menus read);
 /// every other digital action that a control can press, in the map's order,
-/// as a button — a menu one (start, back, Escape) in the top row.
+/// as a button — a menu one (start, back, Escape) in the top row. What is no
+/// control of the player's (`input.controls`) gets none.
 pub fn derive(map: *const ActionMap) Layout {
     var layout: Layout = .{};
     layout.stick = defaultStick(map, &layout.stick_keys);
     for (map.slice()) |*action| {
         if (action.kind != .digital or isUiAction(action)) continue;
+        // The menus' own are always there: `pause` has its button.
+        if (!action.player and !action_map.isMenuAction(action.getName())) continue;
         if (isMovement(action)) continue;
         const send = sendFor(action) orelse continue;
         const button: Button = .{ .action = Name.init(action.getName(), 32), .label = labelFor(action.getName()), .send = send };
@@ -201,19 +204,19 @@ pub fn derive(map: *const ActionMap) Layout {
 
 /// **What a control pressing `action` sends**: its first gamepad button, else
 /// its first trigger, else its first key — the positive end of an axis
-/// action. Null when it is bound only to the mouse or a stick, which no touch
-/// button can press.
+/// action. Null when it is bound only to the mouse, a stick or a chord, which
+/// no touch button can press.
 pub fn sendFor(action: *const Action) ?Send {
     for (action.slice()) |*binding| {
-        if (binding.source == .button and binding.sign > 0 and action_map.isKnownButton(binding.getName()))
+        if (binding.source == .button and binding.sign > 0 and !binding.isChord() and action_map.isKnownButton(binding.getName()))
             return .{ .button = Name.init(binding.getName(), 32) };
     }
     for (action.slice()) |*binding| {
-        if (binding.source == .axis and binding.sign > 0 and isTrigger(binding.getName()))
+        if (binding.source == .axis and binding.sign > 0 and !binding.isChord() and isTrigger(binding.getName()))
             return .{ .trigger = Name.init(binding.getName(), 32) };
     }
     for (action.slice()) |*binding| {
-        if (binding.source == .key and binding.sign > 0 and binding.name_len > 0)
+        if (binding.source == .key and binding.sign > 0 and !binding.isChord() and binding.name_len > 0)
             return .{ .key = Name.init(binding.getName(), 32) };
     }
     return null;
@@ -449,7 +452,7 @@ fn defaultStick(map: *const ActionMap, keys: *[directions.len]Name) Stick {
     var dpad = false;
     var right = false;
     for (map.slice()) |*action| {
-        if (isUiAction(action)) continue;
+        if (isUiAction(action) or !action.player) continue;
         for (action.slice()) |*binding| {
             const name = binding.getName();
             switch (binding.source) {
@@ -470,8 +473,9 @@ fn defaultStick(map: *const ActionMap, keys: *[directions.len]Name) Stick {
     var found: usize = 0;
     for (directions, 0..) |direction, index| {
         const action = map.find(direction) orelse continue;
+        if (!action.player) continue;
         for (action.slice()) |*binding| {
-            if (binding.source != .key or binding.sign < 0 or binding.name_len == 0) continue;
+            if (binding.source != .key or binding.sign < 0 or binding.name_len == 0 or binding.isChord()) continue;
             keys[index] = Name.init(binding.getName(), 32);
             found += 1;
             break;

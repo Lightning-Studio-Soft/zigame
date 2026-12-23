@@ -3,12 +3,16 @@
 //! GPU, no window — so it runs in the fast `zig build test`.
 const std = @import("std");
 const bundle = @import("bundle.zig");
+const out_folder = @import("out_folder.zig");
 const launch = @import("launch.zig");
 const name_mod = @import("name.zig");
 const archive = @import("archive.zig");
 const single_file = @import("single_file.zig");
 const notices = @import("notices.zig");
+const runtimes = @import("runtimes.zig");
+const web_archive = @import("web_archive.zig");
 const project_mod = @import("../project/project.zig");
+const behaviour = @import("../project/behaviour.zig");
 
 const testing = std.testing;
 const io = std.testing.io;
@@ -276,6 +280,75 @@ test "the bundle carries the game and leaves the workshop behind" {
     try expect(!config.value.fullscreen);
 }
 
+test "a bundle leaves the players' saves a project is checked against behind" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("Played");
+    defer allocator.free(project_dir);
+    try writeInto(project_dir, &.{ "tests", "saves", "one-player.json" }, "{\"zigame_save\":1}");
+    try writeInto(project_dir, &.{ "tests", "title.lua" }, "test('it starts', function() end)\n");
+    // A folder of that name anywhere else is the game's own.
+    try writeInto(project_dir, &.{ "assets", "saves", "first-level.json" }, "{}");
+    try writeInto(project_dir, &.{ "assets", "tests", "saves", "deeper.json" }, "{}");
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    var report = bundle.Report{};
+    defer report.deinit(allocator);
+    var result = try bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+    }, &report);
+    defer result.deinit();
+    try expect(!has(result.root, &.{ "game", "tests", "saves" }));
+    try expect(has(result.root, &.{ "game", "tests", "title.lua" }));
+    try expect(has(result.root, &.{ "game", "assets", "saves", "first-level.json" }));
+    try expect(has(result.root, &.{ "game", "assets", "tests", "saves", "deeper.json" }));
+}
+
+test "an exported game behaves as its project does, on the desktop and in a browser" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("Finished");
+    defer allocator.free(project_dir);
+    var project = try project_mod.Project.open(allocator, project_dir);
+    defer project.deinit();
+    try project.setManifestKey(allocator, "engine", "\"1.0.0\"");
+    try project.setManifestKey(allocator, behaviour.key, "{\"saves_follow_origin\":true}");
+    const wanted: behaviour.Set = .{
+        .strict_save_keys = false,
+        .keep_new_variables = false,
+        .online_menus = false,
+        .hear_script_variables = false,
+        .slow_motion_in_window = false,
+        .scenes_follow_origin = false,
+        .even_mouse_look = false,
+    };
+    try expectEqual(wanted, behaviour.of(project.manifest()));
+
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    var result = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, null);
+    defer result.deinit();
+    const game = try joinPath(&.{ result.root, "game" });
+    defer allocator.free(game);
+    var exported = try project_mod.Project.open(allocator, game);
+    defer exported.deinit();
+    try expectEqual(wanted, behaviour.of(exported.manifest()));
+
+    // The browser's game reads the same file out of `game.tar`.
+    const tar = try sandbox.sub("game.tar");
+    defer allocator.free(tar);
+    _ = try web_archive.write(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .launch_json = "{}", .out_path = tar, .exclude = &.{} });
+    const packed_bytes = try std.Io.Dir.cwd().readFileAlloc(io, tar, allocator, .limited(64 << 20));
+    defer allocator.free(packed_bytes);
+    const said = try project.readFile(allocator, "project.json", 1 << 20);
+    defer allocator.free(said);
+    try expect(std.mem.indexOf(u8, packed_bytes, said) != null);
+}
+
 test "a bundle leaves the art's .blend sources and any signing certificate behind" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
@@ -295,6 +368,30 @@ test "a bundle leaves the art's .blend sources and any signing certificate behin
     }
     try expect(has(result.root, &.{ "game", "art", "hero.png" }));
     try expect(has(result.root, &.{ "game", "art", "hero.blends" }));
+}
+
+test "a bundle leaves behind what a recording's frames took, which names the machine it was played on" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("Recorded");
+    defer allocator.free(project_dir);
+    try writeInto(project_dir, &.{ "replays", "bug.replay" }, "what was pressed");
+    try writeInto(project_dir, &.{ "replays", "bug.replay.perf.json" }, "{\"machine\":{\"gpu\":\"A Card\"}}");
+    try writeInto(project_dir, &.{"slow.replay.perf.json"}, "{}");
+    // The game's own table: older games may have one by that name.
+    try writeInto(project_dir, &.{ "data", "engine.perf.json" }, "{}");
+    try writeInto(project_dir, &.{ "assets", "perf.json" }, "{}");
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    var report = bundle.Report{};
+    defer report.deinit(allocator);
+    var result = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, &report);
+    defer result.deinit();
+    try expect(!has(result.root, &.{ "game", "replays", "bug.replay.perf.json" }));
+    try expect(!has(result.root, &.{ "game", "slow.replay.perf.json" }));
+    try expect(has(result.root, &.{ "game", "data", "engine.perf.json" }));
+    try expect(has(result.root, &.{ "game", "replays", "bug.replay" }));
+    try expect(has(result.root, &.{ "game", "assets", "perf.json" }));
 }
 
 test "a bundle carries CREDITS.md beside its executable, written from credits.json" {
@@ -468,6 +565,65 @@ test "on a disk that ignores case, a project and an output named in another case
     try expect(!has(result.root, &.{ "game", "Builds", "Case Game" }));
 }
 
+test "a build that stops halfway leaves nothing behind, and the next one goes through" {
+    // A folder without a launch file is somebody's documents to a build, which
+    // then refuses it: a build that failed halfway (a full disk, a file it may
+    // not read) blocked every later one until its remains were deleted by hand.
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("My Game");
+    defer allocator.free(project_dir);
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    // Folders deeper than a bundle takes: found while the project is copied.
+    var deep: std.ArrayList(u8) = .empty;
+    defer deep.deinit(allocator);
+    try deep.print(allocator, "{s}/assets", .{project_dir});
+    for (0..bundle.max_depth) |_| try deep.appendSlice(allocator, "/deep");
+    try std.Io.Dir.cwd().createDirPath(io, deep.items);
+
+    const options: bundle.Options = .{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+    };
+    try expectError(bundle.Error.TooDeep, bundle.build(options, null));
+    try expect(!has(project_dir, &.{ "dist", "My Game" }));
+
+    const first_level = try joinPath(&.{ project_dir, "assets", "deep" });
+    defer allocator.free(first_level);
+    try std.Io.Dir.cwd().deleteTree(io, first_level);
+    var result = try bundle.build(options, null);
+    defer result.deinit();
+    try expect(has(result.root, &.{ "game", "scenes", "main.json" }));
+}
+
+test "a build that was killed halfway does not block the next one" {
+    // Nothing tidies up after a process that is ended from outside: the folder
+    // itself says whose it is from the first moment on.
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("My Game");
+    defer allocator.free(project_dir);
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    try writeInto(project_dir, &.{ "dist", "My Game", out_folder.unfinished_name }, "");
+    try writeInto(project_dir, &.{ "dist", "My Game", "game", "scenes", "half.json" }, "{");
+
+    var result = try bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+    }, null);
+    defer result.deinit();
+    try expect(!has(result.root, &.{ "game", "scenes", "half.json" }));
+    try expect(!has(result.root, &.{out_folder.unfinished_name}));
+}
+
 test "a folder that is not a previous bundle is never emptied" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
@@ -568,6 +724,51 @@ test "a name that sanitises to nothing is refused with EmptyName" {
         .executable = executable,
         .customize_windows_executable = false,
     }, null));
+}
+
+test "a launcher that would have the name of the folder beside it is refused before anything is written" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("game");
+    defer allocator.free(project_dir);
+    const out_dir = try sandbox.sub("out");
+    defer allocator.free(out_dir);
+    const launcher = try sandbox.sub("zigame");
+    defer allocator.free(launcher);
+
+    // The two names are one on the machine that builds, too.
+    const one_name = switch (@import("builtin").os.tag) {
+        .macos, .windows => true,
+        else => false,
+    };
+    const Case = struct { name: []const u8, starts: []const u8, target: runtimes.Target, refused: bool };
+    for ([_]Case{
+        .{ .name = "game", .starts = "\x7fELF", .target = .linux_x86_64, .refused = true },
+        .{ .name = "Game", .starts = "\x7fELF", .target = .linux_x86_64, .refused = one_name },
+        .{ .name = "Game", .starts = "\xcf\xfa\xed\xfe", .target = .macos_aarch64, .refused = true },
+    }) |case| {
+        errdefer std.debug.print("{s} for {t}\n", .{ case.name, case.target });
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = launcher, .data = case.starts });
+        const built = bundle.build(.{
+            .allocator = allocator,
+            .io = io,
+            .project_dir = project_dir,
+            .out_dir = out_dir,
+            .name = case.name,
+            .executable = launcher,
+            .target = case.target,
+            .customize_windows_executable = false,
+        }, null);
+        if (case.refused) {
+            try expectError(bundle.Error.NameOfGameDir, built);
+            try expect(!has(out_dir, &.{case.name}));
+        } else {
+            var result = try built;
+            defer result.deinit();
+            try expect(has(result.root, &.{case.name}));
+        }
+        std.Io.Dir.cwd().deleteTree(io, out_dir) catch {};
+    }
 }
 
 test "window settings in project.json reach the launch file" {

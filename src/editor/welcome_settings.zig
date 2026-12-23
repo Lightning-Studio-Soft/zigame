@@ -1,6 +1,8 @@
 //! **Settings on the welcome screen**: the same sheet the editor has
 //! (`settings_sheet.zig`), over the first screen, with the pages that need no
 //! project. The gear in the title bar and `Ctrl+,` open and close it.
+//! And "What zigame can do" (`features_sheet.zig`) in the same place, to read:
+//! its buttons need a project. One of the two is up at a time.
 //!
 //! The first screen is drawn between `begin` and `end` while the sheet is up,
 //! so it is what the sheet and its scrim blur.
@@ -15,12 +17,14 @@ const glass_capture = @import("glass_capture.zig");
 const update_notice = @import("update_notice.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 const settings_sheet = @import("settings_sheet.zig");
+const features_sheet = @import("features_sheet.zig");
 const preview_sheets = @import("preview_sheets.zig");
 const sheetRect = @import("preview_pane.zig").sheetRect;
 
 /// The welcome screen's Settings.
 pub const Settings = struct {
     sheet: settings_sheet.SettingsSheet = .{},
+    features: features_sheet.FeaturesSheet = .{},
     /// The person's `editor.json`, the frame loop's until a project opens.
     /// Null in a test or a dump: the controls move a copy nothing saves.
     store: ?*settings.Store = null,
@@ -38,11 +42,25 @@ pub const Settings = struct {
     }
 
     pub fn toggle(self: *Settings, allocator: std.mem.Allocator) void {
-        if (self.sheet.open) self.close() else self.sheet.show(null, allocator);
+        if (self.sheet.open) return self.close();
+        self.close();
+        self.sheet.show(null, allocator);
+    }
+
+    /// Open "What zigame can do".
+    pub fn showFeatures(self: *Settings) void {
+        self.close();
+        self.features.show("", null);
+    }
+
+    /// Whether one of the two is up.
+    pub fn isOpen(self: *const Settings) bool {
+        return self.sheet.open or self.features.open;
     }
 
     fn close(self: *Settings) void {
         self.sheet.open = false;
+        self.features.open = false;
     }
 
     /// The `Ctrl+,` of this frame, taken before a widget draws: a focused
@@ -62,7 +80,8 @@ pub const Settings = struct {
     /// Before the first screen draws in `area`. `witness` says what it shows:
     /// a change captures the blur again.
     pub fn begin(self: *Settings, area: dvui.Rect, witness: u64) Frame {
-        const shown = motion.present("welcome_settings", self.sheet.open, .sheet) != null;
+        const settings_shown = motion.present("welcome_settings", self.sheet.open, .sheet) != null;
+        const shown = motion.present("welcome_features", self.features.open, .sheet) != null or settings_shown;
         var plan = ds.glassScene(@src()).witness(witness +% self.revision);
         if (shown and theme_dvui.backdropCapture()) plan = plan.rect(area);
         return .{ .glass = glass_capture.begin(plan), .area = area };
@@ -72,7 +91,13 @@ pub const Settings = struct {
     pub fn end(self: *Settings, frame: Frame, allocator: std.mem.Allocator, io: std.Io) void {
         defer frame.glass.end();
         const scene = frame.glass.handle;
-        _ = ds.scrim(@src()).rect(frame.area).scene(scene).open(self.sheet.open).tag(preview_sheets.scrim_tag).draw();
+        _ = ds.scrim(@src()).rect(frame.area).scene(scene).open(self.isOpen()).tag(preview_sheets.scrim_tag).draw();
+        if (motion.present("welcome_features", self.features.open, .sheet)) |presence| {
+            const fade = ds.appear(presence);
+            defer fade.end();
+            const rect = sheetRect(fade.lift(frame.area), features_sheet.sheet_width, features_sheet.sheet_height);
+            if (self.features.draw(.{ .has_project = false, .scene = scene, .rect = rect }) == .close) self.close();
+        }
         const presence = motion.present("welcome_settings", self.sheet.open, .sheet) orelse return;
         const fade = ds.appear(presence);
         defer fade.end();

@@ -8,6 +8,7 @@ const std = @import("std");
 const zm = @import("zmath");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const support = @import("render_test_support.zig");
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/world.zig").Entity;
@@ -187,6 +188,30 @@ test "a probe reflects a wall the right way up" {
         try std.testing.expect(pair[0][0] > pair[0][1] + 60);
         try std.testing.expect(pair[1][1] > pair[1][0] + 60);
     }
+}
+
+test "a probe one of whose pictures a GPU error drops is captured again" {
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    const device = try headless.sharedDevice();
+    var world = World.init(allocator);
+    defer world.deinit();
+    _ = try room(&world);
+    _ = try addProbe(&world);
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    var view = camera;
+    // The first thing a frame submits is what the probe sees on its first side.
+    gpu_errors.report("validation", "one a test makes");
+    allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, view.camera(), width, height, 0, null));
+    try std.testing.expectEqual(@as(u32, 1), gpu_errors.droppedSubmits());
+    const after = try headless.renderToPixels(allocator, &renderer, device.instance, &world, view.camera(), width, height, 0, null);
+    defer allocator.free(after);
+    try expectRoomReflected(read(after));
+    // Once was enough.
+    allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, view.camera(), width, height, 0, null));
+    try std.testing.expectEqual(@as(u32, 2), renderer.probe_captures_total);
 }
 
 test "a probe is captured once, again when it moves, and every frame only when realtime" {

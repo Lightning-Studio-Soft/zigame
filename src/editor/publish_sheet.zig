@@ -53,6 +53,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const reveal_mod = @import("reveal.zig");
+const feature_door = @import("feature_door.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const drawer = @import("inspect_drawer.zig");
 const api = @import("../ops/api.zig");
@@ -70,6 +71,8 @@ const Target = publish_settings.Target;
 
 /// The tag the sheet's panel carries.
 pub const sheet_tag = "publish-sheet";
+/// What scrolls: the form, and in a short sheet the buttons too.
+pub const form_tag = "publish.form";
 pub const close_tag = "publish.close";
 pub const version_tag = "publish.version";
 pub const changelog_tag = "publish.changelog";
@@ -123,6 +126,9 @@ pub fn targetTag(target: Target) []const u8 {
         inline else => |known| "publish.target." ++ @tagName(known),
     };
 }
+
+/// The Web tick, which the tour points at.
+pub const web_target_tag = targetTag(.web);
 
 /// One tag per bump button.
 pub fn bumpTag(bump: api.PublishBump) []const u8 {
@@ -258,6 +264,8 @@ pub const PublishSheet = struct {
     connect_buffer: [640]u8 = undefined,
     connect_len: usize = 0,
     connect_ok: bool = false,
+    /// This frame's sheet is too narrow for a row's words beside its button.
+    narrow: bool = false,
 
     /// Open the sheet, preselecting the bump the plan suggests. A login or
     /// an upload started before a close is picked up where it is.
@@ -267,6 +275,8 @@ pub const PublishSheet = struct {
         self.problem_len = 0;
         if (self.login == null) self.connect_len = 0;
         self.dropUpload();
+        // What it built the last time is no news now.
+        self.dropReport();
         self.bump = .none;
         self.refresh(session, allocator);
         const suggested = if (self.plan) |plan| plan.suggested_bump else .none;
@@ -296,10 +306,14 @@ pub const PublishSheet = struct {
     fn forget(self: *PublishSheet) void {
         if (self.plan) |*plan| plan.deinit();
         self.plan = null;
-        if (self.report) |*report| report.deinit();
-        self.report = null;
+        self.dropReport();
         self.dropUpload();
         self.icon_png = null;
+    }
+
+    fn dropReport(self: *PublishSheet) void {
+        if (self.report) |*report| report.deinit();
+        self.report = null;
     }
 
     /// Free everything, the icon pictures too (the preview's `deinit`). A
@@ -495,8 +509,7 @@ pub const PublishSheet = struct {
     /// The build, run at the top of the frame after the click.
     fn runBuild(self: *PublishSheet, session: *Session, allocator: Allocator) Outcome {
         self.phase = .idle;
-        if (self.report) |*old| old.deinit();
-        self.report = null;
+        self.dropReport();
         self.dropUpload();
         const built = session.ops().publish(allocator, .{ .bump = self.bump }) catch |err| {
             const words = session.publish_failure.text();
@@ -807,10 +820,13 @@ pub const PublishSheet = struct {
             if (ds.iconButton(@src(), "close_publish", ds.icons.x).tag(close_tag).variant(.ghost).size(.sm).draw()) return .close;
         }
 
+        self.narrow = sheet_rect.w < wide_sheet;
+        const short = sheet_rect.h < @as(f32, if (self.narrow) narrow_tall_sheet else tall_sheet);
         {
             var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .expand = .both,
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = 25 },
+                .tag = form_tag,
             });
             defer viewport.deinit();
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
@@ -824,6 +840,10 @@ pub const PublishSheet = struct {
                 const asked = self.drawForm(session, allocator, plan);
                 if (asked != .none) outcome = asked;
             }
+            if (short) {
+                const asked = self.drawActions(session, allocator);
+                if (asked != .none) outcome = asked;
+            }
             if (self.report != null) self.drawArtefacts();
             {
                 const asked = self.drawSlots(session, allocator);
@@ -831,8 +851,19 @@ pub const PublishSheet = struct {
             }
         }
 
-        var bottom = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
-        defer bottom.deinit();
+        if (!short) {
+            const asked = self.drawActions(session, allocator);
+            if (asked != .none) outcome = asked;
+        }
+        return outcome;
+    }
+
+    /// Build and itch.io, each button with what it does or did.
+    fn drawActions(self: *PublishSheet, session: *Session, allocator: Allocator) Outcome {
+        const theme = ds.tokens.current;
+        var outcome: Outcome = .none;
+        var actions = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
+        defer actions.deinit();
         {
             const asked = self.drawBuildRow(session, allocator);
             if (asked != .none) outcome = asked;
@@ -856,9 +887,8 @@ pub const PublishSheet = struct {
         // more than the 640 px sheet had and lost their last letters
         // (`publish_sheet_tests.zig`).
         {
-            var row = formRow(@src(), 0);
+            const row = formRow(@src(), 0, "Version", self.narrow);
             defer row.deinit();
-            rowLabel(@src(), "Version", 0);
             var version_buffer: [160]u8 = undefined;
             const version_text = std.fmt.bufPrint(&version_buffer, "{s} → {s}", .{ plan.current_version, plan.version }) catch plan.version;
             dvui.labelNoFmt(@src(), version_text, .{}, .{
@@ -869,20 +899,27 @@ pub const PublishSheet = struct {
                 .min_size_content = .{ .w = layout.snap(version_column), .h = 0 },
             });
         }
-        {
-            var row = formRow(@src(), 6);
+        const choices = [_]struct { bump: api.PublishBump, word: []const u8, version: []const u8 }{
+            .{ .bump = .none, .word = "Keep", .version = plan.current_version },
+            .{ .bump = .patch, .word = "Patch", .version = plan.next_patch },
+            .{ .bump = .minor, .word = "Minor", .version = plan.next_minor },
+            .{ .bump = .major, .word = "Major", .version = plan.next_major },
+        };
+        const abreast: usize = if (self.narrow) 2 else choices.len;
+        var from: usize = 0;
+        while (from < choices.len) : (from += abreast) {
+            const row = formRow(@src(), 200 + from, "", self.narrow);
             defer row.deinit();
-            rowLabel(@src(), "", 6);
-            const choices = [_]struct { bump: api.PublishBump, word: []const u8, version: []const u8 }{
-                .{ .bump = .none, .word = "Keep", .version = plan.current_version },
-                .{ .bump = .patch, .word = "Patch", .version = plan.next_patch },
-                .{ .bump = .minor, .word = "Minor", .version = plan.next_minor },
-                .{ .bump = .major, .word = "Major", .version = plan.next_major },
-            };
-            for (choices, 0..) |choice, index| {
+            for (choices[from..][0..abreast], from..) |choice, index| {
                 var label_buffer: [80]u8 = undefined;
                 const label = std.fmt.bufPrint(&label_buffer, "{s} {s}", .{ choice.word, choice.version }) catch choice.word;
                 const selected = self.bump == choice.bump;
+                const first: ?*dvui.BoxWidget = if (self.narrow and index == from) dvui.box(@src(), .{}, .{
+                    .id_extra = index,
+                    .gravity_y = 0.5,
+                    .min_size_content = .{ .w = layout.snap(pair_column), .h = 0 },
+                }) else null;
+                defer if (first) |box| box.deinit();
                 if (layout.button(@src(), label, if (selected) .filled else .ghost).idExtra(index).tag(bumpTag(choice.bump)).gravityY(0.5).draw()) {
                     self.selectBump(session, allocator, choice.bump);
                     // ⚠ `refresh` freed the plan every `choices` label was read
@@ -894,18 +931,23 @@ pub const PublishSheet = struct {
         }
 
         // Targets: one toggle each, and what stops a toggle's target.
-        {
-            var row = formRow(@src(), 1);
+        // Two to a line in a narrow sheet, or the last one is out of reach.
+        const across: usize = if (self.narrow) 2 else publish_settings.all_targets.len;
+        var line_start: usize = 0;
+        while (line_start < publish_settings.all_targets.len) : (line_start += across) {
+            const row = formRow(@src(), 100 + line_start, if (line_start == 0) "Targets" else "", self.narrow);
             defer row.deinit();
-            rowLabel(@src(), "Targets", 1);
-            for (publish_settings.all_targets, 0..) |target, index| {
+            const line_end = @min(line_start + across, publish_settings.all_targets.len);
+            for (publish_settings.all_targets[line_start..line_end], line_start..) |target, index| {
                 var on = self.targetOn(target);
                 var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
                     .id_extra = index,
                     .gravity_y = 0.5,
+                    .min_size_content = .{ .w = if (self.narrow and index == line_start) layout.snap(pair_column) else 0, .h = 0 },
                     .tag = targetTag(target),
                 });
                 const toggled = ds.checkbox(@src(), &on).size(.sm).idExtra(index).label(target.label()).draw();
+                feature_door.bringIn(targetTag(target), cell.data().borderRectScale());
                 cell.deinit();
                 if (toggled) {
                     // `toggleTarget` calls `refresh`, which frees the old plan
@@ -935,9 +977,8 @@ pub const PublishSheet = struct {
 
         // The icon, as the build will carry it.
         {
-            var row = formRow(@src(), 2);
+            const row = formRow(@src(), 2, "Icon", self.narrow);
             defer row.deinit();
-            rowLabel(@src(), "Icon", 2);
             {
                 var plate = dvui.box(@src(), .{}, .{
                     .min_size_content = .{ .w = icon_size, .h = icon_size },
@@ -967,13 +1008,13 @@ pub const PublishSheet = struct {
 
         // The itch.io page.
         {
-            var row = formRow(@src(), 3);
+            const row = formRow(@src(), 3, "itch.io", self.narrow);
             defer row.deinit();
-            rowLabel(@src(), "itch.io", 3);
             var saved = false;
             {
                 var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = itch_field_tag });
                 defer cell.deinit();
+                feature_door.bringIn(itch_field_tag, cell.data().borderRectScale());
                 const field = drawer.textFieldEx(@src(), 0xf40, &self.itch_buffer, .{
                     .fill_cell = true,
                     .placeholder = "user/game",
@@ -990,9 +1031,8 @@ pub const PublishSheet = struct {
 
         // Updates: where they will be served from.
         {
-            var row = formRow(@src(), 4);
+            const row = formRow(@src(), 4, "Updates", self.narrow);
             defer row.deinit();
-            rowLabel(@src(), "Updates", 4);
             var update_buffer: [600]u8 = undefined;
             const update_text = if (plan.update_url.len == 0)
                 "None: installed copies never check (set publish.update_url to ship updates)."
@@ -1084,12 +1124,15 @@ pub const PublishSheet = struct {
         const theme = ds.tokens.current;
         var outcome: Outcome = .none;
         {
-            var row = formRow(@src(), 5);
+            var row = actionRow(@src(), 5, self.narrow);
             defer row.deinit();
-            rowLabel(@src(), "GitHub", 5);
-            if (layout.button(@src(), "Publish from GitHub", .ghost).tag(github_tag).disabled(self.phase != .idle).gravityY(0.5).draw()) {
+            // A narrow sheet has no room for it, and the button says it too.
+            if (!self.narrow) rowLabel(@src(), "GitHub", 5, false);
+            if (layout.button(@src(), "Publish from GitHub", .ghost).tag(github_tag).disabled(self.phase != .idle).gravityY(if (self.narrow) 0 else 0.5).draw()) {
                 outcome = self.writeWorkflow(session, allocator);
             }
+            const under = wordsUnder(@src(), self.narrow);
+            defer if (under) |words| words.deinit();
             if (self.github_len > 0) {
                 wrapped(@src(), 0, self.githubText(), if (self.github_ok) theme_dvui.onGlass(.weak) else theme.destructive, github_result_tag);
             } else {
@@ -1163,21 +1206,24 @@ pub const PublishSheet = struct {
         _ = allocator;
         const theme = ds.tokens.current;
         var outcome: Outcome = .none;
-        var row = actionRow(@src(), 0);
+        var row = actionRow(@src(), 0, self.narrow);
         defer row.deinit();
         const version = if (self.plan) |plan| plan.version else "";
         var label_buffer: [80]u8 = undefined;
         const label = std.fmt.bufPrint(&label_buffer, "Build {s}", .{version}) catch "Build";
         const busy = self.phase != .idle;
         {
-            var cell = actionCell(@src(), 0);
+            var cell = actionCell(@src(), 0, self.narrow);
             defer cell.deinit();
+            feature_door.bringIn(build_tag, cell.data().borderRectScale());
             if (layout.button(@src(), label, .filled).tag(build_tag).disabled(busy or self.plan == null).expand(.horizontal).gravityY(0.5).draw()) {
                 self.phase = .build_requested;
                 self.problem_len = 0;
                 outcome = .building;
             }
         }
+        const under = wordsUnder(@src(), self.narrow);
+        defer if (under) |words| words.deinit();
         if (self.phase == .build_requested) {
             var progress_buffer: [160]u8 = undefined;
             const text = std.fmt.bufPrint(&progress_buffer, "Building {s}: the version, the changelog, a checkpoint, every target…", .{version}) catch "Building…";
@@ -1201,12 +1247,12 @@ pub const PublishSheet = struct {
     fn drawItchRow(self: *PublishSheet, session: *Session, allocator: Allocator) Outcome {
         if (self.offersConnect()) return self.drawConnectRow(session, allocator);
         const theme = ds.tokens.current;
-        var row = actionRow(@src(), 1);
+        var row = actionRow(@src(), 1, self.narrow);
         defer row.deinit();
         const missing = self.uploadProblemText();
         const ready = missing.len == 0 and self.phase == .idle;
         {
-            var cell = actionCell(@src(), 1);
+            var cell = actionCell(@src(), 1, self.narrow);
             defer cell.deinit();
             if (layout.button(@src(), "Upload to itch.io", .outlined).tag(upload_tag).disabled(!ready).expand(.horizontal).gravityY(0.5).draw() and ready) {
                 self.phase = .upload_requested;
@@ -1214,6 +1260,8 @@ pub const PublishSheet = struct {
                 self.connect_len = 0;
             }
         }
+        const under = wordsUnder(@src(), self.narrow);
+        defer if (under) |words| words.deinit();
         if (self.phase == .upload_requested or self.phase == .uploading) {
             var progress_buffer: [240]u8 = undefined;
             wrapped(@src(), 0, self.uploadProgressText(&progress_buffer), theme.accent, progress_tag);
@@ -1245,11 +1293,11 @@ pub const PublishSheet = struct {
     fn drawConnectRow(self: *PublishSheet, session: *Session, allocator: Allocator) Outcome {
         const theme = ds.tokens.current;
         var outcome: Outcome = .none;
-        var row = actionRow(@src(), 2);
+        var row = actionRow(@src(), 2, self.narrow);
         defer row.deinit();
         const waiting = self.login != null and !self.login_ended;
         {
-            var cell = actionCell(@src(), 2);
+            var cell = actionCell(@src(), 2, self.narrow);
             defer cell.deinit();
             const busy = self.phase == .install_requested or self.phase == .build_requested or self.phase == .upload_requested or self.phase == .uploading;
             const label = if (waiting) "Cancel login" else "Connect itch.io";
@@ -1257,6 +1305,8 @@ pub const PublishSheet = struct {
                 outcome = self.clickConnect(session, allocator);
             }
         }
+        const under = wordsUnder(@src(), self.narrow);
+        defer if (under) |words| words.deinit();
         if (self.phase == .install_requested) {
             wrapped(@src(), 0, "Installing butler from itch.io (broth.itch.zone), then checking whose it is…", theme.accent, progress_tag);
         } else if (waiting) {
@@ -1426,26 +1476,47 @@ pub const IconCache = struct {
     }
 };
 
-/// A form row: the label column, then its values.
-fn formRow(src: std.builtin.SourceLocation, id_extra: usize) *dvui.BoxWidget {
-    const theme = ds.tokens.current;
-    return dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
+/// **A row of the form**: its label in a column at the left, and the box its
+/// values go in. A narrow sheet has no room for that column (the last target
+/// and Save were cut off), so there the label stands over the values.
+const FormRow = struct {
+    stack: ?*dvui.BoxWidget,
+    values: *dvui.BoxWidget,
+
+    fn deinit(self: FormRow) void {
+        self.values.deinit();
+        if (self.stack) |stack| stack.deinit();
+    }
+};
+
+/// One more row; no `label` goes on with the one above it.
+fn formRow(src: std.builtin.SourceLocation, id_extra: usize, label: []const u8, narrow: bool) FormRow {
+    const over = narrow and label.len > 0;
+    const stack: ?*dvui.BoxWidget = if (over) dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = id_extra, .expand = .horizontal }) else null;
+    if (over) rowLabel(@src(), label, id_extra, true);
+    const values = dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(ds.tokens.current.space_sm) }, .{
         .id_extra = id_extra,
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = layout.control_height },
     });
+    if (!narrow) rowLabel(@src(), label, id_extra, false);
+    return .{ .stack = stack, .values = values };
 }
 
-/// The label column every form row starts with, one width for all of them.
-fn rowLabel(src: std.builtin.SourceLocation, text: []const u8, id_extra: usize) void {
+/// A row's label: in the column every row starts with, one width for all of
+/// them, or `over` its values.
+fn rowLabel(src: std.builtin.SourceLocation, text: []const u8, id_extra: usize, over: bool) void {
     const theme = ds.tokens.current;
+    const column = layout.snap(label_column);
     dvui.labelNoFmt(src, text, .{}, .{
         .id_extra = id_extra,
         .font = ds.font(theme.font_size_md),
         .color_text = .{ .color = theme_dvui.onGlass(.muted) },
-        .gravity_y = 0.5,
-        .min_size_content = .{ .w = layout.snap(label_column), .h = 0 },
-        .max_size_content = .{ .w = layout.snap(label_column), .h = dvui.max_float_safe },
+        // In a list, 0: dvui lays a child that is centred in its box's own
+        // direction over the next one (`noteLine`).
+        .gravity_y = if (over) 0 else 0.5,
+        .min_size_content = .{ .w = if (over) 0 else column, .h = 0 },
+        .max_size_content = .{ .w = if (over) dvui.max_float_safe else column, .h = dvui.max_float_safe },
     });
 }
 
@@ -1471,38 +1542,40 @@ fn wrapped(src: std.builtin.SourceLocation, id_extra: usize, text: []const u8, c
 /// `wrapped` / `noteLine` in any face, with its vertical gravity: 0.5 centres
 /// it in a row, 0 packs it in a list.
 fn wrappedFont(src: std.builtin.SourceLocation, id_extra: usize, text: []const u8, color: dvui.Color, font: dvui.Font, gravity_y: f32, tag: ?[]const u8) void {
-    // dvui's own text-layout padding, which is a label's: the words start on
-    // the same text column as every label and heading of the sheet.
-    var words = dvui.textLayout(src, .{ .break_lines = true }, .{
+    // A label's padding: the words start on the same text column as every
+    // label and heading of the sheet.
+    theme_dvui.wordsAndPaths(src, text, .{
         .id_extra = id_extra,
-        .expand = .horizontal,
-        .background = false,
-        .margin = dvui.Rect.all(0),
         .font = font,
         .color_text = .{ .color = color },
         .gravity_y = gravity_y,
         .tag = tag,
     });
-    defer words.deinit();
-    words.addText(text, .{});
 }
 
-/// A row of the bottom box: a button in `actionCell`, then what it says.
-fn actionRow(src: std.builtin.SourceLocation, id_extra: usize) *dvui.BoxWidget {
+/// A button in `actionCell`, then what it says: beside it, or `under` it.
+fn actionRow(src: std.builtin.SourceLocation, id_extra: usize, under: bool) *dvui.BoxWidget {
     const theme = ds.tokens.current;
-    return dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
+    return dvui.box(src, .{ .dir = if (under) .vertical else .horizontal, .gap = layout.snap(theme.space_sm) }, .{
         .id_extra = id_extra,
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = layout.control_height },
     });
 }
 
+/// A line `under` the button for what an action says, or null when that stands
+/// beside it.
+fn wordsUnder(src: std.builtin.SourceLocation, under: bool) ?*dvui.BoxWidget {
+    if (!under) return null;
+    return dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .expand = .horizontal });
+}
+
 /// **One width for both action buttons**, so Build's and Upload's words
 /// start on one column (`ui_lint.column`).
-fn actionCell(src: std.builtin.SourceLocation, id_extra: usize) *dvui.BoxWidget {
+fn actionCell(src: std.builtin.SourceLocation, id_extra: usize, under: bool) *dvui.BoxWidget {
     return dvui.box(src, .{ .dir = .horizontal }, .{
         .id_extra = id_extra,
-        .gravity_y = 0.5,
+        .gravity_y = if (under) 0 else 0.5,
         .min_size_content = .{ .w = layout.snap(action_width), .h = 0 },
         .max_size_content = .{ .w = layout.snap(action_width), .h = dvui.max_float_safe },
     });
@@ -1539,6 +1612,17 @@ pub fn kindWord(kind: api.PublishArtefactKind) []const u8 {
 
 /// The label column, logical pixels: the widest row label in the small face.
 const label_column: f32 = 72;
+/// Two to a line in a narrow sheet: the first takes this much, so that the second
+/// ones stand under each other.
+const pair_column: f32 = 120;
+/// Narrower than this, a row's label goes over it, a line of the form breaks
+/// (two targets to a line, two versions) and a button's words go under it.
+const wide_sheet: f32 = 504;
+/// Shorter than this, the buttons scroll with the form: at the sheet's foot
+/// they left it one line and were cut off themselves.
+const tall_sheet: f32 = 300;
+/// The same in a narrow sheet, where their words take lines of their own.
+const narrow_tall_sheet: f32 = 400;
 /// The version text's column ("0.0.0 → 1.0.0-beta.1").
 const version_column: f32 = 120;
 /// An artefact's size column ("70.9 MB").

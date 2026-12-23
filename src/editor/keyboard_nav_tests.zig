@@ -24,7 +24,6 @@ const ds = @import("dvui_ds");
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
-const headless = @import("../gpu/headless.zig");
 const ops_mod = @import("../ops/ops.zig");
 const project_mod = @import("../project/project.zig");
 const blocking_io = @import("../util/blocking_io.zig");
@@ -131,10 +130,24 @@ const Walker = struct {
 
     /// One frame that presses `code` (with `mod`), then two to settle.
     fn press(self: *Walker, code: dvui.enums.Key, mod: dvui.enums.Mod) !void {
+        try self.tap(code, mod);
+        try self.run.settle(2);
+    }
+
+    /// The one frame that presses `code`.
+    fn tap(self: *Walker, code: dvui.enums.Key, mod: dvui.enums.Mod) !void {
         try self.run.harness.open();
         try self.run.harness.pressKeyMod(code, mod);
         self.run.drawBody();
         try self.run.harness.close();
+    }
+
+    /// Two frames to settle, drawn: `RingReport` looks at the second.
+    fn settleDrawn(self: *Walker) !void {
+        const harness = &self.run.harness;
+        const drawn = harness.drawn;
+        defer harness.drawn = drawn;
+        harness.drawn = true;
         try self.run.settle(2);
     }
 
@@ -166,7 +179,8 @@ const Walker = struct {
         var first: ?u64 = null;
         var steps: usize = 0;
         while (steps < max_steps) : (steps += 1) {
-            try self.press(.tab, if (backwards) shift else .none);
+            try self.tap(.tab, if (backwards) shift else .none);
+            if (rings == null) try self.run.settle(2) else try self.settleDrawn();
             const now = self.focus();
             if (now.panel != panel) return error.TabLeftThePanel;
             // dvui's Tab wraps through "nothing focused"; that is a step, not
@@ -239,7 +253,7 @@ const RingReport = struct {
         // it back.
         const was = panel.focused_widget_id;
         panel.focused_widget_id = null;
-        try walker.run.settle(2);
+        try walker.settleDrawn();
         const unfocused = try readback(harness);
         defer allocator.free(unfocused);
         if (win.subwindows.focused()) |again| again.focused_widget_id = was;
@@ -258,7 +272,7 @@ const RingReport = struct {
 };
 
 fn readback(harness: anytype) ![]u8 {
-    return headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    return harness.readback(allocator);
 }
 
 /// Pixels within `reach` of `rect`'s edge (inside or out) whose colour differs
@@ -536,6 +550,7 @@ test "a newcomer without a pointer reaches every template card with Tab, sees th
     const welcome_mod = @import("welcome.zig");
     const walker = try Walker.initPane(.welcome);
     defer walker.deinit();
+    walker.run.harness.drawn = true;
     const sheet = &walker.run.welcome.?.sheet;
     comptime std.debug.assert(templates.all.len >= 3);
     for ([_]usize{ 2, 1 }, [_]dvui.enums.Key{ .enter, .space }) |wanted, key| {

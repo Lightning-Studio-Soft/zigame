@@ -55,8 +55,10 @@ pub const Outcome = enum {
 
 pub const Kept = struct {
     outcome: Outcome,
-    /// The version the project names; "" for none.
+    /// The version the project runs on; "" for none.
     version: []const u8 = "",
+    /// The version it names: another where `version` stands in for it.
+    named: []const u8 = "",
     /// What the engine takes in the project's folder.
     bytes: u64 = 0,
     path: []const u8 = "",
@@ -66,29 +68,34 @@ pub const Kept = struct {
 /// stores, fetches nothing, and writes under `.zigame/engine/` alone.
 pub fn keep(store: *const store_mod.Store, arena: Allocator, project_root: []const u8) Allocator.Error!Kept {
     const version = try store_mod.engineNamed(arena, store.io, project_root) orelse return .{ .outcome = .no_version };
-    var answer: Kept = .{ .outcome = .kept, .version = version };
+    var answer: Kept = .{ .outcome = .kept, .version = version, .named = version };
     // The project alone first: an engine that is there is all there is to do.
     const project_only: store_mod.Store = blk: {
         var only = store.*;
         only.dir = null;
         break :blk only;
     };
-    switch (try project_only.locate(arena, project_root, version)) {
-        .ready => |engine| {
-            answer = .{ .outcome = .already, .version = version, .bytes = engine.bytes, .path = engine.path };
-            return answer;
-        },
-        else => {},
-    }
-    const source = switch (try store.locate(arena, null, version)) {
+    const there: ?store_mod.Engine = switch (try project_only.locate(arena, project_root, version)) {
+        .ready => |engine| engine,
+        else => null,
+    };
+    const runs_on = if (try store.release(arena, version)) |release| release.version else version;
+    if (there) |engine| if (std.mem.eql(u8, engine.version, runs_on)) return already(engine, version);
+    const found = try store.locate(arena, null, version);
+    // The project has its own version, kept before `runs_on` stood in for it:
+    // that is all there is until `runs_on` is here.
+    if (there) |engine| if (found != .ready or !std.mem.eql(u8, found.ready.version, runs_on)) return already(engine, version);
+    const source = switch (found) {
         .ready => |engine| engine,
         .missing => |release| {
             answer.outcome = .not_here;
+            answer.version = release.version;
             if (release.entry) |entry| answer.bytes = entry.size;
             return answer;
         },
-        .damaged => {
+        .damaged => |damaged| {
             answer.outcome = .damaged;
+            answer.version = damaged.release.version;
             return answer;
         },
         .no_build => {
@@ -100,6 +107,7 @@ pub fn keep(store: *const store_mod.Store, arena: Allocator, project_root: []con
             return answer;
         },
     };
+    answer.version = source.version;
     const root = try store_mod.projectStore(arena, project_root);
     const from = std.fs.path.dirname(source.path).?;
     const folder = try std.fs.path.join(arena, &.{ root, std.fs.path.basename(from) });
@@ -119,7 +127,7 @@ pub fn keep(store: *const store_mod.Store, arena: Allocator, project_root: []con
         .ready => |engine| {
             answer.bytes = engine.bytes;
             answer.path = engine.path;
-            log.info("zigame {s} kept in {s}", .{ version, folder });
+            log.info("zigame {s} kept in {s}", .{ engine.version, folder });
         },
         else => {
             Dir.cwd().deleteFile(store.io, path) catch {};
@@ -129,12 +137,16 @@ pub fn keep(store: *const store_mod.Store, arena: Allocator, project_root: []con
     return answer;
 }
 
+fn already(engine: store_mod.Engine, named: []const u8) Kept {
+    return .{ .outcome = .already, .version = engine.version, .named = named, .bytes = engine.bytes, .path = engine.path };
+}
+
 fn copyInto(store: *const store_mod.Store, arena: Allocator, source: []const u8, from: []const u8, root: []const u8, folder: []const u8, path: []const u8) !void {
     // Git's word first: the program is never there without it.
     try store_mod.writeWhole(arena, store.io, try std.fs.path.join(arena, &.{ root, ignore_file }), ignore_contents);
     // The proof beside an engine only the signed list names.
     const proof = try std.fs.path.join(arena, &.{ from, list_mod.file_name });
-    const list: ?[]const u8 = Dir.cwd().readFileAlloc(store.io, proof, arena, .limited(list_mod.max_bytes)) catch |err| switch (err) {
+    const list: ?[]const u8 = Dir.cwd().readFileAlloc(store.io, proof, arena, list_mod.file_limit) catch |err| switch (err) {
         error.FileNotFound => null,
         else => return err,
     };

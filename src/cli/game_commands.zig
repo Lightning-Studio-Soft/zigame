@@ -9,10 +9,13 @@ const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const host_mode = @import("../audio/host_mode.zig");
 const mcp_tools = @import("../mcp/tools.zig");
+const net_address = @import("net_address.zig");
 const net_live = @import("../net/live.zig");
 const net_server = @import("../net/server.zig");
 const sdl_keys = @import("../runtime/sdl_keys.zig");
 const standalone = @import("../runtime/standalone.zig");
+const haptics = @import("../runtime/haptics.zig");
+const pad_ops = @import("../ops/pad_ops.zig");
 const Session = @import("../ops/ops.zig").Session;
 
 const Invocation = args_mod.Invocation;
@@ -329,6 +332,16 @@ fn writeProgressText(arena: std.mem.Allocator, json: []const u8, out: *Writer) !
     switch (root.get("fullscreen").?) {
         .bool => |on| try out.print("full screen: {s}\n", .{if (on) "on" else "off"}),
         else => try out.writeAll("full screen: as the project's window says\n"),
+    }
+    switch (root.get("render_scale").?) {
+        .float => |scale| try out.print("render scale: {d:.0}%\n", .{scale * 100}),
+        .integer => |scale| try out.print("render scale: {d}%\n", .{scale * 100}),
+        else => try out.writeAll("render scale: as the project's rendering says\n"),
+    }
+    switch (root.get("frame_rate").?) {
+        .float => |rate| try out.print("frame rate to hold: {d}\n", .{rate}),
+        .integer => |rate| if (rate == 0) try out.writeAll("frame rate to hold: none\n") else try out.print("frame rate to hold: {d}\n", .{rate}),
+        else => try out.writeAll("frame rate to hold: as the project's rendering says\n"),
     }
 }
 
@@ -674,7 +687,14 @@ pub fn runRumble(init: std.process.Init, invocation: Invocation, out: *Writer) !
         .seconds = if (invocation.seconds) |seconds| @floatCast(@min(seconds, 10)) else defaults.seconds,
         .pad = invocation.pad,
         .player = invocation.player,
+        .left = invocation.left orelse defaults.left,
+        .right = invocation.right orelse defaults.right,
+        .pattern = invocation.pattern orelse "",
+        .strength = invocation.strength orelse defaults.strength,
     };
+    var asked = haptics.Rumble{ .low = request.low, .high = request.high, .seconds = request.seconds, .strength = request.strength, .pattern = haptics.patternNamed(request.pattern) orelse .{} };
+    // A name nobody has is the op's to refuse, below.
+    _ = pad_ops.beatsOf(session, &asked);
     _ = sdl_keys.discoverGamepads(init.io, 400);
     session.setHaptics(sdl_keys.hapticsDevice());
     defer {
@@ -683,9 +703,11 @@ pub fn runRumble(init: std.process.Init, invocation: Invocation, out: *Writer) !
     }
     const result = session.ops().rumble(request) catch |err| return describeOpsError(err, out);
     if (invocation.json) {
-        try out.print("{{\"connected\":{d},\"delivered\":{d},\"muted\":{},\"low\":{d},\"high\":{d},\"seconds\":{d}}}\n", .{
-            result.connected, result.delivered, result.muted, request.low, request.high, request.seconds,
+        try out.print("{{\"connected\":{d},\"delivered\":{d},\"muted\":{},\"low\":{d},\"high\":{d},\"seconds\":{d}", .{
+            result.connected, result.delivered, result.muted, asked.low, asked.high, asked.seconds,
         });
+        if (asked.pattern.len != 0) try out.print(",\"pattern\":\"{s}\"", .{asked.pattern.slice()});
+        try out.writeAll("}\n");
     } else if (result.muted) {
         try out.print("rumble is off for this project (project.json input.haptics); the request was recorded and nothing moved\n", .{});
     } else if (result.connected == 0) {
@@ -693,13 +715,18 @@ pub fn runRumble(init: std.process.Init, invocation: Invocation, out: *Writer) !
     } else {
         var name_buffer: [64]u8 = undefined;
         const first = sdl_keys.hapticsDevice().name(if (request.pad) |pad| pad - 1 else 0, &name_buffer);
-        try out.print("rumbled {d} of {d} controller(s) ({s}): low {d}, high {d} for {d} s\n", .{
-            result.delivered, result.connected, first, request.low, request.high, request.seconds,
+        try out.print("rumbled {d} of {d} controller(s) ({s}): {s}{s}low {d}, high {d} for {d} s\n", .{
+            result.delivered, result.connected, first, asked.pattern.slice(), if (asked.pattern.len == 0) "" else ", ", asked.low, asked.high, asked.seconds,
         });
     }
     if (result.delivered == 0) return if (result.muted) exit_ok else exit_failure;
     try out.flush();
-    std.Io.sleep(init.io, .fromMilliseconds(@intFromFloat(@round(request.seconds * 1000))), .awake) catch {};
+    // No game runs here, so a pattern's beats follow each other by this clock.
+    var left = asked.seconds;
+    while (left > 0) : (left -= Session.fixed_dt) {
+        std.Io.sleep(init.io, .fromMicroseconds(@intFromFloat(Session.fixed_dt * 1e6)), .awake) catch {};
+        pad_ops.tick(session);
+    }
     return exit_ok;
 }
 
@@ -835,6 +862,7 @@ pub fn runNet(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 
                 } else {
                     try out.print("hosting {s} on {s} ({s}); waiting for {d} players\n", .{ session.project.manifest().name, status.address, status.model, status.expected_players });
                 }
+                try net_address.writeHowOthersJoin(out, status.address, std.mem.cutPrefix(u8, status.ws_address, "ws://") orelse "");
             } else {
                 try out.print("joining {s} from {s} ({s})\n", .{ invocation.rest()[0], status.address, if (status.model.len == 0) "the host's model" else status.model });
             }

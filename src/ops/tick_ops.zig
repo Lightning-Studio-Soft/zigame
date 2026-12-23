@@ -26,13 +26,19 @@ const events_mod = harness.events;
 const bench_mod = harness.bench;
 const guards_mod = harness.guards;
 const perf_ops = @import("perf_ops.zig");
+const frame_history_ops = @import("frame_history_ops.zig");
 const net_live = @import("../net/live.zig");
 const bench_ops = @import("bench_ops.zig");
 const spawner_ops = @import("spawner_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const controller_ops = @import("controller_ops.zig");
+const device_ops = @import("device_ops.zig");
+const pad_ops = @import("pad_ops.zig");
+const player_ops = @import("player_ops.zig");
 const join_ops = @import("join_ops.zig");
+const lost_pad_ops = @import("lost_pad_ops.zig");
+const subtitle_ops = @import("subtitle_ops.zig");
 const save_ops = @import("save_ops.zig");
 const screen_ops = @import("screen_ops.zig");
 const transform_ops = @import("transform_ops.zig");
@@ -85,12 +91,17 @@ pub fn tick(self: *Session, dt: f32) void {
 pub fn advance(self: *Session, real_seconds: f64) u32 {
     // A networked game runs at the peers' pace, never this clock's alone.
     if (self.net_live) |live| {
-        self.steps_owed = 0;
         const ran = live.advance(self, real_seconds);
         // A leave the match's own tick asked for, now nothing of it is on
         // the stack (`net_ops.leave`).
         if (live.leave_requested) net_ops.leave(self);
-        return ran;
+        if (!net_ops.holdsWorld(self)) {
+            self.steps_owed = 0;
+            return ran;
+        }
+        // It does not run, so there is no peers' pace: the menus go on at
+        // this clock's, and on this machine's keys once it is over.
+        if (live.stopped) self.useLocalInput();
     }
     self.steps_owed += time_controls.stepsFor(real_seconds, stepScale(self));
     var steps: u32 = 0;
@@ -108,15 +119,38 @@ pub fn advance(self: *Session, real_seconds: f64) u32 {
     return steps;
 }
 
+/// The steps `advance` runs for `real_seconds`, when nothing ends play among them: a host asks
+/// before it reads the input they share (`input_map.Look`).
+pub fn stepsDue(self: *const Session, real_seconds: f64) u32 {
+    const owed = self.steps_owed + time_controls.stepsFor(real_seconds, stepScale(self));
+    return @intFromFloat(@max(0, @floor(owed + Session.step_epsilon)));
+}
+
 /// **How many steps a real second holds, over sixty**: `time_scale` while
 /// the game plays, and 1 stopped, paused — or behind a screen that pauses
 /// the world: nothing the scale slows is moving then, and the menu answers
 /// at the person's speed (docs/TESTING.md -> "Time controls"). The scale
-/// itself is kept, and is back the frame the screen goes. What `advance`
-/// folds a host's frame by and a window host's pacing line expects.
+/// itself is kept, and is back the frame the screen goes. A player's own game
+/// speed (docs/CONTROLS.md -> "The options") is a share of it. What `advance`
+/// folds a host's frame by.
 pub fn stepScale(self: *const Session) f32 {
-    if (self.play_state != .playing or self.screens.pausesWorld()) return 1;
-    return self.time_scale;
+    if (self.play_state != .playing or worldWaits(self)) return 1;
+    return self.time_scale * self.players.speed;
+}
+
+/// `stepScale` in a game's own window (`zigame run`, a packaged game), and what
+/// its pacing line expects. A game of 1.0.0 goes at one speed there whatever its
+/// scripts ask for, as it did, until its maker turns `slow_motion_in_window` on
+/// (docs/PROJECT_FORMAT.md -> "Behaviour").
+pub fn windowScale(self: *const Session) f32 {
+    if (self.window_has_scale) return stepScale(self);
+    return if (self.play_state != .playing or worldWaits(self)) 1 else self.players.speed;
+}
+
+/// Whether the world of a game that plays stands still, and only its menus
+/// go on: a screen pauses it, or the match it opened does not run.
+fn worldWaits(self: *const Session) bool {
+    return screen_ops.stopsWorld(self) or net_ops.holdsWorld(self);
 }
 
 /// **How a window host's frame draws the world** (docs/RENDERING.md ->
@@ -193,6 +227,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // copies the world, to after it copies it again (a window host's 100,000
     // sprites, twice a step, went untimed until 2026-12-08).
     var frame_clock = bench_mod.Stopwatch.startOn(self.perfClock());
+    const waited_before = frame_history_ops.waited(self);
     // Where everything stands as the step begins, for a window host that
     // draws between steps (docs/RENDERING.md -> "Smooth motion"). Read
     // only: nothing in the step below sees it.
@@ -205,40 +240,21 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     input_ops.lendRows(self);
     if (self.input_source == .network) {
         input_ops.applyNetworkInputs(self);
-    } else if (self.scriptInput()) |snapshot| {
-        self.injected.apply(snapshot);
-        // …then the project's map turns raw keys, buttons and sticks into
-        // the game's own actions, under their own names, in the SAME
-        // snapshot: a host, a test and a replay all take this one path
-        // (docs/PROJECT_FORMAT.md -> "Input map").
-        self.input_map.apply(snapshot);
-        // A hand of a split keyboard in this seat lends its actions their
-        // plain names (`p2_light` is `light` too; runtime/join.zig).
-        self.input_map.applyHand(snapshot, self.controllers.handAt(1), self.screens.capturesInput());
-        // …and a screen with the input takes the game's own actions away,
-        // so a script reading `zigame.input.action_down("fire")` sees what
-        // a `Shooter` sees: nothing (docs/UI.md -> "Screens"). The raw keys
-        // are left alone; it is the game's VOCABULARY that is muted.
-        //   A digital action the menu took is LATCHED, not just muted for
-        //   the frame: it reads as up until it is let go, so the A that
-        //   pressed Resume is not a jump the frame the menu goes away
-        //   (docs/UI.md -> "Pausing and capturing").
-        if (self.screens.capturesInput()) input_ops.latchGameActions(self, snapshot);
+    } else {
+        // Every player slot takes the same steps on its own snapshot
+        // (docs/NETWORKING.md -> "Players"); slot 1's is the scripts' own.
+        var slot: u8 = 1;
+        while (slot <= harness.input.max_players) : (slot += 1) input_ops.applyLocalInput(self, slot);
     }
-    // The other player slots take the same three steps on their own
-    // snapshots (docs/NETWORKING.md -> "Players").
-    if (self.input_source == .local) {
-        for (&self.player_injected, 2..) |*injector, slot| {
-            const snapshot = self.playerInput(@intCast(slot)) orelse continue;
-            injector.apply(snapshot);
-            self.input_map.apply(snapshot);
-            self.input_map.applyHand(snapshot, self.controllers.handAt(@intCast(slot)), self.screens.capturesInput());
-            if (self.screens.capturesInput()) input_ops.latchGameActions(self, snapshot);
-        }
-    }
+    device_ops.tick(self);
+    player_ops.showAs(self);
+    pad_ops.tick(self);
+    lost_pad_ops.tick(self);
     controller_ops.tick(self);
     join_ops.tick(self);
     self.timings.beginFrame(self.frame, &frame_clock);
+    self.parts.beginStep(self.perf.stepsOfFrame() != 0);
+    const timing = perf_ops.partTiming(self);
     var clock = bench_mod.Stopwatch.startOn(self.perfClock());
     // The allocation window is the systems' window: what they did, and
     // nothing an op, the editor or the renderer did between two frames
@@ -255,18 +271,26 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     screen_ops.tickScreens(self);
     lapSystem(self, .ui, &clock);
     // …so whether the world is frozen is decided after it, not before.
-    const world_frozen = self.screens.pausesWorld();
+    const world_frozen = worldWaits(self);
     // The movers that move things go before physics, so the step carries
     // what stands on a lift to where the lift is drawn this frame
     // (docs/PHYSICS.md -> "Moving platforms"); the rest of the behaviour
     // phase runs after physics, below. Timed in the physics lap, the next
-    // one taken: it is one walk over the Movers.
+    // one taken, and as a part of it for itself (`harness/parts.zig`).
     var behaviour_ctx = script_ops.behaviourContext(self);
-    if (!world_frozen) components.behaviours.beforePhysics(&behaviour_ctx, dt);
+    if (!world_frozen) {
+        const began = timing.begin(self.world.entitiesWith(components.Mover).len != 0);
+        components.behaviours.beforePhysics(&behaviour_ctx, dt);
+        timing.end(.movers, "", began);
+    }
     // The procedural worlds' chunks within reach of the camera are built
     // now, before the step, so no body falls through ground still pending
     // (docs/PROCGEN.md -> "Streaming"). Counted in the physics lap.
-    if (!world_frozen) procgen_ops.tick(self);
+    if (!world_frozen) {
+        const began = timing.begin(procgen_ops.hasGround(self));
+        procgen_ops.tick(self);
+        timing.end(.ground, "", began);
+    }
     if (self.physics) |simulation| {
         if (!world_frozen) {
             // The kit lays its entities out first (a rope's links), so
@@ -299,11 +323,15 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     if (!world_frozen) components.presentation.tick(&self.world, dt);
     // The project's native systems: extensions of the engine, so
     // they run with the behaviours — after them, before the scripts — and
-    // are timed in the same slice.
+    // are timed in the same slice, each as a part of it.
     if (!world_frozen) native_ops.tick(self, dt);
     // The fights (docs/FIGHTING.md): after the behaviours, before the
     // scripts, so a script reads this frame's health and action.
-    if (!world_frozen) fighting.system.tick(&self.world, &self.fight_library, input_ops.fightInput(self), input_ops.fightEvents(self), dt);
+    if (!world_frozen) {
+        const began = timing.begin(self.world.entitiesWith(components.FightStage).len != 0);
+        fighting.system.tick(&self.world, &self.fight_library, input_ops.fightInput(self), input_ops.fightEvents(self), dt);
+        timing.end(.fights, "", began);
+    }
     lapSystem(self, .behaviours, &clock);
     if (self.scripts) |scripts| {
         // Frozen, the scripts still LOAD: `on_start` runs behind a
@@ -330,13 +358,19 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     lapSystem(self, .crowd, &clock);
     // Labels resolve after the scripts, so a `{coins}` a script just wrote
     // is on screen in the same frame.
+    const texts_began = timing.begin(self.world.entitiesWith(components.Label).len != 0 or self.screens.shown().len != 0);
     components.behaviours.resolveLabels(&behaviour_ctx);
     // The screens read the world as it now is, so a health bar is this
     // frame's health and not the last one's.
     screen_ops.resolveScreenBindings(self);
+    timing.end(.texts, "", texts_began);
     for (behaviour_ctx.requestedScenes()) |*request| queueScene(self, request);
     for (behaviour_ctx.requestedLevels()) |request| gameflow_ops.queue(self, request);
-    if (behaviour_ctx.requestedSave()) |request| save_ops.performRequestedSave(self, request);
+    if (behaviour_ctx.requestedSave()) |request| {
+        const began = timing.begin(true);
+        save_ops.performRequestedSave(self, request);
+        timing.end(.saving, "", began);
+    }
     if (behaviour_ctx.requestedNet()) |request| net_ops.performNetRequest(self, request);
     // A `show_screen` row on a TRIGGER (rather than on a button) asks the
     // same way a button does, and is performed here, after the tick.
@@ -346,7 +380,11 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     lapSystem(self, .animation, &clock);
     // Cloth runs right after animation so skinned skeletons, BoneAttachments,
     // rigid bodies, and scripts are all at this frame's exact pose.
-    if (!world_frozen) cloth_ops.tick(self, dt);
+    if (!world_frozen) {
+        const began = timing.begin(self.world.entitiesWith(components.Cloth).len != 0);
+        cloth_ops.tick(self, dt);
+        timing.end(.cloth, "", began);
+    }
     if (!world_frozen) particles.tickWith(&self.world, script_ops.particleHooks(self), dt);
     // A big world stays near zero for 32-bit floats: once everything
     // has moved, the floating origin re-centres on the focus (docs/
@@ -355,7 +393,13 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // The atmosphere sky's day passes (docs/RENDERING.md -> "Atmosphere").
     if (!world_frozen) environment_atmosphere.advanceDay(&self.world, dt);
     lapSystem(self, .particles, &clock);
-    if (!world_frozen) components.spinner_mod.tick(&self.world, dt);
+    if (!world_frozen) {
+        const began = timing.begin(self.world.entitiesWith(components.Spinner).len != 0);
+        components.spinner_mod.tick(&self.world, dt);
+        timing.end(.spinners, "", began);
+    }
+    // The mixer's side of it is next: what starts there has its words here.
+    if (!world_frozen) subtitle_ops.tick(self);
     if (self.audio) |sound| {
         // Handed over every frame, so a mixer or a simulation replaced
         // mid-session (audio settings, the physics switch, the browser
@@ -383,6 +427,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     if (!self.resimulating) {
         self.injected.endFrame();
         for (&self.player_injected) |*injector| injector.endFrame();
+        pad_ops.settle(self);
     }
     self.frame += 1;
     self.event_log.nextFrame();
@@ -396,13 +441,28 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     if (self.present_smoothly) self.motion.endStep(&self.world);
     const tick_ns = frame_clock.lap();
     // Taken before `endFrame` folds the frame's slices away.
-    const sample = perf_ops.sampleFrame(self, self.frame - 1, tick_ns);
-    self.timings.endFrame(tick_ns);
-    perf_ops.observe(self, sample);
+    var sample = perf_ops.sampleFrame(self, self.frame - 1, tick_ns);
+    perf_ops.takeBilled(self, &sample);
+    sample.picture_others_ns = frame_history_ops.takePicture(self);
+    sample.others_ns = frame_history_ops.waited(self) -| waited_before + sample.picture_others_ns;
+    // A script had its lines watched for somebody who asks why it is slow
+    // (`ops/frame_report_ops.zig`): that is not what the game takes.
+    const watched = self.scripts != null and self.scripts.?.was_watched;
+    if (watched) {
+        self.timings.leaveOut(tick_ns);
+        self.perf.leaveOut();
+    } else {
+        self.timings.endFrame(tick_ns);
+        self.parts.endStep();
+        perf_ops.observe(self, sample);
+    }
     pauseOnError(self);
     loadRequestedScene(self);
     // The level's clock, then the level changes the frame asked for.
     gameflow_ops.endFrame(self, dt, world_frozen);
+    if (watched) {
+        frame_history_ops.leftOut(self);
+    } else if (self.frame_history != null) frame_history_ops.stepEnded(self, &sample, frame_clock.lap());
 }
 
 /// **Pause on error** (docs/TESTING.md -> "Time controls"): the frame that

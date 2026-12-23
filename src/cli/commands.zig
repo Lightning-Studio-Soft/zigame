@@ -24,6 +24,7 @@ const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const agent_files = @import("../project/agent_files.zig");
 const play_look_command = @import("play_look_command.zig");
+const features_command = @import("features_command.zig");
 const game = @import("../game.zig");
 const headless = @import("../gpu/headless.zig");
 const trusted_projects = @import("../editor/trusted_projects.zig");
@@ -48,6 +49,11 @@ const trust_open = @import("trust_open.zig");
 const trust_scan = @import("../project/trust.zig");
 const command_session = @import("command_session.zig");
 const settings_commands = @import("settings_commands.zig");
+const input_commands = @import("input_commands.zig");
+const player_commands = @import("player_commands.zig");
+const subtitle_commands = @import("subtitle_commands.zig");
+const color_commands = @import("color_commands.zig");
+const perf_commands = @import("perf_commands.zig");
 const game_commands = @import("game_commands.zig");
 const animation_commands = @import("animation_commands.zig");
 const play_commands = @import("play_commands.zig");
@@ -55,6 +61,8 @@ const launched_game = @import("launched_game.zig");
 const build_commands = @import("build_commands.zig");
 const engine_commands = @import("engine_commands.zig");
 const upgrade_commands = @import("upgrade_commands.zig");
+const behaviour_commands = @import("behaviour_commands.zig");
+const saves_commands = @import("saves_commands.zig");
 const engine_handover = @import("engine_handover.zig");
 const engine_card = @import("../editor/engine_card.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
@@ -63,6 +71,9 @@ const ui_command = @import("ui_command.zig");
 const scene_commands = @import("scene_commands.zig");
 const asset_commands = @import("asset_commands.zig");
 const history_commands = @import("history_commands.zig");
+
+const old_name = @import("../ecs/old_name.zig");
+const old_commands = args_mod.old_commands;
 
 const Project = project_mod.Project;
 const Invocation = args_mod.Invocation;
@@ -100,6 +111,11 @@ pub fn run(init: std.process.Init) u8 {
         for (list, 0..) |*arg, index| arg.* = words[index + 1];
         break :blk list;
     } else |_| &.{};
+    // The old names this command line says, and what it opens (`old_name.zig`):
+    // each is told once, on stderr.
+    var heard: old_name.Heard = .{};
+    _ = old_name.listen(&heard);
+    defer _ = old_name.listen(null);
     const parsed = args_mod.parse(argv);
     // Before anything touches stdout or stderr: a double-clicked zigame about
     // to show a window lets go of the console Windows made for it alone, and
@@ -120,8 +136,7 @@ pub fn run(init: std.process.Init) u8 {
         return exit_usage;
     };
     const invocation = parsed catch |err| {
-        out.print("zigame: {s}\n\n", .{args_mod.describeError(err)}) catch {};
-        args_mod.usage(out) catch {};
+        args_mod.writeMistake(out, argv, err) catch {};
         return exit_usage;
     };
     // The person's answer to the trust question, given ahead (`openSessionWith`).
@@ -147,11 +162,22 @@ pub fn run(init: std.process.Init) u8 {
         };
         if (handed) |code| return code;
     }
+    var said = sayOldNames(init, &heard, 0);
+    // The editor's doors say their own: nobody reads its stderr.
+    if (invocation.command == .editor) _ = old_name.listen(null);
+    defer said = sayOldNames(init, &heard, said);
     return execute(init, invocation, out) catch |err| {
         out.flush() catch {};
         std.debug.print("zigame: {s}\n", .{@errorName(err)});
         return exit_failure;
     };
+}
+
+fn sayOldNames(init: std.process.Init, heard: *const old_name.Heard, from: usize) usize {
+    if (heard.len == from) return from;
+    var buffer: [512]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(init.io, &buffer);
+    return old_commands.say(&stderr.interface, "zigame", heard, from);
 }
 
 /// Whether `run` let go of the console Windows made for this zigame alone: an
@@ -163,6 +189,7 @@ var console_released: bool = false;
 fn handOver(init: std.process.Init, invocation: Invocation, dir: []const u8) !?u8 {
     const arena = init.arena.allocator();
     const store = engine_commands.personStore(init);
+    const argv = try init.minimal.args.toSlice(arena);
     var buffer: [512]u8 = undefined;
     var stderr = std.Io.File.stderr().writerStreaming(init.io, &buffer);
     defer stderr.interface.flush() catch {};
@@ -170,11 +197,11 @@ fn handOver(init: std.process.Init, invocation: Invocation, dir: []const u8) !?u
         .allocator = init.gpa,
         .arena = arena,
         .store = &store,
-        .argv = try init.minimal.args.toSlice(arena),
+        .argv = argv,
         .environ = init.environ_map,
         .this_engine = engine_handover.asksForThisEngine(invocation, init.environ_map),
         .hide_console = console_released,
-    }, dir, &stderr.interface);
+    }, dir, argv[@min(1, argv.len)..], &stderr.interface);
 }
 
 /// Another version takes over this start: for the updater that is an editor
@@ -240,7 +267,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .prefab => return scene_commands.runPrefab(init, invocation, out),
         .scenes => return scene_commands.runScenes(init, invocation, out),
         .vars => return game_commands.runVars(init, invocation, out),
-        .input => return settings_commands.runInput(init, invocation, out),
+        .input => return input_commands.runInput(init, invocation, out),
         .screen => return game_commands.runScreen(init, invocation, out),
         .theme => return settings_commands.runTheme(init, invocation, out),
         .planet => return game_commands.runPlanet(init, invocation, out),
@@ -248,13 +275,14 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .physics => return settings_commands.runPhysicsSettings(init, invocation, out),
         .audio => return settings_commands.runAudioSettings(init, invocation, out),
         .rendering => return settings_commands.runRenderingSettings(init, invocation, out),
-        .perf => return settings_commands.runPerfSettings(init, invocation, out),
+        .perf => return perf_commands.runPerf(init, invocation, out),
         .network => return settings_commands.runNetworkSettings(init, invocation, out),
         .crowd => return game_commands.runCrowd(init, invocation, out),
         .cloth => return game_commands.runCloth(init, invocation, out),
         .animation => return animation_commands.runAnimation(init, invocation, out),
         .limbs => return game_commands.runLimbs(init, invocation, out),
         .progress => return game_commands.runProgress(init, invocation, out),
+        .player => return player_commands.runPlayer(init, invocation, out),
         .signing => return settings_commands.runSigning(init, invocation, out),
         .trust => return runTrust(init, invocation, out),
         .turbo => return turbo_command.run(init, invocation, out),
@@ -269,13 +297,26 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .permissions => return runPermissions(init, invocation, out),
         .net => return game_commands.runNet(init, invocation, out),
         .strings => return settings_commands.runStrings(init, invocation, out),
+        .subtitles => return subtitle_commands.runSubtitles(init, invocation, out),
+        .colorblind => return color_commands.runColorblind(init, invocation, out),
         .docs => return runDocs(init, invocation, out),
+        .features => return features_command.run(init, invocation, out),
         .ui => return ui_command.runUi(init, invocation, out),
         .update_check => return launched_game.runUpdateCheck(init, invocation, out),
         .update => return runUpdate(init, invocation, out),
         .runtimes => return build_commands.runRuntimes(init, invocation, out),
         .engine => return engine_commands.run(init, invocation, out),
         .upgrade => return upgrade_commands.run(init, invocation, out),
+        .behaviour => {
+            const session = (try command_session.openSession(init, invocation.dir.?, out)) orelse return exit_failure;
+            defer session.deinit();
+            return behaviour_commands.run(init.arena.allocator(), session, invocation, out);
+        },
+        .saves => {
+            const session = (try command_session.openSession(init, invocation.dir.?, out)) orelse return exit_failure;
+            defer session.deinit();
+            return saves_commands.run(init.arena.allocator(), session, invocation, out);
+        },
         .publish_workflow => return build_commands.runPublishWorkflow(init, invocation, out),
         .agent_files => return runAgentFiles(init, invocation, out),
         .agent_model => return runAgentModel(init, invocation, out),
@@ -289,7 +330,9 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
 /// `zigame docs components [--out <file>]` — the built-in component table, from
 /// the component metadata this binary carries (`components/docs.zig`). No
 /// project and no session: it is documentation of the ENGINE, not of a game.
+/// `zigame docs features` is the page on what zigame can do.
 fn runDocs(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    if (invocation.docs_what == .features) return features_command.writePage(init, invocation, out);
     const table = try component_docs.componentTable(init.gpa, &components.builtin_metas);
     defer init.gpa.free(table);
     const path = invocation.out orelse {

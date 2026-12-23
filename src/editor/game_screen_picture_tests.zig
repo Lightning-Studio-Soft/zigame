@@ -28,7 +28,6 @@ const blocking_io = @import("../util/blocking_io.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
-const headless = @import("../gpu/headless.zig");
 
 const Session = ops_mod.Session;
 const Project = project_mod.Project;
@@ -166,6 +165,26 @@ const Fixture = struct {
         return .{ .x = rect.x + projected.x, .y = rect.y + projected.y };
     }
 
+    /// The middle of a thing of the level that no button of `screen` is over:
+    /// with the screen away, a press there is the level's.
+    fn thingBeside(self: *Fixture, screen: []const u8) !Point {
+        const rect = self.preview().content_rect orelse return error.NoPicture;
+        const laid = try self.session.ops().screenLayout(allocator, .{ .screen = screen, .width = self.session.ui_width, .height = self.session.ui_height });
+        defer Session.freeScreenLayout(allocator, laid);
+        for ([_][]const u8{ "Player", "Platform 2", "Platform 3", "Platform 4", "Platform 5", "Summit" }) |name| {
+            const point = self.entityPoint(try self.entityNamed(name)) catch continue;
+            if (!preview_pane_mod.scenePoint(rect, self.preview().bar_rect, .{ .x = point.x, .y = point.y })) continue;
+            const x = point.x - rect.x;
+            const y = point.y - rect.y;
+            const covered = for (laid.widgets) |found| {
+                if (!std.mem.eql(u8, found.kind, "Button")) continue;
+                if (x >= found.x and x < found.x + found.w and y >= found.y and y < found.y + found.h) break true;
+            } else false;
+            if (!covered) return point;
+        }
+        return error.NothingBesideTheScreen;
+    }
+
     /// Where a widget of a shown screen is, in window pixels.
     fn widgetPoint(self: *Fixture, screen: []const u8, widget: []const u8) !Point {
         const rect = self.preview().content_rect orelse return error.NoPicture;
@@ -183,7 +202,7 @@ const Fixture = struct {
     /// render), so the outline is the only accent ink inside it.
     fn accentPixels(self: *Fixture) !usize {
         const rect = self.preview().content_rect orelse return error.NoPicture;
-        const pixels = try headless.readback(allocator, self.harness.device.instance, self.harness.device.device, self.harness.device.queue, &self.harness.target);
+        const pixels = try self.harness.readback(allocator);
         defer allocator.free(pixels);
         const accent = ds.tokens.current.accent;
         const x0: usize = @intFromFloat(@max(0, rect.x));
@@ -239,6 +258,7 @@ test "a capturing game screen hides the gizmo and the selection outline; a HUD d
     for (scales) |scale| {
         const fixture = try Fixture.open(scale);
         defer fixture.close();
+        fixture.harness.drawn = true;
         _ = try fixture.playWithPlatformSelected();
 
         // The control: playing, selected, nothing over the picture.
@@ -286,16 +306,16 @@ test "while a capturing screen is up, a press on the picture goes to the screen 
         const arrow = try fixture.arrowPoint();
         const rect = fixture.preview().content_rect.?;
         const empty: Point = .{ .x = rect.x + rect.w * 0.1, .y = rect.y + rect.h * 0.9 };
-        const player = try fixture.entityPoint(try fixture.entityNamed("Player"));
         try fixture.showPause();
+        const thing = try fixture.thingBeside("pause");
 
-        // Playing: a click on empty picture, a click on the player, a Ctrl box
-        // and a drag from where the X arrow was — nothing changes.
-        for ([_]Point{ empty, player }) |point| {
+        // Playing: a click on empty picture, a click on a thing of the level, a
+        // Ctrl box and a drag from where the X arrow was — nothing changes.
+        for ([_]Point{ empty, thing }) |point| {
             try fixture.harness.clickAt(&fixture.scene, point.x, point.y);
             try std.testing.expectEqual(@as(?Entity, platform), fixture.preview().drawer.state.selection.primary());
         }
-        try fixture.dragAcross(empty, player, @import("shortcuts.zig").primary_mod, null);
+        try fixture.dragAcross(empty, thing, @import("shortcuts.zig").primary_mod, null);
         try std.testing.expectEqual(@as(usize, 1), fixture.preview().drawer.state.selection.slice().len);
         try fixture.dragAcross(arrow, .{ .x = arrow.x + 120, .y = arrow.y }, .none, null);
         try std.testing.expectEqual(before, world_matrices.transformOf(&fixture.session.world, platform).position);
@@ -306,7 +326,7 @@ test "while a capturing screen is up, a press on the picture goes to the screen 
         // does nothing at all.
         fixture.preview().scene.pause();
         try fixture.settle(2);
-        for ([_]Point{ empty, player }) |point| {
+        for ([_]Point{ empty, thing }) |point| {
             try fixture.harness.clickAt(&fixture.scene, point.x, point.y);
             if (fixture.preview().drawer.state.selection.primary() != platform) {
                 std.debug.print("@{d}: a click on the paused pause screen changed the selection\n", .{scale});
@@ -318,6 +338,7 @@ test "while a capturing screen is up, a press on the picture goes to the screen 
         // Playing again, the same click on Resume is the screen's.
         fixture.preview().scene.play();
         try fixture.settle(2);
+        try std.testing.expectEqualStrings("pause", fixture.session.screens.front().?.name());
         const resume_point = try fixture.widgetPoint("pause", "ResumeButton");
         try fixture.harness.clickAt(&fixture.scene, resume_point.x, resume_point.y);
         try fixture.settle(2);

@@ -97,7 +97,7 @@ shadow is what fixes it, and neither needs a background panel:
   at most 128), and it is grown on a later frame.
 - **Pixels at 1080p, scaled like `size`** — and never rounded away: a stroke that is on is
   at least one pixel in a 640×360 preview (`ui/layout.strokePixels`, the rule `Text`
-  follows too).
+  follows too), and an outline of one pixel goes all the way round, corners included.
 - **A world-space name tag gets the same style** (below): it is the same item, placed over
   its entity.
 - **Bold** asks the font's family for its bold face: the design system's sans has one
@@ -117,6 +117,10 @@ what the hosts draw, so nothing in the HUD path knows the difference.
 `@key` works here too: a line that starts with `@` is looked up in the project's
 `strings.json`, and the line it finds may itself hold `{name}` bindings (docs/UI.md → "The
 strings table").
+
+`{action:jump}` is the button a player presses for that action, drawn in the line as it is on the
+device in their hands: `"{action:jump} jumps"` (docs/CONTROLS.md → "Button prompts"). The outline, the
+shadow and the colour of the text go round it as round a letter.
 
 - `{{` is a literal `{`, and an unclosed `{` is left alone.
 - A number prints without a decimal point when it is whole (`10`, not `10.0`), a
@@ -142,6 +146,11 @@ below 6 px is skipped rather than drawn as noise.
 
 Widths are **not** scaled — a label is laid out at its measured width in the target's
 pixels, so text never stretches.
+
+**A player's own `text.size`** (docs/CONTROLS.md → "Larger words, less shaking, more time") makes
+labels larger, up to 2 times, each as far as it stays in the picture. `offset` grows with the
+letters, so lines pinned to one anchor keep their distance. A label does not look at what is
+pinned to another anchor: leave a long line in the middle room for twice its size.
 
 ## Anchors
 
@@ -222,7 +231,8 @@ Deliberate, and the price of that route:
 - **one line per label** — no wrapping, no `\n`. Several lines are several entities; a
   paragraph is a screen's `Text` (docs/UI.md).
 - **two weights** — regular and bold. No italic.
-- **255 bytes** of UTF-8 per label.
+- **255 bytes** of UTF-8 per label. A translation or a script's line that is longer ends with the last
+  whole letter there is room for.
 - **no background or border** behind the text; an outline or a shadow is what makes it
   read over a bright scene, and a panel behind it is a screen (docs/UI.md).
 - **one label per entity** — several tags over one thing are several entities.

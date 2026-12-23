@@ -363,7 +363,8 @@ what the doors call. The browser build leaves them out; a packaged desktop game 
 copy of the zigame executable (docs/PACKAGING.md), so it carries them and never
 uses them. **A stranger's file:** every length is checked before it is
 used, and one import may unpack at most 2 GB, whatever sizes the file claims. A
-file that is cut short or lies is refused in words, with the part that is wrong.
+file that is cut short or lies is refused in words, with the part that is wrong,
+and so is one of two sizes (a WebP whose canvas is not as large as its picture).
 
 ## Lights in a model
 
@@ -499,18 +500,24 @@ card is listed under "What is left".
 
 ## Tripo (on the person's own account)
 
-**Tripo is opt-in, one approved step at a time.** Blender stays the default path;
- the agent offers Tripo only when the person asks for it or agrees to it, and
-every call is on the person's own Tripo account and key — zigame holds no account
-and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe in
-`project/agent_recipes.zig` says the same to the agent).
+**Tripo is opt-in, one approved step at a time.** Blender stays the default path. The
+agent offers Tripo once, in one sentence with what it costs, where it would do the job
+better: a model of a picture of yours, a realistic or organic figure, or a result from
+Blender that isn't good enough. It goes on without Tripo until you say yes, and keeps your
+answer under "Decisions" in the project's `DESIGN.md` (`- Tripo: no`), so it is never
+offered again there; change the line and it counts. A `yes` there may have come with
+somebody else's project, so the agent is told to ask you before it spends. Every call is on your own Tripo
+account and key — zigame holds no account and proxies nothing (`src/tripo/`,
+`src/ops/tripo_ops.zig`; the `tripo` recipe in `project/agent_recipes.zig` says the same
+to the agent).
 
 - **Linking** is the person's API key, set in Settings → Art tools
   (a field that shows a dot per character) or with `zigame tripo
   key set` (read from the terminal, not echoed) into `tripo.json` beside `signing.json` in zigame's
   per-user config folder, mode 0600 on POSIX (`tripo/key.zig`). Never in a
   project, never printed or logged, never a tool: `status` says set or not set,
-  `clear` deletes it.
+  `clear` deletes it. The key and the credits it spends belong to Tripo's developer
+  platform; the credits of a plan on Tripo's website are others and do not count.
 - **Workflows are presets written as data** (`tripo/presets.zig`); a call may
   override any option (`model`, `quad`, `face_limit`, `texture`, `pbr`,
   `texture_quality`):
@@ -565,7 +572,7 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
      the sheet; the MCP tool also carries the sheet as an image, so the agent
      sees it and the chat shows it as a picture card. With no GPU the clean
      still succeeds, and `views.refused` says why nothing was drawn.
-  6. `tripo_import` — the GLB `tripo_clean` made, else the downloaded GLB,
+  6. `tripo_import` — the GLB `tripo_clean` made, else the download (GLB or FBX),
      through `import_assets` into `assets/models/tripo/` (or
      `into`), credited "generated with Tripo", licence `custom`, with the terms
      `job.json` records as the attribution: the person writes there what their
@@ -599,15 +606,19 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
 - **The budget** is the project's own cap, `art/tripo/budget.json`
   (`{"credits": N}`), 500 credits until the person names one. Only the person sets it
   (`zigame tripo <dir> budget N`); `tripo_generate` refuses a job whose expected
-  cost is more than what is left, and says so.
+  cost is more than what is left, and says so. A budget or a job of the project
+  that cannot be read (broken, or a newer zigame's) stops every send, as nobody
+  can say what is left: `tripo_check`, `tripo_jobs` (`unread`) and `zigame check`
+  name the file and why.
 - **A refusal is an answer**, never an error, with its sentence for the person:
   no key; a key Tripo refuses (401); too few credits on the account (403, code
   2010); a rate or concurrency limit (429); a picture Tripo will not take (code
   2008); a failed, cancelled or expired task; no answer in time; an answer its
   docs do not describe.
-- **A quad model comes back as FBX** (Tripo's docs: `quad` forces FBX).
-  `tripo_import` refuses one not yet cleaned and names `tripo_clean`, which welds
-  its seams, stands it on its feet and makes the GLB.
+- **A quad model comes back as FBX** (Tripo's docs: `quad` forces FBX), and
+  `tripo_import` takes it: it becomes a `.glb` like any other ("FBX and OBJ", above),
+  skeleton and clips included, with no Blender. `tripo_clean` is for the rest: it welds
+  the seams, stands the model on its feet and keeps the quads in a `.blend`.
 - **Tests never reach Tripo.** `src/tripo/fake_tripo.zig` is a fake server behind
   `Session.asset_host.fetcher`, the seam `fetch_asset` uses, extended for a
   POST with JSON or a multipart upload and a bearer header (`update.Fetcher.send`).
@@ -617,6 +628,7 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
   (`hold`) so a test sees a background step under way. The tests:
   `src/tripo/*_tests.zig`, `src/ops/tripo_ops_tests.zig`,
   `src/ops/tripo_background_tests.zig`, `src/editor/tripo_card_tests.zig`,
+  `src/ops/tripo_fbx_tests.zig` (a character's FBX, with the reader the engine tier has),
   `src/ops/tripo_clean_tests.zig` (the fake Blender end to end, and real
   Blender on a centimetre FBX and a seamed GLB when one is installed),
   `src/mcp/tripo_tools_tests.zig`, `src/cli/tripo_command_tests.zig`; the
@@ -673,8 +685,8 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
   `credits.json` generates; a `credits.json` that does not parse is an error.
 - **`list_assets`** (and `zigame asset ls`, the `/assets` sheet's data) answers each
   file's licence, author and source from the record that covers it. The MCP tool does so
-  with `detail: true`. By default it answers the counts (`uncredited` among them) and a
-  page of paths.
+  with `detail: true`, and with it the first place that names the file (`used_in`). By default
+  it answers the counts (`unused`, `may_be_used` and `uncredited` among them) and a page of paths.
 - **In the game**: a `Credits` widget on a credits screen shows one line per record
   — its attribution when it has one, else "Title by Author (licence)" — so a kit
   imported tomorrow is credited on screen tomorrow (docs/UI.md -> "Credits"). A
@@ -775,6 +787,22 @@ warning saying so.
 `write` refuses what `parse` would refuse (`Settings.validate`: a scale of 0, a
 loop that ends before it starts, a non-finite number) and leaves the file on
 disk as it was, so a sidecar the editor wrote always loads.
+
+### A picture longer than 8192 pixels
+
+A texture is at most 8192 pixels on a side. A longer picture is halved, both sides together,
+until it fits, in linear light like its mip levels (`assets/mip_chain.zig` `build`), and is drawn
+from that copy: in a material, a model, a sprite, a tile map, on a game's screens and in the chat.
+The file stays as it is.
+
+- **What counts the picture's own pixels goes on doing so**: a tile map's `tile_size`, the
+  `image_slice` of a `Panel`. A sprite sheet's cells are parts of the picture, so they stay too.
+- **You are told**: by the import, by `zigame check` for a material's picture, and by one line in
+  the log when its file is read, with the size it has and the size it is drawn from.
+- **A long strip loses the most**: 16384x256 is drawn from 8192x128. Cut it into rows, or save it
+  smaller.
+- The copy is what is compressed, kept between runs and streamed ("Compressed textures"), and what
+  it takes is what "Pictures that cost more than they show" counts.
 
 ### The model keys: `scale`, `up_axis`, `merge`
 
@@ -883,9 +911,10 @@ behind its frames are **the same picture**
 (`src/assets/sync_identity_tests.zig` draws three scenes both ways on one device,
 and compares each with its recorded picture). And **a readback is always synchronous**: `gpu/headless.zig`
 switches the renderer to it for that one render, so the agent's `screenshot`
-through the editor's live preview renderer claims every pending load (runs it
-right there if the worker has not started it, waits if it has) and never
-captures a placeholder.
+through the editor's live preview renderer first claims every pending load, in
+view or not (runs it right there if the worker has not started it, waits if it
+has). It never captures a placeholder, nor the old look of a file that was just
+edited; one that is broken or gone looks as it does in every frame after.
 
 **Assets are not world state.** A load never writes the world; the one place
 asset data reaches a `World` is the editor's hidden `MeshBounds` (hit tests),
@@ -1057,9 +1086,9 @@ build carries none and stays the size it was.
 
 ### Streamed textures
 
-A game may have more textures than the graphics card has room for, so they take 2 GB at most, or
-what `project.json` says: `"rendering": {"textures": {"budget_mb": 4096}}`
-(`zigame rendering <dir> set '{"textures": {"budget_mb": 4096}}'`, the tool
+A game may have more textures than the graphics card has room for, so those of its materials are kept
+within 2 GB, or what `project.json` says: `"rendering": {"textures": {"budget_mb": 4096}}`
+(**Settings → Rendering**, `zigame rendering <dir> set '{"textures": {"budget_mb": 4096}}'`, the tool
 `set_rendering_settings`, and `/set_rendering_settings` in the editor's chat). While all of them
 fit, each is whole, as it always was. Past that a material's textures hold the mip levels the picture
 shows, and larger ones come as something gets near:
@@ -1068,28 +1097,49 @@ shows, and larger ones come as something gets near:
   is that the picture can show, and how closely the mesh packs its pictures, which is measured when
   it is loaded (`assets/uv_density.zig`). No pixel reads a larger level than that, so the picture is
   the one with every level in memory, byte for byte. What is behind the camera needs what it would
-  if the camera turned.
+  if the camera turned. A mesh that stands still says it every thirteenth frame
+  (`gpu/world_textures.zig`), and at once when it comes into the picture, when it moves or gets other
+  textures, when the camera is about to pass it, zooms or is suddenly somewhere else, and for a picture
+  that is read back. A scene drawn smaller than its window asks for what the whole one shows, and one
+  rebuilt from several frames for a level more, since that is what it reads
+  (docs/RENDERING.md → "Render scale").
+  The shadow of a picture with holes in it (a fence, leaves) is no reason for a level: past the budget
+  it is thrown by the level the picture shows, where a shadow map may be finer than that. Nor is a turn
+  on the spot: from the middle of the picture to its corner a thing grows by up to a level, and says so
+  within those thirteen frames.
 - **What there is room for** (`assets/texture_plan.zig`): when even that is too much, levels go one
   at a time, first where a pixel of the screen loses least for the memory it frees, so what is behind
   the camera goes before what is in front of it. When there is room left, what the picture shows gets
   the next larger level before it asks for it, the one it will ask for soonest first, and what is
-  loaded stays in the rest.
+  loaded stays in the rest. A level the picture no longer asks for still counts for 16 frames, and for
+  128 while it asks for hardly less, so nothing comes and goes with an eye that sways.
 - **How it gets there** (`gpu/texture_stream.zig`): a texture starts with its levels of up to 128
   pixels. Two threads read the larger ones, each frame uploads what fits in two milliseconds, and a
   level is drawn once all of it is there. A blurred texture gets its 1024 level before any other gets
   its last one.
-- **A picture nobody compressed yet** is in no file to read levels from. It comes whole, gives levels
+- **A picture nobody compressed yet**, or whose levels could not be kept (a folder that may not be
+  written to, a full disk), is in no file to read levels from. It comes whole, gives levels
   back when there is no room for them, and is loaded again when it needs them; a model's own
   pictures share half of what room is left until they are compressed.
+- **A kept file that is spoiled** (each level is held to a checksum) is thrown away and made again. A
+  packaged game writes nothing into its own folder: it reads the picture itself instead.
 - **A picture that is read back waits**: a screenshot, a thumbnail or a replay's frame has every
-  level it shows before it is drawn, however slow the disk is.
+  level it shows before it is drawn, however slow the disk is. The window goes on with what its own
+  draws asked for: a few pictures from another camera make it forget nothing. When the graphics card is
+  gone or has no memory for a level, the picture fails with that error; a window draws what it has and
+  tries again, later each time.
 - **Whole always**: what a mesh does not say how near it is to (a sprite, a particle, an unlit decal,
   a screen, a custom shader's textures), a toon ramp, and everything in a browser, which has no threads to read
   with, or on a card without the block formats. A picture with no kept levels is whole too (`"filter": "nearest"`,
   under 128x128 pixels).
   `"streaming": false` beside the budget holds every texture whole, whatever that takes.
+- **What never gives way** can be more than a small budget by itself: the textures that are whole always,
+  and of each other one its levels of up to 128 pixels. 96 textures took 2.1 MB of a budget of 1.
 - **How it stands** is `textures` in `get_perf` and in `bench`'s JSON (docs/TESTING.md → "The perf
-  monitor"): what they take, what the picture asks for and what is short of it.
+  monitor"): what they take, what the picture asks for and what is short of it. File by file it is in
+  `zigame perf --memory` and on the performance panel's **Memory** page: how much of each texture is
+  there, and why no more is. Where that shows, the view `textures` colours blue (docs/RENDERING.md →
+  "Views of what a picture costs").
 
 A street of 96 materials with four maps of 4096x4096 each, drawn at 1920x1080 on a Radeon 8060S, its
 files not read before:
@@ -1103,8 +1153,8 @@ files not read before:
 
 On that run, 34 s at 8 m a second, no texture was ever half a level short of what the picture asked
 for. After a jump to a place not seen before, with 300 to 650 MB to bring, everything was sharp in 0.9 s
-on average and 1.4 s at most. Asking takes the processor about a millisecond a frame for 10,000 meshes,
-and nothing while every texture is whole.
+on average and 1.4 s at most. Asking takes the processor about a millisecond a frame for 10,000 meshes
+that all move, far less for those that stand still, and nothing while every texture is whole.
 
 It is about the picture alone: no tick, script or digest can tell what is loaded.
 
@@ -1280,22 +1330,46 @@ its copy, so a web export has it like any other file.
 ## Where-used
 
 `zigame asset <dir> ls` reports, per file, its kind, its size, whether it has a
-sidecar, and **how many files reference it**. The scan is generic: it parses
-every `scenes/**.json` and `assets/materials/**.json`, plus `project.json`, and
-compares every string value, so it finds `MeshRenderer.mesh`,
+sidecar, **how often the project names it**, and the first place that does
+(`scenes/main.json:12`). The scan is generic: it parses the
+JSON of the scenes, prefabs, screens, snapshots and packages, of the game's own
+tables in `data/` and of `assets/` itself (materials, state graphs, movesets), plus
+`project.json`, and compares every string value, so it finds `MeshRenderer.mesh`,
 `MeshRenderer.material`, the four `Material` texture slots, `Sprite.texture`,
-`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip` and any component added
-after it was written — with no list of field names to keep in step. Lua scripts
-are scanned as text: a script that mentions the path in a string counts as a
-user, which is what keeps `zigame asset rm` from deleting a sound the game
-plays. **A model's own files count too**: every `.gltf` and `.glb`
+`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font and any
+component added after it was written — with no list of field names to keep in step.
+The Lua of every folder and the native code in `src/` are scanned as text: a script
+that mentions the path in a string counts as a user, which is what keeps `zigame asset
+rm` from deleting a sound the game plays. A file's whole name counts whatever a line puts
+beside it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument
+of `string.format`, a rich text's `<img src=assets/key.png>`; and in Lua's `[[…]]` as in quotes.
+
+**A name put together fits every file it can be** (`assets/built_names.zig`):
+`"assets/hop" .. n .. ".wav"` fits `assets/hop1.wav` and `assets/hop2.wav`, a table's
+`hop{n}` beside a script that adds the folder does too, and `path:gsub("%.png$", "_n.png")`
+fits every file with `_n.png` in its name. Such a file is told as **"may be used"**, with the
+line that says so: a single `"assets/" .. file` fits every asset there is.
+A text that a path is compared with or searched for, `path:sub(1, 7) == "assets/"` or
+`path:find("assets/")`, has no file in mind, and counts only when it is a whole name.
+
+**What none of these names is looked for in every other text of the project**
+(`project/mentions.zig`): the keys of a table, `data/*.csv`, a list in a text file, a name in
+other capitals (the same file, on a disk that ignores them). A file whose whole name stands
+there may be used too, unless another folder is written before it. So may all that is left
+when a file or folder of the project cannot be read. A licence or a README is kept as long as a
+file is there that it can be about, in its folder or below, and a `.blend` always: no model says
+which one it was made from.
+
+**A model's own files count too**: every `.gltf` and `.glb`
 under `assets/` is read for the buffers and images it names (a GLB's JSON chunk
 alone, never its binary), each through `gltf.externalPath`, and each counts one
 user per model naming it — a Kenney kit's `Textures/colormap.png` is named by every
 GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it.
 
 A count of 0 is an unused asset. `zigame asset <dir> rm <path>` deletes it (and
-its sidecar); with a non-zero count it refuses and tells you to pass `--force`.
+its sidecar). One that is used, or may be, it refuses, says where, and tells you to pass
+`--force`. `/assets` → Delete unused takes those with a count of 0 alone. A name that is made
+in a way this cannot follow is still called unused.
 That is why the scan reports running out of memory instead of skipping the file
 it could not read into memory: a short count is a used file called unused
 (`src/assets/out_of_memory_tests.zig` fails every allocation of the scan, the
@@ -1307,7 +1381,7 @@ which answers "not loaded" rather than an error by design, has the same sweep in
 
 | Kind | Formats | Notes |
 | --- | --- | --- |
-| Texture | PNG, JPEG | `image/png.zig` (8-bit grey, RGB or RGBA, not interlaced) and `image/jpeg.zig`, both dependency-free; see "JPEG" below. The file's first bytes decide which, whatever its extension says (`image/picture.zig`). |
+| Texture | PNG, JPEG | `image/png.zig` (8-bit grey, RGB or RGBA, not interlaced) and `image/jpeg.zig`, both dependency-free; see "JPEG" below. The file's first bytes decide which, whatever its extension says (`image/picture.zig`). A PNG with a second header, or a JPEG with a second frame, is refused: it would be of two sizes. |
 | Model | glTF 2.0 `.gltf` + `.glb` | the subset in docs/PROJECT_FORMAT.md → "Assets"; images inside a glTF are PNG or JPEG; extensions: "glTF extensions" below. **Sparse accessors are read** (`assets/gltf.zig`, `Loader.sparse`), over a buffer view or over zeros — what Blender writes for shape keys by default (`export_try_sparse_sk`) — wherever an accessor is: positions, normals, UVs, colours, joints, weights, indices, morph deltas, inverse binds, keyframes. Each count, offset and index is checked first; an index past the accessor, or out of the spec's increasing order, refuses the file by name (`accessors[41].sparse.indices[3] is 900, past the accessor's 812 elements`) |
 | Sound | WAV, OGG Vorbis | docs/AUDIO.md ("Formats"); FLAC and MP3 are compiled out |
 | Font | TTF, OTF, TTC | through dvui's FreeType |
@@ -1422,6 +1496,7 @@ numbers is left alone. `scale` and `up_axis` come after, once, as for any model.
 | `src/assets/gltf_material.zig` | a material's maps, and how a mesh's two UV layouts serve them |
 | `src/assets/material_file.zig` | `assets/materials/*.json` ⇄ the `Material` component |
 | `src/assets/usage.zig` | the where-used index |
+| `src/assets/built_names.zig` | the names a line of code or a table puts together, as patterns |
 | `src/assets/cache.zig` | the GPU-side cache: textures (per colour space), meshes, tilemaps, materials, sidecars; synchronous or background loading, `pump`, the placeholders' `isPending` |
 | `src/assets/decode.zig` | every CPU step of a load (read through a `Reader`, decode, mip chain, parse) — run inline or on a loader thread |
 | `src/assets/mesh_prepare.zig`, `mesh_order.zig` | a loaded model's triangles and vertices in the order the GPU draws fastest |
@@ -1432,7 +1507,7 @@ numbers is left alone. `scale` and `up_axis` come after, once, as for any model.
 | `src/image/block_encode.zig` | the BC7, BC5 and BC4 encoder |
 | `src/package/cook_assets.zig` | detail levels and blocks made for a packaged game |
 | `src/assets/loader.zig` | the background loader: one to four worker threads, `submit` / `takeDone` / `claim` / `cancel` |
-| `src/assets/mip_chain.zig` | the CPU mip chain, averaged in linear light; the sRGB curve is a table filled once from the formula, and gives the formula's bytes |
+| `src/assets/mip_chain.zig` | the CPU mip chain, averaged in linear light, and the halving of a picture longer than a texture may be; the sRGB curve is a table filled once from the formula, and gives the formula's bytes |
 | `src/assets/texture.zig` | GPU textures, uploaded from a chain |
 | `src/project/fonts.zig` | the project's fonts, held for the process |
 | `src/ops/asset_ops.zig` | `importAsset`, `listAssets`, `removeAsset` |
@@ -1537,9 +1612,11 @@ kind's icon, the file's name, its folder, its size, how many files use it, and a
 
 - **click a row** → select every entity that names that file and close. The scan
   is generic (every string field of every component), like the where-used count;
-- **Delete unused** → a confirmation card, then `ops.removeAsset` per unused
-  file. The op refuses a file that gained a user in between, and the sheet says
-  how many it could not delete;
+- **Delete unused** → a confirmation card, then a version, then `ops.removeAsset`
+  per unused file, so Undo brings them back; where no version can be saved, nothing is
+  deleted, and a file that no version holds (`.gitignore` leaves it out, or it is in a
+  repository of its own) is kept. The op refuses a file that gained a user in between, and
+  the sheet says how many it kept or could not delete;
 - **Reveal** → the platform's file manager, on the current row;
 - **Re-import** → exactly what a hot reload does, through the same door
   (`Session.onAssetChanged`): the renderer's cached texture or mesh, the
@@ -2033,7 +2110,9 @@ order). The numbers are the drawn part's (`#Node`), read with the
 file's import sidecar applied, the way the renderer reads it. Without a GPU the answer still
 carries the numbers and says nothing was drawn (`ok: false`). **`views: ["none"]`**
 (`--views none`) asks for the numbers alone: nothing is drawn, no GPU is needed, and the answer
-is `ok: true` — how an agent learns a model's node and clip names.
+is `ok: true` — how an agent learns a model's node and clip names. One call draws at most 2^30
+pixels, all its pictures together (16 of 8192x8192, 73 of 3835x3835): past that it is refused,
+and the answer says how many of that size it draws, or at what size it draws them all.
 
 **The views, defined once** (`viewAngle` in `ops/asset_render_ops.zig`). glTF's frame: +Y up,
 the model facing +Z, so its own left is +X. Each view is named for the side of the model it

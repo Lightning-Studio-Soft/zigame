@@ -30,6 +30,7 @@ const material_file = @import("material_file.zig");
 const layer_maps = @import("layer_maps.zig");
 const LayerMaps = layer_maps.LayerMaps;
 const mesh_levels = @import("mesh_levels.zig");
+const pose_bounds = @import("pose_bounds.zig");
 const mesh_prepare = @import("mesh_prepare.zig");
 const mip_chain = @import("mip_chain.zig");
 const surface_layers = @import("surface_layers.zig");
@@ -105,6 +106,8 @@ pub const Prepare = struct {
     /// Keep nothing new in the project's folder: a shipped game never writes
     /// into its own.
     read_only: bool = false,
+    /// Take nothing that was kept of this file: it is spoiled.
+    original: bool = false,
     /// How many threads make one picture's blocks, for a caller that waits.
     threads: u8 = 1,
 };
@@ -206,7 +209,7 @@ fn decodePicture(
     if (makingOf(source, store, role, encoding, settings)) |making| {
         link = .of(store.?, key, absolute, role.?, making);
         // Known already: the picture itself is not read.
-        if (link) |*known| if (known.follow(allocator)) |target| {
+        if (link) |*known| if (!source.prepare.original) if (known.follow(allocator)) |target| {
             const work = texture_cook.Work{ .store = store.?, .role = role.?, .key = target };
             if (work.fetch(allocator, source.prepare.at_once)) |chain| return .{ .chain = chain, .encoding = encoding };
         };
@@ -221,6 +224,7 @@ fn decodePicture(
         if (err != error.Stopped) log.err("{s}: {s}", .{ key, picture.explain(bytes, @errorCast(err)) });
         return null;
     };
+    if (tooBig(&out.chain)) |big| log.warn("{s}: {f}", .{ key, big });
     if (link) |*new| if (out.chain.rest) |*rest| new.make(allocator, bytes, rest.key);
     return out;
 }
@@ -232,6 +236,12 @@ fn makingOf(source: Source, store: ?cooked.Store, role: ?texture_cook.Role, enco
     if (store == null or source.prepare.textures == .exact or settings.filter == .nearest) return null;
     if (encoding != worn.encoding() and worn == .normal) return null;
     return .{ .encoding = encoding, .mips = settings.mipmaps, .compress = settings.compress };
+}
+
+/// The picture `chain` was halved from, when that was longer than a texture may be.
+fn tooBig(chain: *const mip_chain.Chain) ?mip_chain.TooBig {
+    const whole = chain.whole orelse return null;
+    return .of(whole[0], whole[1]);
 }
 
 /// The chain of one picture, `encoded` as its file has it. With a `role` and a
@@ -248,24 +258,30 @@ fn chainOf(
     const allocator = source.allocator;
     const making = makingOf(source, store, role, encoding, settings);
     const work: ?texture_cook.Work = if (making) |how| .of(store.?, encoded, role.?, how) else null;
-    if (work) |*job| if (job.fetch(allocator, source.prepare.at_once)) |chain| return chain;
+    if (work) |*job| if (!source.prepare.original) if (job.fetch(allocator, source.prepare.at_once)) |chain| return chain;
     const image = if (role == .relief) try heightsOf(allocator, encoded) else try picture.decode(allocator, encoded);
     var chain = try mip_chain.build(allocator, image.rgba, image.width, image.height, encoding, settings.mipmaps);
     errdefer chain.deinit(allocator);
     if (role == .detail) try detail_map.spread(allocator, &chain);
-    if (work == null or !texture_cook.worthKeeping(image.width, image.height)) return chain;
+    if (work == null or !texture_cook.worthKeeping(chain.width(), chain.height())) return chain;
     if (source.prepare.textures == .kept) {
         uncooked.* = true;
         return chain;
     }
     const made = try work.?.make(allocator, &chain, true, source.stop);
     if (made.blocks) |blocks| {
+        const whole = chain.whole;
         chain.deinit(allocator);
         chain = blocks;
+        chain.whole = whole;
     }
     if (made.rest) |rest| {
         chain.rest = rest;
         chain.drop(allocator, rest.table.firstWithin(source.prepare.at_once));
+    } else {
+        // A folder nobody may write to, a full disk: there is no file to read
+        // its levels from.
+        uncooked.* = true;
     }
     return chain;
 }
@@ -422,6 +438,7 @@ fn finishModel(source: Source, key: []const u8, absolute: []const u8, settings: 
             if (primitive.uvs1) |uvs1| primitive.uv_density[1] = uv_density.ofLayout(primitive.mesh.vertices, uvs1, primitive.mesh.indices);
         }
     }
+    try pose_bounds.attach(allocator, &model);
     const images = try allocator.alloc(?mip_chain.Chain, model.images.len);
     @memset(images, null);
     errdefer freeChains(allocator, images);
@@ -440,6 +457,7 @@ fn finishModel(source: Source, key: []const u8, absolute: []const u8, settings: 
                 if (err != error.Stopped) log.warn("{s}: image {d} \"{s}\" is {s}; what wears it is drawn without it", .{ key, index, image.name, picture.explain(encoded, @errorCast(err)) });
                 break;
             };
+            if (tooBig(&slot.*.?)) |big| log.warn("{s}: image {d} \"{s}\": {f}", .{ key, index, image.name, big });
         }
     }
     const layers: []?LayerMaps = decodeLayers(source, store, key, settings, &model, &uncooked) catch &.{};
@@ -513,12 +531,15 @@ const PictureShelf = struct {
             log.warn("{s}: image {d} \"{s}\" is {s}; what wears it is drawn without it", .{ self.key, index, image.name, picture.explain(encoded, err) });
             return null;
         };
+        if (mip_chain.TooBig.of(decoded.width, decoded.height)) |big| log.warn("{s}: image {d} \"{s}\": {f}", .{ self.key, index, image.name, big });
         return .{ .width = decoded.width, .height = decoded.height, .rgba = decoded.rgba };
     }
 };
 
 /// External buffers and images of a `.gltf`, read through the same `Reader`
-/// and `Io` as the file itself.
+/// and `Io` as the file itself. The paths are the ones `gltf.externalPath`
+/// accepted, so it joins and reads: decoding one again would turn
+/// `%252e%252e` into a `..` the check never saw.
 const ReaderResolver = struct {
     dir: []const u8,
     source: Source,
@@ -527,11 +548,9 @@ const ReaderResolver = struct {
         return .{ .ctx = self, .loadFn = load };
     }
 
-    fn load(ctx: *anyopaque, allocator: Allocator, uri: []const u8) anyerror![]u8 {
+    fn load(ctx: *anyopaque, allocator: Allocator, relative: []const u8) anyerror![]u8 {
         const self: *ReaderResolver = @ptrCast(@alignCast(ctx));
-        const decoded = try gltf.percentDecode(allocator, uri);
-        defer allocator.free(decoded);
-        const path = try std.fs.path.join(allocator, &.{ self.dir, decoded });
+        const path = try std.fs.path.join(allocator, &.{ self.dir, relative });
         defer allocator.free(path);
         return self.source.reader.read(self.source.io, allocator, path, gltf.max_file_bytes);
     }

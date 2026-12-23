@@ -169,7 +169,7 @@ pub fn runBackground(arena: Allocator, io: std.Io, executable: []const u8, job: 
         .stderr_limit = .limited(max_output_bytes),
         .timeout = .{ .duration = .{ .raw = .fromMilliseconds(job.budget_ms), .clock = .awake } },
     };
-    const result = (if (job.waited_on_close) std.process.run(arena, io, options) else child_run.run(arena, io, options)) catch |err| {
+    const result = (if (job.waited_on_close) child_run.runUnheld(arena, io, options) else child_run.run(arena, io, options)) catch |err| {
         log.err("blender did not run ({s}): {s}", .{ @errorName(err), executable });
         return err;
     };

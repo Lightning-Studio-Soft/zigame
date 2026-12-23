@@ -5,9 +5,10 @@
 //! A **still** renders one frame of the session — the game camera, the editor's
 //! view or a saved camera view — at any size up to the GPU's limit, through
 //! the session's renderer, into a PNG at that size: full resolution, never
-//! scaled down. A **sequence** re-runs a `.replay` in a second `Session` (the
-//! live world is untouched, exactly as `replay` does) and renders every fixed
-//! step — every second one at `fps` 30 — into `out/frame_00001.png` …; each
+//! scaled down, whatever `rendering.resolution` says. A **sequence** re-runs a
+//! `.replay` in a second `Session` (the live world is untouched, exactly as
+//! `replay` does) and renders every fixed step — every second one at `fps` 30 —
+//! at the project's own render scale into `out/frame_00001.png` …; each
 //! frame's state digest is taken before the step, the same digest the
 //! recording's checkpoints hold, so a frame's picture is what the game state
 //! at that frame is, and the run says at which frame (if any) it diverged.
@@ -28,6 +29,7 @@ const editor_settings = @import("../project/editor_settings.zig");
 const program_path = @import("../util/program_path.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
+const player_ops = @import("player_ops.zig");
 const video_capture = @import("video_capture.zig");
 
 const Session = ops_mod.Session;
@@ -163,6 +165,8 @@ fn still(session: *Session, allocator: Allocator, renderer: ops_mod.Renderer, re
     session.resolveBindings();
     const pose: ?api.CameraPose = if (request.bookmark) |key| try bookmarkPose(session, key) else null;
     session.render_debug_draw = .{};
+    session.picture = .photo;
+    defer session.picture = .moment;
     const pixels = try renderFrame(renderer, session.allocator, session, request, pose);
     defer session.allocator.free(pixels);
     try writePng(session, allocator, path, request.width, request.height, pixels, false);
@@ -205,6 +209,7 @@ pub const Run = struct {
         };
         errdefer runner.deinit();
         runner.event_log.sink = session.event_log.sink;
+        runner.picture = .film;
         // As `replay` plays it: from no progress, and none of it kept. A run
         // for its pictures never touches the player's own save.
         _ = gameflow_ops.beginScratch(runner);
@@ -220,7 +225,7 @@ pub const Run = struct {
         runner.ui_width = recording.header.viewport[0];
         runner.ui_height = recording.header.viewport[1];
         for (recording.header.screens) |name| if (name.len != 0) try runner.showScreenNamed(name, false);
-        if (recording.header.local_players != 0) runner.controllers.setPlayers(recording.header.local_players);
+        player_ops.playAsRecorded(runner, &recording.header);
         const pose: ?api.CameraPose = if (request.bookmark) |key| try bookmarkPose(session, key) else null;
         const step_rate: f64 = if (recording.header.step > 0) 1.0 / recording.header.step else 60.0;
         return .{
@@ -508,6 +513,12 @@ pub fn screenshotPixels(self: *Session, request: api.ScreenshotRequest) api.Erro
     // the person has on. Cleared after, so nothing else draws them.
     self.render_debug_draw = request.debug_draw orelse self.debug_draw;
     defer self.render_debug_draw = .{};
+    self.render_view = request.view;
+    self.render_view_seen = request.seen;
+    defer {
+        self.render_view = .none;
+        self.render_view_seen = null;
+    }
     // The procedural worlds exist before the renderer streams them for
     // this picture (a `zigame screenshot` process has never pumped).
     procgen_ops.sync(self);

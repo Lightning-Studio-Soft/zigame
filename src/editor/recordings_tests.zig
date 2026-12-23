@@ -106,7 +106,12 @@ const Fixture = struct {
 
     /// A `.replay` whose picture was `viewport`.
     fn replay(self: *Fixture, path: []const u8, viewport: [2]u32) !void {
-        var recording = try harness.Replay.init(allocator, .{ .scene = "scenes/main.json", .step = Session.fixed_dt, .viewport = viewport });
+        return self.replayOf(path, viewport, "");
+    }
+
+    /// The same, recorded on zigame `engine`.
+    fn replayOf(self: *Fixture, path: []const u8, viewport: [2]u32, engine: []const u8) !void {
+        var recording = try harness.Replay.init(allocator, .{ .scene = "scenes/main.json", .step = Session.fixed_dt, .viewport = viewport, .engine = engine });
         defer recording.deinit();
         try recording.addDigest(120, 1);
         const text = try recording.toOwnedText(allocator);
@@ -158,6 +163,31 @@ test "videos are made one at a time, the way the picture was, and are ready when
     try expectEqual(recordings.State.making, two.state);
     try expectEqual(@as(u32, 1280), fake.width);
     try expectEqual(@as(usize, 2), fake.started);
+}
+
+test "a video is as wide as the picture was, however much its players had changed" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var fake: FakeMaker = .{};
+    fixture.shelf.maker = fake.maker();
+    // The first line holds what the players had changed for themselves too:
+    // here as much as eight people who each gave everything another key.
+    const changed: [60_000]u8 = @splat('k');
+    var recording = try harness.Replay.init(allocator, .{
+        .scene = "scenes/main.json",
+        .step = Session.fixed_dt,
+        .viewport = .{ 877, 630 },
+        .player_settings = "{\"zigame_player_settings\":1,\"note\":\"" ++ changed ++ "\"}",
+    });
+    defer recording.deinit();
+    try recording.addDigest(120, 1);
+    const text = try recording.toOwnedText(allocator);
+    defer allocator.free(text);
+    try fixture.session.project.writeFile("replays/changed.replay", text);
+    _ = try fixture.shelf.add(fixture.session, "replays/changed.replay", 121);
+    fixture.shelf.step(fixture.session);
+    try expectEqual(@as(u32, 1002), fake.width);
+    try expectEqual(@as(u32, 720), fake.height);
 }
 
 test "a video that could not be made says why, and can be asked for again" {
@@ -228,6 +258,25 @@ test "a recording of an earlier session finds its video, and one without can hav
     try expect(std.mem.endsWith(u8, shown.path(), "old.mp4"));
     fixture.shelf.show(session, bare);
     try expect(std.mem.endsWith(u8, shown.path(), "bare.replay"));
+}
+
+test "a recording of another zigame's says so on its card, and one of this zigame's or of nobody's does not" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    var buffer: [120]u8 = undefined;
+    for ([_][3][]const u8{
+        .{ "replays/old.replay", "1.0.0", "Recorded on zigame 1.0.0, so it may play out differently here" },
+        .{ "replays/ours.replay", session.engine_versions_host.ours, "" },
+        .{ "replays/nobody.replay", "", "" },
+    }) |case| {
+        try fixture.replayOf(case[0], .{ 1280, 720 }, case[1]);
+        const item = fixture.shelf.open(session, case[0], 121).?;
+        try expectEqualStrings(case[2], recording_card.recorderText(&buffer, item));
+    }
+    // Its file is gone: the card is there as it was.
+    const gone = fixture.shelf.open(session, "replays/gone.replay", 121).?;
+    try expectEqualStrings("", recording_card.recorderText(&buffer, gone));
 }
 
 test "a video is 720 tall and as wide as the picture was, on even pixels" {

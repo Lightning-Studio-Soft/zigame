@@ -1,6 +1,5 @@
 //! **The release side of zigame's own updates**: the key and the signed list
-//! (docs/PACKAGING.md → "zigame updates itself", "Signing a release's update
-//! list").
+//! (docs/PACKAGING.md → "zigame updates itself", "Signing a release's list").
 //!
 //! - `newKey` makes the key pair once and writes the secret half to a file
 //!   that must stay off every repository; its public half goes into
@@ -101,6 +100,8 @@ pub const Signed = struct {
     kinds: std.EnumSet(Kind) = .empty,
     /// `<folder>/zigame-update.json`. Owned.
     path: []u8,
+    /// Its signature was checked with `SignOptions.public_key`.
+    checked: bool,
 };
 
 pub const SignOptions = struct {
@@ -113,6 +114,11 @@ pub const SignOptions = struct {
     notes: []const u8 = "",
     /// The secret file `newKey` wrote.
     key_path: []const u8,
+    /// The public half the list must verify with, or it is not written: the one
+    /// built into this zigame. Installed copies read the list with the one built
+    /// into them: the same, except in a release that changes it
+    /// (`not_the_release_key`). Empty (a build without a key) checks nothing.
+    public_key: []const u8 = engine.public_key,
     /// Where the release's assets are served from; null is GitHub's
     /// `releases/download/v<version>/`.
     base_url: ?[]const u8 = null,
@@ -127,9 +133,18 @@ pub const SignOptions = struct {
 /// that is signed again (`zigame update sign`) to stay installable.
 pub const default_valid_days: u32 = 180;
 
+/// Why `error.NotTheReleaseKey` signed nothing, for the person who ran `zigame
+/// update sign` with the key at `{s}`, and what to do when the release is the
+/// one that changes the key.
+pub const not_the_release_key =
+    "the public half of {s} is not the one built into this zigame (src/package/update_release_key.zig). " ++
+    "The first release with a new key in it is signed by hand: with the old key, the only one that installed copies know, " ++
+    "by the zigame of the release before (docs/PACKAGING.md -> Signing a release's list)";
+
 /// **Sign a release's downloads**: hash every download the folder holds and
 /// write the signed `zigame-update.json` beside them. Kinds whose download is
-/// missing are left out of the list (those installs keep the notice).
+/// missing are left out of the list (those installs keep the notice). A key
+/// whose public half is not `SignOptions.public_key` signs nothing.
 pub fn signDownloads(options: SignOptions) !Signed {
     const allocator = options.allocator;
     const io = options.io;
@@ -163,10 +178,16 @@ pub fn signDownloads(options: SignOptions) !Signed {
     const now = options.now_seconds orelse std.Io.Timestamp.now(io, .real).toSeconds();
     const bytes = try renderList(allocator, options.version, options.notes, assets.items, key, now + @as(i64, options.valid_days) * std.time.s_per_day);
     defer allocator.free(bytes);
+    const checked = options.public_key.len > 0;
+    if (checked) {
+        var manifest = try update.parseManifest(allocator, bytes);
+        defer manifest.deinit();
+        if (update.checkSignature(&manifest, options.public_key) != .verified) return error.NotTheReleaseKey;
+    }
     const out = try std.fs.path.join(allocator, &.{ options.folder, engine.manifest_name });
     errdefer allocator.free(out);
     try Dir.cwd().writeFile(io, .{ .sub_path = out, .data = bytes });
-    return .{ .kinds = kinds, .path = out };
+    return .{ .kinds = kinds, .path = out, .checked = checked };
 }
 
 /// **Make the release key**: a new pair, the secret half written to

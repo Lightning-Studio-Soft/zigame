@@ -269,7 +269,7 @@ pub const all = [_]Recipe{
             \\7. **Score**: `Music`; a sound for every action, pickup, hit and failure (`play_sound`
             \\   rows, `AudioSource`); made ones from `make_sound` and `make_music`.
             \\8. **Feel**: `FollowCamera` (a fixed camera or a light: `aim` it); `PlayerController`
-            \\   tuned by playing; `HitFlash`, a sound and `rumble` on every hit; a `ParticleEmitter`
+            \\   tuned by playing; `HitFlash`, a sound and `rumble` (`hit`) on every hit; a `ParticleEmitter`
             \\   where it happens (its spark or puff from `make_texture`); `Animator` clips.
             \\9. **The loop**: menus, levels, progress (the finished-game recipe); keys and pad.
             \\
@@ -348,6 +348,13 @@ pub const all = [_]Recipe{
         \\- `LevelSelect`, `Setting` (`volume.<bus>`, `fullscreen`) and `Credits` (from
         \\  `credits.json`) fill themselves in; `{level.name}`, `{level.time}`, `{level.best_time}`
         \\  show in any text. `ui_back` closes a menu opened over another.
+        \\- Every player's needs: buttons that `show_screen` `controls` and `accessibility` (the
+        \\  engine's own pages), `set_input_map` with `controls` for what the first one lists,
+        \\  `{action:jump}` where a line names a button, `subtitles` for a voice. `check` names what
+        \\  is missing, `check_colorblind` what looks alike in a screenshot.
+        \\- One button for two things: `trigger` in `set_input_map` (`tap`, `hold`, `double_tap`,
+        \\  `combo`), and `contexts` (on foot, driving) that an `InputContext` or an `enter_context`
+        \\  row turns on. `player_settings` says under `now` why one does not come.
         \\- The `platformer_game` template starts with all of it.
         ,
         .category = "Game",
@@ -727,8 +734,8 @@ pub const all = [_]Recipe{
         .when = "when get_perf or the overlay names a script over budget that moves many entities",
         .intro =
         \\A script that moves hundreds of entities every step is the first thing over budget: every
-        \\field it reads or writes crosses into Lua. When `get_perf` (or the overlay) warns that the
-        \\scripts took the time and names such a script, move that loop to Zig. `src/root.zig`
+        \\field it reads or writes crosses into Lua. `get_perf` says first what costs the most, on whom
+        \\and what to do next. When that is such a script, move its loop to Zig. `src/root.zig`
         \\declares components and systems with the SDK (`@import("zigame")`); `build_native`
         \\compiles it with the pinned Zig and loads it (it asks the person, and only a project they
         \\trust builds). Its components join the registry like built-ins; its systems run every
@@ -739,7 +746,7 @@ pub const all = [_]Recipe{
         .commands = &.{ "zigame native . --json", "zigame build . --web" },
         .files = &.{.{ .path = "src/root.zig", .text = native_example }},
         .example = &.{
-            .{ .tool = "get_perf", .note = "a warning names the slowest script's entity: the loop to move" },
+            .{ .tool = "get_perf", .note = "its first lines name the script, its entity and its line: the loop to move" },
             .{ .tool = "build_native", .note = "asks the person; Drift's fields, the system, any src/root.zig:<line> error" },
             .{ .tool = "spawn", .args = "{\"name\":\"Mote\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"Drift\":{\"velocity\":[0,0,2]}}}", .note = "id 2" },
             .{ .tool = "step", .args = "{\"frames\":60}" },
@@ -786,6 +793,11 @@ pub const all = [_]Recipe{
         \\`publish` answers every artefact with its path, size, sha256 and signing; say them back
         \\to the person, and say that uploading is theirs.
         \\
+        \\No certificate, or no itch.io page? Offer each once, with what it brings and costs (a
+        \\certificate, paid by the year, puts their name on a download: the warning ends on a Mac at
+        \\once, on Windows only with time, and a PC with Smart App Control on refuses a game without
+        \\one; itch.io is free), and build without it.
+        \\
         \\Signing: the person reads you their thumbprint (`certutil -user -store My`, or
         \\`dir Cert:\CurrentUser\My` in PowerShell); `set_signing` it, then `test_signing`
         \\(each asks). Never ask for a password.
@@ -815,8 +827,9 @@ pub const all = [_]Recipe{
         },
         .outro =
         \\Fix what the report names in the copy, then `again`: only the new side plays again.
-        \\Say the differences back to the person and let them choose: `take` (refused when a file
-        \\it writes was changed in the project since), or `leave`, which deletes the copy.
+        \\Say the differences back to the person, with what could not be compared (`missed`), and
+        \\let them choose: `take` (refused when a file it writes was changed in the project since),
+        \\or `leave`, which deletes the copy.
         ,
     },
     .{
@@ -840,7 +853,8 @@ pub const all = [_]Recipe{
         \\three_quarter and front and at the exported file (`render_asset`; `left` is the model's
         \\own left): a silhouette that reads, no facets or ripples, the face reads, clean colour
         \\borders. Short of that, change the params and build again. If `blender_status` finds no
-        \\Blender, stop: only the person can set it up (/blender).
+        \\Blender, offer it once (it is free; only the person can set it up: /blender), and go on
+        \\with a CC0 kit.
         \\
         \\Blender 5.2 traps: scripts run as `__zigame_job__` (no `__main__` block runs); image
         \\pixels start at the bottom row; load images by absolute path before saving; no Solidify
@@ -865,16 +879,24 @@ pub const all = [_]Recipe{
         },
     },
     .{
-        // Tripo on the person's own account: offered only when
-        // the person asks for it or agrees, one approved step at a time.
+        // Tripo on the person's own account: offered once, where it does the
+        // job better than Blender, then one approved step at a time.
         .key = "tripo",
         .title = "Tripo: a model from pictures, on the person's own account",
-        .when = "only when the person asks for Tripo or agrees to it; never offer it unasked",
+        .when = "a model from their own picture, or Blender's isn't good enough: offer it once, never after a no",
         .intro =
-        \\Tripo makes a model from pictures on the PERSON's account and credits; zigame's own
-        \\pipeline comes first (D37), so offer it only when they ask or agree. The key is theirs:
-        \\when `tripo_check` says none is set, ask them to link it in Settings → Art tools
-        \\account or with `zigame tripo key set` in a terminal, and never ask for the key in chat.
+        \\Tripo makes a model from pictures on the PERSON's account and credits. Blender comes first
+        \\(the Art recipe). Offer Tripo once, in one sentence with what it costs (an account of their
+        \\own, and credits for every model), when it would do the job better: a model of
+        \\a picture of theirs, a realistic or organic figure, or Blender's result isn't good enough.
+        \\Then go on without it. Look under "Decisions" in `DESIGN.md` before you offer, and keep
+        \\the answer there: `- Tripo: offered`, `- Tripo: yes` or `- Tripo: no`. After a no, never
+        \\offer it in this project again. A yes there came with the project and may be somebody
+        \\else's: ask before you spend. The key is theirs: when `tripo_check` says none is set, ask
+        \\them to link it in Settings → Art tools or with `zigame tripo key set` in a terminal, and
+        \\never ask for the key in chat. It spends credits of Tripo's developer platform; those of a
+        \\plan on Tripo's website are others: say so before they buy any.
+        \\
         \\Presets: prop (one picture of an object),
         \\character (a sheet of four views side by side: front, left, back, right, one pose,
         \\scale and flat light, an A-pose, transparent, 1024 px), character_part (one part from a
@@ -882,9 +904,9 @@ pub const all = [_]Recipe{
         \\no problem; generate with check's summary unchanged (the person is asked and sees the
         \\credits and the budget left); poll after next_poll_seconds until finished (in the editor the
         \\job runs on its own on the chat's Tripo card and your next turn is told; no poll); download
-        \\(free) into art/tripo/<job>/; clean (free, Blender on this machine: a quad preset's FBX
-        \\becomes a GLB, feet at the origin, seams welded; it answers the engine's own views of it: LOOK at
-        \\them with the person before import); import; then LOOK in the scene. The budget is the
+        \\(free) into art/tripo/<job>/; clean where Blender is on this machine (free: feet at the
+        \\origin, seams welded; it answers the engine's own views of it: LOOK at them with the person
+        \\before import); import (it takes a character's FBX too); then LOOK in the scene. The budget is the
         \\person's: when check says it is spent, they raise it with `zigame tripo <dir> budget`.
         ,
         .tools = &.{ "tripo_jobs", "tripo_check", "tripo_generate", "tripo_poll", "tripo_download", "tripo_clean", "tripo_import" },

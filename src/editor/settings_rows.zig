@@ -3,7 +3,8 @@
 //!
 //! A row is the setting's name and its line of help on the left, its control on
 //! the right; in a sheet too narrow for both, a wide control goes under its
-//! words (`narrow`). The words come from `settings_catalog.zig`, which is what
+//! words (`narrow`), and so does any other that leaves them no room for whole
+//! words (`least_words`). The words come from `settings_catalog.zig`, which is what
 //! the search reads, and a setting the search was asked for is scrolled to and
 //! outlined for a moment (`show`).
 const std = @import("std");
@@ -18,6 +19,8 @@ const Setting = catalog.Setting;
 
 /// A page narrower than this puts a wide control under its words.
 const narrow_width: f32 = 440;
+/// Words that would get less than this beside a control get the whole row.
+const least_words: f32 = 96;
 /// A text field's width beside its words, and a number's.
 pub const text_width: f32 = 240;
 pub const number_width: f32 = 112;
@@ -28,21 +31,58 @@ const outline_ns: i128 = 1_600_000_000;
 /// The page being drawn: set by the sheet before each page (`beginPage`).
 var page_width: f32 = 0;
 var page_dirty: bool = false;
+/// The words about it that its list begins with (`leadWith`).
+var page_lead: []const u8 = "";
 /// How tall the footer's words were when last drawn: a sentence that wraps
 /// makes the footer taller, and the page under it shorter.
 var footer_words: f32 = 0;
 
+/// How many frames a page is scrolled to the row it was opened at: its first
+/// ones know neither the page's height nor the row's.
+pub const settling_frames: u8 = 12;
+
 /// The setting the search opened, and since when it is outlined.
-var wanted: ?struct { setting: Setting, since: i128, scrolled: bool } = null;
+var wanted: ?struct { setting: Setting, since: i128, settling: u8 = settling_frames } = null;
+
+/// The setting the tour points at (null for the first the page draws), whether
+/// it was drawn this frame, and where.
+var pointed_at: ?struct { setting: ?Setting, settling: u8 = settling_frames, drawn: bool = false, found: ?Pointed = null } = null;
+
+/// What the page shows of the setting `point` named, in physical pixels.
+pub const Pointed = struct {
+    /// The part of it that is on screen.
+    rect: dvui.Rect.Physical,
+    /// How tall all of it is, how much of its top the page has scrolled past
+    /// (its name's too), and how much the page has room for.
+    tall: f32,
+    above: f32,
+    room: f32,
+};
 
 /// The sheet's word to the page it is about to draw: how wide its content is,
 /// and whether its draft holds a change that is not applied.
 pub fn beginPage(width: f32, dirty: bool) void {
     page_width = width;
     page_dirty = dirty;
+    page_lead = "";
+    if (pointed_at) |*target| {
+        target.drawn = false;
+        target.found = null;
+    }
     if (wanted) |target| if (dvui.frameTimeNS() - target.since > outline_ns) {
         wanted = null;
     };
+}
+
+/// **The words about the page scroll away with it**, in a sheet too short to
+/// keep them over it: the page's own list begins with them (`lead`).
+pub fn leadWith(text: []const u8) void {
+    page_lead = text;
+}
+
+/// Those words, where the page's list begins.
+pub fn lead() void {
+    if (page_lead.len > 0) paragraph(@src(), 0, page_lead, chrome.onGlass(.weak), null);
 }
 
 /// What a page keeps free at its right for the scroll bar.
@@ -55,14 +95,35 @@ pub fn narrow() bool {
     return page_width < narrow_width;
 }
 
-/// Scroll to `setting` and outline it: the search's answer was pressed.
-pub fn show(setting: Setting) void {
-    wanted = .{ .setting = setting, .since = dvui.frameTimeNS(), .scrolled = false };
+/// Whether a control `width` wide leaves the words of its row too little.
+fn crowds(width: f32) bool {
+    const theme = ds.tokens.current;
+    return page_width - 2 * layout.snap(theme.space_sm) - layout.snap(theme.space_md) - width < least_words;
 }
 
-/// Forget what `show` asked for (the sheet closed, another page was picked).
+/// Scroll to `setting` and outline it: the search's answer was pressed.
+pub fn show(setting: Setting) void {
+    wanted = .{ .setting = setting, .since = dvui.frameTimeNS() };
+}
+
+/// **Scroll to `setting` and say where it is** (`pointed`); with none, to the
+/// first the page draws. The tour's bubble hangs there and rings it itself.
+/// Until `forget`.
+pub fn point(setting: ?Setting) void {
+    pointed_at = .{ .setting = setting };
+}
+
+/// Where that setting is, or null when its page is not up. Read after the sheet
+/// drew.
+pub fn pointed() ?Pointed {
+    return if (pointed_at) |target| target.found else null;
+}
+
+/// Forget what `show` and `point` asked for (the sheet closed, another page was
+/// picked).
 pub fn forget() void {
     wanted = null;
+    pointed_at = null;
 }
 
 /// The setting outlined now, for a test.
@@ -70,23 +131,40 @@ pub fn shown() ?Setting {
     return if (wanted) |target| target.setting else null;
 }
 
-/// `rect` is where `setting` was drawn: scroll it into view and outline it
-/// when it is the one the search opened.
-pub fn mark(setting: Setting, rect: dvui.RectScale) void {
+/// `rect` is where `setting` was drawn, and `named` that with the name over it:
+/// scroll it into view, and outline it when it is the one the search opened.
+pub fn mark(setting: Setting, rect: dvui.RectScale, named: dvui.RectScale) void {
+    const page = dvui.clipGet();
+    // Its name comes along where both have room.
+    const whole = if (named.r.h <= page.h) named.r else rect.r;
+    // "The first the page draws" is that one alone, also while it is out of view.
+    if (pointed_at) |*pointing| if (!pointing.drawn and (pointing.setting orelse setting) == setting) {
+        pointing.drawn = true;
+        const seen = rect.r.intersect(page);
+        if (seen.w > 0 and seen.h > 0) pointing.found = .{ .rect = seen, .tall = rect.r.h, .above = @max(0, page.y - whole.y), .room = page.h };
+        reach(&pointing.settling, whole, page.h);
+    };
     const target = if (wanted) |*live| live else return;
     if (target.setting != setting) return;
     const theme = ds.tokens.current;
-    // The first frame of a page has no layout yet; the one after it does.
-    if (!target.scrolled and rect.r.h > 0) {
-        target.scrolled = true;
-        dvui.scrollTo(.{ .screen_rect = rect.r });
-    }
+    reach(&target.settling, whole, page.h);
     const width = @max(1, @round(1.5 * rect.s));
     rect.r.insetAll(width).stroke(dvui.CornerRect.Physical.round(theme.radius_sm * rect.s), .{
         .thickness = width,
         .color = .{ .color = theme.accent },
     });
     dvui.refresh(null, @src(), null);
+}
+
+/// Scroll `whole` into view, on each of the frames the page still settles in,
+/// and of one taller than the page its top: dvui leaves a tall one as it is once
+/// it fills the page, scrolled past its first lines or not.
+pub fn reach(settling: *u8, whole: dvui.Rect.Physical, room: f32) void {
+    if (settling.* == 0 or whole.h <= 0) return;
+    settling.* -= 1;
+    var top = whole;
+    top.h = @min(whole.h, room);
+    dvui.scrollTo(.{ .screen_rect = top });
 }
 
 // ─── The body ───────────────────────────────────────────────────────────────
@@ -127,6 +205,7 @@ pub fn body(src: std.builtin.SourceLocation, info: *dvui.ScrollInfo, height: f32
         .expand = .horizontal,
         .padding = .{ .y = layout.snap(theme.space_2xs), .w = gutter(), .h = layout.snap(theme.space_md) },
     });
+    lead();
     return .{ .viewport = viewport, .scroll = scroll, .list = list };
 }
 
@@ -141,7 +220,7 @@ pub const Card = struct {
     setting: ?Setting = null,
 
     pub fn end(self: *Card) void {
-        if (self.setting) |setting| mark(setting, self.surface.data().borderRectScale());
+        if (self.setting) |setting| mark(setting, self.surface.data().borderRectScale(), self.outer.data().borderRectScale());
         self.surface.deinit();
         self.outer.deinit();
     }
@@ -175,7 +254,9 @@ pub const Card = struct {
     pub fn rowAt(self: *Card, src: std.builtin.SourceLocation, id: usize, setting: ?Setting, options: RowOptions) Row {
         const theme = ds.tokens.current;
         const group = self.open(src, id);
-        const stacked = options.control == .below or (options.control == .wide and narrow());
+        // How wide the control was when it last stood beside the words.
+        const beside = dvui.dataGetPtrDefault(null, group.data().id, "beside", f32, 0);
+        const stacked = options.control == .below or (options.control == .wide and narrow()) or crowds(beside.*);
         const line = dvui.box(@src(), .{ .dir = if (stacked) .vertical else .horizontal, .gap = layout.snap(if (stacked) theme.space_sm else theme.space_md) }, .{ .expand = .horizontal });
         var result: Row = .{ .setting = setting, .group = group, .line = line, .cell = undefined, .stacked = stacked, .options = options };
         if (stacked) _ = result.drawWords();
@@ -287,13 +368,18 @@ pub const Row = struct {
         const cell_id = self.cell.data().id;
         const cell_margin = self.cell.data().options.marginGet().y;
         self.cell.deinit();
+        if (!self.stacked) if (dvui.minSizeGet(cell_id)) |size| {
+            const beside = dvui.dataGetPtrDefault(null, self.group.data().id, "beside", f32, 0);
+            if (crowds(size.w) != crowds(beside.*)) dvui.refresh(null, @src(), id);
+            beside.* = size.w;
+        };
         const control = naturalHeight(cell_id, cell_margin);
         const words_tall = if (self.stacked) 0 else self.drawWords();
         const heights = dvui.dataGetPtrDefault(null, id, "heights", Heights, .{});
         if (@abs(heights.control - control) > 0.01 or @abs(heights.words - words_tall) > 0.01) dvui.refresh(null, @src(), id);
         heights.* = .{ .control = control, .words = words_tall };
         self.line.deinit();
-        if (self.setting) |setting| mark(setting, self.group.data().borderRectScale());
+        if (self.setting) |setting| mark(setting, self.group.data().borderRectScale(), self.group.data().borderRectScale());
         self.group.deinit();
     }
 
@@ -328,8 +414,7 @@ fn naturalHeight(id: dvui.Id, margin: f32) f32 {
 /// A row's words start on the row's own padding, with no more of their own.
 const tight: dvui.Rect = .{ .x = text_inset, .w = text_inset };
 
-/// dvui's own label inset.
-pub const text_inset: f32 = 6;
+pub const text_inset = layout.text_inset;
 
 /// The one line every word of a page starts on: its title, what it is for, the
 /// headings and, inside a card, the names of its settings.

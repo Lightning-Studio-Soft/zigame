@@ -174,12 +174,12 @@ pub fn buildLayout(allocator: Allocator, registry: *const ComponentRegistry, rep
         };
         if (dot) |at| {
             const field_name = item[at + 1 ..];
-            if (meta.field(field_name) == null) {
+            const descriptor = meta.field(field_name) orelse {
                 if (problem) |out| out.* = item;
                 return error.UnknownField;
-            }
+            };
             if (entry.count == entry.names.len) return error.TooManySlots;
-            entry.names[entry.count] = field_name;
+            entry.names[entry.count] = descriptor.name;
             entry.count += 1;
         } else entry.all = true;
     }
@@ -460,7 +460,11 @@ fn readSlot(allocator: Allocator, slot: Slot, bytes: [*]const u8, value: *u64, t
     switch (slot.codec) {
         .boolean => value.* = @intFromBool(field_access.readBool(bytes, descriptor)),
         .integer => value.* = @bitCast(field_access.readInt(bytes, descriptor)),
-        .bounded => value.* = quantize.toBounded(field_access.readFloat(bytes, descriptor), descriptor.min, descriptor.max, slot.bits),
+        .bounded => {
+            var number = field_access.readFloat(bytes, descriptor);
+            if (!(number >= descriptor.min and number <= descriptor.max)) number = keptClock(slot, bytes) orelse number;
+            value.* = quantize.toBounded(number, descriptor.min, descriptor.max, slot.bits);
+        },
         .float32 => {
             const number: f32 = if (descriptor.field_type == .vec4) field_access.readLanes(bytes, descriptor)[slot.lane] else @floatCast(field_access.readFloat(bytes, descriptor));
             value.* = @as(u32, @bitCast(number));
@@ -691,8 +695,8 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
                         if (is_variables) {
                             // Game counters/scores step discreetly instead of displaying 2.3333.
                             if (options.blend >= 0.5) number = other;
-                        } else if (is_anim_time and other < number) {
-                            // Animation loop wrap: never interpolate time backwards across the seam.
+                        } else if (is_anim_time and other != number and (other < number) != runsBackwards(slot, bytes)) {
+                            // It started again, or its clock did (`keptClock`): never drawn between the two.
                             if (options.blend >= 0.5) number = other;
                         } else {
                             number += (other - number) * options.blend;
@@ -711,8 +715,8 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
 }
 
 /// An `Animator`'s or an `AnimationLayers` row's clock, or one of an
-/// `AnimationStates` row's: it only goes back when the clip (or the state)
-/// starts again, and is never drawn half way between.
+/// `AnimationStates` row's: it only goes against the way it runs when the clip
+/// (or the state) starts again, and is never drawn half way between.
 fn isAnimationTime(slot: Slot) bool {
     const name = (slot.descriptor orelse return false).name;
     if (std.mem.eql(u8, slot.meta.name, "Animator")) return std.mem.eql(u8, name, "time");
@@ -721,6 +725,26 @@ fn isAnimationTime(slot: Slot) bool {
     }
     if (!std.mem.eql(u8, slot.meta.name, "AnimationLayers")) return false;
     return std.mem.eql(u8, name, "time") or std.mem.eql(u8, name, "from_time");
+}
+
+/// **An `Animator`'s clock once it has left what its slot holds**: the same
+/// moment of the clip inside it (`Animator.keptTime`), since a looping clip's
+/// clock runs on for ever, and below 0 when it plays backwards. Held to the
+/// range, as every other field is, the clip would stand still on the client.
+fn keptClock(slot: Slot, bytes: [*]const u8) ?f64 {
+    if (slot.source != .field or !std.mem.eql(u8, slot.meta.name, "Animator") or !isAnimationTime(slot)) return null;
+    const animator = @as(*align(1) const components.Animator, @ptrCast(bytes)).*;
+    return animator.keptTime();
+}
+
+/// Whether the clip of an animation clock plays backwards: the `speed` beside
+/// it is below 0 (`bytes` is the component, or the row).
+fn runsBackwards(slot: Slot, bytes: [*]const u8) bool {
+    const fields = if (slot.source == .row_field) slot.rows.?.fields else slot.meta.fields;
+    for (fields) |*descriptor| {
+        if (std.mem.eql(u8, descriptor.name, "speed")) return field_access.readFloat(bytes, descriptor) < 0;
+    }
+    return false;
 }
 
 /// An animation state machine's parameter: a bool or a trigger is 0 or 1

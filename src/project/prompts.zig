@@ -31,6 +31,8 @@
 //! Pure data, no I/O: browser-clean like the rest of `project/`'s models. The
 //! chat pane reads the file through `Project.readFile` and hands the bytes here.
 const std = @import("std");
+const formats = @import("formats.zig");
+const newer_file = @import("newer_file.zig");
 
 /// The file, at the project root.
 pub const file_name = "prompts.json";
@@ -92,13 +94,21 @@ const Document = struct {
 /// prompts document at all (`diagnose` says why).
 pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Prompts {
     var out: Prompts = .{};
-    const parsed = std.json.parseFromSlice(Document, allocator, bytes, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return out,
-    };
-    defer parsed.deinit();
-    for (parsed.value.prompts) |text| _ = out.add(text);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const document = try read(arena.allocator(), bytes) orelse return out;
+    for (document.prompts) |text| _ = out.add(text);
     return out;
+}
+
+/// The file at today's number (`formats.zig`), in `arena`, or null when it is
+/// not a prompts document this zigame reads.
+fn read(arena: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!?Document {
+    const today = formats.text(arena, .prompts, bytes) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+    return std.json.parseFromSliceLeaky(Document, arena, today, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => null,
+    };
 }
 
 /// One thing `check` says about a `prompts.json`.
@@ -106,10 +116,14 @@ pub const Problem = struct {
     kind: Kind,
     /// The 0-based entry the problem is about (`blank`, `too_long`, `extra`).
     index: usize = 0,
+    /// The file's number (`newer`).
+    number: u32 = 0,
 
     pub const Kind = enum {
         /// Not JSON, or not `{"prompts": [strings]}`.
         malformed,
+        /// A newer zigame wrote it, and this one does not read it.
+        newer,
         /// An entry with nothing but spaces in it.
         blank,
         /// An entry longer than `max_prompt_bytes`.
@@ -122,6 +136,10 @@ pub const Problem = struct {
     pub fn describe(self: Problem, buffer: []u8) []const u8 {
         return switch (self.kind) {
             .malformed => std.fmt.bufPrint(buffer, "not a prompts file: expected {{\"prompts\": [\"...\", ...]}}; the chat shows no example prompts", .{}) catch "not a prompts file",
+            .newer => newer: {
+                var words: [newer_file.max_words]u8 = undefined;
+                break :newer std.fmt.bufPrint(buffer, "{s}; the chat shows no example prompts", .{formats.newer(&words, .prompts, self.number)}) catch "a newer zigame wrote it; the chat shows no example prompts";
+            },
             .blank => std.fmt.bufPrint(buffer, "prompt {d} is blank and is skipped", .{self.index + 1}) catch "a blank prompt",
             .too_long => std.fmt.bufPrint(buffer, "prompt {d} is longer than {d} bytes and is skipped", .{ self.index + 1, max_prompt_bytes }) catch "a prompt is too long",
             .extra => std.fmt.bufPrint(buffer, "prompt {d} is past the first {d}; the chat shows only those", .{ self.index + 1, max_prompts }) catch "too many prompts",
@@ -133,17 +151,17 @@ pub const Problem = struct {
 /// Answers how many were written.
 pub fn diagnose(allocator: std.mem.Allocator, bytes: []const u8, out: []Problem) error{OutOfMemory}!usize {
     if (out.len == 0) return 0;
-    const parsed = std.json.parseFromSlice(Document, allocator, bytes, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {
-            out[0] = .{ .kind = .malformed };
-            return 1;
-        },
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const document = try read(arena.allocator(), bytes) orelse {
+        var whole: std.Io.Reader = .fixed(bytes);
+        const newer = newer_file.numberIn(allocator, .prompts, &whole);
+        out[0] = if (newer) |found| .{ .kind = .newer, .number = found.number } else .{ .kind = .malformed };
+        return 1;
     };
-    defer parsed.deinit();
     var written: usize = 0;
     var kept: usize = 0;
-    for (parsed.value.prompts, 0..) |text, index| {
+    for (document.prompts, 0..) |text, index| {
         if (written == out.len) break;
         const trimmed = std.mem.trim(u8, text, " \t\r\n");
         const kind: ?Problem.Kind = if (trimmed.len == 0)

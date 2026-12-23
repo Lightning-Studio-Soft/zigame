@@ -194,6 +194,7 @@ pub fn project(arena: Allocator, session: *Session, request: Request, terminal: 
             var result = try ops.tripoJobs(arena);
             defer result.deinit();
             try out.print("Tripo key: {s}\nbudget: {d} credits, {d} spent or held by jobs\n", .{ if (result.key_set) "set" else "not set (`zigame tripo key set`)", result.budget, wholeCredits(result.charged) });
+            if (result.unread.len > 0) try out.print("nothing is sent to Tripo: {s}\n", .{result.unread});
             if (result.jobs.len == 0) try out.writeAll("no jobs yet\n");
             for (result.jobs) |row| {
                 try out.print("  {s}: {s} {s}, task {s}, submitted {s}", .{ row.job, row.preset, row.status, row.task_id, row.submitted_at });
@@ -220,6 +221,10 @@ pub fn project(arena: Allocator, session: *Session, request: Request, terminal: 
             }
             var result = try ops.tripoJobs(arena);
             defer result.deinit();
+            if (result.unread.len > 0) {
+                try out.print("zigame: what was spent on Tripo, or may be, cannot be read, so nothing is sent. {s}\n", .{result.unread});
+                return exit_failure;
+            }
             try out.print("Tripo budget: {d} credits; the jobs have spent or hold {d}, so {d} are left\n", .{ result.budget, wholeCredits(result.charged), wholeCredits(@as(f64, @floatFromInt(result.budget)) - result.charged) });
             return exit_ok;
         },

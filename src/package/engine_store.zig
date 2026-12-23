@@ -32,6 +32,7 @@ const manifest_mod = @import("../project/manifest.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
+const held_file = @import("../util/held_file.zig");
 const log = @import("../util/log.zig").scoped(.engine);
 
 /// The person's store, beside `runtimes/` in the cache folder.
@@ -39,8 +40,11 @@ pub const dir_name = "engines";
 /// A project's own store.
 pub const project_dir = ".zigame/engine";
 
-/// How long one download may take.
+/// How long a list may take; a version has as long as its bytes keep coming.
 pub const budget_ms: u32 = update_engine.budget_ms;
+/// How long one place may take to serve the list, a few KB: the next place
+/// waits for it.
+pub const list_budget_ms: u32 = 15 * 1000;
 /// The requests' only `user-agent`: no version, no id.
 pub const user_agent = "zigame-engine/1";
 
@@ -119,8 +123,12 @@ pub const Store = struct {
     public_key: []const u8 = update_engine.public_key,
     /// The pins this zigame carries, as text.
     pins: []const []const u8 = &pins_mod.all,
+    /// The releases another one runs the projects of, on one platform.
+    stand_ins: []const pins_mod.StandIn = &pins_mod.stand_ins,
     /// The platform engines are kept for; null on one nothing is released for.
     target: ?runtimes.Target = runtimes.Target.host(),
+    /// Tests: what this computer's CPU has (`StandIn.needs`); null asks it.
+    cpu: ?[]const u8 = null,
 
     /// Every release known here, oldest first: the pins, then what the list
     /// the store keeps adds.
@@ -147,10 +155,21 @@ pub const Store = struct {
         return found.items;
     }
 
-    /// The release called `version`, or null.
+    /// The release a project that names `version` runs on, or null: the one
+    /// called that, except where another stands in for it (`stand_ins`).
     pub fn release(self: *const Store, arena: Allocator, version: []const u8) Allocator.Error!?Release {
         const all = try self.releases(arena);
+        if (self.standInFor(version)) |stand_in| if (indexOf(all, stand_in.by)) |index| {
+            if (all[index].entry != null) return all[index];
+        };
         return if (indexOf(all, version)) |index| all[index] else null;
+    }
+
+    fn standInFor(self: *const Store, version: []const u8) ?pins_mod.StandIn {
+        for (self.stand_ins) |stand_in| {
+            if (self.target == stand_in.target and std.mem.eql(u8, stand_in.version, version)) return stand_in;
+        }
+        return null;
     }
 
     /// The newest fix known for `version`'s own line: 1.0.2 for a 1.0.0
@@ -176,7 +195,7 @@ pub const Store = struct {
     }
 
     fn listAt(self: *const Store, arena: Allocator, path: []const u8) Allocator.Error!?list_mod.List {
-        const bytes = Dir.cwd().readFileAlloc(self.io, path, arena, .limited(list_mod.max_bytes)) catch |err| switch (err) {
+        const bytes = Dir.cwd().readFileAlloc(self.io, path, arena, list_mod.file_limit) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
@@ -189,23 +208,35 @@ pub const Store = struct {
         };
     }
 
-    /// Where `version` is: the person's store, then the project's at
+    /// Where the release `version` runs on is: the person's store, then the project's at
     /// `project_root`. Every engine found is hashed here, and the first that
-    /// is what its release published is the answer.
+    /// is what its release published is the answer. Where another release
+    /// stands in for `version` and is not here, a copy of `version` itself is,
+    /// on a CPU it starts on: a project that opened with no network still does.
     pub fn locate(self: *const Store, arena: Allocator, project_root: ?[]const u8, version: []const u8) Allocator.Error!Located {
         if (!engine_release.validVersion(version)) return .unknown;
         const known = try self.release(arena, version);
+        const found = try self.search(arena, project_root, version, known);
+        if (found == .ready) return found;
+        const stand_in = self.standInFor(version) orelse return found;
+        if (!hasAll(self.cpu orelse try cpuOf(arena, self.io, stand_in.needs), stand_in.needs)) return found;
+        const all = try self.releases(arena);
+        const own = try self.search(arena, project_root, version, all[indexOf(all, version) orelse return found]);
+        return if (own == .ready) own else found;
+    }
+
+    fn search(self: *const Store, arena: Allocator, project_root: ?[]const u8, version: []const u8, known: ?Release) Allocator.Error!Located {
         if (known) |found| if (found.entry == null) return .{ .no_build = found };
         var damaged: ?Located = null;
         for ([_]Where{ .person, .project }) |where| {
             const root = try self.rootOf(arena, where, project_root) orelse continue;
             const wanted = known orelse try self.vouchedFor(arena, root, version) orelse continue;
             const entry = wanted.entry orelse return .{ .no_build = wanted };
-            const path = try programPath(arena, root, version, entry, self.target.?);
+            const path = try programPath(arena, root, wanted.version, entry, self.target.?);
             switch (check(arena, self.io, path, entry)) {
                 .absent => {},
                 .damaged => {
-                    log.warn("{s} is not the zigame {s} its release published: it is not started", .{ path, version });
+                    log.warn("{s} is not the zigame {s} its release published: it is not started", .{ path, wanted.version });
                     if (damaged == null) damaged = .{ .damaged = .{ .release = wanted, .path = path } };
                 },
                 .good => return .{ .ready = .{ .version = wanted.version, .path = path, .bytes = entry.size, .where = where } },
@@ -274,12 +305,17 @@ pub const Store = struct {
     pub const FetchOptions = struct {
         fetcher: update.Fetcher,
         version: []const u8,
-        list_url: []const u8 = list_mod.latest_url,
+        /// Where the list is asked for, in this order (`engine_store_list.places`).
+        list_urls: []const []const u8 = &list_mod.places,
         /// Tests: the clock the list's `expires` is read against (Unix
         /// seconds); null is the machine's.
         now_seconds: ?i64 = null,
         /// How much has arrived, and the way to stop it.
         watch: ?*update.Watch = null,
+
+        fn stopped(self: *const FetchOptions) bool {
+            return if (self.watch) |watch| watch.cancelled() else false;
+        }
     };
 
     /// **Download `version` into the person's store**, checked against what
@@ -326,35 +362,80 @@ pub const Store = struct {
         return .{ .outcome = .fetched, .bytes = entry.size, .path = path };
     }
 
-    /// Fetch the list of releases into the store, when a person asked.
-    /// `.refreshed`, or why not; the list kept before stays then.
+    /// Fetch the list of releases into the store, when a person asked: from
+    /// each place in turn, until one serves a good list that names
+    /// `options.version`. With no version named every place is asked, and the
+    /// list made last is kept. `.refreshed`, or why no place had a good one;
+    /// the list kept before stays then.
     pub fn refreshList(self: *const Store, arena: Allocator, options: FetchOptions) Allocator.Error!Outcome {
         const dir = self.dir orelse return .no_store;
         if (self.public_key.len == 0) return .list_refused;
+        const now = options.now_seconds orelse std.Io.Timestamp.now(self.io, .real).toSeconds();
+        var newest: ?Served = null;
+        var refused: ?Outcome = null;
+        for (options.list_urls) |url| {
+            if (options.stopped()) return .cancelled;
+            const served = switch (try self.listFrom(arena, options, url, now)) {
+                .good => |good| good,
+                .bad => |why| {
+                    refused = worseOf(refused, why);
+                    continue;
+                },
+            };
+            if (newest == null or served.list.expires > newest.?.list.expires) newest = served;
+            if (options.version.len > 0 and served.list.release(options.version) != null) break;
+        }
+        if (options.stopped()) return .cancelled;
+        const found = newest orelse return refused orelse .list_unreachable;
+        // An older list served again would hide a release already known.
+        if (try self.keptList(arena)) |before| if (before.expires > found.list.expires) return .refreshed;
+        makeFolder(self.io, dir, dir) catch return .not_private;
+        const path = try std.fs.path.join(arena, &.{ dir, list_mod.file_name });
+        writeWhole(arena, self.io, path, found.bytes) catch return .write_failed;
+        return .refreshed;
+    }
+
+    /// A list one place served, checked, and its bytes as they came.
+    const Served = struct { bytes: []const u8, list: list_mod.List };
+
+    /// The list at `url`: signed by the release key and in date, or why it
+    /// counts for nothing.
+    fn listFrom(self: *const Store, arena: Allocator, options: FetchOptions, url: []const u8, now: i64) Allocator.Error!union(enum) { good: Served, bad: Outcome } {
         var body: std.Io.Writer.Allocating = .init(arena);
         var guard_buffer: [4096]u8 = undefined;
         var guard = update.Guarded.init(&body.writer, list_mod.max_bytes, &guard_buffer);
-        options.fetcher.fetch(options.list_url, &guard.writer) catch |err| {
-            log.warn("{s}: {s}", .{ options.list_url, @errorName(err) });
-            return .list_unreachable;
+        serve(options, url, &guard) catch |err| {
+            const too_long = guard.written > guard.limit;
+            log.warn("{s}: {s}", .{ url, if (too_long) "longer than any list of releases, so it was not read" else @errorName(err) });
+            return .{ .bad = if (too_long) .list_refused else .list_unreachable };
         };
-        guard.writer.flush() catch return .list_unreachable;
         const bytes = body.written();
-        const fetched = list_mod.open(arena, bytes, self.public_key) catch |err| switch (err) {
+        const list = list_mod.open(arena, bytes, self.public_key) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                log.warn("{s}: {s}: nothing in it is believed", .{ options.list_url, @errorName(err) });
-                return .list_refused;
+                log.warn("{s}: {s}: nothing in it is believed", .{ url, @errorName(err) });
+                return .{ .bad = .list_refused };
             },
         };
-        const now = options.now_seconds orelse std.Io.Timestamp.now(self.io, .real).toSeconds();
-        if (now > fetched.expires) return .list_expired;
-        // An older list served again would hide a release already known.
-        if (try self.keptList(arena)) |before| if (before.expires > fetched.expires) return .refreshed;
-        makeFolder(self.io, dir, dir) catch return .not_private;
-        const path = try std.fs.path.join(arena, &.{ dir, list_mod.file_name });
-        writeWhole(arena, self.io, path, bytes) catch return .write_failed;
-        return .refreshed;
+        if (now > list.expires) {
+            log.warn("{s}: past the date it was signed for", .{url});
+            return .{ .bad = .list_expired };
+        }
+        return .{ .good = .{ .bytes = bytes, .list = list } };
+    }
+
+    /// The whole of what `url` serves as the list, in the time a list may take.
+    fn serve(options: FetchOptions, url: []const u8, guard: *update.Guarded) (update.FetchError || std.Io.Writer.Error)!void {
+        try options.fetcher.fetchWithin(url, &guard.writer, .{ .budget_ms = list_budget_ms, .watch = options.watch });
+        try guard.writer.flush();
+    }
+
+    /// Of two places that had no good list, the answer a person has to know
+    /// first: one that was altered, then one out of date, then no network.
+    fn worseOf(before: ?Outcome, now: Outcome) Outcome {
+        const had = before orelse return now;
+        for ([_]Outcome{ .list_refused, .list_expired }) |worse| if (had == worse or now == worse) return worse;
+        return now;
     }
 
     fn download(self: *const Store, arena: Allocator, options: FetchOptions, entry: runtimes.Entry, target: runtimes.Target, path: []const u8) !Outcome {
@@ -388,7 +469,7 @@ pub const Store = struct {
     /// A copy of the store's list beside an engine only it names.
     fn placeList(self: *const Store, arena: Allocator, from: []const u8, folder: []const u8) !void {
         const source = try std.fs.path.join(arena, &.{ from, list_mod.file_name });
-        const bytes = try Dir.cwd().readFileAlloc(self.io, source, arena, .limited(list_mod.max_bytes));
+        const bytes = try Dir.cwd().readFileAlloc(self.io, source, arena, list_mod.file_limit);
         try writeWhole(arena, self.io, try std.fs.path.join(arena, &.{ folder, list_mod.file_name }), bytes);
     }
 };
@@ -518,12 +599,19 @@ fn partialPath(arena: Allocator, io: std.Io, path: []const u8) Allocator.Error![
     return std.fmt.allocPrint(arena, "{s}.partial-{x}", .{ path, nonce });
 }
 
-/// Write `bytes` so that a reader sees the old file or the new one.
+/// Write `bytes` so that a reader sees the old file or the new one. A file that
+/// is there keeps its permissions: a script stays a program. One that another
+/// program has open is asked for again (`held_file.zig`).
 pub fn writeWhole(arena: Allocator, io: std.Io, path: []const u8, bytes: []const u8) !void {
     const partial = try partialPath(arena, io, path);
     errdefer Dir.cwd().deleteFile(io, partial) catch {};
-    try Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = bytes });
-    try Dir.cwd().rename(partial, Dir.cwd(), path, io);
+    const permissions: std.Io.File.Permissions = if (Dir.cwd().statFile(io, path, .{})) |stat| stat.permissions else |_| .default_file;
+    try Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = bytes, .flags = .{ .permissions = permissions } });
+    var tries: held_file.Tries = .{};
+    while (true) {
+        Dir.cwd().rename(partial, Dir.cwd(), path, io) catch |err| if (tries.again(io, err)) continue else return err;
+        return;
+    }
 }
 
 fn indexOf(releases: []const Release, version: []const u8) ?usize {
@@ -538,6 +626,55 @@ fn olderFirst(_: void, left: Release, right: Release) bool {
 fn keptOlderFirst(_: void, left: Kept, right: Kept) bool {
     const order = versionOrder(left.version, right.version);
     return order == .lt or (order == .eq and left.where == .person and right.where == .project);
+}
+
+/// What this computer's CPU has, by the names its system gives it, a space
+/// between them. Linux lists them all; macOS answers for one name at a time,
+/// so there it is those of `asked` that it has. "" on another system.
+pub fn cpuOf(arena: Allocator, io: std.Io, asked: []const []const u8) Allocator.Error![]const u8 {
+    switch (comptime builtin.os.tag) {
+        .linux => {
+            const file = Dir.openFileAbsolute(io, "/proc/cpuinfo", .{}) catch return "";
+            defer file.close(io);
+            // The first CPU's lines come first.
+            const head = try arena.alloc(u8, 16 * 1024);
+            return cpuFlags(head[0 .. file.readPositionalAll(io, head, 0) catch return ""]);
+        },
+        .macos => {
+            var found: std.ArrayList(u8) = .empty;
+            for (asked) |name| {
+                const question = try std.fmt.allocPrintSentinel(arena, "hw.optional.arm.{s}", .{name}, 0);
+                var answer: c_int = 0;
+                var size: usize = @sizeOf(c_int);
+                if (std.c.sysctlbyname(question, &answer, &size, null, 0) != 0 or answer == 0) continue;
+                if (found.items.len > 0) try found.append(arena, ' ');
+                try found.appendSlice(arena, name);
+            }
+            return found.items;
+        },
+        else => return "",
+    }
+}
+
+/// The words of the first `flags` line of /proc/cpuinfo; "" without one.
+pub fn cpuFlags(text: []const u8) []const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (std.mem.eql(u8, std.mem.trim(u8, line[0..colon], " \t"), "flags")) return std.mem.trim(u8, line[colon + 1 ..], " \t");
+    }
+    return "";
+}
+
+/// Whether every word of `needs` is one of `flags`.
+pub fn hasAll(flags: []const u8, needs: []const []const u8) bool {
+    for (needs) |need| {
+        var words = std.mem.tokenizeScalar(u8, flags, ' ');
+        while (words.next()) |word| {
+            if (std.mem.eql(u8, word, need)) break;
+        } else return false;
+    }
+    return true;
 }
 
 /// Semantic order; text that is no version sorts first.

@@ -2227,11 +2227,12 @@ pub fn renderSystemPrompt(allocator: Allocator, project_name: []const u8) Alloca
         \\live preview, and approves or denies what you ask. Rules for every turn:
         \\
         \\- Inspect and change the scene with the `zigame` MCP tools (`list_entities`, `spawn`, …);
-        \\  edit files only when no tool does the job, and not through the shell: a command may
-        \\  wait for the person's yes.
-        \\- How is something done? Ask `how_to` before opening a guide: a few lines and an example.
+        \\  edit files only when no tool does it, and not through the shell: a command may wait
+        \\  for their yes.
+        \\- How is something done, what can zigame do, where is it? Ask `how_to`, never from memory;
+        \\  answer a person in plain words, with where to click.
         \\- After a visual change, look before you describe it: a `screenshot`, or one `play_look`
-        \\  to press, play and picture many moments.
+        \\  for many moments.
         \\- Before saying you are done, call `check` and fix what it reports.
         \\- End real work with `checkpoint`: a one-line summary, your best screenshot as `picture`.
         \\  It saves and commits the scene (Undo reverts it); nothing is on disk before.
@@ -2327,7 +2328,7 @@ pub fn questionsArrayJson(allocator: Allocator, input_json: []const u8) Allocato
 /// What the setup card says under a CLI whose permission prompts reach the
 /// engine (`api.Capabilities.approvals_via_mcp`): the person approves it with
 /// the same card whichever CLI it is.
-pub const approvals_via_card_sentence = "Asks before anything outside its allowlist, on the same approval card.";
+pub const approvals_via_card_sentence = "Asks you in the chat before it does what you have not allowed.";
 /// ...and under one with no approval hook at all: it is said in words, not
 /// discovered by a refusal.
 pub const no_approval_hook_sentence = "Has no approval hook: it runs sandboxed to the project, and anything outside its allowlist is refused instead of asked about.";

@@ -1,0 +1,275 @@
+//! **Whose behaviour a project has** (docs/PROJECT_FORMAT.md -> "Behaviour"):
+//! when zigame starts to do something else with the same game, a game finished
+//! before that goes on as it was, until somebody turns the change on.
+//!
+//! **A change is a row of `table` and a field of `Set`**, and the code that
+//! changed asks `of(manifest)` which way to go. A row is never deleted, and the
+//! old way stays in the code beside it. What nobody can have built on needs no
+//! row: a crash, a wrong message, a file nothing could read.
+//!
+//! **`project.json` says whose behaviour it is:**
+//!
+//!     "engine": "1.3.0",
+//!     "behaviour": { "as": "1.0.0", "strict_save_keys": true }
+//!
+//! - With no block it is its `engine`'s, so a new project has the newest.
+//! - `as` is another version's: `zigame upgrade` writes the one it moved the
+//!   project from, when a change lies between the two (`moved`).
+//! - A change's own name is that one change on or off, whatever the version
+//!   says: how somebody takes one at a time (`turned`, `zigame behaviour`).
+//!
+//! The block is read leniently: what this zigame cannot use is `zigame check`'s
+//! to name (`problems`), never a project that will not open.
+const std = @import("std");
+const builtin = @import("builtin");
+const formats = @import("formats.zig");
+const Manifest = @import("manifest.zig").Manifest;
+
+const Allocator = std.mem.Allocator;
+const Value = std.json.Value;
+
+/// The block's key in `project.json`.
+pub const key = "behaviour";
+/// The key in it that names a version.
+pub const as_key = "as";
+
+/// One thing zigame does otherwise since a version.
+pub const Change = struct {
+    /// Its name in `project.json`, and to `zigame behaviour`.
+    name: []const u8,
+    /// The same for a person who looks in Settings: what they have with it on,
+    /// in a few plain words. Each row of `table` has one. An upgrade's report
+    /// that was written before there were titles has none.
+    title: []const u8 = "",
+    /// The version that brought it: a project of an older one has `before`.
+    since: []const u8,
+    /// What happens with it on, for somebody who makes a game.
+    now: []const u8,
+    /// What happened until then, and does with it off.
+    before: []const u8,
+};
+
+/// **Every change there is**, oldest first.
+pub const table = [_]Change{
+    .{
+        .name = "strict_save_keys",
+        .title = "Saved entities go back by their Persist key",
+        .since = "1.1.0",
+        .now = "loading a save puts a saved entity back onto the scene's only when both have the same Persist key, or both have none",
+        .before = "loading a save puts a saved entity that has no Persist key onto whatever Persist entity has its id in the scene, and one with a key onto one without",
+    },
+    .{
+        .name = "keep_new_variables",
+        .title = "Old saves keep the game's new variables",
+        .since = "1.1.0",
+        .now = "loading a save from before the game had a variable gives that variable the value the scene starts with",
+        .before = "loading a save takes away every variable the save does not know, so a script that asks for one the game has gained since finds none",
+    },
+    .{
+        .name = "online_menus",
+        .title = "Menus work while an online match waits",
+        .since = "1.1.0",
+        .now = "while a match the game opened does not run (it joins, waits for players, was refused or is over), the world waits, the screens answer, and the scripts that run while paused go on",
+        .before = "once the game opens a match, nothing in it runs or answers until the match starts, and never again if the join is refused or the match ends",
+    },
+    .{
+        .name = "hear_script_variables",
+        .title = "Reactions hear a script's variables",
+        .since = "1.1.0",
+        .now = "a game variable that a script changes is heard on the next frame by the reactions that wait for a variable, and zigame.on(\"variable\") hears every change",
+        .before = "a reaction that waits for a variable hears only what a reaction or a pickup writes, never a script, and zigame.on(\"variable\") hears nothing",
+    },
+    .{
+        .name = "slow_motion_in_window",
+        .title = "Slow motion in the game's own window",
+        .since = "1.1.0",
+        .now = "zigame.time.set_scale changes how fast the game runs in its own window too (zigame run, a packaged game)",
+        .before = "zigame.time.set_scale changes how fast the game runs in the editor and the browser, and does nothing in the game's own window",
+    },
+    .{
+        .name = "scenes_follow_origin",
+        .title = "Scenes loaded later stand right in a big world",
+        .since = "1.1.0",
+        .now = "a scene loaded on top after a FloatingOrigin has moved stands where its file says",
+        .before = "a scene loaded on top after a FloatingOrigin has moved stands as far from where its file says as the origin has moved, so the game has to move it back itself",
+    },
+    .{
+        .name = "saves_follow_origin",
+        .title = "Saves come back where they were, in a big world",
+        .since = "1.1.0",
+        .now = "a game saved after a FloatingOrigin has moved comes back where it was saved",
+        .before = "a game saved after a FloatingOrigin has moved comes back as far from where it was saved as the origin has moved between the save and the load",
+    },
+    .{
+        .name = "even_mouse_look",
+        .title = "The mouse turns the view evenly on any screen",
+        .since = "1.1.0",
+        .now = "the same movement of the mouse turns the view as far on every screen",
+        .before = "the faster the screen, the less a movement of the mouse turns the view: 2.4 times less at 144 Hz than at 60, and twice as far at 30 pictures a second",
+    },
+};
+
+/// Which of them a project has. A field for each row, in its order.
+pub const Set = struct {
+    strict_save_keys: bool = true,
+    keep_new_variables: bool = true,
+    online_menus: bool = true,
+    hear_script_variables: bool = true,
+    slow_motion_in_window: bool = true,
+    scenes_follow_origin: bool = true,
+    saves_follow_origin: bool = true,
+    even_mouse_look: bool = true,
+};
+
+comptime {
+    const fields = @typeInfo(Set).@"struct".field_names;
+    if (fields.len != table.len) @compileError("behaviour.Set has a field for each row of `table`");
+    for (fields, table) |field, change| {
+        if (!std.mem.eql(u8, field, change.name)) @compileError("behaviour.Set is in `table`'s order: " ++ change.name);
+    }
+}
+
+/// A test's own rows, in place of the table: until it is set back. No code
+/// asks for them, but everything that lists or turns one does.
+pub var pretended: []const Change = &.{};
+
+/// Every change this zigame knows.
+pub fn rows() []const Change {
+    return if (builtin.is_test and pretended.len != 0) pretended else &table;
+}
+
+/// What the project behind `manifest` does.
+pub fn of(manifest: *const Manifest) Set {
+    const said: Said = .in(manifest);
+    var set: Set = .{};
+    inline for (table) |change| @field(set, change.name) = said.isOn(change);
+    return set;
+}
+
+/// The change called `name`.
+pub fn find(name: []const u8) ?Change {
+    for (rows()) |change| if (std.mem.eql(u8, change.name, name)) return change;
+    return null;
+}
+
+/// What a `project.json` says about it.
+pub const Said = struct {
+    engine: []const u8,
+    block: ?Value = null,
+
+    pub fn in(manifest: *const Manifest) Said {
+        return .{ .engine = manifest.engine, .block = manifest.behaviour };
+    }
+
+    /// The version whose behaviour it is, where no change is named.
+    pub fn version(self: Said) []const u8 {
+        const as = self.member(as_key) orelse return self.engine;
+        return if (as == .string and isVersion(as.string)) as.string else self.engine;
+    }
+
+    pub fn isOn(self: Said, change: Change) bool {
+        if (self.member(change.name)) |value| if (value == .bool) return value.bool;
+        return has(self.version(), change);
+    }
+
+    /// Whether the game is from before `change`: a version did it otherwise
+    /// when the game was made.
+    pub fn isFromBefore(self: Said, change: Change) bool {
+        return !has(self.version(), change);
+    }
+
+    /// The changes it does not have. In `arena`.
+    pub fn off(self: Said, arena: Allocator) error{OutOfMemory}![]const Change {
+        var list: std.ArrayList(Change) = .empty;
+        for (rows()) |change| if (!self.isOn(change)) try list.append(arena, change);
+        return list.items;
+    }
+
+    /// **The block with one change turned `on` or off**, or every one of them
+    /// for a null `name`: null when nothing has to be said any more. It borrows
+    /// from the old one, and what this zigame does not know in it stays.
+    pub fn turned(self: Said, arena: Allocator, name: ?[]const u8, on: bool) error{OutOfMemory}!?Value {
+        const wanted = try arena.alloc(bool, rows().len);
+        for (rows(), wanted) |change, *slot| {
+            slot.* = if (name == null or std.mem.eql(u8, name.?, change.name)) on else self.isOn(change);
+        }
+        const as = if (self.member(as_key) == null) null else self.version();
+        return self.written(arena, self.engine, as, wanted);
+    }
+
+    /// **The block of the same project on `engine`**, for it to go on as it
+    /// does now: null when it has every change there is.
+    pub fn moved(self: Said, arena: Allocator, engine: []const u8) error{OutOfMemory}!?Value {
+        const wanted = try arena.alloc(bool, rows().len);
+        for (rows(), wanted) |change, *slot| slot.* = self.isOn(change);
+        return self.written(arena, engine, self.version(), wanted);
+    }
+
+    /// The shortest block that says `wanted`, a bool for each row, in a
+    /// project of `engine`: `as` where it is of use, and then only the changes
+    /// that are not what the version says.
+    fn written(self: Said, arena: Allocator, engine: []const u8, as: ?[]const u8, wanted: []const bool) error{OutOfMemory}!?Value {
+        var needs_as = false;
+        for (rows(), wanted) |change, on| needs_as = needs_as or on != has(engine, change);
+        // A project's `engine` is a person's to write, and may be no version.
+        const from = if (needs_as and as != null and isVersion(as.?)) as else null;
+
+        var object: std.json.ObjectMap = .empty;
+        if (from) |version_text| try object.put(arena, as_key, .{ .string = version_text });
+        for (rows(), wanted) |change, on| {
+            if (on != has(from orelse engine, change)) try object.put(arena, change.name, .{ .bool = on });
+        }
+        if (self.block) |block| if (block == .object) {
+            var each = block.object.iterator();
+            while (each.next()) |entry| {
+                if (std.mem.eql(u8, entry.key_ptr.*, as_key) or find(entry.key_ptr.*) != null) continue;
+                try object.put(arena, entry.key_ptr.*, entry.value_ptr.*);
+            }
+        };
+        return if (object.count() == 0) null else .{ .object = object };
+    }
+
+    /// What of the block is of no use, a sentence each. In `arena`.
+    pub fn problems(self: Said, arena: Allocator) error{OutOfMemory}![]const []const u8 {
+        var list: std.ArrayList([]const u8) = .empty;
+        const block = self.block orelse return list.items;
+        if (block != .object) {
+            try list.append(arena, "\"behaviour\" is an object, such as { \"as\": \"1.0.0\" }; it is ignored");
+            return list.items;
+        }
+        var each = block.object.iterator();
+        while (each.next()) |entry| {
+            const name = entry.key_ptr.*;
+            const value = entry.value_ptr.*;
+            if (std.mem.eql(u8, name, as_key)) {
+                if (value == .string and isVersion(value.string)) continue;
+                try list.append(arena, try std.fmt.allocPrint(arena, "\"behaviour\": \"as\" is a version of zigame, such as \"1.0.0\"; the project has the behaviour of its engine, {s}", .{self.engine}));
+            } else if (find(name) == null) {
+                try list.append(arena, try std.fmt.allocPrint(arena, "\"behaviour\": this zigame has nothing called \"{s}\" (`zigame behaviour` lists what it has); it is ignored", .{name}));
+            } else if (value != .bool) {
+                try list.append(arena, try std.fmt.allocPrint(arena, "\"behaviour\": \"{s}\" is true or false; it is ignored", .{name}));
+            }
+        }
+        return list.items;
+    }
+
+    fn member(self: Said, name: []const u8) ?Value {
+        const block = self.block orelse return null;
+        return if (block == .object) block.object.get(name) else null;
+    }
+};
+
+/// Whether zigame `version` has `change`. A release candidate has what its
+/// release will.
+fn has(version: []const u8, change: Change) bool {
+    return !formats.isAfter(change.since, version);
+}
+
+fn isVersion(text: []const u8) bool {
+    _ = std.SemanticVersion.parse(text) catch return false;
+    return true;
+}
+
+test {
+    _ = @import("behaviour_tests.zig");
+}

@@ -153,7 +153,7 @@
       "parent": 1,
       "components": {
         "Text": {
-          "text": "Move: WASD, arrows or a stick   Jump: Space or A   Pause: Esc or Start",
+          "text": "Move: {action:Horizontal}   Jump: {action:jump}   Pause: {action:pause}",
           "text_size": 24,
           "color": "",
           "text_align": "center",
@@ -176,6 +176,72 @@
     },
     {
       "id": 8,
+      "name": "ControlsButton",
+      "parent": 1,
+      "components": {
+        "Button": {
+          "label": "Controls",
+          "text_size": 0,
+          "text_color": "",
+          "color": "",
+          "radius": -1,
+          "enabled": true,
+          "focusable": true,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [320, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": [
+            {
+              "on": "click",
+              "event": "",
+              "do": "show_screen",
+              "target": "controls",
+              "value": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "AccessibilityButton",
+      "parent": 1,
+      "components": {
+        "Button": {
+          "label": "Accessibility",
+          "text_size": 0,
+          "text_color": "",
+          "color": "",
+          "radius": -1,
+          "enabled": true,
+          "focusable": true,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [320, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": [
+            {
+              "on": "click",
+              "event": "",
+              "do": "show_screen",
+              "target": "accessibility",
+              "value": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 10,
       "name": "BackButton",
       "parent": 1,
       "components": {

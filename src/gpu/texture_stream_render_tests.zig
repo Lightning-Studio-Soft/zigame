@@ -4,20 +4,26 @@
 //! too coarse by one shows at once, and keep their texels, so nothing else does.
 const std = @import("std");
 const headless = @import("headless.zig");
+const gpu_errors = @import("gpu_errors.zig");
+const Refusal = @import("texture_stream_tests.zig").Refusal;
 const reference_picture = @import("reference_picture.zig");
 const texture_stream = @import("texture_stream.zig");
 const world_renderer = @import("world_renderer.zig");
 const material_tests = @import("gltf_material_render_tests.zig");
-const png = @import("../image/png.zig");
+const png_fixture = @import("../image/png_fixture.zig");
 const cooked = @import("../assets/cooked.zig");
 const material_fixture = @import("../assets/material_fixture.zig");
 const texture_cook = @import("../assets/texture_cook.zig");
 const Texture = @import("../assets/texture.zig").Texture;
 const AssetCache = @import("../assets/cache.zig").AssetCache;
+const cloth = @import("../cloth/cloth.zig");
 const components = @import("../components/mod.zig");
 const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/world.zig").Entity;
 const math = @import("../math/vec.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
+const Looked = @import("frame_others_tests.zig").Looked;
+const SlowDisk = @import("environment_async_render_tests.zig").SlowDisk;
 const Transform = @import("../math/transform.zig").Transform;
 const height_map = @import("../terrain/height_map.zig");
 
@@ -39,11 +45,12 @@ fn noise(seed: u64, normals: bool, rgba: []u8) void {
     }
 }
 
-fn writePicture(folder: std.Io.Dir, name: []const u8, seed: u64, normals: bool) !void {
+/// `assets/<name>.png` in `folder`, one that no compression takes.
+pub fn writePicture(folder: std.Io.Dir, name: []const u8, seed: u64, normals: bool) !void {
     const rgba = try allocator.alloc(u8, side * side * 4);
     defer allocator.free(rgba);
     noise(seed, normals, rgba);
-    const bytes = try png.encodeRgba(allocator, side, side, rgba);
+    const bytes = try png_fixture.encodeStored(allocator, side, side, rgba);
     defer allocator.free(bytes);
     var buffer: [64]u8 = undefined;
     try folder.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&buffer, "assets/{s}.png", .{name}), .data = bytes });
@@ -52,7 +59,7 @@ fn writePicture(folder: std.Io.Dir, name: []const u8, seed: u64, normals: bool) 
 
 /// A floor to the horizon, a wall in front of the camera and one far away,
 /// each with pictures of its own.
-const Yard = struct {
+pub const Yard = struct {
     tmp: std.testing.TmpDir,
     root: [:0]u8,
     renderer: world_renderer.WorldRenderer,
@@ -62,7 +69,7 @@ const Yard = struct {
     size: [2]u32 = .{ width, height },
     camera: world_renderer.EntityCamera = .{ .pos = .{ 0, 1.6, 0, 0 }, .forward = .{ 0, 0, -1, 0 }, .up = .{ 0, 1, 0, 0 }, .fov_y = 1, .near = 0.05, .far = 500 },
 
-    fn init() !Yard {
+    pub fn init() !Yard {
         const shared = try headless.sharedDevice();
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
@@ -85,7 +92,7 @@ const Yard = struct {
         return .{ .tmp = tmp, .root = root, .renderer = renderer, .world = world };
     }
 
-    fn hang(world: *World, name: []const u8, mesh_name: []const u8, picture: []const u8, bumps: []const u8, tiles: [2]f32, at: Transform) !void {
+    pub fn hang(world: *World, name: []const u8, mesh_name: []const u8, picture: []const u8, bumps: []const u8, tiles: [2]f32, at: Transform) !void {
         const entity = try world.createNamedEntity(name);
         try world.setComponent(entity, Transform, at);
         var mesh = components.MeshRenderer{};
@@ -97,55 +104,87 @@ const Yard = struct {
         try world.setComponent(entity, components.MaterialComponent, material);
     }
 
-    fn deinit(self: *Yard) void {
+    pub fn deinit(self: *Yard) void {
         self.world.deinit();
         self.renderer.deinit();
         allocator.free(self.root);
         self.tmp.cleanup();
     }
 
-    fn shot(self: *Yard) ![]u8 {
+    pub fn named(self: *const Yard, name: []const u8) Entity {
+        for (self.world.entitiesWith(Transform)) |entity| if (std.mem.eql(u8, self.world.getName(entity) orelse continue, name)) return entity;
+        unreachable;
+    }
+
+    /// The eye is at `eye` from now on and looks along `forward`. A shadow map
+    /// that is kept stands where it was first needed, so a picture hangs by a
+    /// hair on where the eye was before (`gpu/shadow_keep.zig`): each place has
+    /// maps of its own here, and pictures from it are the same to the last bit.
+    pub fn stand(self: *Yard, eye: [3]f32, forward: [3]f32) void {
+        self.camera.pos = .{ eye[0], eye[1], eye[2], 0 };
+        self.camera.forward = .{ forward[0], forward[1], forward[2], 0 };
+        self.renderer.shadow_maps.forget();
+    }
+
+    pub fn shot(self: *Yard) ![]u8 {
         const shared = try headless.sharedDevice();
-        return headless.renderToPixelsWithSettings(allocator, &self.renderer, shared.instance, &self.world, self.camera.camera(), self.size[0], self.size[1], 0, null, self.settings);
+        const picture = try headless.renderToPixelsWithSettings(allocator, &self.renderer, shared.instance, &self.world, self.camera.camera(), self.size[0], self.size[1], 0, null, self.settings);
+        errdefer allocator.free(picture);
+        try self.expectKept();
+        return picture;
     }
 
     /// One frame of a host that never waits.
-    fn frame(self: *Yard, target: *const world_renderer.ColorTarget) !void {
+    pub fn frame(self: *Yard, target: *const world_renderer.ColorTarget) !void {
         try self.renderer.renderWithSettings(&self.world, self.camera.camera(), target, 0, self.settings);
+        try self.expectKept();
+    }
+
+    /// Whatever becomes of the textures, what did not change is kept.
+    fn expectKept(self: *const Yard) !void {
+        try std.testing.expect(self.renderer.kept.ready);
     }
 
     /// The picture with every texel of every level in memory.
-    fn exact(self: *Yard) ![]u8 {
-        self.renderer.assets.clear();
-        self.renderer.assets.setTextures(.exact);
+    pub fn exact(self: *Yard) ![]u8 {
+        const assets = &self.renderer.assets;
+        if (assets.prepare.textures != .exact) assets.clear();
+        assets.setTextures(.exact);
         return self.shot();
     }
 
     /// Stream from now on, within so many megabytes, as `project.json` says it.
-    fn streamIn(self: *Yard, megabytes: u32) void {
+    pub fn streamIn(self: *Yard, megabytes: u32) void {
         self.renderer.assets.clear();
         self.renderer.assets.setTextures(.cook);
         self.settings.textures = .{ .budget_mb = megabytes };
     }
 
-    fn color(self: *Yard, comptime name: []const u8) *const Texture {
+    pub fn color(self: *Yard, comptime name: []const u8) *const Texture {
         return self.renderer.assets.color_maps.get("assets/" ++ name ++ ".png").?.?;
     }
 
     /// Frames of a host that never waits, until every texture shows what is
     /// asked of it.
-    fn frames(self: *Yard, target: *const world_renderer.ColorTarget) !void {
+    pub fn frames(self: *Yard, target: *const world_renderer.ColorTarget) !void {
         var sharp: usize = 0;
         for (0..4000) |_| {
             try self.frame(target);
             try std.Io.sleep(io, .fromMilliseconds(1), .awake);
-            const assets = &self.renderer.assets;
-            const stream = assets.stream orelse continue;
-            // One that just landed was not asked for anything yet.
-            sharp = if (assets.pendingCount() == 0 and stream.known > 2 and stream.flying.items.len == 0 and stream.numbers().blurred == 0) sharp + 1 else 0;
+            sharp = if (self.isSharp()) sharp + 1 else 0;
             if (sharp > 3) return;
         }
         return error.NeverSharp;
+    }
+
+    /// Whether every texture shows what is asked of it, and none is on its way.
+    pub fn isSharp(self: *const Yard) bool {
+        const assets = &self.renderer.assets;
+        const stream = assets.stream orelse return false;
+        // One that just landed was not asked for anything yet; where all of
+        // them are whole, none is.
+        const known = stream.known > 2 or !stream.asking;
+        return assets.pendingCount() == 0 and known and stream.flying.items.len == 0 and stream.numbers().blurred == 0;
     }
 };
 
@@ -158,7 +197,7 @@ fn expectAtMost(most: u64, found: u64) !void {
 }
 
 /// What a stream holds, for a test that failed.
-fn say(assets: *const AssetCache) void {
+pub fn say(assets: *const AssetCache) void {
     const stream = assets.stream orelse return std.debug.print("nothing is streamed\n", .{});
     std.debug.print("{any}\n", .{stream.numbers()});
     for (stream.records.items, stream.items.items, stream.first.items) |record, *item, first| {
@@ -178,8 +217,7 @@ test "streamed textures: a picture drawn with only the levels it shows is the on
     };
     var pictures: [places.len][]u8 = undefined;
     for (places, &pictures) |place, *picture| {
-        yard.camera.pos = .{ place.eye[0], place.eye[1], place.eye[2], 0 };
-        yard.camera.forward = .{ place.forward[0], place.forward[1], place.forward[2], 0 };
+        yard.stand(place.eye, place.forward);
         picture.* = try yard.exact();
     }
     defer for (pictures) |picture| allocator.free(picture);
@@ -190,8 +228,7 @@ test "streamed textures: a picture drawn with only the levels it shows is the on
     yard.streamIn(4);
     var least: u64 = std.math.maxInt(u64);
     for (places, pictures) |place, wanted| {
-        yard.camera.pos = .{ place.eye[0], place.eye[1], place.eye[2], 0 };
-        yard.camera.forward = .{ place.forward[0], place.forward[1], place.forward[2], 0 };
+        yard.stand(place.eye, place.forward);
         const seen = try yard.shot();
         defer allocator.free(seen);
         // What the last place needed is remembered for a while.
@@ -208,10 +245,8 @@ test "streamed textures: a picture drawn with only the levels it shows is the on
     try std.testing.expect(least < whole / 3);
 }
 
-test "streamed textures: maps laid larger far off, in patches, in metres and with a detail are loaded as far as that shows" {
-    var yard = try Yard.init();
-    defer yard.deinit();
-    errdefer say(&yard.renderer.assets);
+/// Lay the yard's maps larger far off, in patches, in metres and with a detail.
+fn layAnew(yard: *Yard) void {
     for (yard.world.entitiesWith(components.MaterialComponent)) |entity| {
         const material = yard.world.getComponentMut(entity, components.MaterialComponent).?;
         const placed = yard.world.getComponentMut(entity, Transform).?;
@@ -233,6 +268,13 @@ test "streamed textures: maps laid larger far off, in patches, in metres and wit
             material.far_scale = 3;
         }
     }
+}
+
+test "streamed textures: maps laid larger far off, in patches, in metres and with a detail are loaded as far as that shows" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer say(&yard.renderer.assets);
+    layAnew(&yard);
     const places = [_]struct { eye: [3]f32, forward: [3]f32, size: [2]u32 = .{ width, height } }{
         .{ .eye = .{ 0, 1.6, 0 }, .forward = .{ 0, 0, -1 } },
         .{ .eye = .{ 6, 2, -20 }, .forward = .{ 0.35, 0.1, -0.93 } },
@@ -244,8 +286,7 @@ test "streamed textures: maps laid larger far off, in patches, in metres and wit
     var pictures: [places.len][]u8 = undefined;
     for (places, &pictures) |place, *picture| {
         yard.size = place.size;
-        yard.camera.pos = .{ place.eye[0], place.eye[1], place.eye[2], 0 };
-        yard.camera.forward = .{ place.forward[0], place.forward[1], place.forward[2], 0 };
+        yard.stand(place.eye, place.forward);
         picture.* = try yard.exact();
     }
     defer for (pictures) |picture| allocator.free(picture);
@@ -253,8 +294,7 @@ test "streamed textures: maps laid larger far off, in patches, in metres and wit
 
     var least: u64 = std.math.maxInt(u64);
     for (places, pictures) |place, wanted| {
-        yard.camera.pos = .{ place.eye[0], place.eye[1], place.eye[2], 0 };
-        yard.camera.forward = .{ place.forward[0], place.forward[1], place.forward[2], 0 };
+        yard.stand(place.eye, place.forward);
         // From nothing: a picture loads the levels that were asked for and no
         // others, which one that was elsewhere before may still have.
         yard.size = place.size;
@@ -267,6 +307,35 @@ test "streamed textures: maps laid larger far off, in patches, in metres and wit
         try reference_picture.expectSame(wanted, seen);
     }
     try std.testing.expect(least < whole * 2 / 3);
+}
+
+test "streamed textures: a scene drawn at half its size has the levels that the whole one shows" {
+    const names = [_][]const u8{ "floor", "near", "far", "bumps" };
+    for ([_]bool{ false, true }) |laid_anew| {
+        var yard = try Yard.init();
+        defer yard.deinit();
+        errdefer say(&yard.renderer.assets);
+        if (laid_anew) layAnew(&yard);
+        var asked: [2][names.len]f32 = undefined;
+        for (&asked, [_]f32{ 1, 0.5 }) |*levels, scale| {
+            yard.settings.resolution = .{ .scale = scale };
+            const wanted = try yard.exact();
+            defer allocator.free(wanted);
+            yard.streamIn(5);
+            const seen = try yard.shot();
+            defer allocator.free(seen);
+            try reference_picture.expectSame(wanted, seen);
+            const stream = yard.renderer.assets.stream.?;
+            try std.testing.expectEqual(@as(u64, 0), stream.numbers().short);
+            for (levels, names) |*level, name| level.* = for (stream.records.items) |record| {
+                if (std.mem.indexOf(u8, record.key, name) != null) break record.needed().level;
+            } else unreachable;
+        }
+        for (names, asked[0], asked[1]) |name, whole, half| {
+            errdefer std.debug.print("{s}: level {d:.3} for the whole scene, {d:.3} at half its size\n", .{ name, whole, half });
+            try std.testing.expectApproxEqAbs(whole, half, 0.01);
+        }
+    }
 }
 
 test "streamed textures: a lit decal's maps are loaded as far as it shows them, from the first picture on" {
@@ -299,8 +368,7 @@ test "streamed textures: a lit decal's maps are loaded as far as it shows them, 
     };
     var asked: [places.len]u32 = undefined;
     for (places, &asked) |place, *level| {
-        yard.camera.pos = .{ place.eye[0], place.eye[1], place.eye[2], 0 };
-        yard.camera.forward = .{ place.forward[0], place.forward[1], place.forward[2], 0 };
+        yard.stand(place.eye, place.forward);
         const wanted = try yard.exact();
         defer allocator.free(wanted);
         yard.streamIn(5);
@@ -356,6 +424,187 @@ test "streamed textures: a host that never waits is sharp after some frames, and
     try std.testing.expectEqual(yard.renderer.frameStats().instances, stats.instances);
 }
 
+/// A mirror in the yard, and a probe in its middle, which shows it the floor
+/// behind the camera.
+fn hangMirror(yard: *Yard, seen: components.ReflectionProbe) !Entity {
+    const middle = math.vec3(1.1, 1.2, -2.2);
+    const ball = try yard.world.createNamedEntity("Mirror");
+    try yard.world.setComponent(ball, Transform, .{ .position = middle, .scale = math.vec3(1.6, 1.6, 1.6) });
+    var mesh = components.MeshRenderer{};
+    mesh.setMesh("sphere");
+    try yard.world.setComponent(ball, components.MeshRenderer, mesh);
+    try yard.world.setComponent(ball, components.MaterialComponent, .{ .metallic = 1, .roughness = 0 });
+    const probe = try yard.world.createNamedEntity("Probe");
+    try yard.world.setComponent(probe, Transform, .{ .position = middle });
+    try yard.world.setComponent(probe, components.ReflectionProbe, seen);
+    return probe;
+}
+
+test "streamed textures: a still probe that was taken without its pictures is taken again as they come, and for a picture that is read back" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer say(&yard.renderer.assets);
+    const still = components.ReflectionProbe{ .size = .{ 2, 2, 2, 0 }, .resolution = 512 };
+    const probe = try hangMirror(&yard, still);
+    const exact = try yard.exact();
+    defer allocator.free(exact);
+    const shared = try headless.sharedDevice();
+    var target = try world_renderer.ColorTarget.create(shared.device, width, height);
+    defer target.deinit();
+
+    // Room for all of them, and each is kept from an earlier run.
+    yard.streamIn(64);
+    allocator.free(try yard.shot());
+    const renderer = &yard.renderer;
+    var disk = SlowDisk.init();
+    defer disk.open();
+    renderer.assets.reader = disk.reader();
+    renderer.setAssetLoading(.background);
+    renderer.assets.setTextures(.kept);
+    for ([_]bool{ true, false }) |in_window| {
+        // A new probe, and nothing it sees is there yet.
+        disk.close();
+        yard.world.removeComponent(probe, components.ReflectionProbe);
+        try yard.frame(&target);
+        renderer.assets.clear();
+        try yard.world.setComponent(probe, components.ReflectionProbe, still);
+        const before = renderer.probe_captures_total;
+        for (0..3) |_| try yard.frame(&target);
+        try std.testing.expectEqual(before + 1, renderer.probe_captures_total);
+        try std.testing.expectEqual(.files, renderer.assets.coming());
+        disk.open();
+        if (!in_window) {
+            const at_once = try yard.shot();
+            defer allocator.free(at_once);
+            try reference_picture.expectSame(exact, at_once);
+            continue;
+        }
+        // Until nothing is on its way, then two captures more, a side a frame.
+        var quiet: usize = 0;
+        for (0..4000) |_| {
+            try yard.frame(&target);
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+            quiet = if (renderer.assets.coming() == .nothing) quiet + 1 else 0;
+            if (quiet == 16) break;
+        } else return error.NeverThere;
+        const live = try headless.readback(allocator, shared.instance, shared.device, shared.queue, &target);
+        defer allocator.free(live);
+        try reference_picture.expectSame(exact, live);
+        // Once with the files and once with all of their levels, and no more.
+        const taken = renderer.probe_captures_total;
+        try std.testing.expect(taken > before + 1 and taken <= before + 3);
+        for (0..20) |_| try yard.frame(&target);
+        try std.testing.expectEqual(taken, renderer.probe_captures_total);
+    }
+}
+
+test "streamed textures: a frame is one frame for the stream, however many sides of a probe are drawn in it" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    _ = try hangMirror(&yard, .{ .size = .{ 2, 2, 2, 0 }, .resolution = 16, .realtime = true });
+    const shared = try headless.sharedDevice();
+    var target = try world_renderer.ColorTarget.create(shared.device, width, height);
+    defer target.deinit();
+    yard.streamIn(4);
+    allocator.free(try yard.shot());
+    yard.renderer.setAssetLoading(.background);
+    const stream = yard.renderer.assets.stream.?;
+    const before = .{ stream.frame, yard.renderer.probe_captures_total };
+    for (0..5) |_| try yard.frame(&target);
+    try std.testing.expectEqual(before[1] + 5, yard.renderer.probe_captures_total);
+    try std.testing.expectEqual(before[0] + 5, stream.frame);
+}
+
+test "streamed textures: bringing them in is timed for itself, and costs nothing once all of them are there" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer say(&yard.renderer.assets);
+    const shared = try headless.sharedDevice();
+    var target = try world_renderer.ColorTarget.create(shared.device, width, height);
+    defer target.deinit();
+    const assets = &yard.renderer.assets;
+    // Kept from an earlier run, so what is left is to read them.
+    yard.streamIn(2048);
+    allocator.free(try yard.shot());
+    yard.renderer.setAssetLoading(.background);
+    assets.setTextures(.kept);
+    assets.clear();
+
+    var looked: Looked = .{};
+    yard.renderer.work = .{ .clock = looked.clock() };
+    try yard.frames(&target);
+    try std.testing.expect(yard.renderer.work.times.get(.loading) != 0);
+    // There is room for every level of each.
+    for (assets.stream.?.records.items) |record| try std.testing.expectEqual(0, record.texture.?.top);
+    yard.renderer.work = .{ .clock = looked.clock() };
+    for (0..texture_stream.patience) |_| try yard.frame(&target);
+    try std.testing.expectEqual(0, yard.renderer.work.times.get(.loading));
+
+    // And what comes back to the scene is brought in once more.
+    assets.clear();
+    try yard.frames(&target);
+    try std.testing.expect(yard.renderer.work.times.get(.loading) != 0);
+
+    // A picture that is read back waits for its levels after it asked for them,
+    // and that is their time as well. Nothing is on its way when it begins.
+    assets.clear();
+    try std.testing.expect(!assets.isBringing());
+    yard.renderer.work = .{ .clock = looked.clock() };
+    allocator.free(try yard.shot());
+    try std.testing.expect(yard.renderer.work.times.get(.loading) != 0);
+    yard.renderer.work = .{};
+}
+
+test "streamed textures: a frame says whether the budget has room for what the draws ask for" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer say(&yard.renderer.assets);
+    for ([_]u32{ 4, 1 }) |megabytes| {
+        yard.streamIn(megabytes);
+        allocator.free(try yard.shot());
+        const use = yard.renderer.frameStats().textures;
+        const numbers = yard.renderer.assets.stream.?.numbers();
+        errdefer std.debug.print("{d} MB: {any}\n", .{ megabytes, use });
+        try std.testing.expectEqual(megabytes * mb, use.budget_bytes);
+        try std.testing.expectEqual(use.budget_bytes - numbers.room, use.fixed_bytes);
+        try std.testing.expect(use.fixed_bytes > 0 and use.fixed_bytes < use.budget_bytes / 4);
+        // The scene asks for more than one megabyte, and less than three.
+        try std.testing.expect(use.wanted_bytes > mb and use.wanted_bytes < 3 * mb);
+        try std.testing.expectEqual(megabytes == 1, use.isFull());
+    }
+}
+
+test "streamed textures: a cloth that hangs out of the picture asks for what it would show there" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer say(&yard.renderer.assets);
+    try writePicture(yard.tmp.dir, "sheet", 5, false);
+    const sheet = try yard.world.createEntity();
+    try yard.world.setComponent(sheet, Transform, .{ .position = math.vec3(1.4, 2.2, -4) });
+    try yard.world.setComponent(sheet, components.Cloth, .{ .cols = 10, .rows = 10, .cast_shadows = false });
+    var look = components.MaterialComponent{ .roughness = 0.8 };
+    look.setBaseColorTexture("assets/sheet.png");
+    try yard.world.setComponent(sheet, components.MaterialComponent, look);
+    var cloths = cloth.Cloths.init(allocator, io);
+    defer cloths.deinit();
+    try cloths.tick(&yard.world, null, 1.0 / 60.0);
+    const shared = try headless.sharedDevice();
+    var target = try world_renderer.ColorTarget.create(shared.device, width, height);
+    defer target.deinit();
+
+    yard.streamIn(4);
+    try yard.frames(&target);
+    const seen = yard.color("sheet").stream.?.needed();
+    try std.testing.expect(seen.cover > 0);
+    // The eye turns about. Whatever is not asked for by then is forgotten.
+    yard.camera.forward = .{ 0, 0, 1, 0 };
+    for (0..texture_stream.patience + 2) |_| try yard.frame(&target);
+    const behind = yard.color("sheet").stream.?.needed();
+    try std.testing.expectEqual(0, behind.cover);
+    // What is out of the picture is taken as if it came in at its corner.
+    try std.testing.expect(behind.level < seen.level + 0.01 and behind.level > seen.level - 0.5);
+}
+
 test "streamed textures: a file that changes, or was spoiled on the disk, loads again and nothing is blurred meanwhile" {
     var yard = try Yard.init();
     defer yard.deinit();
@@ -406,6 +655,95 @@ test "streamed textures: a file that changes, or was spoiled on the disk, loads 
     try reference_picture.expectSame(exact_again, mended);
 }
 
+test "streamed textures: a packaged game loads what was spoiled from the picture itself, and writes nothing" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer say(&yard.renderer.assets);
+    const assets = &yard.renderer.assets;
+    const exact = try yard.exact();
+    defer allocator.free(exact);
+    // What a packaged game brings is made first; then a part of it is spoiled.
+    yard.streamIn(16);
+    allocator.free(try yard.shot());
+    const path = try std.fmt.allocPrint(allocator, cooked.folder ++ "/{s}", .{&yard.color("near").stream.?.rest.key});
+    defer allocator.free(path);
+    {
+        const file = try yard.tmp.dir.openFile(io, path, .{ .mode = .read_write });
+        defer file.close(io);
+        try file.writePositionalAll(io, "spoiled", (try file.stat(io)).size - 300_000);
+    }
+    const spoiled = try yard.tmp.dir.readFileAlloc(io, path, allocator, .unlimited);
+    defer allocator.free(spoiled);
+
+    const shared = try headless.sharedDevice();
+    var target = try world_renderer.ColorTarget.create(shared.device, width, height);
+    defer target.deinit();
+    yard.renderer.setAssetUse(.packaged);
+    // Beside the frame, as a game loads, and at once.
+    for ([_]bool{ true, false }) |beside| {
+        assets.clear();
+        yard.renderer.setAssetLoading(if (beside) .background else .synchronous);
+        try yard.frames(&target);
+        const near = yard.color("near");
+        std.debug.print("streamed textures: what was spoiled has {d} pixels a side again, beside the frame {}\n", .{ near.side(), beside });
+        try std.testing.expectEqual(@as(u32, side), near.side());
+        const live = try headless.readback(allocator, shared.instance, shared.device, shared.queue, &target);
+        defer allocator.free(live);
+        try reference_picture.expectSame(exact, live);
+    }
+    const after = try yard.tmp.dir.readFileAlloc(io, path, allocator, .unlimited);
+    defer allocator.free(after);
+    try std.testing.expectEqualSlices(u8, spoiled, after);
+}
+
+test "streamed textures: the budget holds where nothing can be kept of them" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer say(&yard.renderer.assets);
+    const assets = &yard.renderer.assets;
+    const places = [_][3]f32{ .{ 0, 1.6, 0 }, .{ 7, 2.4, -22 }, .{ 0, 1.6, 0 } };
+    var exact: [places.len][]u8 = undefined;
+    for (places, &exact) |eye, *picture| {
+        yard.stand(eye, .{ 0, 0, -1 });
+        picture.* = try yard.exact();
+    }
+    defer for (exact) |picture| allocator.free(picture);
+    // A file where their folder would be. All of them take 5.6 MB.
+    try yard.tmp.dir.writeFile(io, .{ .sub_path = std.fs.path.dirname(cooked.folder).?, .data = "" });
+    yard.streamIn(4);
+    for (places, exact) |eye, wanted| {
+        yard.stand(eye, .{ 0, 0, -1 });
+        const seen = try yard.shot();
+        defer allocator.free(seen);
+        try reference_picture.expectSame(wanted, seen);
+        try expectAtMost(4 * mb, assets.textureBytes());
+        try std.testing.expectEqual(@as(usize, 4), assets.stream.?.numbers().textures);
+    }
+}
+
+test "streamed textures: a model's own pictures keep to the budget where nothing can be kept of them" {
+    var stage: material_tests.Stage = undefined;
+    try stage.init();
+    defer stage.deinit();
+    const rgba = try allocator.alloc(u8, side * side * 4);
+    defer allocator.free(rgba);
+    noise(5, false, rgba);
+    const spec = material_fixture.Spec{
+        .pictures = &.{.{ .width = side, .height = side, .rgba = rgba }},
+        .materials = "{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0}}",
+    };
+    try stage.tmp.dir.writeFile(io, .{ .sub_path = std.fs.path.dirname(cooked.folder).?, .data = "" });
+    try stage.tmp.dir.writeFile(io, .{ .sub_path = "assets/model0.glb.import.json", .data = "{\"compress\": false}" });
+    stage.settings.textures = .{ .budget_mb = 1 };
+    stage.renderer.assets.setTextures(.cook);
+    const shot = try stage.draw(spec, null);
+    defer shot.deinit();
+    // It is 1.4 MB, and is given half of what there is.
+    const held = &stage.renderer.assets.meshes.get("assets/model0.glb").?.?.textures[0].?;
+    try expectAtMost(1 * mb, stage.renderer.assets.textureBytes());
+    try std.testing.expectEqual(@as(u32, side / 2), held.side());
+}
+
 test "streamed textures: pictures nobody compressed yet stay within what there is, sharp where they are seen, and go on from their files once they have them" {
     var yard = try Yard.init();
     defer yard.deinit();
@@ -414,7 +752,7 @@ test "streamed textures: pictures nobody compressed yet stay within what there i
     const places = [_][3]f32{ .{ 0, 1.6, 0 }, .{ 7, 2.4, -22 }, .{ 0, 1.6, 0 } };
     var exact: [places.len][]u8 = undefined;
     for (places, &exact) |eye, *picture| {
-        yard.camera.pos = .{ eye[0], eye[1], eye[2], 0 };
+        yard.stand(eye, .{ 0, 0, -1 });
         picture.* = try yard.exact();
     }
     defer for (exact) |picture| allocator.free(picture);
@@ -427,7 +765,7 @@ test "streamed textures: pictures nobody compressed yet stay within what there i
     yard.streamIn(4);
     assets.setTextures(.kept);
     for (places, exact) |eye, wanted| {
-        yard.camera.pos = .{ eye[0], eye[1], eye[2], 0 };
+        yard.stand(eye, .{ 0, 0, -1 });
         try yard.frames(&target);
         try expectAtMost(4 * mb, assets.textureBytes());
         const live = try headless.readback(allocator, shared.instance, shared.device, shared.queue, &target);
@@ -438,10 +776,10 @@ test "streamed textures: pictures nobody compressed yet stay within what there i
     // One of them is seen from close by and again from far, and a picture taken
     // the moment the camera is back waits for it to load.
     for (0..texture_stream.patience * 2) |_| {
-        yard.camera.pos = .{ 7, 2.4, -22, 0 };
+        yard.stand(.{ 7, 2.4, -22 }, .{ 0, 0, -1 });
         try yard.frame(&target);
     }
-    yard.camera.pos = .{ 0, 1.6, 0, 0 };
+    yard.stand(.{ 0, 1.6, 0 }, .{ 0, 0, -1 });
     const at_once = try yard.shot();
     defer allocator.free(at_once);
     try reference_picture.expectSame(exact[0], at_once);
@@ -486,6 +824,30 @@ test "streamed textures: a still picture has every texel its files have, or, whe
     defer allocator.free(whole);
     try reference_picture.expectSame(exact, whole);
     try std.testing.expect(assets.stream == null and assets.textureBytes() > 5 * mb);
+}
+
+test "streamed textures: a still picture fails when the graphics card takes none of its textures, and does not wait for ever" {
+    for ([_]bool{ false, true }) |lost| {
+        var yard = try Yard.init();
+        defer yard.deinit();
+        // The pictures are kept from now on: what is left is to read them.
+        yard.streamIn(2048);
+        const before = try yard.shot();
+        defer allocator.free(before);
+        yard.renderer.assets.clear();
+
+        var refusal = Refusal{ .lost = lost };
+        yard.renderer.assets.reader = refusal.begin();
+        defer gpu_errors.resetForTest();
+        try std.testing.expectError(if (lost) error.DeviceLost else error.RenderFailed, yard.shot());
+        gpu_errors.resetForTest();
+        yard.renderer.assets.reader = .disk;
+        yard.renderer.assets.clear();
+
+        const after = try yard.shot();
+        defer allocator.free(after);
+        try reference_picture.expectSame(before, after);
+    }
 }
 
 test "streamed textures: a model's own pictures stream too, by how its mesh lays them out" {
@@ -583,4 +945,65 @@ test "streamed textures: whoever binds a picture without saying how near it is g
         if (far.top == 0) break;
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
     } else return error.NeverWhole;
+}
+
+test "streamed textures: a scene that is loaded while another holds the budget gets its levels, and so does that one after it" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer say(&yard.renderer.assets);
+    // The same place with pictures of its own.
+    for ([_][]const u8{ "floor2", "near2", "far2", "bumps2" }, 0..) |name, index| try writePicture(yard.tmp.dir, name, index + 11, index == 3);
+    var other = World.init(allocator);
+    defer other.deinit();
+    try Yard.hang(&other, "Floor", "plane", "assets/floor2.png", "", .{ 20, 20 }, .{ .position = math.vec3(0, 0, 0), .scale = math.vec3(60, 1, 60) });
+    try Yard.hang(&other, "Near", "cube", "assets/near2.png", "assets/bumps2.png", .{ 1, 1 }, .{ .position = math.vec3(-0.6, 1.4, -2.6), .scale = math.vec3(1.6, 2.4, 0.3) });
+    try Yard.hang(&other, "Far", "cube", "assets/far2.png", "", .{ 1, 1 }, .{ .position = math.vec3(9, 3, -28), .scale = math.vec3(5, 5, 1) });
+    const sun = try other.createNamedEntity("Sun");
+    try other.setComponent(sun, Transform, .{ .rotation = .{ -0.3, 0.3, 0.1, 0.9 } });
+    try other.setComponent(sun, components.LightComponent, .{ .kind = .directional });
+
+    var exact: [2][]u8 = undefined;
+    exact[0] = try yard.exact();
+    defer allocator.free(exact[0]);
+    std.mem.swap(World, &yard.world, &other);
+    exact[1] = try yard.exact();
+    defer allocator.free(exact[1]);
+
+    const shared = try headless.sharedDevice();
+    var target = try world_renderer.ColorTarget.create(shared.device, width, height);
+    defer target.deinit();
+    // Room for what one of them shows. Everything is kept from an earlier run.
+    yard.streamIn(4);
+    allocator.free(try yard.shot());
+    std.mem.swap(World, &yard.world, &other);
+    allocator.free(try yard.shot());
+    yard.renderer.setAssetLoading(.background);
+    yard.renderer.assets.setTextures(.kept);
+    yard.renderer.assets.clear();
+    try yard.frames(&target);
+
+    for (1..5) |turn| {
+        std.mem.swap(World, &yard.world, &other);
+        var frames: usize = 0;
+        var sharp: usize = 0;
+        while (sharp <= 3) : (frames += 1) {
+            if (frames == 4000) return error.NeverSharp;
+            try yard.frame(&target);
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+            // What is asked is known a frame after it is drawn.
+            sharp = if (frames > 1 and yard.isSharp()) sharp + 1 else 0;
+        }
+        const live = try headless.readback(allocator, shared.instance, shared.device, shared.queue, &target);
+        defer allocator.free(live);
+        try reference_picture.expectSame(exact[turn % 2], live);
+        // Two seconds for what is ahead of what is seen, then it is to rest.
+        const stream = yard.renderer.assets.stream.?;
+        var before: u64 = 0;
+        for (0..180) |index| {
+            if (index == 120) before = stream.raised + stream.lowered;
+            try yard.frame(&target);
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+        }
+        try std.testing.expectEqual(before, stream.raised + stream.lowered);
+    }
 }

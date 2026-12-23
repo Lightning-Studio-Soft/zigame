@@ -12,6 +12,7 @@ const session_mod = @import("agent_session.zig");
 const ops = @import("../ops/ops.zig");
 const chat_pane = @import("chat_pane.zig");
 const turn_summary = @import("turn_summary.zig");
+const log_buffer = @import("../ops/log_buffer.zig");
 
 const ChatPane = chat_pane.ChatPane;
 const AgentSession = session_mod.AgentSession;
@@ -133,6 +134,16 @@ test "a turn cut off at its step limit says which limit and how to raise it, and
     defer allocator.free(scene);
     try expect(std.mem.indexOf(u8, scene, "\"Fox\"") != null);
     // The next step is to carry on, not to "fix" a budget.
+    try expect(fixture.hasChip(.carry_on));
+    try expect(!fixture.hasChip(.fix_error));
+}
+
+test "an error logged before the chat was there is not the turn's to fix" {
+    log_buffer.push(.err, "turn limit test: something else broke earlier");
+    defer log_buffer.clear();
+    const fixture = try Fixture.create(40);
+    defer fixture.destroy();
+    try fixture.pane.foldEventForTest(cappedResult(40));
     try expect(fixture.hasChip(.carry_on));
     try expect(!fixture.hasChip(.fix_error));
 }

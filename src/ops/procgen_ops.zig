@@ -29,6 +29,9 @@ const height_terrain_ops = @import("height_terrain_ops.zig");
 const terrain_ground_ops = @import("terrain_ground_ops.zig");
 const crowd_system = @import("../crowd/system.zig");
 const wfc = @import("../procgen/wfc.zig");
+const newer_file = @import("../project/newer_file.zig");
+const behaviour = @import("../project/behaviour.zig");
+const world_mod = @import("../ecs/world.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const components = @import("../components/mod.zig");
 const camera_component = @import("../components/camera.zig");
@@ -53,6 +56,8 @@ pub const State = struct {
     /// Where the host streams around, in world space (the editor's fly
     /// camera); null streams around the scene's active camera.
     focus: ?[3]f32 = null,
+    /// Where the scene files' numbers are counted from (`noteFilesOrigin`).
+    files_origin: floating_origin.Place = .{},
     /// The static mesh bodies this state put in the physics world, by
     /// (entity, chunk) with the chunk version they were built from.
     bodies: std.AutoHashMapUnmanaged(BodyKey, u32) = .empty,
@@ -105,6 +110,13 @@ pub fn update(session: *Session) void {
     syncPhysics(session);
 }
 
+/// Whether the scene has any ground of its own making, which `tick` works on.
+pub fn hasGround(session: *const Session) bool {
+    const world = &session.world;
+    return session.procgen.registry.count() != 0 or world.entitiesWith(components.Terrain).len != 0 or
+        world.entitiesWith(components.Planet).len != 0 or world.entitiesWith(components.TerrainVolume).len != 0;
+}
+
 /// From the tick while playing: the chunks within reach of the focus are
 /// built now, before the step — a body must never fall through ground that
 /// was still pending. The rest streams within the budget in `pump`.
@@ -140,19 +152,7 @@ pub fn recentreOrigin(session: *Session) void {
     var speeds: std.ArrayList(Speed) = .empty;
     defer speeds.deinit(session.allocator);
     const cells = floating_origin.recentre(&session.world) orelse return;
-    if (session.cloths.instances.count() > 0) {
-        const delta_x = floating_origin.shifted(0, cells[0], state.cell);
-        const delta_y = floating_origin.shifted(0, cells[1], state.cell);
-        const delta_z = floating_origin.shifted(0, cells[2], state.cell);
-        session.cloths.shiftOrigin(.{ delta_x, delta_y, delta_z });
-    }
-    // The host's focus (the camera it last drew from) moved with the world,
-    // or the next streaming pass would look for chunks a whole shift away.
-    if (session.procgen.focus) |focus| {
-        var moved = focus;
-        for (0..3) |axis| moved[axis] = floating_origin.shifted(focus[axis], cells[axis], state.cell);
-        session.procgen.focus = moved;
-    }
+    followOrigin(session, cells, state.cell);
     if (session.physics) |simulation| {
         for (session.world.entitiesWith(components.RigidBody)) |entity| {
             const velocity = simulation.getVelocity(entity) orelse continue;
@@ -172,6 +172,49 @@ pub fn recentreOrigin(session: *Session) void {
 }
 
 const Speed = struct { entity: Entity, velocity: math.Vec };
+
+/// Put the origin where a save counts its positions from, before what it saved comes back
+/// (`save_ops`, which makes the physics world again itself).
+pub fn moveOriginTo(session: *Session, place: floating_origin.Place) void {
+    const cells = floating_origin.moveTo(&session.world, place) orelse return;
+    followOrigin(session, cells, place.cell);
+}
+
+/// **Where the scene files are counted from**: the `FloatingOrigin` of the scene that is open, as
+/// its file has it. Called when that file has been read, and as a run begins, for what was edited.
+pub fn noteFilesOrigin(session: *Session) void {
+    session.procgen.files_origin = floating_origin.placeOf(&session.world) orelse .{};
+}
+
+/// **A scene that has just been read, before it joins the world** (docs/PROCGEN.md → "The floating
+/// origin"): once a game has moved its origin, the scene is counted from there too
+/// (`scenes_follow_origin`). A stopped one keeps every file's own numbers: a save writes them back.
+pub fn bringScene(session: *Session, scene: *world_mod.World) void {
+    const now = floating_origin.placeOf(&session.world) orelse {
+        // The first origin there is, and so what the files are counted from.
+        session.procgen.files_origin = floating_origin.placeOf(scene) orelse .{};
+        return;
+    };
+    if (session.play_state == .stopped or !behaviour.of(session.project.manifest()).scenes_follow_origin) return;
+    floating_origin.bringTo(scene, session.procgen.files_origin, now);
+}
+
+/// Move what the Session keeps in the world's numbers outside its components.
+fn followOrigin(session: *Session, cells: floating_origin.Cells, cell: f32) void {
+    if (session.cloths.instances.count() > 0) {
+        const delta_x = floating_origin.shifted(0, cells[0], cell);
+        const delta_y = floating_origin.shifted(0, cells[1], cell);
+        const delta_z = floating_origin.shifted(0, cells[2], cell);
+        session.cloths.shiftOrigin(.{ delta_x, delta_y, delta_z });
+    }
+    // The host's focus (the camera it last drew from) moved with the world,
+    // or the next streaming pass would look for chunks a whole shift away.
+    if (session.procgen.focus) |focus| {
+        var moved = focus;
+        for (0..3) |axis| moved[axis] = floating_origin.shifted(focus[axis], cells[axis], cell);
+        session.procgen.focus = moved;
+    }
+}
 
 /// **Where the worlds stream around this frame**: while PLAYING, the scene's
 /// active camera — what the game shows and what its bodies stand on — and
@@ -239,7 +282,8 @@ pub fn onAssetChanged(session: *Session, path: []const u8) void {
             var fresh = edits_mod.EditLog.init(session.allocator);
             defer fresh.deinit();
             fresh.loadJson(text) catch {
-                log.warn("entity {d}: {s} is not a valid edit log; the log in memory is kept", .{ instance.entity, path });
+                var words: [newer_file.max_words]u8 = undefined;
+                log.warn("entity {d}: {s}: {s}; the log in memory is kept", .{ instance.entity, path, newer_file.inText(session.allocator, .edits, text, &words) orelse "not a valid edit log" });
                 continue;
             };
             if (fresh.digest() == instance.world.edits.digest()) continue;
@@ -449,7 +493,8 @@ fn loadEdits(session: *Session, instance: *planet.Instance) void {
     };
     defer session.allocator.free(text);
     instance.world.resetEdits(text) catch {
-        log.warn("entity {d}: {s} is not a valid edit log; starting empty", .{ instance.entity, path });
+        var words: [newer_file.max_words]u8 = undefined;
+        log.warn("entity {d}: {s}: {s}; starting empty", .{ instance.entity, path, newer_file.inText(session.allocator, .edits, text, &words) orelse "not a valid edit log" });
         instance.world.resetEdits(null) catch {};
     };
 }

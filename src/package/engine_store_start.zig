@@ -20,6 +20,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const root = @import("root");
+const process_tree = @import("../agent/process_tree.zig");
 const store_mod = @import("engine_store.zig");
 const version_mod = @import("../version.zig");
 
@@ -34,6 +35,13 @@ pub const launch_env = "ZIGAME_ENGINE_LAUNCH";
 pub const this_engine_env = "ZIGAME_THIS_ENGINE";
 /// The flag for one command.
 pub const this_engine_flag = "--this-engine";
+
+/// `path` as it is typed in a command that a person is told: in quotes when
+/// there is a space in it. In `arena`, or `path` itself.
+pub fn typed(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.indexOfScalar(u8, path, ' ') == null) return path;
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{path});
+}
 
 /// Whether this program is a release: the release workflow builds with
 /// `-Drelease=true`. Any other build is a development build, which opens
@@ -69,6 +77,9 @@ pub const Here = struct {
 
 /// The project's version is not on this machine.
 pub const Missing = struct {
+    /// What the project names; another release than `release` where that one
+    /// stands in for it.
+    named: []const u8,
     release: store_mod.Release,
     /// The newest fix on its line, offered beside it.
     patch: ?store_mod.Release = null,
@@ -83,7 +94,8 @@ pub const Decision = union(enum) {
     start: store_mod.Engine,
     missing: Missing,
     /// It is on this machine, and is not what its release published.
-    damaged: struct { release: store_mod.Release, path: []const u8 },
+    /// `named` as in `Missing`.
+    damaged: struct { named: []const u8, release: store_mod.Release, path: []const u8 },
 };
 
 pub const Request = struct {
@@ -113,10 +125,12 @@ pub fn decide(arena: Allocator, store: *const store_mod.Store, request: Request)
     if (request.started) return .{ .here = .{ .reason = .started, .named = named } };
     if (request.this_engine) return .{ .here = .{ .reason = .asked, .named = named } };
     if (!request.released) return .{ .here = .{ .reason = .development, .named = named } };
+    // The one that stands in for it is the one running.
+    if (try store.release(arena, named)) |runs_on| if (std.mem.eql(u8, runs_on.version, request.ours)) return .{ .here = here };
     return switch (try store.locate(arena, try absolute(arena, store.io, request.dir), named)) {
         .ready => |engine| .{ .start = engine },
-        .missing => |release| .{ .missing = .{ .release = release, .patch = try store.patchFor(arena, named) } },
-        .damaged => |found| .{ .damaged = .{ .release = found.release, .path = found.path } },
+        .missing => |release| .{ .missing = .{ .named = named, .release = release, .patch = try store.patchFor(arena, release.version) } },
+        .damaged => |found| .{ .damaged = .{ .named = named, .release = found.release, .path = found.path } },
         .no_build => .{ .here = .{ .reason = .no_build, .named = named } },
         .unknown => .{ .here = .{ .reason = .never_released, .named = named } },
     };
@@ -143,6 +157,13 @@ pub fn note(here: Here, ours: []const u8, buffer: []u8) ?[]const u8 {
 }
 
 // ─── Starting it ─────────────────────────────────────────────────────────────
+
+/// Why a project that names `named` runs on `runs_on`; null when they are the
+/// same version.
+pub fn standInNote(arena: Allocator, named: []const u8, runs_on: []const u8) Allocator.Error!?[]const u8 {
+    if (std.mem.eql(u8, named, runs_on)) return null;
+    return try std.fmt.allocPrint(arena, "This project names zigame {s}, whose program for this system does not start on every computer. {s} is the same version, built for all of them.", .{ named, runs_on });
+}
 
 /// Whether another zigame started this process to open a project: the mark
 /// names this process (it was replaced) or its parent (it was spawned).
@@ -191,7 +212,8 @@ pub const Start = struct {
         /// This process becomes the engine: signals, the terminal and the
         /// exit code need no passing on.
         replace,
-        /// This process waits, and ends with the engine's exit code.
+        /// This process waits, and ends with the engine's exit code. The
+        /// engine ends with it (`spawnTied`).
         wait,
     };
 };
@@ -220,7 +242,7 @@ pub fn startEngine(start: Start) StartError!u8 {
         },
         .wait => {
             if (builtin.os.tag == .windows) _ = windows_console.SetConsoleCtrlHandler(windows_console.leaveToEngine, 1);
-            var child = std.process.spawn(start.io, .{
+            var tied = spawnTied(start.io, .{
                 .argv = argv,
                 .environ_map = &environ,
                 .create_no_window = start.hide_console,
@@ -228,7 +250,8 @@ pub fn startEngine(start: Start) StartError!u8 {
                 log.warn("{s} could not be started: {s}", .{ start.program, @errorName(err) });
                 return error.NotStarted;
             };
-            const term = child.wait(start.io) catch |err| {
+            defer tied.tree.release();
+            const term = tied.child.wait(start.io) catch |err| {
                 log.warn("{s}: {s}", .{ start.program, @errorName(err) });
                 return error.NotStarted;
             };
@@ -240,6 +263,23 @@ pub fn startEngine(start: Start) StartError!u8 {
             };
         },
     }
+}
+
+/// The engine this process waits for, on Windows in a job object of its own.
+pub const Tied = struct {
+    child: std.process.Child,
+    tree: process_tree.ProcessTree,
+};
+
+/// Start an engine that ends when this process does, killed or crashed: where
+/// this process becomes the engine there is only the one to end. What the
+/// engine starts itself, such as a browser or an updater, lives on after both,
+/// as it does there. One that cannot be tied runs all the same.
+pub fn spawnTied(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Tied {
+    var suspended = options;
+    suspended.start_suspended = process_tree.start_suspended;
+    const child = try std.process.spawn(io, suspended);
+    return .{ .child = child, .tree = .adoptAlone(&child, "the older zigame") };
 }
 
 /// Ctrl+C reaches every program of a console. The engine decides what it

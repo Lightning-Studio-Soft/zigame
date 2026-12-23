@@ -35,6 +35,7 @@ const privacy_page_mod = @import("privacy_settings_page.zig");
 const art_page_mod = @import("art_settings_page.zig");
 const window_page_mod = @import("window_settings_page.zig");
 const snap_page_mod = @import("snap_settings_page.zig");
+const kept_group = @import("kept_settings_group.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -74,6 +75,9 @@ pub const sheet_width: f32 = 800;
 pub const sheet_height: f32 = 640;
 /// A sheet narrower than this has the list as icons alone.
 const rail_below: f32 = 620;
+/// A sheet with less room than this inside has the words about a page at the top
+/// of what scrolls: over it they would leave the page a line or two.
+const words_scroll_below: f32 = 240;
 
 /// What the sheet asked the pane to do.
 pub const Outcome = union(enum) {
@@ -89,6 +93,9 @@ pub const Outcome = union(enum) {
     audio_saved,
     rendering_saved,
     metadata_saved,
+    /// Something the game keeps from an older zigame was turned on or off
+    /// (`behaviour_ops.turn`), in the words its checkpoint takes.
+    behaviour_turned: []const u8,
     /// New gizmo steps were applied (`set_snap_settings`).
     snap_saved,
     /// This computer's signing setup was saved (`set_signing`): the person's
@@ -154,6 +161,8 @@ pub const SettingsSheet = struct {
     rendering_page: @import("rendering_settings_page.zig").Page = .{},
     metadata_page: @import("metadata_settings_page.zig").Page = .{},
     snap_page: snap_page_mod.Page = .{},
+    /// What the game keeps from an older zigame, on the Project details page.
+    kept: kept_group.Group = .{},
 
     /// Where the preferences keep their answers when the sheet was drawn
     /// without the editor's settings store (a test fixture): the controls
@@ -203,6 +212,7 @@ pub const SettingsSheet = struct {
         };
         self.mix.refresh(live, allocator);
         inline for (drafted) |draft| @field(self, draft.field).show(live, allocator);
+        self.kept.show(live);
         self.permissions_page.open(live, allocator);
         self.tripo_page.open(live, allocator);
         self.lanes_section.show(live, allocator);
@@ -360,7 +370,10 @@ pub const SettingsSheet = struct {
     /// One frame of the sheet, and what it asked for. Follows the project's
     /// settings first (`followProject`).
     pub fn draw(self: *SettingsSheet, host: Host) Outcome {
-        if (host.session) |session| self.followProject(session, host.allocator);
+        if (host.session) |session| {
+            self.followProject(session, host.allocator);
+            self.kept.follow(session);
+        }
         const before = self.page;
         const outcome = self.drawSheet(host);
         if (self.page != before) if (host.input) |input| {
@@ -447,6 +460,8 @@ pub const SettingsSheet = struct {
                 self.nav.drawField();
                 used += settings_nav.fieldHeight();
             }
+        } else if (inner.h < words_scroll_below) {
+            rows.leadWith(self.page.about());
         } else {
             const about = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
             // Last frame's words: what this frame lays the page out under.
@@ -461,7 +476,8 @@ pub const SettingsSheet = struct {
         const fade = motion.pageFade("settings", if (searching) std.enums.values(Page).len else @backingInt(self.page));
         defer fade.restore();
         if (searching) {
-            if (self.nav.drawFound(host.session != null, height)) |setting| {
+            const open: catalog.Open = if (host.session == null) .nothing else if (self.kept.any()) .older_project else .project;
+            if (self.nav.drawFound(open, height)) |setting| {
                 self.go(setting.info().page, host.session, host.allocator);
                 rows.show(setting);
             }
@@ -541,7 +557,11 @@ pub const SettingsSheet = struct {
             },
             .signing => if (self.signing_page.draw(session, allocator, height) == .saved) return .signing_saved,
             .window => if (self.window_page.draw(session, height)) return .window_saved,
-            .metadata => if (self.metadata_page.draw(session, allocator, height) == .saved) return .metadata_saved,
+            .metadata => switch (self.metadata_page.draw(&self.kept, session, allocator, height)) {
+                .none => {},
+                .saved => return .metadata_saved,
+                .turned => |caption| return .{ .behaviour_turned = caption },
+            },
             .rendering => if (self.rendering_page.draw(session, allocator, height)) return .rendering_saved,
             .physics => if (self.physics_page.draw(session, allocator, height)) return .physics_saved,
             .snap => if (self.snap_page.draw(session, height) == .saved) return .snap_saved,
@@ -580,6 +600,7 @@ pub const source_files = [_][]const u8{
     "signing_settings_page.zig",   "window_settings_page.zig",      "metadata_settings_page.zig",
     "rendering_settings_page.zig", "physics_settings_page.zig",     "audio_settings_page.zig",
     "snap_settings_page.zig",      "input_sheet.zig",               "update_notice.zig",
+    "kept_settings_group.zig",
 };
 
 /// Whether a ui-dump `src_file` (a base name, or a path) is one of the
@@ -607,8 +628,12 @@ test {
     // Every sheet sits on a frosted scrim that fades with it.
     _ = @import("settings_scrim_tests.zig");
     _ = @import("sheet_blur_tests.zig");
+    _ = @import("sheet_fit_tests.zig");
     _ = @import("sheet_blur_scan_tests.zig");
     _ = snap_page_mod;
+    _ = @import("rendering_settings_page.zig");
+    // Project details: what a game keeps from an older zigame.
+    _ = kept_group;
     _ = @import("signing_settings_page.zig");
     _ = @import("permissions_settings_page.zig");
     _ = @import("tripo_settings_page.zig");

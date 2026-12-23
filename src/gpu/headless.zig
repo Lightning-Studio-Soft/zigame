@@ -24,6 +24,7 @@ const pipeline_share = @import("pipeline_share.zig");
 
 const WorldRenderer = world_renderer.WorldRenderer;
 const ColorTarget = world_renderer.ColorTarget;
+const adapter_class = @import("adapter_class.zig");
 const log = @import("../util/log.zig").scoped(.headless);
 const gpu_errors = @import("gpu_errors.zig");
 const submit = @import("submit.zig");
@@ -94,6 +95,9 @@ pub const HeadlessDevice = struct {
     /// Whether the adapter is a software one (wgpu's CPU type: lavapipe, WARP,
     /// llvmpipe), as CI's runners have.
     software: bool = false,
+    /// Whether it draws the same draws to the same bytes every time. An Apple
+    /// GPU doesn't (`reference_picture.expectExact`).
+    repeats: bool = true,
 
     /// Pick an adapter (honouring `ZIGAME_BACKEND=vulkan|d3d12` like the windowed
     /// device, and `ZIGAME_ADAPTER`: `AdapterChoice`): a GPU, falling back to a
@@ -117,10 +121,13 @@ pub const HeadlessDevice = struct {
         errdefer wgpu.wgpuAdapterRelease(adapter);
 
         var software = false;
+        var repeats = true;
         var info: wgpu.WGPUAdapterInfo = .{};
         if (wgpu.wgpuAdapterGetInfo(adapter, &info) == wgpu.WGPUStatus_Success) {
             defer wgpu.wgpuAdapterInfoFreeMembers(info);
             software = info.adapterType == wgpu.WGPUAdapterType_CPU;
+            repeats = info.backendType != wgpu.WGPUBackendType_Metal;
+            adapter_class.note(info.adapterType);
             log.info("adapter: {s} ({s}), backend {d}{s}", .{
                 info.device.data[0..info.device.length],
                 info.description.data[0..info.description.length],
@@ -132,7 +139,7 @@ pub const HeadlessDevice = struct {
 
         const device = requestDevice(instance, adapter) orelse return error.FailedToGetDevice;
         const queue = wgpu.wgpuDeviceGetQueue(device);
-        return .{ .instance = instance, .adapter = adapter, .device = device, .queue = queue, .software = software };
+        return .{ .instance = instance, .adapter = adapter, .device = device, .queue = queue, .software = software, .repeats = repeats };
     }
 
     pub fn deinit(self: *HeadlessDevice) void {
@@ -267,7 +274,7 @@ pub const CensusGuard = struct {
     /// work that just ran, because whoever reads the failure did not write it.
     ///
     /// A PASS prints its numbers too (`"… 4 textures, 6 views, 12 buffers,
-    /// flat"`), the way `chrome_tests`' fifty-cycle test does: "flat" with the
+    /// flat"`), the way `chrome_tests`' cycles of the harness do: "flat" with the
     /// counts beside it is evidence, "flat" on its own is a claim.
     pub fn expectFlat(self: CensusGuard, what: []const u8) !void {
         const after = census(self.instance);
@@ -445,10 +452,15 @@ pub const ReadbackError = error{ BufferCreate, MapFailed, OutOfMemory, DeviceLos
 /// Copy a rendered `target` into tightly packed RGBA8 bytes (rows top to bottom).
 /// Blocks until the GPU has finished the copy. Caller owns the result.
 pub fn readback(allocator: std.mem.Allocator, instance: wgpu.WGPUInstance, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, target: *const ColorTarget) ReadbackError![]u8 {
+    return readbackTexture(allocator, instance, device, queue, target.texture, target.width, target.height, 4);
+}
+
+/// The same of any texture, `pixel_bytes` a pixel.
+pub fn readbackTexture(allocator: std.mem.Allocator, instance: wgpu.WGPUInstance, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, texture: wgpu.WGPUTexture, width: u32, height: u32, pixel_bytes: u32) ReadbackError![]u8 {
     if (gpu_errors.deviceLost()) return error.DeviceLost;
-    const row_bytes: u32 = target.width * 4;
+    const row_bytes: u32 = width * pixel_bytes;
     const padded_row: u32 = (row_bytes + copy_row_alignment - 1) / copy_row_alignment * copy_row_alignment;
-    const buffer_size: u64 = @as(u64, padded_row) * target.height;
+    const buffer_size: u64 = @as(u64, padded_row) * height;
 
     const buffer_desc = wgpu.WGPUBufferDescriptor{
         .nextInChain = null,
@@ -463,16 +475,16 @@ pub fn readback(allocator: std.mem.Allocator, instance: wgpu.WGPUInstance, devic
     const encoder_desc = wgpu.WGPUCommandEncoderDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "readback", .length = 8 } };
     const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &encoder_desc);
     const source = wgpu.WGPUTexelCopyTextureInfo{
-        .texture = target.texture,
+        .texture = texture,
         .mipLevel = 0,
         .origin = .{ .x = 0, .y = 0, .z = 0 },
         .aspect = wgpu.WGPUTextureAspect_All,
     };
     const destination = wgpu.WGPUTexelCopyBufferInfo{
-        .layout = .{ .offset = 0, .bytesPerRow = padded_row, .rowsPerImage = target.height },
+        .layout = .{ .offset = 0, .bytesPerRow = padded_row, .rowsPerImage = height },
         .buffer = buffer,
     };
-    const extent = wgpu.WGPUExtent3D{ .width = target.width, .height = target.height, .depthOrArrayLayers = 1 };
+    const extent = wgpu.WGPUExtent3D{ .width = width, .height = height, .depthOrArrayLayers = 1 };
     wgpu.wgpuCommandEncoderCopyTextureToBuffer(encoder, &source, &destination, &extent);
     if (!submit.submitEncoderChecked(queue, encoder, "readback")) {
         return if (gpu_errors.deviceLost()) error.DeviceLost else error.CopyDropped;
@@ -508,9 +520,9 @@ pub fn readback(allocator: std.mem.Allocator, instance: wgpu.WGPUInstance, devic
     const mapped = wgpu.wgpuBufferGetConstMappedRange(buffer, 0, @intCast(buffer_size)) orelse return error.MapFailed;
     defer wgpu.wgpuBufferUnmap(buffer);
     const bytes: [*]const u8 = @ptrCast(mapped);
-    const pixels = try allocator.alloc(u8, @as(usize, row_bytes) * target.height);
+    const pixels = try allocator.alloc(u8, @as(usize, row_bytes) * height);
     var row: usize = 0;
-    while (row < target.height) : (row += 1) {
+    while (row < height) : (row += 1) {
         @memcpy(pixels[row * row_bytes ..][0..row_bytes], bytes[row * padded_row ..][0..row_bytes]);
     }
     return pixels;
@@ -562,7 +574,11 @@ pub fn renderSessionToPixels(
     height: u32,
     overlay: ?*hud_dvui.HudOverlay,
 ) RenderError![]u8 {
-    return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.elapsed, overlay, session, session.project.manifest().rendering orelse .{});
+    const settings: @import("../project/rendering_settings.zig").Settings = session.project.manifest().rendering orelse .{};
+    const was_film = renderer.film;
+    renderer.film = session.picture == .film;
+    defer renderer.film = was_film;
+    return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.elapsed, overlay, session, if (session.picture == .photo) settings.forPhoto() else settings);
 }
 
 fn renderWithScreens(
@@ -586,6 +602,12 @@ fn renderWithScreens(
     // fast a file loaded (docs/ASSETS.md -> "Loading in the background").
     const loading = renderer.assets.resolveEverything();
     defer renderer.assets.restoreLoading(loading);
+    // A view of what the picture costs in its place, when one was asked for.
+    var view: ?@import("frame_view_reading.zig").Shot = null;
+    if (session) |active| if (active.render_view != .none) {
+        view = .begin(renderer, active.render_view);
+    };
+    defer if (view) |*shot| shot.end();
     // The same promise for the occluder fade (docs/RENDERING.md -> "Fading
     // what is in the way"): every fade where it is going, never halfway, and
     // the live preview's easing left exactly as it was.
@@ -596,10 +618,13 @@ fn renderWithScreens(
         log.err("render failed: {s}", .{@errorName(err)});
         return error.RenderFailed;
     };
-    // Before the readback, so the PNG carries the HUD.
-    if (overlay) |live| {
+    if (view) |*shot| {
+        const seen = try shot.read(allocator, instance, world, camera, &target, time, settings);
+        if (session.?.render_view_seen) |out| out.* = seen;
+    } else if (overlay) |live| {
+        // Before the readback, so the PNG carries the HUD.
         if (session) |active| {
-            @import("screen_overlay.zig").draw(active, live, target.view, width, height);
+            @import("screen_overlay.zig").drawKept(active, live, target.view, width, height);
         } else live.drawWorld(world, target.view, width, height);
     }
     return readback(allocator, instance, renderer.device, renderer.queue, &target);
@@ -718,7 +743,7 @@ pub const SessionRenderer = struct {
         return .{ .ctx = self, .vtable = &vtable };
     }
 
-    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .renderPose = renderPose, .renderFrame = renderFrame };
+    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .renderPose = renderPose, .renderFrame = renderFrame, .describeFrame = describeFrame, .describeMemory = describeMemory };
 
     /// `bench --render` (docs/TESTING.md → "Targets"): the session from its
     /// game camera, with its screens, into the kept offscreen target — then
@@ -727,43 +752,34 @@ pub const SessionRenderer = struct {
     /// a player's window presents, it does not copy 8 MB back each frame.
     fn renderFrame(ctx: *anyopaque, session: *ops_mod.Session, width: u32, height: u32) anyerror!perf_mod.RenderStats {
         const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
-        if (self.frame_target) |*kept| {
-            if (kept.width != width or kept.height != height) {
-                kept.deinit();
-                self.frame_target = null;
-            }
-        }
-        if (self.frame_target == null) self.frame_target = try ColorTarget.create(self.world.device, width, height);
-        const target = &self.frame_target.?;
         // A benched frame is one a player would see: detail levels and all.
         self.world.setAssetUse(.measured);
-        // Every pass of a benched frame is timed on the GPU's own clock
-        // (docs/TESTING.md → "GPU time, pass by pass").
-        self.world.frame_clock.begin(self.world.allocator, self.world.device, self.world.queue);
-        self.world.chunk_source = &session.procgen.registry;
-        self.world.chunk_stream_on_render = true;
-        var camera = world_renderer.gameCamera(&session.world);
-        try self.world.renderWithSettings(&session.world, camera.camera(), target, session.elapsed, session.project.manifest().rendering orelse .{});
-        if (self.overlay) |live| @import("screen_overlay.zig").draw(session, live, target.view, width, height);
-        self.world.frame_clock.end();
-        _ = wgpu.wgpuDevicePoll(self.world.device, @intFromBool(true), null);
-        self.world.frame_clock.finish();
-        const stats = self.world.frameStats();
-        return .{
-            .gpu = self.world.frame_clock.latest(),
-            .draw_calls = stats.draw_calls,
-            .triangles = stats.triangles,
-            .heaviest_entity = stats.heaviest_entity,
-            .heaviest_triangles = stats.heaviest_triangles,
-            .texture_bytes = stats.texture_bytes,
-            .mesh_bytes = stats.mesh_bytes,
-            .textures = stats.textures,
-            .crowd_meshes = stats.crowd.mesh,
-            .crowd_lod_meshes = stats.crowd.lod,
-            .crowd_cards = stats.crowd.impostor,
-            .crowd_culled = stats.crowd.culled(),
-            .crowd_occluded = stats.crowd.occluded,
-        };
+        const camera = world_renderer.gameCamera(&session.world);
+        return @import("measured_frame.zig").draw(.{ .world = &self.world, .overlay = self.overlay, .target = &self.frame_target }, session, camera.camera(), width, height);
+    }
+
+    /// What that frame was made of, for the frame report.
+    fn describeFrame(ctx: *anyopaque, arena: std.mem.Allocator, session: *ops_mod.Session, width: u32, height: u32) anyerror!@import("../harness/frame_report.zig").Picture {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        const camera = world_renderer.gameCamera(&session.world);
+        return @import("frame_costs.zig").collect(&self.world, arena, &session.world, .{ .camera = camera.camera(), .width = width, .height = height });
+    }
+
+    /// What this renderer keeps on the card, for the memory report.
+    fn describeMemory(ctx: *anyopaque, arena: std.mem.Allocator, session: *ops_mod.Session, width: u32, height: u32) anyerror![]const @import("../harness/memory_report.zig").Held {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        const picture = try describeFrame(ctx, arena, session, width, height);
+        return (try self.heldMemory(arena, &session.world, picture.textures)).held.items;
+    }
+
+    /// `describeMemory`'s list, with how many textures and buffers are in it.
+    pub fn heldMemory(self: *SessionRenderer, arena: std.mem.Allocator, world: *const World, drawn: []const @import("../harness/frame_report.zig").Texture) error{OutOfMemory}!@import("held_memory.zig").List {
+        const held_memory = @import("held_memory.zig");
+        var list: held_memory.List = .init(arena);
+        try held_memory.collect(&list, &self.world, world, drawn);
+        if (self.overlay) |overlay| try held_memory.screens(&list, overlay);
+        try list.use("the picture as it is shown", self.frame_target);
+        return list;
     }
 
     /// A saved camera view (`zigame screenshot --camera Tower`): the session

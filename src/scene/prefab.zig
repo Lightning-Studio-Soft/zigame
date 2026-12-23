@@ -52,6 +52,7 @@ const serialization = @import("serialization.zig");
 const entity_remap = @import("entity_remap.zig");
 const hierarchy = @import("hierarchy.zig");
 const prefab_component = @import("../components/prefab.zig");
+const formats = @import("../project/formats.zig");
 const Transform = @import("../math/transform.zig").Transform;
 
 pub const World = world_mod.World;
@@ -777,8 +778,9 @@ const Context = struct {
     }
 
     /// Replace `out`'s contents with the document, expanding every instance.
-    fn loadInto(self: *Context, out: *World, document: Value) LoadError!void {
+    fn loadInto(self: *Context, out: *World, written: Value) LoadError!void {
         const registry_ptr = self.registry();
+        const document = try serialization.sceneOfToday(self.arena, written, self.diag);
         const object = switch (document) {
             .object => |object| object,
             else => return serialization.worldFromValueDiag(out, registry_ptr, document, self.diag),
@@ -992,6 +994,7 @@ fn applyComponents(world: *World, registry: *const ComponentRegistry, entity: En
         };
         // The link is the engine's to write, never an override.
         if (meta.type_id == prefab_component.meta.type_id) continue;
+        if (serialization.saidAnew(object, item.key_ptr.*, meta)) continue;
         diag.component = meta.name;
         switch (item.value_ptr.*) {
             .null => world.removeComponentByMeta(entity, meta),
@@ -1458,8 +1461,7 @@ fn writeCollapsed(
     in_full: *const std.AutoHashMap(Entity, void),
 ) WriteError!void {
     try jws.beginObject();
-    try jws.objectField("zigame_scene");
-    try jws.write(serialization.scene_version);
+    try formats.write(jws, .scene);
     if (!world.rootsAscending()) {
         try jws.objectField("roots");
         try writeIdList(jws, world.rootOrder());
