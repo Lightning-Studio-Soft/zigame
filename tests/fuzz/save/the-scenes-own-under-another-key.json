@@ -1,0 +1,4 @@
+{"zigame_save":1,"project":"fuzz","scene":"scenes/main.json","entities":[
+{"id":1,"name":"Player","key":"hero","parent":null,"components":{"Persist":{"key":"hero"},"Transform":{},"Health":{}}},
+{"id":9,"name":"Door","key":"gate","parent":1,"components":{"Persist":{"key":"gate"},"Transform":{},"Door":{}}},
+{"id":2,"name":"Rope","key":"","parent":null,"components":{"Persist":{"key":""},"Transform":{}}}]}

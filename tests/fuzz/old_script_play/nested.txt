@@ -1,0 +1,1 @@
+in a loop, in a function, in a block of another: 0123456789 +-*/ [the same] {again} <and> |once| ~more~

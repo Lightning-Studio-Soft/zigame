@@ -38,6 +38,9 @@ pub const lane_route = @import("lane_route.zig");
 /// and a session's calls pinned to its lane.
 pub const lane_session_tools = @import("lane_session_tools.zig");
 const tool_args = @import("tool_args.zig");
+const old_name = @import("../ecs/old_name.zig");
+/// What the agent hears of the old names it says.
+pub const old_name_note = @import("old_name_note.zig");
 
 /// The person's edit trail of one copy (`ops/edit_trail.zig`), which `Context`
 /// and `server.Options` carry.
@@ -113,6 +116,9 @@ pub const Context = struct {
     /// could not be made, and why: Claude Code shows it only "HTTP 500"),
     /// as one more text block on its next answer of the main copy.
     answer_note: ?AnswerNote = null,
+    /// The old names this server's answers have said already
+    /// (`old_name_note.zig`). Null: each answer says its own.
+    old_names: ?*old_name_note.Told = null,
 };
 
 /// Who has words for the agent's next answer (`lanes/hooks.zig` →
@@ -393,8 +399,9 @@ pub const read_only_turn_refusal = "read-only turn: nothing may change in the ma
 /// Whether the tool of that name changes project or world state
 /// (`api.Tool.mutates`); false for a name that is no tool.
 pub fn mutates(name: []const u8) bool {
+    const today = api.toolNameToday(name);
     for (api.tools) |tool| {
-        if (std.mem.eql(u8, tool.name, name)) return tool.mutates;
+        if (std.mem.eql(u8, tool.name, today)) return tool.mutates;
     }
     // A project tool may change anything a script can: the engine
     // cannot know it does not, so a read-only turn refuses every one.
@@ -404,7 +411,7 @@ pub fn mutates(name: []const u8) bool {
 /// Whether `name` is a tool this server serves: a built-in, or a project
 /// tool's `project_<name>` (whether that one is registered is its handler's).
 pub fn isTool(name: []const u8) bool {
-    return std.meta.stringToEnum(ToolName, name) != null or std.mem.startsWith(u8, name, api.project_tool_prefix);
+    return std.meta.stringToEnum(ToolName, api.toolNameToday(name)) != null or std.mem.startsWith(u8, name, api.project_tool_prefix);
 }
 
 /// What the person's gates answer a call of `name` routed to a lane
@@ -536,6 +543,8 @@ const ToolName = enum {
     save_game,
     load_game,
     list_saves,
+    keep_save,
+    check_saves,
     get_progress,
     reset_progress,
     player_settings,
@@ -619,6 +628,8 @@ const ToolName = enum {
     keep_engine,
     upgrade_project,
     upgrade_report,
+    get_behaviour,
+    set_behaviour,
     reparent,
     duplicate,
     list_prefabs,
@@ -789,7 +800,44 @@ fn writeSchema(out: *Stringify, schema: []const u8, lane: bool) Stringify.Error!
 /// Serves one `tools/call`. `arguments` is the request's `arguments` object, or
 /// null when omitted. Writes the result object into `out`; on `InvalidParams`,
 /// `problem.*` describes the offending argument.
+///
+/// **An old name is served** (docs/PROJECT_FORMAT.md -> "When a name changes"):
+/// the tool, its arguments and their words are put in today's names before
+/// anything looks at them (a gate, a lane, a handler), and the answer says the
+/// new ones.
 pub fn call(
+    ctx: Context,
+    name: []const u8,
+    arguments: ?std.json.ObjectMap,
+    out: *Stringify,
+    problem: *[]const u8,
+) CallError!void {
+    // Never on a permission answer, which the CLI reads as one JSON text.
+    if (std.mem.eql(u8, name, "approve")) return callInTodaysNames(ctx, name, arguments, out, problem);
+    var heard: old_name.Heard = .{};
+    const before = old_name.listen(&heard);
+    defer _ = old_name.listen(before);
+    var reply: std.Io.Writer.Allocating = .init(ctx.arena);
+    var held: Stringify = .{ .writer = &reply.writer };
+    callInTodaysNames(ctx, name, arguments, &held, problem) catch |err| {
+        // The problem names today's argument, and the caller said another.
+        if (err == error.InvalidParams) if (try old_name_note.text(ctx.arena, ctx.io, ctx.old_names, &heard)) |words| {
+            problem.* = try std.fmt.allocPrint(ctx.arena, "{s} ({s})", .{ problem.*, words });
+        };
+        return err;
+    };
+    const words = try old_name_note.text(ctx.arena, ctx.io, ctx.old_names, &heard);
+    try out.beginWriteRaw();
+    try out.writer.writeAll(if (words) |said| try withText(ctx.arena, reply.written(), said) else reply.written());
+    out.endWriteRaw();
+}
+
+fn callInTodaysNames(ctx: Context, name: []const u8, arguments: ?std.json.ObjectMap, out: *Stringify, problem: *[]const u8) CallError!void {
+    const tool = api.findTool(name) orelse return callRouted(ctx, name, arguments, out, problem);
+    return callRouted(ctx, tool.name, try api.toolArgumentsToday(ctx.arena, tool, arguments), out, problem);
+}
+
+fn callRouted(
     ctx: Context,
     name: []const u8,
     arguments: ?std.json.ObjectMap,
@@ -996,6 +1044,8 @@ fn callTool(
         .save_game => try game_tools.saveGame(ctx, args, out),
         .load_game => try game_tools.loadGame(ctx, args, out),
         .list_saves => try game_tools.listSaves(ctx, out),
+        .keep_save => try game_tools.keepSave(ctx, args, out),
+        .check_saves => try game_tools.checkSaves(ctx, args, out),
         .get_progress => try game_tools.getProgress(ctx, out),
         .reset_progress => try game_tools.resetProgress(ctx, out),
         .player_settings => try player_tools.playerSettings(ctx, args, out),
@@ -1090,6 +1140,8 @@ fn callTool(
         .keep_engine => try settings_tools.keepEngine(ctx, out),
         .upgrade_project => try settings_tools.upgradeProject(ctx, args, out),
         .upgrade_report => try settings_tools.upgradeReport(ctx, args, out),
+        .get_behaviour => try settings_tools.getBehaviour(ctx, out),
+        .set_behaviour => try settings_tools.setBehaviour(ctx, args, out),
         .reparent => try scene_tools.reparent(ctx, args, out),
         .duplicate => try scene_tools.duplicate(ctx, args, out),
         .list_prefabs => try scene_tools.listPrefabs(ctx, out),
@@ -1158,6 +1210,7 @@ pub fn describeOpsError(err: api.Error) []const u8 {
         error.InvalidComponent => "InvalidComponent: component name is not registered (see get_schema)",
         error.InvalidField => "InvalidField: field name or value does not match the component's descriptors",
         error.InvalidJson => "InvalidJson: malformed JSON in the request",
+        error.NewerFile => "NewerFile: a newer zigame wrote that file, so it is left as it is (see logs)",
         error.IoFailed => "IoFailed: file system failure (see logs)",
         error.NotSupported => "NotSupported: the running engine cannot do this (e.g. screenshot without a GPU device)",
         error.RenderFailed => "RenderFailed: GPU render or readback failed",
@@ -1330,6 +1383,8 @@ pub const writeProjectToolsJson = package_tools.writeProjectToolsJson;
 test {
     // `bench` with `chrome_trace` through the tool, on a real session.
     _ = @import("bench_tool_tests.zig");
+    // `replay` of a recording another zigame made.
+    _ = @import("replay_tool_tests.zig");
     // "Publish from GitHub" through the tool, on a real session.
     _ = @import("publish_workflow_tool_tests.zig");
     // The scene tools on a real session.
@@ -1341,6 +1396,8 @@ test {
     _ = @import("run_lua_tool_tests.zig");
     // Lean answers: the seven largest answers held to a budget (round 16).
     _ = @import("lean_answers_tests.zig");
+    // A tool called by an old name, and what the answer says of it.
+    _ = @import("old_name_note.zig");
     _ = @import("audio_tools_tests.zig");
     // list_fonts and set_theme's fonts (docs/ASSETS.md -> "Bundled fonts").
     _ = @import("font_tools_tests.zig");

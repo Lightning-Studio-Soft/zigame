@@ -85,6 +85,11 @@ pub const RunOptions = struct {
     prompt: bool = true,
 };
 
+/// The longest command line Windows takes. A test's git takes no longer one on
+/// any system, so a list of paths that grows with the project is caught where
+/// it is written: it goes through a file (`--pathspec-from-file`).
+const max_command_line = 32_767;
+
 /// `run`, with `options`.
 pub fn runWith(allocator: std.mem.Allocator, io: std.Io, root: []const u8, argv: []const []const u8, options: RunOptions) !std.process.RunResult {
     var scoped: std.ArrayList([]const u8) = .empty;
@@ -92,6 +97,11 @@ pub fn runWith(allocator: std.mem.Allocator, io: std.Io, root: []const u8, argv:
     try scoped.append(allocator, try gitExecutable(io));
     try scoped.appendSlice(allocator, &.{ "--git-dir=.git", "--work-tree=." });
     try scoped.appendSlice(allocator, argv[1..]);
+    if (builtin.is_test) {
+        var length: usize = 0;
+        for (scoped.items) |word| length += word.len + 1;
+        if (length > max_command_line) return error.CommandLineTooLong;
+    }
     var environ: ?std.process.Environ.Map = if (isolate_global_config)
         try isolatedEnviron(allocator)
     else if (!options.prompt)

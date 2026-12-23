@@ -35,6 +35,7 @@ const reactions = @import("../components/reactions.zig");
 const levels_mod = @import("../components/levels.zig");
 const variables = @import("../components/variables.zig");
 const progress_mod = @import("../save/progress.zig");
+const newer_file = @import("../project/newer_file.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const audio_buses = @import("../audio/buses.zig");
 const scripting = @import("../scripting/scripting.zig");
@@ -74,6 +75,8 @@ pub const State = struct {
     loaded: bool = false,
     /// Never read from or written to disk: a play test's, a replay's.
     scratch: bool = false,
+    /// The log has said that the file is a newer zigame's, and left as it is.
+    said_newer: bool = false,
     /// Moves whenever something a level select or a setting shows changed.
     revision: u32 = 1,
     /// Moves whenever the player's full-screen choice changed: a host that
@@ -152,7 +155,9 @@ pub fn progressPath(session: *Session, allocator: Allocator) api.Error![]u8 {
 
 /// **The player's progress**, read from disk the first time it is asked for.
 /// A missing file is a first launch; one that does not read is one warning
-/// and nothing earned (it is replaced the next time something is).
+/// and nothing earned (it is replaced the next time something is). One a newer
+/// zigame wrote is nothing earned too, and stays as it is: what is earned now
+/// is kept in memory (`leavesNewer`).
 pub fn progressOf(session: *Session) *Progress {
     const state = &session.gameflow;
     if (state.loaded or state.scratch) return &state.progress;
@@ -166,10 +171,20 @@ pub fn progressOf(session: *Session) *Progress {
     };
     defer session.allocator.free(text);
     state.progress = progress_mod.parse(session.allocator, text) catch |err| blk: {
-        log.warn("{s}: not read ({s}); the player starts with nothing earned", .{ progress_mod.file_name, @errorName(err) });
+        if (!leavesNewer(session, path)) log.warn("{s}: not read ({s}); the player starts with nothing earned", .{ progress_mod.file_name, @errorName(err) });
         break :blk .{};
     };
     return &state.progress;
+}
+
+/// Whether a newer zigame wrote the progress at `path`. Then one line of the
+/// log says so, once for as long as the game is open.
+fn leavesNewer(session: *Session, path: []const u8) bool {
+    var words: [newer_file.max_words]u8 = undefined;
+    const why = newer_file.why(session.allocator, session.io, .progress, path, &words) orelse return false;
+    if (!session.gameflow.said_newer) log.warn("{s} is left as it is, and what the player does now is forgotten when the game closes: {s}", .{ progress_mod.file_name, why });
+    session.gameflow.said_newer = true;
+    return true;
 }
 
 /// Write the progress back (never for a scratch copy).
@@ -182,6 +197,7 @@ fn writeProgress(session: *Session) void {
         return;
     };
     defer session.allocator.free(path);
+    if (leavesNewer(session, path)) return;
     const text = progress_mod.write(session.allocator, &state.progress) catch return;
     defer session.allocator.free(text);
     const cwd = std.Io.Dir.cwd();

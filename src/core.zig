@@ -322,6 +322,14 @@ test {
     // in this tier, so name it here or its tests never run.
     _ = @import("scene/hierarchy.zig");
     _ = @import("scene/world_matrices.zig");
+    // A name that changed (docs/PROJECT_FORMAT.md -> "When a name changes").
+    _ = @import("ecs/old_name.zig");
+    _ = @import("scene/old_names.zig");
+    // A file whose format changed (docs/PROJECT_FORMAT.md -> "Every file's number").
+    _ = @import("project/formats.zig");
+    _ = @import("project/old_ways.zig");
+    _ = @import("project/behaviour.zig");
+    _ = @import("util/json_rewrite.zig");
     // The procedural worlds (Phase 27, docs/PROCGEN.md): the graph, the field,
     // the edit log, the chunk mesher and world, the registry and the gate —
     // CPU-only, so the fast tier runs them; the ops over them come through
@@ -504,9 +512,12 @@ test {
     _ = @import("fuzz/fuzz.zig");
     // Bounds checks on file-supplied lengths that hold at a 32-bit `usize`.
     _ = @import("util/span.zig");
+    // A folder for one run, and what a stopped program left of one.
+    _ = @import("util/scratch_dir.zig");
     // A program by name from PATH only, never from a project folder.
     _ = @import("util/program_path.zig");
     _ = @import("util/child_run.zig");
+    _ = @import("util/held_file.zig");
     // A child of the shared blocking Io inherits the process's environment.
     _ = @import("util/blocking_io_tests.zig");
     // A test's git reads none of the person's own settings.
@@ -548,6 +559,8 @@ test {
     _ = @import("ops/how_to_ops.zig");
     _ = @import("ops/permission_ops.zig");
     _ = @import("cli/permissions_command.zig");
+    _ = @import("cli/behaviour_commands.zig");
+    _ = @import("cli/saves_commands.zig");
     // Lanes' command-line door: kept copies (`lanes keep`, rm past the
     // limit). Named so a filter finds it.
     _ = @import("cli/lanes_commands.zig");

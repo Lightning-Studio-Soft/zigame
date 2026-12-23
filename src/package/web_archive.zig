@@ -15,8 +15,8 @@
 //! ustar, regular files only, `mtime`/`uid`/`gid` zeroed and the entries sorted — the same
 //! project always writes the same bytes. What is carried is exactly what a folder bundle's
 //! `game/` holds (`bundle.isSkipped`): the workshop entries (`.zigame/`, `.git/`, `dist/`,
-//! `.claude/`, the agent files), signing certificates and `.blend` sources stay behind, and a
-//! nested `.zigame/` or `.git/` is never even entered.
+//! `.claude/`, the agent files), signing certificates, `.blend` sources and players' sample saves
+//! (`tests/saves/`) stay behind, and a nested `.zigame/` or `.git/` is never even entered.
 const std = @import("std");
 const archive = @import("archive.zig");
 const bundle = @import("bundle.zig");
@@ -175,7 +175,7 @@ const Walk = struct {
         const io = self.io;
         var iterator = dir.iterate();
         while (try iterator.next(io)) |entry| {
-            if (bundle.isSkipped(entry.name, depth)) continue;
+            if (bundle.isSkipped(entry.name, depth) or bundle.isSampleSaves(self.source_path[0..self.source_len], entry.name, depth)) continue;
             const archive_restore = self.archive_len;
             const source_restore = self.source_len;
             defer {

@@ -316,7 +316,8 @@ pub fn isNewestRecording(self: *const ChatPane, index: usize) bool {
 /// **A finished recording**, as the notice over the picture shows it
 /// (`recording_card.zig`): its picture, how long it is, its video, and Watch,
 /// Show in folder and Attach to chat. The button at the end of its title runs
-/// it again without a window and says whether it still plays out the same.
+/// it again without a window and says whether it still plays out the same. The
+/// zigame that recorded it may play it, off the frame; the button then ends that.
 pub fn drawRecordingCard(self: *ChatPane, card: *conversation.Recording, index: usize) void {
     const theme = ds.tokens.current;
     var box = dvui.box(@src(), .{ .dir = .vertical }, .{
@@ -339,7 +340,10 @@ pub fn drawRecordingCard(self: *ChatPane, card: *conversation.Recording, index: 
     const pressed = recording_card.draw(@src(), known orelse &alone, .{
         .width = box.data().contentRect().w,
         .still_width = recording_still_width,
-        .corner = .{
+        .corner = if (self.session.replays.playsForPerson(card.path)) .{
+            .icon = ds.icons.square,
+            .tip = "Stop checking",
+        } else .{
             .icon = ds.icons.repeat,
             .tip = if (card.replay_started) "Checking…" else "Check that it still plays out the same",
             .disabled = card.replay_started,
@@ -572,13 +576,16 @@ pub fn applyHarness(self: *ChatPane, followup: Followup) !void {
             @memcpy(path_buffer[0..length], card.path[0..length]);
             // The run is synchronous, so "Replaying…" only has to last until
             // it returns — it used to stay for good, and the button was
-            // dead after one press. Re-fetched by index: appending the
-            // answer moved `entries` under `card`.
+            // dead after one press. (One off the frame says "Stop" meanwhile.)
+            // Re-fetched by index: appending the answer moved `entries` under
+            // `card`.
             defer switch (self.convo.entries.items[index]) {
                 .recording => |*value| value.replay_started = false,
                 else => {},
             };
-            try self.runReplay(path_buffer[0..length]);
+            const path = path_buffer[0..length];
+            if (self.session.replays.playsForPerson(path)) return self.session.replays.stopForPerson();
+            try self.runReplay(.{ .path = path });
         },
         else => {},
     }

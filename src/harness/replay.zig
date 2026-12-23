@@ -20,15 +20,18 @@
 //! about any non-deterministic bug.
 const std = @import("std");
 const input_mod = @import("input.zig");
+const formats = @import("../project/formats.zig");
 const HostInput = @import("../runtime/input_map.zig").HostInput;
 const json_depth = @import("../util/json_depth.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// Bumped when a field's meaning changes; a reader refuses a newer one. 2 has
-/// rows of the actions themselves (`Header.actions`).
-pub const version: u32 = 2;
-/// The version of a file with none of them, which every engine reads.
+/// The number in the file's first line: an older one is brought to it as it is
+/// read, and a newer one is refused (`project/formats.zig`).
+pub const version: u32 = formats.released(.replay);
+/// The one that brought rows of the actions themselves (`Header.actions`).
+const actions_version: u32 = 2;
+/// The number of a recording with none of them, which every engine reads.
 pub const keys_version: u32 = 1;
 
 /// The longest key/action name a row can carry (the injector's limit).
@@ -316,8 +319,8 @@ pub const Replay = struct {
     pub fn writeTo(self: *const Replay, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         var out: std.json.Stringify = .{ .writer = writer };
         try out.beginObject();
-        try out.objectField("zigame_replay");
-        try out.write(if (self.header.actions) version else keys_version);
+        try out.objectField(formats.formatOf(.replay).member);
+        try out.write(self.fileNumber());
         try out.objectField("project");
         try out.write(self.header.project);
         try out.objectField("project_hash");
@@ -398,6 +401,14 @@ pub const Replay = struct {
         }
     }
 
+    /// The number its file says. A recording without rows of the actions says
+    /// nothing that 1.0.0 could not read, so it is a 1 until a later step
+    /// changes the other rows too.
+    fn fileNumber(self: *const Replay) u32 {
+        const now = formats.number(.replay);
+        return if (!self.header.actions and now == actions_version) keys_version else now;
+    }
+
     /// The whole file as a string. Caller frees.
     pub fn toOwnedText(self: *const Replay, allocator: Allocator) error{OutOfMemory}![]u8 {
         var out: std.Io.Writer.Allocating = .init(allocator);
@@ -412,7 +423,8 @@ pub const Replay = struct {
 pub fn parse(allocator: Allocator, text: []const u8) ParseError!Replay {
     var lines = std.mem.splitScalar(u8, text, '\n');
     const header_line = nextMeaningful(&lines) orelse return error.NotAReplay;
-    var replay = try headerFromLine(allocator, header_line);
+    var written: u32 = formats.number(.replay);
+    var replay = try headerFromLine(allocator, header_line, &written);
     errdefer replay.deinit();
 
     while (nextMeaningful(&lines)) |line| {
@@ -421,6 +433,8 @@ pub fn parse(allocator: Allocator, text: []const u8) ParseError!Replay {
             else => return error.Malformed,
         };
         defer row.deinit();
+        if (row.value != .object) return error.Malformed;
+        try formats.runFrom(row.arena.allocator(), .replay, written, formats.number(.replay), &row.value);
         if (row.value != .object) return error.Malformed;
         const object = row.value.object;
         var entry = Entry{ .frame = @intCast(@max(0, getInteger(object, "frame") orelse 0)) };
@@ -472,7 +486,22 @@ pub fn parse(allocator: Allocator, text: []const u8) ParseError!Replay {
 pub fn parseHeader(allocator: Allocator, text: []const u8) ParseError!Replay {
     var lines = std.mem.splitScalar(u8, text, '\n');
     const header_line = nextMeaningful(&lines) orelse return error.NotAReplay;
-    return headerFromLine(allocator, header_line);
+    var written: u32 = 0;
+    return headerFromLine(allocator, header_line, &written);
+}
+
+/// **The zigame that made a recording**, by its header; "" when it does not
+/// say. Reads what a newer zigame wrote too, whatever its number: it is how
+/// one that cannot play the file says which one can. Lives in `arena`.
+pub fn madeBy(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    const header_line = nextMeaningful(&lines) orelse return "";
+    const header = std.json.parseFromSliceLeaky(std.json.Value, arena, header_line, .{ .allocate = .alloc_always }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => "",
+    };
+    if (header != .object) return "";
+    return getString(header.object, "engine") orelse "";
 }
 
 /// How long a recording is, without parsing its rows as JSON: the largest
@@ -501,7 +530,8 @@ const frame_key = "\"frame\"";
 
 /// One header line as an empty `Replay`. Shared by `parse` and `parseHeader`,
 /// so the two can never disagree about what a header means.
-fn headerFromLine(allocator: Allocator, header_line: []const u8) ParseError!Replay {
+/// `written` is the number the file was written at.
+fn headerFromLine(allocator: Allocator, header_line: []const u8, written: *u32) ParseError!Replay {
     // A recording may come from anybody, and `player_settings` is written out
     // again below, which walks down every level of it.
     if (json_depth.exceeds(header_line, json_depth.max_depth)) return error.Malformed;
@@ -510,11 +540,14 @@ fn headerFromLine(allocator: Allocator, header_line: []const u8) ParseError!Repl
         else => return error.NotAReplay,
     };
     defer header_parsed.deinit();
-    if (header_parsed.value != .object) return error.NotAReplay;
-    const header_object = header_parsed.value.object;
-    const declared = header_object.get("zigame_replay") orelse return error.NotAReplay;
-    if (declared != .integer) return error.NotAReplay;
-    if (declared.integer > version) return error.UnsupportedVersion;
+    const header = formats.today(header_parsed.arena.allocator(), .replay, header_parsed.value) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoNumber => error.NotAReplay,
+        error.NewerFile => error.UnsupportedVersion,
+    };
+    if (header != .object) return error.NotAReplay;
+    written.* = formats.numberIn(.replay, header_parsed.value) catch return error.NotAReplay;
+    const header_object = header.object;
     var screens: [max_initial_screens][]const u8 = @splat("");
     if (header_object.get("screens")) |names| {
         if (names != .array or names.array.items.len > screens.len) return error.Malformed;

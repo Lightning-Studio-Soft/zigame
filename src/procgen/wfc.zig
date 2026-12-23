@@ -25,6 +25,7 @@
 //!  ]}
 //! ```
 const std = @import("std");
+const formats = @import("../project/formats.zig");
 
 /// Tiles a set may declare.
 pub const max_tiles: usize = 24;
@@ -183,8 +184,13 @@ pub const TileSet = struct {
             },
         };
         defer parsed.deinit();
+        const document = formats.today(parsed.arena.allocator(), .tiles, parsed.value) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            var words: [256]u8 = undefined;
+            return fail(diag, "", "{s}", .{formats.why(&words, .tiles, parsed.value, err)});
+        };
         var set = TileSet{};
-        try read(&set, parsed.value, diag);
+        try read(&set, document, diag);
         set.signature = std.hash.Wyhash.hash(0x0057_FC00_0027, json);
         return set;
     }
@@ -439,9 +445,6 @@ fn read(set: *TileSet, root: std.json.Value, diag: *Diag) ParseError!void {
     while (keys.next()) |entry| {
         const allowed = [_][]const u8{ "version", "size", "tile_size", "border", "placement", "tiles", "comment" };
         if (!inList(&allowed, entry.key_ptr.*)) return fail(diag, "", "a tile set has no \"{s}\" (version, size, tile_size, border, placement, tiles)", .{entry.key_ptr.*});
-    }
-    if (object.get("version")) |version| {
-        if (version != .integer or version.integer != 1) return fail(diag, "", "\"version\" must be 1", .{});
     }
     if (object.get("size")) |size| {
         const pair = try numbers(diag, "", "size", size, 2);

@@ -60,6 +60,18 @@ pub fn reset() void {
     setState(.off);
 }
 
+/// Whether the editor is closing: `endAll` ended what ran, so the last words
+/// of a child are cut short and no answer.
+pub fn closing() bool {
+    return stateNow() == .ended;
+}
+
+fn stateNow() State {
+    acquire();
+    defer lock.unlock();
+    return state;
+}
+
 fn setState(to: State) void {
     acquire();
     defer lock.unlock();
@@ -126,15 +138,15 @@ pub const Started = struct {
 /// `std.process.spawn`, held while the editor is open; `error.Canceled` once
 /// it is closing.
 pub fn spawn(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Started {
+    if (stateNow() == .off) return .{ .child = try std.process.spawn(io, options) };
+    return spawnTree(io, options);
+}
+
+/// `spawn`, whose child leads a tree of its own outside the editor too: for one
+/// that `kill` has to end whole anywhere (`tied_child.zig`).
+pub fn spawnTree(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Started {
     if (comptime !possible) return .{ .child = try std.process.spawn(io, options) };
-    acquire();
-    const now = state;
-    lock.unlock();
-    switch (now) {
-        .off => return .{ .child = try std.process.spawn(io, options) },
-        .ended => return error.Canceled,
-        .open => {},
-    }
+    if (closing()) return error.Canceled;
     var with_tree = options;
     with_tree.pgid = process_tree.spawn_pgid;
     with_tree.start_suspended = process_tree.start_suspended;

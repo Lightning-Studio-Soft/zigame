@@ -1,6 +1,7 @@
 //! Fuzz target: `.replay` files (`harness/replay.zig`) — the bug-report
 //! format a person attaches to a chat message. What loads is written back out
-//! and read again: the same bytes.
+//! and read again: the same bytes. The zigame it says it was made on is read
+//! on its own too, of a file no zigame can play.
 const std = @import("std");
 const fuzz = @import("../fuzz.zig");
 const common = @import("common.zig");
@@ -22,9 +23,13 @@ fn runReplay(allocator: Allocator, input: []const u8) anyerror!void {
     var header = try replay.parseHeader(allocator, input);
     header.deinit();
     _ = replay.scanLastFrame(input);
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const made_by = try replay.madeBy(arena_state.allocator(), input);
     var recording = try replay.parse(allocator, input);
     defer recording.deinit();
     _ = recording.lastFrame();
+    if (!std.mem.eql(u8, made_by, recording.header.engine)) return common.oracle("replay: the zigame it was made on is another one when only that is read", recording.header.engine, made_by);
     var rows: [8]replay.Entry = undefined;
     _ = recording.entriesAt(0, &rows);
 

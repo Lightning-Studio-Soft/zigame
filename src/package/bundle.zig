@@ -17,6 +17,7 @@
 //!   * a project that fails `zigame check` is not packaged (`Report` says why);
 //!   * `.zigame/`, `.git/`, `dist/`, `.claude/`, `AGENTS.md` and `.mcp.json`
 //!     stay behind — the bundle carries the game, not the workshop;
+//!   * so does `tests/saves/`, which holds players' saved games;
 //!   * a rebuild replaces the folder's contents, so stale files disappear, and
 //!     nothing outside the bundle folder is ever deleted;
 //!   * a folder that is not a previous bundle is never emptied.
@@ -958,7 +959,7 @@ fn copyTree(copier: *Copier, source: Dir, target: Dir, depth: usize) !void {
     const io = copier.io;
     var iterator = source.iterate();
     while (try iterator.next(io)) |entry| {
-        if (isSkipped(entry.name, depth)) continue;
+        if (isSkipped(entry.name, depth) or isSampleSaves(copier.currentPath(), entry.name, depth)) continue;
         const restore = copier.path_len;
         defer copier.path_len = restore;
         if (!copier.push(entry.name)) return error.NameTooLong;
@@ -1011,6 +1012,13 @@ pub fn isSkipped(entry_name: []const u8, depth: usize) bool {
         if (pathEql(entry_name, skipped)) return true;
     }
     return false;
+}
+
+/// Whether this entry of `folder` is `tests/saves/`: players' saved games the
+/// project is checked against (`save/sample.zig`). What one player's file says
+/// goes to no other player.
+pub fn isSampleSaves(folder: []const u8, entry_name: []const u8, depth: usize) bool {
+    return depth == 1 and pathEql(entry_name, "saves") and pathEql(std.fs.path.basename(folder), "tests");
 }
 
 /// Copy one file into `directory` under `file_name`; returns its size.

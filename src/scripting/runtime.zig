@@ -61,6 +61,9 @@ pub const script_fields = @import("script_fields.zig");
 const ScriptComponent = core.components.ScriptComponent;
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.script);
+const old_lua = @import("old_lua.zig");
+const save_loaded = @import("save_loaded.zig");
+const old_name = @import("../ecs/old_name.zig");
 
 /// Sandbox and budget settings. The defaults are what a project gets unless the
 /// host overrides them.
@@ -196,6 +199,9 @@ pub const ScriptRuntime = struct {
     timers: std.ArrayList(Timer) = .empty,
     coroutines: std.ArrayList(Coroutine) = .empty,
     listeners: std.ArrayList(Listener) = .empty,
+    /// The save that was just loaded, for the scripts that start with the next
+    /// frame (`saveLoaded`).
+    loaded: ?save_loaded.Loaded = null,
     /// Emitted this frame, delivered at the start of the next one.
     pending: std.ArrayList(QueuedEvent) = .empty,
     /// The batch being delivered (swapped with `pending`).
@@ -345,6 +351,8 @@ pub const ScriptRuntime = struct {
     /// a loop finds its component without two hash lookups a call
     /// (`bindings.MetaCache`).
     meta_cache: bindings.MetaCache = .{},
+    /// The old names its scripts said, each logged once (`old_lua.zig`).
+    old_names: old_name.Heard = .{},
 
     /// Registry ref of the shared read-only base environment.
     base_ref: i32 = zlua.no_ref,
@@ -373,8 +381,25 @@ pub const ScriptRuntime = struct {
         call: *const fn (ctx: *anyopaque, entity: Entity) ?u32,
     };
 
+    /// How a match stands, as `zigame.net.state()` says it.
+    pub const NetState = enum {
+        offline,
+        /// Asked to join; the host has not answered yet.
+        joining,
+        /// In, or hosting, and the match has not started.
+        waiting,
+        playing,
+        /// The host turned this copy away.
+        refused,
+        /// Over: the other side left, or the match could not go on.
+        stopped,
+    };
+
     /// Snapshot of live network session state returned to Lua (`zigame.net.*`).
     pub const NetInfo = struct {
+        state: NetState = .offline,
+        /// The match's last words, for a player to read; "" for none.
+        note: []const u8 = "",
         networked: bool = false,
         is_host: bool = false,
         started: bool = false,
@@ -836,6 +861,7 @@ pub const ScriptRuntime = struct {
         self.dropAllCoroutines();
         self.dropAllListeners();
         self.dropQueuedEvents();
+        self.dropLoaded();
         self.input.clear();
         for (&self.player_input) |*slot| slot.clear();
         self.clearModuleCache();
@@ -994,6 +1020,8 @@ pub const ScriptRuntime = struct {
             _ = self.instances.orderedRemove(index);
             self.teardownInstance(instance);
         }
+        // Whoever came with a loaded save has started now, and heard of it.
+        self.dropLoaded();
     }
 
     fn createInstance(self: *ScriptRuntime, entity: Entity, path: []const u8) ?*Instance {
@@ -1013,6 +1041,7 @@ pub const ScriptRuntime = struct {
         if (!instance.failed) {
             self.callback(instance, "on_start", .start, null);
             instance.started = true;
+            self.tellLoaded(instance);
         }
         return instance;
     }
@@ -1176,7 +1205,7 @@ pub const ScriptRuntime = struct {
         lua.pushFunction(zlua.wrap(bindings.messageHandler));
         const handler = base + 1;
         self.pushRef(instance.env_ref);
-        if (lua.getField(-1, name) != .function) return;
+        if (!old_lua.pushOldCallback(self, instance.path, name) and lua.getField(-1, name) != .function) return;
         lua.remove(-2);
         self.pushRef(instance.self_ref);
         var args: i32 = 1;
@@ -1486,9 +1515,11 @@ pub const ScriptRuntime = struct {
     /// A game variable is heard as `variable`, whoever wrote it, with its name in `event`. One
     /// a pickup or a reaction row wrote is also heard under its own name, as it always was; one a
     /// script wrote is not, because a script may well emit an event of its own called `wave`
-    /// beside writing the variable `wave`, and its listener must run once.
+    /// beside writing the variable `wave`, and its listener must run once. A game of 1.0.0 hears
+    /// the first of the two only (`Bus.hears_written`).
     pub fn queueGameEvent(self: *ScriptRuntime, event: *const game_events.Event) void {
-        if (event.kind == .variable) {
+        const hears = if (self.bus) |bus| bus.hears_written else true;
+        if (event.kind == .variable and hears) {
             const kind_name = event.kind.eventName();
             // Untraced: the change has a `variable_changed` row.
             self.queueGameEventAs(kind_name, event, queueUntraced);
@@ -1647,6 +1678,37 @@ pub const ScriptRuntime = struct {
         self.pushRef(listener.fn_ref);
         if (event.payload_ref == zlua.no_ref) lua.pushNil() else self.pushRef(event.payload_ref);
         self.invoke(listener.owner, .event, 1, handler);
+    }
+
+    /// **A saved game is back** (`ops/save_ops.zig`): whoever asked with
+    /// `zigame.save.on_load` hears what `text`, the save, said, now that every
+    /// `self.state` holds it. `moved` is the ids the load changed.
+    pub fn saveLoaded(self: *ScriptRuntime, text: []const u8, moved: []const core.save.format.EntityMapping) void {
+        self.dropLoaded();
+        self.loaded = save_loaded.Loaded.init(self.allocator, text, moved) catch {
+            log.err("out of memory telling the scripts about a loaded save", .{});
+            return;
+        };
+        self.tellLoaded(null);
+    }
+
+    /// Tell the listeners of `only`, or of every script, about the save.
+    fn tellLoaded(self: *ScriptRuntime, only: ?*const Instance) void {
+        if (self.loaded == null) return;
+        const count = self.listeners.items.len;
+        for (0..count) |index| {
+            const listener = self.listeners.items[index];
+            if (listener.cancelled or listener.owner.failed) continue;
+            if (only) |instance| if (listener.owner != instance) continue;
+            if (!std.mem.eql(u8, listener.name, save_loaded.event)) continue;
+            const table = self.loaded.?.table(self) orelse return;
+            self.fireListener(listener, .{ .name = listener.name, .payload_ref = table });
+        }
+    }
+
+    fn dropLoaded(self: *ScriptRuntime) void {
+        if (self.loaded) |*loaded| loaded.deinit(self);
+        self.loaded = null;
     }
 
     // ─── Bookkeeping ────────────────────────────────────────────────────
@@ -1895,8 +1957,12 @@ fn clearLuaTable(lua: *Lua, table_idx: i32) void {
     }
 }
 
-fn pushJsonValue(lua: *Lua, value: std.json.Value, depth: u32) void {
-    if (depth >= 16) {
+/// How deep a saved `self.state` comes back; a deeper table comes back nil.
+pub const state_load_depth = 16;
+
+/// `value` on top of `lua`'s stack, as the table or the value it is in Lua.
+pub fn pushJsonValue(lua: *Lua, value: std.json.Value, depth: u32) void {
+    if (depth >= state_load_depth) {
         lua.pushNil();
         return;
     }
@@ -1936,12 +2002,14 @@ const state_max_depth: u32 = 16;
 /// save file's own cap (`save.format.max_bytes`) end it.
 const state_max_steps: usize = 1 << 22;
 
-/// Why `exportPersistStatesJson` refused the scripts' state, for
-/// `zigame.save.write` to hand back (docs/SCRIPTING.md -> "Saving the game").
+/// Why `exportPersistStatesJson` refused the scripts' state, or the slot was
+/// not written over, for `zigame.save.write` to hand back
+/// (docs/SCRIPTING.md -> "Saving the game").
 pub const StateRefusal = enum {
     none,
     cycle,
     too_large,
+    newer_save,
 
     pub fn describe(self: StateRefusal) ?[]const u8 {
         return switch (self) {
@@ -1951,6 +2019,7 @@ pub const StateRefusal = enum {
                 "self.state is larger than a save holds ({d} MiB)",
                 .{core.save.format.max_bytes / (1024 * 1024)},
             ),
+            .newer_save => "a newer version wrote the save in this slot, and it is left as it is",
         };
     }
 };

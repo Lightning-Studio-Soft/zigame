@@ -639,6 +639,9 @@ pub const ReplayRequest = struct {
     /// Also return the state digest of every frame (`zigame run --digest`).
     /// Off by default: 600 numbers are for a diff, not for a reader.
     digests: bool = false,
+    /// Play it on this zigame, whatever version recorded it. Otherwise the
+    /// version that did plays it, when it is on this machine.
+    this_engine: bool = false,
 };
 
 /// What a replay run found. Free with `Session.freeReplayResult`.
@@ -665,6 +668,14 @@ pub const ReplayResult = struct {
     /// Rows the injector refused (an action this build no longer has). Named
     /// in the log, one line each.
     skipped_inputs: u32,
+    /// The zigame that made the recording, when that is another one than this;
+    /// "" when it is this one, or the file does not say.
+    recorded_on: []const u8 = "",
+    /// With `recorded_on`: the zigame that played it now.
+    played_on: []const u8 = "",
+    /// With `recorded_on`: the two in words, and what fetches the version that
+    /// plays it as it was recorded when that is not here.
+    note: []const u8 = "",
 
     /// True when every digest checkpoint in the file matched.
     pub fn reproduced(self: ReplayResult) bool {
@@ -704,6 +715,8 @@ pub const ReplaySummary = struct {
     written_at: i64,
     /// Why the file could not be read, or "" when it is a good replay.
     reason: []const u8,
+    /// The zigame that recorded it, when that is another one than this.
+    recorded_on: []const u8 = "",
 };
 
 /// **One line of Lua against the live world** — a watch expression

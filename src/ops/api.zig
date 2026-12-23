@@ -57,6 +57,9 @@ pub const Error = error{
     InvalidField,
     /// Malformed JSON in a request.
     InvalidJson,
+    /// A newer zigame wrote the file: it is neither read nor written over (the
+    /// log says its number, and the highest this zigame reads).
+    NewerFile,
     /// File system failure (details in the log).
     IoFailed,
     /// The implementation cannot do this (e.g. screenshot without a GPU device).
@@ -416,6 +419,8 @@ pub const ArtCheckResult = api_blender.ArtCheckResult;
 // api/upgrade.zig
 pub const UpgradeAction = api_upgrade.UpgradeAction;
 pub const UpgradeRequest = api_upgrade.UpgradeRequest;
+pub const BehaviourRequest = api_upgrade.BehaviourRequest;
+pub const SampleSavesRequest = api_upgrade.SampleSavesRequest;
 pub const PublishWorkflowRequest = api_publish.PublishWorkflowRequest;
 pub const PublishWorkflowResult = api_publish.PublishWorkflowResult;
 pub const PublishBump = api_publish.PublishBump;
@@ -1113,6 +1118,12 @@ pub const Ops = struct {
         /// Try an upgrade on a copy, or report, take or leave it, as JSON
         /// (caller frees).
         upgradeProject: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: UpgradeRequest) Error![]u8,
+        /// List what zigame does otherwise than an older one, and which of it
+        /// the project has, or turn one, as JSON (caller frees).
+        behaviour: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BehaviourRequest) Error![]u8,
+        /// Keep a saved game as a sample, or load the samples and say what is
+        /// lost, as JSON (caller frees).
+        sampleSaves: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: SampleSavesRequest) Error![]u8,
         // ─── Scene tree ──────────────────────────────────────────────────
         reparent: *const fn (ctx: *anyopaque, request: ReparentRequest) Error!void,
         /// Copy each entity with its subtree; returns the new roots (caller frees).
@@ -1950,6 +1961,18 @@ pub const Ops = struct {
     pub fn upgradeProject(self: Ops, allocator: std.mem.Allocator, request: UpgradeRequest) Error![]u8 {
         return self.vtable.upgradeProject(self.ctx, allocator, request);
     }
+    /// **Whose behaviour the project has** (docs/PROJECT_FORMAT.md →
+    /// "Behaviour"): every change with whether it is on, or one turned on or
+    /// off as one `edit:` checkpoint. Caller frees.
+    pub fn behaviour(self: Ops, allocator: std.mem.Allocator, request: BehaviourRequest) Error![]u8 {
+        return self.vtable.behaviour(self.ctx, allocator, request);
+    }
+    /// **The project's sample saves** (docs/PROJECT_FORMAT.md → "Sample
+    /// saves"): keep a saved game as one, or start the game and load each of
+    /// them, and say what is lost. Caller frees.
+    pub fn sampleSaves(self: Ops, allocator: std.mem.Allocator, request: SampleSavesRequest) Error![]u8 {
+        return self.vtable.sampleSaves(self.ctx, allocator, request);
+    }
     /// Move an entity under another (or to the root), optionally keeping its
     /// world transform.
     pub fn reparent(self: Ops, request: ReparentRequest) Error!void {
@@ -2341,6 +2364,9 @@ pub const Ops = struct {
 
 pub const Tool = tool_table.Tool;
 pub const tools = tool_table.tools;
+pub const findTool = tool_table.find;
+pub const toolNameToday = tool_table.nameToday;
+pub const toolArgumentsToday = tool_table.argumentsToday;
 pub const forbidden_tool_names = tool_table.forbidden_tool_names;
 pub const Resource = tool_table.Resource;
 pub const resources = tool_table.resources;
@@ -2348,4 +2374,5 @@ pub const resources = tool_table.resources;
 test {
     _ = @import("api/tool_table_tests.zig");
     _ = @import("api/play_look.zig");
+    _ = @import("api/old_tools_tests.zig");
 }

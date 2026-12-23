@@ -584,6 +584,16 @@ pub fn sheetRect(free: dvui.Rect, width: f32, height: f32) dvui.Rect {
     };
 }
 
+/// `sheetRect` for a sheet as tall as what is in it: the height the panel
+/// tagged `tag` asked for in the last frame, at most `most`. Such a sheet
+/// places its last row first, from the bottom (`gravity_y = 1`), so a list
+/// too long for `most` scrolls and pushes nothing out.
+pub fn fittedSheetRect(free: dvui.Rect, tag: []const u8, width: f32, most: f32) dvui.Rect {
+    const last = dvui.tagGet(tag) orelse return sheetRect(free, width, layout.control_height);
+    const asked = dvui.minSizeGet(last.id) orelse return sheetRect(free, width, layout.control_height);
+    return sheetRect(free, width, @min(most, asked.h));
+}
+
 /// **The scene switcher at its natural width**: the name in the face it is
 /// drawn in, plus the switcher's padding, icons and gaps. What `planBar`
 /// starts from before the ladder takes any of it away.
@@ -1538,7 +1548,7 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // Taking it is its own checkpoint, and reloads what it changed.
-            switch (self.upgrade_card.draw(self.scene.session, scene, sheetRect(fade.lift(area), 560, 600))) {
+            switch (self.upgrade_card.draw(self.scene.session, scene, fittedSheetRect(fade.lift(area), upgrade_card_mod.card_tag, upgrade_card_mod.width, upgrade_card_mod.max_height))) {
                 .none => {},
                 .close => self.upgrade_card.open = false,
                 .taken => self.still_revision +%= 1,

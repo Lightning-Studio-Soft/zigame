@@ -97,7 +97,7 @@ shadow is what fixes it, and neither needs a background panel:
   at most 128), and it is grown on a later frame.
 - **Pixels at 1080p, scaled like `size`** — and never rounded away: a stroke that is on is
   at least one pixel in a 640×360 preview (`ui/layout.strokePixels`, the rule `Text`
-  follows too).
+  follows too), and an outline of one pixel goes all the way round, corners included.
 - **A world-space name tag gets the same style** (below): it is the same item, placed over
   its entity.
 - **Bold** asks the font's family for its bold face: the design system's sans has one

@@ -70,11 +70,11 @@ pub fn run(session: *Session, real_seconds: f64, accumulator: *f64, simulated_se
 }
 
 /// **Real time as the game's**: at the speed the player and the scripts chose
-/// (`Session.stepScale`), as `Session.advance` counts it for the editor and
+/// (`Session.windowScale`), as `Session.advance` counts it for the editor and
 /// the browser. A watched recording goes as fast as it did for who played it.
 /// A match has everybody's time instead, and `advance` counts that.
 pub fn owe(session: *const Session, accumulator: *f64, real_seconds: f64) void {
-    accumulator.* += real_seconds * session.stepScale();
+    accumulator.* += real_seconds * session.windowScale();
 }
 
 test {

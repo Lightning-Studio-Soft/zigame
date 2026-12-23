@@ -14,6 +14,7 @@
 const std = @import("std");
 const motion = @import("motion.zig");
 const moves_format = @import("moves_format.zig");
+const formats = @import("../project/formats.zig");
 
 /// A distance: a tenth of a millimetre.
 pub const Unit = i32;
@@ -426,8 +427,14 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8, diagnostic: *Diagnostic
             return error.InvalidMoveset;
         },
     };
+    const document = formats.today(arena, .moves, root) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        var words: [256]u8 = undefined;
+        diagnostic.set("", "{s}", .{formats.why(&words, .moves, root, err)});
+        return error.InvalidMoveset;
+    };
     var reader: Reader = .{ .arena = arena, .diagnostic = diagnostic };
-    return reader.moveset(root);
+    return reader.moveset(document);
 }
 
 const Reader = struct {
@@ -977,8 +984,9 @@ pub fn unknownKeys(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory
         error.OutOfMemory => return error.OutOfMemory,
         else => return &.{},
     };
+    const document = formats.today(arena, .moves, root) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else &.{};
     var found: std.ArrayList(UnknownKey) = .empty;
-    try scanKeys(arena, &found, .moveset, root, "");
+    try scanKeys(arena, &found, .moveset, document, "");
     return found.items;
 }
 

@@ -50,6 +50,11 @@ const Fixture = struct {
             .{ "project/assets/.zigame/thumb.png", "cache" },
             .{ "project/scripts/.git/HEAD", "ref" },
             .{ "project/assets/dist/level.txt", "a folder called dist below the top is the game's" },
+            // Players' saves the project is checked against go to no other player; a folder of
+            // that name anywhere else is the game's.
+            .{ "project/tests/saves/one-player.json", "{\"zigame_save\":1}" },
+            .{ "project/tests/title.lua", "test('it starts', function() end)\n" },
+            .{ "project/assets/saves/first-level.json", "{}" },
         };
         for (files) |file| try fixture.write(file[0], file[1]);
         return fixture;
@@ -127,17 +132,19 @@ test "game.tar holds the launch file first, then exactly the game's files under 
         "game/assets/b.txt",
         "game/assets/dist/level.txt",
         "game/assets/empty.txt",
+        "game/assets/saves/first-level.json",
         "game/assets/sprites/hero.png",
         "game/project.json",
         "game/scenes/main.json",
         "game/scripts/player.lua",
+        "game/tests/title.lua",
     };
     try expectEqual(expected.len, entries.len);
     for (expected, entries) |want, entry| try expectEqualStrings(want, entry.path);
     try expectEqualStrings(launch_json, entries[0].data);
     try expectEqualStrings("upper", entries[2].data);
-    try expectEqualStrings("function on_update() end\n", entries[9].data);
-    try expectEqual(@as(usize, 10), result.files);
+    try expectEqualStrings("function on_update() end\n", entries[10].data);
+    try expectEqual(@as(usize, 12), result.files);
     const stat = try std.Io.Dir.cwd().statFile(io, out, .{});
     try expectEqual(stat.size, result.archive_bytes);
 }
@@ -201,5 +208,5 @@ test "an --out folder inside the project is never archived into itself" {
     }
     for (entries) |entry| try expect(std.mem.indexOf(u8, entry.path, "Web Test-web") == null);
     try expectEqualStrings("game/web-out/notes.txt", entries[entries.len - 1].path);
-    try expectEqual(@as(usize, 11), entries.len);
+    try expectEqual(@as(usize, 13), entries.len);
 }

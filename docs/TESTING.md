@@ -46,6 +46,10 @@ the settings and the first commits, the template keeps every file in memory, and
 gets the same bytes in its own scratch folder with no `git` started. `project/test_project.zig`'s
 `createWithGit` does that for a project `Project.create` makes with git. A test that holds a path
 to a number of `git` processes counts them with `git_process.spawnCount()`.
+A test that starts a program in the place of one that isn't zigame's own, such as an older zigame,
+starts the stand-in, `tests/stand_in/main.zig` (`util/stand_in_testing.zig` says where it is). It is
+built with the tests and does what its first argument says, the same on every system. A shell script
+there would leave the test out on Windows.
 Never set an environment variable on the build's test Run step instead: that freezes the
 WHOLE environment at configure time, and a cached configuration then runs the suite with
 another shell's `LD_LIBRARY_PATH` — the GPU tier skipped ~800 tests that way ("no headless
@@ -159,7 +163,8 @@ are allowed) is a perfectly good regression test.
 
 | Field | Meaning |
 | --- | --- |
-| `zigame_replay` | format version; a newer one is refused. 2 has `actions`; a recording without them is still written as 1 |
+| `zigame_replay` | the format's number: an older one is read, a newer one is refused in words (docs/PROJECT_FORMAT.md → "Every file's number"). 2 has `actions`; a recording without them is still written as 1 |
+| `engine` | the zigame that recorded it, which also plays it when it can ("Who plays a recording" below) |
 | `actions` | `true` in a recording of a person's play: it has the game's actions beside the keys behind them (`action_state` and `action_axis` rows), and those are what the replay runs on. What is bound to what today has no say in it, so changing the map, or a player changing their own controls, leaves every recording as good as it was |
 | `project_hash` | hash of `project.json` + the scene when it was recorded. A mismatch is a **warning**, never a refusal — a replay of an older build is still the best evidence there is |
 | `seed` | the project seed the run used |
@@ -221,6 +226,37 @@ screenshot or a pixel assertion needs one. Every
 it), say which frame the bug happens on, and paste the two lines `--digest` printed around
 it. That is enough for anyone to reproduce it in one command.
 
+### Who plays a recording
+
+A recording is input and the digests it led to, and another version of zigame may lead somewhere
+else with the same input. So the version its header names plays it (`src/ops/replay_engine.zig`):
+
+| The recording is from | Who plays it, and what is said |
+| --- | --- |
+| this version, or it names none | this one, without a word |
+| another version that is on this computer | that one, in a copy of the project that is deleted after: `recorded on zigame 1.0.0, which played it, in a copy of the project` |
+| another version that is not here | this one: `recorded on zigame 1.0.0 and played on 1.1.0, where it can come out differently: …`, with the command that gets the other (`zigame engine fetch 1.0.0`). When every digest matched, it says that instead |
+| a newer version whose recordings this one can't read | that version when it is here; else it is refused, with the version's name |
+
+- The line is a `note:` of `zigame run --replay`, and `note` in the tool's answer, with
+  `recorded_on` and `played_on`. `zigame replay <dir> ls` names the version of each that is not
+  this one's.
+- `--this-engine` (the tool's `this_engine`) plays it on this version.
+- A development build plays every recording itself, and so does a project with native code, whose
+  library was built for this version: a replay starts no build.
+- A project with a link to a folder in it plays its recordings here too: a copy would be without that
+  folder, and the game would come out differently for it. The answer names the link. A link to a file is
+  copied as that file.
+- In the editor another version plays a recording off the frame (`ops/replay_background.zig`), for
+  you and for the agent: the window and a game that plays go on. The button at the end of the
+  recording's card stops it until it is done, a typed `/replay` shows that card too, and one plays at
+  a time. A recording of this version's own still holds the window while it plays.
+- The other version's program ends with zigame, also when that crashes or is killed
+  (`util/tied_child.zig`).
+- `--watch` shows it in that version's own window, on a copy too.
+- A copy that stays because the program was stopped (Ctrl+C) is deleted by a later recording, once it is
+  a day old.
+
 ### The `replay` op runs in a SECOND session
 
 `zigame run --replay`, the `replay` MCP tool and the editor's Replay button are all one
@@ -228,7 +264,9 @@ it. That is enough for anyone to reproduce it in one command.
 world you are looking at is not touched by it: not one component, not the play state, not
 the frame counter, not even the accumulating frame timings. That is deliberate and it is
 the whole reason an agent can be told *reproduce before you fix* — finding out what the bug
-does must not cost you the state you were in, mid-play, with something half-tuned.
+does must not cost you the state you were in, mid-play, with something half-tuned. Nor a saved
+game: the replay finds the project's `saves/`, and what the game saves meanwhile goes to a copy
+of it that is deleted after, so the same recording plays the same twice.
 
 The answer is a handful of numbers rather than a stream: how many frames ran, the final
 digest, and — the useful one — the **first** frame whose digest disagreed with the
@@ -239,8 +277,9 @@ hundred numbers are for a `diff`, not for a reader.
 Two things it reports and does not refuse over: a recording made against different
 `project.json`/scene bytes (a warning — a replay of an older build is still the best
 evidence there is), and rows the injector no longer understands (counted, and each one
-named in the log). The event trace goes wherever this host's trace goes, so
-`zigame run --replay` still fills `.zigame/events.jsonl` with what the *replay* did.
+named in the log). The event trace goes wherever this host's trace goes, whichever version
+played the recording, so `zigame run --replay` still fills `.zigame/events.jsonl` with what the
+*replay* did.
 
 ### What is on disk
 
@@ -2380,8 +2419,24 @@ engine:
 - loading and saving its scenes changes no byte;
 - the files are still the ones that were frozen (`tests/museum/museum.zig` keeps a hash of each).
 
+`tests/museum/files/<version>/` holds what a game's folder does not: one file of each other kind
+that release wrote (a save, a player's progress, a snapshot, a bench baseline, import settings, a
+Tripo job), and three small games with players' saves in them. `keys` is loaded by an entity's id
+where the saves have no `Persist` key, and `gained` has a variable its first save does not know. A
+behaviour switch keeps each as it was for a game from 1.0.0, so both ways of the two switches are
+tested on what that release wrote (docs/PROJECT_FORMAT.md → "Behaviour"). `coins` is the first
+version of a game whose next one calls them gold: the example in docs/SCRIPTING.md → "A save from an
+older version of the game" is run on its save.
+
 It covers what the public surface cannot (docs/PROJECT_FORMAT.md → "What a version promises"):
 a name that is still there and behaves differently.
+
+**With the version that made them:** `tools/ci/old_games.sh <zigame>` downloads the released 1.0.0,
+lets `zigame upgrade --try` play each of these games on both, and fails when a picture, a screen, a
+test or a recording differs. It also checks that a command on an old project is handed to its own
+version, that a killed zigame takes the older one with it, and that a game's tests pass once it is
+upgraded. The release's nightly trial runs it on Windows, Linux and macOS, as only a build made with
+`-Drelease=true` hands a project over.
 
 **One game per release holds the whole surface:** `<version>/every_component/` has every component
 and every field of `src/surface/<version>.txt`, each away from its default on some entity, and
@@ -2525,16 +2580,16 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `prefab_file` | the same passes over a prefab FILE, instanced twice by a fixed scene | as above |
 | `tilemap` | `assets/tilemap.zig` | auto-tiled |
 | `update_manifest` | `package/update.zig` — `latest.json`, parsed before its signature is checked | the signature check, the targets table, the version compare |
-| `replay` | `harness/replay.zig` | written back and read again: the same bytes |
-| `project_json` | `project/manifest.zig` and every other reader of `project.json` (input map, theme, editor block) | `zigame check`'s diagnosis agrees with the loader; re-encoded, it reads back |
+| `replay` | `harness/replay.zig` | written back and read again: the same bytes; the zigame it was made on, read alone, is the same one |
+| `project_json` | `project/manifest.zig` and every other reader of `project.json` (input map, theme, editor block) | `zigame check`'s diagnosis agrees with the loader; re-encoded, it reads back; rewritten in today's keys it says no old one; turning one behaviour moves no other (docs/PROJECT_FORMAT.md → "Behaviour") |
 | `import_sidecar` | `assets/import_settings.zig` | encoded and read again |
 | `material` | `assets/material_file.zig` | encoded and read again |
 | `strings` | `ui/strings.zig` | written and read again |
 | `subtitles` | `project/subtitles.zig` — `subtitles.json` (docs/AUDIO.md → "Subtitles") | every line is whole letters inside its limits, in the sound's order; a line put in is there when the file is read again, one taken out is gone, and the same change twice writes the same bytes |
-| `save` | `save/save.zig`, through `readWith` with its extras (`script_states`, `procgen`, `crowds`) | applied to a scene, its `crowds` restored by the load's ids and stepped, saved with its extras, applied to a fresh copy: the same save |
+| `save` | `save/save.zig`, through `readWith` with its extras (`script_states`, `procgen`, `crowds`) | applied to a scene, its `crowds` restored by the load's ids and stepped, saved with its extras, applied to a fresh copy: the same save; as a sample save (docs/PROJECT_FORMAT.md → "Sample saves") it has lost nothing; put back as a check does it, everything the load takes away is lost or named |
 | `tar` | `package/archive.zig` — the single-file payload and a downloaded update | every entry's path is one the extractor would write |
 | `pe_header` | `package/pe_subsystem.zig` — the launcher header `zigame build` makes a GUI program (docs/PACKAGING.md → "The launcher is a GUI program") | a refusal writes nothing; an acceptance changes only the subsystem's two bytes, leaves them saying GUI, and a second patch is a no-op |
-| `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit` |
+| `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit`; what a copy of another version says of itself makes sentences of plain text, and it can read why it is turned away |
 | `zip` | `assets/zip_reader.zig` — a kit's archive, from `import_assets` or a `fetch_asset` download (docs/ASSETS.md → "Importing a kit") | every entry it lists has a name the reader's own rule accepts (none climbs out), and reads back exactly the size it declared |
 | `credits` | `assets/credits.zig` — `credits.json` (docs/ASSETS.md → "Credits and licences") | every kept path is canonical and covers itself; `CREDITS.md` renders; encoded and read again: the same bytes |
 | `moves` | `fighting/frame_data.zig` — `*.moves.json` (docs/FIGHTING.md) | `order`, `find`, button bits, action names, startup/active/recovery/advantage and combo scaling |
@@ -2542,7 +2597,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `wfc` | `procgen/wfc.zig` — `*.wfc.json` (docs/PROCGEN.md) | `deadSide` and `solve`: every solved cell is in bounds, borders and adjacent sockets match, and solving twice gives the same digest |
 | `procgen_edits` | `procgen/edits.zig` — `*.edits.json` (docs/PROCGEN.md) | every loaded edit passes `problem()`, `shapeDistance`, `bounds`; re-encoded and reloaded: the same bytes |
 | `sound_recipe` | `sound_design/recipe.zig` — `*.recipe.json` (docs/AUDIO.md) | written back, parsed again and written again: the same bytes |
-| `progress` | `save/progress.zig` — `progress.json` (docs/PROJECT_FORMAT.md) | records, volumes, `formatTime`; written back, parsed again and written again: the same bytes |
+| `progress` | `save/progress.zig` — `progress.json` (docs/PROJECT_FORMAT.md) | records, volumes, `formatTime`; written back, parsed again and written again: the same bytes; as a sample it has lost nothing |
 | `player_settings` | `runtime/player_settings.zig` — `player settings.json` (docs/CONTROLS.md) | every player's map keeps the game's actions in the game's order, a button prompt on any device is whole characters; written back, parsed again and written again: the same bytes |
 | `cube_lut` | `assets/cube_lut.zig` — `.cube` 3D LUTs (docs/RENDERING.md) | `rgb.len == size³ × 3`, `sample` stays finite on edge and extreme probes, `toRgba8` produces `size³ × 4` bytes |
 | `model_picture` | `assets/fbx_textures.zig` — the TGA and BMP textures an FBX or OBJ names (docs/ASSETS.md → "FBX and OBJ") | written again as PNG, which the engine's reader must load; a size the file can't hold is refused before its memory is asked for |
@@ -2556,6 +2611,12 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `engine_release` | `package/engine_release.zig` — the latest release's `runtimes.json` as the editor's version check reads it off GitHub, and the `update_check` block of `editor.json` | a release is believed only with a plain version and a page under the repository; a kept block, sanitized, only ever opens a page under the repository and round-trips |
 | `engine_list` | `package/engine_store_list.zig` — `zigame-engines.json`, the signed list of releases, read off GitHub, from the store and from beside an engine kept in a project | as it arrives nothing in it is believed; signed with the target's own key, every release it lists has a plain version, an https address and a whole digest |
 | `animation_states` | `animation/states_machine.zig` — `*.states.json`, an animation state machine (docs/RENDERING.md → "Animation") | each layer has a first state; every state and parameter is found by its own name; every transition's and event's state, and every `when`, is looked up as the step and `zigame check` look them up; encoded and read again: the same bytes |
+| `old_names` | `scene/old_names.zig` — the old names in a scene, a prefab or a screen (docs/PROJECT_FORMAT.md → "When a name changes"), with made-up renames | every place it finds is in the text, each after the one before; rewritten, the file says no old name but those it lists to stay, and is the same scene |
+| `old_script` | `scripting/lua_old_names.zig` — the same in a project's Lua | as above; a script that Lua takes can be read, and still compiles |
+| `old_script_play` | the same — a script that the bytes choose, which says old names in the ways a game's does | it prints the same where the names are the old ones, where they are today's, and there once more rewritten |
+| `old_calls` | `project/old_calls.zig` — old commands in a shell script or a workflow, whose lines go through the CLI's own parser, and old tools in `.claude/settings.json` | a script is never changed; rewritten, the settings are still JSON and name no old tool |
+| `format_steps` | `project/formats.zig` — a file of an earlier format, with made-up steps (docs/PROJECT_FORMAT.md → "Every file's number") | what an upgrade writes says what a reader makes of the old file, has no step left to take, and is the same by way of the version between |
+| `json_rewrite` | `util/json_rewrite.zig` — a JSON file written again after a change to what it says | unchanged it is the same bytes; changed it is JSON that says exactly that |
 
 The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzzed here;
 `node tools/web/page-tests.mjs` covers it.
@@ -2679,6 +2740,8 @@ a structure-aware `mutate`), a line in `targets.zig`'s `all`, a folder of seeds 
 `tests/fuzz/` listed in `corpus.zig`, its two tests in `fuzz_tests.zig`, and its number of
 coverage-guided inputs in `tools/ci/fuzz_budgets.txt` (`bash tools/ci/fuzz_test.sh` fails without
 one). Seeds should be small (a few KiB) and should each reach a different part of the parser.
+The coverage-guided fuzzer hands over up to 64 KiB, whatever `max_input_bytes` says: a target that
+can't take that much reads only the start of it, and a test gives every target one that long.
 
 ### What it does not cover
 
@@ -2739,7 +2802,7 @@ base, and `tools/ci/changes.sh` says which checks they need. The first rule a pa
 | `web/` | `zig build web-check` and the tests that read it |
 | `tools/web/` | `zig build web-check` |
 | `tools/perf_check/` | `zig build test:rest`: the tools', perf-check's and the server's tests |
-| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
+| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, `tools/ci/engine_list_test.sh`, `tools/ci/old_games.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
 | `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, the rest of `tools/ci/` and `.github/workflows/`, `.github/actions/` | all of the above: it can reach any test |
 | `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
 

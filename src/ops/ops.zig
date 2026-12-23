@@ -55,11 +55,14 @@ const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const replay_watch = @import("replay_watch.zig");
 const tests_background = @import("tests_background.zig");
 const merge_background = @import("merge_background.zig");
+const replay_background = @import("replay_background.zig");
 const asset_ops = @import("asset_ops.zig");
 const tripo_ops = @import("tripo_ops.zig");
 const engine_update_ops = @import("engine_update_ops.zig");
 const engine_versions_ops = @import("engine_versions_ops.zig");
 const upgrade_ops = @import("upgrade_ops.zig");
+const behaviour_ops = @import("behaviour_ops.zig");
+const sample_save_ops = @import("sample_save_ops.zig");
 /// Lanes: copies of the project and their workers.
 pub const lane_ops = @import("lane_ops.zig");
 pub const merge_lane_ops = @import("merge_lane_ops.zig");
@@ -110,6 +113,7 @@ const history_ops = @import("history_ops.zig");
 const art_ops_art_prefix = @import("../blender/art.zig").prefix;
 const packages_mod = @import("../packages/packages.zig");
 const project_mod = @import("../project/project.zig");
+const newer_file = @import("../project/newer_file.zig");
 const validate_mod = @import("../project/validate.zig");
 const watcher_mod = @import("../project/watcher.zig");
 const project_fonts = @import("../project/fonts.zig");
@@ -343,6 +347,8 @@ pub const Session = struct {
     play_state: api.PlayState = .stopped,
     /// Scene JSON captured at Play; Stop restores it.
     snapshot: ?[]u8 = null,
+    /// What the running game's variables started with (`play_ops.noteStartVariables`).
+    start_variables: ?play_ops.StartVariables = null,
     /// Simulated seconds since Play (shader time; screenshots use it too).
     elapsed: f32 = 0,
     /// **Plays begun since the session opened** (`play_ops.beginRun`). The
@@ -501,6 +507,9 @@ pub const Session = struct {
     /// **Merges off the frame** (`merge_background.Jobs`): the agent's
     /// `merge_lane` and the person's merge sheet, one at a time.
     merges: merge_background.Jobs = .{},
+    /// **Recordings another version plays, off the frame**
+    /// (`replay_background.Jobs`): the agent's `replay` and the person's.
+    replays: replay_background.Jobs = .{},
     /// The project's own play tests (`run_tests_ops.State`): the executable a
     /// long suite may start helpers from, and where a run started.
     play_tests: run_tests_ops.State = .{},
@@ -626,6 +635,10 @@ pub const Session = struct {
     /// `scripts.update` finishes so a load never tears down the world mid-callback.
     pending_save_load: [save_mod.max_slot_len + 1]u8 = @splat(0),
     pending_save_load_len: u8 = 0,
+    /// Where this session's saves go instead of the project's own (borrowed):
+    /// a replay and a check of the sample saves play the game, and what the
+    /// game saves meanwhile is nobody's save.
+    save_folder: ?[]const u8 = null,
 
     // ─── Several scenes (docs/PROJECT_FORMAT.md) ────────────────────
 
@@ -828,6 +841,9 @@ pub const Session = struct {
     /// big one is. The session's, not the scene's: it survives Stop and
     /// scene loads and is never saved.
     time_scale: f32 = 1,
+    /// Whether `time_scale` counts in a game's own window too (`windowScale`):
+    /// `slow_motion_in_window` in `project/behaviour.zig`, set as a run begins.
+    window_has_scale: bool = true,
     /// Fixed steps owed to real time, in units of one step: what `advance`
     /// was given and has not simulated yet. Counting steps rather than
     /// seconds keeps 60 frames of 1/60 s at 0.25x exactly 15 steps — an f32
@@ -1074,10 +1090,11 @@ pub const Session = struct {
         self.bus = components.EventBus.init(self.allocator);
         // Every call from another thread is the agent's (`agentOps`).
         self.mailbox = Mailbox.init(io, self.agentOps());
-        // Its merge_lane, run_tests, lane_new and Blender calls run off the frame once a host steps
-        // them (merge_background.zig hands on to tests_background.zig, it to
-        // lane_background.zig, and that to blender_background.zig).
-        self.mailbox.deferrer = merge_background.deferrer(self);
+        // Its replay (of another version's recording), merge_lane, run_tests, lane_new and Blender
+        // calls run off the frame once a host steps them (replay_background.zig hands on to
+        // merge_background.zig, it to tests_background.zig, then lane_background.zig and
+        // blender_background.zig).
+        self.mailbox.deferrer = replay_background.deferrer(self);
         log.info("project opened: {s} ({s})", .{ self.project.manifest().name, self.project.root });
         var engine_note: [192]u8 = undefined;
         if (scene_guard.newerEngineNote(self.project.manifest().engine, &engine_note)) |note| log.warn("this project was {s}", .{note});
@@ -1294,6 +1311,8 @@ pub const Session = struct {
         // A lane being made: its call fails, git finishes on its own.
         // A merge being written is waited for; one waiting fails.
         self.merges.deinit(self);
+        // Another version that plays a recording is ended.
+        self.replays.deinit(self);
         self.play_tests.jobs.deinit(self);
         self.lanes.jobs.deinit(self);
         self.pictures.deinit(allocator);
@@ -1392,6 +1411,7 @@ pub const Session = struct {
     /// apply what changed on disk (hot reload).
     pub fn pump(self: *Session) usize {
         // A host that pumps once a frame: lane_new's and merge_lane's git run off it.
+        replay_background.step(self, true);
         merge_background.step(self, true);
         tests_background.step(self, true);
         lane_background.step(self, true);
@@ -1413,6 +1433,7 @@ pub const Session = struct {
     /// wakes the mailbox), run them, then apply what changed on disk.
     pub fn pumpBlocking(self: *Session) usize {
         const ran = self.mailbox.pumpBlocking();
+        replay_background.step(self, false);
         merge_background.step(self, false);
         tests_background.step(self, false);
         lane_background.step(self, false);
@@ -1540,6 +1561,7 @@ pub const Session = struct {
     pub const tick = tick_ops.tick;
     pub const advance = tick_ops.advance;
     pub const stepScale = tick_ops.stepScale;
+    pub const windowScale = tick_ops.windowScale;
     pub const presentationAt = tick_ops.presentationAt;
     pub const presentation = tick_ops.presentation;
     pub const shownElapsed = tick_ops.shownElapsed;
@@ -1625,7 +1647,6 @@ pub const Session = struct {
     pub const findEntityByName = harness_ops.findEntityByName;
     pub const recordEvent = harness_ops.recordEvent;
     pub const snapshot_dir = harness_ops.snapshot_dir;
-    pub const snapshot_version = harness_ops.snapshot_version;
     pub const replay_dir = harness_ops.replay_dir;
     const beforeByBytes = harness_ops.beforeByBytes;
 
@@ -1879,6 +1900,8 @@ pub const Session = struct {
         .fetchEngine = engine_versions_ops.opFetchEngine,
         .keepEngine = engine_versions_ops.opKeepEngine,
         .upgradeProject = upgrade_ops.opUpgradeProject,
+        .behaviour = behaviour_ops.opBehaviour,
+        .sampleSaves = sample_save_ops.opSampleSaves,
         .reparent = entity_ops.opReparent,
         .duplicate = entity_ops.opDuplicate,
         .listPrefabs = prefab_ops.opListPrefabs,
@@ -2296,7 +2319,8 @@ fn readStrings(allocator: Allocator, project: *const Project) ui.Table {
         return ui.strings.empty(allocator);
     defer allocator.free(bytes);
     return ui.strings.fromJson(allocator, bytes) catch |err| {
-        log.warn("{s}: not read ({s}); @key lines will show as written", .{ ui.strings.file_name, @errorName(err) });
+        var words: [newer_file.max_words]u8 = undefined;
+        log.warn("{s}: not read ({s}); @key lines will show as written", .{ ui.strings.file_name, ui.strings.whyNot(err, allocator, bytes, &words) });
         return ui.strings.empty(allocator);
     };
 }
@@ -2412,6 +2436,14 @@ test {
     _ = @import("engine_update_ops.zig");
     _ = @import("engine_versions_ops.zig");
     _ = @import("upgrade_ops.zig");
+    // An older game goes on: whose behaviour it has, the saves its players
+    // have, and the version a recording was made on.
+    _ = @import("behaviour_ops.zig");
+    _ = @import("sample_save_ops.zig");
+    _ = @import("save_ops.zig");
+    _ = @import("replay_engine.zig");
+    _ = @import("replay_background.zig");
+    _ = @import("../util/tied_child.zig");
     _ = @import("sound_design_ops.zig");
     // The authoring doors run 6 lacked: each file names its tests.
     _ = @import("aim_ops.zig");
@@ -2524,6 +2556,8 @@ test {
     // The games older versions made (docs/TESTING.md -> "The museum"): each opens,
     // checks, replays to the state its version recorded and saves unchanged.
     _ = @import("museum_tests.zig");
+    _ = @import("old_files_tests.zig");
+    _ = @import("newer_files_tests.zig");
     // …and the screens under presses of a person's length, not one frame.
     _ = @import("screen_input_tests.zig");
     // …and a scene load in a running game: which screens come back, and the

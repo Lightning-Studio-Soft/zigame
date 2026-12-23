@@ -38,6 +38,8 @@ pub const Bus = event_bus.Bus;
 /// The JSON key (and field name) every reaction table uses. The runner finds
 /// tables by this name, so a component opts in by spelling it.
 pub const table_name = "reactions";
+/// The row field that says what a row does.
+pub const action_field = "do";
 
 /// Longest custom event name a row filters on.
 pub const max_event_len: usize = 23;
@@ -129,6 +131,14 @@ pub const Action = enum(u8) {
     /// "The light").
     pad_light = 25,
 };
+
+/// Whether a row that does this names a component in its `target`.
+pub fn namesComponent(action: Action) bool {
+    return switch (action) {
+        .set_field, .enable, .disable => true,
+        else => false,
+    };
+}
 
 /// Longest host/port address a `host_game` / `join_game` reaction carries.
 pub const max_net_target: usize = 63;
@@ -261,8 +271,8 @@ const row_fields = [_]FieldDescriptor{
     .{ .name = "on", .display_name = "On", .field_type = .enum_field, .tooltip = "Which event runs this row: enter, exit, stay, hit, timer, death, collect, variable or custom." },
     .{ .name = "event", .display_name = "Event", .field_type = .string, .len_field = "event_len", .tooltip = "For custom, the event name to match; for variable, which variable. Empty matches any." },
     .{ .name = "do", .display_name = "Do", .field_type = .enum_field, .tooltip = "What happens: destroy, set_field, add_to_variable, set_variable, play_sound, show_text, load_scene, emit_event, enable, disable, save_game, load_game, the screen actions, quit_game, rumble, start_level, complete_level or leave_level." },
-    .{ .name = "target", .display_name = "Target", .field_type = .string, .len_field = "target_len", .tooltip = "What it acts on: a variable name, Component.field, an entity name, a clip or a scene path. Empty means this entity." },
-    .{ .name = "value", .display_name = "Value", .field_type = .string, .len_field = "value_len", .tooltip = "The value, as text: a number, true/false, a word or an enum variant." },
+    .{ .name = "target", .display_name = "Target", .field_type = .string, .len_field = "target_len", .names = .reaction_target, .tooltip = "What it acts on: a variable name, Component.field, an entity name, a clip or a scene path. Empty means this entity." },
+    .{ .name = "value", .display_name = "Value", .field_type = .string, .len_field = "value_len", .names = .reaction_value, .tooltip = "The value, as text: a number, true/false, a word or an enum variant." },
 };
 
 /// The row table every behaviour component declares. `Timer`, `Lifetime`,

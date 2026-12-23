@@ -14,7 +14,8 @@
 //! - `command` / `flag`: `zigame --help`'s usage lines;
 //! - `lua`: what a script's environment holds (`scripting/lua_names.zig`);
 //! - `project`: the keys of `project.json`;
-//! - `format` / `abi`: the numbers written into files and checked at load.
+//! - `format` / `abi`: the numbers written into files and checked at load;
+//! - `old`: a name one of these had before and is still taken by.
 //!
 //! What each release had is frozen in `releases.zig`; `compare.zig` says what a
 //! newer engine may and may not change. Titles, descriptions, categories and
@@ -24,9 +25,11 @@ const api = @import("../ops/api.zig");
 const args = @import("../cli/args.zig");
 const component_registry = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
+const formats = @import("../project/formats.zig");
 const manifest = @import("../project/manifest.zig");
+const old_keys = @import("../project/old_keys.zig");
+const old_lua_names = @import("../scripting/old_lua_names.zig");
 const schema = @import("../schema/schema.zig");
-const serialization = @import("../scene/serialization.zig");
 const sdk = @import("../native/sdk.zig");
 
 const Allocator = std.mem.Allocator;
@@ -61,17 +64,89 @@ pub fn whole(allocator: Allocator, lua_lines: []const u8) Error![]u8 {
 fn writeDeclared(arena: Allocator, writer: *Writer) (Error || Writer.Error)!void {
     var registry = component_registry.ComponentRegistry.init(arena);
     components.registerBuiltins(&registry) catch return error.OutOfMemory;
-    for (registry.allMetas()) |*meta| {
+    try writeTables(arena, writer, .{ .metas = registry.allMetas(), .tools = &api.tools, .lines = &args.usage_lines, .keys = manifest.renamed, .lua = &old_lua_names.names });
+    try writeStruct(writer, manifest.Manifest, "");
+    for (formats.table) |format| try writer.print("format {t}\tversion={d}\n", .{ format.which, formats.number(format.which) });
+    try writer.print("abi native\tversion={d}\n", .{sdk.abi_version});
+}
+
+/// The tables whose rows say what they were called before.
+pub const Tables = struct {
+    metas: []const component_registry.ComponentMeta = &.{},
+    tools: []const api.Tool = &.{},
+    lines: []const args.UsageLine = &.{},
+    keys: []const old_keys.OldKey = &.{},
+    lua: []const old_lua_names.OldLua = &.{},
+};
+
+/// The lines of `tables`: of what is in them, and of its old names.
+pub fn writeTables(arena: Allocator, writer: *Writer, tables: Tables) (Error || Writer.Error)!void {
+    for (tables.metas) |*meta| {
         const text = try schema.componentSchema(arena, meta);
         try writeSchema(arena, writer, .{ .root = "component", .part = "field" }, meta.name, text);
     }
-    for (api.tools) |tool| {
+    for (tables.tools) |tool| {
         try writeSchema(arena, writer, .{ .root = "tool", .part = "arg" }, tool.name, tool.input_schema);
     }
-    for (args.usage_lines) |line| try writeUsage(arena, writer, line.syntax);
-    try writeStruct(writer, manifest.Manifest, "");
-    try writer.print("format scene\tversion={d}\n", .{serialization.scene_version});
-    try writer.print("abi native\tversion={d}\n", .{sdk.abi_version});
+    for (tables.lines) |line| try writeUsage(arena, writer, line.syntax);
+    try writeOldNames(arena, writer, tables);
+}
+
+/// A line for each old name that is still taken, with what it is now
+/// (`compare.zig` reads them): `old component Clasp  now=component Grip`.
+fn writeOldNames(arena: Allocator, writer: *Writer, tables: Tables) (Error || Writer.Error)!void {
+    for (tables.metas) |*meta| {
+        for (meta.was) |old| try writeOld(writer, .{ "component ", old.name }, .{ "component ", meta.name }, old.since);
+        try writeOldFields(arena, writer, meta.name, meta.fields);
+        for (meta.rows) |*table| {
+            const before = try std.fmt.allocPrint(arena, "field {s}.", .{meta.name});
+            for (table.was) |old| try writeOld(writer, .{ before, old.name }, .{ before, table.name }, old.since);
+            try writeOldFields(arena, writer, try std.fmt.allocPrint(arena, "{s}.{s}[]", .{ meta.name, table.name }), table.fields);
+        }
+    }
+    for (tables.tools) |tool| {
+        for (tool.was) |old| try writeOld(writer, .{ "tool ", old.name }, .{ "tool ", tool.name }, old.since);
+        const before = try std.fmt.allocPrint(arena, "arg {s}.", .{tool.name});
+        for (tool.old_arguments) |old| try writeOld(writer, .{ before, old.word }, .{ before, old.now }, old.since);
+        for (tool.old_words) |old| try writeOld(writer, .{ try std.fmt.allocPrint(arena, "word {s}{s} ", .{ before, old.argument }), old.word }, .{ "", old.now }, old.since);
+    }
+    for (tables.lines) |line| {
+        for (line.old_commands) |old| try writeOld(writer, .{ "command ", old.word }, .{ "command ", old.now }, old.since);
+        if (line.old_flags.len == 0) continue;
+        // A flag's old name is good for each command of its line.
+        var usage: Writer.Allocating = .init(arena);
+        try writeUsage(arena, &usage.writer, line.syntax);
+        var written = std.mem.tokenizeScalar(u8, usage.written(), '\n');
+        while (written.next()) |each| {
+            if (!std.mem.startsWith(u8, each, "command ")) continue;
+            for (line.old_flags) |old| {
+                const before = try std.fmt.allocPrint(arena, "flag {s} ", .{each["command ".len..]});
+                const equals = std.mem.indexOfScalar(u8, old.word, '=') orelse {
+                    try writeOld(writer, .{ before, old.word }, .{ before, old.now }, old.since);
+                    continue;
+                };
+                const flag = try std.fmt.allocPrint(arena, "word {s}{s} ", .{ before, old.word[0..equals] });
+                try writeOld(writer, .{ flag, old.word[equals + 1 ..] }, .{ "", old.now[(std.mem.indexOfScalar(u8, old.now, '=') orelse continue) + 1 ..] }, old.since);
+            }
+        }
+    }
+    for (tables.keys) |key| {
+        const before = key.path[0..if (std.mem.lastIndexOfScalar(u8, key.path, '.')) |dot| dot + 1 else 0];
+        try writeOld(writer, .{ "project ", key.path }, .{ try std.fmt.allocPrint(arena, "project {s}", .{before}), key.now }, key.since);
+    }
+    for (tables.lua) |row| try writeOld(writer, .{ "lua ", row.name }, .{ "lua ", row.now }, row.since);
+}
+
+fn writeOldFields(arena: Allocator, writer: *Writer, owner: []const u8, fields: []const component_registry.FieldDescriptor) (Error || Writer.Error)!void {
+    const before = try std.fmt.allocPrint(arena, "field {s}.", .{owner});
+    for (fields) |*field| {
+        for (field.was) |old| try writeOld(writer, .{ before, old.name }, .{ before, field.name }, old.since);
+        for (field.old_words) |old| try writeOld(writer, .{ try std.fmt.allocPrint(arena, "word {s}{s} ", .{ before, field.name }), old.word }, .{ "", old.now }, old.since);
+    }
+}
+
+fn writeOld(writer: *Writer, was: [2][]const u8, now: [2][]const u8, since: []const u8) Writer.Error!void {
+    try writer.print("old {s}{s}\tnow={s}{s}\tsince={s}\n", .{ was[0], was[1], now[0], now[1], since });
 }
 
 /// The lines of `text`, sorted, each once, with a final newline. Caller frees.
@@ -326,5 +401,6 @@ fn jsonType(comptime T: type) []const u8 {
 test {
     _ = @import("compare.zig");
     _ = @import("surface_tests.zig");
+    _ = @import("renamed_tests.zig");
     _ = @import("whole.zig");
 }

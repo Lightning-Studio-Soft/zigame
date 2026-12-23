@@ -48,6 +48,12 @@ pub const engine_release = @import("targets/engine_release.zig");
 pub const engine_list = @import("targets/engine_list.zig");
 pub const height_map = @import("targets/height_map.zig");
 pub const animation_states = @import("targets/animation_states.zig");
+pub const old_names = @import("targets/old_names.zig");
+pub const old_script = @import("targets/old_script.zig");
+pub const old_script_play = @import("targets/old_script_play.zig");
+pub const old_calls = @import("targets/old_calls.zig");
+pub const format_steps = @import("targets/format_steps.zig");
+pub const json_rewrite = @import("targets/json_rewrite.zig");
 
 /// Every target, in the order the tests run them.
 pub const all = [_]*const fuzz.Target{
@@ -92,6 +98,12 @@ pub const all = [_]*const fuzz.Target{
     &engine_list.target,
     &height_map.target,
     &animation_states.target,
+    &old_names.target,
+    &old_script.target,
+    &old_script_play.target,
+    &old_calls.target,
+    &format_steps.target,
+    &json_rewrite.target,
 };
 
 /// The target called `name`, or null.

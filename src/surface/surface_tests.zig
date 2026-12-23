@@ -110,7 +110,10 @@ test "surface compare: another default, type, word or version breaks" {
     try expectBreaks("field A.b its default went from 1 to 2\n", "field A.b\tdefault=1\n", "field A.b\tdefault=2\n");
     try expectBreaks("field A.b no longer takes the type string\n", "field A.b\ttype=string\n", "field A.b\ttype=number\n");
     try expectBreaks("field A.b no longer takes the word spot\n", "field A.b\tvalues=point|spot\n", "field A.b\tvalues=point|area\n");
-    try expectBreaks("format scene its version went from 1 to 2\n", "format scene\tversion=1\n", "format scene\tversion=2\n");
+    try expectBreaks("abi native its version went from 1 to 2\n", "abi native\tversion=1\n", "abi native\tversion=2\n");
+    // A file of an earlier number is carried forward; one of a later is refused.
+    try expectBreaks("", "format scene\tversion=1\n", "format scene\tversion=2\n");
+    try expectBreaks("format scene its version went from 2 back to 1, so a file that was read is refused\n", "format scene\tversion=2\n", "format scene\tversion=1\n");
 }
 
 test "surface compare: a narrower range breaks and a wider one does not" {

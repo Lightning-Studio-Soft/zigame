@@ -9,6 +9,7 @@ const harness = @import("../harness/harness.zig");
 const frame_steps = @import("frame_steps.zig");
 const api = @import("../ops/api.zig");
 const player_ops = @import("../ops/player_ops.zig");
+const behaviour = @import("../project/behaviour.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -158,6 +159,34 @@ test "the window plays at the player's own speed and a script's, as the editor a
         // Two seconds, a step more or less for what the row before left over.
         try std.testing.expectApproxEqAbs(row.steps * 2, @as(f64, @floatFromInt(window)), 1);
         try std.testing.expectApproxEqAbs(row.steps * 2, @as(f64, @floatFromInt(others)), 1);
+    }
+}
+
+test "behaviour slow_motion_in_window: a game of 1.0.0 goes at one speed in its own window whatever a script asks, as it did, and slower once that is on" {
+    var fixture = try Fixture.init(light_source);
+    defer fixture.deinit();
+    const session = fixture.session;
+    try session.ops().setPlayState(.stopped);
+    try session.project.setManifestKey(allocator, "engine", "\"1.0.0\"");
+    for ([_]?[]const u8{ null, "{\"slow_motion_in_window\":true}" }, [_]f64{ 120, 30 }) |block, in_window| {
+        if (block) |said| try session.project.setManifestKey(allocator, behaviour.key, said);
+        try session.ops().setPlayState(.playing);
+        session.time_scale = 0.25;
+        // Two seconds; what the player asks for counts in any game.
+        for ([_]f32{ 1, 0.5 }) |player| {
+            player_ops.setOption(session, 1, .game_speed, player);
+            var accumulator: f64 = 0;
+            var simulated: f64 = 0;
+            var window: u32 = 0;
+            var others: u32 = 0;
+            for (0..120) |_| window += frame_steps.run(session, 1.0 / 60.0, &accumulator, &simulated, null).steps;
+            for (0..120) |_| others += session.advance(1.0 / 60.0);
+            errdefer std.debug.print("{s}, the player's {d}: {d} steps in two seconds in the window, {d} elsewhere\n", .{ block orelse "no block", player, window, others });
+            try std.testing.expectApproxEqAbs(in_window * player, @as(f64, @floatFromInt(window)), 1);
+            try std.testing.expectApproxEqAbs(30 * player, @as(f64, @floatFromInt(others)), 1);
+        }
+        player_ops.setOption(session, 1, .game_speed, 1);
+        try session.ops().setPlayState(.stopped);
     }
 }
 

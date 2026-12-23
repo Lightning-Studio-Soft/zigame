@@ -237,6 +237,22 @@ test "fuzz: every seed reaches the parser's far side (refused- seeds excepted)" 
     try std.testing.expectEqual(@as(usize, 0), wrong);
 }
 
+test "fuzz: every target takes an input as long as the coverage-guided fuzzer makes one" {
+    quietLogs();
+    const input = try allocator.alloc(u8, fuzz.max_smith_input);
+    defer allocator.free(input);
+    var random: std.Random.DefaultPrng = .init(default_seed);
+    random.random().bytes(input);
+    var wrong: usize = 0;
+    for (targets.all) |target| {
+        const verdict = fuzz.runOne(target, allocator, input, limits());
+        if (!verdict.failed()) continue;
+        wrong += 1;
+        fuzz.report(.{ .target = target.name, .guided = true }, verdict, input);
+    }
+    try std.testing.expectEqual(@as(usize, 0), wrong);
+}
+
 // ─── The harness catches what it claims to ─────────────────────────────────
 
 fn greedy(child: std.mem.Allocator, input: []const u8) anyerror!void {
@@ -645,6 +661,58 @@ test "fuzz: engine_list, corpus mode" {
 }
 test "fuzz: engine_list, coverage-guided" {
     try coverageGuided("engine_list");
+}
+
+test "fuzz: old_names, corpus mode" {
+    try corpusMode("old_names");
+}
+test "fuzz: old_names, coverage-guided" {
+    try coverageGuided("old_names");
+}
+test "fuzz: old_script, corpus mode" {
+    try corpusMode("old_script");
+}
+test "fuzz: old_script, coverage-guided" {
+    try coverageGuided("old_script");
+}
+test "fuzz: old_script_play, corpus mode" {
+    try corpusMode("old_script_play");
+}
+test "fuzz: old_script_play holds most scripts against what they said" {
+    quietLogs();
+    var random: std.Random.DefaultPrng = .init(default_seed);
+    var input: [96]u8 = undefined;
+    const scripts = 40;
+    var held: usize = 0;
+    for (0..scripts) |_| {
+        random.random().bytes(&input);
+        const shown = try targets.old_script_play.play(allocator, &input);
+        if (shown.said >= 3 and shown.rewritten and shown.kept) held += 1;
+    }
+    if (held * 2 >= scripts) return;
+    std.debug.print("only {d} of {d} scripts said something that was held against the others\n", .{ held, scripts });
+    return error.ShowsTooLittle;
+}
+test "fuzz: old_script_play, coverage-guided" {
+    try coverageGuided("old_script_play");
+}
+test "fuzz: old_calls, corpus mode" {
+    try corpusMode("old_calls");
+}
+test "fuzz: old_calls, coverage-guided" {
+    try coverageGuided("old_calls");
+}
+test "fuzz: format_steps, corpus mode" {
+    try corpusMode("format_steps");
+}
+test "fuzz: format_steps, coverage-guided" {
+    try coverageGuided("format_steps");
+}
+test "fuzz: json_rewrite, corpus mode" {
+    try corpusMode("json_rewrite");
+}
+test "fuzz: json_rewrite, coverage-guided" {
+    try coverageGuided("json_rewrite");
 }
 
 // generated-targets-end

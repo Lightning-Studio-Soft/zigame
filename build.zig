@@ -422,6 +422,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         mac_deps.addTo(mac_mod);
+        mac_mod.addOptions("stand_in", standIn(b, mac_target, optimize, null));
         // With the runner `zig build test` uses on a Mac, so the check covers it too.
         const mac_tests = b.addTest(.{ .name = "core-aarch64-macos", .root_module = mac_mod, .test_runner = sharding.testRunner() });
         const mac_step = b.step("mac-check", "Compile and link the core tier's tests for aarch64-macos without running them (no Mac, no Apple SDK)");
@@ -586,6 +587,8 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     core_deps.addTo(test_mod);
+    const stand_in = standIn(b, target, optimize, use_llvm);
+    test_mod.addOptions("stand_in", stand_in);
     const unit_tests = b.addTest(.{
         .root_module = test_mod,
         .filters = test_filters,
@@ -663,6 +666,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         core_deps.addTo(full_test_mod);
+        full_test_mod.addOptions("stand_in", stand_in);
         // engine.zig re-exports dvui + dvui_ds, so the full test build needs them.
         if (gpu) |g| g.addTo(full_test_mod);
         ufbxModules(b, target, optimize).addTo(full_test_mod);
@@ -718,6 +722,20 @@ pub fn build(b: *std.Build) void {
 
 /// What compiles a Debug build's Zig code for Windows (`-Dzig-backend`).
 const ZigBackend = enum { llvm, self };
+
+/// **The stand-in** (`tests/stand_in/main.zig`), as `stand_in.exe` to a test
+/// binary for the same target: the small program a test starts in the place of
+/// one that is not zigame's own (docs/TESTING.md -> "Two kinds of test").
+fn standIn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, use_llvm: ?bool) *std.Build.Step.Options {
+    const exe = b.addExecutable(.{
+        .name = "zigame-stand-in",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tests/stand_in/main.zig"), .target = target, .optimize = optimize }),
+        .use_llvm = use_llvm,
+    });
+    const place = b.addOptions();
+    place.addOptionPath("exe", exe.getEmittedBin());
+    return place;
+}
 
 /// **A test binary run as several processes at once** (docs/TESTING.md ->
 /// "Shards"). Zig's own runner runs a binary's tests one after another in one

@@ -323,6 +323,39 @@ test "progress survives quitting: a new Session continues where the player left 
     try expect(game.progressFile() == null);
 }
 
+test "progress a newer zigame kept: the play goes on from nothing earned, and the file stays as it is" {
+    const game = try Game.open();
+    defer game.close();
+    const kept = "{\"zigame_progress\": 2, \"levels\": [{\"scene\": \"scenes/level1.json\", \"stars\": 3}, {\"scene\": \"scenes/level2.json\", \"stars\": 1}]}";
+    try game.session.project.writeFile("saves/progress.json", kept);
+    game.session.deinit();
+    game.session = try game.reopen();
+
+    // A level is won and an option chosen: both hold for as long as it runs.
+    game.request(.start, "scenes/level1.json");
+    game.request(.complete, "");
+    gameflow_ops.setFullscreen(game.session, true);
+    game.request(.start, "scenes/level2.json");
+    try expect(game.loaded("scenes/level2.json"));
+    const progress = gameflow_ops.progressOf(game.session);
+    try expect(progress.completed("scenes/level1.json"));
+    try expectEqual(@as(?bool, true), progress.fullscreen);
+
+    const file = game.progressFile() orelse return error.TestUnexpectedResult;
+    defer allocator.free(file);
+    try expectEqualStrings(kept, file);
+    // With that file out of the way, what was earned meanwhile is kept.
+    const path = try std.fs.path.join(allocator, &.{ game.root, "saves", "progress.json" });
+    defer allocator.free(path);
+    try std.Io.Dir.cwd().deleteFile(std.testing.io, path);
+    game.request(.complete, "");
+    const own = game.progressFile() orelse return error.TestUnexpectedResult;
+    defer allocator.free(own);
+    const read = try progress_mod.parse(allocator, own);
+    try expect(read.completed("scenes/level1.json"));
+    try expect(read.completed("scenes/level2.json"));
+}
+
 test "a pause does not count towards the level's time" {
     const game = try Game.open();
     defer game.close();

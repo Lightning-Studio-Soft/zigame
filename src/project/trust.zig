@@ -515,7 +515,8 @@ const Builder = struct {
     fn packages(self: *Builder) Allocator.Error!void {
         const file = "project.json";
         const bytes = self.dir.readFileAlloc(self.io, file, self.arena, .limited(max_file_bytes)) catch return;
-        const value = std.json.parseFromSliceLeaky(std.json.Value, self.arena, bytes, .{}) catch return;
+        const today = @import("manifest.zig").today(self.arena, bytes) catch bytes;
+        const value = std.json.parseFromSliceLeaky(std.json.Value, self.arena, today, .{}) catch return;
         if (value != .object) return;
         const list = value.object.get("packages") orelse return;
         if (list != .array) return;

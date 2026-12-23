@@ -15,6 +15,7 @@
 //! the shortest text that reads back to the same f32, so the file round-trips
 //! byte for byte.
 const std = @import("std");
+const formats = @import("../project/formats.zig");
 
 /// What an edit does to the density.
 pub const Op = enum(u8) {
@@ -169,7 +170,7 @@ pub const EditLog = struct {
 
     /// Write the log as JSON to `writer`.
     pub fn write(self: *const EditLog, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        try writer.writeAll("{\"version\": 1, \"edits\": [");
+        try writer.print("{{\"version\": {d}, \"edits\": [", .{formats.number(.edits)});
         for (self.items.items, 0..) |edit, index| {
             try writer.writeAll(if (index == 0) "\n  " else ",\n  ");
             try writer.print("{{\"op\": \"{s}\", \"shape\": \"{s}\", \"at\": [{d}, {d}, {d}]", .{ @tagName(edit.op), @tagName(edit.shape), edit.center[0], edit.center[1], edit.center[2] });
@@ -190,13 +191,14 @@ pub const EditLog = struct {
             else => return error.InvalidEditLog,
         };
         defer parsed.deinit();
-        const root = switch (parsed.value) {
+        const document = formats.today(parsed.arena.allocator(), .edits, parsed.value) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NewerFile, error.NoNumber => error.InvalidEditLog,
+        };
+        const root = switch (document) {
             .object => |map| map,
             else => return error.InvalidEditLog,
         };
-        if (root.get("version")) |version| {
-            if (version != .integer or version.integer != 1) return error.InvalidEditLog;
-        }
         const list = switch (root.get("edits") orelse return error.InvalidEditLog) {
             .array => |array| array.items,
             else => return error.InvalidEditLog,

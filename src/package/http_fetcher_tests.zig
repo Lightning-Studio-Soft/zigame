@@ -62,6 +62,50 @@ fn serve(listener: *std.Io.net.Server, recorded: *Recorded) !void {
     try writer.interface.flush();
 }
 
+/// A server that takes one connection and says nothing on it, for ten
+/// seconds at most.
+const Silent = struct {
+    listener: std.Io.net.Server,
+    /// Told to stop once the connection is there.
+    stops: ?*update.Watch,
+    let_go: std.atomic.Value(bool) = .init(false),
+    /// It ended by itself: the client was still waiting.
+    gave_up: std.atomic.Value(bool) = .init(false),
+
+    fn serve(self: *Silent) void {
+        const stream = self.listener.accept(io) catch return;
+        defer stream.close(io);
+        for (0..1000) |looks| {
+            if (self.let_go.load(.acquire)) return;
+            if (looks == 5) if (self.stops) |watch| watch.cancel();
+            std.Io.sleep(io, .fromMilliseconds(10), .awake) catch return;
+        }
+        self.gave_up.store(true, .release);
+    }
+};
+
+test "a request is left at the limit it was given, and at once when it is told to stop" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    for ([_]bool{ false, true }) |told| {
+        const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+        var watch: update.Watch = .{};
+        var silent: Silent = .{ .listener = try address.listen(io, .{}), .stops = if (told) &watch else null };
+        defer silent.listener.deinit(io);
+        const server = try std.Thread.spawn(.{}, Silent.serve, .{&silent});
+
+        var url_buffer: [64]u8 = undefined;
+        const url = try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/list.json", .{silent.listener.socket.address.getPort()});
+        var http: update.HttpFetcher = .{ .allocator = allocator, .io = io, .budget_ms = 30 * 60 * 1000 };
+        var body_buffer: [16]u8 = undefined;
+        var body: std.Io.Writer = .fixed(&body_buffer);
+        const fetched = http.fetcher().fetchWithin(url, &body, .{ .budget_ms = if (told) null else 100, .watch = &watch });
+        silent.let_go.store(true, .release);
+        server.join();
+        try std.testing.expectError(if (told) error.FetchFailed else error.Timeout, fetched);
+        try std.testing.expect(!silent.gave_up.load(.acquire));
+    }
+}
+
 test "the updater's request carries exactly one user-agent, its own" {
     if (builtin.os.tag == .wasi) return error.SkipZigTest;
     const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);

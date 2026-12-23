@@ -212,6 +212,39 @@ pub fn storeOf(session: *Session, arena: Allocator) Store {
     };
 }
 
+/// The zigame that a file or a project needs.
+pub const Needed = union(enum) {
+    /// It is on this machine, and was checked just now.
+    ready: engine_store.Engine,
+    /// Why there is none to start, with the command that gets one when there
+    /// is one to get.
+    away: []const u8,
+};
+
+/// **Where zigame `version` is on this machine, or what gets it.** Fetches
+/// nothing. Lives in `arena`.
+pub fn needed(arena: Allocator, store: *const Store, project_root: ?[]const u8, wanted: []const u8) Allocator.Error!Needed {
+    return switch (try store.locate(arena, project_root, wanted)) {
+        .ready => |engine| .{ .ready = engine },
+        .missing => |release| .{ .away = try std.fmt.allocPrint(arena, "zigame {s}{s} is not on this computer: `zigame engine fetch {s}` gets it ({d} MB)", .{
+            release.version, try inPlaceOf(arena, wanted, release.version), release.version, megabytes(if (release.entry) |entry| entry.size else 0),
+        }) },
+        .damaged => |found| .{ .away = try std.fmt.allocPrint(arena, "the copy of zigame {s}{s} on this computer is not the one released: `zigame engine fetch {s}` replaces it", .{
+            found.release.version, try inPlaceOf(arena, wanted, found.release.version), found.release.version,
+        }) },
+        .no_build => .{ .away = try std.fmt.allocPrint(arena, "zigame {s} has no program for this computer", .{wanted}) },
+        // Its list may be older than the release: a fetch reads it anew.
+        .unknown => .{ .away = try std.fmt.allocPrint(arena, "no zigame {s} was released, as far as this zigame knows (`zigame engine fetch {s}` looks for it in the list of releases)", .{ wanted, wanted }) },
+    };
+}
+
+/// Why `started` is started where `wanted` was asked for, as words after its
+/// name (`Store.stand_ins`); "" when it is that one.
+fn inPlaceOf(arena: Allocator, wanted: []const u8, started: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.eql(u8, wanted, started)) return "";
+    return std.fmt.allocPrint(arena, " (the same version as {s}, built for every PC)", .{wanted});
+}
+
 /// `list_engines` (the vtable entry): JSON, caller frees.
 pub fn opListEngines(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
     const session = from(ctx);

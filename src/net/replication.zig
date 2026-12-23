@@ -174,12 +174,12 @@ pub fn buildLayout(allocator: Allocator, registry: *const ComponentRegistry, rep
         };
         if (dot) |at| {
             const field_name = item[at + 1 ..];
-            if (meta.field(field_name) == null) {
+            const descriptor = meta.field(field_name) orelse {
                 if (problem) |out| out.* = item;
                 return error.UnknownField;
-            }
+            };
             if (entry.count == entry.names.len) return error.TooManySlots;
-            entry.names[entry.count] = field_name;
+            entry.names[entry.count] = descriptor.name;
             entry.count += 1;
         } else entry.all = true;
     }

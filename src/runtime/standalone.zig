@@ -640,7 +640,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
                 .steps = frame_steps,
                 .dropped = frame_dropped,
                 .shown_ns = session.shownNanoseconds(presentation),
-                .time_scale = session.stepScale(),
+                .time_scale = session.windowScale(),
                 .parts_ns = parts,
             };
             pacing_window.note(frame);

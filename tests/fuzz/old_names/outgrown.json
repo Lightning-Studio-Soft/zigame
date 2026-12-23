@@ -1,0 +1,9 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    { "id": 0, "name": "Gate", "parent": null, "components": {
+        "Pin": { "shows": "Pin.shows,Pin.shows" } } },
+    { "id": 1, "name": "Door", "parent": 0, "components": {
+        "Pin": { "shows": "Pin.shows, Door/Pin.shows, Pin" } } }
+  ]
+}

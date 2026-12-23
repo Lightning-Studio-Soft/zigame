@@ -15,6 +15,7 @@
 //! any file under `assets/`. Nothing here runs Blender; it only answers paths.
 const std = @import("std");
 const asset_path = @import("../assets/asset_path.zig");
+const formats = @import("../project/formats.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -101,7 +102,11 @@ pub fn defaultTarget(arena: Allocator, source: []const u8) error{OutOfMemory}![]
 pub fn readSidecar(arena: Allocator, bytes: []const u8, source: []const u8) Error!Mapping {
     var parsed = std.json.parseFromSlice(std.json.Value, arena, bytes, .{}) catch return error.BadSidecar;
     defer parsed.deinit();
-    const object = switch (parsed.value) {
+    const document = formats.today(parsed.arena.allocator(), .art_export, parsed.value) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NewerFile, error.NoNumber => error.BadSidecar,
+    };
+    const object = switch (document) {
         .object => |object| object,
         else => return error.BadSidecar,
     };

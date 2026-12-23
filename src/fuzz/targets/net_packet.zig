@@ -8,10 +8,13 @@
 //! bytes and round-trip checks on accepted messages. A joined player's
 //! messages (custom, the edit kinds, `bye`, any kind) reach the host past
 //! the handshake, and what it keeps for its readers stays within
-//! `session.InboxLimit`.
+//! `session.InboxLimit`. What another version's copy says of itself
+//! (`net/about.zig`) makes sentences of plain text, and what a host answers it
+//! (`session.answerOther`) is a packet that copy reads.
 const std = @import("std");
 const fuzz = @import("../fuzz.zig");
 const common = @import("common.zig");
+const about_mod = @import("../../net/about.zig");
 const channel_mod = @import("../../net/channel.zig");
 const input_frame = @import("../../net/input_frame.zig");
 const input_wire = @import("../../net/input_wire.zig");
@@ -133,6 +136,59 @@ fn editSyncWire(allocator: Allocator, bytes: []const u8) anyerror!void {
     try client_sync.handleMessage(.{ .peer = 1, .slot = 1, .kind = edit_sync.kind_ordered, .bytes = bytes });
     try client_sync.handleMessage(.{ .peer = 1, .slot = 1, .kind = edit_sync.kind_log, .bytes = bytes });
 }
+
+/// What this copy of the game says of itself.
+const mine: about_mod.About = .{ .engine = .of("1.1.0"), .version = .of("1.2.0"), .name = .of("Kart") };
+
+/// The end of a `hello`, a `welcome` or a refusal as another copy wrote it:
+/// what is read of it is written the same, and what a player is told of it is
+/// plain text that fits.
+fn otherCopy(bytes: []const u8) anyerror!void {
+    const theirs = about_mod.About.read(bytes) orelse return;
+    var room: [about_mod.max_len]u8 = undefined;
+    const written = theirs.write(&room);
+    const again = about_mod.About.read(written) orelse return common.oracle("net_packet: what a copy says of itself, written again, was refused", bytes, written);
+    var same = true;
+    for ([_]*const about_mod.Text{ &theirs.engine, &theirs.version, &theirs.name }, [_]*const about_mod.Text{ &again.engine, &again.version, &again.name }) |text, other| {
+        same = same and std.mem.eql(u8, text.get(), other.get());
+    }
+    if (!same) return common.oracle("net_packet: what a copy says of itself, written again, read back changed", bytes, written);
+    for ([_]bool{ false, true }) |newer| for ([_]bool{ false, true }) |other_game| {
+        const other: about_mod.Other = .{ .about = &theirs, .newer = newer, .other_game = other_game };
+        for ([_]@TypeOf(&about_mod.joinerWords){ about_mod.joinerWords, about_mod.hostWords }) |words| {
+            var buffer: [about_mod.max_words]u8 = undefined;
+            const said = words(&buffer, &mine, other);
+            for (said) |byte| if (!std.ascii.isPrint(byte)) return common.oracle("net_packet: a stranger's bytes are in what a player is told", bytes, said);
+            if (said.len == 0) return common.oracle("net_packet: a player is told nothing of another version", bytes, "");
+            // Its version is the only text of its own there: numbers, never a name.
+            var parts = std.mem.tokenizeAny(u8, said, " ();:,");
+            while (parts.next()) |part| {
+                if (std.mem.indexOfScalar(u8, part, '.') == null) continue;
+                for (part) |byte| if (byte != '.' and !std.ascii.isDigit(byte)) return common.oracle("net_packet: a player is told an address a stranger made up", bytes, said);
+            }
+        }
+    };
+}
+
+/// A packet as one from a copy of another version: when the host answers it,
+/// the copy that sent it reads the answer.
+fn otherVersion(allocator: Allocator, packet: []const u8) anyerror!void {
+    var out: [session_mod.other_answer_len]u8 = undefined;
+    const own_version = channel_mod.protocol_version + 1;
+    const answer = session_mod.answerOther(&out, packet, game_id +% 1, own_version, &mine) orelse return;
+    if (answer.bytes.len > packet.len + about_mod.max_len) return common.oracle("net_packet: an answer to a stranger is far longer than what it sent", packet, answer.bytes);
+    // Only a copy of this protocol can be asked to read it here.
+    if (answer.version != channel_mod.protocol_version) return;
+    const network = try sim_network.SimNetwork.create(allocator, 2, .{}, 5);
+    defer network.destroy();
+    const their_game = std.mem.readInt(u64, packet[8..16], .little);
+    var joiner = Channel.init(allocator, network.transport(1), .{ .hub = 0 }, their_game);
+    defer joiner.deinit();
+    joiner.accept(1, answer.bytes) catch |err| return common.oracleRefused("net_packet: a joiner refused the packet that says why it is turned away", answer.bytes, err);
+    const message = joiner.next() orelse return common.oracle("net_packet: the answer to another version holds no message", packet, answer.bytes);
+    if (message.channel != @backingInt(session_mod.Kind.refuse)) return common.oracle("net_packet: the answer to another version is no refusal", packet, answer.bytes);
+}
+
 /// The kinds a joined peer's chunk goes as: a custom message, the three
 /// edit kinds, a goodbye, or whatever kind the chunk's first byte names.
 const joined_kinds = [_]?u8{ 32, 40, 41, 42, 6, null };
@@ -222,6 +278,9 @@ fn runPacket(allocator: Allocator, input: []const u8) anyerror!void {
     try inputMessage(allocator, datagram_slice);
     try stateSyncInput(datagram_slice);
     try editSyncWire(allocator, datagram_slice);
+    try otherCopy(datagram_slice);
+    if (datagram_slice.len > channel_mod.header_len) try otherCopy(datagram_slice[channel_mod.header_len..]);
+    try otherVersion(allocator, datagram_slice);
     {
         const session_net = try sim_network.SimNetwork.create(allocator, 2, .{}, 3);
         defer session_net.destroy();

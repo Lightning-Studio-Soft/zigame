@@ -66,6 +66,8 @@ for your own state and events to talk between entities.
 `dt`, the timers and `zigame.wait` all count those steps: `dt` is 1/60 on every frame, at every
 speed. **Slow motion does not shrink `dt`**: `zigame.time.set_scale(0.25)` (or the editor's
 speed chip) runs a quarter as many steps in a real second, each of them the same 1/60 s step.
+In a game from 1.0.0 a script's speed does nothing in the game's own window, as it did, until you turn
+`slow_motion_in_window` on (docs/PROJECT_FORMAT.md → "Behaviour").
 So everything slows together (physics, animation, a script's own clock), the replay of a slow
 run is the replay of a fast one, and a timer of 0.5 s fires after 30 steps, which is two real
 seconds at 0.25. A script that wants real seconds during slow motion divides by the scale,
@@ -78,7 +80,8 @@ already real time (below). When a game loads a scene it plays at full speed agai
 ### While the world is paused
 
 A screen that `pauses_world` (a pause menu, an options screen, a title, docs/UI.md) freezes
-physics, the behaviours and the game's scripts' updates. A script whose `Script` sets
+physics, the behaviours and the game's scripts' updates, and so does an online match the game
+opened until it runs (docs/NETWORKING.md → "A game's own menus"). A script whose `Script` sets
 **`runs_while_paused`** keeps running behind it:
 
 | | a script | a script that `runs_while_paused` |
@@ -668,7 +671,9 @@ end)
 ```
 
 A script runs after the frame's reactions, so its write is heard on the next frame, once however
-often the frame wrote it. Writing the value a variable already holds is no change.
+often the frame wrote it. Writing the value a variable already holds is no change. A game from 1.0.0
+goes on hearing only what its reactions and pickups write until you turn `hear_script_variables` on
+(docs/PROJECT_FORMAT.md → "Behaviour").
 
 ## Script fields
 
@@ -1081,6 +1086,7 @@ device rule, is `docs/AUDIO.md`.
 | `zigame.save.read(slot)` | read one back into the live world |
 | `zigame.save.list()` | the slot names, as an array, newest first (by the file's modified time) |
 | `zigame.save.delete(slot)` | throw one away |
+| `zigame.save.on_load(fn)` | call `fn(saved)` each time a save has been loaded, with what the save said |
 
 A save holds the scene's game variables and every entity carrying a `Persist`
 component, with all of its components (docs/PROJECT_FORMAT.md → "Saves"). A slot
@@ -1110,11 +1116,49 @@ self.state`, or any table that leads back to one around it) or is larger than a 
 once per key) is not written: `write` answers `false` and why, as a second value — `local ok,
 why = zigame.save.write("quick")`. Before, eight keys back to the root asked for 8^16 rows and
 hung the game. The `save_game` op (the editor, the CLI, the agent's tool)
-refuses the same state as a bad field, with the reason in the log.
+refuses the same state as a bad field, with the reason in the log. A slot that holds a save of a
+newer zigame is not written over either: `write` answers `false` and why.
 
 Nothing here is needed for the common case: `save_game` and `load_game` are
 reaction actions, and a `SaveTrigger` is a save point you walk into. Reach for
 Lua when the moment to save is something only a script knows.
+
+### A save from an older version of the game
+
+A player's save holds the game as it was that day. The engine brings its own part forward: its
+files, and components and fields that have another name now. What your scripts keep in
+`self.state` and in the game's variables is the game's to bring forward.
+`zigame.save.on_load(fn)` calls `fn(saved)` each time a save has been loaded, before any script
+runs again:
+
+```lua
+function on_start(self)
+  self.state.gold = 0
+  zigame.save.on_load(function(saved)
+    -- Version 1 of the game called it coins. A save of zigame 1.0.0 names no version.
+    if saved.version == nil or saved.version == "1" then
+      self.state.gold = self.state.coins or self.state.gold or 0
+      self.state.coins = nil
+    end
+  end)
+end
+```
+
+| | |
+| --- | --- |
+| `saved.version` | the game's own `version` in `project.json` when it was saved; `nil` when it had none, and in every save zigame 1.0.0 wrote, because it left the version out |
+| `saved.engine` | the zigame that wrote it |
+| `saved.scene`, `saved.playtime` | the scene it was saved in, and the seconds played |
+| `saved.variables` | each game variable by name: a number, a text or true/false |
+| `saved.entities` | an array of the saved entities: `id` and `parent` (the ids they have now), `key`, `name`, `components`, `state` |
+
+`saved` is what the save said, so what the game has no place for any more is still in it. Every
+script that asked gets the same table: read it, and change your own state. A script whose entity
+came with the save is called right after its `on_start`.
+
+Give the game a new `version` (Settings → Game → Project details) each time players get one, or a
+script can't tell two apart. Keep a save of each as a sample, and `zigame saves <dir> check` says
+what a player would still lose (docs/PROJECT_FORMAT.md → "Sample saves").
 
 ## Particles
 
@@ -1453,7 +1497,9 @@ and join without a script, and who may open a connection are docs/NETWORKING.md:
 | `zigame.net.host([port [, opts]])` | open the game to others: `opts` is `{model = "state_sync", players = 2, max_players = 8}`; `false` where a game may not use the network |
 | `zigame.net.join(address [, opts])` | join a host, `"192.168.1.20:4242"`; `false` where it may not |
 | `zigame.net.leave()` | leave the match |
-| `zigame.net.is_networked()` / `zigame.net.is_host()` | whether a match is running, and whether this side decides (true offline) |
+| `zigame.net.state()` | how the match stands: `"offline"`, `"joining"`, `"waiting"` for players, `"playing"`, `"refused"` or `"stopped"` |
+| `zigame.net.note()` | the match's last words, for a player to read (which side has to update the game, who left), or `nil` |
+| `zigame.net.is_networked()` / `zigame.net.is_host()` | whether there is a match, running or not, and whether this side decides (true offline) |
 | `zigame.net.role()` | `"offline"`, `"host"` or `"client"` |
 | `zigame.net.model()` | the match's netcode (`"state_sync"`…), or `nil` offline |
 | `zigame.net.local_slot()` | this machine's player number |
@@ -1802,6 +1848,13 @@ function on_reload(self)
   signs = find_signs()
 end
 ```
+
+## A name that changed
+
+A function, a method, a callback, a component, a field or a word that gets another name keeps the
+old one. A script that says it goes on working, and the log says once a run what it is called now,
+with the script's line. `zigame check` lists every use, and `zigame upgrade` rewrites them
+(docs/PROJECT_FORMAT.md → "When a name changes"). No name has changed since 1.0.0.
 
 ## A complete example
 

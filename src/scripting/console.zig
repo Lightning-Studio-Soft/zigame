@@ -195,7 +195,7 @@ const prelude =
     \\    -- Read-only multiplayer inspection (`net.is_networked()`, `net.rtt()`, `net.local_slot()`).
     \\    env.net = readonly({
     \\      is_networked = net_api.is_networked, is_host = net_api.is_host,
-    \\      role = net_api.role, model = net_api.model,
+    \\      role = net_api.role, model = net_api.model, state = net_api.state, note = net_api.note,
     \\      local_slot = net_api.local_slot, peer_count = net_api.peer_count,
     \\      rtt = net_api.rtt, players = net_api.players,
     \\    }, "net")

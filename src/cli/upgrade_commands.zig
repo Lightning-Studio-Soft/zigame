@@ -4,6 +4,7 @@
 //! words, and takes it unless `--try` asked to stop there.
 const std = @import("std");
 const args_mod = @import("args.zig");
+const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const upgrade_ops = @import("../ops/upgrade_ops.zig");
 const upgrade = @import("../project/upgrade.zig");
@@ -28,15 +29,16 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
 /// `run` on a Session already open: what a test calls.
 pub fn runWith(arena: std.mem.Allocator, io: std.Io, session: *Session, invocation: Invocation, out: *Writer) !u8 {
     const action = invocation.upgrade_action orelse .start;
-    var answer = try upgrade_ops.act(session, arena, .{ .action = action, .to = invocation.to, .detail = true });
+    var steps: Steps = .{ .session = session, .arena = arena, .out = if (invocation.json) null else out };
+    var answer = try steps.act(.{ .action = action, .to = invocation.to, .detail = true });
     if (action == .start or action == .again) {
         if (!std.mem.eql(u8, answer.state, "started")) return finish(arena, answer, invocation, out);
         if (!invocation.json) try out.print("zigame upgrade: {s} → {s}, tried on a copy at {s}\n", .{ answer.from, answer.to, answer.copy });
         try wait(io, session, invocation.json, out);
-        answer = try upgrade_ops.act(session, arena, .{ .action = .report, .detail = true });
+        answer = try steps.act(.{ .action = .report, .detail = true });
         if (action == .start and !invocation.try_only and std.mem.eql(u8, answer.state, "reported")) {
             if (!invocation.json) try writeReport(answer, out);
-            const taken = try upgrade_ops.act(session, arena, .{ .action = .take });
+            const taken = try steps.act(.{ .action = .take });
             if (!invocation.json) {
                 try out.print("{s}\n", .{taken.note});
                 if (std.mem.eql(u8, taken.state, "taken")) try out.print("Undo it with `zigame undo {s}`.\n", .{invocation.dir.?});
@@ -51,6 +53,27 @@ pub fn runWith(arena: std.mem.Allocator, io: std.Io, session: *Session, invocati
     }
     return finish(arena, answer, invocation, out);
 }
+
+/// The steps of one command. What one of them put back into the project comes
+/// before anything else that is said: at once in words, and as JSON in the
+/// last answer, the only one there is.
+const Steps = struct {
+    session: *Session,
+    arena: std.mem.Allocator,
+    /// Null for JSON.
+    out: ?*Writer,
+    put_back: ?[]const u8 = null,
+
+    fn act(self: *Steps, request: api.UpgradeRequest) !upgrade_ops.Answer {
+        var answer = try upgrade_ops.act(self.session, self.arena, request);
+        if (answer.put_back) |words| {
+            self.put_back = words;
+            if (self.out) |out| try out.print("{s}\n", .{words});
+        }
+        answer.put_back = self.put_back;
+        return answer;
+    }
+};
 
 /// Print `answer` (JSON or words) and choose the exit code: 1 for a refusal
 /// or a try that failed.
@@ -69,8 +92,18 @@ fn finish(arena: std.mem.Allocator, answer: upgrade_ops.Answer, invocation: Invo
     } else {
         try out.print("{s}{s}\n", .{ if (good) "" else "zigame: ", answer.note });
         if (answer.copy.len > 0 and !std.mem.eql(u8, answer.state, "left")) try out.print("The copy: {s}\n", .{answer.copy});
+        if (std.mem.eql(u8, answer.state, "failed")) try writeNext(answer, invocation, out);
     }
     return if (good) exit_ok else exit_failure;
+}
+
+/// What there is to do after a try that stopped. One that stopped before there
+/// was a copy to play may have left nothing that `again` could go on from.
+fn writeNext(answer: upgrade_ops.Answer, invocation: Invocation, out: *Writer) !void {
+    try out.writeAll("The project is as it was. ");
+    if (answer.copy.len == 0 and (invocation.upgrade_action orelse .start) == .start) return out.writeAll("Once that is seen to, give the same command again.\n");
+    const dir = invocation.dir.?;
+    try out.print("Try again: `zigame upgrade {s} again`. Leave it: `zigame upgrade {s} leave`.\n", .{ dir, dir });
 }
 
 fn writeReport(answer: upgrade_ops.Answer, out: *Writer) !void {

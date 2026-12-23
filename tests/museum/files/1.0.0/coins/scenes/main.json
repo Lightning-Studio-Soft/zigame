@@ -1,0 +1,5 @@
+{ "zigame_scene": 1, "entities": [
+  { "id": 1, "name": "Hero", "components": {
+    "Transform": { "position": [0, 0, 0] },
+    "Persist": { "key": "hero" },
+    "Script": { "path": "scripts/hero.lua" } } } ] }

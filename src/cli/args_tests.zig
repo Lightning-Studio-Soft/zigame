@@ -1549,10 +1549,20 @@ test "update apply and rollback take nothing; the helper takes its folder; new-k
     try expectEqual(args.UpdateAction.sign, signing.update_action.?);
     try expectEqualStrings("1.2.0", signing.rest()[1]);
     try expectError(error.MissingArgument, parse(&.{ "update", "sign", "downloads", "1.2.0" }));
+    const listing = try parse(&.{ "update", "sign-engines", "pins", "out", "/keys/zigame.secret" });
+    try expectEqual(args.UpdateAction.@"sign-engines", listing.update_action.?);
+    try expectEqualStrings("/keys/zigame.secret", listing.rest()[2]);
+    try expectError(error.MissingArgument, parse(&.{ "update", "sign-engines", "pins", "out" }));
+    try expectEqual(null, listing.replaced);
+    const replacing = try parse(&.{ "update", "sign-engines", "pins", "out", "/keys/zigame.secret", "--replaced", "1.0.1/macos-aarch64,1.0.2/windows-x86_64" });
+    try expectEqualStrings("1.0.1/macos-aarch64,1.0.2/windows-x86_64", replacing.replaced.?);
+    try expectEqualStrings("/keys/zigame.secret", replacing.rest()[2]);
+    for ([_][]const u8{ "1.0.1", "1.0.1/amiga", "latest/macos-aarch64" }) |wrong|
+        try expectError(error.InvalidOptionValue, parse(&.{ "update", "sign-engines", "pins", "out", "/keys/zigame.secret", "--replaced", wrong }));
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     try args.usage(&out.writer);
-    for ([_][]const u8{ "zigame update apply", "zigame update rollback", "zigame update new-key", "zigame update sign" }) |syntax| {
+    for ([_][]const u8{ "zigame update apply", "zigame update rollback", "zigame update new-key", "zigame update sign ", "zigame update sign-engines" }) |syntax| {
         try expect(std.mem.indexOf(u8, out.written(), syntax) != null);
     }
 }

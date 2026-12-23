@@ -493,6 +493,8 @@ pub const StubOps = struct {
         .fetchEngine = fetchEngineFn,
         .keepEngine = keepEngineFn,
         .upgradeProject = upgradeProjectFn,
+        .behaviour = behaviourFn,
+        .sampleSaves = sampleSavesFn,
         .reparent = reparentFn,
         .duplicate = duplicateFn,
         .listPrefabs = listPrefabsFn,
@@ -981,6 +983,18 @@ pub const StubOps = struct {
         return error.NotSupported;
     }
     fn upgradeProjectFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.UpgradeRequest) api.Error![]u8 {
+        _ = ctx;
+        _ = allocator;
+        _ = request;
+        return error.NotSupported;
+    }
+    fn behaviourFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.BehaviourRequest) api.Error![]u8 {
+        _ = ctx;
+        _ = allocator;
+        _ = request;
+        return error.NotSupported;
+    }
+    fn sampleSavesFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.SampleSavesRequest) api.Error![]u8 {
         _ = ctx;
         _ = allocator;
         _ = request;
