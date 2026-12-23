@@ -62,6 +62,7 @@ expect "the Zig checksums run everything" all tools/zig_sums.txt
 expect "a tools file named like the wrapper is just a tool" "tools" tools/zigzag.sh
 expect "the workflows run everything" all .github/workflows/ci.yml
 expect "the release workflow and its tests run the tools tests: no other job reads them" "tools" .github/workflows/release.yml tools/ci/release_flags.sh tools/ci/release_runtime_test.sh tools/ci/channel_pre_test.sh tools/ci/engine_list_test.sh tools/ci/old_games.sh tools/ci/old_games_test.sh
+expect "so do its check of the Windows files and the Mac's signing" "tools" tools/ci/defender.ps1 tools/mac/ci_keychain.sh tools/mac/sign_release_test.sh
 expect "this table runs everything" all tools/ci/changes.sh
 
 # Tools and the browser build.
@@ -90,6 +91,8 @@ light() { # <name> <true|false> <path>...
     if [ "$got" = "$want" ]; then passed=$((passed + 1)); else echo "FAIL $name: got '$got'"; failed=$((failed + 1)); fi
 }
 light "a release-only change is light" true .github/workflows/release.yml tools/ci/release_runtime_test.sh tools/release/channel_pre.sh tools/ci/engine_list_test.sh tools/ci/old_games.sh tools/release/engine_list.sh CHANGELOG.md
+light "so is one to how a release is signed and checked" true tools/mac/sign_release.sh tools/ci/defender.ps1
+light "the test of CI's own Defender step is not" false tools/ci/defender_test.sh
 light "the README alone is light" true README.md
 light "one engine file beside them is not" false .github/workflows/release.yml src/version.zig
 light "the CI workflow is not" false .github/workflows/ci.yml
