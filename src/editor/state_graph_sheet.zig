@@ -36,6 +36,8 @@ pub const empty_tag = "state-graph.empty";
 /// of states and their pills.
 pub const wanted_width: f32 = 1040;
 pub const wanted_height: f32 = 760;
+/// Its width while it has no graph to show, only a sentence.
+pub const note_width: f32 = 480;
 
 pub const Outcome = enum { none, close };
 
@@ -123,6 +125,11 @@ pub const StateGraphSheet = struct {
             }
         }
         return .none;
+    }
+
+    /// Whether there is a graph to show, and not only a sentence.
+    pub fn hasPicture(self: *const StateGraphSheet, session: *Session) bool {
+        return self.fixed != null or self.subjectOf(session) != null;
     }
 
     /// What to draw: the fixed picture, else the subject's machine and its

@@ -31,7 +31,7 @@ const pause_on_error_tag = preview_pane.pause_on_error_tag;
 const play_here_tag = preview_pane.play_here_tag;
 const restart_tag = preview_pane.restart_tag;
 const time_menu_width = preview_pane.time_menu_width;
-const sheetRect = preview_pane.sheetRect;
+const fittedSheetRect = preview_pane.fittedSheetRect;
 const RecordingOffer = preview_pane.RecordingOffer;
 const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const recordings = @import("recordings.zig");
@@ -524,7 +524,7 @@ pub fn drawSnapshotField(self: *PreviewPane) void {
 pub fn drawSnapshotSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
     const theme = ds.tokens.current;
     var sheet = ds.glass(@src())
-        .rect(sheetRect(free, 420, 420))
+        .rect(fittedSheetRect(free, .{ .tag = snapshot_sheet_tag, .width = 420, .most = 420 }))
         .scene(scene)
         .tag(snapshot_sheet_tag)
         .gap(theme.space_2xs)

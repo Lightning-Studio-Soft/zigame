@@ -31,6 +31,8 @@ const Allocator = std.mem.Allocator;
 /// The tag the sheet's panel carries.
 pub const sheet_tag = "scenes-sheet";
 pub const close_tag = "scenes.close";
+/// The list, whose height the sheet takes (`preview_pane.fittedSheetRect`).
+pub const list_tag = "scenes.list";
 /// The footer's name field and its button.
 pub const new_field_tag = "scenes.new-name";
 pub const new_tag = "scenes.new";
@@ -328,12 +330,13 @@ pub const ScenesSheet = struct {
         {
             var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .expand = .both,
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = 25 },
+                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport },
             });
             defer viewport.deinit();
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
             var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{
+                .tag = list_tag,
                 .expand = .horizontal,
                 .padding = .{ .w = layout.snap(theme.space_md) },
             });
@@ -372,13 +375,15 @@ pub const ScenesSheet = struct {
         {
             var footer = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
                 .expand = .horizontal,
+                // The field has a margin of its own.
+                .padding = .{ .x = layout.snap(layout.text_inset - drawer.value_margin), .w = layout.snap(layout.text_inset) },
                 .min_size_content = .{ .w = 0, .h = layout.snap(field_height) },
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(field_height) },
             });
             defer footer.deinit();
             var entered = false;
             {
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .tag = new_field_tag });
+                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = new_field_tag });
                 defer cell.deinit();
                 const field = drawer.textFieldEx(@src(), 0xd00, &self.new_buffer, .{
                     .fill_cell = true,
@@ -409,7 +414,7 @@ pub const ScenesSheet = struct {
         if (renaming) {
             var committed = false;
             {
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .both, .tag = name_field_tag });
+                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal, .gravity_y = 0.5, .tag = name_field_tag });
                 defer cell.deinit();
                 const field = drawer.textFieldEx(@src(), 0xe00 + index, &self.rename_buffer, .{
                     .fill_cell = true,

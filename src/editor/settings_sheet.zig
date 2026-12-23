@@ -607,6 +607,7 @@ test {
     // Every sheet sits on a frosted scrim that fades with it.
     _ = @import("settings_scrim_tests.zig");
     _ = @import("sheet_blur_tests.zig");
+    _ = @import("sheet_fit_tests.zig");
     _ = @import("sheet_blur_scan_tests.zig");
     _ = snap_page_mod;
     _ = @import("signing_settings_page.zig");

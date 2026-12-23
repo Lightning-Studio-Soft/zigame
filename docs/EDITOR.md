@@ -370,7 +370,9 @@ report is one-sided. What a try compares, and when taking it is refused: docs/PA
 
 A sheet sits on a scrim over the picture: what it covers is blurred under a dim (the picture, or the
 whole lane grid), fading in and out with the sheet. A click there still reaches the picture behind.
-One sheet is up at a time: opening another, `F1` too, closes it.
+One sheet is up at a time: opening another, `F1` too, closes it. A sheet is as tall as what is in it;
+in a low window its list scrolls and its buttons stay. The settings, input, assets, theme, publish and
+shortcuts sheets keep one size, so nothing jumps while you filter or change the page.
 
 ## Settings
 

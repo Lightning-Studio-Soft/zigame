@@ -234,7 +234,7 @@ pub fn expectBlurred(what: []const u8, scale: f32, bare: f32, left: f32) !void {
 }
 
 /// Open `sheet` the way its command or button does.
-fn openSheet(preview: *PreviewPane, sheet: Sheet) void {
+pub fn openSheet(preview: *PreviewPane, sheet: Sheet) void {
     switch (sheet) {
         .shortcuts => if (!preview.show_shortcuts) preview.toggleShortcuts(),
         .snapshots => if (!preview.show_snapshots) preview.toggleSnapshots(),

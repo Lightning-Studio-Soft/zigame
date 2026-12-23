@@ -11,6 +11,9 @@ pub const Row = struct {
     name: [64]u8 = @splat(0),
     path: [256]u8 = @splat(0),
 };
+/// The sheet's tag.
+pub const sheet_tag = "screens-sheet";
+
 pub const Outcome = union(enum) { none, close, open: []const u8 };
 
 pub const ScreensSheet = struct {
@@ -66,7 +69,7 @@ pub const ScreensSheet = struct {
 
     pub fn draw(self: *ScreensSheet, scene: ds.GlassSceneHandle, rect: dvui.Rect) Outcome {
         const theme = ds.tokens.current;
-        var sheet = ds.glass(@src()).rect(rect).scene(scene).tag("screens-sheet").padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
+        var sheet = ds.glass(@src()).rect(rect).scene(scene).tag(sheet_tag).padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
         defer sheet.deinit();
         chrome.focusGlassOnPress(sheet);
         {
@@ -78,7 +81,10 @@ pub const ScreensSheet = struct {
         }
         var scroll = ds.scrollArea(@src()).expand(.both).draw();
         defer scroll.deinit();
-        var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
+        var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
+            .expand = .horizontal,
+            .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(theme.space_md) },
+        });
         defer list.deinit();
         if (self.game_path[0] != 0) {
             if (ds.button(@src(), "Back to game scene").tag("screens.game").variant(.outlined).size(.sm).expand(.horizontal).draw()) return .{ .open = std.mem.sliceTo(&self.game_path, 0) };

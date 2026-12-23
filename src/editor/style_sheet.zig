@@ -37,6 +37,8 @@ pub const thumb_height: u32 = 198;
 const plate_width: f32 = 176;
 const plate_height: f32 = 99;
 const columns: usize = 3;
+/// As wide as three plates with the room between and beside them.
+pub const sheet_width: f32 = 596;
 
 /// Every choice the sheet offers, in the order it shows them: the styles,
 /// then `none`.
@@ -152,9 +154,24 @@ pub const StyleSheet = struct {
             if (ds.iconButton(@src(), "close_style", ds.icons.x).variant(.ghost).draw()) return .close;
         }
         {
+            // Under the swatches, but placed first, from the bottom: in a small
+            // window the swatches scroll and this stays.
+            var below = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .gravity_y = 1 });
+            defer below.deinit();
+            const words = if (self.wearing) |style| art_styles.look(.{ .style = style }).summary else "No art style yet: every mesh draws its own material. Pick one to dress the whole game; Undo takes it back.";
+            chrome.words(@src(), words, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) } });
+            if (self.result_len > 0) {
+                dvui.labelNoFmt(@src(), self.result[0..self.result_len], .{}, .{ .expand = .horizontal, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .tag = result_tag });
+            }
+            if (self.problem.len > 0) dvui.labelNoFmt(@src(), self.problem, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
+        }
+        {
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
-            var grid = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
+            var grid = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
+                .expand = .horizontal,
+                .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(theme.space_md) },
+            });
             defer grid.deinit();
             comptime var row_start: usize = 0;
             inline while (row_start < choices.len) : (row_start += columns) {
@@ -165,14 +182,6 @@ pub const StyleSheet = struct {
                 }
             }
         }
-        {
-            const words = if (self.wearing) |style| art_styles.look(.{ .style = style }).summary else "No art style yet: every mesh draws its own material. Pick one to dress the whole game; Undo takes it back.";
-            chrome.words(@src(), words, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) } });
-        }
-        if (self.result_len > 0) {
-            dvui.labelNoFmt(@src(), self.result[0..self.result_len], .{}, .{ .expand = .horizontal, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .tag = result_tag });
-        }
-        if (self.problem.len > 0) dvui.labelNoFmt(@src(), self.problem, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
             if (event.evt.key.action == .down and event.evt.key.code == .escape) {

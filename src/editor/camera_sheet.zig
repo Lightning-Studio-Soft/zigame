@@ -35,6 +35,8 @@ pub const sheet_tag = "camera-sheet";
 /// "Save this view" in the footer: the first free slot.
 pub const save_tag = "camera.save";
 pub const close_tag = "camera.close";
+/// The list, whose height the sheet takes (`preview_pane.fittedSheetRect`).
+pub const list_tag = "camera.list";
 /// The rename field while it is open.
 pub const name_field_tag = "camera.name";
 pub const problem_tag = "camera.problem";
@@ -322,12 +324,13 @@ pub const CameraSheet = struct {
             // sheet (the assets sheet's rule).
             var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .expand = .both,
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = 25 },
+                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport },
             });
             defer viewport.deinit();
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
             var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{
+                .tag = list_tag,
                 .expand = .horizontal,
                 // The overlay scroll bar's own gutter, so it never covers a
                 // row's last button.
@@ -358,6 +361,7 @@ pub const CameraSheet = struct {
         {
             var footer = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
                 .expand = .horizontal,
+                .padding = .{ .x = layout.snap(layout.text_inset) },
                 .min_size_content = .{ .w = 0, .h = layout.control_height },
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
             });
@@ -422,7 +426,7 @@ pub const CameraSheet = struct {
         if (renaming) {
             var committed = false;
             {
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = slot, .expand = .both, .tag = name_field_tag });
+                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = slot, .expand = .horizontal, .gravity_y = 0.5, .tag = name_field_tag });
                 defer cell.deinit();
                 // Ask for the keyboard until the field has it, with the old
                 // name selected so typing replaces it (see `rename_focused`).

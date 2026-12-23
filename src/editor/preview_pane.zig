@@ -584,14 +584,33 @@ pub fn sheetRect(free: dvui.Rect, width: f32, height: f32) dvui.Rect {
     };
 }
 
-/// `sheetRect` for a sheet as tall as what is in it: the height the panel
-/// tagged `tag` asked for in the last frame, at most `most`. Such a sheet
-/// places its last row first, from the bottom (`gravity_y = 1`), so a list
-/// too long for `most` scrolls and pushes nothing out.
-pub fn fittedSheetRect(free: dvui.Rect, tag: []const u8, width: f32, most: f32) dvui.Rect {
-    const last = dvui.tagGet(tag) orelse return sheetRect(free, width, layout.control_height);
-    const asked = dvui.minSizeGet(last.id) orelse return sheetRect(free, width, layout.control_height);
-    return sheetRect(free, width, @min(most, asked.h));
+/// What a sheet as tall as what is in it is sized by (`fittedSheetRect`).
+pub const Fitted = struct {
+    /// The panel's own tag.
+    tag: []const u8,
+    /// The tag of the list in it, for a sheet that keeps the list in a box of
+    /// `layout.list_viewport`. Without one, the rows under a list are placed
+    /// first, from the bottom (`gravity_y = 1`), so that a list too long for
+    /// `most` pushes nothing out.
+    list: ?[]const u8 = null,
+    width: f32,
+    /// It never gets taller than this: the list scrolls.
+    most: f32,
+};
+
+/// `sheetRect` for a sheet as tall as what is in it: the height its panel, and
+/// the list in it, asked for in the last frame.
+pub fn fittedSheetRect(free: dvui.Rect, fitted: Fitted) dvui.Rect {
+    const panel = heightAsked(fitted.tag) orelse return sheetRect(free, fitted.width, layout.control_height);
+    const list = if (fitted.list) |tag| heightAsked(tag) orelse 0 else 0;
+    return sheetRect(free, fitted.width, @min(fitted.most, panel + @max(0, list - layout.list_viewport)));
+}
+
+/// The height the widget tagged `tag` asked for in the last frame.
+fn heightAsked(tag: []const u8) ?f32 {
+    const last = dvui.tagGet(tag) orelse return null;
+    const asked = dvui.minSizeGet(last.id) orelse return null;
+    return asked.h;
 }
 
 /// **The scene switcher at its natural width**: the name in the face it is
@@ -1492,7 +1511,7 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // The op makes its own checkpoint: nothing to record here.
-            switch (self.style_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), 620, 600))) {
+            switch (self.style_sheet.draw(self.scene.session, self.allocator, scene, fittedSheetRect(fade.lift(area), .{ .tag = style_sheet_mod.sheet_tag, .width = style_sheet_mod.sheet_width, .most = 600 }))) {
                 .none => {},
                 .close => self.style_sheet.open = false,
                 .changed => self.still_revision +%= 1,
@@ -1512,7 +1531,7 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // The ops make their own checkpoint: nothing to record here.
-            switch (self.sound_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), 560, 640))) {
+            switch (self.sound_sheet.draw(self.scene.session, self.allocator, scene, fittedSheetRect(fade.lift(area), .{ .tag = sound_sheet_mod.sheet_tag, .list = sound_sheet_mod.list_tag, .width = 704, .most = 640 }))) {
                 .none => {},
                 .close => self.sound_sheet.open = false,
             }
@@ -1520,7 +1539,12 @@ pub const PreviewPane = struct {
         if (motion.present("state-graph", self.state_graph_sheet.open, .sheet)) |p| {
             const fade = ds.appear(p);
             defer fade.end();
-            switch (self.state_graph_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), state_graph_sheet_mod.wanted_width, state_graph_sheet_mod.wanted_height))) {
+            const graph = &self.state_graph_sheet;
+            const rect = if (graph.hasPicture(self.scene.session))
+                sheetRect(fade.lift(area), state_graph_sheet_mod.wanted_width, state_graph_sheet_mod.wanted_height)
+            else
+                fittedSheetRect(fade.lift(area), .{ .tag = state_graph_sheet_mod.sheet_tag, .width = state_graph_sheet_mod.note_width, .most = state_graph_sheet_mod.wanted_height });
+            switch (graph.draw(self.scene.session, self.allocator, scene, rect)) {
                 .none => {},
                 .close => self.state_graph_sheet.open = false,
             }
@@ -1528,7 +1552,7 @@ pub const PreviewPane = struct {
         if (motion.present("screens", self.screens_sheet.open, .sheet)) |p| {
             const fade = ds.appear(p);
             defer fade.end();
-            switch (self.screens_sheet.draw(scene, sheetRect(fade.lift(area), 380, 380))) {
+            switch (self.screens_sheet.draw(scene, fittedSheetRect(fade.lift(area), .{ .tag = screens_sheet_mod.sheet_tag, .width = 380, .most = 560 }))) {
                 .none => {},
                 .close => self.screens_sheet.open = false,
                 .open => |path| self.openScreenFile(path),
@@ -1548,7 +1572,7 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // Taking it is its own checkpoint, and reloads what it changed.
-            switch (self.upgrade_card.draw(self.scene.session, scene, fittedSheetRect(fade.lift(area), upgrade_card_mod.card_tag, upgrade_card_mod.width, upgrade_card_mod.max_height))) {
+            switch (self.upgrade_card.draw(self.scene.session, scene, fittedSheetRect(fade.lift(area), .{ .tag = upgrade_card_mod.card_tag, .width = upgrade_card_mod.width, .most = upgrade_card_mod.max_height }))) {
                 .none => {},
                 .close => self.upgrade_card.open = false,
                 .taken => self.still_revision +%= 1,
