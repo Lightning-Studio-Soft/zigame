@@ -53,10 +53,6 @@ pub const net = @import("net.zig");
 /// `max_frame_seconds`).
 pub const max_frame_seconds: f64 = 0.25;
 
-/// Pixels of pointer movement in one frame that count as a full `mousedx` /
-/// `mousedy` deflection (the standalone window's `mouse_look_pixels`).
-pub const mouse_look_pixels: f32 = 20;
-
 /// The page's mix is interleaved **stereo**: two floats per frame, left then
 /// right — what the Session's mixer makes (`AudioEngine.Options.channels`) and
 /// what the page's AudioWorklet plays.
@@ -119,6 +115,8 @@ pub const Host = struct {
     pointer: ?[2]f32 = null,
     /// Where it was on the last frame, for `mousedx`/`mousedy`.
     last_pointer: ?[2]f32 = null,
+    /// The mouse's motion no step has had.
+    look: input_map.Look = .{},
     /// The pointer's buttons held (bit 0 left, 1 right, 2 middle).
     buttons: u32 = 0,
     /// Buttons that went down since the last stepped frame.
@@ -322,7 +320,8 @@ pub const Host = struct {
         if (self.session.voice == null or self.session.voice.?.ctx != voice.ctx) self.session.setVoice(voice);
         self.pads.begin();
         var held = input_map.HostInput{};
-        self.collect(&held);
+        const seconds = if (std.math.isFinite(dt_ms)) std.math.clamp(dt_ms / 1000.0, 0, max_frame_seconds) else 0;
+        self.collect(&held, self.session.stepsDue(seconds));
         if (self.session.scriptInput()) |snapshot| self.feed.apply(snapshot, &held);
         self.others.apply(self.session);
         // …and into the recording, when the page asked for one.
@@ -331,8 +330,8 @@ pub const Host = struct {
             self.recorded.note(recording, self.session.frame, &held, &self.others, &self.session.controllers) catch log.err("the recording missed a frame's input: out of memory", .{});
         }
 
-        const seconds = if (std.math.isFinite(dt_ms)) std.math.clamp(dt_ms / 1000.0, 0, max_frame_seconds) else 0;
         const steps = self.session.advance(seconds);
+        self.look.stepped(steps);
         if (steps > 0) {
             self.tapped_keys = .empty;
             self.tapped_buttons = 0;
@@ -352,8 +351,9 @@ pub const Host = struct {
     }
 
     /// This frame's `HostInput`, from everything the page reported: player 1's
-    /// into `held`, the other players' at this machine into `others`.
-    fn collect(self: *Host, held: *input_map.HostInput) void {
+    /// into `held`, the other players' at this machine into `others`. The frame
+    /// runs `steps`.
+    fn collect(self: *Host, held: *input_map.HostInput, steps: u32) void {
         var down = self.held_keys;
         down.setUnion(self.tapped_keys);
         var iterator = down.iterator(.{});
@@ -361,12 +361,7 @@ pub const Host = struct {
         if (self.pointer) |at| {
             const buttons = self.buttons | self.tapped_buttons;
             held.pointer(at[0], at[1], .{ buttons & 1 != 0, buttons & 2 != 0, buttons & 4 != 0 });
-            if (self.last_pointer) |before| {
-                const dx = std.math.clamp((at[0] - before[0]) / mouse_look_pixels, -1, 1);
-                const dy = std.math.clamp((at[1] - before[1]) / mouse_look_pixels, -1, 1);
-                if (dx != 0) held.setAxis("mousedx", dx);
-                if (dy != 0) held.setAxis("mousedy", dy);
-            }
+            if (self.last_pointer) |before| self.look.into(held, .{ at[0] - before[0], at[1] - before[1] }, steps, self.session.even_look);
         }
         self.others.clear();
         const players = local_players.Frame{

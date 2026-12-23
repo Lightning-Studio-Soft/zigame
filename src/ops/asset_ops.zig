@@ -44,6 +44,7 @@ const art_style_ops = @import("art_style_ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const gltf = @import("../assets/gltf.zig");
 const import_settings = @import("../assets/import_settings.zig");
+const mip_chain = @import("../assets/mip_chain.zig");
 const asset_usage = @import("../assets/usage.zig");
 const asset_path_mod = @import("../assets/asset_path.zig");
 const material_file_mod = @import("../assets/material_file.zig");
@@ -768,6 +769,7 @@ pub fn opImportAsset(ctx: *anyopaque, allocator: Allocator, request: api.ImportA
     while (left_out.next()) |line| try appendWarning(allocator, &warnings, "{s}", .{line});
     if (kind == .texture) {
         if (import_mod.turnNote(bytes)) |note| try appendWarning(allocator, &warnings, "{s}", .{note});
+        if (mip_chain.TooBig.of(inspected.width, inspected.height)) |big| try appendWarning(allocator, &warnings, "{f}", .{big});
     }
     if (kind == .texture and !placement.deduplicated) {
         var image = picture.decode(self.allocator, bytes) catch null;

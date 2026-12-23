@@ -21,6 +21,9 @@ test "a name longer than the buffer is cut, not smeared" {
     var long_name: [64]u8 = @splat('x');
     event.setName(&long_name);
     try expectEqual(event_bus.max_name_len, event.name().len);
+    // Between two letters: the trace writes a name that ends with half of one as a list of numbers.
+    event.setName("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u{e9}tape");
+    try expectEqualStrings("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", event.name());
     event.setName("short");
     try expectEqualStrings("short", event.name());
 }

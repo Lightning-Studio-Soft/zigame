@@ -128,7 +128,7 @@ test "state_graph: the State line's Graph button opens the graph on that charact
         const graph = sheet.graph orelse return error.NoGraph;
         try expectEqual(@as(usize, 7), graph.nodes.len);
 
-        var lint = try run.harness.lintUi(&run.scene, allocator);
+        var lint = try run.harness.lintUi(run.scene, allocator);
         defer lint.dump.deinit();
         defer lint.findings.deinit();
         const subject = widgetWith(lint.dump.frame.widgets, "Hero · assets/animations/hero.states.json", false) orelse return error.NoSubject;

@@ -16,6 +16,7 @@
 //! will not end, it lets go of the mailbox and the thread frees it.
 const std = @import("std");
 const blocking_io = @import("../util/blocking_io.zig");
+const http_fetch = @import("../util/http_fetch.zig");
 const acp = @import("gemini_acp.zig");
 
 const Allocator = std.mem.Allocator;
@@ -193,7 +194,7 @@ pub fn callApprove(arena: Allocator, io: std.Io, mcp_url: []const u8, tool_name:
     var client: std.http.Client = .{ .allocator = arena, .io = io };
     defer client.deinit();
     var response: std.Io.Writer.Allocating = .init(arena);
-    const result = client.fetch(.{
+    const result = http_fetch.fetch(&client, .{
         .location = .{ .url = mcp_url },
         .method = .POST,
         .payload = body,

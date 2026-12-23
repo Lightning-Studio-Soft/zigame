@@ -871,6 +871,9 @@ too: the same sessions, channels and sync models run over it unchanged.
   holding the host up — the session's resends and timeouts cover it as they cover loss.
   Pings are answered; a close is echoed. Any page's `Origin` is accepted: the game id in
   every packet is what refuses another game.
+- **A host that stops says so** (1001): what is queued for its joiners has half a second to go
+  out, then the host ends every connection itself, one that has said nothing since it connected
+  too, so no joiner can keep the host from stopping.
 - **A native joiner**: `zigame net join <dir> ws://host:port` (`Ws.connect`; the ops layer's
   `net_ops.join` takes the same text). A host's peer over WebSocket shows as `ws://<address>:<port>` in
   `net_status`, with `transport` `ws`, a UDP one as `<address>:<port>` with `udp`; the host's
@@ -924,9 +927,13 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
   - `CharacterBody` owned players are measured and smoothly reconciled via `PhysicsWorld.shiftBody`
     alongside `RigidBody` players.
   - `Variables.number` and an `AnimationStates` parameter step discretely rather than
-    float-interpolating, and `Animator.time` (an `AnimationLayers` row's, an `AnimationStates`
-    row's time and fade) avoids backwards wrap interpolation; `root_motion` of either is
-    suppressed on `.proxy` entities.
+    float-interpolating, and an animation's clock (`Animator.time`, an `AnimationLayers` row's,
+    an `AnimationStates` row's time and fade) is drawn between two snapshots only the way it
+    runs: backwards for a clip with a `speed` below 0, never for one that started again;
+    `root_motion` of either is suppressed on `.proxy` entities.
+  - A looping clip's clock runs on for ever, past the hour `Animator.time` holds, and below 0
+    when it plays backwards: what is sent is the same moment of the clip inside the field's
+    range (`Animator.keptTime`).
   - **Late join & drop-in/out:** hosts started with `max_players > expected_players` admit late
     joiners after match start (`StateSync.Host.addLatePeer`), sending all dynamically spawned
     replicated entities in parent-before-child order, and continue running if a client leaves.

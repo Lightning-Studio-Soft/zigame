@@ -4,6 +4,7 @@
 //! so a lane's long call holds only that connection.
 const std = @import("std");
 const lane_route = @import("../mcp/lane_route.zig");
+const http_fetch = @import("../util/http_fetch.zig");
 
 const Stringify = std.json.Stringify;
 const Writer = std.Io.Writer;
@@ -26,7 +27,7 @@ pub fn callTool(arena: std.mem.Allocator, io: std.Io, endpoint: Endpoint, tool: 
     var client: std.http.Client = .{ .allocator = arena, .io = io };
     defer client.deinit();
     var response: Writer.Allocating = .init(arena);
-    const result = client.fetch(.{
+    const result = http_fetch.fetch(&client, .{
         .location = .{ .url = url },
         .method = .POST,
         .payload = body.written(),

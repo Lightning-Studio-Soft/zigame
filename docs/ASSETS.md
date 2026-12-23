@@ -779,6 +779,21 @@ warning saying so.
 loop that ends before it starts, a non-finite number) and leaves the file on
 disk as it was, so a sidecar the editor wrote always loads.
 
+### A picture longer than 8192 pixels
+
+A texture is at most 8192 pixels on a side. A longer picture is halved, both sides together,
+until it fits, in linear light like its mip levels (`assets/mip_chain.zig` `build`), and is drawn
+from that copy: in a material, a model, a sprite, a tile map, on a game's screens and in the chat.
+The file stays as it is.
+
+- **What counts the picture's own pixels goes on doing so**: a tile map's `tile_size`, the
+  `image_slice` of a `Panel`. A sprite sheet's cells are parts of the picture, so they stay too.
+- **You are told**: by the import, by `zigame check` for a material's picture, and by one line in
+  the log when it loads, with the size it has and the size it is drawn from.
+- **A long strip loses the most**: 16384x256 is drawn from 8192x128. Cut it into rows, or save it
+  smaller.
+- The copy is not kept as blocks ("Compressed textures").
+
 ### The model keys: `scale`, `up_axis`, `merge`
 
 One function acts on them, `gltf.Model.applyImport`, and **every consumer of a
@@ -1195,16 +1210,17 @@ tables in `data/` and of `assets/` itself (materials, state graphs, movesets), p
 `MeshRenderer.material`, the four `Material` texture slots, `Sprite.texture`,
 `Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font and any
 component added after it was written — with no list of field names to keep in step.
-Lua and the native code in `src/` are scanned as text: a script that mentions the
-path in a string counts as a user, which is what keeps `zigame asset rm` from
-deleting a sound the game plays. A file's whole name counts whatever a line puts beside
-it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument of
-`string.format`, a rich text's `<img src=assets/key.png>`; and in Lua's `[[…]]` as in quotes.
+The Lua of every folder and the native code in `src/` are scanned as text: a script
+that mentions the path in a string counts as a user, which is what keeps `zigame asset
+rm` from deleting a sound the game plays. A file's whole name counts whatever a line puts
+beside it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument
+of `string.format`, a rich text's `<img src=assets/key.png>`; and in Lua's `[[…]]` as in quotes.
 
 **A name put together fits every file it can be** (`assets/built_names.zig`):
-`"assets/hop" .. n .. ".wav"` fits `assets/hop1.wav` and `assets/hop2.wav`, and so does a
-table's `hop{n}` beside a script that adds the folder. Such a file is told as **"may be
-used"**, with the line that says so: a single `"assets/" .. file` fits every asset there is.
+`"assets/hop" .. n .. ".wav"` fits `assets/hop1.wav` and `assets/hop2.wav`, a table's
+`hop{n}` beside a script that adds the folder does too, and `path:gsub("%.png$", "_n.png")`
+fits every file with `_n.png` in its name. Such a file is told as **"may be used"**, with the
+line that says so: a single `"assets/" .. file` fits every asset there is.
 A text that a path is compared with or searched for, `path:sub(1, 7) == "assets/"` or
 `path:find("assets/")`, has no file in mind, and counts only when it is a whole name.
 
@@ -1212,7 +1228,9 @@ A text that a path is compared with or searched for, `path:sub(1, 7) == "assets/
 (`project/mentions.zig`): the keys of a table, `data/*.csv`, a list in a text file, a name in
 other capitals (the same file, on a disk that ignores them). A file whose whole name stands
 there may be used too, unless another folder is written before it. So may all that is left
-when a file or folder of the project cannot be read.
+when a file or folder of the project cannot be read. A licence or a README is kept as long as a
+file is there that it can be about, in its folder or below, and a `.blend` always: no model says
+which one it was made from.
 
 **A model's own files count too**: every `.gltf` and `.glb`
 under `assets/` is read for the buffers and images it names (a GLB's JSON chunk
@@ -1222,7 +1240,8 @@ GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it
 
 A count of 0 is an unused asset. `zigame asset <dir> rm <path>` deletes it (and
 its sidecar). One that is used, or may be, it refuses, says where, and tells you to pass
-`--force`. `/assets` → Delete unused takes those with a count of 0 alone.
+`--force`. `/assets` → Delete unused takes those with a count of 0 alone. A name that is made
+in a way this cannot follow is still called unused.
 That is why the scan reports running out of memory instead of skipping the file
 it could not read into memory: a short count is a used file called unused
 (`src/assets/out_of_memory_tests.zig` fails every allocation of the scan, the
@@ -1360,7 +1379,7 @@ numbers is left alone. `scale` and `up_axis` come after, once, as for any model.
 | `src/image/block_encode.zig` | the BC7 and BC5 encoder |
 | `src/package/cook_assets.zig` | detail levels and blocks made for a packaged game |
 | `src/assets/loader.zig` | the background loader: one to four worker threads, `submit` / `takeDone` / `claim` / `cancel` |
-| `src/assets/mip_chain.zig` | the CPU mip chain, averaged in linear light; the sRGB curve is a table filled once from the formula, and gives the formula's bytes |
+| `src/assets/mip_chain.zig` | the CPU mip chain, averaged in linear light, and the halving of a picture longer than a texture may be; the sRGB curve is a table filled once from the formula, and gives the formula's bytes |
 | `src/assets/texture.zig` | GPU textures, uploaded from a chain |
 | `src/project/fonts.zig` | the project's fonts, held for the process |
 | `src/ops/asset_ops.zig` | `importAsset`, `listAssets`, `removeAsset` |
@@ -1465,9 +1484,11 @@ kind's icon, the file's name, its folder, its size, how many files use it, and a
 
 - **click a row** → select every entity that names that file and close. The scan
   is generic (every string field of every component), like the where-used count;
-- **Delete unused** → a confirmation card, then `ops.removeAsset` per unused
-  file. The op refuses a file that gained a user in between, and the sheet says
-  how many it could not delete;
+- **Delete unused** → a confirmation card, then a version, then `ops.removeAsset`
+  per unused file, so Undo brings them back; where no version can be saved, nothing is
+  deleted, and a file that no version holds (`.gitignore` leaves it out, or it is in a
+  repository of its own) is kept. The op refuses a file that gained a user in between, and
+  the sheet says how many it kept or could not delete;
 - **Reveal** → the platform's file manager, on the current row;
 - **Re-import** → exactly what a hot reload does, through the same door
   (`Session.onAssetChanged`): the renderer's cached texture or mesh, the
@@ -1961,7 +1982,9 @@ order). The numbers are the drawn part's (`#Node`), read with the
 file's import sidecar applied, the way the renderer reads it. Without a GPU the answer still
 carries the numbers and says nothing was drawn (`ok: false`). **`views: ["none"]`**
 (`--views none`) asks for the numbers alone: nothing is drawn, no GPU is needed, and the answer
-is `ok: true` — how an agent learns a model's node and clip names.
+is `ok: true` — how an agent learns a model's node and clip names. One call draws at most 2^30
+pixels, all its pictures together (16 of 8192x8192, 73 of 3835x3835): past that it is refused,
+and the answer says how many of that size it draws, or at what size it draws them all.
 
 **The views, defined once** (`viewAngle` in `ops/asset_render_ops.zig`). glTF's frame: +Y up,
 the model facing +Z, so its own left is +X. Each view is named for the side of the model it

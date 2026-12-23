@@ -1,6 +1,7 @@
 //! The paged stamps (`change_stamps.zig`): what a reader sees after a stamp.
 const std = @import("std");
 const change_stamps = @import("change_stamps.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const ChangeStamps = change_stamps.ChangeStamps;
 const Entity = change_stamps.Entity;
@@ -79,7 +80,7 @@ test "one entity is asked for by its id, wherever the list stands" {
 }
 
 test "with no memory for a page, everything is noted instead of nothing" {
-    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
+    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = 0 });
     var stamps: ChangeStamps = .{};
     defer stamps.deinit(failing.allocator());
     stamps.note(failing.allocator(), 12, 1);

@@ -41,6 +41,7 @@ const gltf = @import("gltf.zig");
 const zip = @import("zip_reader.zig");
 const credits_mod = @import("credits.zig");
 const import_settings = @import("import_settings.zig");
+const mip_chain = @import("mip_chain.zig");
 const kit_models = @import("import_kit_models.zig");
 const model_convert = @import("model_convert.zig");
 const converted_import = @import("converted_import.zig");
@@ -627,7 +628,7 @@ pub const Importer = struct {
                 continue;
             }
             var why: import_mod.Diag = .{};
-            _ = import_mod.inspectDiag(self.scratch, kind, file.rel, bytes, &why) catch |err| switch (err) {
+            const info = import_mod.inspectDiag(self.scratch, kind, file.rel, bytes, &why) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.InvalidAsset => {
                     file.skipped = true;
@@ -639,6 +640,7 @@ pub const Importer = struct {
                 },
             };
             if (import_mod.turnNote(bytes)) |note| try self.warn("{s}: {s}", .{ file.rel, note });
+            if (mip_chain.TooBig.of(info.width, info.height)) |big| try self.warn("{s}: {f}", .{ file.rel, big });
         }
     }
 

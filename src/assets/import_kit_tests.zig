@@ -314,6 +314,24 @@ test "a JPEG lands like a PNG: alone, and as the texture a kit's model names" {
     }
 }
 
+test "a kit's picture longer than a texture may be lands, and the report says what is drawn" {
+    var box = try Sandbox.init();
+    defer box.deinit();
+    const rgba = try allocator.alloc(u8, 4 * 10_000 * 4);
+    defer allocator.free(rgba);
+    @memset(rgba, 90);
+    const tall = try @import("../image/png.zig").encodeRgba(allocator, 4, 10_000, rgba);
+    defer allocator.free(tall);
+    const path = try box.drop("kit/tall.png", tall);
+    defer allocator.free(path);
+    var report = try box.import(&.{.{ .path = std.fs.path.dirname(path).? }}, .{});
+    defer report.deinit();
+    try expect(findPlaced(&report, "assets/kit/tall.png") != null);
+    for (report.warnings) |warning| {
+        if (std.mem.indexOf(u8, warning, "tall.png: 4x10000 pixels are more than a texture holds (8192 on a side), so it is drawn from a copy of 2x5000") != null) break;
+    } else return error.NothingSaid;
+}
+
 test "what a kit's models ask for that the engine leaves out is one warning, however many ask" {
     var box = try Sandbox.init();
     defer box.deinit();

@@ -11,6 +11,7 @@ const save_mod = @import("../save/save.zig");
 const sample = @import("../save/sample.zig");
 const save_paths = @import("../save/paths.zig");
 const procgen_ops = @import("procgen_ops.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
 const behaviour = @import("../project/behaviour.zig");
 const manifest_engine_version = @import("../project/manifest.zig").engine_version;
 const project_mod = @import("../project/project.zig");
@@ -322,21 +323,36 @@ pub fn openSceneOf(self: *Session, text: []const u8) api.Error!void {
     } else |_| {}
 }
 
+/// Count the running world from where the save's positions are counted from (docs/PROCGEN.md ->
+/// "The floating origin"). A stopped one keeps the numbers its scenes' files have.
+fn moveToSavedOrigin(self: *Session, text: []const u8) void {
+    if (self.play_state == .stopped or floating_origin.placeOf(&self.world) == null) return;
+    const summary = save_mod.summarize(self.allocator, text) catch return;
+    defer save_mod.freeSummary(self.allocator, summary);
+    if (summary.origin) |place| procgen_ops.moveOriginTo(self, place);
+}
+
 /// **The second**: the saved state onto the live world, physics, the ground's
 /// edits, the crowds and every script's `self.state`. `slot` is what the log
 /// calls the save. What is left out is also told to `lost`.
 pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *save_mod.RestoredExtras, lost: ?*sample.Losses) api.Error!save_mod.Applied {
     const way = behaviour.of(self.project.manifest());
+    const before = floating_origin.placeOf(&self.world);
+    if (way.saves_follow_origin) moveToSavedOrigin(self, text);
     const applied = save_mod.readBy(self.allocator, &self.world, &self.registry, text, .{
         .strict_keys = way.strict_save_keys,
         .keep_new_variables = way.keep_new_variables,
         .start = if (self.start_variables) |*start| &start.table else null,
         .extras = restored,
         .lost = lost,
-    }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.UnsupportedVersion => return newer_file.refused(self.allocator, "load", .save, slot, text),
-        else => return fail("load: not a save this engine reads", slot, error.InvalidJson),
+    }) catch |err| {
+        // A save that is refused leaves the world where it was.
+        if (before) |place| procgen_ops.moveOriginTo(self, place);
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.UnsupportedVersion => return newer_file.refused(self.allocator, "load", .save, slot, text),
+            else => return fail("load: not a save this engine reads", slot, error.InvalidJson),
+        }
     };
     // The load may have made the entity the variables are on anew.
     if (self.start_variables) |*start| start.owner = variables_mod.owner(&self.world) orelse start.owner;

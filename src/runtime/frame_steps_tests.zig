@@ -7,6 +7,7 @@ const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
 const harness = @import("../harness/harness.zig");
 const frame_steps = @import("frame_steps.zig");
+const input_map = @import("input_map.zig");
 const api = @import("../ops/api.zig");
 const player_ops = @import("../ops/player_ops.zig");
 const behaviour = @import("../project/behaviour.zig");
@@ -188,6 +189,57 @@ test "behaviour slow_motion_in_window: a game of 1.0.0 goes at one speed in its 
         player_ops.setOption(session, 1, .game_speed, 1);
         try session.ops().setPlayState(.stopped);
     }
+}
+
+test "behaviour even_mouse_look: in its own window a game of 1.0.0 turns the view less the faster the screen, as it did, and as far on every one once that is on" {
+    // Half a second of a hand that moves 600 pixels a second is 15 full deflections.
+    const Case = struct { engine: ?[]const u8 = null, block: ?[]const u8 = null, at: [3]f32 };
+    for ([_]Case{
+        .{ .at = .{ 15, 15, 15 } },
+        .{ .engine = "\"1.0.0\"", .at = .{ 30, 15, 6.25 } },
+        .{ .engine = "\"1.0.0\"", .block = "{\"even_mouse_look\":true}", .at = .{ 15, 15, 15 } },
+    }) |case| {
+        var fixture = try Fixture.init(light_source);
+        defer fixture.deinit();
+        const session = fixture.session;
+        try session.ops().setPlayState(.stopped);
+        if (case.engine) |version| try session.project.setManifestKey(allocator, "engine", version);
+        if (case.block) |said| try session.project.setManifestKey(allocator, behaviour.key, said);
+        try session.ops().setPlayState(.playing);
+        for ([_]u32{ 30, 60, 144 }, case.at) |rate, wanted| {
+            const turned = turnedAt(session, rate);
+            std.testing.expectApproxEqAbs(wanted, turned, 1.05) catch |err| {
+                std.debug.print("engine {s}, {s}, at {d} pictures a second: {d:.2} deflections\n", .{ case.engine orelse "this one", case.block orelse "no block", rate, turned });
+                return err;
+            };
+        }
+    }
+}
+
+test "the same movement of the mouse turns the view as far on a computer too slow for the game" {
+    // A step costs more than the time it simulates, so a picture that owes two steps runs one of them.
+    var fixture = try Fixture.init(heavy_source);
+    defer fixture.deinit();
+    // As on a fast one: 15 full deflections, less what the last picture still holds back.
+    try std.testing.expectApproxEqAbs(@as(f32, 15), turnedAt(fixture.session, 30), 1.5);
+}
+
+/// How far half a second of a hand that moves 600 pixels a second turns the view, on a screen of
+/// `rate` pictures a second: each picture as `standalone.zig` plays it, without its window.
+fn turnedAt(session: *Session, rate: u32) f32 {
+    var look: input_map.Look = .{};
+    var accumulator: f64 = 0;
+    var simulated: f64 = 0;
+    var turned: f32 = 0;
+    const interval = 1.0 / @as(f64, @floatFromInt(rate));
+    for (0..rate / 2) |_| {
+        var held: input_map.HostInput = .{};
+        look.into(&held, .{ 600.0 / @as(f32, @floatFromInt(rate)), 0 }, frame_steps.due(session, accumulator, interval), session.even_look);
+        const steps = frame_steps.run(session, interval, &accumulator, &simulated, null).steps;
+        look.stepped(steps);
+        turned += held.axis("mousedx") * @as(f32, @floatFromInt(steps));
+    }
+    return turned;
 }
 
 /// A second of frames that each owe `steps` steps, measured as a window host

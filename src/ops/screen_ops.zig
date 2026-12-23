@@ -101,10 +101,61 @@ pub fn scriptScreenFocus(ctx: *anyopaque, name: []const u8, buffer: []u8) []cons
 // this is where the file I/O, the tick and the ops meet; everything below
 // it is pure.
 
+/// The names of screens that are up, kept while they are taken down.
+pub const Names = struct {
+    buffers: [ui.stack.max_shown][ui.stack.max_name_len]u8 = undefined,
+    lengths: [ui.stack.max_shown]usize = @splat(0),
+    count: usize = 0,
+
+    fn add(self: *Names, name: []const u8) void {
+        if (self.count == self.buffers.len) return;
+        const length = @min(name.len, ui.stack.max_name_len);
+        @memcpy(self.buffers[self.count][0..length], name[0..length]);
+        self.lengths[self.count] = length;
+        self.count += 1;
+    }
+
+    fn at(self: *const Names, index: usize) []const u8 {
+        return self.buffers[index][0..self.lengths[index]];
+    }
+};
+
 /// Take every screen down: they belong to the world that listed them, so
-/// a scene load and a Stop each end them. Called from `adoptWorld`.
+/// a scene load ends them. Called from `adoptWorld`.
 pub fn resetScreens(self: *Session) void {
     rememberOverlays(self);
+    takeDown(self);
+}
+
+/// **Play begins**: the screens somebody has up to work on, for `endPlay`.
+pub fn beginPlay(self: *Session) void {
+    self.screens_at_play = .{};
+    for (self.screens.shown()) |instance| {
+        // These two are up for as long as the engine asks a player something.
+        if (join_ops.isEngineScreen(self, instance.name()) or lost_pad_ops.isEngineScreen(self, instance.name())) continue;
+        self.screens_at_play.add(instance.name());
+    }
+}
+
+/// **Stop**: the screens, and what a script asked of the mouse, as they were at
+/// Play. A pause screen the game left up would cover the scene being worked on,
+/// and hold the next Play from its first frame.
+pub fn endPlay(self: *Session) void {
+    takeDown(self);
+    showAgain(self, &self.screens_at_play);
+}
+
+fn showAgain(self: *Session, names: *const Names) void {
+    for (0..names.count) |index| {
+        const name = names.at(index);
+        if (self.screens.isShown(name)) continue;
+        showScreenNamed(self, name, false) catch |err| {
+            log.warn("screen \"{s}\" not shown again ({s})", .{ name, @errorName(err) });
+        };
+    }
+}
+
+fn takeDown(self: *Session) void {
     self.screens.clear();
     self.quit_requested = false;
     self.cursor_locked = false;
@@ -150,13 +201,7 @@ pub fn resumeGameAfterLoad(self: *Session) void {
         rememberStartedScene(self);
         return;
     }
-    for (self.overlays_at_load[0..self.overlays_at_load_count]) |*name| {
-        const text = std.mem.sliceTo(name, 0);
-        if (self.screens.isShown(text)) continue;
-        showScreenNamed(self, text, false) catch |err| {
-            log.warn("screen \"{s}\" not shown again ({s})", .{ text, @errorName(err) });
-        };
-    }
+    showAgain(self, &self.overlays_at_load);
 }
 
 fn rememberStartedScene(self: *Session) void {
@@ -170,15 +215,9 @@ fn rememberStartedScene(self: *Session) void {
 /// (the HUD): what a reload of the same scene puts back. Recorded by
 /// `adoptWorld`, read by `resumeGameAfterLoad`.
 fn rememberOverlays(self: *Session) void {
-    self.overlays_at_load_count = 0;
+    self.overlays_at_load = .{};
     for (self.screens.shown()) |instance| {
-        if (instance.captures_input) continue;
-        if (self.overlays_at_load_count == self.overlays_at_load.len) break;
-        const slot = &self.overlays_at_load[self.overlays_at_load_count];
-        slot.* = @splat(0);
-        const name = instance.name();
-        @memcpy(slot[0..name.len], name);
-        self.overlays_at_load_count += 1;
+        if (!instance.captures_input) self.overlays_at_load.add(instance.name());
     }
 }
 

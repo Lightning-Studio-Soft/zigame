@@ -35,6 +35,7 @@
 //! `hdiutil`, `codesign`, `notarytool` and `appimagetool`, which exist on one
 //! platform each; the release workflow and `tools/mac/` run them.
 const std = @import("std");
+const copy_file = @import("../util/copy_file.zig");
 const editor_icon = @import("editor_icon.zig");
 const mac_app = @import("mac_app.zig");
 const metadata = @import("metadata.zig");
@@ -280,9 +281,11 @@ fn writeAppDir(allocator: Allocator, io: std.Io, exe_path: []const u8, out_dir: 
 /// executable wherever the file system says so (a copy from a Windows checkout
 /// carries no bit to copy). Returns the bytes the strip removed.
 fn copyExecutable(allocator: Allocator, io: std.Io, exe_path: []const u8, directory: []const u8, name: []const u8) !u64 {
-    _ = try tree.copyFileInto(allocator, io, exe_path, directory, name);
     const path = try std.fs.path.join(allocator, &.{ directory, name });
     defer allocator.free(path);
+    // Never the source's own permissions: one installed read-only could not
+    // be stripped or stamped as a copy.
+    try copy_file.copyFile(Dir.cwd(), exe_path, Dir.cwd(), path, io, .{ .permissions = .executable_file });
     const removed: u64 = switch (try strip.stripFile(allocator, io, path)) {
         .stripped => |done| done.removed(),
         .kept, .none => 0,

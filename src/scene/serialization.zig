@@ -114,6 +114,11 @@ pub const Diag = struct {
     component: ?[]const u8 = null,
     /// Field name (static lifetime), when known.
     field: ?[]const u8 = null,
+    /// Set by whoever reads what a RUNNING world wrote (a save, a snapshot, an
+    /// entity a host sends): a number past its field's range is held to it, where
+    /// a person's file is refused. The engine's own clocks pass theirs: a looping
+    /// clip's after an hour, or at once when it plays backwards.
+    hold_range: bool = false,
 
     /// The message (empty when no failure was recorded).
     pub fn message(self: *const Diag) []const u8 {
@@ -940,20 +945,20 @@ fn applyField(meta: *const ComponentMeta, descriptor: *const FieldDescriptor, pt
                 diag.set("{s}.{s} must be a number", .{ meta.name, descriptor.name });
                 return error.InvalidValue;
             };
-            try checkRange(meta, descriptor, number, diag);
-            if (descriptor.size == 4) try checkSingle(meta, descriptor, number, diag);
-            if (!dry_run) field_access.writeFloat(ptr, descriptor, number);
+            const held = try inRange(meta, descriptor, number, diag);
+            if (descriptor.size == 4) try checkSingle(meta, descriptor, held, diag);
+            if (!dry_run) field_access.writeFloat(ptr, descriptor, held);
         },
         .int => {
-            const number = numberOf(value) orelse {
+            const written = numberOf(value) orelse {
                 diag.set("{s}.{s} must be an integer", .{ meta.name, descriptor.name });
                 return error.InvalidValue;
             };
-            if (@floor(number) != number or !std.math.isFinite(number)) {
-                diag.set("{s}.{s} must be an integer (got {d})", .{ meta.name, descriptor.name, number });
+            if (@floor(written) != written or !std.math.isFinite(written)) {
+                diag.set("{s}.{s} must be an integer (got {d})", .{ meta.name, descriptor.name, written });
                 return error.InvalidValue;
             }
-            try checkRange(meta, descriptor, number, diag);
+            const number = try inRange(meta, descriptor, written, diag);
             // `"priority": 1e19` is integral, finite and inside an open range,
             // and `@intFromFloat` of it panicked (found by the fuzz harness):
             // no field is wider than 64 bits, so past `i64` it cannot fit.
@@ -962,7 +967,7 @@ fn applyField(meta: *const ComponentMeta, descriptor: *const FieldDescriptor, pt
                 return error.InvalidValue;
             }
             const integer: i64 = switch (value) {
-                .integer => |raw| raw,
+                .integer => |raw| if (number == written) raw else @intFromFloat(number),
                 else => @intFromFloat(number),
             };
             if (dry_run) {
@@ -1078,15 +1083,17 @@ fn checkSingle(meta: *const ComponentMeta, descriptor: *const FieldDescriptor, n
     return error.InvalidValue;
 }
 
-fn checkRange(meta: *const ComponentMeta, descriptor: *const FieldDescriptor, number: f64, diag: *Diag) LoadError!void {
+/// `number` as the field takes it: itself inside the range, and outside it
+/// refused, or the nearest the field has (`Diag.hold_range`).
+fn inRange(meta: *const ComponentMeta, descriptor: *const FieldDescriptor, number: f64, diag: *Diag) LoadError!f64 {
     if (!std.math.isFinite(number)) {
         diag.set("{s}.{s} must be a finite number", .{ meta.name, descriptor.name });
         return error.InvalidValue;
     }
-    if (number < descriptor.min or number > descriptor.max) {
-        diag.set("{s}.{s} must be between {d} and {d} (got {d})", .{ meta.name, descriptor.name, descriptor.min, descriptor.max, number });
-        return error.InvalidValue;
-    }
+    if (number >= descriptor.min and number <= descriptor.max) return number;
+    if (diag.hold_range) return std.math.clamp(number, descriptor.min, descriptor.max);
+    diag.set("{s}.{s} must be between {d} and {d} (got {d})", .{ meta.name, descriptor.name, descriptor.min, descriptor.max, number });
+    return error.InvalidValue;
 }
 
 // ─── Files ──────────────────────────────────────────────────────────────────

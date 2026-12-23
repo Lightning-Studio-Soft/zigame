@@ -39,6 +39,7 @@
 //! | `street_scene.zig` | the generated street of 100,000 still objects behind its walls |
 //! | `dense_scene.zig` | the generated town and forest (36 models, 3,900 placed) that drawing is measured on |
 //! | `patience.zig` | how a test waits for another thread: no deadline, a line every minute naming the wait |
+//! | `stack_depth.zig` | how many bytes of the stack a call takes, for a test that holds it to a number |
 const std = @import("std");
 
 pub const digest = @import("digest.zig");
@@ -68,6 +69,7 @@ pub const street_scene = @import("street_scene.zig");
 pub const dense_scene = @import("dense_scene.zig");
 pub const land_scene = @import("land_scene.zig");
 pub const patience = @import("patience.zig");
+pub const stack_depth = @import("stack_depth.zig");
 
 pub const EventLog = events.EventLog;
 pub const EventKind = events.Kind;
@@ -89,6 +91,7 @@ test {
     _ = replay;
     _ = bench;
     _ = patience;
+    _ = stack_depth;
     _ = machine;
     _ = guards;
     _ = golden;

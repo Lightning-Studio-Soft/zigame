@@ -17,6 +17,7 @@
 74080102500	ops.gate14_tests
 72397810500	editor.gate14_tests
 67594788500	editor.keyboard_nav_tests
+63500000000	project.mentions_tests
 61027214500	net.gate26_tests
 60000000000	gpu.kept_draws_render_tests
 57464996000	ops.history_ops_tests

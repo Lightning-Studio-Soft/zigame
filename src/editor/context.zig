@@ -24,6 +24,9 @@ pub const Context = struct {
     now: f64,
     /// Seconds since the previous frame, clamped so a stall cannot teleport things.
     dt: f32,
+    /// The seconds the game is told passed (`runtime/frame_clock.zig`): what this
+    /// frame's steps are counted from, once the panes have read its input.
+    game_seconds: f64 = 1.0 / 60.0,
     /// True during the layout-settle pass, the one that sees this frame's events.
     /// Input is handled there; the visible pass only renders.
     settle_pass: bool,

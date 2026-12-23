@@ -228,6 +228,10 @@ That is a deliberate split. A person loading `scenes/main.json` in the editor wa
 level, not a full-screen title over it; a person double-clicking the game wants the title.
 Both are one call apart, and `show_screen` is the door either can take.
 
+**Stop puts the screens back as they were at Play**: a pause screen the game left up is down,
+and a screen that was up to be worked on is up again, as its file has it. The mouse a script
+locked or hid is free.
+
 **A level loaded UNDER the persistent scene does not touch the screens** (docs/PROJECT_FORMAT.md → "Several scenes at once"). The screens belong to the base — the
 persistent scene whose `Screens` list the game reads — and an `additive` load, an `unload`
 or a `swap` door changes the world in place: play goes on, nothing comes down, and the HUD

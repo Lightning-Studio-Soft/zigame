@@ -430,6 +430,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     // into `held` so a tap that is already back up by the time the state is
     // polled is not lost.
     var quick = input_map.Quick{};
+    var look = input_map.Look{};
     var summary = Summary{};
     var accumulator: f64 = 0;
     // The time each frame is told passed: one refresh, however unevenly the
@@ -511,7 +512,12 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         }
         session.ui_width = physical.width;
         session.ui_height = physical.height;
-        addMouseLook(&held);
+        // The real time this frame simulates, known before its steps: they share the look.
+        const now = window.getTime();
+        const interval = now - last_time;
+        const real_seconds = frame_clock.next(@min(interval, max_frame_seconds));
+        last_time = now;
+        look.into(&held, mouseMotion(), frame_steps_mod.due(session, accumulator, real_seconds), session.even_look);
         // A watched recording is the only input: the person's keys would
         // play a different game than the one recorded.
         if (options.watch == null) {
@@ -529,10 +535,6 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         // however many steps it owes (docs/TESTING.md → "The perf monitor").
         session.beginHostFrame();
         // 3. Fixed simulation steps from the real elapsed time.
-        const now = window.getTime();
-        const interval = now - last_time;
-        const real_seconds = frame_clock.next(@min(interval, max_frame_seconds));
-        last_time = now;
         lap = lapPart(&parts, .input, &window, lap);
         var over_time = false;
         const steps_before = summary.steps;
@@ -577,6 +579,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             if (stepped.over_time) over_time = true;
         }
         quick.stepped(summary.steps - steps_before);
+        look.stepped(summary.steps - steps_before);
 
         // 4. Hot reload: a saved script re-runs in place; a saved scene file
         //    replaces the world (which stops play, so play again).
@@ -878,20 +881,11 @@ test "the window title carries the project name and never overflows" {
     try std.testing.expect(std.mem.endsWith(u8, title, "- zigame"));
 }
 
-/// **How far the mouse moved this frame**, as the `mousedx` / `mousedy` axes a
-/// first-person `LookX` binds to. Scaled so a brisk flick is about a full
-/// deflection, and clamped, so a stick and a mouse feel like the same knob to
-/// everything downstream.
-fn addMouseLook(held: *input_map.HostInput) void {
+/// How far the mouse moved since the last frame, in pixels (`input_map.Look`).
+fn mouseMotion() [2]f32 {
     const state = sdl3.mouse.getRelativeState();
-    const dx = std.math.clamp(state[1] / mouse_look_pixels, -1, 1);
-    const dy = std.math.clamp(state[2] / mouse_look_pixels, -1, 1);
-    if (dx != 0) held.setAxis("mousedx", dx);
-    if (dy != 0) held.setAxis("mousedy", dy);
+    return .{ state[1], state[2] };
 }
-
-/// Pixels of mouse movement in one frame that count as a full axis deflection.
-const mouse_look_pixels: f32 = 20;
 
 /// The window into or out of full screen, as the player's options ask
 /// (`gameflow_ops.DisplayFollower`).

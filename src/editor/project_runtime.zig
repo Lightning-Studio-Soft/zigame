@@ -275,8 +275,9 @@ pub const ProjectRuntime = struct {
             .lane_workers = lane_workers,
             .lane_hooks = lane_hooks,
             .codex_lanes = codex_lanes,
-            .shell = try Shell.init(allocator, options.device, options.queue, options.instance, options.renderer, session, mcp_port, agent),
+            .shell = undefined,
         };
+        try runtime.shell.init(allocator, options.device, options.queue, options.instance, options.renderer, session, mcp_port, agent);
         runtime.shell.preview.scene.renderer.setAssetLoading(preview_asset_loading);
         runtime.shell.preview.scene.renderer.setAssetUse(.live);
         // The pipelines built on first use, built now: Play never stalls on
@@ -288,7 +289,7 @@ pub const ProjectRuntime = struct {
         if (waited.sentence()) |words| runtime.shell.chat.convo.appendSystem(words) catch |err| log.warn("the wait for another zigame was not said: {s}", .{@errorName(err)});
         prompt_owned = false;
         // Screenshots render with the preview's renderer on the live device;
-        // the pointer is into `runtime.shell`, so it is taken after the move.
+        // the pointer is into `runtime.shell`.
         session.setRenderer(runtime.shell.preview.scene.sessionRenderer());
         // `animation_graph` draws the state graph sheet's own picture.
         @import("state_graph_png.zig").install(session);

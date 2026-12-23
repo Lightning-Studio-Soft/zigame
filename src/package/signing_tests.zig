@@ -243,6 +243,12 @@ test "a signing failure fails the build with signtool's own words, and nothing i
     const update_dir = try sandbox.sub("dist/My Game-update");
     defer allocator.free(update_dir);
     try expect(!exists(update_dir));
+    // The game it was to sign stays, whole: it runs without a signature too.
+    for ([_][]const u8{ "dist/My Game/zigame-launch.json", "dist/My Game/My Game.exe" }) |file| {
+        const built = try sandbox.sub(file);
+        defer allocator.free(built);
+        try expect(exists(built));
+    }
 }
 
 test "a .pfx password comes from the variable the setup names and never reaches a report" {

@@ -13,6 +13,7 @@
 //! from another copy of the same example never connected.
 const std = @import("std");
 const harness = @import("../harness/harness.zig");
+const json_depth = @import("../util/json_depth.zig");
 
 /// The seed, so an identity is never mistaken for a replay's project hash.
 const seed: u64 = 0x6A3E_1D00_0000_0001;
@@ -32,12 +33,14 @@ pub fn compute(allocator: std.mem.Allocator, io: std.Io, root: []const u8, scene
 }
 
 /// The manifest without its `name`, compact; false when it could not be read
-/// as a JSON object (the caller hashes the bytes instead).
+/// as a JSON object nested no deeper than a manifest may be (the caller hashes
+/// the bytes instead).
 fn hashManifest(allocator: std.mem.Allocator, io: std.Io, hasher: *std.hash.Wyhash, root: []const u8) bool {
     const path = std.fs.path.join(allocator, &.{ root, "project.json" }) catch return false;
     defer allocator.free(path);
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_manifest_bytes)) catch return false;
     defer allocator.free(bytes);
+    if (json_depth.exceeds(bytes, json_depth.max_depth)) return false;
     var parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch return false;
     defer parsed.deinit();
     if (parsed.value != .object) return false;

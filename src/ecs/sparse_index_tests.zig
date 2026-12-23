@@ -1,6 +1,7 @@
 //! The paged entity → dense index map (`sparse_index.zig`).
 const std = @import("std");
 const SparseIndex = @import("sparse_index.zig").SparseIndex;
+const steady_memory = @import("../util/steady_memory.zig");
 
 const allocator = std.testing.allocator;
 const expectEqual = std.testing.expectEqual;
@@ -31,7 +32,7 @@ test "an id is found at the index it was put at, and not after it is removed" {
 }
 
 test "a failed allocation leaves the index as it was" {
-    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 1 });
+    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = 1 });
     var index: SparseIndex = .{};
     defer index.deinit(failing.allocator());
     // The page list grows, then the page cannot be made.

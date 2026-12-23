@@ -151,7 +151,8 @@ A key this engine does not know is kept as it is — every settings edit re-enco
 whole document around it — but **nothing in `project.json` may nest arrays and objects
 more than 64 deep** (`util/json_depth.zig`): a deeper file is refused at open with that
 sentence, because the re-encoding panicked at depth 257. The same
-limit holds for an MCP request body and for a line of an agent CLI's stream.
+limit holds for an MCP request body, for a line of an agent CLI's stream and for the two sides
+of a scene merge. A row of a trace nested deeper is left out of what `zigame events` prints.
 
 `version`, `author` and `icon` are optional top-level project details. Defaults are
 `0.0.0`, an empty author and no custom icon. Version strings have up to 64 UTF-8 bytes
@@ -755,6 +756,9 @@ name nobody has, a version that is none. The project opens without it.
 | `online_menus` (1.1.0) | while a match the game opened doesn't run (it joins, waits for players, was refused or is over), the world waits, the screens answer, and the scripts that run while paused go on | once the game opens a match, nothing in it runs or answers until the match starts, and never again if the join is refused or the match ends |
 | `hear_script_variables` (1.1.0) | a game variable that a script changes is heard on the next frame by the reactions that wait for a variable, and `zigame.on("variable")` hears every change | a reaction that waits for a variable hears only what a reaction or a pickup writes, never a script, and `zigame.on("variable")` hears nothing |
 | `slow_motion_in_window` (1.1.0) | `zigame.time.set_scale` changes how fast the game runs in its own window too (`zigame run`, a packaged game) | `zigame.time.set_scale` changes how fast the game runs in the editor and the browser, and does nothing in the game's own window |
+| `scenes_follow_origin` (1.1.0) | a scene loaded on top after a `FloatingOrigin` has moved stands where its file says | a scene loaded on top after a `FloatingOrigin` has moved stands as far from where its file says as the origin has moved, so the game has to move it back itself |
+| `saves_follow_origin` (1.1.0) | a game saved after a `FloatingOrigin` has moved comes back where it was saved | a game saved after a `FloatingOrigin` has moved comes back as far from where it was saved as the origin has moved between the save and the load |
+| `even_mouse_look` (1.1.0) | the same movement of the mouse turns the view as far on every screen | the faster the screen, the less a movement of the mouse turns the view: 2.4 times less at 144 Hz than at 60, and twice as far at 30 pictures a second |
 
 A crash, a wrong message or a file nothing could read is fixed for every project: no game was built
 on it. **To add a change** (in zigame's own code), add a row to `behaviour.table` and a field to
@@ -1000,7 +1004,7 @@ more is a script, and a script subscribes to the very same events with
 | `play_sound` | a sound file under `assets/` | volume (default 1) |
 | `show_text` | the name of an entity with a `Label` | the line to show |
 | `load_scene` | a scene file | how: empty or `replace`, `additive`, `unload`, or `swap` (load it and unload the scene this row's entity is in) — "Several scenes at once" |
-| `emit_event` | the event's name | a number carried with it |
+| `emit_event` | the event's name, at most 31 bytes: a script that listens for a longer one hears nothing (`zigame check` says so) | a number carried with it |
 | `enable` / `disable` | `Component`, or `Name/Component` | — |
 | `show_screen` | a screen in the scene's `Screens` list | — |
 | `hide_screen` | a screen's name; empty is the screen the row is on | — |
@@ -2036,13 +2040,17 @@ validates against):
   the paddles on the back, `paddle1` and `paddle3` under the right hand, `paddle2` and
   `paddle4` under the left, which no browser reports.
 - **axes** — `leftx`, `lefty`, `rightx`, `righty`, `lefttrigger`,
-  `righttrigger`, plus the pointer's per-frame movement `mousedx` / `mousedy`, and
-  `gyrox` / `gyroy`, how fast the controller itself is turned to the right and tilted down
-  (1 is 180 degrees a second), for a game that is played by tilting. A game that only looks
-  around leaves them out: looking by tilting is each player's own choice, `gyro.aim`
-  (docs/CONTROLS.md).
-  SDL's `lefty` is positive **down**, which is why the default `Vertical` binds
+  `righttrigger`. SDL's `lefty` is positive **down**, which is why the default `Vertical` binds
   `-lefty`.
+- **the mouse's movement**, an axis too — `mousedx` / `mousedy`: 20 pixels in one simulation step
+  are a full deflection. What moved in a frame without a step, or with fewer than were due on a slow
+  computer, is the next one's, so the same movement turns a view as far on every screen. This is
+  `even_mouse_look`, which a game from 1.0.0 keeps off until you turn it on ("Behaviour"): there a
+  faster screen turns a view less.
+- **tilting the controller**, two axes — `gyrox` / `gyroy`: how fast it is turned to the right and
+  tilted down (1 is 180 degrees a second), for a game that is played by tilting. A game that only
+  looks around leaves them out: to look or aim by tilting is each player's own choice, `gyro.aim`
+  (docs/CONTROLS.md).
 
 **A file that declares `input` replaces the defaults.** There is no merging: the
 file is the truth, so a project cannot lose an action to a table it cannot see.
@@ -2628,7 +2636,10 @@ lives).
   sections persist JSON-serializable Lua `self.state`, live voxel edits, and crowd rows when
   present (omitted when empty for byte-exact compatibility). Crowd rows come back under the
   id the load gave each crowd entity, and a `"crowds"` blob that fails any check restores no
-  crowd at all (`Crowds.restoreMapped`). Calling `zigame.save.read(slot)`
+  crowd at all (`Crowds.restoreMapped`). In a scene with a `FloatingOrigin`, `"origin"` says what
+  the positions are counted from (`x`, `y`, `z` in cells of `cell` metres), and a load moves the
+  world's origin there first (`saves_follow_origin`, off for a game from 1.0.0; docs/PROCGEN.md →
+  "The floating origin"). Calling `zigame.save.read(slot)`
   from Lua defers the load until right after the script update step so scripts never mutate
   their own live state mid-callback.
 - **It opens in every later version.** `zigame_save` is the file's number: an
@@ -2642,6 +2653,12 @@ lives).
   none), and `zigame.save.on_load(fn)` tells a script what the save said once it
   is loaded: its `coins` that are `gold` now, an item that became two
   (docs/SCRIPTING.md → "Saving the game").
+- **A number past its field's range is held to it.** What a running game wrote is
+  read back as near as the field can hold it, and costs nothing else of its
+  component (a looping clip's clock passes `Animator.time`'s hour, and falls below
+  0 when it plays backwards); a snapshot, and an entity a host sends, are read the
+  same way. A scene file, which a person writes, is refused with the reason
+  (`serialization.Diag.hold_range`).
 - **A stranger's save is refused, never crashed on.** A file nested deeper than
   64 arrays and objects is not a save (`util/json_depth.zig`; a script's state
   stops at 32 tables): std's JSON writer, which writes `script_states` back

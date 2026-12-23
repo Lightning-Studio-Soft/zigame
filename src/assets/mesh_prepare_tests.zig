@@ -4,6 +4,7 @@ const std = @import("std");
 const gltf = @import("gltf.zig");
 const mesh_prepare = @import("mesh_prepare.zig");
 const dense_models = @import("../harness/dense_models.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const allocator = std.testing.allocator;
 
@@ -161,7 +162,7 @@ test "mesh_prepare: an index past the vertices leaves the mesh alone" {
 }
 
 test "mesh_prepare: running out of memory anywhere gives everything back" {
-    try std.testing.checkAllAllocationFailures(allocator, struct {
+    try std.testing.checkAllAllocationFailures(steady_memory.allocator, struct {
         fn run(failing: std.mem.Allocator) !void {
             var model = try parse(.crate);
             defer model.deinit();

@@ -55,6 +55,11 @@ pub const Options = struct {
     /// A file at the root of `source_dir` that is always written mode 0755 —
     /// the launcher, whose executable bit a Windows file system cannot carry.
     executable_name: ?[]const u8 = null,
+    /// A folder of the archive for the files at the root of `source_dir` that are not in `kept_at_root`.
+    /// Empty leaves every file where it is.
+    others_in: []const u8 = "",
+    /// The files at the root of `source_dir` that stay at the root when `others_in` takes the rest.
+    kept_at_root: []const []const u8 = &.{},
     compression: Compression = .gzip,
 };
 
@@ -173,10 +178,8 @@ fn plan(allocator: Allocator, io: std.Io, source_dir: []const u8, options: Optio
         const stat = try entry.dir.statFile(io, entry.basename, .{});
         const relative = try allocator.dupe(u8, entry.path);
         errdefer allocator.free(relative);
-        const path = if (options.prefix.len > 0)
-            try std.fmt.allocPrint(allocator, "{s}/{s}", .{ options.prefix, entry.path })
-        else
-            try allocator.dupe(u8, entry.path);
+        const folder = if (movesFromRoot(entry.path, options)) options.others_in else "";
+        const path = try std.fs.path.join(allocator, &.{ options.prefix, folder, entry.path });
         errdefer allocator.free(path);
         for (path) |*byte| {
             if (byte.* == '\\') byte.* = '/';
@@ -200,6 +203,15 @@ fn plan(allocator: Allocator, io: std.Io, source_dir: []const u8, options: Optio
     }
     std.mem.sort(Planned, planned.items, {}, Planned.lessThan);
     return planned;
+}
+
+/// True for a file at the root of `source_dir` that goes into `others_in`.
+fn movesFromRoot(relative: []const u8, options: Options) bool {
+    if (options.others_in.len == 0 or std.fs.path.dirname(relative) != null) return false;
+    for (options.kept_at_root) |kept| {
+        if (std.mem.eql(u8, relative, kept)) return false;
+    }
+    return true;
 }
 
 /// The launcher, named because a Windows file system has no bit to carry.

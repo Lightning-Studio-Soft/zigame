@@ -163,6 +163,41 @@ test "old_lua: of two names of one field in a table the new one is written, and 
     try expectEqual(@as(f32, 4), old.grip(entity).reach);
 }
 
+test "old_lua: a Script's table says an old name beside the fields the script's file declares" {
+    var old: Old = .{};
+    try old.start();
+    defer old.deinit();
+    // As if `Script.enabled` had been called `active` before 1.2.0.
+    const today = core.components.script_meta;
+    var fields = today.fields[0..today.fields.len].*;
+    for (&fields) |*field| if (std.mem.eql(u8, field.name, "enabled")) {
+        field.was = &.{.{ .name = "active", .since = "1.2.0" }};
+    };
+    const registry = &old.harness.registry;
+    const meta = &registry.metas[registry.id_to_index.get(today.type_id).?];
+    meta.fields = &fields;
+    meta.renamed_inside = true;
+
+    try old.harness.write("scripts/tuned.lua", "zigame.fields { speed = { 5 } }\n");
+    _ = try old.run(
+        \\function on_start(self)
+        \\  local one = zigame.world.spawn("One")
+        \\  local function is(enabled) assert(one:get("Script").enabled == enabled) end
+        \\  one:add("Script", { path = "scripts/tuned.lua", active = false, speed = 7 })
+        \\  is(false)
+        \\  one:set("Script", { speed = 8, active = true })
+        \\  is(true)
+        \\  -- Said by both names, today's counts.
+        \\  one:set("Script", { active = true, speed = 9, enabled = false })
+        \\  is(false)
+        \\  -- A name neither the engine nor the file has is still refused.
+        \\  local done, why = pcall(one.set, one, "Script", { actives = true, speed = 1 })
+        \\  assert(not done and why:find("actives", 1, true), why)
+        \\end
+    );
+    try expectEqual(@as(usize, 1), old.harness.runtime.old_names.len);
+}
+
 test "old_lua: a row of a component's table answers to its old names" {
     var old: Old = .{};
     try old.start();

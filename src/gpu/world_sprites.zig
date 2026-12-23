@@ -211,8 +211,8 @@ pub fn appendTilemap(
         .transform = transform,
         .grid_width = grid.width,
         .grid_height = grid.height,
-        .tileset_width = tileset_texture.width,
-        .tileset_height = tileset_texture.height,
+        .tileset_width = tileset_texture.pictureSize()[0],
+        .tileset_height = tileset_texture.pictureSize()[1],
         .columns = columns,
         .tile_size = tile_map.tile_size,
         .cell_size = tile_map.cell_size,
@@ -331,9 +331,11 @@ pub fn buildTilemapEntries(self: *WorldRenderer, inputs: TilemapBuildInputs, ran
     const columns = inputs.columns;
     const bind_group = inputs.bind_group;
     const entity = inputs.entity;
+    // Tiles are counted in the picture's own pixels.
+    const sheet_width, const sheet_height = tileset_texture.pictureSize();
     const uv_scale = [2]f32{
-        tile_map.tile_size[0] / @as(f32, @floatFromInt(tileset_texture.width)),
-        tile_map.tile_size[1] / @as(f32, @floatFromInt(tileset_texture.height)),
+        tile_map.tile_size[0] / @as(f32, @floatFromInt(sheet_width)),
+        tile_map.tile_size[1] / @as(f32, @floatFromInt(sheet_height)),
     };
     const half_extent = [2]f32{ tile_map.cell_size[0] * 0.5, tile_map.cell_size[1] * 0.5 };
     // How many tiles the SHEET actually holds. `assets/tilemap.zig` caps
@@ -342,11 +344,11 @@ pub fn buildTilemapEntries(self: *WorldRenderer, inputs: TilemapBuildInputs, ran
     // cell is dropped (drawn as empty) rather than wrapped into whatever
     // tile the UV happens to land on.
     const sheet_rows: u32 = if (tile_map.tile_size[1] > 0)
-        @intFromFloat(@max(1.0, @floor(@as(f32, @floatFromInt(tileset_texture.height)) / tile_map.tile_size[1])))
+        @intFromFloat(@max(1.0, @floor(@as(f32, @floatFromInt(sheet_height)) / tile_map.tile_size[1])))
     else
         1;
     const sheet_columns: u32 = if (tile_map.tile_size[0] > 0)
-        @intFromFloat(@max(1.0, @floor(@as(f32, @floatFromInt(tileset_texture.width)) / tile_map.tile_size[0])))
+        @intFromFloat(@max(1.0, @floor(@as(f32, @floatFromInt(sheet_width)) / tile_map.tile_size[0])))
     else
         1;
     const sheet_tiles = @min(columns, sheet_columns) *| sheet_rows;

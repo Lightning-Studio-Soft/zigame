@@ -345,6 +345,22 @@ playing), and nothing while stopped — the editor shows the scene as authored.
 a shift unless it is read with the origin (`origin_x/y/z × cell` + the position, as
 `floating_origin.worldOf` does). Keep positions relative to an entity, or read the origin.
 
+**A scene loaded on top** while the game plays (`load_scene` with `additive`, a `swap`) stands
+where its file says, as if it had been there from the start: its root entities come in moved by as
+much as the origin has moved, and a `FloatingOrigin` of its own goes on from where the world's is.
+
+**A save** says what its positions are counted from (`origin` in the file), and a load into a
+running game moves the origin there before anything comes back: what was saved stands where it
+stood, on the same bits. A save from before 1.1.0 doesn't say, and its positions come back as they
+are.
+
+⚠ A game from 1.0.0 goes on as it did until you turn the two on (docs/PROJECT_FORMAT.md →
+"Behaviour"). Without `scenes_follow_origin` a scene comes in at the numbers its file has, as far
+from where it belongs as the origin has moved, and the game moves its root entities back by
+`origin_x/y/z × cell` itself. Without `saves_follow_origin` what was saved comes back as far off as
+the origin has moved between the save and the load, and the game keeps `origin_x/y/z` in variables
+and moves it by the difference. Take that code out of the game when you turn them on.
+
 ## Structures by rule
 
 A **tile set** (`assets/<name>.wfc.json`, named by `Planet.structures` or

@@ -179,7 +179,14 @@ fn decodePicture(
         if (err != error.Stopped) log.err("{s}: {s}", .{ key, picture.explain(bytes, @errorCast(err)) });
         return null;
     };
+    if (tooBig(&out.chain)) |big| log.warn("{s}: {f}", .{ key, big });
     return out;
+}
+
+/// The picture `chain` was halved from, when that was longer than a texture may be.
+fn tooBig(chain: *const mip_chain.Chain) ?mip_chain.TooBig {
+    const whole = chain.whole orelse return null;
+    return .of(whole[0], whole[1]);
 }
 
 /// The chain of one picture, `encoded` as its file has it. With a `role` and a
@@ -210,7 +217,7 @@ fn chainOf(
     }
     const image = try picture.decode(allocator, encoded);
     var chain = try mip_chain.build(allocator, image.rgba, image.width, image.height, encoding, settings.mipmaps);
-    if (settled or !texture_cook.fits(image.width, image.height)) return chain;
+    if (settled or chain.whole != null or !texture_cook.fits(image.width, image.height)) return chain;
     if (source.prepare.textures == .kept) {
         uncooked.* = true;
         return chain;
@@ -369,6 +376,7 @@ fn finishModel(source: Source, key: []const u8, absolute: []const u8, settings: 
                 if (err != error.Stopped) log.warn("{s}: image {d} \"{s}\" is {s}; what wears it is drawn without it", .{ key, index, image.name, picture.explain(encoded, @errorCast(err)) });
                 break;
             };
+            if (tooBig(&slot.*.?)) |big| log.warn("{s}: image {d} \"{s}\": {f}", .{ key, index, image.name, big });
         }
     }
     const layers: []?LayerMaps = decodeLayers(source, store, key, settings, &model, &uncooked) catch &.{};
@@ -442,12 +450,15 @@ const PictureShelf = struct {
             log.warn("{s}: image {d} \"{s}\" is {s}; what wears it is drawn without it", .{ self.key, index, image.name, picture.explain(encoded, err) });
             return null;
         };
+        if (mip_chain.TooBig.of(decoded.width, decoded.height)) |big| log.warn("{s}: image {d} \"{s}\": {f}", .{ self.key, index, image.name, big });
         return .{ .width = decoded.width, .height = decoded.height, .rgba = decoded.rgba };
     }
 };
 
 /// External buffers and images of a `.gltf`, read through the same `Reader`
-/// and `Io` as the file itself.
+/// and `Io` as the file itself. The paths are the ones `gltf.externalPath`
+/// accepted, so it joins and reads: decoding one again would turn
+/// `%252e%252e` into a `..` the check never saw.
 const ReaderResolver = struct {
     dir: []const u8,
     source: Source,
@@ -456,11 +467,9 @@ const ReaderResolver = struct {
         return .{ .ctx = self, .loadFn = load };
     }
 
-    fn load(ctx: *anyopaque, allocator: Allocator, uri: []const u8) anyerror![]u8 {
+    fn load(ctx: *anyopaque, allocator: Allocator, relative: []const u8) anyerror![]u8 {
         const self: *ReaderResolver = @ptrCast(@alignCast(ctx));
-        const decoded = try gltf.percentDecode(allocator, uri);
-        defer allocator.free(decoded);
-        const path = try std.fs.path.join(allocator, &.{ self.dir, decoded });
+        const path = try std.fs.path.join(allocator, &.{ self.dir, relative });
         defer allocator.free(path);
         return self.source.reader.read(self.source.io, allocator, path, gltf.max_file_bytes);
     }

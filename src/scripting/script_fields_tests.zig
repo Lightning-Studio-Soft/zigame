@@ -223,3 +223,52 @@ test "one field past the most a script declares is dropped, and said so" {
     var expected: [64]u8 = undefined;
     try expect(std.mem.indexOf(u8, declaration.problem, try std.fmt.bufPrint(&expected, "at most {d} fields", .{script_fields.max_fields})) != null);
 }
+
+/// The number `entity`'s Script has for what its file declares as `name`.
+fn declaredNumber(harness: *test_support.Harness, entity_name: []const u8, name: []const u8) !f64 {
+    var entities = harness.world.entityIterator();
+    const entity = while (entities.next()) |entity| {
+        if (std.mem.eql(u8, harness.world.getName(entity) orelse "", entity_name)) break entity;
+    } else return error.NoSuchEntity;
+    const script = harness.world.getComponent(entity, core.components.ScriptComponent).?;
+    const declaration = harness.runtime.fields.get(script.getPath()).?;
+    return core.ecs.field_access.readFloat(std.mem.asBytes(script).ptr, declaration.field(name).?);
+}
+
+test "a script sets the fields another script's file declares, and only those" {
+    var harness: test_support.Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    try harness.write("scripts/tuned.lua", "zigame.fields { speed = { 5, min = 0, max = 20 }, height = { 3 } }\n");
+    try harness.write("scripts/other.lua", "zigame.fields { speed = { 2, min = 0, max = 50 }, height = { 7 } }\n");
+    try harness.write("scripts/driver.lua",
+        \\function on_start(self)
+        \\  local one = zigame.world.spawn("One")
+        \\  one:add("Script", { path = "scripts/tuned.lua" })
+        \\  one:set("Script", { speed = 9 })
+        \\  local function refused(wrong, ...)
+        \\    local done, why = pcall(one.set, one, "Script", wrong)
+        \\    assert(not done, "it was taken")
+        \\    for _, word in ipairs({ ... }) do assert(why:find(word, 1, true), why) end
+        \\  end
+        \\  refused({ speed = 21 }, "speed", "20")
+        \\  refused({ speed = "fast" }, "speed")
+        \\  refused({ sped = 9 }, "sped", "scripts/tuned.lua")
+        \\  -- Another file, and a value for it: the rest is what that file says.
+        \\  local two = zigame.world.spawn("Two")
+        \\  two:add("Script", { path = "scripts/tuned.lua", height = 4 })
+        \\  two:set("Script", { speed = 40, path = "scripts/other.lua" })
+        \\  zigame.world.spawn("Three"):add("Script", { path = "scripts/tuned.lua", speed = 1 })
+        \\end
+        \\
+    );
+    _ = try harness.spawnScript("Driver", "scripts/driver.lua");
+    harness.runtime.update(0);
+    try harness.expectNoErrors();
+    try expectEqual(@as(f64, 9), try declaredNumber(&harness, "One", "speed"));
+    try expectEqual(@as(f64, 3), try declaredNumber(&harness, "One", "height"));
+    try expectEqual(@as(f64, 40), try declaredNumber(&harness, "Two", "speed"));
+    try expectEqual(@as(f64, 7), try declaredNumber(&harness, "Two", "height"));
+    try expectEqual(@as(f64, 1), try declaredNumber(&harness, "Three", "speed"));
+    try expectEqual(@as(f64, 3), try declaredNumber(&harness, "Three", "height"));
+}

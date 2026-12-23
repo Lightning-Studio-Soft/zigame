@@ -377,6 +377,20 @@ test "a screenshot the agent took is a thumbnail at its natural size, and a clic
             std.debug.print("@{d}: enlarged {d:.1} px wide, the thumbnail {d:.1}\n", .{ scale, enlarged.w, thumb.w });
             return error.NotEnlarged;
         }
+        // The picture itself is there, not only its place: `screenshotPng`'s colours, a quarter, a
+        // half and three quarters of the way down its diagonal.
+        const pixels = try harness.readback(allocator);
+        defer allocator.free(pixels);
+        for ([_]f32{ 0.25, 0.5, 0.75 }) |part| {
+            const x: usize = @intFromFloat(enlarged.x + enlarged.w * part);
+            const y: usize = @intFromFloat(enlarged.y + enlarged.h * part);
+            const pixel = pixels[(y * harness.width + x) * 4 ..][0..3];
+            for ([_]f32{ 255 * part, 255 * part, 160 }, pixel) |wanted, got| {
+                if (@abs(wanted - @as(f32, @floatFromInt(got))) <= 4) continue;
+                std.debug.print("@{d}: {d:.2} of the way across, the sheet shows {any}\n", .{ scale, part, pixel.* });
+                return error.PictureNotDrawn;
+            }
+        }
         try expectLintClean(&harness, fixture, "picture sheet");
         try writeReview(&harness, if (scale == 1) "viewers-picture-sheet-100.png" else "viewers-picture-sheet-175.png");
         try harness.pressKey(.escape);

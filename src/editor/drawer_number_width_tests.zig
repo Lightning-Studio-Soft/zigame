@@ -139,7 +139,7 @@ const Fixture = struct {
     /// **Every number box in the drawer, measured.** Prints each `clipped`
     /// finding the drawer's own file produced and answers how many there were.
     fn clippedFields(self: *Fixture, what: []const u8, scale: f32) !usize {
-        var result = try self.run.harness.lintUi(&self.run.scene, allocator);
+        var result = try self.run.harness.lintUi(self.run.scene, allocator);
         defer result.dump.deinit();
         defer result.findings.deinit();
         var count: usize = 0;

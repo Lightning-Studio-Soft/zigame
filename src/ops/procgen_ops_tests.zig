@@ -8,6 +8,10 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
+const save_ops = @import("save_ops.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
+const scene_ops = @import("scene_ops.zig");
+const behaviour = @import("../project/behaviour.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 
@@ -510,6 +514,241 @@ test "the floating origin re-centres a playing world on its camera, keeps a fall
     const restored = @import("../procgen/floating_origin.zig").stateOf(&session.world) orelse return error.TestUnexpectedResult;
     try expectEqual(@as(i32, 0), restored.origin[0]);
     try expectEqual(@as(f32, 3000), session.world.getComponent(camera, components.Transform).?.position[0]);
+}
+
+/// Whose game it is, for a row of `project/behaviour.zig`: a new one's, one of 1.0.0 as it is, and
+/// the same with the row turned on.
+const Whose = struct {
+    engine: ?[]const u8 = null,
+    block: ?[]const u8 = null,
+
+    fn tell(self: Whose, session: *Session) !void {
+        if (self.engine) |version| try session.project.setManifestKey(allocator, "engine", version);
+        if (self.block) |said| try session.project.setManifestKey(allocator, behaviour.key, said);
+    }
+};
+
+test "behaviour saves_follow_origin: a game of 1.0.0 comes back as far off as its origin has moved, as it did, and where it was saved once that is on" {
+    for ([_]Whose{
+        .{},
+        .{ .engine = "\"1.0.0\"" },
+        .{ .engine = "\"1.0.0\"", .block = "{\"saves_follow_origin\":true}" },
+    }, [_]bool{ true, false, true }) |whose, follows| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const ops = fixture.ops();
+        const session = fixture.session;
+        try whose.tell(session);
+        const player = try ops.spawn(.{ .name = "Player", .components_json = "{\"Transform\":{\"position\":[0,2,0]},\"Persist\":{\"key\":\"player\"}}" });
+        const rock = try ops.spawn(.{ .name = "Rock", .components_json = "{\"Transform\":{\"position\":[2900,2,0]}}" });
+        var origin_buffer: [64]u8 = undefined;
+        _ = try ops.spawn(.{ .name = "Origin", .components_json = try std.fmt.bufPrint(&origin_buffer, "{{\"FloatingOrigin\":{{\"focus\":{d}}}}}", .{player}) });
+        try ops.setPlayState(.playing);
+        try ops.step(1);
+
+        // Three kilometres out, a hundred metres past the rock: the origin is there now.
+        try walk(session, player, 3000);
+        try expectEqual(@as(f32, 100), pastRock(session, player, rock));
+        try ops.saveGame(.{ .slot = "far" });
+        const saved_at = session.world.getComponent(player, components.Transform).?.position[0];
+        try expect(saved_at < 3000);
+
+        // Back at the start, where the origin is too.
+        try walk(session, player, -3000);
+        try expect(pastRock(session, player, rock) < -2800);
+        try ops.loadGame("far");
+        try expectEqual(if (follows) 100 else saved_at - 2900, pastRock(session, player, rock));
+
+        // And in a game that has only just started.
+        try ops.setPlayState(.stopped);
+        try ops.setPlayState(.playing);
+        try ops.step(1);
+        try ops.loadGame("far");
+        try expectEqual(if (follows) 100 else saved_at - 2900, pastRock(session, player, rock));
+        // Nothing moves again by itself.
+        try ops.step(2);
+        try expectEqual(if (follows) 100 else saved_at - 2900, pastRock(session, player, rock));
+
+        // A load into the stopped game leaves the scene the numbers its file has.
+        try ops.setPlayState(.stopped);
+        try ops.loadGame("far");
+        try expectEqual(@as(f32, 2900), session.world.getComponent(rock, components.Transform).?.position[0]);
+
+        // A save of 1.0.0's own does not say where its origin was: as far off in any game.
+        try forgetOrigin(session, "far");
+        try ops.setPlayState(.stopped);
+        try ops.setPlayState(.playing);
+        try ops.step(1);
+        try ops.loadGame("far");
+        try expectEqual(saved_at - 2900, pastRock(session, player, rock));
+    }
+}
+
+test "a save whose entities cannot be read leaves the world and its origin where they were" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+    const player = try ops.spawn(.{ .name = "Player", .components_json = "{\"Transform\":{\"position\":[0,2,0]},\"Persist\":{\"key\":\"player\"}}" });
+    const rock = try ops.spawn(.{ .name = "Rock", .components_json = "{\"Transform\":{\"position\":[2900,2,0]}}" });
+    var origin_buffer: [64]u8 = undefined;
+    _ = try ops.spawn(.{ .name = "Origin", .components_json = try std.fmt.bufPrint(&origin_buffer, "{{\"FloatingOrigin\":{{\"focus\":{d}}}}}", .{player}) });
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    try walk(session, player, 3000);
+    try ops.saveGame(.{ .slot = "far" });
+    try spoilEntities(session, "far");
+
+    try walk(session, player, -3000);
+    const rock_at = session.world.getComponent(rock, components.Transform).?.position;
+    const origin_at = floating_origin.placeOf(&session.world).?;
+    try std.testing.expectError(error.InvalidJson, ops.loadGame("far"));
+    try expectEqual(rock_at, session.world.getComponent(rock, components.Transform).?.position);
+    try expectEqual(origin_at, floating_origin.placeOf(&session.world).?);
+}
+
+/// The save in `slot`, readable but for its entities.
+fn spoilEntities(session: *Session, slot: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const path = try save_ops.saveFilePath(session, arena.allocator(), try std.fmt.allocPrint(arena.allocator(), "{s}.json", .{slot}));
+    const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, arena.allocator(), .unlimited);
+    var save = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
+    save.object.getPtr("entities").?.* = .{ .string = "gone" };
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = try std.json.Stringify.valueAlloc(arena.allocator(), save, .{}) });
+}
+
+/// The save in `slot` as 1.0.0 wrote one: without the origin it counts from.
+fn forgetOrigin(session: *Session, slot: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const path = try save_ops.saveFilePath(session, arena.allocator(), try std.fmt.allocPrint(arena.allocator(), "{s}.json", .{slot}));
+    const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, arena.allocator(), .unlimited);
+    var save = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
+    try expect(save.object.orderedRemove("origin"));
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = try std.json.Stringify.valueAlloc(arena.allocator(), save, .{}) });
+}
+
+/// Move `player` along x and let the origin follow.
+fn walk(session: *Session, player: api.Entity, metres: f32) !void {
+    session.world.getComponentMut(player, components.Transform).?.position[0] += metres;
+    try session.ops().step(1);
+}
+
+/// How far along x `player` is past `rock`, which nobody saves.
+fn pastRock(session: *Session, player: api.Entity, rock: api.Entity) f32 {
+    const at = session.world.getComponent(player, components.Transform).?.position;
+    return at[0] - session.world.getComponent(rock, components.Transform).?.position[0];
+}
+
+test "behaviour scenes_follow_origin: a scene a game of 1.0.0 loads on top comes in at its file's numbers, as it did, and stands where the file says once that is on" {
+    for ([_]Whose{
+        .{},
+        .{ .engine = "\"1.0.0\"" },
+        .{ .engine = "\"1.0.0\"", .block = "{\"scenes_follow_origin\":true}" },
+    }, [_]bool{ true, false, true }) |whose, follows| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const ops = fixture.ops();
+        const session = fixture.session;
+        try whose.tell(session);
+        try session.project.writeFile("scenes/island.json",
+            \\{"zigame_scene": 1, "entities": [
+            \\  {"id": 0, "name": "Tower", "components": {"Transform": {"position": [3000, 5, 600]}}},
+            \\  {"id": 1, "name": "Flag", "parent": 0, "components": {"Transform": {"position": [0, 8, 0]}}}]}
+        );
+        const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
+        try ops.setComponent(.{ .entity = camera, .component = "Transform", .fields_json = "{\"position\":[3000,2,0]}" });
+        _ = try ops.spawn(.{ .name = "Origin", .components_json = "{\"FloatingOrigin\":{}}" });
+        // The same place, there from the start.
+        const beside = try ops.spawn(.{ .name = "Beside", .components_json = "{\"Transform\":{\"position\":[3000,5,600]}}" });
+        try ops.setPlayState(.playing);
+        try ops.step(1);
+
+        _ = try scene_ops.loadAdditive(session, "scenes/island.json");
+        const tower = session.findEntityByName("Tower") orelse return error.TestUnexpectedResult;
+        const flag = session.findEntityByName("Flag") orelse return error.TestUnexpectedResult;
+        const wanted = if (follows) session.world.getComponent(beside, components.Transform).?.position else math.vec3(3000, 5, 600);
+        const at = session.world.getComponent(tower, components.Transform).?.position;
+        inline for (0..3) |axis| try expectEqual(wanted[axis], at[axis]);
+        // A child is where its parent has it, whatever the origin does.
+        const up = session.world.getComponent(flag, components.Transform).?.position;
+        inline for (0..3) |axis| try expectEqual(math.vec3(0, 8, 0)[axis], up[axis]);
+
+        // The next shift moves both alike: no rounding, no second move.
+        const camera_at = session.world.getComponentMut(camera, components.Transform).?;
+        camera_at.position[2] += 2000;
+        try ops.step(1);
+        if (!follows) continue;
+        const later = session.world.getComponent(tower, components.Transform).?.position;
+        const beside_later = session.world.getComponent(beside, components.Transform).?.position;
+        inline for (0..3) |axis| try expectEqual(beside_later[axis], later[axis]);
+        try expect(later[2] != at[2]);
+    }
+}
+
+/// Load a level on top whose one thing, called `name` and with `more` on it, is at 40 m along x in
+/// its file. Answers where it stands now.
+fn openLevel(session: *Session, name: []const u8, more: []const u8) !f32 {
+    var path_buffer: [64]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, "scenes/{s}.json", .{name});
+    var buffer: [256]u8 = undefined;
+    try session.project.writeFile(path, try std.fmt.bufPrint(&buffer, "{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 0, \"name\": \"{s}\", \"components\": {{\"Transform\": {{\"position\": [40, 5, 0]}}{s}}}}}]}}", .{ name, more }));
+    _ = try scene_ops.loadAdditive(session, path);
+    return placeOf(session, name);
+}
+
+/// Where the entity called `name` is along x.
+fn placeOf(session: *Session, name: []const u8) !f32 {
+    const entity = session.findEntityByName(name) orelse return error.TestUnexpectedResult;
+    return session.world.getComponent(entity, components.Transform).?.position[0];
+}
+
+test "a level beside a scene that starts far out has its file's numbers, and one opened far on stands with it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+    const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
+    _ = try ops.spawn(.{ .name = "Origin", .components_json = "{\"FloatingOrigin\":{\"origin_x\":11718}}" });
+    // In the stopped game: a save writes these numbers into the level's file.
+    try expectEqual(@as(f32, 40), try openLevel(session, "Listed", ""));
+
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    try walk(session, camera, 3000);
+    const listed = try placeOf(session, "Listed");
+    try expectEqual(@as(f32, 40 - 3072), listed);
+    try expectEqual(listed, try openLevel(session, "Later", ""));
+
+    // A snapshot from out there is where the next run starts, and not where the files are.
+    try ops.snapshot(.{ .name = "far" });
+    try ops.setPlayState(.stopped);
+    try ops.loadSnapshot("far");
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    try expectEqual(listed, try placeOf(session, "Listed"));
+    try expectEqual(listed, try openLevel(session, "Last", ""));
+}
+
+test "levels that each have an origin of their own, one after the other, stand where their files say" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+    const own = ",\"FloatingOrigin\":{}";
+    const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
+    try ops.setPlayState(.playing);
+    try expectEqual(@as(f32, 40), try openLevel(session, "First", own));
+    try walk(session, camera, 3000);
+    try expectEqual(@as(f32, 40 - 3072), try placeOf(session, "First"));
+    try expectEqual(@as(f32, 40 - 3072), try openLevel(session, "Second", own));
+    // The first goes, and the second's own is the world's: it is where the first one's was.
+    try scene_ops.unload(session, "scenes/First.json");
+    try walk(session, camera, 3000);
+    const second = try placeOf(session, "Second");
+    try expect(second < 40 - 5000);
+    try expectEqual(second, try openLevel(session, "Third", own));
 }
 
 test "a planet 6 km out is walked near zero: its chunks and its static bodies follow the shift" {

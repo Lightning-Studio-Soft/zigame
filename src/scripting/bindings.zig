@@ -612,6 +612,49 @@ pub fn raise(lua: *Lua, comptime fmt: []const u8, args: anytype) noreturn {
     lua.raiseErrorStr("%s", .{text.ptr});
 }
 
+/// **What the engine holds, handed to Lua without losing it.** A Lua error
+/// (no memory left, most of all) leaves a binding by jumping over its
+/// `defer`s, so memory such a `defer` was to give back is lost each time. `from`
+/// calls `push` with `context` in a protected call of its own; the caller then
+/// frees what it holds, whatever happened, and answers with `results`:
+///
+///     const handover = Handover.from(lua, &units, pushUnits);
+///     self.allocator.free(units);
+///     return handover.results(lua);
+///
+/// A binding that needs no Lua while it holds memory leaves the work to a
+/// function that returns its error instead (`destroyTree`, `seenRaycast`).
+/// `lost_memory_tests.zig` fails for a `defer` in a function that has `lua`.
+pub const Handover = struct {
+    /// How high the stack stood before the call.
+    before: i32,
+    failed: bool,
+
+    /// `push` leaves its results on the stack and answers how many, as any
+    /// function of Lua's does; it may raise. `context` is a pointer.
+    pub fn from(lua: *Lua, context: anytype, comptime push: fn (*Lua, @TypeOf(context)) i32) Handover {
+        const inner = struct {
+            fn call(state: *Lua) i32 {
+                const given = state.toPointer(1) orelse return 0;
+                state.setTop(0);
+                return push(state, @ptrCast(@alignCast(@constCast(given))));
+            }
+        };
+        const before = lua.getTop();
+        lua.pushFunction(zlua.wrap(inner.call));
+        lua.pushLightUserdata(@ptrCast(context));
+        lua.protectedCall(.{ .args = 1, .results = zlua.mult_return }) catch return .{ .before = before, .failed = true };
+        return .{ .before = before, .failed = false };
+    }
+
+    /// What the binding returns. Raises the error `push` raised, so nothing of
+    /// the engine's may be held here.
+    pub fn results(self: Handover, lua: *Lua) i32 {
+        if (self.failed) lua.raiseError();
+        return lua.getTop() - self.before;
+    }
+};
+
 fn readOnlyError(lua: *Lua) i32 {
     raise(lua, "the zigame API is read-only", .{});
 }
@@ -844,7 +887,9 @@ fn entitySet(lua: *Lua) i32 {
         raise(lua, "entity {d} has no {s} (add it first)", .{ entity, meta.name });
     var staging: Staging = undefined;
     const bytes = staging.take(lua, meta, stored);
-    applyComponentTable(lua, meta, bytes, 3);
+    if (isScript(meta)) {
+        applyScriptTable(self, lua, meta, bytes, 3, .where_they_are);
+    } else applyComponentTable(lua, meta, bytes, 3);
     commitComponent(self, lua, entity, meta, bytes);
     return 0;
 }
@@ -863,16 +908,9 @@ fn entityAdd(lua: *Lua) i32 {
     const bytes = staging.take(lua, meta, stored);
     if (!lua.isNoneOrNil(3)) {
         lua.checkType(3, .table);
-        applyComponentTable(lua, meta, bytes, 3);
-        // A new `Script` starts at what its file declares, as one loaded from
-        // a scene does (`registry.applyDynamicDefaults`): its declared fields
-        // are not in `meta`, so the table above could not have set them.
-        if (fresh and meta.type_id == core.components.script_meta.type_id) {
-            if (meta.field("path")) |path_field| {
-                const path = field_access.readString(bytes, path_field);
-                self.fields.applyDefaults(path, bytes[script_fields.valuesOffset()..][0..script_fields.values_capacity]);
-            }
-        }
+        if (isScript(meta)) {
+            applyScriptTable(self, lua, meta, bytes, 3, if (fresh) .at_the_defaults else .where_they_are);
+        } else applyComponentTable(lua, meta, bytes, 3);
         commitComponent(self, lua, entity, meta, bytes);
     }
     pushComponentTable(self, lua, meta, bytes);
@@ -1005,15 +1043,18 @@ fn entityDestroyTree(lua: *Lua) i32 {
         lua.pushInteger(0);
         return 1;
     }
+    lua.pushInteger(destroyTree(self, root) catch raise(lua, "out of memory", .{}));
+    return 1;
+}
+
+/// Removes `root` and all below it, children first; how many there were.
+fn destroyTree(self: *ScriptRuntime, root: Entity) error{OutOfMemory}!i64 {
     var to_destroy: std.ArrayList(Entity) = .empty;
     defer to_destroy.deinit(self.allocator);
-    to_destroy.append(self.allocator, root) catch raise(lua, "out of memory", .{});
+    try to_destroy.append(self.allocator, root);
     var idx: usize = 0;
     while (idx < to_destroy.items.len) : (idx += 1) {
-        const curr = to_destroy.items[idx];
-        for (self.world.getChildren(curr) orelse &.{}) |child| {
-            to_destroy.append(self.allocator, child) catch raise(lua, "out of memory", .{});
-        }
+        try to_destroy.appendSlice(self.allocator, self.world.getChildren(to_destroy.items[idx]) orelse &.{});
     }
     var count: i64 = 0;
     var rev: usize = to_destroy.items.len;
@@ -1024,8 +1065,7 @@ fn entityDestroyTree(lua: *Lua) i32 {
             count += 1;
         }
     }
-    lua.pushInteger(count);
-    return 1;
+    return count;
 }
 
 // ─── Transform shortcuts ────────────────────────────────────────────────────
@@ -1265,10 +1305,7 @@ fn applyComponentTable(lua: *Lua, meta: *const ComponentMeta, ptr: [*]u8, table_
     const table = lua.absIndex(table_index);
     lua.pushNil();
     while (lua.next(table)) {
-        if (lua.typeOf(-2) != .string) {
-            raise(lua, "{s}: field names must be strings", .{meta.name});
-        }
-        const key = lua.toString(-2) catch unreachable;
+        const key = fieldName(lua, meta);
         const descriptor = fieldNamed(lua, meta, key) orelse {
             if (meta.rowTable(key) != null) {
                 if (std.mem.eql(u8, meta.name, "AnimationLayers")) {
@@ -1281,9 +1318,65 @@ fn applyComponentTable(lua: *Lua, meta: *const ComponentMeta, ptr: [*]u8, table_
             }
             raise(lua, "{s} has no field \"{s}\"", .{ meta.name, key });
         };
-        if (!old_name.isSaidAnew(Keys{ .lua = lua, .table = table }, key, descriptor.name, descriptor.was)) applyField(lua, meta, descriptor, ptr, lua.getTop());
+        if (!saidAnew(lua, table, key, descriptor)) applyField(lua, meta, descriptor, ptr, lua.getTop());
         lua.pop(1);
     }
+}
+
+/// The key of a table being walked (`lua.next`), which names a field of `meta`.
+fn fieldName(lua: *Lua, meta: *const ComponentMeta) []const u8 {
+    if (lua.typeOf(-2) != .string) raise(lua, "{s}: field names must be strings", .{meta.name});
+    return lua.toString(-2) catch unreachable;
+}
+
+fn isScript(meta: *const ComponentMeta) bool {
+    return meta.type_id == core.components.script_meta.type_id;
+}
+
+/// **A `Script`'s table**: its own fields (`path`, `enabled`), then the ones
+/// its file declares (`zigame.fields`), in the two passes a scene file's take
+/// (`serialization.applyComponentJsonRegistryDiag`), since the path decides
+/// what is declared. `at_the_defaults` starts every declared field at what the
+/// file says, as a new `Script` does; so does a table that names another file
+/// and values for it.
+fn applyScriptTable(self: *ScriptRuntime, lua: *Lua, meta: *const ComponentMeta, ptr: [*]u8, table_index: i32, start: enum { where_they_are, at_the_defaults }) void {
+    const table = lua.absIndex(table_index);
+    const path_field = meta.field("path").?;
+    var old_path: [@sizeOf(@FieldType(core.components.ScriptComponent, "path"))]u8 = undefined;
+    const old = std.mem.print(&old_path, "{s}", .{field_access.readString(ptr, path_field)}) catch "";
+
+    var declared = false;
+    lua.pushNil();
+    while (lua.next(table)) {
+        const key = fieldName(lua, meta);
+        if (fieldNamed(lua, meta, key)) |descriptor| {
+            if (!saidAnew(lua, table, key, descriptor)) applyField(lua, meta, descriptor, ptr, lua.getTop());
+        } else declared = true;
+        lua.pop(1);
+    }
+
+    const path = field_access.readString(ptr, path_field);
+    if (start == .at_the_defaults or (declared and !std.mem.eql(u8, old, path))) {
+        self.fields.applyDefaults(path, ptr[script_fields.valuesOffset()..][0..script_fields.values_capacity]);
+    }
+    if (!declared) return;
+    const declaration = self.fields.get(path);
+    lua.pushNil();
+    while (lua.next(table)) {
+        const key = fieldName(lua, meta);
+        if (meta.field(key) == null) {
+            const descriptor = (if (declaration) |it| it.field(key) else null) orelse
+                raise(lua, "{s} has no field \"{s}\" (it is not among the zigame.fields of {s})", .{ meta.name, key, path });
+            applyField(lua, meta, descriptor, ptr, lua.getTop());
+        }
+        lua.pop(1);
+    }
+}
+
+/// Whether `key`, which the script's `table` says, is an old name of a field
+/// the table says by a newer one too: that one counts.
+fn saidAnew(lua: *Lua, table: i32, key: []const u8, descriptor: *const FieldDescriptor) bool {
+    return old_name.isSaidAnew(Keys{ .lua = lua, .table = table }, key, descriptor.name, descriptor.was);
 }
 
 /// The names a script's table says, for `old_name.isSaidAnew`.
@@ -1715,14 +1808,37 @@ fn luaWorldFindInRadius(lua: *Lua) i32 {
         lua.newTable();
         return 1;
     }
-    const r2 = radius * radius;
     const filter_str: ?[]const u8 = if (lua.isNoneOrNil(filter_idx)) null else lua.checkString(filter_idx);
     const filter_meta: ?*const ComponentMeta = if (filter_str) |s| old_lua.hearing(lua, core.ecs.ComponentRegistry.getMetaByName, .{ self.registry, s }) else null;
 
-    const Found = struct { entity: Entity, dist2: f32 };
-    var found: std.ArrayList(Found) = .empty;
-    defer found.deinit(self.allocator);
+    var found: Found = .{ .runtime = self, .near = .empty };
+    const searched = findInRadius(self, center, radius * radius, filter_str, filter_meta, &found.near);
+    const handover = Handover.from(lua, &found, pushFound);
+    found.near.deinit(self.allocator);
+    searched catch raise(lua, "out of memory", .{});
+    return handover.results(lua);
+}
 
+/// `luaWorldFindInRadius`'s answer until it is Lua's.
+const Found = struct {
+    runtime: *ScriptRuntime,
+    near: std.ArrayList(Near),
+
+    /// An entity and its squared distance.
+    const Near = struct { entity: Entity, dist2: f32 };
+};
+
+fn pushFound(lua: *Lua, found: *const Found) i32 {
+    lua.createTable(@intCast(found.near.items.len), 0);
+    for (found.near.items, 1..) |item, idx| {
+        pushEntityHandle(found.runtime, lua, item.entity);
+        lua.setIndexRaw(-2, @intCast(idx));
+    }
+    return 1;
+}
+
+/// The entities within the root of `r2` of `center`, the nearest first.
+fn findInRadius(self: *ScriptRuntime, center: core.math.Vec, r2: f32, filter_str: ?[]const u8, filter_meta: ?*const ComponentMeta, found: *std.ArrayList(Found.Near)) error{OutOfMemory}!void {
     var iter = self.world.entityIterator();
     while (iter.next()) |entity| {
         if (self.world.getComponent(entity, core.Transform) == null and self.world.getParent(entity) == null) continue;
@@ -1739,23 +1855,14 @@ fn luaWorldFindInRadius(lua: *Lua) i32 {
         const dy = pos[1] - center[1];
         const dz = pos[2] - center[2];
         const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 <= r2) {
-            found.append(self.allocator, .{ .entity = entity, .dist2 = d2 }) catch raise(lua, "out of memory", .{});
-        }
+        if (d2 <= r2) try found.append(self.allocator, .{ .entity = entity, .dist2 = d2 });
     }
-    std.mem.sort(Found, found.items, {}, struct {
-        fn less(_: void, a: Found, b: Found) bool {
+    std.mem.sort(Found.Near, found.items, {}, struct {
+        fn less(_: void, a: Found.Near, b: Found.Near) bool {
             if (a.dist2 != b.dist2) return a.dist2 < b.dist2;
             return a.entity < b.entity;
         }
     }.less);
-
-    lua.createTable(@intCast(found.items.len), 0);
-    for (found.items, 1..) |item, idx| {
-        pushEntityHandle(self, lua, item.entity);
-        lua.setIndexRaw(-2, @intCast(idx));
-    }
-    return 1;
 }
 
 /// `zigame.world.spawn_prefab(path [, pos [, name]])` -> root entity handle or nil.
@@ -1788,13 +1895,13 @@ fn luaWorldSpawnPrefab(lua: *Lua) i32 {
 fn luaRequire(lua: *Lua) i32 {
     const self = ScriptRuntime.fromState(lua);
     const raw_name = lua.checkString(1);
-    if (raw_name.len == 0 or raw_name.len > 120) {
+    if (raw_name.len == 0 or raw_name.len > runtime_mod.max_module_name) {
         raise(lua, "zigame.require: invalid module path \"{s}\"", .{raw_name});
     }
     // Resolve candidate paths (`path`, `path.lua`, `scripts/path.lua`) inside
     // project root. `readScript` reads only `.lua` files, and none through a
     // symbolic link (docs/SCRIPTING.md -> "The sandbox").
-    var cand_bufs: [2][144]u8 = undefined;
+    var cand_bufs: [2][runtime_mod.max_module_path]u8 = undefined;
     var candidates: [3][]const u8 = undefined;
     var candidate_count: usize = 0;
     candidates[candidate_count] = raw_name;
@@ -1809,17 +1916,23 @@ fn luaRequire(lua: *Lua) i32 {
             candidate_count += 1;
         } else |_| {}
     }
-    var resolved_buf: [144]u8 = undefined;
+    pushRefOn(lua, self.modules_ref);
+    const modules_idx = lua.getTop();
+    var resolved_buf: [runtime_mod.max_module_path]u8 = undefined;
     var resolved_len: usize = 0;
     var source: ?[]u8 = null;
     var through_link = false;
     for (candidates[0..candidate_count]) |candidate| {
+        // Lua's own copy of the name comes first: making it can raise, and a
+        // file read before it would be lost.
+        _ = lua.pushString(candidate);
         if (self.readScript(candidate)) |bytes| {
             source = bytes;
             @memcpy(resolved_buf[0..candidate.len], candidate);
             resolved_len = candidate.len;
             break;
         } else |err| {
+            lua.pop(1);
             if (err == error.ScriptThroughSymlink) through_link = true;
         }
     }
@@ -1829,10 +1942,7 @@ fn luaRequire(lua: *Lua) i32 {
         raise(lua, "zigame.require: module \"{s}\" not found", .{raw_name});
     const key = resolved_buf[0..resolved_len];
 
-    // Cache hit?
-    pushRefOn(lua, self.modules_ref);
-    const modules_idx = lua.getTop();
-    _ = lua.pushString(key);
+    // Cache hit? The name is on the stack.
     const cached_type = lua.getTableRaw(modules_idx);
     if (cached_type != .nil) {
         self.allocator.free(bytes);
@@ -1852,9 +1962,6 @@ fn luaRequire(lua: *Lua) i32 {
         self.allocator.free(bytes);
         raise(lua, "zigame.require: nesting limit exceeded loading \"{s}\"", .{key});
     }
-    @memcpy(self.require_stack[self.require_depth][0..key.len], key);
-    self.require_lens[self.require_depth] = @intCast(key.len);
-    self.require_depth += 1;
 
     var chunk_buf: [160]u8 = undefined;
     const chunk_name: [:0]const u8 = std.mem.printSentinel(&chunk_buf, "@{s}", .{key}, 0) catch "@module";
@@ -1863,10 +1970,7 @@ fn luaRequire(lua: *Lua) i32 {
         break :blk true;
     };
     self.allocator.free(bytes);
-    if (!load_ok) {
-        self.require_depth -= 1;
-        lua.raiseError();
-    }
+    if (!load_ok) lua.raiseError();
 
     // Give the module a fresh environment inheriting `self.base_ref`.
     lua.newTable();
@@ -1874,6 +1978,12 @@ fn luaRequire(lua: *Lua) i32 {
     lua.setMetatable(-2);
     _ = lua.setUpvalue(-2, 1) catch {};
 
+    // Being loaded, from here to the end of its run and no further: an error
+    // above would leave it on the list, and every later `require` of it would
+    // be told of a circle.
+    @memcpy(self.require_stack[self.require_depth][0..key.len], key);
+    self.require_lens[self.require_depth] = @intCast(key.len);
+    self.require_depth += 1;
     lua.protectedCall(.{ .args = 0, .results = 1 }) catch {
         self.require_depth -= 1;
         lua.raiseError();
@@ -3390,11 +3500,6 @@ fn otherPlayer(world: *const core.ecs.World, entity: Entity, attacker: u8) bool 
     return owner != 0 and owner != attacker;
 }
 
-/// The players as `slot`'s person saw them (`lag_comp.viewOf`).
-fn seenPoses(self: *ScriptRuntime, lua: *Lua, slot: u8, poses: *std.ArrayList(lag_comp.Pose)) void {
-    _ = lag_comp.viewOf(self.allocator, self.lag_comp, self.world, slot, poses) catch raise(lua, "out of memory", .{});
-}
-
 fn toArray(vector: core.math.Vec) [3]f32 {
     return .{ vector[0], vector[1], vector[2] };
 }
@@ -3402,7 +3507,7 @@ fn toArray(vector: core.math.Vec) [3]f32 {
 /// **A ray as `slot`'s person saw it**: the world in the present, the other
 /// players where that client drew them (the host's pose history, rewound by
 /// the frame's view lag); the nearest wins.
-fn seenRaycast(self: *ScriptRuntime, lua: *Lua, world: *PhysicsWorld, slot: u8, origin: core.math.Vec, direction: core.math.Vec, max_distance: f32, filter: physics_mod.QueryFilter) ?physics_mod.RaycastHit {
+fn seenRaycast(self: *ScriptRuntime, world: *PhysicsWorld, slot: u8, origin: core.math.Vec, direction: core.math.Vec, max_distance: f32, filter: physics_mod.QueryFilter) error{OutOfMemory}!?physics_mod.RaycastHit {
     var hits: [64]physics_mod.RaycastHit = undefined;
     const count = world.raycastAll(origin, direction, max_distance, filter, &hits);
     var best: ?physics_mod.RaycastHit = null;
@@ -3413,7 +3518,7 @@ fn seenRaycast(self: *ScriptRuntime, lua: *Lua, world: *PhysicsWorld, slot: u8, 
     }
     var poses: std.ArrayList(lag_comp.Pose) = .empty;
     defer poses.deinit(self.allocator);
-    seenPoses(self, lua, slot, &poses);
+    _ = try lag_comp.viewOf(self.allocator, self.lag_comp, self.world, slot, &poses);
     const accept = SeenFilter{ .world = self.world, .filter = filter, .matrix = world.layerMatrix(), .attacker = slot };
     if (lag_comp.raycast(poses.items, toArray(origin), toArray(direction), max_distance, accept)) |past| {
         if (best == null or past.distance < best.?.distance) best = .{
@@ -3424,6 +3529,29 @@ fn seenRaycast(self: *ScriptRuntime, lua: *Lua, world: *PhysicsWorld, slot: u8, 
         };
     }
     return best;
+}
+
+/// `entities[0..found]`, the players among them, as `slot`'s person saw it:
+/// the other players where that client drew them, the rest now. How many stay.
+fn seenOverlap(self: *ScriptRuntime, world: *PhysicsWorld, slot: u8, center: core.math.Vec, radius: f32, filter: physics_mod.QueryFilter, entities: []Entity, found: usize) error{OutOfMemory}!usize {
+    var count: usize = 0;
+    for (entities[0..found]) |entity| {
+        if (otherPlayer(self.world, entity, slot)) continue;
+        entities[count] = entity;
+        count += 1;
+    }
+    var poses: std.ArrayList(lag_comp.Pose) = .empty;
+    defer poses.deinit(self.allocator);
+    _ = try lag_comp.viewOf(self.allocator, self.lag_comp, self.world, slot, &poses);
+    const accept = SeenFilter{ .world = self.world, .filter = filter, .matrix = world.layerMatrix(), .attacker = slot };
+    for (poses.items) |pose| {
+        if (count >= entities.len) break;
+        if (!accept.take(pose) or !lag_comp.sphereOverlaps(pose, toArray(center), radius)) continue;
+        if (std.mem.indexOfScalar(Entity, entities[0..count], pose.entity) != null) continue;
+        entities[count] = pose.entity;
+        count += 1;
+    }
+    return count;
 }
 
 fn luaPhysicsApplyForce(lua: *Lua) i32 {
@@ -3549,7 +3677,7 @@ fn luaPhysicsRaycast(lua: *Lua) i32 {
         return 1;
     }
     const found = if (seen) |slot|
-        seenRaycast(self, lua, world, slot, origin, direction, max_distance, filter)
+        seenRaycast(self, world, slot, origin, direction, max_distance, filter) catch raise(lua, "out of memory", .{})
     else
         world.raycastFiltered(origin, direction, max_distance, filter);
     const hit = found orelse {
@@ -3621,25 +3749,7 @@ fn luaPhysicsOverlapSphere(lua: *Lua) i32 {
             lua.createTable(0, 0);
             return 1;
         }
-        // The other players where `slot`'s person saw them, the rest now.
-        var kept: usize = 0;
-        for (entities[0..count]) |entity| {
-            if (otherPlayer(self.world, entity, slot)) continue;
-            entities[kept] = entity;
-            kept += 1;
-        }
-        count = kept;
-        var poses: std.ArrayList(lag_comp.Pose) = .empty;
-        defer poses.deinit(self.allocator);
-        seenPoses(self, lua, slot, &poses);
-        const accept = SeenFilter{ .world = self.world, .filter = filter, .matrix = world.layerMatrix(), .attacker = slot };
-        for (poses.items) |pose| {
-            if (count >= entities.len) break;
-            if (!accept.take(pose) or !lag_comp.sphereOverlaps(pose, toArray(center), radius)) continue;
-            if (std.mem.indexOfScalar(Entity, entities[0..count], pose.entity) != null) continue;
-            entities[count] = pose.entity;
-            count += 1;
-        }
+        count = seenOverlap(self, world, slot, center, radius, filter, &entities, count) catch raise(lua, "out of memory", .{});
     }
     lua.createTable(@intCast(count), 0);
     for (entities[0..count], 1..) |entity, index| {
@@ -4666,20 +4776,30 @@ fn crowdQueryMax(lua: *Lua, index: i32) u32 {
 }
 
 fn pushCrowdUnits(self: *ScriptRuntime, lua: *Lua, sim: *const CrowdSim, shape: core.crowd.Shape, max: u32) i32 {
-    const wanted = @min(max, crowd_query_cap);
-    const rows = self.allocator.alloc(u32, wanted) catch raise(lua, "out of memory", .{});
-    defer self.allocator.free(rows);
-    const written = core.crowd.queries.collect(sim, shape, rows, null);
     // Every unit copied out before the first table: each table is an
     // allocation, which may run a `__gc` finalizer that syncs the crowds and
     // frees `sim`.
-    const units = self.allocator.alloc(core.crowd.units.Row, written) catch raise(lua, "out of memory", .{});
-    defer self.allocator.free(units);
+    const units = crowdUnits(self.allocator, sim, shape, max) catch raise(lua, "out of memory", .{});
+    const handover = Handover.from(lua, &units, pushCrowdRows);
+    self.allocator.free(units);
+    return handover.results(lua);
+}
+
+/// The units in `shape`, at most `max` of them; the caller's to free.
+fn crowdUnits(allocator: std.mem.Allocator, sim: *const CrowdSim, shape: core.crowd.Shape, max: u32) error{OutOfMemory}![]core.crowd.units.Row {
+    const rows = try allocator.alloc(u32, @min(max, crowd_query_cap));
+    defer allocator.free(rows);
+    const written = core.crowd.queries.collect(sim, shape, rows, null);
+    const units = try allocator.alloc(core.crowd.units.Row, written);
     for (rows[0..written], units) |row, *unit| unit.* = sim.units.row(row);
-    lua.createTable(@intCast(written), 0);
-    for (units, 0..) |unit, index| {
+    return units;
+}
+
+fn pushCrowdRows(lua: *Lua, units: *const []core.crowd.units.Row) i32 {
+    lua.createTable(@intCast(units.len), 0);
+    for (units.*, 1..) |unit, index| {
         pushCrowdRow(lua, unit);
-        lua.setIndexRaw(-2, @intCast(index + 1));
+        lua.setIndexRaw(-2, @intCast(index));
     }
     return 1;
 }
@@ -6623,10 +6743,15 @@ fn luaNavFindPath(lua: *Lua) i32 {
         lua.pushNil();
         return 1;
     };
-    defer self.allocator.free(waypoints);
+    const handover = Handover.from(lua, &waypoints, pushWaypoints);
+    self.allocator.free(waypoints);
+    return handover.results(lua);
+}
+
+fn pushWaypoints(lua: *Lua, waypoints: *const []core.math.Vec) i32 {
     lua.createTable(@intCast(waypoints.len), 0);
-    for (waypoints, 1..) |wp, idx| {
-        pushVec3(lua, wp);
+    for (waypoints.*, 1..) |waypoint, idx| {
+        pushVec3(lua, waypoint);
         lua.setIndexRaw(-2, @intCast(idx));
     }
     return 1;
