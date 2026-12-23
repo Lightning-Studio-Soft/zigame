@@ -506,6 +506,8 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     defer clock.deinit();
     var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer renderer.deinit();
+    // Two pictures of one film: a picture asked for alone draws every map anew.
+    renderer.film = true;
     var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 5, 1 }, .{ 0, 0, 0, 1 });
     clock.beginFrame();
     const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null);
@@ -538,4 +540,45 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     clock.finish();
     const still = clock.latest() orelse return error.NoPassTimes;
     try std.testing.expectEqual(0, still.owners().len);
+}
+
+test "gpu passes: rows that are all written at once need no pass, and a changed one has its own" {
+    const device = try headless.sharedDevice();
+    if (!canTime(device)) return error.SkipZigTest;
+    const components = @import("../components/mod.zig");
+    const Transform = @import("../math/transform.zig").Transform;
+    var world = @import("../ecs/world.zig").World.init(allocator);
+    defer world.deinit();
+    const sun = try world.createEntity();
+    try world.setComponent(sun, Transform, Transform.ident);
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional });
+    var mesh = components.MeshRenderer{};
+    mesh.setMesh("cube");
+    var last = sun;
+    for (0..8) |index| {
+        last = try world.createEntity();
+        try world.setComponent(last, Transform, Transform.ident.translate(.{ @as(f32, @floatFromInt(index)) - 4, 0, -6, 0 }));
+        try world.setComponent(last, components.MeshRenderer, mesh);
+    }
+
+    const clock = try passes.PassTimers.init(allocator, device.device, device.queue) orelse return error.NoTimers;
+    defer clock.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.film = true;
+    var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 5, 1 }, .{ 0, 0, 0, 1 });
+    // Metal gives a pass that does nothing no time, and its frame none either.
+    for ([_]bool{ false, true }) |changed| {
+        if (changed) try world.setComponent(last, Transform, Transform.ident.translate(.{ 3, 1, -6, 0 }));
+        clock.beginFrame();
+        const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null);
+        allocator.free(pixels);
+        clock.endFrame();
+        clock.finish();
+        const frame = clock.latest() orelse return error.NoPassTimes;
+        try std.testing.expect(frame.span_ns != null);
+        var brought: u32 = 0;
+        for (frame.slice()) |*pass| brought += @intFromBool(std.mem.eql(u8, pass.name.slice(), "kept_rows"));
+        try std.testing.expectEqual(@intFromBool(changed), brought);
+    }
 }
