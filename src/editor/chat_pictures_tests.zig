@@ -123,6 +123,7 @@ test "chat_pictures: fifteen steps and screenshots read as one card and one stri
     for (scales) |scale| for ([_]u32{ 1000, 520 }) |width| {
         var harness = try harness_mod.openShared(allocator, scaled(width, scale), scaled(1500, scale));
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();
@@ -154,6 +155,7 @@ test "chat_pictures: one result with several pictures lays them side by side, ea
     for ([_]usize{ 2, 3, 4, 7 }, [_]f32{ 1.75, 1, 1, 1.75 }) |count, scale| {
         var harness = try harness_mod.openShared(allocator, scaled(760, scale), scaled(900, scale));
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();
@@ -189,6 +191,7 @@ test "chat_pictures: a click enlarges a picture of a strip, and the arrow keys a
     for (scales) |scale| {
         var harness = try harness_mod.openShared(allocator, 760, 900);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();
@@ -237,6 +240,7 @@ test "chat_pictures: a reply's own pictures stand side by side, and open from th
     for (scales) |scale| {
         var harness = try harness_mod.openShared(allocator, 760, 900);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         const fixture = try Fixture.create();
         defer fixture.destroy();

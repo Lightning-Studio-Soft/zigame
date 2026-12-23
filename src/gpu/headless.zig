@@ -267,7 +267,7 @@ pub const CensusGuard = struct {
     /// work that just ran, because whoever reads the failure did not write it.
     ///
     /// A PASS prints its numbers too (`"… 4 textures, 6 views, 12 buffers,
-    /// flat"`), the way `chrome_tests`' fifty-cycle test does: "flat" with the
+    /// flat"`), the way `chrome_tests`' cycles of the harness do: "flat" with the
     /// counts beside it is evidence, "flat" on its own is a claim.
     pub fn expectFlat(self: CensusGuard, what: []const u8) !void {
         const after = census(self.instance);

@@ -11,7 +11,6 @@ const ChatPane = chat_pane.ChatPane;
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 const mcp = struct {
     const Server = @import("../mcp/server.zig").Server;
@@ -276,6 +275,7 @@ test "the setup card says, per CLI, how it asks for approval" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 560, 900);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         var fixture = try Fixture.init(&.{}, null);
         defer fixture.deinit();
@@ -300,6 +300,7 @@ test "Codex's reasoning is a collapsed thinking card and its plan one checklist 
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 560, 900);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         var fixture = try Fixture.init(&.{.codex}, .codex);
         defer fixture.deinit();
@@ -348,7 +349,7 @@ test "Codex's reasoning is a collapsed thinking card and its plan one checklist 
 
 /// The last frame the harness drew, as `.zig-cache/ui-review/<name>`.
 fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
     try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}", .{name}));
@@ -357,6 +358,7 @@ fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
 test "a plan still in progress shows how much is left" {
     var harness = try harness_mod.openShared(allocator, 560, 900);
     defer harness.deinit();
+    harness.drawn = true;
     var fixture = try Fixture.init(&.{.codex}, .codex);
     defer fixture.deinit();
     // The capture up to the plan's first line: nothing is done yet.

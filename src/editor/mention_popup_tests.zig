@@ -154,6 +154,8 @@ test "the popup's frames give the shared device back" {
 fn popupCycle(font_size: u16) !void {
     var harness = try harness_mod.openShared(std.testing.allocator, 400, 300);
     defer harness.deinit();
+    harness.drawn = true;
     var body: Popup = .{ .derived = true, .font_size = font_size };
     try harness.settle(&body, 3);
+    try std.testing.expect(harness.picture == .whole);
 }

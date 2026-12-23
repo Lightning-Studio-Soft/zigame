@@ -18,7 +18,6 @@ const permissions = @import("../project/permissions.zig");
 const slash_commands = @import("slash_commands.zig");
 const picker = @import("chat_model_picker.zig");
 const dvui = @import("dvui");
-const headless = @import("../gpu/headless.zig");
 const driver_chat = @import("driver_chat.zig");
 
 const ChatPane = chat_pane.ChatPane;
@@ -373,7 +372,7 @@ fn pillLook(harness: *harness_mod.Harness) !PillLook {
     const win = harness.window();
     const pill = win.tags.get(chat_pane.model_pill_tag) orelse return error.NoPill;
     const messages = win.tags.get(chat_pane.messages_tag) orelse return error.NoMessages;
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var look: PillLook = .{ .shown = pill.visible, .red_pixels = 0, .messages_top = messages.rect.y };
     const left: usize = @intFromFloat(@max(0, pill.rect.x));
@@ -427,6 +426,7 @@ test "D49: while every prompt is skipped the agent pill is in the danger tint an
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(800 * scale), @intFromFloat(600 * scale));
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         harness.fixed_clock = true;
         var fixture = try Fixture.init();

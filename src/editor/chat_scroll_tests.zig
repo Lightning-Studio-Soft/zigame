@@ -19,7 +19,6 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const ChatPane = chat_pane.ChatPane;
@@ -259,7 +258,6 @@ test "answering the agent's question card leaves the transcript still at its end
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -304,7 +302,6 @@ test "calls arriving frame after frame once a question is answered move the tran
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -376,7 +373,6 @@ test "a second question card arriving after the first was answered leaves the tr
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -418,7 +414,6 @@ test "the person's own words on a question card, answered, leave the transcript 
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -460,7 +455,6 @@ test "a reply streaming in word by word keeps the transcript at its end, never j
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -487,7 +481,6 @@ test "a burst of fifty events in one frame leaves the transcript still at its en
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -515,7 +508,6 @@ test "a picture arriving in a tool's answer leaves the transcript still at its e
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -534,7 +526,6 @@ test "a person scrolled up to read is never pulled down by new entries" {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -590,7 +581,6 @@ test "a chat that opens where the keyboard already is opens at its end and follo
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
-        harness.drawn = false;
         harness.scale = scale;
         const request: agent_mod.Event = .{ .permission_request = .{ .id = "req-1", .tool_name = "Write", .input_json = "{\"file_path\":\"run.sh\",\"content\":\"echo coins\"}", .suggestions_json = "[]" } };
         {
@@ -628,7 +618,6 @@ test "the pane resized and the interface scale changed mid-stream leave the tran
     var harness = try harness_mod.openShared(allocator, 900, 1100);
     defer harness.deinit();
     harness.motion = true;
-    harness.drawn = false;
     harness.scale = 1.75;
     const fixture = try Fixture.init();
     defer fixture.deinit();
@@ -662,7 +651,6 @@ test "opening and closing a thinking card leaves a following transcript at its e
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -688,7 +676,6 @@ test "a maximised transcript and an empty chat hold still" {
     var harness = try harness_mod.openShared(allocator, 2560, 1600);
     defer harness.deinit();
     harness.motion = true;
-    harness.drawn = false;
     harness.scale = 1.75;
     const fixture = try Fixture.init();
     defer fixture.deinit();
@@ -707,7 +694,6 @@ test "a turn ending, and a long draft growing the composer, leave the transcript
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -785,7 +771,6 @@ test "the follow glides to a new end over several frames instead of jumping" {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
         harness.motion = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -813,6 +798,7 @@ test "a person reading above new entries is offered a jump to them, which glides
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.drawn = std.c.getenv("ZIGAME_CHAT_SHOTS") != null;
         harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
@@ -848,6 +834,7 @@ test "a person reading above new entries is offered a jump to them, which glides
 test "a turn says what it is doing from send to its end: thinking, running a tool, waiting, then nothing" {
     var harness = try harness_mod.openShared(allocator, 640, 1000);
     defer harness.deinit();
+    harness.drawn = std.c.getenv("ZIGAME_CHAT_SHOTS") != null;
     harness.motion = true;
     harness.scale = 1.75;
     const fixture = try Fixture.init();
@@ -895,6 +882,7 @@ test "a turn says what it is doing from send to its end: thinking, running a too
 test "five hundred calls to one tool in a row are one card that grows in place, and a different tool starts another" {
     var harness = try harness_mod.openShared(allocator, 640, 1000);
     defer harness.deinit();
+    harness.drawn = std.c.getenv("ZIGAME_CHAT_SHOTS") != null;
     harness.motion = true;
     harness.scale = 1.75;
     const fixture = try Fixture.init();
@@ -967,7 +955,7 @@ fn look(harness: *harness_mod.Harness, fixture: *Fixture, name: []const u8) !voi
 /// the pill and a folded run. Off by default: a normal run writes nothing.
 fn maybeShot(harness: *harness_mod.Harness, name: []const u8) !void {
     const folder = std.c.getenv("ZIGAME_CHAT_SHOTS") orelse return;
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}@{d:.2}.png", .{ std.mem.span(folder), name, harness.scale });

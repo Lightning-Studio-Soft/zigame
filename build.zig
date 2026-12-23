@@ -342,6 +342,9 @@ pub fn build(b: *std.Build) void {
     //
     // ReleaseSmall on purpose: the comptime JSON code inlines ~11× in the other
     // release modes (D16 measured it), so Small is the only sane web mode.
+    //
+    // The web game below adds its own half: the whole of it, read for errors.
+    const web_check_step = b.step("web-check", "Compile the browser-clean core for wasm32-freestanding and assert it imports nothing (D16); compile the browser's game as far as the compiler's errors go");
     {
         const web_mod = b.createModule(.{
             .root_source_file = b.path("src/core_web.zig"),
@@ -387,8 +390,7 @@ pub fn build(b: *std.Build) void {
         run_check.has_side_effects = true;
         run_check.step.dependOn(&install_web.step);
 
-        const web_step = b.step("web-check", "Compile the browser-clean core for wasm32-freestanding and assert it imports nothing (D16)");
-        web_step.dependOn(&run_check.step);
+        web_check_step.dependOn(&run_check.step);
     }
 
     // ─── macOS compile check (Phase 15; docs/RENDERING.md -> "The surface, per platform")
@@ -437,10 +439,10 @@ pub fn build(b: *std.Build) void {
     // claim is the wasm build, so a native run of the same file proves
     // nothing. It needs `node` (22+) on PATH; nothing else in the build does.
     //
-    // `test:all` compiles the web game too (`web_game_compile`, below): a
-    // thread or a process spawn reachable from the Session is a compile error
-    // there, and `web-check` (the core tier alone) cannot see it — the
-    // connect_itch login broke `zig build web` unnoticed on 2026-09-27.
+    // `web-check` reads the web game for errors and makes no module, and
+    // `test:all` compiles it whole (`web_game_compile`, below): a thread or a
+    // process spawn reachable from the Session is a compile error there, and so
+    // is a 64-bit count where the browser's 32-bit `usize` is asked for.
     var web_game_compile: ?*std.Build.Step = null;
     {
         const web_target = webTarget(b);
@@ -512,6 +514,8 @@ pub fn build(b: *std.Build) void {
             // made of but libc, libc++ and compiler_rt, which the pinned Zig
             // supplies at the link.
             const web_engine_lib = b.addLibrary(.{ .name = "zigame-web-engine", .root_module = host_mod, .linkage = .static });
+            // Nothing asks this one for its library, so the compiler stops after its errors, as `check` does.
+            web_check_step.dependOn(&b.addLibrary(.{ .name = "zigame-web-engine", .root_module = host_mod, .linkage = .static }).step);
             const merge_archive = b.addSystemCommand(&.{ b.graph.zig_exe, "ar", "qcLs" });
             const web_archive = merge_archive.addOutputFileArg("libzigame-web.a");
             merge_archive.addArtifactArg(web_engine_lib);
