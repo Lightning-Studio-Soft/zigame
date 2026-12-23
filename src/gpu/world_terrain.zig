@@ -101,6 +101,8 @@ pub const WaterMesh = struct {
 /// resolved like a `MeshRenderer`'s: the `material` name, then a
 /// `Material` component or file over it.
 pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.Terrain).len != 0);
+    defer self.work.end(.drawn_ground, began);
     self.height_terrains.begin();
     defer self.height_terrains.finish(self.allocator, self.device, self.queue);
     self.height_scatter.begin(self.allocator);
@@ -293,6 +295,8 @@ fn pruneGrounds(self: *WorldRenderer) void {
 /// chunk's version changed and kept otherwise (docs/PROCGEN.md → "Drawing").
 pub fn collectChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
     const registry = self.chunk_source orelse return;
+    const began = self.work.begin(registry.count() != 0);
+    defer self.work.end(.drawn_ground, began);
     var instances = registry.iterator();
     while (instances.next()) |entry| {
         const instance = entry.*;
@@ -405,6 +409,8 @@ pub fn dropChunkBuffers(self: *WorldRenderer) void {
 /// when the clock or the water changed, so a stopped scene's water costs
 /// nothing (docs/RENDERING.md → "Terrain and water").
 pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.Water).len != 0);
+    defer self.work.end(.waves, began);
     for (world.entitiesWith(components.Water)) |entity| {
         const water = world.getComponent(entity, components.Water) orelse continue;
         const resolution = std.math.clamp(water.resolution, 2, 256);

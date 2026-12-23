@@ -15,6 +15,9 @@ pub const builder = @import("builder.zig");
 pub const Toggles = toggles.Toggles;
 pub const Layer = toggles.Layer;
 pub const View = pen.View;
+/// What a picture costs, shown in its place (docs/RENDERING.md → "Views of
+/// what a picture costs").
+pub const views = @import("views.zig");
 pub const Builder = builder.Builder;
 pub const Input = builder.Input;
 pub const Stats = builder.Stats;
@@ -25,6 +28,7 @@ test {
     _ = @import("toggles.zig");
     _ = @import("pen.zig");
     _ = @import("builder.zig");
+    _ = @import("views.zig");
     _ = @import("flow_field_draw_tests.zig");
     _ = @import("../gpu/overlay_batch.zig");
 }

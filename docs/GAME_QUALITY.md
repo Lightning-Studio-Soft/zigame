@@ -19,8 +19,8 @@ Compare screenshots and footage with released games of the same kind.
 - **Everyone can play it.** A player gives the keys and buttons they like, makes the words larger, turns the
   shake and the flashes down, reads what is said, and tells what matters apart without its colour. The pages
   for it are ready ([controls](CONTROLS.md)), and `zigame check` names what a game still lacks.
-- **It runs.** 60 frames a second on the machine it is meant for, and a packaged build that starts on a
-  computer that has never seen it.
+- **It runs.** 60 frames a second on the machine it is meant for (`zigame perf` names what is in the
+  way), and a packaged build that starts on a computer that has never seen it.
 
 ## How to get there
 

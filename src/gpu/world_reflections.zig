@@ -61,6 +61,8 @@ pub fn reflectTranslucent(self: *WorldRenderer, picture: wgpu.WGPUTextureView, m
 /// The frame's decals onto `target` (docs/RENDERING.md → "Decals"). No decal,
 /// no pass.
 pub fn drawDecals(self: *WorldRenderer, target: wgpu.WGPUTextureView, inv_view_proj: math.Mat, width: u32, height: u32, hdr: bool) void {
+    const began = self.work.begin(self.decal_draws.items.len != 0);
+    defer self.work.end(.decals, began);
     self.decal_pipeline.render(
         self.pipeline.scene_bind_group,
         target,

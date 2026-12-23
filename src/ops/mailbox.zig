@@ -212,6 +212,8 @@ pub const Mailbox = struct {
         bake_vat: struct { allocator: Allocator, request: api.BakeVatRequest, result: api.Error!api.BakeVatResult = undefined },
         render_asset: struct { allocator: Allocator, request: api.RenderAssetRequest, result: api.Error!api.RenderAssetResult = undefined },
         get_perf: struct { allocator: Allocator, result: api.Error!api.PerfResult = undefined },
+        perf_report: struct { allocator: Allocator, request: api.PerfReportRequest, result: api.Error!api.PerfReport = undefined },
+        memory_report: struct { allocator: Allocator, request: api.MemoryReportRequest, result: api.Error!api.MemoryReport = undefined },
         get_perf_settings: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         set_perf_settings: struct { json: []const u8, result: api.Error!void = undefined },
         get_net_settings: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
@@ -252,6 +254,7 @@ pub const Mailbox = struct {
         get_selection: struct { allocator: Allocator, result: api.Error!api.SelectionResult = undefined },
         get_debug_draw: struct { result: api.Error!api.DebugDraw = undefined },
         set_debug_draw: struct { request: api.DebugDrawRequest, result: api.Error!api.DebugDraw = undefined },
+        debug_view: struct { change: ?api.DebugView, result: api.Error!api.DebugView = undefined },
         // Checkpoint history (docs/HISTORY.md). Each result owns an arena made
         // with the caller's allocator, so it survives the hop like every other.
         history: struct { allocator: Allocator, options: api.HistoryOptions, result: api.HistoryError!api.HistoryLog = undefined },
@@ -618,6 +621,8 @@ pub const Mailbox = struct {
             .bake_vat => |*call| call.result = self.direct.bakeVat(call.allocator, call.request),
             .render_asset => |*call| call.result = self.direct.renderAsset(call.allocator, call.request),
             .get_perf => |*call| call.result = self.direct.getPerf(call.allocator),
+            .perf_report => |*call| call.result = self.direct.perfReport(call.allocator, call.request),
+            .memory_report => |*call| call.result = self.direct.memoryReport(call.allocator, call.request),
             .get_perf_settings => |*call| call.result = self.direct.getPerfSettings(call.allocator),
             .set_perf_settings => |*call| call.result = self.direct.setPerfSettings(call.json),
             .get_net_settings => |*call| call.result = self.direct.getNetSettings(call.allocator),
@@ -658,6 +663,7 @@ pub const Mailbox = struct {
             .get_selection => |*call| call.result = self.direct.getSelection(call.allocator),
             .get_debug_draw => |*call| call.result = self.direct.getDebugDraw(),
             .set_debug_draw => |*call| call.result = self.direct.setDebugDraw(call.request),
+            .debug_view => |*call| call.result = self.direct.debugView(call.change),
             .history => |*call| call.result = self.direct.history(call.allocator, call.options),
             .plan_rollback => |*call| call.result = self.direct.planRollback(call.allocator, call.id),
             .rollback => |*call| call.result = self.direct.rollback(call.allocator, call.request),
@@ -837,6 +843,8 @@ pub const Mailbox = struct {
         .bakeVat = proxyBakeVat,
         .renderAsset = proxyRenderAsset,
         .getPerf = proxyGetPerf,
+        .perfReport = proxyPerfReport,
+        .memoryReport = proxyMemoryReport,
         .getPerfSettings = proxyGetPerfSettings,
         .setPerfSettings = proxySetPerfSettings,
         .getNetSettings = proxyGetNetSettings,
@@ -877,6 +885,7 @@ pub const Mailbox = struct {
         .getSelection = proxyGetSelection,
         .getDebugDraw = proxyGetDebugDraw,
         .setDebugDraw = proxySetDebugDraw,
+        .debugView = proxyDebugView,
         .history = proxyHistory,
         .planRollback = proxyPlanRollback,
         .rollback = proxyRollback,
@@ -1772,6 +1781,18 @@ pub const Mailbox = struct {
         return request.call.render_asset.result;
     }
 
+    fn proxyPerfReport(ctx: *anyopaque, allocator: Allocator, request_value: api.PerfReportRequest) api.Error!api.PerfReport {
+        var request = Request{ .call = .{ .perf_report = .{ .allocator = allocator, .request = request_value } } };
+        from(ctx).submit(&request);
+        return request.call.perf_report.result;
+    }
+
+    fn proxyMemoryReport(ctx: *anyopaque, allocator: Allocator, request_value: api.MemoryReportRequest) api.Error!api.MemoryReport {
+        var request = Request{ .call = .{ .memory_report = .{ .allocator = allocator, .request = request_value } } };
+        from(ctx).submit(&request);
+        return request.call.memory_report.result;
+    }
+
     fn proxyGetPerf(ctx: *anyopaque, allocator: Allocator) api.Error!api.PerfResult {
         var request = Request{ .call = .{ .get_perf = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
@@ -2016,6 +2037,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .set_debug_draw = .{ .request = change } } };
         from(ctx).submit(&request);
         return request.call.set_debug_draw.result;
+    }
+
+    fn proxyDebugView(ctx: *anyopaque, change: ?api.DebugView) api.Error!api.DebugView {
+        var request = Request{ .call = .{ .debug_view = .{ .change = change } } };
+        from(ctx).submit(&request);
+        return request.call.debug_view.result;
     }
 
     // ─── Checkpoint history (docs/HISTORY.md) ────────────────────────────

@@ -185,6 +185,8 @@ pub fn skinnedJointOffset(
         if (entry.key.eql(&key) and std.mem.eql(u8, std.mem.sliceAsBytes(entry.layers), std.mem.sliceAsBytes(plan.layers)) and sameLimbs(entry.limbs, plan.limbs)) return entry.offset;
     }
 
+    const began = self.work.begin(true);
+    defer self.work.end(.poses, began);
     // Loop/clamp against the clip's duration happened when the recipe
     // was built (`animation.motion.clipTime`).
     const joints = animation.motion.evaluateSkinLayered(arena, &asset.model, plan, skin, ik) catch |err| {
@@ -272,6 +274,8 @@ pub fn morphedBuffer(
 ) !?*const forward.MeshBuffer {
     const count: u32 = @intCast(primitive.mesh.vertices.len);
     if (count == 0) return null;
+    const began = self.work.begin(true);
+    defer self.work.end(.poses, began);
     const slot = try self.morph_buffers.getOrPut(self.allocator, .{ .entity = entity, .primitive = primitive_index });
     if (!slot.found_existing or slot.value_ptr.capacity < count) {
         if (slot.found_existing) wgpu.wgpuBufferRelease(slot.value_ptr.buffer);

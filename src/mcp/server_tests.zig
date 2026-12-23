@@ -134,6 +134,44 @@ test "debug draw crosses MCP: get, show and hide over what is on, only, a refusa
     try namesEveryLayer((try (try harness.callTool("screenshot", wrong)).field(&.{ "error", "message" })).string);
 }
 
+test "a view of what a picture costs crosses MCP: read, shown, a name that is none, and a screenshot of one says what it shows" {
+    const views = @import("../debug_draw/views.zig");
+    var harness = try Harness.start();
+    defer harness.stop();
+    const start = try harness.resultTextJson(try harness.callTool("get_debug_draw", "{}"));
+    try std.testing.expectEqualStrings("none", start.object.get("view").?.string);
+    const listed = start.object.get("views").?.array.items;
+    try std.testing.expectEqual(views.View.all.len, listed.len);
+    for (views.View.all, listed) |view, name| try std.testing.expectEqualStrings(@tagName(view), name.string);
+
+    // With layers or alone: what is not named stays as it is.
+    const shown = try harness.resultTextJson(try harness.callTool("set_debug_draw", "{\"show\":[\"colliders\"],\"view\":\"overdraw\"}"));
+    try std.testing.expectEqualStrings("overdraw", shown.object.get("view").?.string);
+    const more = try harness.resultTextJson(try harness.callTool("set_debug_draw", "{\"show\":[\"contacts\"]}"));
+    try std.testing.expectEqualStrings("overdraw", more.object.get("view").?.string);
+    // A view there is not changes nothing, the layers of the same call neither.
+    const typo = try harness.callTool("set_debug_draw", "{\"only\":[],\"view\":\"overdrawn\"}");
+    try std.testing.expect(std.mem.find(u8, (try typo.field(&.{ "error", "message" })).string, views.names) != null);
+    const over = try harness.resultTextJson(try harness.callTool("set_debug_draw", "{\"view\":\"none\"}"));
+    try std.testing.expectEqualStrings("none", over.object.get("view").?.string);
+    try std.testing.expectEqual(@as(usize, 2), over.object.get("on").?.array.items.len);
+
+    // A screenshot is of the game unless it names one, whatever is shown.
+    _ = try harness.callTool("set_debug_draw", "{\"view\":\"lights\"}");
+    const path = try harness.tmpPath("view.png");
+    const plain = try std.fmt.allocPrint(harness.arena(), "{{\"path\":\"{s}\"}}", .{path});
+    const game = try harness.resultTextJson(try harness.callTool("screenshot", plain));
+    for ([_][]const u8{ "view", "says", "next", "colors" }) |field| try std.testing.expect(game.object.get(field) == null);
+    const asked = try std.fmt.allocPrint(harness.arena(), "{{\"path\":\"{s}\",\"view\":\"hidden\"}}", .{path});
+    const view = try harness.resultTextJson(try harness.callTool("screenshot", asked));
+    try std.testing.expectEqualStrings("hidden", view.object.get("view").?.string);
+    try std.testing.expectEqualStrings("Nothing hides another thing here: no Occluder is in view.", view.object.get("says").?.string);
+    try std.testing.expectEqualStrings(views.advice.hidden, view.object.get("next").?.string);
+    try std.testing.expectEqual(@as(usize, 1), view.object.get("colors").?.array.items.len);
+    const wrong = try std.fmt.allocPrint(harness.arena(), "{{\"path\":\"{s}\",\"view\":\"wireframe\"}}", .{path});
+    try std.testing.expect(std.mem.find(u8, (try (try harness.callTool("screenshot", wrong)).field(&.{ "error", "message" })).string, views.names) != null);
+}
+
 /// A refused layer name is answered with every name there is — the crowd's
 /// `flow_field` too, not the eight the message was first written with.
 fn namesEveryLayer(message: []const u8) !void {

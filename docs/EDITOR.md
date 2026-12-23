@@ -180,7 +180,7 @@ The same picture is a PNG for the agent: the `animation_graph` tool, or
 | `Ctrl+Shift+F5` | restart from the last checkpoint |
 | `Ctrl+Shift+,`, `Ctrl+Shift+.` | slower, faster |
 | `Ctrl+Shift+R` | record a video of play, and stop recording |
-| `F3` | frame times, and what costs the most |
+| `F3` | frame times, what costs the most, and the picture in the colours of what it costs |
 | `F11`, `Shift+F11` | photo mode, a 4K picture |
 
 Stop puts the world back as it was. A card offers to keep what you tuned while playing. `/test` runs
@@ -217,10 +217,12 @@ downloaded for it. A recording shorter than a second is not kept.
 
 A recording is two things. The **video** is for people. The **`.replay`** in `replays/` holds what you
 pressed, a few kilobytes: it is what Watch and the agent play back, frame for frame, and what to send with
-a report of a bug ([testing](TESTING.md)). Git keeps `replays/` and not the videos: copy one out of
-`.zigame/videos/` to keep it. `/replays` lists the recordings of earlier sessions, each with its video or
-a button that makes one. The button at the end of the chat card's title runs the recording again without a
-window and says whether it still plays out the same.
+a report of a bug ([testing](TESTING.md)). Send the `.replay.perf.json` beside it too: it says where the game
+stuttered, and on what processor and graphics card ([what it holds](PRIVACY.md#what-a-recording-holds)).
+Git keeps `replays/` and not the videos: copy one out of `.zigame/videos/` to keep it. `/replays` lists the
+recordings of earlier sessions, each with its video or a button that makes one. The button at the end of
+the chat card's title runs the recording again without a window and says whether it still plays out the
+same.
 
 ## Several agents at once
 

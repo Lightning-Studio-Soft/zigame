@@ -93,6 +93,8 @@ pub const Option = enum {
     size,
     scene,
     frames,
+    frame,
+    memory,
     compare,
     write_baseline,
     baseline,
@@ -195,6 +197,8 @@ pub const Option = enum {
             .size => "--size",
             .scene => "--scene",
             .frames => "--frames",
+            .frame => "--frame",
+            .memory => "--memory",
             .compare => "--compare",
             .write_baseline => "--write-baseline",
             .baseline => "--baseline",
@@ -300,6 +304,8 @@ pub const Option = enum {
             .size => invocation.width != null,
             .scene => invocation.scene != null,
             .frames => invocation.frames != null,
+            .frame => invocation.frame != null,
+            .memory => invocation.memory,
             .compare => invocation.compare,
             .write_baseline => invocation.write_baseline,
             .baseline => invocation.baseline != null,
@@ -387,7 +393,7 @@ pub const Builder = enum {
     /// `vars [ls] | set <name> <value> | add <name> <number>` — the CLI's
     /// `zigame vars` group, word for word.
     vars,
-    /// `show|hide|only <layer,…>` for `set_debug_draw`.
+    /// `show|hide|only <layer,…>` or `view <name>` for `set_debug_draw`.
     debug_draw,
     /// `/checkpoint <caption>`: a checkpoint of the person's own, `edit:`.
     checkpoint,
@@ -624,7 +630,7 @@ pub const commands = [_]Command{
     .{ .name = "net_status", .tool = "net_status", .usage = "/net_status" },
     .{ .name = "fighter_frames", .tool = "fighter_frames", .usage = "/fighter_frames <moveset> [--move NAME]", .positionals = &.{"path"}, .required = 1, .options = &.{opt(.move, "move")} },
     .{ .name = "bake_vat", .tool = "bake_vat", .usage = "/bake_vat <model> [--clips A,B] [--fps N]", .positionals = &.{"model"}, .required = 1, .options = &.{ opt(.clips, "clips"), opt(.fps, "fps") } },
-    .{ .name = "get_perf", .tool = "get_perf", .usage = "/get_perf" },
+    .{ .name = "get_perf", .tool = "get_perf", .usage = "/get_perf [--memory] [--frames N] [--frame N] [--scene S] [{\"replay\":\"replays/x.replay\"}]", .options = &.{ opt(.memory, "memory"), opt(.frames, "frames"), opt(.frame, "frame"), opt(.scene, "scene") } },
     // Crowds (docs/SCALE.md): live rows, never a file, so no checkpoint.
     .{ .name = "crowd_stats", .tool = "crowd_stats", .usage = "/crowd_stats" },
     .{ .name = "crowd_spawn", .tool = "crowd_spawn", .usage = "/crowd_spawn <entity> [count] [--at x,y,z] [{\"radius\":R}]", .positionals = &.{ "entity", "count" }, .required = 1, .options = &.{opt(.at_position, "position")}, .checkpoint = .never },
@@ -635,7 +641,7 @@ pub const commands = [_]Command{
     .{ .name = "animation_graph", .tool = "animation_graph", .usage = "/animation_graph [entity] [--file assets/x.states.json] [--out x.png] [--scale S]", .positionals = &.{"entity"}, .options = &.{ opt(.file, "file"), opt(.out, "out"), opt(.scale, "scale") }, .checkpoint = .never },
     .{ .name = "limb_stats", .tool = "limb_stats", .usage = "/limb_stats [filter]", .positionals = &.{"filter"} },
     .{ .name = "get_debug_draw", .tool = "get_debug_draw", .usage = "/get_debug_draw" },
-    .{ .name = "set_debug_draw", .tool = "set_debug_draw", .usage = "/set_debug_draw show|hide|only <colliders,triggers,…|all>", .builder = .debug_draw },
+    .{ .name = "set_debug_draw", .tool = "set_debug_draw", .usage = "/set_debug_draw show|hide|only <colliders,triggers,…|all>, or view <overdraw|lights|…|none>", .builder = .debug_draw },
 
     // ─── History ───────────────────────────────────────────────────────────
     .{ .name = "checkpoint", .tool = "checkpoint", .usage = "/checkpoint <caption>", .help = "Commit what is on disk now as a checkpoint of your own.", .positionals = &.{"summary"}, .required = 1, .raw = true, .builder = .checkpoint },
@@ -1277,6 +1283,7 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         .local => .{ .bool = false },
         .absolute => .{ .string = "absolute" },
         .flat, .sheet => .{ .bool = true },
+        .memory => .{ .bool = true },
         .group => .{ .string = invocation.group.? },
         .clear => .{ .bool = true },
         .space => .{ .string = @tagName(invocation.space) },
@@ -1317,6 +1324,7 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         },
         .scene => .{ .string = invocation.scene.? },
         .frames => .{ .integer = invocation.frames.? },
+        .frame => .{ .integer = std.math.cast(i64, invocation.frame.?) orelse std.math.maxInt(i64) },
         .baseline => .{ .string = invocation.baseline.? },
         .runs => .{ .integer = invocation.runs.? },
         .reason => .{ .string = invocation.reason.? },
@@ -1518,16 +1526,22 @@ fn buildVars(arena: Allocator, positionals: []const []const u8) !Built {
     return .{ .problem = try std.fmt.allocPrint(arena, "vars takes ls, set or add, not \"{s}\"", .{positionals[0]}) };
 }
 
-/// `show|hide|only <layers>` for `set_debug_draw`.
+/// `show|hide|only <layers>` or `view <name>` for `set_debug_draw`.
 fn buildDebugDraw(arena: Allocator, positionals: []const []const u8) !Built {
-    if (positionals.len == 0) return .{ .problem = "missing show, hide or only" };
+    if (positionals.len == 0) return .{ .problem = "missing show, hide, only or view" };
     const verb = positionals[0];
+    if (std.mem.eql(u8, verb, "view")) {
+        if (positionals.len != 2) return .{ .problem = "view takes one name: " ++ @import("../debug_draw/views.zig").names };
+        var chosen: ObjectMap = .empty;
+        try chosen.put(arena, "view", .{ .string = positionals[1] });
+        return .{ .call = .{ .tool = "set_debug_draw", .arguments = chosen } };
+    }
     const verbs = [_][]const u8{ "show", "hide", "only" };
     var known = false;
     for (verbs) |candidate| {
         if (std.mem.eql(u8, verb, candidate)) known = true;
     }
-    if (!known) return .{ .problem = try std.fmt.allocPrint(arena, "set_debug_draw takes show, hide or only, not \"{s}\"", .{verb}) };
+    if (!known) return .{ .problem = try std.fmt.allocPrint(arena, "set_debug_draw takes show, hide, only or view, not \"{s}\"", .{verb}) };
     if (positionals.len < 2) return .{ .problem = "missing the layers (colliders, triggers, … or all)" };
     var array = std.json.Array.init(arena);
     for (positionals[1..]) |word| {
@@ -1976,8 +1990,8 @@ fn readAnswer(arena: Allocator, result_json: []const u8) !Answer {
 }
 
 /// **One compact row**: what was typed, an arrow, and the answer — JSON lists
-/// one item per line, capped at `max_result_lines` / `max_result_bytes` with a
-/// count of what was left out.
+/// one item per line, a report's own two sentences, capped at
+/// `max_result_lines` / `max_result_bytes` with a count of what was left out.
 pub fn row(arena: Allocator, shown: []const u8, answer: []const u8) ![]const u8 {
     const body = try compact(arena, std.mem.trim(u8, answer, " \t\r\n"));
     if (body.len == 0) return std.fmt.allocPrint(arena, "{s} → done", .{shown});
@@ -2000,12 +2014,26 @@ fn compact(arena: Allocator, text: []const u8) ![]const u8 {
                     try std.json.Stringify.value(item, .{}, &lines.writer);
                 }
             },
-            else => try std.json.Stringify.value(value, .{}, &lines.writer),
+            else => if (try sentences(arena, value)) |said| {
+                try lines.writer.writeAll(said);
+            } else try std.json.Stringify.value(value, .{}, &lines.writer),
         }
     } else {
         try lines.writer.writeAll(text);
     }
     return cap(arena, lines.written());
+}
+
+/// A report (`get_perf`) says in its own words what it found (`why`) and what
+/// to do about it (`next`): a person reads those, as `zigame perf` begins, and
+/// the numbers under them are for an agent. Null for any other answer.
+fn sentences(arena: Allocator, answer: Value) !?[]const u8 {
+    if (answer != .object) return null;
+    const why = answer.object.get("why") orelse return null;
+    const next = answer.object.get("next") orelse return null;
+    if (why != .string or next != .string) return null;
+    const lead: []const u8 = if (std.mem.startsWith(u8, next.string, "Nothing ")) "" else "Next: ";
+    return try std.fmt.allocPrint(arena, "{s}\n{s}{s}", .{ why.string, lead, next.string });
 }
 
 /// The first `max_result_lines` lines and `max_result_bytes` bytes, and how

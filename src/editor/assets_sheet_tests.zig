@@ -91,6 +91,45 @@ test "the sheet's filter text is what was typed, trimmed" {
     try std.testing.expectEqualStrings("crate", sheet.filterText());
 }
 
+test "a row says where its file is named, and says maybe where a name is only put together" {
+    const allocator = std.testing.allocator;
+    const ops_mod = @import("../ops/ops.zig");
+    const ui_dump = @import("ui_dump.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &buffer);
+    const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
+    defer allocator.free(root);
+    var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = false });
+    project.deinit();
+    const session = try ops_mod.Session.open(allocator, std.testing.io, root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    for ([_][]const u8{ "assets/levels/one.png", "assets/hop.wav", "assets/the/folder/of/a/kit/whose/name/is/longer/than/a/row/old.png" }) |file| {
+        try session.project.writeFile(file, "a");
+    }
+    try session.project.writeFile("scripts/a.lua", "\nload(\"assets/levels/\" .. name)\nplay(\"assets/hop.wav\")\n");
+
+    var run = try ui_dump.Run.open(allocator, session, .preview, 1, .rest);
+    defer run.deinit();
+    run.scene.preview.openAssets("");
+    try run.settle(ui_dump.Run.settle_frames);
+    var dump = try ui_dump.captureUi(allocator, &run.harness, &run.scene, .{ .pane = .shell, .scale = 1 });
+    defer dump.deinit();
+    for ([_][]const u8{
+        "levels \u{b7} 1 B \u{b7} may be used \u{b7} scripts/a.lua:2",
+        " \u{b7} 1 user \u{b7} scripts/a.lua:3",
+        "the/folder/of/a/kit/whose/name/is/longer/than/a/row \u{b7} 1 B \u{b7} unused",
+    }) |detail| {
+        errdefer std.debug.print("no row says \"{s}\"\n", .{detail});
+        const found = for (dump.frame.widgets) |*widget| {
+            if (std.mem.endsWith(u8, widget.text, detail)) break true;
+        } else false;
+        try std.testing.expect(found);
+    }
+}
+
 test "Re-import is exactly what a hot reload does: the mixer rebuilds a sound playing the file too" {
     const allocator = std.testing.allocator;
     const ops_mod = @import("../ops/ops.zig");

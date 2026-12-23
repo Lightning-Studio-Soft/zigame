@@ -15,16 +15,15 @@ const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
-const player_ops = @import("player_ops.zig");
 const physics_ops = @import("physics_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const script_ops = @import("script_ops.zig");
+const replay_run = @import("replay_run.zig");
 const harness = @import("../harness/harness.zig");
 const formats = @import("../project/formats.zig");
 const newer_file = @import("../project/newer_file.zig");
 const replay_engine = @import("replay_engine.zig");
-const save_ops = @import("save_ops.zig");
-const files_mod = @import("../project/upgrade_files.zig");
+
 const engine_release = @import("../package/engine_release.zig");
 const digest_mod = harness.digest;
 const events_mod = harness.events;
@@ -55,6 +54,7 @@ pub fn resetHarness(self: *Session) void {
     input_ops.silenceRumble(self);
     // A new epoch is drawn as it is: nothing slides from the old world.
     self.motion.reset();
+    self.epoch +%= 1;
     self.frame = 0;
     self.event_log.reset();
     self.injected.clear(self.scriptInput());
@@ -62,6 +62,9 @@ pub fn resetHarness(self: *Session) void {
     input_ops.forgetActions(self);
     self.timings.reset();
     self.gpu_timings.reset();
+    self.parts.reset();
+    self.picture_parts.reset();
+    self.billed = .{};
     self.perf.reset();
     self.nan_reported = false;
     self.error_pause = null;
@@ -480,11 +483,8 @@ pub const replay_dir = "replays";
 
 /// `replay`: re-run a recording and report whether it still reproduces.
 ///
-/// **It runs in a second `Session`.** The live world — the one a person is
-/// looking at and an agent has been editing — is not touched at all: not
-/// the frame counter, not the play state, not one component. That is the
-/// whole point of "reproduce before you fix": finding out what the bug
-/// does must not cost you the state you were in.
+/// **It runs in a second `Session`** (`replay_run.zig`): the live world is not
+/// touched at all.
 ///
 /// The second session inherits this one's event sink, so `zigame run
 /// --replay` still fills `.zigame/events.jsonl` with what the REPLAY did.
@@ -494,21 +494,9 @@ pub const replay_dir = "replays";
 /// of its own (`replay_background.zig`).
 pub fn opReplay(ctx: *anyopaque, allocator: Allocator, request: api.ReplayRequest) api.Error!api.ReplayResult {
     const self = from(ctx);
-    if (request.path.len == 0) return fail("replay", "no file named", error.InvalidField);
-    // A replay path resolves against the PROJECT, exactly like a scene
-    // path: `bug.replay` is `<project>/bug.replay` wherever it was run from.
-    // Outside it only for the command line.
-    const path = if (request.allow_outside_project and std.fs.path.isAbsolute(request.path))
-        try self.allocator.dupe(u8, request.path)
-    else
-        try self.resolveInside(request.path);
+    const path = try replay_run.pathOf("replay", self, request.path, request.allow_outside_project);
     defer self.allocator.free(path);
-
-    const text = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(harness.replay.max_bytes)) catch |err| switch (err) {
-        error.FileNotFound => return fail("replay: no such recording", request.path, error.NotFound),
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return fail("replay: read", @errorName(err), error.IoFailed),
-    };
+    const text = try replay_run.readText("replay", self, request.path, path);
     defer self.allocator.free(text);
 
     var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
@@ -539,45 +527,13 @@ pub fn replayHere(self: *Session, allocator: Allocator, request: api.ReplayReque
         else => return fail("replay: not a replay this engine reads", @errorName(err), error.InvalidJson),
     };
     defer recording.deinit();
-
-    // The host's allocator, not this session's: the runner keeps its own
-    // allocation counter, and a replay must not show up in the numbers of
-    // the session that asked for it.
-    // Native code: the library THIS session loaded, never a fresh build of
-    // src/ — the agent may call `replay` without asking (D30 (7)).
-    const runner = Session.openWith(self.host_allocator, self.io, self.project.root, .{
-        .native = .off,
-        .native_library = if (self.native) |native| native.library_path else null,
-        // …and this session's trust: an untrusted editor's replay runs no
-        // project code either.
-        .trusted = self.trusted,
-        .fonts = .add,
-    }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return fail("replay: second session", @errorName(err), error.IoFailed),
-    };
+    const runner = try replay_run.open("replay", self);
     defer runner.deinit();
     // What the replay does belongs in whatever trace this host is writing.
     runner.event_log.sink = self.event_log.sink;
-    // The progress the recording started from, never the player's file
-    // as it is now — the run being replayed may have changed it.
-    _ = gameflow_ops.beginScratch(runner);
-    // It finds the project's saved games, and what it saves is nobody's save.
-    const saves = try save_ops.scratchCopy(self, arena);
-    defer if (saves) |folder| files_mod.removeTree(self.io, folder);
-    runner.save_folder = saves;
-
-    if (recording.header.scene.len != 0) {
-        try runner.ops().loadScene(recording.header.scene);
-    } else {
-        runner.loadDefaultScene() catch |err| return fail("replay: the recording names no scene and the default one did not load", @errorName(err), error.NotFound);
-    }
-    try runner.ops().setPlayState(.playing);
-
-    runner.ui_width = recording.header.viewport[0];
-    runner.ui_height = recording.header.viewport[1];
-    for (recording.header.screens) |name| if (name.len != 0) try runner.showScreenNamed(name, false);
-    player_ops.playAsRecorded(runner, &recording.header);
+    try replay_run.lendSaves(runner, arena);
+    defer replay_run.dropSaves(runner);
+    try replay_run.begin("replay", runner, &recording);
 
     var digests: std.ArrayList(u64) = .empty;
     errdefer digests.deinit(allocator);
@@ -605,20 +561,9 @@ pub fn replayHere(self: *Session, allocator: Allocator, request: api.ReplayReque
         // frame is stepped, so the checkpoint and the reported number are
         // the same value by construction.
         const digest = runner.stateDigest();
-        // A single frame can contain every key and axis plus a digest.
-        // Iterate all rows so input is never silently truncated at sixteen.
+        result.skipped_inputs += replay_run.feed("replay", runner, &recording, frame);
         for (recording.entries.items) |row| {
             if (row.frame != frame) continue;
-            if (row.viewport) |size| {
-                runner.ui_width = size[0];
-                runner.ui_height = size[1];
-            }
-            if (row.has_input) {
-                runner.submitInjection(row.request()) catch |err| {
-                    result.skipped_inputs += 1;
-                    log.warn("replay: frame {d}: \"{s}\" could not be injected ({s})", .{ frame, row.name(), @errorName(err) });
-                };
-            }
             if (row.digest) |expected| {
                 had_digests = true;
                 if (digest != expected and result.diverged_frame == null) {

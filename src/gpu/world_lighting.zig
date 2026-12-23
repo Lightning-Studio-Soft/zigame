@@ -20,6 +20,7 @@ const decal_pipeline_mod = @import("decal_pipeline.zig");
 const reflection_probes = @import("reflection_probes.zig");
 const environment_maps_mod = @import("environment_maps.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
+const passes = @import("passes.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const culling = @import("culling.zig");
 const Vec = math.Vec;
@@ -51,6 +52,8 @@ const DecalEntry = struct {
 /// so equals keep the world's order) and grouped into runs that share a
 /// picture and a blend mode (docs/RENDERING.md → "Decals").
 pub fn collectDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World) !void {
+    const began = self.work.begin(world.entitiesWith(components.Decal).len != 0);
+    defer self.work.end(.decals, began);
     self.decal_instances.clearRetainingCapacity();
     self.decal_draws.clearRetainingCapacity();
     const unit = culling.Box{ .min = .{ -0.5, -0.5, -0.5 }, .max = .{ 0.5, 0.5, 0.5 } };
@@ -107,6 +110,8 @@ pub fn collectDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
 pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, settings: rendering_settings.Settings) error{OutOfMemory}!void {
     const entities = world.entitiesWith(components.ReflectionProbe);
     if (entities.len == 0 and self.probes.count() == 0) return;
+    const probing = self.work.beginWhole(entities.len != 0);
+    defer self.work.endWhole(.probes, probing);
     self.frame_index +%= 1;
     const seen_mark = self.frame_index;
     _ = try self.world_matrices.updateWith(world, self.presentation);
@@ -330,6 +335,11 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     var first_sun = true;
     self.first_sun_dark = false;
     const entities = world.entitiesWith(components.LightComponent);
+    // Who each light is, in the builder's order: the pass timers add a
+    // light's shadow up under its entity.
+    var owners: std.ArrayList(Entity) = try .initCapacity(arena, entities.len);
+    var sun_owner: ?Entity = null;
+    defer passes.setLights(.{ .sun = sun_owner, .entities = owners.items });
     for (entities, 0..) |entity, index| {
         const light = world.getComponent(entity, components.LightComponent) orelse continue;
         count += 1;
@@ -356,9 +366,13 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                 // Every later sun is shadowed through the first casting one's
                 // map (`sample_sun_shadow`), so a dark one stays for them.
                 const first_casting = light.cast_shadows and !sun_found;
-                if (!dark or (first_casting and castingSunFollows(world, entities[index..]))) try self.builder.addLight(sun.light());
+                if (!dark or (first_casting and castingSunFollows(world, entities[index..]))) {
+                    try self.builder.addLight(sun.light());
+                    owners.appendAssumeCapacity(entity);
+                }
                 if (first_casting) {
                     sun_found = true;
+                    sun_owner = entity;
                     self.frame_sun = .{ .cascades = light.shadow_cascades, .distance = light.shadow_distance, .blend = light.cascade_blend, .softness = light.shadow_softness };
                 }
             },
@@ -366,6 +380,7 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                 const point = try arena.create(PointLight);
                 point.* = .{ .position = transform.position, .color = color, .intensity = light.intensity, .range = light.range, .cast_shadows = light.cast_shadows };
                 try self.builder.addLight(point.light());
+                owners.appendAssumeCapacity(entity);
             },
             .spot => {
                 const spot = try arena.create(SpotLight);
@@ -381,6 +396,7 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                     .shadow_softness = light.shadow_softness,
                 };
                 try self.builder.addLight(spot.light());
+                owners.appendAssumeCapacity(entity);
             },
         }
     }

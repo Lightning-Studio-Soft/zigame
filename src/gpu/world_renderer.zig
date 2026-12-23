@@ -99,6 +99,7 @@ const sprite_pipeline_mod = @import("sprite_pipeline.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
 const passes = @import("passes.zig");
+const picture_work = @import("../harness/picture_work.zig");
 const post_effects_mod = @import("post_effects.zig");
 const post_reflections_mod = @import("post_reflections.zig");
 const world_reflections = @import("world_reflections.zig");
@@ -114,6 +115,7 @@ const culling = @import("culling.zig");
 const occlusion_mod = @import("occlusion.zig");
 const occluder_fade = @import("occluder_fade.zig");
 const world_detail = @import("world_detail.zig");
+const frame_views = @import("frame_views.zig");
 const transparency = @import("transparency.zig");
 const cube_lut = @import("../assets/cube_lut.zig");
 const shader_check = @import("../project/shader_check.zig");
@@ -536,6 +538,9 @@ pub const WorldRenderer = struct {
     /// Times every pass of a frame a host asked it to (docs/TESTING.md → "GPU
     /// time, pass by pass").
     frame_clock: passes.FrameClock = .{},
+    /// What the processor makes for a picture beside its models, for the host
+    /// that gives it a clock (docs/TESTING.md → "Why is it slow?").
+    work: picture_work.PictureWork = .{},
     /// Motion vectors (docs/RENDERING.md → "Screen-space effects" → "Motion
     /// vectors"): made the first frame motion blur (or TAA) asks for them.
     velocity: ?velocity_pass_mod.VelocityPass = null,
@@ -758,6 +763,9 @@ pub const WorldRenderer = struct {
     /// Detail levels (docs/ASSETS.md → "Detail levels"): which one each mesh
     /// shows. Off until a host that draws live asks (`setAssetUse`).
     detail: world_detail.Detail = .{},
+    /// A view of what the picture costs, in its place (docs/RENDERING.md →
+    /// "Views of what a picture costs"). None, and nothing kept, until asked.
+    views: frame_views.Views = .{},
 
     /// Create the pipeline (depth-sized to a placeholder; `render` resizes it).
     /// Call `setAssetRoot` before rendering scenes that reference `assets/`.
@@ -861,6 +869,7 @@ pub const WorldRenderer = struct {
         self.dropMorphBuffers();
         self.morph_buffers.deinit(self.allocator);
         self.detail.choices.deinit(self.allocator);
+        self.views.deinit(self.allocator);
         self.particle_instances.deinit(self.allocator);
         self.particle_draws.deinit(self.allocator);
         wgpu.wgpuBufferRelease(self.particle_instance_buffer);
@@ -1249,7 +1258,9 @@ pub const WorldRenderer = struct {
         // GPU-simulated emitters: step them to this frame's time (one compute
         // submit, before any particle pass reads their buffers) and draw each
         // straight from its buffer, after the CPU billboards.
+        const stepping = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
         try self.gpu_particles.update(world, &self.world_matrices, time, &self.particle_pipeline);
+        self.work.end(.drawn_particles, stepping);
         try self.collectGpuParticles(world, camera.position());
         // Ribbons and trails: strips built on the CPU, drawn in the same pass
         // after the billboards (docs/RENDERING.md → "Particles").
@@ -1280,11 +1291,14 @@ pub const WorldRenderer = struct {
         // skinned draw blanked the first 8 (`INITIAL_JOINT_DRAW_CAPACITY` is
         // 8) — the collect loop only stages, it never touches the GPU.
         if (self.joint_draw_count > 0) {
+            const sending = self.work.begin(true);
+            defer self.work.end(.poses, sending);
             self.pipeline.ensureJointCapacity(self.joint_draw_count);
             for (self.joint_uploads.items) |upload| {
                 self.pipeline.uploadJoints(upload.offset, upload.joints);
             }
         }
+        const sending_particles = self.work.begin(self.particle_instances.items.len + self.strip_vertices.items.len != 0);
         if (self.particle_instances.items.len > self.particle_instance_capacity) {
             var capacity = self.particle_instance_capacity;
             while (capacity < self.particle_instances.items.len) capacity *= 2;
@@ -1305,6 +1319,7 @@ pub const WorldRenderer = struct {
         if (self.strip_vertices.items.len > 0) {
             self.particle_pipeline.uploadStrips(self.strip_buffer, self.strip_vertices.items);
         }
+        self.work.end(.drawn_particles, sending_particles);
         // The opaque pass (and every shadow pass) takes the opaque draws.
         // Decals need that depth before any translucent draw, and an emitter
         // behind a pane goes between two translucent runs; with neither, the
@@ -1366,6 +1381,7 @@ pub const WorldRenderer = struct {
         // tilemaps"), loading (never clearing) the same colour and depth
         // targets. `scene_bind_group` is already current for this camera.
         try self.collectSprites(arena, world, tilemap_chunks.Frustum.fromViewProj(view_proj), camera.position());
+        const drawing_sprites = self.work.begin(self.sprite_draws.items.len != 0);
         if (self.sprite_instances.items.len > self.sprite_instance_capacity) {
             var capacity = self.sprite_instance_capacity;
             while (capacity < self.sprite_instances.items.len) capacity *= 2;
@@ -1390,6 +1406,7 @@ pub const WorldRenderer = struct {
             self.sprite_draws.items,
             hdr,
         );
+        self.work.end(.sprites, drawing_sprites);
 
         // Particles: a separate pass, after opaque + translucent geometry,
         // loading (never clearing) the same colour and depth targets
@@ -1449,6 +1466,7 @@ pub const WorldRenderer = struct {
         // crate comes back faded rather than solid. Null for every host but the
         // editor preview — no pass, no cost.
         if (self.capturing) return;
+        try self.views.draw(self, world, target, &frame, view_proj);
         if (self.overlay_batch) |batch| {
             self.overlay.render(target.view, self.pipeline.depth_view, self.pipeline.depth_generation, batch, view_proj, target.width, target.height);
         }
@@ -1746,6 +1764,8 @@ test {
     // is drawn through a screen door, and nothing else changes.
     _ = @import("occluder_fade_render_tests.zig");
     _ = @import("detail_render_tests.zig");
+    // The views of what a picture costs: each number against a scene made for it.
+    _ = @import("frame_views.zig");
     _ = @import("block_texture_tests.zig");
     // Translucent meshes: their own pass, merged runs, sorted across queues.
     _ = @import("transparency_render_tests.zig");

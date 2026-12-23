@@ -726,6 +726,8 @@ pub fn meshTriangles(mesh: forward.MeshBuffer) u64 {
 /// standing on the row's y, facing its `hx/hz`, wearing `material`.
 /// Opaque, shadow-casting, no history in the motion vectors.
 pub fn collectCrowds(self: *WorldRenderer, world: *const World) !void {
+    const began = self.work.begin(world.entitiesWith(components.Crowd).len != 0);
+    defer self.work.end(.drawn_crowds, began);
     if (!self.crowd_gpu_driven) return self.collectCrowdsOnCpu(world);
     // How far down a crowd's shadow can travel (docs/SCALE.md →
     // "Drawing"): to the lowest receiver of the frame — every draw

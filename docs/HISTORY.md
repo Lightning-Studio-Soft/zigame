@@ -87,6 +87,9 @@ person's checkpoint, and Undo of the turn reverts the turn alone; the person's
 checkpoint is the next one down the stack. A clean tree makes no commit. 
 (`chat_turn_tests.zig`, "a hand edit made before a turn…").
 
+No checkpoint takes `*.replay.perf.json`, which is a measurement of one computer (docs/PRIVACY.md → "What a
+recording holds"; `history/left_out.zig`).
+
 **A hand edit made during a turn belongs to the turn.** Git sees one working
 tree and cannot tell who wrote a file, so a file saved in another editor while
 the agent works is in the turn's checkpoint, and Undo of the turn takes it out

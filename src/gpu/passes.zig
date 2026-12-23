@@ -119,6 +119,40 @@ pub fn beginScope(encoder: wgpu.WGPUCommandEncoder, name: []const u8) ?Scope {
     return .{ .slot = slot };
 }
 
+/// **Whose shadow the next passes draw.** The renderer hands over the frame's
+/// lights once (`setLights`), and the shadow passes say which one they are
+/// for: its passes are then added up under its entity too
+/// (`gpu_timings.Frame.owned`). Nothing at all while nobody measures.
+pub const Lights = struct {
+    /// The sun whose shadow the frame has.
+    sun: ?u32 = null,
+    /// The entity behind each light, at its place in the frame's list. The
+    /// renderer's own: read until the frame ends.
+    entities: []const u32 = &.{},
+};
+
+pub fn setLights(lights: Lights) void {
+    if (comptime !native) return;
+    if (current) |timers| timers.lights = lights;
+}
+
+pub fn ofSun() void {
+    if (comptime !native) return;
+    if (current) |timers| timers.owner = timers.lights.sun;
+}
+
+/// `index`: the light's place in the frame's list.
+pub fn ofLight(index: u32) void {
+    if (comptime !native) return;
+    const timers = current orelse return;
+    timers.owner = if (index < timers.lights.entities.len) timers.lights.entities[index] else null;
+}
+
+pub fn ofNobody() void {
+    if (comptime !native) return;
+    if (current) |timers| timers.owner = null;
+}
+
 // ─── The features ────────────────────────────────────────────────────────────
 
 /// The features the timers and the compressed textures use that `adapter` has,
@@ -162,6 +196,8 @@ const Recorded = struct {
     /// The pass's query in the fragment counts' set, or `no_fragments` (a
     /// compute pass, a scope, a device that cannot count).
     fragments: [max_slots]u32 = undefined,
+    /// The entity behind the pass (`ofLight`), or null.
+    owners: [max_slots]?u32 = undefined,
     used: u32 = 0,
     counted: u32 = 0,
     /// Queries whose two stamps are only a part of what their name ran.
@@ -201,6 +237,9 @@ pub const PassTimers = struct {
     /// The frame being recorded.
     frame: Recorded = .{},
     counting: wgpu.WGPURenderPassEncoder = null,
+    /// The frame's lights, and the one the next passes are for (`ofLight`).
+    lights: Lights = .{},
+    owner: ?u32 = null,
     latest_frame: gpu_timings.Frame = .{},
     /// Whether `latest` has a frame nobody has taken.
     fresh: bool = false,
@@ -271,6 +310,8 @@ pub const PassTimers = struct {
         self.frame.counted = 0;
         self.frame.partial = .empty;
         self.counting = null;
+        self.lights = .{};
+        self.owner = null;
         current = null;
         for (self.readbacks) |*readback| {
             if (readback.state.load(.acquire) != .idle) continue;
@@ -361,22 +402,24 @@ pub const PassTimers = struct {
         const bytes = wgpu.wgpuBufferGetConstMappedRange(readback.buffer, 0, buffer_bytes) orelse return;
         const words: [*]const u64 = @ptrCast(@alignCast(bytes));
         var frame = gpu_timings.Frame{};
-        var first: u64 = std.math.maxInt(u64);
-        var last: u64 = 0;
-        var untimed = false;
+        var spans: [max_slots]gpu_timings.Stamps = undefined;
+        var timed: usize = 0;
         for (0..readback.frame.used) |slot| {
             const start = words[slot * 2];
             const end = words[slot * 2 + 1];
             const query = readback.frame.fragments[slot];
             const counts: [counts_per_query]u64 = if (query == no_fragments) @splat(0) else words[timestamp_bytes / @sizeOf(u64) + @as(usize, query) * counts_per_query ..][0..counts_per_query].*;
             const ticks = if (readback.frame.partial.isSet(slot)) null else ticksOf(start, end);
-            if (ticks == null) untimed = true;
-            first = @min(first, start);
-            last = @max(last, end);
-            frame.add(readback.frame.names[slot], if (ticks) |count| self.toNs(count) else null, counts[1]);
+            if (ticks != null) {
+                spans[timed] = .{ .start = start, .end = end };
+                timed += 1;
+            }
+            const time = if (ticks) |count| self.toNs(count) else null;
+            frame.add(readback.frame.names[slot], time, counts[1]);
             frame.addVertices(readback.frame.names[slot], counts[0]);
+            if (readback.frame.owners[slot]) |owner| frame.addOwned(owner, time, counts[0]);
         }
-        frame.span_ns = if (untimed or last < first) null else self.toNs(last - first);
+        frame.span_ns = if (timed < readback.frame.used) null else self.toNs(gpu_timings.covered(spans[0..timed]));
         self.latest_frame = frame;
         self.fresh = true;
     }
@@ -400,6 +443,7 @@ pub const PassTimers = struct {
         frame.used += 1;
         frame.names[slot] = .of(if (label.data == null or label.length == 0) "unnamed" else label.data[0..label.length]);
         frame.fragments[slot] = no_fragments;
+        frame.owners[slot] = self.owner;
         return slot;
     }
 

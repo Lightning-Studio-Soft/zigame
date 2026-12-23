@@ -536,6 +536,8 @@ test "create lays down the template, manifest, gitignore, agent files and schema
     // checkpoint would otherwise commit (run 6).
     try std.testing.expect(std.mem.indexOf(u8, gitignore, "\n__pycache__/\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, gitignore, "\n*.pyc\n") != null);
+    // A measurement of one computer is no part of a project.
+    try std.testing.expect(std.mem.indexOf(u8, gitignore, "\n*.replay.perf.json\n") != null);
 
     // Re-open from the same directory and from a relative form of it.
     var reopened = try Project.open(std.testing.allocator, dir);

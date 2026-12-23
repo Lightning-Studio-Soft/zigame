@@ -155,6 +155,7 @@ pub const ProjectRuntime = struct {
         var prompt_owned = true;
         errdefer if (prompt_owned) if (trust_prompt) |prompt| prompt.destroy();
         if (trust_prompt == null) session.trustProject();
+        try session.keepFrames();
         session.loadDefaultScene() catch |err| {
             log.err("default scene not loaded ({s}); starting with an empty world", .{@errorName(err)});
         };

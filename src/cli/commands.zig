@@ -52,6 +52,7 @@ const input_commands = @import("input_commands.zig");
 const player_commands = @import("player_commands.zig");
 const subtitle_commands = @import("subtitle_commands.zig");
 const color_commands = @import("color_commands.zig");
+const perf_commands = @import("perf_commands.zig");
 const game_commands = @import("game_commands.zig");
 const animation_commands = @import("animation_commands.zig");
 const play_commands = @import("play_commands.zig");
@@ -273,7 +274,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .physics => return settings_commands.runPhysicsSettings(init, invocation, out),
         .audio => return settings_commands.runAudioSettings(init, invocation, out),
         .rendering => return settings_commands.runRenderingSettings(init, invocation, out),
-        .perf => return settings_commands.runPerfSettings(init, invocation, out),
+        .perf => return perf_commands.runPerf(init, invocation, out),
         .network => return settings_commands.runNetworkSettings(init, invocation, out),
         .crowd => return game_commands.runCrowd(init, invocation, out),
         .cloth => return game_commands.runCloth(init, invocation, out),

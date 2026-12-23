@@ -64,7 +64,10 @@ stock order. Three checks hold it there:
 
 **What is not the same:** a count hook that installs a line hook gets that line hook on the same
 instruction; stock Lua starts it at the next one. Only a debugger could notice. Scripts have no
-`debug` library, and the engine sets count hooks only.
+`debug` library. The engine's own line, call and return hooks (`src/scripting/line_finder.zig`) are
+set between a script's calls, never from inside a count hook. A count hook does take them off a
+coroutine that a script made while it was watched (`runtime.zig`, `instructionHook`): stock Lua
+would call the line hook once more on that instruction, and there it does nothing.
 
 ## How the build carries it
 

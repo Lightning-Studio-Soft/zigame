@@ -8,6 +8,7 @@ const api = @import("../ops/api.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const editor_settings = @import("../project/editor_settings.zig");
+const perf_settings = @import("../project/perf_settings.zig");
 const package = @import("../package/package.zig");
 
 const Invocation = args_mod.Invocation;
@@ -155,7 +156,7 @@ fn printPlatformSigning(out: *Writer, label: []const u8, platform: package.signi
     });
 }
 
-/// `zigame perf <dir> ls|set` — the frame budget (`get_perf_settings`,
+/// `zigame perf <dir> ls|set` — the budgets (`get_perf_settings`,
 /// `set_perf_settings`).
 pub fn runPerfSettings(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
@@ -167,7 +168,10 @@ pub fn runPerfSettings(init: std.process.Init, invocation: Invocation, out: *Wri
         },
         .set => {
             session.ops().setPerfSettings(invocation.rest()[0]) catch |err| return describeOpsError(err, out);
-            try out.print("Frame budget saved to project.json: {d:.1} ms.\n", .{session.perf.budget_ms});
+            const saved: perf_settings.Settings = session.project.manifest().perf orelse .{};
+            try out.writeAll("Budgets saved to project.json: ");
+            try saved.writeText(out);
+            try out.writeAll(".\n");
         },
     }
     return exit_ok;

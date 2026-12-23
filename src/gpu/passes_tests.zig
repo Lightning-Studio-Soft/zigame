@@ -178,6 +178,34 @@ test "gpu passes: the HUD has a time where an encoder writes none between passes
     try std.testing.expectEqual(@as(?u64, null), frame.span_ns);
 }
 
+test "gpu passes: what the processor does between two submits is no time of the graphics card's" {
+    const device = try headless.sharedDevice();
+    if (!canTime(device)) return error.SkipZigTest;
+    const hud_dvui = @import("hud_dvui.zig");
+    const overlay = hud_dvui.HudOverlay.create(allocator, device.device, device.queue, world_renderer.target_format, true) catch return error.SkipZigTest;
+    defer overlay.destroy();
+    var target = try world_renderer.ColorTarget.create(device.device, 64, 64);
+    defer target.deinit();
+    const clock = try passes.PassTimers.init(allocator, device.device, device.queue) orelse return error.NoTimers;
+    defer clock.deinit();
+    const nodes = [_]@import("../ui/layout.zig").Node{
+        .{ .kind = .panel, .rect = .{ .x = 0, .y = 0, .w = 60, .h = 60 }, .color = .{ 1, 0, 0, 1 } },
+    };
+    // A menu is laid out after the scene was handed over: here for a while.
+    const wait_ms = 400;
+    clock.beginFrame();
+    overlay.drawScreens(&nodes, target.view, 64, 64);
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(wait_ms), .awake);
+    overlay.drawScreens(&nodes, target.view, 64, 64);
+    clock.endFrame();
+    clock.finish();
+    const frame = clock.latest() orelse return error.NoPassTimes;
+    try std.testing.expectEqual(@as(u32, 2), frame.passes[0].count);
+    // Two small pictures: they never overlap, so they add up to the whole.
+    try std.testing.expect(frame.span_ns.? < wait_ms * std.time.ns_per_ms / 2);
+    try std.testing.expectApproxEqAbs(@as(f64, @floatFromInt(frame.passes[0].ns)), @as(f64, @floatFromInt(frame.span_ns.?)), 1000);
+}
+
 test "gpu passes: a renderer nobody times makes no query set" {
     const device = try headless.sharedDevice();
     var world = @import("../ecs/world.zig").World.init(allocator);
@@ -352,4 +380,63 @@ test "gpu passes: what looks all around a pixel does it for a share of them" {
         if (shaded == 0 or shaded > expected.most) dear += 1;
     }
     try std.testing.expectEqual(@as(u32, 0), dear);
+}
+
+test "gpu passes: each light's shadow is timed under its own entity" {
+    const device = try headless.sharedDevice();
+    if (!canTime(device)) return error.SkipZigTest;
+    const components = @import("../components/mod.zig");
+    const Transform = @import("../math/transform.zig").Transform;
+    var world = @import("../ecs/world.zig").World.init(allocator);
+    defer world.deinit();
+    const wall = try world.createNamedEntity("Wall");
+    try world.setComponent(wall, Transform, Transform.ident.withScale(4).translate(.{ 0, 0, -6, 0 }));
+    var mesh = components.MeshRenderer{};
+    mesh.setMesh("cube");
+    try world.setComponent(wall, components.MeshRenderer, mesh);
+    // A lamp that casts nothing and one that is out come first, so a light's
+    // place in the frame is not its place in the scene.
+    const bare = try world.createNamedEntity("Bare lamp");
+    try world.setComponent(bare, Transform, Transform.ident);
+    try world.setComponent(bare, components.LightComponent, .{ .kind = .point, .cast_shadows = false });
+    const out = try world.createNamedEntity("Lamp that is out");
+    try world.setComponent(out, Transform, Transform.ident);
+    try world.setComponent(out, components.LightComponent, .{ .kind = .point, .intensity = 0 });
+    const lamp = try world.createNamedEntity("Lamp");
+    try world.setComponent(lamp, Transform, Transform.ident.translate(.{ 0, 1, 0, 0 }));
+    try world.setComponent(lamp, components.LightComponent, .{ .kind = .point, .range = 20 });
+    const spot = try world.createNamedEntity("Spot");
+    try world.setComponent(spot, Transform, Transform.ident.translate(.{ 0, 2, 0, 0 }));
+    try world.setComponent(spot, components.LightComponent, .{ .kind = .spot, .range = 20 });
+    const sun = try world.createNamedEntity("Sun");
+    try world.setComponent(sun, Transform, Transform.ident);
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .shadow_cascades = 2 });
+
+    const clock = try passes.PassTimers.init(allocator, device.device, device.queue) orelse return error.NoTimers;
+    defer clock.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 5, 1 }, .{ 0, 0, 0, 1 });
+    clock.beginFrame();
+    const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null);
+    allocator.free(pixels);
+    clock.endFrame();
+    clock.finish();
+    const frame = clock.latest() orelse return error.NoPassTimes;
+
+    const expected = [_]struct { u32, u32 }{ .{ sun, 2 }, .{ lamp, 6 }, .{ spot, 1 } };
+    try std.testing.expectEqual(expected.len, frame.owners().len);
+    for (expected, frame.owners()) |light, owned| {
+        try std.testing.expectEqual(light[0], owned.owner);
+        try std.testing.expectEqual(light[1], owned.count);
+        try std.testing.expect(owned.ns > 0);
+    }
+    // What the shadows' names add up to is what the lights do.
+    var by_name: u64 = 0;
+    for (frame.slice()) |*pass| if (std.mem.endsWith(u8, pass.name.slice(), "_shadow")) {
+        by_name += pass.ns;
+    };
+    var by_light: u64 = 0;
+    for (frame.owners()) |*owned| by_light += owned.ns;
+    try std.testing.expectEqual(by_name, by_light);
 }

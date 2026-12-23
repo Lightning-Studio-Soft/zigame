@@ -84,4 +84,5 @@ test {
     _ = @import("shift_body_tests.zig");
     _ = @import("moving_platform_tests.zig");
     _ = @import("review_phys_tests.zig");
+    _ = @import("held_shapes.zig");
 }

@@ -74,6 +74,7 @@ const cooker_mod = @import("cooker.zig");
 const texture_cook = @import("texture_cook.zig");
 const loader_mod = @import("loader.zig");
 const mip_chain = @import("mip_chain.zig");
+const frame_history = @import("../harness/frame_history.zig");
 
 pub const Texture = texture_mod.Texture;
 pub const TileGrid = tilemap_mod.TileGrid;
@@ -334,6 +335,9 @@ pub const AssetCache = struct {
     material_groups: std.AutoHashMapUnmanaged(MaterialGroupKey, wgpu.WGPUBindGroup) = .empty,
     /// Successful loads so far (tests read it to prove caching and reloads).
     loads: u32 = 0,
+    /// The end of the last one's path, for a frame that took long over it
+    /// (docs/TESTING.md → "The last ten minutes").
+    newest: frame_history.Name = .{},
     /// Bumped by every `invalidate`, `clear` and `setRoot`, and by every
     /// background load that lands. Consumers that memoize work *derived*
     /// from a cached asset (`gpu/world_renderer.zig` caches a tilemap's built
@@ -886,18 +890,23 @@ pub const AssetCache = struct {
     fn uploadTexture(self: *AssetCache, key: []const u8, decoded: *const decode.DecodedTexture) Texture {
         const space = texture_mod.ColorSpace.fromEncoding(decoded.encoding);
         const uploaded = Texture.fromChain(self.device, self.queue, &decoded.chain, space);
-        self.loads += 1;
+        self.noteLoad(key);
         log.info("{s}: texture {d}x{d} ({s}, {d} mip level(s), {s})", .{ key, uploaded.width, uploaded.height, @tagName(space), uploaded.mip_levels, @tagName(uploaded.coding) });
         return uploaded;
     }
 
-    fn noteTilemap(self: *AssetCache, key: []const u8, grid: *const TileGrid) void {
+    fn noteLoad(self: *AssetCache, key: []const u8) void {
         self.loads += 1;
+        self.newest = .ofFile(key);
+    }
+
+    fn noteTilemap(self: *AssetCache, key: []const u8, grid: *const TileGrid) void {
+        self.noteLoad(key);
         log.info("{s}: tilemap {d}x{d}", .{ key, grid.width, grid.height });
     }
 
     fn noteMaterial(self: *AssetCache, key: []const u8) void {
-        self.loads += 1;
+        self.noteLoad(key);
         log.info("{s}: material", .{key});
     }
 
@@ -960,7 +969,7 @@ pub const AssetCache = struct {
         }
         // The chains are on the GPU now; the model itself lives on.
         decoded.freeImages(self.allocator);
-        self.loads += 1;
+        self.noteLoad(key);
         log.info("{s}: {d} primitives, {d} triangles, {d} textures", .{ key, model.primitives.len, model.triangleCount(), texture_count });
         return .{ .model = decoded.model, .buffers = buffers, .textures = textures, .layers = layers };
     }

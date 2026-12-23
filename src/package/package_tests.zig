@@ -325,6 +325,30 @@ test "a bundle leaves the art's .blend sources and any signing certificate behin
     try expect(has(result.root, &.{ "game", "art", "hero.blends" }));
 }
 
+test "a bundle leaves behind what a recording's frames took, which names the machine it was played on" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("Recorded");
+    defer allocator.free(project_dir);
+    try writeInto(project_dir, &.{ "replays", "bug.replay" }, "what was pressed");
+    try writeInto(project_dir, &.{ "replays", "bug.replay.perf.json" }, "{\"machine\":{\"gpu\":\"A Card\"}}");
+    try writeInto(project_dir, &.{"slow.replay.perf.json"}, "{}");
+    // The game's own table: older games may have one by that name.
+    try writeInto(project_dir, &.{ "data", "engine.perf.json" }, "{}");
+    try writeInto(project_dir, &.{ "assets", "perf.json" }, "{}");
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    var report = bundle.Report{};
+    defer report.deinit(allocator);
+    var result = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, &report);
+    defer result.deinit();
+    try expect(!has(result.root, &.{ "game", "replays", "bug.replay.perf.json" }));
+    try expect(!has(result.root, &.{ "game", "slow.replay.perf.json" }));
+    try expect(has(result.root, &.{ "game", "data", "engine.perf.json" }));
+    try expect(has(result.root, &.{ "game", "replays", "bug.replay" }));
+    try expect(has(result.root, &.{ "game", "assets", "perf.json" }));
+}
+
 test "a bundle carries CREDITS.md beside its executable, written from credits.json" {
     // docs/ASSETS.md -> "Credits and licences": a CC-BY asset's attribution
     // must reach whoever plays the game, not stay in the workshop.

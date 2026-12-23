@@ -18,6 +18,7 @@
 //! `git` on `PATH`.
 const std = @import("std");
 const git_mod = @import("../history/git.zig");
+const left_out = @import("../history/left_out.zig");
 const slug = @import("../history/slug.zig");
 const project_mod = @import("../project/project.zig");
 const keep = @import("keep.zig");
@@ -426,27 +427,10 @@ pub fn remove(arena: Allocator, io: std.Io, root: []const u8, name: []const u8, 
     return error.NameTaken;
 }
 
-/// Keep `exclude_line` in the repository's `info/exclude` (asked of git, so a
-/// project that is itself a linked worktree writes the common one). Adds the
-/// line once; never touches a tracked file.
+/// Keep `exclude_line` in the repository's `info/exclude`. Adds the line once;
+/// never touches a tracked file.
 pub fn ensureExcluded(arena: Allocator, io: std.Io, root: []const u8) Error!void {
-    var runner: git_mod.Runner = .{ .io = io, .root = root };
-    const given = runner.output(arena, &.{ "rev-parse", "--git-path", "info/exclude" }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.GitFailed => return error.GitFailed,
-    };
-    const path = if (std.fs.path.isAbsolute(given)) given else try std.fs.path.join(arena, &.{ root, given });
-    const cwd = std.Io.Dir.cwd();
-    const old = cwd.readFileAlloc(io, path, arena, .limited(1 << 20)) catch |err| switch (err) {
-        error.FileNotFound => "",
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.IoFailed,
-    };
-    if (hasLine(old, exclude_line)) return;
-    const separator: []const u8 = if (old.len > 0 and old[old.len - 1] != '\n') "\n" else "";
-    const text = try std.fmt.allocPrint(arena, "{s}{s}# zigame lanes: copies of the project, never part of it\n{s}\n", .{ old, separator, exclude_line });
-    if (std.fs.path.dirname(path)) |parent| cwd.createDirPath(io, parent) catch return error.IoFailed;
-    cwd.writeFile(io, .{ .sub_path = path, .data = text }) catch return error.IoFailed;
+    return left_out.exclude(arena, io, root, "# zigame lanes: copies of the project, never part of it", exclude_line);
 }
 
 /// Told before and after `ensureIgnored` writes `.gitignore`, so the main
@@ -542,13 +526,7 @@ pub fn ignoresLanes(text: []const u8) bool {
 }
 
 /// Whether `text` has `line` as one of its lines (spaces and `\r` around it ignored).
-pub fn hasLine(text: []const u8, line: []const u8) bool {
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        if (std.mem.eql(u8, std.mem.trim(u8, raw, " \t\r"), line)) return true;
-    }
-    return false;
-}
+pub const hasLine = left_out.hasLine;
 
 /// Whether a project-relative path is inside the lanes' folder — for a walker
 /// that is handed paths rather than folders to skip.

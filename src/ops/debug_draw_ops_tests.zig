@@ -1,7 +1,8 @@
 //! `get_debug_draw` / `set_debug_draw` and the screenshot's `debug_draw`:
 //! which layers are on is
 //! session state, the screenshot draws them unless it names its own, and no
-//! other render ever does.
+//! other render ever does. So is the view of what a picture costs, which only
+//! a screenshot that names one has.
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
@@ -45,12 +46,24 @@ const Fixture = struct {
 };
 
 /// A screenshot backend that renders nothing and remembers which debug-draw
-/// layers the session asked each render for — what the real backends read.
+/// layers and which view the session asked each render for — what the real
+/// backends read.
 const LayerRecorder = struct {
     seen: std.ArrayList(DebugDraw) = .empty,
+    views: std.ArrayList(api.DebugView) = .empty,
+    /// The next render fails.
+    fails: bool = false,
 
     fn deinit(self: *LayerRecorder) void {
         self.seen.deinit(allocator);
+        self.views.deinit(allocator);
+    }
+
+    fn note(self: *LayerRecorder, session: *Session) !void {
+        try self.seen.append(allocator, session.render_debug_draw);
+        try self.views.append(allocator, session.render_view);
+        if (session.render_view_seen) |out| out.* = .{ .view = session.render_view, .empty = self.views.items.len };
+        if (self.fails) return error.RenderFailed;
     }
 
     fn renderer(self: *LayerRecorder) ops_mod.Renderer {
@@ -76,14 +89,14 @@ const LayerRecorder = struct {
     fn renderSession(ctx: *anyopaque, gpa: std.mem.Allocator, session: *Session, camera: api.CameraChoice, width: u32, height: u32) anyerror![]u8 {
         _ = camera;
         const self: *LayerRecorder = @ptrCast(@alignCast(ctx));
-        try self.seen.append(allocator, session.render_debug_draw);
+        try self.note(session);
         return blank(gpa, width, height);
     }
 
     fn renderPose(ctx: *anyopaque, gpa: std.mem.Allocator, session: *Session, pose: api.CameraPose, width: u32, height: u32) anyerror![]u8 {
         _ = pose;
         const self: *LayerRecorder = @ptrCast(@alignCast(ctx));
-        try self.seen.append(allocator, session.render_debug_draw);
+        try self.note(session);
         return blank(gpa, width, height);
     }
 };
@@ -171,6 +184,55 @@ test "a screenshot draws the person's layers unless it names its own, and no oth
     try expect((try fixture.ops().getDebugDraw()).eql(.{ .colliders = true }));
 }
 
+test "a view of what the picture costs is the editor's: asking changes nothing, Stop and a scene load keep it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    try expectEqual(api.DebugView.none, try ops.debugView(null));
+    try expectEqual(api.DebugView.lights, try ops.debugView(.lights));
+    try expectEqual(api.DebugView.lights, try ops.debugView(null));
+    try ops.setPlayState(.playing);
+    fixture.session.tick(Session.fixed_dt);
+    try ops.setPlayState(.stopped);
+    try ops.loadScene("scenes/main.json");
+    try expectEqual(api.DebugView.lights, try ops.debugView(null));
+    // The layers are another thing.
+    try expect(!(try ops.getDebugDraw()).any());
+    try expectEqual(api.DebugView.none, try ops.debugView(.none));
+}
+
+test "a screenshot is of the game unless it names a view, and what it asked for is over with it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var recorder: LayerRecorder = .{};
+    defer recorder.deinit();
+    const session = fixture.session;
+    session.setRenderer(recorder.renderer());
+    defer session.setRenderer(null);
+    const path = ".zigame/screenshots/view.png";
+
+    // The agent looks at the game while somebody has a view on.
+    _ = try fixture.ops().debugView(.overdraw);
+    try fixture.ops().screenshot(.{ .path = path, .width = 8, .height = 8 });
+    var seen: api.DebugViewSeen = .{};
+    try fixture.ops().screenshot(.{ .path = path, .width = 8, .height = 8, .view = .shadows, .seen = &seen });
+    try expectEqual(api.DebugView.shadows, seen.view);
+    try expectEqual(@as(u64, 2), seen.empty);
+    try expect(session.render_view_seen == null);
+    // Also of a saved camera view, and with nobody to tell what it says.
+    try fixture.ops().setCameraBookmark("{\"slot\":1,\"name\":\"Up\",\"position\":[0,10,0],\"pitch\":-90}");
+    try fixture.ops().screenshot(.{ .path = path, .width = 8, .height = 8, .bookmark = "1", .view = .detail });
+    // A render that fails leaves nothing behind for the next either.
+    recorder.fails = true;
+    try std.testing.expectError(error.RenderFailed, fixture.ops().screenshot(.{ .path = path, .width = 8, .height = 8, .view = .hidden, .seen = &seen }));
+    recorder.fails = false;
+    try expectEqual(api.DebugView.none, session.render_view);
+    try expect(session.render_view_seen == null);
+    _ = try fixture.ops().probePixels(.{ .render_width = 8, .render_height = 8 });
+    try std.testing.expectEqualSlices(api.DebugView, &.{ .none, .shadows, .detail, .hidden, .none }, recorder.views.items);
+    try expectEqual(api.DebugView.overdraw, try fixture.ops().debugView(null));
+}
+
 test "debug draw crosses threads through the session mailbox" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
@@ -178,6 +240,8 @@ test "debug draw crosses threads through the session mailbox" {
         finished: std.atomic.Value(bool) = .init(false),
         set: ?DebugDraw = null,
         read: ?DebugDraw = null,
+        view: ?api.DebugView = null,
+        seen: api.DebugViewSeen = .{},
         failed: ?api.Error = null,
 
         fn run(self: *@This(), ops: api.Ops) void {
@@ -190,8 +254,21 @@ test "debug draw crosses threads through the session mailbox" {
                 self.failed = err;
                 return;
             };
+            self.look(ops) catch |err| {
+                self.failed = err;
+            };
+        }
+
+        fn look(self: *@This(), ops: api.Ops) api.Error!void {
+            _ = try ops.debugView(.textures);
+            self.view = try ops.debugView(null);
+            try ops.screenshot(.{ .path = ".zigame/screenshots/view.png", .width = 8, .height = 8, .view = .hidden, .seen = &self.seen });
         }
     };
+    var recorder: LayerRecorder = .{};
+    defer recorder.deinit();
+    fixture.session.setRenderer(recorder.renderer());
+    defer fixture.session.setRenderer(null);
     var worker: Worker = .{};
     const thread = try std.Thread.spawn(.{}, Worker.run, .{ &worker, fixture.session.threadSafeOps() });
     while (!worker.finished.load(.acquire)) {
@@ -202,11 +279,14 @@ test "debug draw crosses threads through the session mailbox" {
     try expect(worker.failed == null);
     try expect(worker.set.?.eql(.{ .waypoints = true, .lights = true }));
     try expect(worker.read.?.eql(.{ .waypoints = true, .lights = true }));
+    try expectEqual(api.DebugView.textures, worker.view.?);
+    try expectEqual(api.DebugView.hidden, worker.seen.view);
     // It landed on a person's session, which is what the preview reads.
     try expect(fixture.session.debug_draw.waypoints);
+    try expectEqual(api.DebugView.textures, fixture.session.debug_view);
 }
 
-test "the screenshot and set_debug_draw descriptions name every layer the agent can ask for" {
+test "the screenshot and set_debug_draw descriptions name every layer and every view the agent can ask for" {
     // The agent learns the layer names from these two descriptions alone; a
     // layer added to `Toggles` without its name here is one it never asks for.
     const Toggles = @import("../debug_draw/toggles.zig").Toggles;
@@ -218,6 +298,12 @@ test "the screenshot and set_debug_draw descriptions name every layer the agent 
             if (std.mem.indexOf(u8, description, layer) == null) {
                 std.debug.print("{s}'s description does not name the {s} layer\n", .{ tool_name, layer });
                 return error.LayerNotNamed;
+            }
+        }
+        for (std.enums.values(api.DebugView)) |view| {
+            if (std.mem.indexOf(u8, description, @tagName(view)) == null) {
+                std.debug.print("{s}'s description does not name the {t} view\n", .{ tool_name, view });
+                return error.ViewNotNamed;
             }
         }
     }

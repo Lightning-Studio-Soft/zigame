@@ -21,7 +21,8 @@
 //! LATCHED, and says nothing more until the window has recovered to
 //! `rearm_frames` (15) or fewer. So one stall, a burst of ten slow frames or a
 //! noisy machine's jitter never warns, and a script that is slow on every
-//! frame for a minute warns exactly once.
+//! frame for a minute warns exactly once. What other programs took of a frame
+//! (`Sample.others_ns`) does not count.
 //!
 //! **Attribution** is over the over-budget frames of the window: the system
 //! with the most nanoseconds in them is the one named, and for scripts the
@@ -35,6 +36,8 @@
 //! not. The agent reads them through `get_perf`.
 const std = @import("std");
 const gpu_timings = @import("gpu_timings.zig");
+const frame_history = @import("frame_history.zig");
+const picture_work = @import("picture_work.zig");
 const bench = @import("bench.zig");
 
 pub const System = bench.System;
@@ -147,6 +150,10 @@ pub const MemoryUsage = struct {
 /// knows.
 pub const RenderStats = struct {
     ns: u64 = 0,
+    /// The part of `ns` before the host waited for the GPU to finish, read
+    /// from `Session.workClock`. Null: it never waits (a window), so `ns` is
+    /// all of it.
+    encode_ns: ?u64 = null,
     /// Draw commands the renderer issued for the scene: one per mesh draw, one
     /// per sprite run and one per particle emitter run (shadow and
     /// post-processing passes are not counted).
@@ -172,6 +179,11 @@ pub const RenderStats = struct {
     crowd_cards: u64 = 0,
     crowd_culled: u64 = 0,
     crowd_occluded: u64 = 0,
+    /// What the renderer has made since it began: a frame that made some took
+    /// longer for it (docs/TESTING.md → "The last ten minutes").
+    made: frame_history.Made = .{},
+    /// What of `ns` is timed for itself (`picture_work.zig`).
+    work: picture_work.Times = .initFill(0),
     /// The newest frame whose passes the GPU has timed, a frame or two behind
     /// the picture (docs/TESTING.md → "GPU time, pass by pass"); null when
     /// nothing timed one. The renderer's own: read before the next render.
@@ -198,10 +210,21 @@ pub const Sample = struct {
     /// host's frame (`Monitor.beginHostFrame`) runs as many as it owes, 0
     /// included.
     steps: u32 = 1,
+    /// Pictures the render was billed for: a display faster than the steps has
+    /// several of them in one, and a step nobody looks at has none.
+    pictures: u32 = 0,
     /// The host's own measure of its frame, everything it did between two
     /// pictures but wait for the swapchain (0: the host measured none, and
     /// the frame is its step plus the render billed to it).
     frame_ns: u64 = 0,
+    /// How long of the frame the game was ready to go on and other programs
+    /// had the processor. 0 where nobody counts it (`frame_history_ops.zig`).
+    others_ns: u64 = 0,
+    /// Of that, what they had while the picture was made.
+    picture_others_ns: u64 = 0,
+    /// Of the render, what the game's screens and labels were painted in
+    /// (`Session.screens_drawn_ns`).
+    screens_ns: u64 = 0,
 
     /// What the budget is held against: the host's frame when it measured
     /// one, else the tick plus the render.
@@ -216,6 +239,10 @@ pub const Sample = struct {
     pub fn fold(self: *Sample, step: Sample) void {
         for (&self.systems, step.systems) |*total, value| total.* += value;
         self.tick_ns += step.tick_ns;
+        self.others_ns += step.others_ns;
+        self.picture_others_ns += step.picture_others_ns;
+        self.screens_ns += step.screens_ns;
+        self.pictures += step.pictures;
         self.allocations += step.allocations;
         if (step.script_entity != null and (self.script_entity == null or step.script_ns > self.script_ns)) {
             self.script_entity = step.script_entity;
@@ -340,6 +367,8 @@ pub const Monitor = struct {
     next_seq: u64 = 1,
     /// **A window host's frame, open** (`beginHostFrame` .. `endHostFrame`).
     host_frame: ?Sample = null,
+    /// It is no measure of the game (`leaveOut`).
+    left_out: bool = false,
 
     /// Forget every frame, the latch and the warnings: a Stop or a scene load.
     /// The budget, `enabled`, the warning numbering and an open host frame
@@ -350,7 +379,8 @@ pub const Monitor = struct {
             .memory_budget_bytes = self.memory_budget_bytes,
             .enabled = self.enabled,
             .next_seq = self.next_seq,
-            .host_frame = if (self.host_frame) |_| Sample{ .steps = 0 } else null,
+            .host_frame = if (self.host_frame) |open| Sample{ .steps = 0, .frame = open.frame } else null,
+            .left_out = self.left_out,
         };
     }
 
@@ -359,6 +389,13 @@ pub const Monitor = struct {
     /// sample.
     pub fn beginHostFrame(self: *Monitor) void {
         self.host_frame = .{ .steps = 0 };
+        self.left_out = false;
+    }
+
+    /// **The frame that ends is not kept**: something was done in it that the
+    /// game does not do by itself. Of a window's frame, all its steps.
+    pub fn leaveOut(self: *Monitor) void {
+        self.left_out = self.host_frame != null;
     }
 
     /// **A window host's frame ends**: `frame_ns` is everything it did
@@ -367,6 +404,7 @@ pub const Monitor = struct {
     pub fn endHostFrame(self: *Monitor, frame_ns: u64, render_ns: u64) ?Verdict {
         var frame = self.host_frame orelse return null;
         self.host_frame = null;
+        if (self.left_out) return null;
         if (frame.steps == 0) {
             // A frame that drew without stepping (a display faster than
             // 60 Hz): the newest step's number and memory.
@@ -380,6 +418,12 @@ pub const Monitor = struct {
         frame.systems[@backingInt(System.render)] = render_ns;
         frame.frame_ns = frame_ns;
         return self.observe(frame);
+    }
+
+    /// Steps the open host frame has had. 0 without one: every step is a
+    /// frame of its own.
+    pub fn stepsOfFrame(self: *const Monitor) u32 {
+        return if (self.host_frame) |*frame| frame.steps else 0;
     }
 
     /// Whether a host frame is open: a step's sample is folded into it, not
@@ -443,6 +487,12 @@ pub const Monitor = struct {
         return sample.costNs() > self.budgetNs();
     }
 
+    /// Whether the game alone is over it. What other programs took of a frame
+    /// is nobody's in the game, and a warning says who it was.
+    fn overByItself(self: *const Monitor, sample: *const Sample) bool {
+        return sample.costNs() -| sample.others_ns > self.budgetNs();
+    }
+
     /// The `index`-th kept sample, oldest first.
     pub fn at(self: *const Monitor, index: usize) *const Sample {
         std.debug.assert(index < self.len);
@@ -496,7 +546,8 @@ pub const Monitor = struct {
             return null;
         }
         self.push(frame);
-        const over = self.overInWindow();
+        var over: u32 = 0;
+        for (self.len - self.windowLen()..self.len) |index| over += @intFromBool(self.overByItself(self.at(index)));
         if (self.latched) {
             if (over <= rearm_frames) self.latched = false;
             return null;
@@ -528,7 +579,7 @@ pub const Monitor = struct {
         const start = self.len - window;
         for (start..self.len) |index| {
             const frame = self.at(index).*;
-            if (!self.overBudget(frame)) continue;
+            if (!self.overByItself(&frame)) continue;
             cost += frame.costNs();
             for (&sums, frame.systems) |*sum, value| sum.* += value;
             const entity = frame.script_entity orelse continue;

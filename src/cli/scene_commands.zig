@@ -37,6 +37,7 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
     session.setRenderer(renderer.renderer());
 
     const path = invocation.out orelse try session.defaultScreenshotPath(arena);
+    var seen: api.DebugViewSeen = .{};
     const request = api.ScreenshotRequest{
         .path = path,
         // `--out` is the person's own path: anywhere, any name.
@@ -48,6 +49,8 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
         // `--debug`: the only debug-draw door a CLI process has — a fresh
         // session has nothing turned on to follow.
         .debug_draw = invocation.debug_draw,
+        .view = invocation.debug_view,
+        .seen = &seen,
     };
     session.ops().screenshot(request) catch |err| switch (err) {
         // A bookmark nobody saved is the person's typo, not a crash: say which
@@ -60,6 +63,7 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
     };
     const shown = if (std.fs.path.isAbsolute(path)) path else try session.project.resolve(arena, path);
     try out.print("{s}\n", .{shown});
+    if (invocation.debug_view != .none) try seen.writeText(out);
     return exit_ok;
 }
 

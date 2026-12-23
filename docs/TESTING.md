@@ -928,8 +928,295 @@ want a fresh headless measurement of N frames. There is deliberately no `zigame 
 --live`: a CLI process has no live session whose frames could be read, so the terminal's
 door is `zigame bench <dir>` and `get_timings` is the editor's and the agent's.
 
+#### Against the project's budgets
+
+The last lines of a bench hold it to the budgets in `project.json` (`perf`, docs/PROJECT_FORMAT.md →
+"Performance budget"): the frame always, the memory and the download where the project sets them.
+
+```
+  budgets      frame 24.6 of 16.6 ms, memory 21.6 of 256 MB, download 70.3 of 50 MB
+OVER BUDGET: A frame takes 24.6 ms on the CPU and 0.7 ms on the GPU, and the budget is 16.6 ms. `zigame perf <dir>` (the get_perf tool) says what takes it.
+OVER BUDGET: The game's own files take 70 MB in a build, and the download budget is 50 MB. The largest: …
+```
+
+- **The frame** is the slower of its two sides, on average, with every step of the game a picture owes
+  in it: two at 33.3 ms. The CPU's wait for the GPU is not in it, since a game's window does not wait,
+  and nor is what other programs had the processor for ("On a busy computer"), nor the frames that stood
+  out, the first pictures above all: it is less than the `ms/frame` above. Without `--render` the picture
+  is in neither side, and the row says `(no picture)`.
+- **The memory** is what the game holds at the end of the run, counted as the perf monitor counts it.
+- **The download** is what `zigame check` counts.
+
+`--json` and the `bench` tool answer them as `budgets`. The exit code does not change: a compare
+decides that. A script that wants a gate reads `over`:
+
+```bash
+zigame bench . --render 1920x1080 --json | jq -e 'all(.budgets[]; .over | not)'
+```
+
 The sum of the systems is deliberately **less** than the frame: the gap is the loop itself,
 and a report that hides it lies.
+
+### Why is it slow?
+
+```bash
+zigame perf <dir> [--frames N | --replay R] [--scene S] [--render WxH] [--json]
+```
+
+One answer for a person and for an agent: `zigame perf`, the `get_perf` tool and the **Why** page
+of the editor's performance panel are one op (`perfReport`, `ops/frame_report_ops.zig`). It begins
+with the verdict, then names what costs the most, on whom, and the next step (`/get_perf` in the chat
+is these sentences alone). The numbers come after that:
+
+```
+Too slow: a frame takes 32.6 ms on the CPU, and 60 pictures a second leave 16.6 ms.
+The script scripts/tower.lua on Tower takes 31.7 ms a frame. 41% of it is on line 9.
+Next: Open scripts/tower.lua:9 and do less there every frame: keep an answer that does not change, or do a part of the work each frame.
+```
+
+A game that keeps its budget is told that nothing has to be done here. When one thing takes a quarter
+of the budget or more, its next step is there too, for a slower computer than this one.
+
+**Where the facts come from.**
+
+- **The CPU:** each system's slice of the frame, and each script file's time over every entity that
+  runs it ("What a script costs", docs/SCRIPTING.md). The line a slow script's time goes to is
+  looked for with Lua's line hook on, in frames of their own that are in none of the times.
+- **What runs in another's slice is timed for itself** (`harness/parts.zig`) and has a name of its own: each
+  system of the project's native code, the fights, the `Mover`s, the ground a world makes as the game moves
+  over it, cloth, `Spinner`s, the texts that are filled in, and a saved game being written. What is left is
+  the system's. The built-in behaviours are one walk after the other: the report says who has one of them,
+  and that it was not measured which takes the most.
+- **The game's screens** have the time to draw them too, on a clock of their own, and the one with the most on
+  it is named. It is not in what making the picture takes. With fewer than 50 things on them it is not
+  their number that takes long, and the advice is to hide a part and ask again.
+- **What the processor makes for a picture beside its models** has a time of its own as well
+  (`harness/picture_work.zig`): the waves of a `Water`, the particles it moves and turns to the camera, the pose
+  of each animated model, the ground's pieces and what grows on them, cloth, `Sprite`s and tiles, crowds, decals,
+  and the pictures a `ReflectionProbe` takes. The report says whose the most of it is and which field to set. What
+  is left is told as "the rest of the picture", its models and its lights, and which of them was not measured.
+- **The GPU:** every pass's own time ("GPU time, pass by pass"). A light's shadow passes carry the
+  light (`gpu/passes.zig`, `setLights`), so a lamp's shadows are the lamp's and not the models'.
+  What is drawn and is no model has a row too (`gpu/frame_others.zig`): the ground of a `Planet` or a
+  `Terrain`, a `Water`, a `Cloth`, a `Crowd`, and what grows without being an entity.
+- **A frame that stood out is not what a frame takes.** A new picture is drawn cold: its shaders are
+  made and its files read. So the first pictures are in no mean, and nor is one that took 1.75 times
+  as long as the middle one and 4 ms longer (`harness/steady.zig`): it is told as a stutter ("The
+  last ten minutes").
+- **With and without:** a model, a material, a texture or a lamp's light has no pass of its own. The
+  report draws the slowest moment with it and without it, in turns, and compares the quickest of each
+  (`ops/frame_trial.zig`): another program on the graphics card only ever makes a picture slower. It
+  goes on until the two quickest of each agree within 2%, for two seconds at most, so a busy card is
+  asked more often and not answered worse. A difference smaller than two such pictures are apart
+  counts for nothing. The world is as it was afterwards.
+- What was not measured either way is a share (of the pixels and the triangles) and says `about`. What the
+  graphics card drew beside everything that has a row is told as that, and given to nobody.
+- **Where it is not known who takes the time, the report says so.** It says what was measured, that the cause was
+  not, and how to find it: leave a part out and ask again. It does not name the nearest model instead. What a
+  system works on is counted and not timed one by one, so a name leads only when more than half of it is
+  that one's: with 8 rope links among 61 bodies awake the advice is about all of them.
+
+**A frame is what one picture owes.** The game makes 60 steps a second whatever its budget is, so at 33.3 ms (30
+pictures a second) each picture has two steps to wait for, and the report counts both: "Too slow: a frame, which
+is 2 steps of the game, takes 45.9 ms on the CPU, and 30 pictures a second leave 33.3 ms." A bench does the same.
+
+**Over the memory budget**, the first line is the one `--memory` begins with: the file that holds the most. The
+panel's Why page only looks and counts nothing itself: there it is the kind of thing that holds the most, and the
+page beside it has the names.
+
+**As it plays, or a run.** Without `frames` or `replay`, `get_perf` answers for the last second of the
+game that is playing, and nothing is run. When the performance panel is not open, nobody is timing
+the graphics card: the moment is then drawn out of sight until its pictures stop getting quicker, for
+a quarter of a second at most, and the quickest is the answer. When nobody knows yet which line the script
+that leads spends its time on (a frame that stood out and other programs do not count), its next calls are
+watched, for as much of its work as it does in a frame.
+No other script is slowed, and what was watched is in none of the numbers, no stutter and no budget
+warning. Asked again a moment later, the report names the line, and nothing is watched any more until
+a script changes.
+
+`zigame perf`, and `get_perf` with `frames` or `replay`, play the scene **as it is saved** in a session
+nobody sees. The first time through finds the slowest second (a second counts as slow at 1.15 times the
+middle one; otherwise the last is as good as any). The run is deterministic, so the second time goes
+back to that second, measures it, tries the suspects and finds the lines. The game that is open is not
+touched.
+
+**Where on the picture** is a view: `zigame screenshot --view overdraw`, and `lights`, `detail`, `shadows`,
+`textures` and `hidden` (docs/RENDERING.md → "Views of what a picture costs").
+
+**What it costs.** While nobody asks, one thing: each script's time is added to its file's, 17
+instructions for every entity with a script. In a frame with a thousand of them that is 0.4% more,
+about four microseconds. The times by system and by pass are the ones the panel and `bench` already
+read, the hooks are off, and no test picture is drawn. What is made for a picture is timed in the
+editor and in the game's window, and only where the scene has any of it: two looks at the clock for
+each kind, and for each model that is posed.
+
+**The proof** is three games slowed on purpose, for one reason each: a script, a light and a
+texture. `ops/frame_report_ops_tests.zig` has them on a graphics card whose times are exact, and
+`gpu/frame_report_scene_tests.zig` on the real one. The report names the culprit first each time. And
+every template, asked once right after its start, keeps its budget (`frame_report_template_tests.zig`,
+in both folders).
+
+**A new part of the engine has to be told apart**, or the report gives its time to a neighbour or to nobody.
+Something drawn that is no `MeshRenderer` gets its owner in `gpu/frame_others.zig` (`ownersOf`), a pass over the
+whole picture its row in `harness/frame_report_words.zig` (`effects`), work inside another system's slice of the
+step a kind in `harness/parts.zig` with a `timing.begin` and `end` round it, work of the processor for each picture
+such a kind with `WorldRenderer.work`'s `begin` and `end`, a texture or a buffer that is kept its name in
+`gpu/held_memory.zig` (a test says so when it has none), and a kind of file that names other files
+its reader in `assets/usage.zig`.
+
+#### On a busy computer
+
+A clock goes on while other programs have the processor. With many of them at work it said 85 ms of a
+script that takes 26, and what looked dearest was whatever had happened to wait the longest. So the time
+the game was ready to go on and was not let is counted apart (`harness/work_clock.zig`):
+
+- **A run is timed without it.** The report says how much it was, and in the JSON it is
+  `other_programs_ms`: "Other programs had the processor for 23.1 ms of each frame meanwhile. None of these
+  times has that in it."
+- **A run plays the frames that stood out again**, and those that are slow again once more. That finds what is
+  not counted: another thread that waited, the graphics card. A run is the same every time, so a frame that is
+  quick then was *held up*: "the same frame took 1.6 ms when it was played again". It is listed as that, and is
+  in no verdict and no advice. A frame in which something was made or read for the first time is quick then for
+  that reason, and is not asked.
+- **A game that goes on is timed as its player sees it**, with that wait in it, and other programs are named
+  beside what is dear in the game. When it would keep its budget without them they come first, nothing in the
+  game has to change, and no budget warning is raised: "Slowed down by other programs: a frame takes 45.0 ms
+  on the CPU, …"
+- **In the last ten minutes** a frame is *held up* when what the game took of it would not have stood out.
+  Those come after the game's own, and are not called its stutters: "Smooth, but for what else this
+  computer does: that held it up 3 times in the last 40 seconds, for up to 82.1 ms." While you play there is
+  no second time: physics that waits for another thread looks as if it took long. So a frame that stood out
+  *alone*, with nothing made or read in it, says "physics took 70.0 ms of it, or the computer was busy", and
+  the next step is a run, which plays such a frame again. What came back in another frame is the game's.
+- **A bench** stays a wall clock's, as its baseline is. It says how much of each frame was other programs',
+  and holds the frame's budget against the rest.
+
+Less than half a millisecond, or than a tenth of the frame, is not mentioned. What the game itself waits for,
+a file or the graphics card, stays in every time. Linux counts the wait for each thread; Windows and macOS do
+not. There every time is a wall clock's, and a frame is held up only when nothing the game did explains it.
+
+### The last ten minutes
+
+A stutter is over before anybody looks. So the editor and `zigame run` keep the last ten minutes of
+what is being played (`harness/frame_history.zig`): how long every frame took, system by system, and of
+those that **stood out**, what happened in them. One stands out when it is over the budget, 1.75 times
+as long as the ones before it and 4 ms longer; several within half a second are one stutter. What can
+have happened is a scene or a level loaded, shaders made, assets read, Lua's garbage collected (half a
+megabyte or more at once), many entities made or destroyed, or a script that failed. When none of them
+did, the script or the system that took the time is named, or what the graphics card took longer over
+than usual, and when it was nothing of the project's, that is said too: the computer was busy with
+something else ("On a busy computer").
+
+A game that keeps its budget and still stutters is told so, first, by the same report:
+
+```
+It stutters: 3 times in these 420 frames a frame took much longer than the usual 1.9 ms, up to 3861.4 ms.
+Frame 179 took 3861.4 ms where 1.9 is usual: scenes/level2.json was loaded and assets/cliffs.png was read.
+Next: Open scenes/level2.json behind a fade (a `SceneLoader` with `fade`), or load it `additive` before the player gets there.
+```
+
+Only what a person sees counts there: twice the budget or more, and not right after Play. The rest is
+in the list of them, the first frames after Play below the others. The last 128 are kept, and a game
+that may have had more is told so ("at least 128 times"). To open one, ask for it by its number:
+
+```bash
+zigame perf <dir> --replay bug.replay --frame 179
+# the agent, of the game that is open: get_perf {"frame": 179}
+```
+
+The numbers start again at every Play and with every level. A stutter's number opens that stutter all the same,
+whatever was played after it; any other number is the newest frame that has it.
+
+| Where | |
+| --- | --- |
+| the panel's **10 min** page | a bar for each two seconds, as high as the slowest moment in it; the ones the game stuttered in are red. A game that is slow in every frame is told so: none stands out there. Under them the worst, the game's own first: what happened in a few words, how long ago and how long it took; how many more there are is counted. Press a bar or a row to open it: then all of it is told, with what to do and what took the time |
+| `get_perf` | `hitches`: how many (`more`: maybe others before them), how many of them the game had no part in (`held_up`), and the numbers of the worst; with `detail`, what happened in the worst 20. Asked for one by its number, it opens it |
+| `zigame perf <dir> --replay bug.replay` | the stutters of that recording, found again |
+| `zigame run` | says it at the end, in the terminal |
+| beside a recording | `replays/<name>.replay.perf.json`: the report, every stutter and where in the recording it is, the slowest moment of each two seconds, and the machine |
+
+The file beside a recording is the half of a bug report a `.replay` cannot be: the recording is what
+the player pressed, and this is what they saw, on their machine, from Record on. A frame's number is the
+same in both. It names the machine, so no checkpoint takes it (docs/PRIVACY.md → "What a recording holds").
+
+The last ten minutes outlive a Stop and a scene load, and go when the project is closed. They are a
+clock's numbers: nothing of them is in the event trace, a digest or a `.replay`. They take 1.3 MB, and
+to note a frame takes 27 nanoseconds; on Linux it is up to 1.4 microseconds more, for asking four times
+how long other programs had the processor. A packaged game, a play test, `bench` and the runs of `perf` keep
+none; `zigame run` does, with `--headless` too.
+
+### What holds the memory?
+
+```bash
+zigame perf <dir> --memory [--frames N | --replay R] [--scene S] [--render WxH] [--json]
+# the agent, of the game that is open: get_perf {"memory": true}
+```
+
+The same shape of answer, of the memory: the verdict, what holds the most or grew the whole time, and
+the next step; then everything by kind (textures, models, sounds, scripts, physics, entities, the
+picture itself) on the graphics card and in RAM, everything by file, and what grew. A `?` is what this
+build does not count.
+
+```
+It grew the whole time, by 1.8 MB in 9 seconds. It holds 296 MB: 215 MB on the graphics card and 82 MB of RAM.
+The script scripts/player.lua on Player keeps 2.0 MB, 1.8 MB more than 9 seconds earlier: 2.0 MB of it in `self.trail`, which has 12,000 entries.
+Next: If `self.trail` should have stopped growing by now, take out of it what is not needed any more, in scripts/player.lua. To find out whether it stops, play longer: `zigame perf <dir> --memory --frames 2400` (`get_perf` with `memory` and `frames`).
+
+After that:
+  The texture assets/cliffs.png takes 85 MB of the graphics card's memory: 4096 x 4096 pixels, not compressed, never more than 1080 pixels tall in this run.
+  The sound assets/music/village.wav takes 73 MB: 3 minutes 20 seconds of it, unpacked to be played at once.
+
+           GPU            RAM    grew in 9 s
+         85 MB              -              -  textures
+        903 KB         2.6 MB              -  models
+             -          73 MB              -  sounds
+             -         2.0 MB        +1.8 MB  scripts
+             -         3.0 MB              -  physics
+             -          54 KB              -  entities
+        129 MB              -              -  the picture itself
+             -         767 KB        +331 KB  the engine's own
+
+What grew:
+       +1.8 MB  scripts/player.lua                  `self.trail`: 12,000 entries
+       +331 KB  the engine's own lists and records
+
+By file:
+         85 MB  assets/cliffs.png         4096 x 4096 pixels, not compressed
+         73 MB  assets/music/village.wav  3 minutes 20 seconds
+        4.1 MB  assets/statue.glb         20,000 triangles, 20,000 triangles to bump into
+        2.0 MB  scripts/player.lua        `self.trail`: 12,000 entries
+```
+
+**What it knows of each** (`ops/memory_report_ops.zig`):
+
+| | |
+| --- | --- |
+| a texture or a model | its size on the graphics card by its file, whether it is compressed, and how large it is in the picture: one drawn 200 pixels tall needs no 4096. A run says how tall it was at most, by up to 60 of its pictures; a player who gets nearer than the run did needs more |
+| what is made for an entity | a terrain, a planet, water, cloth, particles or a crowd is as large as a setting says, and the setting is named |
+| a sound | what it takes unpacked, how long it is and which AudioSource plays it |
+| a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
+| physics | a collision mesh by its file and triangles, and all bodies together |
+| entities | by the name copies share: `Bullet x 8,000` |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects |
+
+**Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
+way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
+megabyte a minute or more and no slower in the later half, is told first. It is a memory leak, or it is
+meant to fill up (a map that is built, the last minute of a race): the report cannot tell, so it says what
+to do if it should have stopped, and which longer run finds that out. A run of under four seconds tells
+what grew and claims no more. Of the game that is open, a look is made when somebody asks: what grew since
+the first is told, and three looks some seconds apart tell what goes on. A Stop or a
+scene load begins again, so a level that was loaded is not called growing.
+
+**In the editor** the performance panel's **Memory** page has the same report. It looks once when it is
+opened and once for each press of **Look again**; **Compare from now** forgets the looks before.
+
+**What it costs.** Nothing while nobody asks: nothing is counted on the way. A look goes over all the
+scripts keep, about as long as a full garbage collection, which is why the page never looks by itself.
+
+**The budget** (`perf.memory_budget_mb`) is held against what the monitor counts ("The perf monitor" →
+Memory). The shadow maps, the collision meshes and what outlines are drawn from are in the report and
+not in the budget, so the whole can be more than the number that is held against it.
 
 ### GPU time, pass by pass
 
@@ -960,6 +1247,9 @@ GPU spent is measured apart, on the GPU's own clock, one time per pass:
 - **`not measured`** (null in JSON) is a time the GPU did not give: a pass with no time in any
   frame, and the whole frame where one of its passes has none. Such a sample is in no mean and is
   no best; it used to count as 0.
+- **The frame's own time is what its passes cover**: two that run at once count once, and what lies
+  between two of them is not in it. A picture is handed over in parts, the game's screens after the
+  scene, and what the processor does before the next part is no work of the GPU's.
 - **On a Mac** a pass's time runs from its first vertex to its last pixel, and an Apple GPU starts
   a pass's vertices while the one before still shades. So the passes add up to more than the frame,
   and a small pass behind a big one can read as long as it (on an M5 a HUD of 0.02 ms at best read
@@ -1301,7 +1591,7 @@ answering a question it cannot answer; re-record it with `--write-baseline`.
 
 ### The perf monitor
 
-The editor's **perf overlay** and the `get_perf` tool
+The editor's **perf overlay** (its **Frames** page) and the numbers under `get_perf`'s report
 read one thing: `Session.perf`, a `harness/perf.zig` monitor the tick hands every stepped
 frame to — each system's slice, the tick's own length, the render the host billed to the
 frame, the allocations, and the script instance whose calls cost the most. It keeps the
@@ -1318,14 +1608,13 @@ editor's loop (`editor/frame_phases.zig`).
 **A frame's cost is the tick plus the render.** The render runs outside the tick, so the
 hosts time it on the session's clock — the editor's preview in `PreviewPane.renderScene`,
 `zigame run` around its `renderFrame` — and hand it over with `Session.noteRender`, which
-bills it to the next frame the tick closes (`SystemTimings.addRender`, the `render`
-bucket every report already had). **Only while playing**: a stopped or paused editor
-renders every display frame and ticks none, and those renders would otherwise all land on
-the first frame after Play. It is the render's CPU time — encoding and submitting the
-frame — not the GPU's execution, which runs asynchronously and is `get_perf`'s `gpu`
-("GPU time, pass by pass"). `noteRender` also keeps the
-renderer's draw calls (one per mesh draw, sprite run and particle-emitter run) and
-triangles. The tick's length is the whole step: from before the motion record copies the
+bills it to the frame that is open, or without one to the next the tick closes
+(`SystemTimings.addRender`, the `render` bucket every report already had). **Only while
+playing**: a stopped or paused editor renders every display frame and ticks none, and those
+renders would otherwise all land on the first frame after Play. It is the render's CPU time —
+encoding and submitting the frame — not the GPU's execution, which runs asynchronously and is
+`get_perf`'s `gpu` ("GPU time, pass by pass"). `noteRender` also keeps the renderer's draw calls
+(one per mesh draw, sprite run and particle-emitter run) and triangles. The tick's length is the whole step: from before the motion record copies the
 world (a window host draws between steps, docs/RENDERING.md → "Smooth motion") to after it
 copies it again, the NaN walk included (`frame_steps_tests.zig`; until 2026-12-08 both
 copies of a 100,000-sprite world went untimed).
@@ -1337,13 +1626,18 @@ steps a frame as real time owes, and hands the monitor the frame between two pic
 steps, its draw and its present, not the wait for a swapchain image) and of its render. Four
 5 ms steps in a frame are one 20 ms frame, over a 16.6 ms budget; a 100,000-sprite game read
 "38 ms a frame" while its pictures came 400 ms apart, because the monitor judged each step
-(`frame_steps_tests.zig`). The editor's preview steps once per display frame and is unchanged.
+(`frame_steps_tests.zig`). The editor does the same for its preview (`PreviewPane.advanceFrame` and
+`drawFrame`): a frame is the steps the game was owed, with a level they loaded, and the picture of
+them. The rest of the editor's window is not in it. At ten pictures a second the 10 min page so has the
+picture and six steps in each frame, as long as a person waits for it. The Why page asks what a picture
+takes at the game's budget, with the one step it owes at 60 a second.
 
 **A single hitch is not a warning**. The monitor looks at the last **60** frames and
 raises a warning when **45** of them are over the budget; then it is **latched** and says
 nothing more until the window is back to **15** or fewer. So a scene load, a spawn wave,
 thirty slow frames in a row or a busy machine's jitter never warn, a real problem warns
-within a second, and a script that is slow for ten minutes is ONE warning.
+within a second, and a script that is slow for ten minutes is ONE warning. A frame that is over
+only because other programs had the processor does not count ("On a busy computer").
 
 **The warning names who did it.** The monitor picks the system with the most time in the
 window's over-budget frames; the Session asks the world who is behind it
@@ -1360,7 +1654,9 @@ window's over-budget frames; the Session asks the world who is behind it
 
 A warning is logged once (`perf: scripts went over the 16.6 ms budget on 45 of the last 60
 frames (20.0 ms a frame, scripts 20.0 ms) — Tower · scripts/slow.lua · 20.0 ms a frame`),
-kept for `get_perf` until the next Stop or scene load, and turned into ONE chat card by the
+kept for `get_perf` until the next Stop or scene load (its short answer has the newest that fit into it,
+and how many `older_warnings` there are, and of many passes the dearest and how many `cheaper_passes`;
+`detail` has them all), and turned into ONE chat card by the
 editor. It is deliberately **not** an event in the trace: the trace is the deterministic
 record a replay and a play test compare, and a wall clock is not. `bench` and `run_tests`
 switch the monitor off while they measure, so neither fills the overlay nor leaves a
@@ -1396,7 +1692,8 @@ Every stepped frame's sample carries the split; the monitor applies the frame bu
 to it with a latch of its own — 45 of the last 60 frames over the memory budget is ONE
 warning naming the category holding the most, `get_perf` answers `memory`,
 `memory_budget_bytes` and `memory_over_budget_frames`, and a slow AND big game warns once
-about each (`perf_tests.zig`, `perf_ops_tests.zig`).
+about each (`perf_tests.zig`, `perf_ops_tests.zig`). What is in each of them, file by file, is
+"What holds the memory?" above.
 
 ### The pacing line
 
@@ -1450,13 +1747,14 @@ command and an MCP tool over one `ops` function).
 | a failing case's **Fix it** | one agent turn carrying the assertion, the frame and the event tail | what a script-error card sends |
 | a failing case's **Select `<name>`** | the shared `context.Selection` | clicking the entity in the preview |
 | `/events [kind]` | `ops.events` | `zigame events . --kind K`, the `events` tool |
-| **Record** on the tool bar (`Ctrl+Shift+R`) | writes `replays/<timestamp>.replay` | `zigame run . --record out.replay` |
+| **Record** on the tool bar (`Ctrl+Shift+R`) | writes `replays/<timestamp>.replay`, and what its frames took beside it (`.replay.perf.json`, "The last ten minutes") | `zigame run . --record out.replay` |
 | a recording card's **Replay** | `ops.replay` in a second session — the live world untouched | `zigame run . --replay <file>`, the `replay` tool |
 | `/replays` in the chat | `ops.listReplays`: every recording as a card with **Replay** | `zigame replay . ls`, the `list_replays` tool |
 | **Step** / **Speed** on the tool bar, the time menu (`Ctrl+.`, `Ctrl+Shift+,` `.`, `Ctrl+F5`, `Ctrl+Shift+F5`) | `step`, `set_time_controls`, `play_from_here`, `restart_from_checkpoint` | the four tools ("Time controls" above) |
 | **Snapshot** / **Load snapshot** (`Ctrl+Shift+S`; stopped, Load is **Play from a snapshot**) | `ops.snapshot` / `ops.loadSnapshot` (stopped: Play, then the load) | `zigame snapshot .`, the two tools |
 | the perf line in the status strip | reads `Session.timings` | what `zigame bench` reports |
 | the **perf overlay** (tool bar chip, `F3`) | reads `Session.perf` and `Session.timings` | the `get_perf` tool |
+| its **Views** page | `ops.debugView`: the picture in the colours of what it costs | `zigame screenshot . --view overdraw`, `set_debug_draw`'s `view` |
 | a perf warning card's **Select** / **Fix it** | the shared selection / one agent turn with the warning | a script error card's |
 
 Three things worth knowing, because they are the difference between a recording that
