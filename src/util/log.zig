@@ -11,15 +11,44 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+/// **The last warning or error of a test build**, for a test of what somebody
+/// is told by a call that answers with an error alone.
+pub const last = struct {
+    var line: [1024]u8 = undefined;
+    var length: usize = 0;
+    var held: std.atomic.Value(bool) = .init(false);
+
+    fn keep(comptime format: []const u8, args: anytype) void {
+        while (held.swap(true, .acquire)) std.atomic.spinLoopHint();
+        defer held.store(false, .release);
+        var writer: std.Io.Writer = .fixed(&line);
+        writer.print(format, args) catch {};
+        length = writer.end;
+    }
+
+    /// The line, copied into `buffer`; "" when there was none since the last
+    /// time it was taken.
+    pub fn take(buffer: []u8) []const u8 {
+        while (held.swap(true, .acquire)) std.atomic.spinLoopHint();
+        defer held.store(false, .release);
+        defer length = 0;
+        const kept = line[0..@min(length, buffer.len)];
+        @memcpy(buffer[0..kept.len], kept);
+        return buffer[0..kept.len];
+    }
+};
+
 pub fn scoped(comptime scope: @EnumLiteral()) type {
     return struct {
         const base = std.log.scoped(scope);
 
         pub fn err(comptime format: []const u8, args: anytype) void {
+            if (builtin.is_test) last.keep(format, args);
             if (builtin.is_test) base.warn("error: " ++ format, args) else base.err(format, args);
         }
 
         pub fn warn(comptime format: []const u8, args: anytype) void {
+            if (builtin.is_test) last.keep(format, args);
             base.warn(format, args);
         }
 

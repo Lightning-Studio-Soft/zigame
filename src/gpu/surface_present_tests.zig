@@ -15,6 +15,7 @@ const surface_format = @import("surface_format.zig");
 const surface_present = @import("surface_present.zig");
 
 const allocator = std.testing.allocator;
+const expect = std.testing.expect;
 const ColorTarget = world_renderer.ColorTarget;
 const Presenter = surface_present.Presenter;
 
@@ -208,4 +209,32 @@ test "a window resized forty times through the present pass leaks nothing" {
     const guard = headless.CensusGuard.take(device.instance);
     try Cycle.run(device);
     try guard.expectFlat("forty presents at seven sizes");
+}
+
+test "a frame that is read again is drawn beside the swapchain and shown byte for byte, and into it once nobody reads it" {
+    const device = try headless.sharedDevice();
+    const plan = surface_format.choose(&.{surface_format.rgba8_unorm}, &surface_format.world_direct);
+    try std.testing.expectEqual(surface_format.Route.direct, plan.route);
+    var presenter = Presenter.init(device.device, device.queue, plan);
+    defer presenter.deinit();
+    var surface = try standIn(device.device, plan.surface_format, width, height);
+    defer surface.deinit();
+    try expect((try presenter.target(surface)).texture == surface.texture);
+    try expect(presenter.pipeline == null);
+
+    presenter.readBack(true);
+    const frame = try presenter.target(surface);
+    try expect(frame.texture != surface.texture);
+    const scope = compute.ErrorScope.push(device.device, device.instance);
+    const source = ramp();
+    fill(device.queue, frame, &source);
+    presenter.submit(surface.view);
+    try std.testing.expectEqual(@as(usize, 0), scope.pop());
+    const shown = try headless.readback(allocator, device.instance, device.device, device.queue, &surface);
+    defer allocator.free(shown);
+    try std.testing.expectEqual(@as(u8, 0), worstDifference(shown, false));
+
+    presenter.readBack(false);
+    try expect((try presenter.target(surface)).texture == surface.texture);
+    try expect(presenter.frame == null);
 }

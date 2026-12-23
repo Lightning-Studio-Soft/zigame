@@ -280,8 +280,9 @@ jobs:
       # glue. The assertion is a Zig test over the emitted bytes, so this needs no Node, no
       # browser and no second toolchain; it prints the size of the wasm. docs/WEB.md says what
       # is covered. On a real regression the error names the std file that freestanding lacks —
-      # re-run locally with `-freference-trace=25` and the trace names ours.
-      - name: Browser-clean core (wasm32-freestanding)
+      # re-run locally with `-freference-trace=25` and the trace names ours. The same step reads
+      # the whole browser game for the compiler's errors, without making its module.
+      - name: Browser-clean core (wasm32-freestanding), and the browser game's compile errors
         if: needs.changes.outputs.web == 'true'
         timeout-minutes: 15
         run: bash tools/ci/retry.sh zig build web-check --summary all

@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": ["mcp__zigame__advance_frames", "Bash(zigame picture:*)", "mcp__zigame__advance_ticks"],
+    "deny": ["mcp__zigame__advance_frames_twice", "xmcp__zigame__advance_frames"]
+  },
+  "enabledMcpjsonServers": ["zigame"]
+}

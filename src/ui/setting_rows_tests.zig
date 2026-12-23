@@ -107,6 +107,24 @@ test "a volume becomes a label, a bar and a see-through button over it, each sho
     }
 }
 
+test "the parts of a setting are called after it, wherever the world's names move meanwhile" {
+    // How many names there are decides which of the three makes their store grow.
+    for (0..64) |others| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        for (0..others) |_| _ = try world.createNamedEntity("Other");
+        const entity = try world.createNamedEntity("Music");
+        var music = components.Setting{};
+        music.setSetting("volume.music");
+        try world.setComponent(entity, components.Setting, music);
+        try setting_rows.build(&world);
+        const parts = world.getChildren(entity).?;
+        for (parts, [_][]const u8{ "Music.label", "Music.bar", "Music.value" }) |part, name| {
+            try expectEqualStrings(name, world.getName(part).?);
+        }
+    }
+}
+
 test "left and right step a focused volume instead of moving the focus; a click sets it where the pointer is" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

@@ -29,6 +29,8 @@ pub const root_motion = @import("root_motion.zig");
 pub const foot_ik = @import("foot_ik.zig");
 /// Morph-target weights and the vertices they move.
 pub const morph = @import("morph.zig");
+/// Where a mesh is in a pose, without making the pose.
+pub const pose_reach = @import("pose_reach.zig");
 /// Animation state machines: the step, the file a machine is, its `when`
 /// conditions, and the machines the session has read.
 pub const states = @import("states.zig");
@@ -71,4 +73,5 @@ test {
     _ = @import("states_machine.zig");
     _ = @import("states_condition.zig");
     _ = @import("states_file.zig");
+    _ = @import("pose_reach.zig");
 }

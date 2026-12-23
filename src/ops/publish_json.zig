@@ -179,6 +179,7 @@ pub fn describeError(err: api.PublishError) []const u8 {
         error.InvalidComponent => "InvalidComponent",
         error.InvalidField => "InvalidField: a version or a setting is not valid (see logs)",
         error.InvalidJson => "InvalidJson: malformed JSON in the request",
+        error.NewerFile => "NewerFile: a newer zigame wrote that file, so it is left as it is (see logs)",
         error.IoFailed => "IoFailed: file system failure (see logs)",
         error.NotSupported => "NotSupported: this engine cannot publish",
         error.RenderFailed => "RenderFailed",

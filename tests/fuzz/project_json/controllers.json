@@ -1,0 +1,28 @@
+{
+  "name": "Pads",
+  "engine": "1.1.0",
+  "default_scene": "scenes/main.json",
+  "input": {
+    "contexts": [
+      { "name": "on_foot", "on": true },
+      { "name": "driving", "priority": 5, "alone": true },
+      { "name": "paused", "menus": true, "priority": 20 }
+    ],
+    "controls": ["fire", "brake", "lean", "nowhere"],
+    "local_players": 4,
+    "drop_in": true,
+    "lost_controller": "pause",
+    "lights": ["#2b7bff", "#ff4030", "#30c060"],
+    "rumbles": [
+      { "name": "cannon", "beats": [[1, 0.6, 0.15], [0, 0, 0.05], [0.4, 0.1, 0.3, 0, 1]] },
+      { "name": "hit", "beats": [[1, 1, 2]] }
+    ],
+    "fire":   { "mouse": ["left"], "axes": ["righttrigger"], "dead_zone": 0.5, "feel": "weapon" },
+    "brake":  { "axes": ["lefttrigger"], "dead_zone": 0.2, "contexts": ["driving"],
+                "feel": { "kind": "resist", "from": 0.1, "strength": 1 } },
+    "drill":  { "axes": ["righttrigger"], "contexts": ["on_foot"], "trigger": "hold", "seconds": 0.3,
+                "feel": { "kind": "buzz", "from": 0, "to": 1, "strength": 0.5, "hertz": 200 } },
+    "lean":   { "kind": "axis", "axes": ["gyrox"], "curve": 2, "reach": 0.9 },
+    "map":    { "keys": ["M"], "buttons": ["touchpad", "misc1", "paddle1", "paddle2", "paddle3", "paddle4"] }
+  }
+}

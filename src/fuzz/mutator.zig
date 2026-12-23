@@ -11,6 +11,7 @@
 //! and iteration produce the same bytes on every machine: a failure in CI is a
 //! (target, seed, iteration) triple anyone can re-run.
 const std = @import("std");
+const json_depth = @import("../util/json_depth.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -180,15 +181,18 @@ pub const Mutator = struct {
                 const inserted = self.token(format);
                 try bytes.insertSlice(allocator, random.uintAtMost(usize, len), inserted);
             },
-            .replace_number => try self.replaceNumber(allocator, bytes),
+            .replace_number => try self.replaceNumber(allocator, bytes, null),
             .nest => if (format == .json or format == .json_lines) {
                 // Deep nesting: a stack-overflow probe for anything that walks
-                // a document recursively.
+                // a document level by level, or writes it again. Closed where it
+                // is opened, in a number's place, or the text is no JSON and
+                // the parser is all it ever reaches.
                 const depth = 1 + random.uintLessThan(usize, 2000);
-                const at = random.uintAtMost(usize, len);
-                try bytes.insertSlice(allocator, at, "1");
-                for (0..depth) |_| try bytes.insert(allocator, at, '[');
-                try bytes.appendNTimes(allocator, ']', depth);
+                const nested = try allocator.alloc(u8, depth * 2);
+                defer allocator.free(nested);
+                @memset(nested[0..depth], '[');
+                @memset(nested[depth..], ']');
+                try self.replaceNumber(allocator, bytes, nested);
             },
         }
     }
@@ -206,9 +210,10 @@ pub const Mutator = struct {
         return interesting_numbers[pick - own - shared];
     }
 
-    /// Swap one number in the text for an interesting one: the edit that finds
-    /// `@intCast` panics, because it keeps the rest of the document valid.
-    fn replaceNumber(self: *Mutator, allocator: Allocator, bytes: *std.ArrayList(u8)) error{OutOfMemory}!void {
+    /// Swap one number in the text for `with`, or for an interesting number: the
+    /// edit that finds `@intCast` panics, because it keeps the rest of the
+    /// document valid.
+    fn replaceNumber(self: *Mutator, allocator: Allocator, bytes: *std.ArrayList(u8), with: ?[]const u8) error{OutOfMemory}!void {
         const len = bytes.items.len;
         if (len == 0) return;
         const probe = self.random.uintLessThan(usize, len);
@@ -226,15 +231,17 @@ pub const Mutator = struct {
         while (start > 0 and isNumberByte(bytes.items[start - 1])) start -= 1;
         var end = found;
         while (end < len and isNumberByte(bytes.items[end])) end += 1;
-        const replacement = interesting_numbers[self.random.uintLessThan(usize, interesting_numbers.len)];
+        const replacement = with orelse interesting_numbers[self.random.uintLessThan(usize, interesting_numbers.len)];
         try bytes.replaceRange(allocator, start, end - start, replacement);
     }
 
     // ─── Structural JSON edits ─────────────────────────────────────────────
 
     /// A variant of a JSON document made by editing its parsed tree, or null
-    /// when `input` is not JSON.
+    /// when `input` is not JSON, or nests deeper than the engine writes again
+    /// (a seed may: that is what it is there to try).
     pub fn mutateJson(self: *Mutator, allocator: Allocator, input: []const u8) error{OutOfMemory}!?[]u8 {
+        if (json_depth.exceeds(input, json_depth.max_depth)) return null;
         var arena_state = std.heap.ArenaAllocator.init(allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();

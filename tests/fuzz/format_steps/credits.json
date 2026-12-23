@@ -1,0 +1,7 @@
+{
+  "credits": [
+    { "path": "assets/tree.glb", "name": "Tree",   "license": "CC0" },
+
+    { "path": "assets/rock.glb", "title": "Rock" }
+  ]
+}

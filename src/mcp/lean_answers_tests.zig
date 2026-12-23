@@ -698,8 +698,10 @@ test "upgrade_report answers the worst differences of a long report within the c
             try changed.append(scratch, .{ .path = scene, .how = .modified });
         }
         const steps = [_]upgrade.Step{.{ .from = "1.0.0", .to = "1.2.0", .changed = changed.items }};
+        // And ten changes the project was kept from, each a long sentence twice.
+        const kept: [10]upgrade.Kept = @splat(.{ .name = "slow_doors", .since = "1.1.0", .now = said.items, .before = said.items });
         const state: upgrade_ops.State = .{ .project = fixture.root, .from = "1.0.0", .to = "1.2.0", .steps = &steps };
-        const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.2.0", .differences = differences.items, .steps = &steps, .fixed = changed.items };
+        const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.2.0", .differences = differences.items, .steps = &steps, .fixed = changed.items, .kept = &kept };
         for ([_]struct { []const u8, []const u8 }{
             .{ upgrade_ops.state_file, try std.json.Stringify.valueAlloc(scratch, state, .{}) },
             .{ upgrade_ops.report_file, try std.json.Stringify.valueAlloc(scratch, report, .{}) },
@@ -716,12 +718,45 @@ test "upgrade_report answers the worst differences of a long report within the c
         // The worst comes first, and the answer says how to read the rest.
         try expect(contains(lean.text, "\"name\": \"jumps\""));
         try expect(contains(lean.text, "detail: true"));
+        try expectEqual(3, rows(answer.get("report").?.object, "kept").len);
 
         const whole = try fixture.json((try fixture.call("upgrade_report", "{\"detail\":true}")).text);
         const all = whole.get("report").?.object;
         try expectEqual(81, rows(all, "differences").len);
         try expectEqual(80, rows(all, "fixed").len);
+        try expectEqual(10, rows(all, "kept").len);
     }
+}
+
+test "check_saves answers what 30 samples lost within the ceiling, the ones that do not load whole first, and all of it on request" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const scratch = fixture.arena();
+    // A save of a game that is gone but for its name: 40 entities, each with a
+    // component of its own that this one has not, and a scene it has not.
+    var entities: std.ArrayList(u8) = .empty;
+    for (0..40) |index| try entities.appendSlice(scratch, try std.fmt.allocPrint(scratch, "{s}{{ \"id\": {d}, \"key\": \"\", \"name\": \"Somebody the player met {d}\", \"parent\": null, \"components\": {{ \"Weather{d}\": {{}}, \"Persist\": {{ \"key\": \"\", \"active\": true }} }} }}", .{ if (index == 0) "" else ", ", index + 1, index, index }));
+    const whole = "{ \"zigame_save\": 1, \"scene\": \"\", \"variables\": null, \"entities\": [] }";
+    const lossy = try std.fmt.allocPrint(scratch, "{{ \"zigame_save\": 1, \"scene\": \"scenes/gone.json\", \"variables\": null, \"entities\": [{s}] }}", .{entities.items});
+    const folder = try std.fs.path.join(scratch, &.{ fixture.root, "tests", "saves" });
+    try std.Io.Dir.cwd().createDirPath(std.testing.io, folder);
+    for (0..30) |index| {
+        const path = try std.fs.path.join(scratch, &.{ folder, try std.fmt.allocPrint(scratch, "v{d:0>2}.json", .{index}) });
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = if (index % 6 == 5) lossy else whole });
+    }
+
+    const lean = try fixture.call("check_saves", "{}");
+    try holdsBudget("check_saves", lean.text, answer_budget.ceiling);
+    const answer = try fixture.json(lean.text);
+    try expectEqual(5, integer(answer, "not_whole"));
+    try expect(contains(rows(answer, "samples")[0].object.get("file").?.string, "v05"));
+    try expect(contains(lean.text, "`detail` true"));
+
+    const all = try fixture.json((try fixture.call("check_saves", "{\"detail\":true}")).text);
+    try expectEqual(30, rows(all, "samples").len);
+    try expectEqual(41, rows(rows(all, "samples")[5].object, "lost").len);
+    const one = try fixture.json((try fixture.call("check_saves", "{\"name\":\"v05\",\"detail\":true}")).text);
+    try expectEqual(1, rows(one, "samples").len);
 }
 
 test "limb_stats answers 40 climbers' 160 limbs as a page and a count, and every row through a filter or detail" {

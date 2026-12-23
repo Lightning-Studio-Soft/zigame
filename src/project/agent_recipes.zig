@@ -269,7 +269,7 @@ pub const all = [_]Recipe{
             \\7. **Score**: `Music`; a sound for every action, pickup, hit and failure (`play_sound`
             \\   rows, `AudioSource`); made ones from `make_sound` and `make_music`.
             \\8. **Feel**: `FollowCamera` (a fixed camera or a light: `aim` it); `PlayerController`
-            \\   tuned by playing; `HitFlash`, a sound and `rumble` on every hit; a `ParticleEmitter`
+            \\   tuned by playing; `HitFlash`, a sound and `rumble` (`hit`) on every hit; a `ParticleEmitter`
             \\   where it happens (its spark or puff from `make_texture`); `Animator` clips.
             \\9. **The loop**: menus, levels, progress (the finished-game recipe); keys and pad.
             \\
@@ -348,6 +348,13 @@ pub const all = [_]Recipe{
         \\- `LevelSelect`, `Setting` (`volume.<bus>`, `fullscreen`) and `Credits` (from
         \\  `credits.json`) fill themselves in; `{level.name}`, `{level.time}`, `{level.best_time}`
         \\  show in any text. `ui_back` closes a menu opened over another.
+        \\- Every player's needs: buttons that `show_screen` `controls` and `accessibility` (the
+        \\  engine's own pages), `set_input_map` with `controls` for what the first one lists,
+        \\  `{action:jump}` where a line names a button, `subtitles` for a voice. `check` names what
+        \\  is missing, `check_colorblind` what looks alike in a screenshot.
+        \\- One button for two things: `trigger` in `set_input_map` (`tap`, `hold`, `double_tap`,
+        \\  `combo`), and `contexts` (on foot, driving) that an `InputContext` or an `enter_context`
+        \\  row turns on. `player_settings` says under `now` why one does not come.
         \\- The `platformer_game` template starts with all of it.
         ,
         .category = "Game",
@@ -815,8 +822,9 @@ pub const all = [_]Recipe{
         },
         .outro =
         \\Fix what the report names in the copy, then `again`: only the new side plays again.
-        \\Say the differences back to the person and let them choose: `take` (refused when a file
-        \\it writes was changed in the project since), or `leave`, which deletes the copy.
+        \\Say the differences back to the person, with what could not be compared (`missed`), and
+        \\let them choose: `take` (refused when a file it writes was changed in the project since),
+        \\or `leave`, which deletes the copy.
         ,
     },
     .{

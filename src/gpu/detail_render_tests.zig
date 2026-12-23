@@ -226,6 +226,8 @@ fn expectSharedPixels(material: ?components.MaterialComponent) !void {
         // One triangle of it: an index buffer cannot be bound empty.
         other.* = 3;
         defer other.* = held;
+        // Changed in the cache behind its back, so nothing else would tell.
+        rig.renderer.forgetKept();
         const pixels = try rig.live(distance);
         defer allocator.free(pixels);
         try shares.append(allocator, covered(pixels) / whole);

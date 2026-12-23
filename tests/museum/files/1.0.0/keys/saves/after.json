@@ -1,0 +1,74 @@
+{
+  "zigame_save": 1,
+  "engine": "1.0.0",
+  "project": "Keys",
+  "scene": "scenes/main.json",
+  "playtime": 0.0833333358168602,
+  "variables": null,
+  "entities": [
+    {
+      "id": 1,
+      "key": "",
+      "name": "Hero",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [7, 0, 3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Tag": {
+          "value": "player"
+        },
+        "Health": {
+          "max": 100,
+          "current": 40,
+          "invulnerable": 0.5,
+          "destroy_on_death": true,
+          "reactions": []
+        },
+        "Persist": {
+          "key": "",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "key": "",
+      "name": "Lever",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [4, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Persist": {
+          "key": "",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 3,
+      "key": "",
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Persist": {
+          "key": "",
+          "active": true
+        }
+      }
+    }
+  ]
+}

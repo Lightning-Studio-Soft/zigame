@@ -322,6 +322,14 @@ test {
     // in this tier, so name it here or its tests never run.
     _ = @import("scene/hierarchy.zig");
     _ = @import("scene/world_matrices.zig");
+    // A name that changed (docs/PROJECT_FORMAT.md -> "When a name changes").
+    _ = @import("ecs/old_name.zig");
+    _ = @import("scene/old_names.zig");
+    // A file whose format changed (docs/PROJECT_FORMAT.md -> "Every file's number").
+    _ = @import("project/formats.zig");
+    _ = @import("project/old_ways.zig");
+    _ = @import("project/behaviour.zig");
+    _ = @import("util/json_rewrite.zig");
     // The procedural worlds (Phase 27, docs/PROCGEN.md): the graph, the field,
     // the edit log, the chunk mesher and world, the registry and the gate —
     // CPU-only, so the fast tier runs them; the ops over them come through
@@ -341,6 +349,7 @@ test {
     // The deterministic job system (docs/SCALE.md): the crowd ticks on it, and
     // its own tests run on real threads.
     _ = @import("util/jobs.zig");
+    _ = @import("util/row_ranges.zig");
     // The headless run's real-time pacing: pure, on a fake clock, and only
     // `zigame run` (not in this tier) calls it.
     _ = @import("runtime/frame_pacer.zig");
@@ -471,6 +480,8 @@ test {
     _ = @import("project/states_check.zig");
     _ = @import("project/limb_check.zig");
     _ = @import("util/nearest_name.zig");
+    // Where a text too long for its place is cut.
+    _ = @import("util/letters.zig");
     // `check` for fights: movesets, fighters, stages, the clips a model lacks
     // (reached otherwise only through validate.zig's body, so its tests never ran).
     _ = @import("project/fight_check.zig");
@@ -501,9 +512,12 @@ test {
     _ = @import("fuzz/fuzz.zig");
     // Bounds checks on file-supplied lengths that hold at a 32-bit `usize`.
     _ = @import("util/span.zig");
+    // A folder for one run, and what a stopped program left of one.
+    _ = @import("util/scratch_dir.zig");
     // A program by name from PATH only, never from a project folder.
     _ = @import("util/program_path.zig");
     _ = @import("util/child_run.zig");
+    _ = @import("util/held_file.zig");
     // A child of the shared blocking Io inherits the process's environment.
     _ = @import("util/blocking_io_tests.zig");
     // A test's git reads none of the person's own settings.
@@ -545,6 +559,8 @@ test {
     _ = @import("ops/how_to_ops.zig");
     _ = @import("ops/permission_ops.zig");
     _ = @import("cli/permissions_command.zig");
+    _ = @import("cli/behaviour_commands.zig");
+    _ = @import("cli/saves_commands.zig");
     // Lanes' command-line door: kept copies (`lanes keep`, rm past the
     // limit). Named so a filter finds it.
     _ = @import("cli/lanes_commands.zig");
@@ -569,6 +585,28 @@ test {
     // shards are lists of filters (`tools/graph plan` refuses to split the
     // tier while one is left).
     _ = @import("components/player_slot.zig");
+    // A player's own controls and options, and what the game does for them.
+    _ = @import("ops/prompt_ops.zig");
+    _ = @import("project/access_check.zig");
+    _ = @import("project/input_check.zig");
+    _ = @import("project/subtitle_check.zig");
+    _ = @import("project/subtitles.zig");
+    _ = @import("runtime/action_context.zig");
+    _ = @import("runtime/action_extras.zig");
+    _ = @import("runtime/action_memory.zig");
+    _ = @import("runtime/action_shape.zig");
+    _ = @import("runtime/color_vision.zig");
+    _ = @import("runtime/color_pairs.zig");
+    _ = @import("runtime/control_rows.zig");
+    _ = @import("runtime/gyro.zig");
+    _ = @import("runtime/one_hand.zig");
+    _ = @import("runtime/pad_light.zig");
+    _ = @import("runtime/pad_settings.zig");
+    _ = @import("runtime/rumble_patterns.zig");
+    _ = @import("runtime/subtitles.zig");
+    _ = @import("runtime/trigger_feel.zig");
+    _ = @import("runtime/voice.zig");
+    _ = @import("ui/subtitle_box.zig");
     _ = @import("ecs/sparse_index.zig");
     _ = @import("editor/recent.zig");
     _ = @import("gpu/hud.zig");

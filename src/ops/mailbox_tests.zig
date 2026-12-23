@@ -670,6 +670,18 @@ const StubOps = struct {
         _ = ctx;
     }
 
+    fn playerSettings(_: *anyopaque, allocator: std.mem.Allocator, request: api.PlayerSettingsRequest) api.Error!api.PlayerSettings {
+        return .{ .arena = try api.newArena(allocator), .player = request.player };
+    }
+
+    fn subtitles(_: *anyopaque, allocator: std.mem.Allocator, request: api.SubtitlesRequest) api.Error!api.Subtitles {
+        return .{ .arena = try api.newArena(allocator), .place = request.place orelse .bottom };
+    }
+
+    fn checkColorblind(_: *anyopaque, allocator: std.mem.Allocator, request: api.ColorblindRequest) api.Error!api.ColorblindReport {
+        return .{ .arena = try api.newArena(allocator), .refused = if (request.picture.len == 0) "name a picture" else "" };
+    }
+
     fn startLevel(ctx: *anyopaque, level: []const u8) api.Error!void {
         _ = ctx;
         _ = level;
@@ -764,6 +776,12 @@ const StubOps = struct {
     fn upgradeProject(_: *anyopaque, _: std.mem.Allocator, _: api.UpgradeRequest) api.Error![]u8 {
         return error.NotSupported;
     }
+    fn behaviour(_: *anyopaque, _: std.mem.Allocator, _: api.BehaviourRequest) api.Error![]u8 {
+        return error.NotSupported;
+    }
+    fn sampleSaves(_: *anyopaque, _: std.mem.Allocator, _: api.SampleSavesRequest) api.Error![]u8 {
+        return error.NotSupported;
+    }
 
     const vtable = api.Ops.VTable{
         .capture = capture,
@@ -775,6 +793,8 @@ const StubOps = struct {
         .fetchEngine = fetchEngine,
         .keepEngine = keepEngine,
         .upgradeProject = upgradeProject,
+        .behaviour = behaviour,
+        .sampleSaves = sampleSaves,
         .listEntities = listEntities,
         .getEntity = getEntity,
         .spawn = spawn,
@@ -838,6 +858,9 @@ const StubOps = struct {
         .deleteSave = deleteSave,
         .getProgress = getProgress,
         .resetProgress = resetProgress,
+        .playerSettings = playerSettings,
+        .subtitles = subtitles,
+        .checkColorblind = checkColorblind,
         .startLevel = startLevel,
         .importAsset = importAsset,
         .listAssets = listAssets,

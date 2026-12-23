@@ -22,6 +22,8 @@ const ws_mod = @import("ws.zig");
 const ws_handshake = @import("ws_handshake.zig");
 const session_mod = @import("session.zig");
 const channel_mod = @import("channel.zig");
+const about_mod = @import("about.zig");
+const turned_away = @import("turned_away.zig");
 const driver_mod = @import("driver.zig");
 const lockstep_mod = @import("lockstep.zig");
 const game_id = @import("game_id.zig");
@@ -46,12 +48,18 @@ pub const Model = driver_mod.Model;
 pub const max_ticks_per_frame: u32 = 4;
 /// A digest line in the log every this many ticks (five seconds).
 pub const digest_log_ticks: u64 = 300;
-/// A join with no answer this long says so. A host refuses a peer from
-/// another game without a word (its packets carry the wrong identity, so
-/// nothing the host could send would be read), and a firewall looks the same,
-/// as does a zigame before network protocol 5 to a newer joiner (from 5 a host
-/// answers another version in the joiner's own, `session.answerOtherVersion`).
+/// A join with no answer this long says so. Nobody is there, a firewall is in
+/// between, or the host's copy of the game is another one, made with a zigame
+/// before 1.1.0: that one drops the join without a word, where a later one
+/// says which version it has (`session.answerOther`).
 pub const no_answer_ms: f64 = 10_000;
+/// What the log adds, for the people who make the game, when two copies of it
+/// cannot play together.
+const copies_hint = "every side needs the same project.json (its name aside), the same open scene and the same zigame";
+
+/// `turned_away.Told`'s number for a joiner on another sync model, past every
+/// `about_mod.Other.answer`.
+const another_model = std.math.maxInt(u8);
 /// Custom messages handed to the scripts in one frame at most; the rest wait
 /// for the next (session.zig's `InboxLimit` bounds how many can wait), so
 /// a lobby's backlog never lands in Lua all at once.
@@ -152,6 +160,9 @@ pub const Live = struct {
     stopped: bool = false,
     /// The host refused the join (`noteText` says why).
     refused: bool = false,
+    /// While this match does not run, the game's menus go on and its world
+    /// waits: what a match the game itself opened does (`net_ops.holdsWorld`).
+    keeps_menus: bool = false,
     /// Inside `advance`: the driver, the net session and this Live are on the
     /// stack, under the tick that runs the scripts and the reaction rows.
     advancing: bool = false,
@@ -160,8 +171,10 @@ pub const Live = struct {
     /// `advance` has returned (`net_ops.leave`), never under the driver.
     leave_requested: bool = false,
     /// Why, in a few words, for the status.
-    note: [96]u8 = @splat(0),
+    note: [about_mod.max_words]u8 = @splat(0),
     note_len: u8 = 0,
+    /// The joiners this host was told it turned away.
+    turned_away: turned_away.Told = .{},
     /// The desync line was logged (once).
     desync_said: bool = false,
     /// The no-answer line was logged (once).
@@ -205,6 +218,7 @@ pub const Live = struct {
         // A joiner on another model is turned away at its hello; one that
         // names none is told this one in its welcome.
         self.net.model = session_mod.wireModel(model);
+        self.net.about = .of(session.project.manifest());
         return self;
     }
 
@@ -223,6 +237,7 @@ pub const Live = struct {
         // The hello names it, and a host on another model refuses the join;
         // naming none (0), this side plays the host's.
         self.net.model = if (options.model) |model| session_mod.wireModel(model) else 0;
+        self.net.about = .of(session.project.manifest());
         return self;
     }
 
@@ -367,10 +382,11 @@ pub const Live = struct {
         return self;
     }
 
-    /// Leave the session and free everything. `session` is the one driven.
-    /// **What this machine's slot presses this frame**: the bot's walk, or the
-    /// keys and pads through the map, as many pages as the map's frames
-    /// have (sized again only when the map changes them).
+    /// **What this machine's slot presses in this tick**: the bot's walk, or
+    /// the keys and pads through the map, as many pages as the map's frames
+    /// have (sized again only when the map changes them). Read once a tick
+    /// that real time owes, a wait included, so a tap and a hold are as long
+    /// on a fast screen as on a slow one; the last one again without a tick.
     fn localFrame(self: *Live, session: *Session, run_tick: bool) []const input_frame_mod.InputFrame {
         const pages = input_frame_mod.Shape.of(&session.input_map).network().pages();
         if (self.local.pages != pages) {
@@ -378,14 +394,16 @@ pub const Live = struct {
             self.local.widen(self.allocator, pages) catch {};
         }
         const local = self.local.at(0);
+        if (!run_tick) return local;
         if (self.bot) |*walk| {
             const walked = self.walked.at(0);
-            if (run_tick) walk.step(&session.input_map, walked);
+            walk.step(&session.input_map, walked);
             @memcpy(local[0..@min(local.len, walked.len)], walked[0..@min(local.len, walked.len)]);
         } else session.captureInputPages(1, local);
         return local;
     }
 
+    /// Leave the session and free everything. `session` is the one driven.
     pub fn destroy(self: *Live, session: *Session) void {
         self.net.leave(self.netNow());
         if (self.edit_sync) |*es| es.deinit();
@@ -412,7 +430,9 @@ pub const Live = struct {
         self.note_len = @intCast(text.len);
     }
 
-    /// What the status says about the state, in a few words.
+    /// What the status says about the state, in a few words. A player reads
+    /// them (a page, the editor, a game's own screen through
+    /// `zigame.net.note()`).
     pub fn noteText(self: *const Live) []const u8 {
         return self.note[0..self.note_len];
     }
@@ -442,8 +462,8 @@ pub const Live = struct {
         self.pumpSideChannels(session, now_ms);
         if (self.net.joining and !self.no_answer_said and self.now_ms >= no_answer_ms) {
             self.no_answer_said = true;
-            log.warn("net: no answer from the host after {d:.0} s: is it running and reachable (a firewall?), is it the same game (the same project.json, its name aside, and scene), and is it this version of zigame (a zigame before network protocol 5 answers a newer one with nothing)?", .{no_answer_ms / 1000});
-            self.say("no answer from the host", .{});
+            log.warn("net: no answer from the host after {d:.0} s: is it running and reachable (a firewall?), and is its copy of the game as new as this one? One made with a zigame before 1.1.0 that is not the same as this one cannot say so; " ++ copies_hint, .{no_answer_ms / 1000});
+            self.say("no answer from the host: it is off, out of reach, or has an older version of the game (ask them to update it)", .{});
         }
         if (!self.running or self.stopped) {
             self.ticks_owed = 0;
@@ -481,7 +501,12 @@ pub const Live = struct {
             if (!self.desync_said) {
                 self.desync_said = true;
                 log.warn("net: DESYNC at tick {d}: mine {x:0>16}, player {d} says {x:0>16}", .{ found.tick, found.mine, found.peer, found.theirs });
-                self.say("desync at tick {d}", .{found.tick});
+                if (self.otherEngine()) |engines| {
+                    log.warn("net: this side runs zigame {s} and another one {f}: the same game can play out differently on two of them; run the older side on the newer one", .{ engines.mine, engines.theirs });
+                    self.say("desync at tick {d}: this side runs zigame {s} and another one {f}: update the older one", .{ found.tick, engines.mine, engines.theirs });
+                } else {
+                    self.say("desync at tick {d}", .{found.tick});
+                }
             }
         }
         return ran;
@@ -611,10 +636,12 @@ pub const Live = struct {
                     } else {
                         log.info("net: joined as player {d} of {d}", .{ joined.slot, joined.players });
                     }
+                    self.tellEngines("the host", 1);
                     self.say("joined as player {d}", .{joined.slot});
                 },
                 .peer_joined => |peer| {
                     log.info("net: player {d} joined (peer {d})", .{ peer.slot, peer.peer });
+                    self.tellEngines("that player", peer.peer);
                     self.say("player {d} joined", .{peer.slot});
                     if (self.server) |server| server.joined(peer.slot);
                     // Admit late joiners into a running `state_sync` host.
@@ -638,7 +665,11 @@ pub const Live = struct {
                         self.say("player {d} left", .{left.slot});
                     } else {
                         log.warn("net: player {d} left ({s}); the match stops here", .{ left.slot, @tagName(left.reason) });
-                        self.say("player {d} left ({s})", .{ left.slot, @tagName(left.reason) });
+                        switch (left.reason) {
+                            .bye => self.say("player {d} left", .{left.slot}),
+                            .timeout => self.say("player {d} stopped answering", .{left.slot}),
+                            .host_lost => self.say("the host left or stopped answering", .{}),
+                        }
                         self.stopped = true;
                     }
                 },
@@ -650,9 +681,15 @@ pub const Live = struct {
                         const mine = self.modelText();
                         log.warn("net: the host refused the join: it plays {s}, and this joined as {s} (join without --model and it plays the host's; a page, from the link without &model=)", .{ theirs, mine });
                         self.say("the host plays {s}, and this joined as {s}", .{ theirs, mine });
-                    } else if (reason == .wrong_version) {
-                        log.warn("net: the host refused the join: it runs another version of zigame (network protocol {d}, this one {d}); both sides need the same version", .{ self.net.refused_version, channel_mod.protocol_version });
-                        self.say("the host runs another version of zigame (network protocol {d}, this one {d})", .{ self.net.refused_version, channel_mod.protocol_version });
+                    } else if (session_mod.refusesTheCopy(reason)) {
+                        var buffer: [about_mod.max_words]u8 = undefined;
+                        const words = about_mod.joinerWords(&buffer, &self.net.about, .{
+                            .about = if (self.net.refused_about) |*theirs| theirs else null,
+                            .newer = self.net.refused_version > channel_mod.protocol_version,
+                            .other_game = reason == .other_game,
+                        });
+                        log.warn("net: the host refused the join: {s} ({s})", .{ words, copies_hint });
+                        self.say("{s}", .{words});
                     } else {
                         log.warn("net: the host refused the join: {s}", .{session_mod.refuseText(reason)});
                         self.say("{s}", .{session_mod.refuseText(reason)});
@@ -661,9 +698,17 @@ pub const Live = struct {
                 .turned_away => |away| {
                     // Nothing of it was kept; the match goes on as it was.
                     if (away.version != 0) {
-                        log.warn("net: turned away a joiner at {f}: it runs another version of zigame (network protocol {d}, this one {d})", .{ away.address, away.version, channel_mod.protocol_version });
-                        self.say("turned away a joiner on another zigame version", .{});
-                    } else {
+                        const joiner: about_mod.Other = .{
+                            .about = if (away.about) |*theirs| theirs else null,
+                            .newer = away.version > channel_mod.protocol_version,
+                            .other_game = away.other_game,
+                        };
+                        if (!self.turned_away.tells(away.address, joiner.answer(&self.net.about), now_ms)) continue;
+                        var buffer: [about_mod.max_words]u8 = undefined;
+                        const words = about_mod.hostWords(&buffer, &self.net.about, joiner);
+                        log.warn("net: turned away a joiner at {f}: {s} ({s})", .{ away.address, words, copies_hint });
+                        self.say("{s}", .{words});
+                    } else if (self.turned_away.tells(away.address, another_model, now_ms)) {
                         log.warn("net: turned away a joiner at {f}: it joined as {s}, and this match is {s}", .{ away.address, session_mod.modelName(away.model), self.modelText() });
                         self.say("turned away a {s} joiner", .{session_mod.modelName(away.model)});
                     }
@@ -679,6 +724,25 @@ pub const Live = struct {
             self.net.match_digest_interval = @intCast(@min(self.options.digest_interval, std.math.maxInt(u16)));
             self.net.start(now_ms) catch |err| log.warn("net: could not start ({s})", .{@errorName(err)});
         }
+    }
+
+    /// Say once, as `who` comes in, that its copy runs on another zigame than
+    /// this one: the game is the same, so the two play together, and what
+    /// differs between them would show as a desync.
+    fn tellEngines(self: *Live, who: []const u8, peer_id: u8) void {
+        const peer = self.net.peerById(peer_id) orelse return;
+        const engines = about_mod.enginesDiffer(&self.net.about, if (peer.about) |*theirs| theirs else null) orelse return;
+        log.info("net: {s} runs zigame {f}, and this side {s}: the same game, so they play together; should they drift apart (a desync), run both on the newer one", .{ who, engines.theirs, engines.mine });
+    }
+
+    /// The two zigames of a match that runs on more than one; null when every
+    /// side runs this one, as far as it said.
+    fn otherEngine(self: *const Live) ?about_mod.Versions {
+        for (self.net.peers.items) |*peer| {
+            const theirs = if (peer.about) |*said| said else continue;
+            if (about_mod.enginesDiffer(&self.net.about, theirs)) |engines| return engines;
+        }
+        return null;
     }
 
     fn start(self: *Live, session: *Session, players: u8) void {
@@ -833,6 +897,8 @@ pub const Live = struct {
 };
 
 test {
+    _ = @import("turned_away_tests.zig");
     _ = @import("live_tests.zig");
     _ = @import("ws_live_tests.zig");
+    _ = @import("action_net_tests.zig");
 }

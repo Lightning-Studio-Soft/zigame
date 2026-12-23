@@ -6,6 +6,10 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const tools = @import("tools.zig");
 const tool_args = @import("tool_args.zig");
+const action_extras = @import("../runtime/action_extras.zig");
+const pad_light = @import("../runtime/pad_light.zig");
+const pad_settings = @import("../runtime/pad_settings.zig");
+const rumble_patterns = @import("../runtime/rumble_patterns.zig");
 
 const Stringify = std.json.Stringify;
 const Context = tools.Context;
@@ -259,13 +263,31 @@ pub fn getBuses(ctx: Context, out: *Stringify) CallError!void {
     try writeTextResult(out, text.written());
 }
 
-/// `get_input_map`: the project's actions and what is bound to each — the one
-/// place to look before wiring anything to input.
+/// `get_input_map`: the project's contexts, when it has any, then its actions
+/// and what is bound to each — the one place to look before wiring anything to
+/// input.
 pub fn getInputMap(ctx: Context, out: *Stringify) CallError!void {
     const rows = ctx.ops.getInputMap(ctx.arena) catch |err| return writeOpsError(out, err);
+    const contexts = ctx.ops.getInputContexts(ctx.arena) catch |err| return writeOpsError(out, err);
     var text: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
     json.beginArray() catch return error.OutOfMemory;
+    for (contexts) |row| {
+        json.beginObject() catch return error.OutOfMemory;
+        json.objectField("context") catch return error.OutOfMemory;
+        json.write(row.name) catch return error.OutOfMemory;
+        json.objectField("priority") catch return error.OutOfMemory;
+        json.write(row.priority) catch return error.OutOfMemory;
+        inline for (.{ "on", "alone", "menus" }) |field| {
+            if (@field(row, field)) {
+                json.objectField(field) catch return error.OutOfMemory;
+                json.write(true) catch return error.OutOfMemory;
+            }
+        }
+        json.objectField("on_now") catch return error.OutOfMemory;
+        json.write(row.now) catch return error.OutOfMemory;
+        json.endObject() catch return error.OutOfMemory;
+    }
     for (rows) |row| {
         json.beginObject() catch return error.OutOfMemory;
         json.objectField("action") catch return error.OutOfMemory;
@@ -288,6 +310,7 @@ pub fn getInputMap(ctx: Context, out: *Stringify) CallError!void {
             json.objectField("scale") catch return error.OutOfMemory;
             json.write(row.scale) catch return error.OutOfMemory;
         }
+        action_extras.writeFields(&json, row.extras) catch return error.OutOfMemory;
         if (row.description.len != 0) {
             json.objectField("description") catch return error.OutOfMemory;
             json.write(row.description) catch return error.OutOfMemory;
@@ -308,7 +331,46 @@ fn writeNamesField(json: *Stringify, field: []const u8, names: []const []const u
     json.endArray() catch return error.OutOfMemory;
 }
 
-/// `set_input_map`: rebind one action, in `project.json` and in the live game.
+/// The `context` argument: `{"name":"driving","priority":1,"alone":true}`.
+fn contextArg(args: Args) CallError!?api.InputContextChange {
+    const value = args.get("context") orelse return null;
+    if (value != .object) return args.fail("argument \"context\" is an object: {{\"name\":\"driving\",\"priority\":1}}", .{});
+    const inner: Args = .{ .arena = args.arena, .map = value.object, .problem = args.problem };
+    var change: api.InputContextChange = .{ .name = try inner.requiredString("name") };
+    if (inner.get("priority")) |priority| {
+        if (priority != .integer or priority.integer < std.math.minInt(i16) or priority.integer > std.math.maxInt(i16)) {
+            return args.fail("context \"priority\" is a whole number, higher first", .{});
+        }
+        change.priority = @intCast(priority.integer);
+    }
+    change.on = try inner.optionalBool("on");
+    change.alone = try inner.optionalBool("alone");
+    change.menus = try inner.optionalBool("menus");
+    return change;
+}
+
+/// The `rumble`, `lights`, `lost_controller` and `drop_in` arguments: what the
+/// project says of its controllers.
+fn padsArg(args: Args) CallError!pad_settings.Change {
+    var change: pad_settings.Change = .{ .drop_in = try args.optionalBool("drop_in") };
+    if (try args.optionalString("lost_controller")) |word| {
+        change.lost = std.meta.stringToEnum(pad_settings.Lost, word) orelse
+            return args.fail("argument \"lost_controller\" is pause or go_on", .{});
+    }
+    if (try args.optionalStringArray("lights")) |colors| {
+        change.lights = .{};
+        for (colors) |color| if (!change.lights.?.add(color)) return args.fail("argument \"lights\": {s}", .{pad_light.what_they_are});
+    }
+    const row = args.get("rumble") orelse return change;
+    change.rumble = switch (rumble_patterns.parse(row)) {
+        .pattern => |pattern| pattern,
+        .wrong => |wrong| return args.fail("argument \"rumble\": {s}", .{wrong.describe()}),
+    };
+    return change;
+}
+
+/// `set_input_map`: rebind one action, or write one context, in `project.json`
+/// and in the live game.
 pub fn setInputMap(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const haptics = try args.optionalBool("haptics");
     const players = try args.optionalU32("local_players", 0);
@@ -319,8 +381,11 @@ pub fn setInputMap(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const keyboard_hands = try args.optionalStringArray("keyboard_hands");
     const hand_names = try args.optionalStringArray("hand_names");
     const join_actions = try args.optionalStringArray("join_actions");
+    const controls = try args.optionalStringArray("controls");
+    const context = try contextArg(args);
+    const pads = try padsArg(args);
     const setting = haptics != null or players > 0 or join_screen != null or join_minimum > 0 or
-        keyboard_hands != null or hand_names != null or join_actions != null;
+        keyboard_hands != null or hand_names != null or join_actions != null or controls != null or context != null or pads.any();
     // `{"haptics": false}`, `{"local_players": 2}` or the join screen's alone
     // is the project's setting; anything else is about one action and has to name it.
     const action = if (setting)
@@ -334,6 +399,8 @@ pub fn setInputMap(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .keyboard_hands = keyboard_hands,
         .hand_names = hand_names,
         .join_actions = join_actions,
+        .controls = controls,
+        .pads = pads,
     };
     if (players > 0) request.local_players = @intCast(players);
     if (join_minimum > 0) request.join_minimum = @intCast(join_minimum);
@@ -352,8 +419,18 @@ pub fn setInputMap(ctx: Context, args: Args, out: *Stringify) CallError!void {
     if (args.get("scale") != null) request.scale = try args.optionalF32("scale", 1);
     request.description = try args.optionalString("description");
     request.remove = (try args.optionalBool("remove")) orelse false;
+    request.context = context;
+    // The rest of an action's row: when it answers, its contexts, its curves.
+    var names: action_extras.Names = .{};
+    if (args.map) |map| {
+        const said = action_extras.gather(.{ .object = map }, &names);
+        if (said.trouble.any()) return args.fail("{s}", .{action_extras.describe(said.trouble)});
+        request.extras = said.extras;
+    }
     ctx.ops.setInputMap(request) catch |err| return writeOpsError(out, err);
-    if (action.len == 0 and players > 0) {
+    if (action.len == 0 and context != null) {
+        try writeSentence(ctx, out, "Context {s} {s} (input.contexts).", .{ context.?.name, if (request.remove) "removed" else "set" });
+    } else if (action.len == 0 and players > 0) {
         try writeSentence(ctx, out, "{d} people play at this machine (input.local_players).", .{players});
     } else if (action.len == 0 and join_screen != null) {
         try writeSentence(ctx, out, "The join screen is {s} for this project (input.join_screen).", .{if (join_screen.?) "on" else "off"});
@@ -366,8 +443,23 @@ pub fn setInputMap(ctx: Context, args: Args, out: *Stringify) CallError!void {
         }
     } else if (action.len == 0 and join_actions != null) {
         try writeSentence(ctx, out, "{s} (input.join_actions).", .{if (join_actions.?.len == 0) "A, Start, Enter, Space or a click takes a seat again" else "Those actions take a seat on the join screen"});
+    } else if (action.len == 0 and controls != null) {
+        if (controls.?.len == 0) {
+            try writeSentence(ctx, out, "Every action is a control of the player's again (input.controls).", .{});
+        } else {
+            try writeSentence(ctx, out, "{d} action(s) are the player's controls; their page and a touch screen leave out the rest (input.controls).", .{controls.?.len});
+        }
     } else if (action.len == 0 and join_minimum > 0) {
         try writeSentence(ctx, out, "The join screen waits for {d} seat(s) before Start plays (input.join_minimum).", .{join_minimum});
+    } else if (action.len == 0 and pads.rumble != null) {
+        const pattern = &pads.rumble.?;
+        try writeSentence(ctx, out, "Rumble pattern {s} {s} (input.rumbles).", .{ pattern.name.slice(), if (pattern.count == 0) "removed" else "set" });
+    } else if (action.len == 0 and pads.lights != null) {
+        try writeSentence(ctx, out, "{d} player(s) have a colour of their own on their controller (input.lights).", .{pads.lights.?.count});
+    } else if (action.len == 0 and pads.lost != null) {
+        try writeSentence(ctx, out, "A lost controller {s} (input.lost_controller).", .{if (pads.lost.? == .pause) "pauses the game" else "changes nothing"});
+    } else if (action.len == 0 and pads.drop_in != null) {
+        try writeSentence(ctx, out, "Joining during play is {s} (input.drop_in).", .{if (pads.drop_in.?) "on" else "off"});
     } else if (action.len == 0) {
         try writeSentence(ctx, out, "Rumble is {s} for this project (input.haptics).", .{if (haptics.?) "on" else "off"});
     } else if (request.remove) {
@@ -380,14 +472,14 @@ pub fn setInputMap(ctx: Context, args: Args, out: *Stringify) CallError!void {
 /// `save_game`: write the game's state to a slot.
 pub fn saveGame(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const slot = try args.requiredString("slot");
-    ctx.ops.saveGame(.{ .slot = slot }) catch |err| return writeOpsError(out, err);
+    ctx.ops.saveGame(.{ .slot = slot }) catch |err| return writeRefusal(ctx, out, "save", err);
     try writeSentence(ctx, out, "Saved to {s}.", .{slot});
 }
 
 /// `load_game`: read a slot back into the live world.
 pub fn loadGame(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const slot = try args.requiredString("slot");
-    ctx.ops.loadGame(slot) catch |err| return writeOpsError(out, err);
+    ctx.ops.loadGame(slot) catch |err| return writeRefusal(ctx, out, "load", err);
     try writeSentence(ctx, out, "Loaded {s}.", .{slot});
 }
 
@@ -411,10 +503,30 @@ pub fn startLevel(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeSentence(ctx, out, "Level started{s}{s}; get_progress says which, and how far.", .{ if (level.len == 0) "" else ": ", level });
 }
 
+/// `keep_save`: a saved game, or the player's progress, kept as a sample.
+pub fn keepSave(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const slot = try args.requiredString("slot");
+    const json = ctx.ops.sampleSaves(ctx.arena, .{ .action = .keep, .slot = slot, .name = try args.optionalString("name") }) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
+/// `check_saves`: the samples loaded as a player's game loads them, and what
+/// is lost.
+pub fn checkSaves(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const detail = try args.optionalBool("detail") orelse false;
+    const json = ctx.ops.sampleSaves(ctx.arena, .{ .action = .check, .name = try args.optionalString("name"), .detail = detail }) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
 /// `list_saves`: what a slot picker shows.
 pub fn listSaves(ctx: Context, out: *Stringify) CallError!void {
     const rows = ctx.ops.listSaves(ctx.arena) catch |err| return writeOpsError(out, err);
-    var text: std.Io.Writer.Allocating = .init(ctx.arena);
+    try writeTextResult(out, try savesJson(ctx.arena, rows));
+}
+
+/// The slots as JSON: what `list_saves` and `zigame saves ls --json` answer.
+pub fn savesJson(arena: std.mem.Allocator, rows: []const api.SaveSummary) error{OutOfMemory}![]const u8 {
+    var text: std.Io.Writer.Allocating = .init(arena);
     var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
     json.beginArray() catch return error.OutOfMemory;
     for (rows) |row| {
@@ -440,7 +552,7 @@ pub fn listSaves(ctx: Context, out: *Stringify) CallError!void {
         json.endObject() catch return error.OutOfMemory;
     }
     json.endArray() catch return error.OutOfMemory;
-    try writeTextResult(out, text.written());
+    return text.written();
 }
 
 /// `get_variables`: the whole table as JSON, with the descriptions, so the

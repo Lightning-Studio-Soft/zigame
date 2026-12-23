@@ -1018,6 +1018,8 @@ pub const ChatPane = struct {
             .session = session,
             .convo = Conversation.init(allocator),
             .mode = .{ .live = agent },
+            // What was logged before there was a chat is no turn's.
+            .turn_facts = .{ .log_errors_seen = log_buffer.errorCount() },
             .history_arena = .init(allocator),
             .side_arena = .init(allocator),
             .thumbs = .init(allocator),
@@ -1180,6 +1182,8 @@ pub const ChatPane = struct {
         self.blender_jobs_card.pump(self.session);
         // `/test` too: its card, when the suite is done.
         self.pumpTests();
+        // A recording another zigame made and plays: its verdict.
+        self.pumpReplay();
         self.pumpPerfWarnings();
         self.pumpProbe();
         self.refreshHistory();
@@ -1731,6 +1735,8 @@ pub const ChatPane = struct {
     pub const offerRecording = chat_commands.offerRecording;
     pub const followRecordings = chat_commands.followRecordings;
     pub const runReplay = chat_commands.runReplay;
+    pub const replayElsewhere = chat_commands.replayElsewhere;
+    const pumpReplay = chat_commands.pumpReplay;
     pub const consoleCommands = chat_commands.consoleCommands;
     const runConsoleCommand = chat_commands.runConsoleCommand;
     pub const runLine = chat_commands.runLine;

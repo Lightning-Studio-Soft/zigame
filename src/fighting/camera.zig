@@ -73,13 +73,34 @@ fn tickCamera(world: *World, entity: Entity, dt: f32) void {
     camera.ready = true;
     camera.in_cinematic = cinematic;
 
-    const step = shake_pattern[stage.frame % shake_pattern.len];
-    const amount = camera.shake * @as(f32, @floatFromInt(stage.shake));
-    const shaken: Vec = .{ camera.position[0] + step[0] * amount, camera.position[1] + step[1] * amount, camera.position[2], 0 };
+    const shaken = shakenAt(camera, &stage, 1);
     const target = camera.target;
     const transform = world.getComponentMut(entity, Transform) orelse return;
     transform.position = .{ shaken[0], shaken[1], shaken[2], transform.position[3] };
     transform.rotation = lookRotation(target - shaken);
+}
+
+/// Where the camera stands with `share` of the last hit's shake.
+fn shakenAt(camera: *const camera_mod.FightCamera, stage: *const stage_mod.FightStage, share: f32) Vec {
+    const step = shake_pattern[stage.frame % shake_pattern.len];
+    const amount = camera.shake * @as(f32, @floatFromInt(stage.shake)) * share;
+    return .{ camera.position[0] + step[0] * amount, camera.position[1] + step[1] * amount, camera.position[2], 0 };
+}
+
+/// **Where a picture is drawn from for somebody who wants `share` of the
+/// shake** (`ecs/viewer.zig`), or null when no hit shakes `entity`'s camera
+/// now. The camera's own `Transform` keeps the whole of it: that is the game's,
+/// the same on every machine and in a replay.
+pub fn shownAt(world: *const World, entity: Entity, share: f32) ?Transform {
+    const camera = world.getComponent(entity, camera_mod.FightCamera) orelse return null;
+    if (!camera.ready or camera.stage == sparse_set.null_entity or !world.isAlive(camera.stage)) return null;
+    const stage = world.getComponent(camera.stage, stage_mod.FightStage) orelse return null;
+    if (stage.shake == 0 or world.getParent(entity) != null) return null;
+    var transform = (world.getComponent(entity, Transform) orelse return null).*;
+    const shaken = shakenAt(camera, stage, share);
+    transform.position = .{ shaken[0], shaken[1], shaken[2], transform.position[3] };
+    transform.rotation = lookRotation(camera.target - shaken);
+    return transform;
 }
 
 fn positionOf(world: *const World, entity: Entity) ?Vec {

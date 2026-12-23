@@ -272,12 +272,15 @@ test "one GPU drawing a scene again may miss a few pixels by a little, and never
     // One pixel that is something else.
     again[400] = 160;
     try expect(!compare_mod.compareRedraw(first, again).same());
+    // Which no picture is let off, however noisy its GPU is.
+    try expect(redraw.near());
+    try expect(!compare_mod.compareRedraw(first, again).near());
 
     // An effect that should be off and tints the whole picture by one step,
     // which two GPUs may differ by.
     for (again) |*value| value.* = 121;
     const tinted = compare_mod.compareRedraw(first, again);
-    try expect(!tinted.same());
+    try expect(!tinted.same() and !tinted.near());
     try expect(compare_mod.compare(.{ .pixels = first, .width = side, .height = side }, .{ .pixels = again, .width = side, .height = side }, compare_mod.standard).ok);
 }
 

@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const start_mod = @import("engine_store_start.zig");
 const store_mod = @import("engine_store.zig");
 const testing = @import("engine_store_testing.zig");
+const stand_in = @import("../util/stand_in_testing.zig");
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -202,6 +203,43 @@ test "engine start: the engine gets the same arguments and the mark, and its exi
     const told = testing.readFile(heard).?;
     defer allocator.free(told);
     try expectEqualStrings(try std.fmt.allocPrint(arena, "check\n./my game\n--json\n\nmark {d}\n", .{start_mod.ownId()}), told);
+}
+
+test "engine start: on Windows the engine ends with the zigame that waits for it, and what the engine started lives on" {
+    // Elsewhere that zigame became the engine.
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var tied = try start_mod.spawnTied(io, .{
+        .argv = &.{ try stand_in.path(arena.allocator(), io), "leaver" },
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .ignore,
+        .create_no_window = true,
+    });
+    // Taken from the child, whose `wait` would close them.
+    const input = tied.child.stdin.?;
+    tied.child.stdin = null;
+    const output = tied.child.stdout.?;
+    tied.child.stdout = null;
+    defer output.close(io);
+    var buffer: [64]u8 = undefined;
+    var said = buffer[0..try output.readStreaming(io, &.{&buffer})];
+    {
+        // What it started ends once its input does, however the test ends.
+        defer input.close(io);
+        defer tied.child.kill(io);
+        try expectEqualStrings("started\n", said);
+        // What the system does for a process that is killed: it closes its
+        // handles, the job's among them.
+        if (tied.tree.job) |job| std.os.windows.CloseHandle(job);
+        tied.tree = .{};
+        // One that goes on says so after a while, before the other does.
+        _ = try tied.child.wait(io);
+    }
+    said = buffer[0..try output.readStreaming(io, &.{&buffer})];
+    try expectEqualStrings("lived on\n", said);
+    try std.testing.expectError(error.EndOfStream, output.readStreaming(io, &.{&buffer}));
 }
 
 test "engine start: an engine that cannot be started says so" {

@@ -236,6 +236,10 @@ fn populate(world: *World) !void {
     try world.setComponent(level, components.ReflectionProbe, .{ .size = math.vec3(8, 4, 6), .intensity = 0.7, .resolution = 64, .realtime = true });
     try world.setComponent(level, components.Occluder, .{ .enabled = false });
     try world.setComponent(hero, components.PlayerSlot, .{ .slot = 2 });
+    var driving = components.InputContext{ .player = 2 };
+    driving.setOn("driving, armed");
+    driving.setOff("on_foot");
+    try world.setComponent(hero, components.InputContext, driving);
     const lake = try world.createNamedEntity("Lake");
     try world.setComponent(lake, components.Water, .{ .size = math.vec2(30, 12), .resolution = 48, .color = math.vec4(0.1, 0.4, 0.5, 0.6), .wave_height = 0.5, .wave_length = 3, .wave_speed = 0.8, .direction = 45, .roughness = 0.2 });
     // A fight: a fighter and the stage that names it and its opponent.
@@ -579,6 +583,9 @@ fn populate(world: *World) !void {
     var credits = components.Credits{ .max_rows = 20, .row_height = 32, .text_size = 20 };
     writeFixed(&credits.row_text, &credits.row_text_len, "{title} - {author}");
     try world.setComponent(game, components.Credits, credits);
+    var settings = components.SettingsPage{ .player = 2, .rows = 6, .row_height = 48, .gap = 4, .back_button = false };
+    writeFixed(&settings.pages, &settings.pages_len, "keyboard,looking");
+    try world.setComponent(game, components.SettingsPage, settings);
 
     // An unnamed entity with no components, and a gap in the ids.
     const gap = try world.createEntity();
@@ -953,7 +960,7 @@ test "malformed scenes fail with typed errors and messages" {
     try expectLoadError(&registry, "not json", error.InvalidJson, "not valid JSON");
     try expectLoadError(&registry, "[]", error.InvalidJson, "must be an object");
     try expectLoadError(&registry, "{\"entities\": []}", error.InvalidJson, "zigame_scene");
-    try expectLoadError(&registry, "{\"zigame_scene\": 2, \"entities\": []}", error.UnsupportedVersion, "version 2");
+    try expectLoadError(&registry, "{\"zigame_scene\": 2, \"entities\": []}", error.UnsupportedVersion, "a newer zigame wrote this scene (its zigame_scene is 2, and this one reads up to 1)");
     try expectLoadError(&registry, "{\"zigame_scene\": 1}", error.InvalidJson, "entities");
     try expectLoadError(&registry, "{\"zigame_scene\": 1, \"entities\": [], \"extra\": 1}", error.InvalidJson, "extra");
     try expectLoadError(&registry, "{\"zigame_scene\": 1, \"entities\": [{\"name\": \"x\"}]}", error.InvalidEntity, "missing \"id\"");

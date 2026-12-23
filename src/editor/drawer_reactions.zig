@@ -419,7 +419,7 @@ pub fn drawReactionTarget(
             }
             return true;
         },
-        .sound, .scene, .slot, .event_name, .screen, .level => {
+        .sound, .scene, .slot, .event_name, .screen, .level, .context => {
             if (self.rowTextField(
                 key_base + 4,
                 reactions_editor.targetLabel(row.do),

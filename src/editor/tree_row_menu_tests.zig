@@ -262,7 +262,9 @@ test "a dvui.context inside a scrolled area is displaced by the scroll offset" {
 fn drawerCycle(body: *Body) !void {
     var harness = try harness_mod.openShared(allocator, 700, 500);
     defer harness.deinit();
+    harness.drawn = true;
     try harness.settle(body, 3);
+    try std.testing.expect(harness.picture == .whole);
 }
 
 test "the tree's frames give the shared device back" {

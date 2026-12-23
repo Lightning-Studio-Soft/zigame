@@ -28,6 +28,7 @@ const std = @import("std");
 const components = @import("../components/mod.zig");
 const serialization = @import("../scene/serialization.zig");
 const asset_path = @import("asset_path.zig");
+const formats = @import("../project/formats.zig");
 
 pub const Material = components.MaterialComponent;
 
@@ -91,9 +92,16 @@ pub fn parse(allocator: std.mem.Allocator, json: []const u8, diag: *Diag) ParseE
         return error.InvalidJson;
     }
 
+    const document = formats.today(parsed.arena.allocator(), .material, parsed.value) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        var words: [256]u8 = undefined;
+        diag.set("{s}", .{formats.why(&words, .material, parsed.value, err)});
+        return error.InvalidJson;
+    };
+
     var material = Material{};
     const meta = &components.material_meta;
-    serialization.applyComponentJsonDiag(meta, @ptrCast(&material), parsed.value, &diag.inner) catch |err| switch (err) {
+    serialization.applyComponentJsonDiag(meta, @ptrCast(&material), document, &diag.inner) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidField,
     };
@@ -105,7 +113,7 @@ pub fn parse(allocator: std.mem.Allocator, json: []const u8, diag: *Diag) ParseE
 /// the same. Caller frees.
 pub fn encode(allocator: std.mem.Allocator, material: Material) error{OutOfMemory}![]u8 {
     var copy = material;
-    return serialization.componentToJson(allocator, &components.material_meta, @ptrCast(&copy));
+    return formats.stamp(allocator, .material, try serialization.componentToJson(allocator, &components.material_meta, @ptrCast(&copy)));
 }
 
 test {

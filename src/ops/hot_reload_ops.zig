@@ -31,6 +31,7 @@ const std = @import("std");
 const ops_mod = @import("ops.zig");
 const watcher_mod = @import("../project/watcher.zig");
 const manifest_mod = @import("../project/manifest.zig");
+const newer_file = @import("../project/newer_file.zig");
 const project_mod = @import("../project/project.zig");
 const project_fonts = @import("../project/fonts.zig");
 const bundled_font_ops = @import("bundled_font_ops.zig");
@@ -54,6 +55,7 @@ const procgen_ops = @import("procgen_ops.zig");
 const art_ops = @import("art_ops.zig");
 const script_ops = @import("script_ops.zig");
 const edit_trail_ops = @import("edit_trail_ops.zig");
+const subtitle_ops = @import("subtitle_ops.zig");
 const art = @import("../blender/art.zig");
 const prefab_mod = @import("../scene/prefab.zig");
 const Watcher = watcher_mod.Watcher;
@@ -63,6 +65,8 @@ const ops_log = @import("../util/log.zig").scoped(.ops);
 pub const manifest_path = manifest_mod.file_name;
 /// The strings table's path, as the watcher reports it.
 pub const strings_path = ui.strings.file_name;
+/// The words of the project's sounds, as the watcher reports the file.
+pub const subtitles_path = @import("../project/subtitles.zig").file_name;
 /// The folder every screen lives in (docs/UI.md).
 pub const screens_folder = "ui/";
 
@@ -100,6 +104,7 @@ pub const State = struct {
 pub fn handles(path: []const u8) bool {
     return watcher_mod.samePath(path, manifest_path) or
         watcher_mod.samePath(path, strings_path) or
+        watcher_mod.samePath(path, subtitles_path) or
         isScreenFile(path);
 }
 
@@ -114,6 +119,8 @@ pub fn apply(session: *Session, change: watcher_mod.Change) void {
         onManifestChanged(session, change.kind);
     } else if (watcher_mod.samePath(change.path, strings_path)) {
         onStringsChanged(session, change.kind);
+    } else if (watcher_mod.samePath(change.path, subtitles_path)) {
+        subtitle_ops.reload(session);
     } else if (isScreenFile(change.path)) {
         onScreenChanged(session, change.path, change.kind);
     }
@@ -408,9 +415,10 @@ fn onStringsChanged(session: *Session, kind: watcher_mod.Kind) void {
                     log.warn("strings.json: not reloaded (out of memory); the loaded lines stay", .{});
                     return;
                 },
-                error.NotJson => {
+                error.NotJson, error.NewerFile => {
                     state.strings_failures += 1;
-                    refuse(state, "strings.json:{d}: error: {s}; the loaded lines stay", .{ syntaxLine(session.allocator, bytes), "a flat JSON object of key → line is expected" });
+                    var words: [newer_file.max_words]u8 = undefined;
+                    refuse(state, "strings.json:{d}: error: {s}; the loaded lines stay", .{ syntaxLine(session.allocator, bytes), ui.strings.whyNot(err, session.allocator, bytes, &words) });
                     return;
                 },
             };

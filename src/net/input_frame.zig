@@ -239,6 +239,7 @@ pub fn capturePages(map: *const ActionMap, snapshot: *const InputSnapshot, out: 
 /// each axis action at its value, in the map's order — the same call on
 /// every machine. Actions past the frame's pages are left alone.
 pub fn applyPages(frame: []const InputFrame, map: *const ActionMap, snapshot: *InputSnapshot) void {
+    var place: usize = 0;
     var button: usize = 0;
     var axis: usize = 0;
     for (map.slice()) |*action| {
@@ -249,7 +250,7 @@ pub fn applyPages(frame: []const InputFrame, map: *const ActionMap, snapshot: *I
                 defer button += 1;
                 if (button / page_buttons >= frame.len) continue;
                 const down = frame[button / page_buttons].buttons & bit(button) != 0;
-                snapshot.setAction(name, down) catch {};
+                snapshot.setNextAction(&place, name, down) catch {};
             },
             .axis => {
                 defer axis += 1;

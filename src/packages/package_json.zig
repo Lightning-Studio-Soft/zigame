@@ -13,6 +13,8 @@
 //! Pure: no I/O.
 const std = @import("std");
 const metadata_settings = @import("../project/metadata_settings.zig");
+const formats = @import("../project/formats.zig");
+const newer_file = @import("../project/newer_file.zig");
 
 /// The file a package's root holds.
 pub const file_name = "package.json";
@@ -35,6 +37,8 @@ pub const Info = struct {
 pub const Problem = enum {
     not_json,
     not_an_object,
+    /// Its number is above the one this zigame writes, or is none.
+    unknown_format,
     missing_name,
     invalid_name,
     missing_version,
@@ -47,6 +51,7 @@ pub const Problem = enum {
         return switch (self) {
             .not_json => "package.json is not valid JSON",
             .not_an_object => "package.json must be one JSON object: {\"name\", \"version\", \"description\"}",
+            .unknown_format => "package.json does not say a number zigame gives such a file",
             .missing_name => "package.json has no \"name\"",
             .invalid_name => "package.json's \"name\" must be 1-48 lower-case letters, digits, '-' or '_', starting with a letter or a digit",
             .missing_version => "package.json has no \"version\"",
@@ -56,6 +61,16 @@ pub const Problem = enum {
         };
     }
 };
+
+/// Room for what `whyNot` says.
+pub const max_words = newer_file.max_words + 32;
+
+/// What is wrong with the `bytes` that `parse` refused for `problem`, in words.
+pub fn whyNot(problem: Problem, allocator: std.mem.Allocator, bytes: []const u8, buffer: *[max_words]u8) []const u8 {
+    var words: [newer_file.max_words]u8 = undefined;
+    const newer = newer_file.inText(allocator, .package, bytes, &words) orelse return problem.words();
+    return std.fmt.bufPrint(buffer, "{s}: {s}", .{ file_name, newer }) catch problem.words();
+}
 
 /// A parsed `package.json`: `info`'s strings live in `arena`.
 pub const Parsed = struct {
@@ -88,7 +103,14 @@ pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}
             return .{ .refused = .not_json };
         },
     };
-    const problem_or_info = infoOf(value);
+    const document = formats.today(scratch, .package, value) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NewerFile, error.NoNumber => {
+            arena.deinit();
+            return .{ .refused = .unknown_format };
+        },
+    };
+    const problem_or_info = infoOf(document);
     switch (problem_or_info) {
         .refused => |problem| {
             arena.deinit();
@@ -149,7 +171,7 @@ pub fn render(allocator: std.mem.Allocator, info: Info) error{OutOfMemory}![]u8 
     defer out.deinit();
     std.json.Stringify.value(info, .{ .whitespace = .indent_2 }, &out.writer) catch return error.OutOfMemory;
     out.writer.writeByte('\n') catch return error.OutOfMemory;
-    return out.toOwnedSlice();
+    return formats.stamp(allocator, .package, try out.toOwnedSlice());
 }
 
 test {

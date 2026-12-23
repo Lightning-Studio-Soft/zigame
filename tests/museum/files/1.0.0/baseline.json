@@ -1,0 +1,37 @@
+{
+  "zigame_bench_baseline": 1,
+  "recorded": "2026-01-01T00:00:00Z",
+  "reason": "frozen for the format tests",
+  "machine": {
+    "engine": "1.0.0",
+    "build": "ReleaseFast",
+    "os": "Linux",
+    "cpu": "a processor",
+    "cores": 8,
+    "gpu": "a graphics card",
+    "driver": "a driver"
+  },
+  "scenario": {
+    "scene": "scenes/main.json",
+    "frames": 20,
+    "render": null,
+    "runs": 1
+  },
+  "ms_per_frame": 0.33329,
+  "entities": 15,
+  "frames": 20,
+  "allocations_per_frame": 0.25,
+  "script_blocks_per_frame": 0,
+  "draw_calls": 0,
+  "systems": {
+    "physics": 0.11157410000000001,
+    "behaviours": 0.13067475,
+    "scripts": 0.007685300000000001,
+    "animation": 0.0002896,
+    "particles": 0.026869399999999998,
+    "audio": 0.0050635,
+    "render": 0,
+    "ui": 0.014684449999999998,
+    "crowd": 0.0113429
+  }
+}

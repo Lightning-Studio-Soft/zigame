@@ -544,11 +544,16 @@ pub const commands = [_]Command{
     .{ .name = "save_game", .tool = "save_game", .usage = "/save_game <slot>", .positionals = &.{"slot"}, .required = 1, .checkpoint = .never },
     .{ .name = "load_game", .tool = "load_game", .usage = "/load_game <slot>", .positionals = &.{"slot"}, .required = 1, .checkpoint = .never },
     .{ .name = "list_saves", .tool = "list_saves", .usage = "/list_saves" },
+    .{ .name = "keep_save", .tool = "keep_save", .usage = "/keep_save <slot|progress> [name]", .positionals = &.{ "slot", "name" }, .required = 1, .checkpoint = .never },
+    .{ .name = "check_saves", .tool = "check_saves", .usage = "/check_saves [name]", .positionals = &.{"name"} },
     // The levels and the player's progress (docs/PROJECT_FORMAT.md -> "Levels
     // and progression"): what is open, best times, the player's options.
     .{ .name = "get_progress", .tool = "get_progress", .usage = "/get_progress" },
     .{ .name = "reset_progress", .tool = "reset_progress", .usage = "/reset_progress", .checkpoint = .never },
     .{ .name = "start_level", .tool = "start_level", .usage = "/start_level [name|number|next|current]", .positionals = &.{"level"}, .checkpoint = .never },
+    // The player's own controls and options (docs/CONTROLS.md).
+    .{ .name = "player_settings", .tool = "player_settings", .usage = "/player_settings [option] [value]", .positionals = &.{ "option", "value" }, .checkpoint = .never },
+    .{ .name = "bind", .tool = "player_settings", .usage = "/bind <control> <input> [swap|take|both]", .positionals = &.{ "control", "input", "way" }, .required = 2, .checkpoint = .never },
     .{ .name = "snapshot", .tool = "snapshot", .usage = "/snapshot <name>", .positionals = &.{"name"}, .required = 1 },
     .{ .name = "load_snapshot", .tool = "load_snapshot", .usage = "/load_snapshot <name>", .positionals = &.{"name"}, .required = 1, .checkpoint = .never },
     .{ .name = "list_snapshots", .tool = "list_snapshots", .usage = "/list_snapshots" },
@@ -570,6 +575,8 @@ pub const commands = [_]Command{
     .{ .name = "set_theme", .tool = "set_theme", .usage = "/set_theme <clean|pixel|rounded> [theme-json]", .positionals = &.{ "preset", "theme" } },
     .{ .name = "get_strings", .tool = "get_strings", .usage = "/get_strings" },
     .{ .name = "set_string", .tool = "set_string", .usage = "/set_string <key> <text>", .positionals = &.{ "key", "value" }, .required = 1, .rest = true },
+    .{ .name = "subtitles", .tool = "subtitles", .usage = "/subtitles [<sound> <words>]", .positionals = &.{ "sound", "text" }, .rest = true },
+    .{ .name = "check_colorblind", .tool = "check_colorblind", .usage = "/check_colorblind <picture.png> [protan|deutan|tritan]", .positionals = &.{ "picture", "seen_by" }, .required = 1 },
     .{ .name = "get_input_map", .tool = "get_input_map", .usage = "/get_input_map" },
     .{ .name = "set_input_map", .tool = "set_input_map", .usage = "/set_input_map <action> [--keys A,B] [--buttons south] [--axes leftx] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F]", .positionals = &.{"action"}, .options = &.{ opt(.kind, "kind"), opt(.keys, "keys"), opt(.negative_keys, "negative_keys"), opt(.mouse_buttons, "mouse"), opt(.pad_buttons, "buttons"), opt(.negative_pad_buttons, "negative_buttons"), opt(.pad_axes, "axes"), opt(.dead_zone, "dead_zone"), opt(.invert, "invert"), opt(.scale, "scale") } },
     .{ .name = "inject_input", .tool = "inject_input", .usage = "/inject_input <name> [press|hold|release] [--kind key|action|…] [--frames N]", .positionals = &.{ "name", "phase" }, .options = &.{ opt(.kind, "kind"), opt(.frames, "frames") }, .checkpoint = .never },
@@ -692,6 +699,8 @@ pub const commands = [_]Command{
     .{ .name = "list_engines", .tool = "list_engines", .usage = "/list_engines", .help = "The zigame versions on this computer and the one this project runs on.", .checkpoint = .never },
     .{ .name = "fetch_engine", .tool = "fetch_engine", .usage = "/fetch_engine <version>", .help = "Download a zigame version and keep it beside the others (asks first).", .positionals = &.{"version"}, .required = 1, .checkpoint = .never },
     .{ .name = "keep_engine", .tool = "keep_engine", .usage = "/keep_engine", .help = "Keep the zigame version this project runs on in the project, so it opens with no network (asks first).", .checkpoint = .never },
+    .{ .name = "get_behaviour", .tool = "get_behaviour", .usage = "/get_behaviour" },
+    .{ .name = "set_behaviour", .tool = "set_behaviour", .usage = "/set_behaviour <name|all> [true|false]", .positionals = &.{ "name", "on" }, .required = 1, .checkpoint = .never },
 
     // ─── Publishing ────────────────────────────────────────────────────────
     .{ .name = "get_publish_settings", .tool = "get_publish_settings", .usage = "/get_publish_settings" },
@@ -1599,6 +1608,9 @@ pub const Route = union(enum) {
     permissions_page,
     /// Show the Set up Blender card in the chat.
     blender_card,
+    /// `/replay` of a recording another zigame made and plays: off the frame,
+    /// with its card (`ops/replay_background.zig`).
+    replay_elsewhere: struct { request: api.ReplayRequest, frames: u64 },
     /// Every permission prompt asks again: the store's switch is off
     /// already; the chat ends this run's flag too and says so.
     turn_off_bypass,
@@ -1651,7 +1663,7 @@ pub fn run(arena: Allocator, session: *Session, line: []const u8, options: RunOp
             try runPerson(arena, session, command, person, words.positionals, &words.invocation, shown)
         else
             try runCheckpoint(arena, session, words.positionals, shown),
-        .call => |call| try runTool(arena, session, command, call.tool, call.arguments, shown),
+        .call => |call| elsewhere(session, call.tool, call.arguments) orelse try runTool(arena, session, command, call.tool, call.arguments, shown),
         .help, .problem => unreachable,
     };
     if (always_allowed) |key| switch (outcome) {
@@ -1663,6 +1675,18 @@ pub fn run(arena: Allocator, session: *Session, line: []const u8, options: RunOp
         else => {},
     };
     return outcome;
+}
+
+/// The route of a `/replay` that another version plays; null for everything
+/// else, which runs in line.
+fn elsewhere(session: *Session, tool: []const u8, arguments: ObjectMap) ?Outcome {
+    if (!std.mem.eql(u8, tool, "replay")) return null;
+    const path = arguments.get("path") orelse return null;
+    const until = arguments.get("until") orelse .null;
+    if (path != .string or (until != .null and (until != .integer or until.integer < 0))) return null;
+    const request: api.ReplayRequest = .{ .path = path.string, .until = if (until == .integer) @intCast(until.integer) else null };
+    const frames = session.replays.framesElsewhere(session, request) orelse return null;
+    return .{ .route = .{ .replay_elsewhere = .{ .request = request, .frames = frames } } };
 }
 
 /// **What an Always allow on this command's confirmation card remembers**

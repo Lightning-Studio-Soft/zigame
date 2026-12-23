@@ -231,6 +231,7 @@ test "the engine card: its buttons are keyboard stops, and it lints clean at 1.0
             var bench: Bench = undefined;
             try bench.init(scale);
             defer bench.deinit();
+            bench.harness.drawn = true;
             var go_on: std.atomic.Value(bool) = .init(false);
             defer go_on.store(true, .release);
             // A path of no real machine, and the real 1.0.0's size.
@@ -298,8 +299,7 @@ fn focusedWidget(harness: *harness_mod.Harness) ?u64 {
 
 /// For a person to look at (`.zig-cache/ui-review/`).
 fn writePicture(harness: *harness_mod.Harness, name: []const u8) !void {
-    const headless = @import("../gpu/headless.zig");
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path_buffer: [128]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/engine-card-{s}-{d:.2}.png", .{ name, harness.scale });

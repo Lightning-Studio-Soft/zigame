@@ -34,12 +34,23 @@ pub const stack = @import("stack.zig");
 pub const dump = @import("dump.zig");
 pub const world_label = @import("world_label.zig");
 pub const save_slots = @import("save_slots.zig");
+/// The settings page: how the player's controls and options are in, rows of widgets out, a press in, a change out.
+pub const settings_page = @import("settings_page.zig");
+/// A picture of a button between the words of a line: how it is written, and read again.
+pub const button_run = @import("button_run.zig");
+pub const enlarge = @import("enlarge.zig");
+/// What each of those pictures is drawn from.
+pub const button_picture = @import("button_picture.zig");
+/// `{action:jump}` in a line: which button that is, for whoever holds what.
+pub const button_prompt = @import("button_prompt.zig");
 /// The level select: the game's levels in, rows of buttons out, a press in, a level start out.
 pub const level_select = @import("level_select.zig");
 /// A player's option (a volume, full screen) as widgets, and the presses that change it.
 pub const setting_rows = @import("setting_rows.zig");
 /// The credits: the records of credits.json in, lines of text out.
 pub const credits_rows = @import("credits_rows.zig");
+/// What there is to say of a screen, for a player who hears the menus.
+pub const read_aloud = @import("read_aloud.zig");
 
 pub const Theme = theme.Theme;
 pub const Table = strings.Table;
@@ -63,6 +74,10 @@ test {
     _ = dump;
     _ = world_label;
     _ = save_slots;
+    _ = settings_page;
+    _ = button_run;
+    _ = button_picture;
+    _ = button_prompt;
     _ = level_select;
     _ = setting_rows;
     _ = credits_rows;

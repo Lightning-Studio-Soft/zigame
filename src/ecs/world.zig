@@ -18,6 +18,8 @@ const sparse_set_mod = @import("sparse_set.zig");
 const component_meta = @import("component_meta.zig");
 const erased_store = @import("erased_store.zig");
 const entity_table_mod = @import("entity_table.zig");
+const change_stamps = @import("change_stamps.zig");
+const viewer_mod = @import("viewer.zig");
 
 pub const Entity = sparse_set_mod.Entity;
 pub const null_entity = sparse_set_mod.null_entity;
@@ -26,6 +28,7 @@ pub const EntityAllocator = sparse_set_mod.EntityAllocator;
 pub const EntityTable = entity_table_mod.EntityTable;
 pub const ErasedStore = erased_store.ErasedStore;
 pub const ComponentMeta = component_meta.ComponentMeta;
+pub const Changes = change_stamps.Changes;
 const typeId = component_meta.typeId;
 
 /// Entity name component (stored separately for fast lookup).
@@ -146,6 +149,8 @@ pub const World = struct {
     /// reuses a record: an id destroyed and handed out again since its last
     /// sync is a new entity, never the old one.
     entity_table: EntityTable = .{},
+    /// When each entity itself last changed (`entityChangesSince`).
+    entity_stamps: change_stamps.ChangeStamps = .{},
 
     // Built-in component stores (always present)
     names: SparseSet(Name),
@@ -173,7 +178,9 @@ pub const World = struct {
     /// A consumer that derives something from the world (the world-matrix
     /// pass, `scene/world_matrices.zig`) remembers the revision it derived
     /// from and skips its work while the number is unchanged: one integer
-    /// compare instead of a pass over every entity.
+    /// compare instead of a pass over every entity. When the number did move,
+    /// `changesSince` and `entityChangesSince` say who was written: the same
+    /// calls that move it note the entity they were about.
     ///
     /// **Unique across worlds**, not only across time: each `World.init`
     /// starts its count at a fresh `2^40` boundary (`world_epoch_shift`), so
@@ -189,6 +196,9 @@ pub const World = struct {
     /// public for the readers that sweep them (the world-matrix pass), and a
     /// write straight into one bypasses the revision — use the methods.
     write_revision: u64,
+    /// What whoever looks at this world has asked of its picture
+    /// (`viewer.zig`): only the hosts' renderers read it.
+    viewer: viewer_mod.Viewer = .{},
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.
@@ -234,6 +244,7 @@ pub const World = struct {
         self.store_list.deinit(self.allocator);
         self.stores.deinit();
         self.entity_table.deinit(self.allocator);
+        self.entity_stamps.deinit(self.allocator);
         self.entities.deinit();
         self.names.deinit();
         self.parents.deinit();
@@ -244,7 +255,11 @@ pub const World = struct {
     /// Remove every entity and component but keep the stores and their capacity.
     pub fn clear(self: *World) void {
         self.bump();
-        for (self.store_list.items) |store| store.clear();
+        for (self.store_list.items) |store| {
+            store.clear();
+            store.noteAll(self.write_revision);
+        }
+        self.entity_stamps.noteAll(self.write_revision);
         self.entity_table.clear();
         self.entities.reset();
         self.names.clear();
@@ -256,6 +271,45 @@ pub const World = struct {
     /// Note a write (`write_revision`).
     fn bump(self: *World) void {
         self.write_revision +%= 1;
+    }
+
+    /// Note a write to `entity` itself (`entityChangesSince`).
+    fn bumpEntity(self: *World, entity: Entity) void {
+        self.bump();
+        self.entity_stamps.note(self.allocator, entity, self.write_revision);
+    }
+
+    /// True when `revision` was read from another world than this one.
+    fn isForeign(self: *const World, revision: u64) bool {
+        return revision >> world_epoch_shift != self.write_revision >> world_epoch_shift;
+    }
+
+    /// **The entities whose `T` was written after the world stood at
+    /// `revision`**: set, added, handed out for writing, or removed (such an
+    /// entity may be gone since, or its id another's). `.all` when there is no
+    /// telling them apart: the world was cleared or restored from a snapshot,
+    /// the whole store was handed out, or `revision` is another world's.
+    ///
+    /// A reader keeps the `write_revision` it last looked at and asks with
+    /// that. A row handed out and left as it was counts, so compare what
+    /// matters before doing anything dear.
+    pub fn changesSince(self: *const World, comptime T: type, revision: u64) Changes {
+        return self.changesOfTypeSince(typeId(T), revision);
+    }
+
+    /// `changesSince` for the component type with this `type_id`.
+    pub fn changesOfTypeSince(self: *const World, type_id: u64, revision: u64) Changes {
+        if (self.isForeign(revision)) return .all;
+        const store = self.stores.get(type_id) orelse return .none;
+        return store.changesSince(revision);
+    }
+
+    /// **The entities that changed themselves after the world stood at
+    /// `revision`**: made, destroyed, named, given or taken from a parent, or
+    /// moved among their siblings. `.all` as `changesSince` answers it.
+    pub fn entityChangesSince(self: *const World, revision: u64) Changes {
+        if (self.isForeign(revision)) return .all;
+        return self.entity_stamps.since(revision);
     }
 
     // ─── Entities ───────────────────────────────────────────────────────
@@ -286,7 +340,7 @@ pub const World = struct {
         try self.markAlive(entity);
         errdefer self.markDead(entity);
         try self.noteNewRoot(entity);
-        self.bump();
+        self.bumpEntity(entity);
         return entity;
     }
 
@@ -308,7 +362,7 @@ pub const World = struct {
         try self.markAlive(entity);
         errdefer self.markDead(entity);
         try self.noteNewRoot(entity);
-        self.bump();
+        self.bumpEntity(entity);
     }
 
     /// Destroy an entity and remove all its components (no-op when not alive).
@@ -316,10 +370,14 @@ pub const World = struct {
     /// sibling order, at the end of an explicit root order.
     pub fn destroyEntity(self: *World, entity: Entity) void {
         if (!self.isAlive(entity)) return;
-        self.bump();
+        self.bumpEntity(entity);
 
         // Remove from all component stores
-        for (self.store_list.items) |store| store.remove(entity);
+        for (self.store_list.items) |store| {
+            if (!store.has(entity)) continue;
+            store.remove(entity);
+            store.note(entity, self.write_revision);
+        }
 
         // Out of its parent's list, or out of the root order.
         if (self.getParent(entity)) |parent| {
@@ -331,6 +389,7 @@ pub const World = struct {
         if (self.children.get(entity)) |list| {
             for (list.slice()) |child| {
                 self.parents.remove(child);
+                self.entity_stamps.note(self.allocator, child, self.write_revision);
                 // Never allocates: see `root_order`.
                 if (self.root_order.items.len > 0) self.root_order.appendAssumeCapacity(child);
             }
@@ -395,14 +454,14 @@ pub const World = struct {
     /// Set entity name.
     pub fn setName(self: *World, entity: Entity, name: []const u8) !void {
         try self.names.insert(entity, Name.init(name));
-        self.bump();
+        self.bumpEntity(entity);
     }
 
     /// Take the entity's name away (no-op when it has none).
     pub fn removeName(self: *World, entity: Entity) void {
         if (!self.names.has(entity)) return;
         self.names.remove(entity);
-        self.bump();
+        self.bumpEntity(entity);
     }
 
     // ─── Hierarchy ──────────────────────────────────────────────────────
@@ -439,7 +498,7 @@ pub const World = struct {
             // The capacity promise makes this an insert that cannot fail.
             const at = @min(index, self.root_order.items.len);
             self.root_order.insertAssumeCapacity(at, child);
-            self.bump();
+            self.bumpEntity(child);
             return;
         };
         if (!self.isAlive(new_parent)) return error.EntityNotAlive;
@@ -451,7 +510,7 @@ pub const World = struct {
 
         if (old_parent == new_parent) {
             if (self.children.getMut(new_parent)) |list| list.move(child, index);
-            self.bump();
+            self.bumpEntity(child);
             return;
         }
 
@@ -474,14 +533,14 @@ pub const World = struct {
         } else {
             self.removeRoot(child);
         }
-        self.bump();
+        self.bumpEntity(child);
     }
 
     /// Detach an entity from its parent (no-op when it has none). It becomes
     /// a root: at the end of an explicit root order, by id otherwise.
     pub fn clearParent(self: *World, child: Entity) void {
         const old_parent = self.getParent(child) orelse return;
-        self.bump();
+        self.bumpEntity(child);
         if (self.children.getMut(old_parent)) |list| list.remove(child);
         self.parents.remove(child);
         // Never allocates: see `root_order`.
@@ -550,6 +609,7 @@ pub const World = struct {
         }
         list.* = result;
         self.bump();
+        for (list.slice()) |entity| self.entity_stamps.note(self.allocator, entity, self.write_revision);
     }
 
     /// **The scene loader's door for a `"roots"` list:** the listed roots come
@@ -573,6 +633,7 @@ pub const World = struct {
             if (self.getParent(entity) == null and !seen.isSet(entity)) self.root_order.appendAssumeCapacity(entity);
         }
         self.bump();
+        for (self.root_order.items) |entity| self.entity_stamps.note(self.allocator, entity, self.write_revision);
     }
 
     /// Write the implicit order (ascending id) into `root_order`, so it can be
@@ -616,9 +677,16 @@ pub const World = struct {
 
     /// The store for `type_id`, created with `elem_size`/`alignment` when missing.
     /// The caller holds a mutable store afterwards (the particle pools are
-    /// built in place through it), so this counts as a write.
+    /// built in place through it), so this counts as a write, to every row.
     pub fn ensureStore(self: *World, type_id: u64, elem_size: usize, alignment: usize) Error!*ErasedStore {
         self.bump();
+        const store = try self.storeFor(type_id, elem_size, alignment);
+        store.noteAll(self.write_revision);
+        return store;
+    }
+
+    /// `ensureStore` for the calls below, which note the one row they write.
+    fn storeFor(self: *World, type_id: u64, elem_size: usize, alignment: usize) Error!*ErasedStore {
         if (self.stores.get(type_id)) |store| return store;
         const store = try self.allocator.create(ErasedStore);
         errdefer self.allocator.destroy(store);
@@ -645,7 +713,8 @@ pub const World = struct {
             self.store_list.capacity * @sizeOf(*ErasedStore) +
             self.stores.capacity() * (@sizeOf(u64) + @sizeOf(*ErasedStore) + 1) +
             self.entities.storageBytes() +
-            self.names.storageBytes() + self.parents.storageBytes() + self.children.storageBytes();
+            self.names.storageBytes() + self.parents.storageBytes() + self.children.storageBytes() +
+            self.entity_stamps.storageBytes();
         for (self.store_list.items) |store| total += @sizeOf(ErasedStore) + store.storageBytes();
         return total;
     }
@@ -662,9 +731,10 @@ pub const World = struct {
     pub fn setComponent(self: *World, entity: Entity, comptime T: type, component: T) Error!void {
         comptime checkComponentType(T);
         if (!self.isAlive(entity)) return error.EntityNotAlive;
-        const store = try self.ensureStore(typeId(T), @sizeOf(T), @alignOf(T));
+        const store = try self.storeFor(typeId(T), @sizeOf(T), @alignOf(T));
         try store.insertBytes(entity, std.mem.asBytes(&component));
         self.bump();
+        store.note(entity, self.write_revision);
     }
 
     /// Get a component from an entity (read-only).
@@ -678,17 +748,14 @@ pub const World = struct {
     /// `write_revision` when there is a component to hand out.
     pub fn getComponentMut(self: *World, entity: Entity, comptime T: type) ?*T {
         const store = self.stores.get(typeId(T)) orelse return null;
-        const ptr = store.getPtrMut(entity) orelse return null;
-        self.bump();
+        const ptr = self.getInStoreMut(store, entity) orelse return null;
         return @ptrCast(@alignCast(ptr));
     }
 
     /// Remove a component from an entity.
     pub fn removeComponent(self: *World, entity: Entity, comptime T: type) void {
         const store = self.stores.get(typeId(T)) orelse return;
-        if (!store.has(entity)) return;
-        store.remove(entity);
-        self.bump();
+        self.removeFrom(store, entity);
     }
 
     /// Check if an entity has a component.
@@ -721,18 +788,20 @@ pub const World = struct {
     /// (`default_bytes`, or zeros) when missing. Existing values are untouched.
     pub fn ensureComponentByMeta(self: *World, entity: Entity, meta: *const ComponentMeta) Error![*]u8 {
         if (!self.isAlive(entity)) return error.EntityNotAlive;
-        const store = try self.ensureStore(meta.type_id, meta.size, meta.alignment);
+        const store = try self.storeFor(meta.type_id, meta.size, meta.alignment);
         const bytes = try store.ensure(entity, meta.default_bytes);
         self.bump();
+        store.note(entity, self.write_revision);
         return bytes;
     }
 
     /// Overwrite (or add) the component with `bytes` (`meta.size` long).
     pub fn setComponentByMeta(self: *World, entity: Entity, meta: *const ComponentMeta, bytes: []const u8) Error!void {
         if (!self.isAlive(entity)) return error.EntityNotAlive;
-        const store = try self.ensureStore(meta.type_id, meta.size, meta.alignment);
+        const store = try self.storeFor(meta.type_id, meta.size, meta.alignment);
         try store.insertBytes(entity, bytes);
         self.bump();
+        store.note(entity, self.write_revision);
     }
 
     /// The component's bytes for `entity` (read-only), or null.
@@ -753,7 +822,7 @@ pub const World = struct {
     /// caller that reads the same kind for many entities and looked the
     /// store up once (the native systems' `get`).
     pub fn getInStoreMut(self: *World, store: *ErasedStore, entity: Entity) ?[*]u8 {
-        const bytes = store.getPtrMut(entity) orelse return null;
+        const bytes = store.getPtrNoting(entity, self.write_revision +% 1) orelse return null;
         self.bump();
         return bytes;
     }
@@ -761,9 +830,14 @@ pub const World = struct {
     /// Remove the component from `entity` (no-op when absent).
     pub fn removeComponentByMeta(self: *World, entity: Entity, meta: *const ComponentMeta) void {
         const store = self.stores.get(meta.type_id) orelse return;
+        self.removeFrom(store, entity);
+    }
+
+    fn removeFrom(self: *World, store: *ErasedStore, entity: Entity) void {
         if (!store.has(entity)) return;
         store.remove(entity);
         self.bump();
+        store.note(entity, self.write_revision);
     }
 
     pub fn hasComponentByMeta(self: *const World, entity: Entity, meta: *const ComponentMeta) bool {
@@ -807,5 +881,6 @@ pub fn isAscending(entities: []const Entity) bool {
 test {
     _ = @import("world_tests.zig");
     _ = @import("world_revision_tests.zig");
+    _ = @import("world_changes_tests.zig");
     _ = @import("entity_table.zig");
 }

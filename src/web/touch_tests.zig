@@ -10,11 +10,15 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 
 /// The page's JSON for the layout `text` (a whole `project.json`) asks for.
 fn pageJson(text: []const u8) ![]u8 {
+    return pageJsonAs(text, .{});
+}
+
+fn pageJsonAs(text: []const u8, look: touch.Look) ![]u8 {
     const map = try action_map.fromManifestJson(allocator, text);
     const layout = try touch_layout.fromManifestJson(allocator, text, &map, null);
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    try touch.write(&layout, &theme_mod.Theme{}, &out.writer);
+    try touch.write(&layout, look, &theme_mod.Theme{}, &out.writer);
     return out.toOwnedSlice();
 }
 
@@ -43,6 +47,18 @@ test "a key reaches the page as its index in the key table, a trigger by its sid
     defer allocator.free(expected);
     // "F13" is no key a page can send: that button is left out.
     try expectEqualStrings(expected, json);
+}
+
+test "how large, how clear and on which side the player has them reaches the page, and nothing while it is as it was" {
+    const manifest =
+        \\{"name":"p","input":{"dash":{"keys":["Left Shift"]}}}
+    ;
+    const json = try pageJsonAs(manifest, .{ .size = 1.3, .opacity = 0.6, .mirrored = true });
+    defer allocator.free(json);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"top\":[],\"size\":1.3,\"opacity\":0.6,\"mirrored\":true,\"theme\":{") != null);
+    const plain = try pageJson(manifest);
+    defer allocator.free(plain);
+    for ([_][]const u8{ "size", "opacity", "mirrored" }) |field| try std.testing.expect(std.mem.indexOf(u8, plain, field) == null);
 }
 
 test "touch false reaches the page as no controls at all" {

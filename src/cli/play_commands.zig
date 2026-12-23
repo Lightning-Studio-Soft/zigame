@@ -9,6 +9,9 @@ const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const harness = @import("../harness/harness.zig");
 const standalone = @import("../runtime/standalone.zig");
+const replay_engine = @import("../ops/replay_engine.zig");
+const engine_handover = @import("engine_handover.zig");
+const engine_start = @import("../package/engine_store_start.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -21,6 +24,7 @@ const audibleOptions = command_session.audibleOptions;
 const openSceneWith = command_session.openSceneWith;
 const describeOpsError = command_session.describeOpsError;
 const outputPath = command_session.outputPath;
+const recordingPath = command_session.recordingPath;
 const version = commands.version;
 
 /// `zigame run <dir>`: the project standalone — its own window, the shared
@@ -38,7 +42,7 @@ pub fn runPlay(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
     // (docs/TESTING.md -> "Where output files go"): a recording lost to a typo
     // after ten minutes of play is the worst time to find out.
     const record_path: ?[]const u8 = if (invocation.record) |path|
-        (try outputPath(arena, session.project.root, "--record", path, out)) orelse return exit_failure
+        (try recordingPath(arena, init.io, session.project.root, path, out)) orelse return exit_failure
     else
         null;
     const timeline_path: ?[]const u8 = if (invocation.chrome_trace) |path|
@@ -102,6 +106,7 @@ pub fn runPlay(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
             .seed = session.seed,
             .step = ops_mod.Session.fixed_dt,
             .engine = version,
+            .actions = true,
         }) catch null;
         if (recording) |*live| session.recorder = live;
     }
@@ -153,6 +158,8 @@ pub fn runPlay(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
 /// same seed, the same fixed step, so the same digests unless something really
 /// changed. It is **one call to the `replay` op**, which runs it in a second
 /// session; the session this command opened is only the door to the project.
+/// A recording another zigame made is that version's to play when it is on
+/// this computer, unless `--this-engine` says otherwise (the op says who did).
 fn runReplay(init: std.process.Init, invocation: Invocation, session: *Session, replay_path: []const u8, out: *Writer) !u8 {
     const arena = init.arena.allocator();
     const result = session.ops().replay(arena, .{
@@ -161,6 +168,7 @@ fn runReplay(init: std.process.Init, invocation: Invocation, session: *Session, 
         .allow_outside_project = true,
         .until = invocation.until,
         .digests = invocation.digest,
+        .this_engine = engine_handover.asksForThisEngine(invocation, init.environ_map),
     }) catch |err| switch (err) {
         error.NotFound => {
             try out.print("zigame: no replay at {s} (a relative path is resolved against the project)\n", .{replay_path});
@@ -191,6 +199,7 @@ fn runReplay(init: std.process.Init, invocation: Invocation, session: *Session, 
         });
     }
     try out.print("replayed {d} frames of {s}; final digest {x:0>16}\n", .{ result.frames, replay_path, result.final_digest });
+    if (result.note.len != 0) try out.print("note: {s}\n", .{result.note});
     if (result.diverged_frame) |where| {
         try out.print("DIVERGED at frame {d}: this run is not the recorded one\n", .{where});
         return exit_failure;
@@ -202,7 +211,9 @@ fn runReplay(init: std.process.Init, invocation: Invocation, session: *Session, 
 /// game window, in real time, in this session (`standalone.Options.watch`) —
 /// what a person sees of a bug report. It ends after the recording's last
 /// frame with the same final digest `--replay` alone prints, so a watched run
-/// is checked against the headless one by comparing two numbers.
+/// is checked against the headless one by comparing two numbers. A recording
+/// another zigame made plays in that version's window, on a copy of the
+/// project, when it is on this computer (`replay_engine.zig`).
 fn runWatch(init: std.process.Init, invocation: Invocation, session: *Session, replay_path: []const u8, out: *Writer) !u8 {
     const arena = init.arena.allocator();
     // `--replay` is the person's own path: absolute, or relative to the project.
@@ -214,6 +225,18 @@ fn runWatch(init: std.process.Init, invocation: Invocation, session: *Session, r
         try out.print("zigame: no replay at {s} ({s}; a relative path is resolved against the project)\n", .{ replay_path, @errorName(err) });
         return exit_failure;
     };
+    const place: replay_engine.Place = try .of(session, arena);
+    const choice = try replay_engine.choose(&place, arena, try harness.replay.madeBy(arena, text), engine_handover.asksForThisEngine(invocation, init.environ_map));
+    if (choice.engine) |engine| switch (try replay_engine.copyOf(&place, arena)) {
+        .made => |copy| {
+            defer copy.delete(init.io);
+            defer replay_engine.handOn(session, copy);
+            return watchThere(init, invocation, engine, copy, path, out);
+        },
+        .not => |why| try out.print("note: recorded on zigame {s}, and shown on {s}: {s}\n", .{ choice.made_by, version, why }),
+    } else if (choice.away.len != 0) {
+        try out.print("note: recorded on zigame {s}, and shown on {s}, where it can come out differently: {s}\n", .{ choice.made_by, version, choice.away });
+    }
     var recording = harness.replay.parse(init.gpa, text) catch |err| {
         try out.print("zigame: {s} is not a replay this engine reads ({s})\n", .{ replay_path, @errorName(err) });
         return exit_failure;
@@ -247,6 +270,34 @@ fn runWatch(init: std.process.Init, invocation: Invocation, session: *Session, r
     return exit_ok;
 }
 
+/// The version that made the recording shows it, in a window of its own over
+/// `copy`; its exit code is this command's.
+fn watchThere(init: std.process.Init, invocation: Invocation, engine: @import("../package/engine_store.zig").Engine, copy: replay_engine.Copy, recording: []const u8, out: *Writer) !u8 {
+    const arena = init.arena.allocator();
+    var words: std.ArrayList([]const u8) = .empty;
+    try words.appendSlice(arena, &.{ engine.path, "run", copy.path, "--replay", recording, "--watch" });
+    if (copy.trace) |trace| try words.appendSlice(arena, &.{ "--trace", trace });
+    if (invocation.width != null and invocation.height != null) {
+        try words.appendSlice(arena, &.{ "--size", try std.fmt.allocPrint(arena, "{d}x{d}", .{ invocation.width.?, invocation.height.? }) });
+    }
+    try out.print("recorded on zigame {s}, which shows it, in a copy of the project (--this-engine shows it on {s})\n", .{ engine.version, version });
+    try out.flush();
+    return engine_start.startEngine(.{
+        .allocator = init.gpa,
+        .io = init.io,
+        .program = engine.path,
+        .argv = words.items,
+        .environ = init.environ_map,
+        .how = .wait,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotStarted => {
+            try out.print("zigame: zigame {s} could not be started\n", .{engine.version});
+            return exit_failure;
+        },
+    };
+}
+
 /// `zigame replay <dir> ls` — what is in `replays/`, from the headers. The one
 /// action this command has: **running** a replay is `zigame run <dir> --replay
 /// <file>`, which is the same op with the same rules.
@@ -275,12 +326,14 @@ pub fn runReplayList(init: std.process.Init, invocation: Invocation, out: *Write
             try out.print("  {s:<20} unreadable: {s}\n", .{ summary.name, summary.reason });
             continue;
         }
-        try out.print("  {s:<20} {d:>6} frames  seed {d:<6} {s}\n", .{
+        try out.print("  {s:<20} {d:>6} frames  seed {d:<6} {s}", .{
             summary.name,
             summary.frames,
             summary.seed,
             summary.scene,
         });
+        if (summary.recorded_on.len != 0) try out.print("  (recorded on zigame {s})", .{summary.recorded_on});
+        try out.writeByte('\n');
     }
     try out.print("{d} recording(s) in {s}/ (`zigame run {s} --replay {s}/<name>.replay --digest`)\n", .{
         list.len,
@@ -292,7 +345,7 @@ pub fn runReplayList(init: std.process.Init, invocation: Invocation, out: *Write
 }
 
 /// Write a finished recording to `<project>/<relative>`.
-/// `path` is already resolved (`outputPath`).
+/// `path` is already resolved (`recordingPath`).
 fn writeReplayFile(init: std.process.Init, path: []const u8, recording: *const harness.Replay, out: *Writer) !void {
     const arena = init.arena.allocator();
     const text = try recording.toOwnedText(arena);

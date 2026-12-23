@@ -143,7 +143,7 @@ pub fn resolveLabels(ctx: *Context) void {
         .{ .ctx = hook.ctx, .call = hook.lookup }
     else
         null;
-    label_mod.resolveBindings(ctx.world, table);
+    label_mod.resolveWith(ctx.world, table, ctx.prompts);
 }
 
 test {

@@ -19,6 +19,8 @@ const harness_mod = @import("pane_test_harness.zig");
 const preview_pane = @import("preview_pane.zig");
 const preview_scene = @import("preview_scene.zig");
 const chat_pane = @import("chat_pane.zig");
+const engine_tests = @import("../ops/replay_engine_tests.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 // `blessTagged`: the tagged surface's PNG and the lint over the same frame.
 const fixtures = @import("input_sheet_tests.zig");
 
@@ -91,6 +93,21 @@ const Shell = struct {
 
     fn settle(self: *Shell, frames: usize) !void {
         for (0..frames) |_| try self.frame();
+    }
+
+    /// `ZIGAME_RECORD_SHOTS=<folder>`, as `record_flow_tests.zig` has it: the
+    /// shell as a PNG. Off by default.
+    fn shot(self: *Shell, name: []const u8) !void {
+        const folder = std.c.getenv("ZIGAME_RECORD_SHOTS") orelse return;
+        const harness = self.harness;
+        harness.drawn = true;
+        defer harness.drawn = false;
+        try self.settle(2);
+        const pixels = try harness.readback(allocator);
+        defer allocator.free(pixels);
+        var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}@{d:.2}.png", .{ std.mem.span(folder), name, harness.scale });
+        try ui_dump.writeShot(allocator, .{ .pixels = pixels, .width = harness.width, .height = harness.height }, path);
     }
 
     fn preview(self: *Shell) *preview_pane.PreviewPane {
@@ -504,6 +521,114 @@ test "the recording card's Replay runs the replay op, leaves the live world alon
         try expectEqual(entries_before + 2, shell.scene.chat.convo.entries.items.len);
         try expectEqual(digest, shell.session.stateDigest());
     }
+}
+
+/// A shell whose zigame is the released 1.1.0, with 1.0.0 beside it and a
+/// recording that one made.
+const WithOlder = struct {
+    opened: Opened,
+    older: engine_tests.Older,
+    go_on: std.atomic.Value(bool) = .init(false),
+
+    const path = "replays/old.replay";
+
+    fn init(self: *WithOlder, scale: f32) !void {
+        const opened = try open(scale, "sandbox3d", false);
+        errdefer close(opened);
+        self.* = .{ .opened = opened, .older = try .init(opened.shell.session, true) };
+        self.older.old.hold = &self.go_on;
+        self.older.old.says = engine_tests.old_answer;
+        try opened.shell.write(path, "{\"zigame_replay\":1,\"scene\":\"scenes/main.json\",\"seed\":1,\"engine\":\"1.0.0\"}\n{\"frame\":30}\n");
+        try self.frame();
+    }
+
+    fn deinit(self: *WithOlder) void {
+        close(self.opened);
+        self.older.deinit();
+    }
+
+    /// One frame of the editor, its session's calls and its chat included.
+    fn frame(self: *WithOlder) !void {
+        const shell = self.opened.shell;
+        _ = shell.session.pump();
+        shell.scene.chat.pumpAgent();
+        try shell.frame();
+    }
+
+    /// Frames until 1.0.0 plays (true) or plays no more.
+    fn until(self: *WithOlder, playing: bool) !void {
+        var patience: Patience = .start(std.testing.io, "1.0.0 to play, or to be done");
+        const replays = &self.opened.shell.session.replays;
+        while ((if (playing) self.older.old.playing.load(.acquire) else !replays.playsForPerson(path)) == false) {
+            _ = patience.due();
+            try self.frame();
+        }
+        for (0..3) |_| try self.frame();
+    }
+
+    fn entries(self: *WithOlder) []@import("conversation.zig").Entry {
+        return self.opened.shell.scene.chat.convo.entries.items;
+    }
+};
+
+test "a recording another zigame made plays while the window goes on: its button is Stop, and its verdict says who played it" {
+    if (@import("builtin").single_threaded) return error.SkipZigTest;
+    for (scales) |scale| {
+        var with: WithOlder = undefined;
+        try with.init(scale);
+        defer with.deinit();
+        const shell = with.opened.shell;
+        const digest = shell.session.stateDigest();
+        shell.scene.chat.offerRecording(31, 1, WithOlder.path);
+        for (0..4) |_| try with.frame();
+        const before = with.entries().len;
+
+        // It plays, the frames go on, and the button ends it.
+        try shell.clickTag(chat_pane.recording_replay_tag);
+        try with.until(true);
+        try expectEqual(before + 1, with.entries().len);
+        try std.testing.expectEqualStrings("Playing replays/old.replay on the zigame that recorded it…", with.entries()[before].system.text);
+        try expect(shell.session.replays.playsForPerson(WithOlder.path));
+        try shell.shot("recording-played-elsewhere");
+        try shell.clickTag(chat_pane.recording_replay_tag);
+        try with.until(false);
+        try expect(with.older.old.stopped.load(.acquire));
+        try expectEqual(before + 2, with.entries().len);
+        try std.testing.expectEqualStrings("Stopped playing replays/old.replay.", with.entries()[before + 1].system.text);
+
+        // Again, to its end: what 1.0.0 said, by its name.
+        with.go_on.store(true, .release);
+        try shell.clickTag(chat_pane.recording_replay_tag);
+        try with.until(false);
+        try expectEqual(before + 4, with.entries().len);
+        const verdict = with.entries()[before + 3].err;
+        try expect(std.mem.indexOf(u8, verdict.details, "note: recorded on zigame 1.0.0, which played it, in a copy of the project\n") != null);
+        try expectEqual(digest, shell.session.stateDigest());
+        try expect(try with.older.copiesGone());
+    }
+}
+
+test "a typed /replay of one goes the same way, with a card to stop it by" {
+    if (@import("builtin").single_threaded) return error.SkipZigTest;
+    var with: WithOlder = undefined;
+    try with.init(1.0);
+    defer with.deinit();
+    const shell = with.opened.shell;
+    const before = with.entries().len;
+    try expect(shell.scene.chat.runSlash("/replay replays/old.replay --until 9", false));
+    try with.until(true);
+    try expectEqual(before + 2, with.entries().len);
+    try expectEqual(@as(u64, 31), with.entries()[before].recording.frames);
+    try std.testing.expectEqualStrings(WithOlder.path, with.entries()[before].recording.path);
+    try shell.clickTag(chat_pane.recording_replay_tag);
+    try with.until(false);
+    try expect(with.older.old.stopped.load(.acquire));
+    // This version's own are answered on the spot, as ever.
+    try shell.write("replays/mine.replay", "{\"zigame_replay\":1,\"scene\":\"scenes/main.json\",\"seed\":1}\n{\"frame\":5}\n");
+    const now = with.entries().len;
+    try expect(shell.scene.chat.runSlash("/replay replays/mine.replay", false));
+    try expectEqual(now + 1, with.entries().len);
+    try expect(std.mem.indexOf(u8, with.entries()[now].system.text, "reproduced") != null);
 }
 
 test "/replays lists the recordings on disk as cards, and the newest card's Replay runs it" {

@@ -27,7 +27,6 @@ const mentions = @import("mentions.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 const gate_fixture = @import("../ops/gate23/fixture.zig");
 const agent_api = @import("../agent/api.zig");
@@ -262,7 +261,7 @@ fn expectLintClean(fixture: *Fixture, harness: *Harness, label: []const u8) !voi
 }
 
 fn writeReview(harness: *Harness, name: []const u8) !void {
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
     try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}", .{name}));
@@ -284,6 +283,7 @@ test "/blender opens the card on a machine with no Blender: it says so, Install 
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
         try harness.settle(fixture, 6);

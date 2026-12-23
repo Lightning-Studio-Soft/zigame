@@ -54,6 +54,7 @@ pub fn isGlossy(draw: DrawCommand, instances: []const InstanceData, max_roughnes
     if (draw.shadow_only or draw.custom != null or draw.indirect != null or draw.instance_count == 0) return false;
     // Glass is drawn after the reflections, so it is not in their picture.
     if (draw.seesThrough()) return false;
+    if (draw.smoothest) |roughness| return roughness < max_roughness or (draw.roughness_map and roughness < std.math.inf(f32));
     const first: usize = draw.instance_offset;
     const end = @min(first + draw.instance_count, instances.len);
     if (first >= end) return false;
@@ -149,12 +150,7 @@ pub const SurfacePass = struct {
                 wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, pipeline.joint_bind_group, 1, &dynamic_offset);
             }
             if (draw.uv_pair_buffer) |uvs| wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, forward.uvPairSlot(draw.skin_vertex_buffer != null), uvs, 0, @as(u64, draw.vertex_count) * forward.uv_pair_stride);
-            if (draw.index_buffer) |index_buffer| {
-                wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, index_buffer, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-                wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
-            } else {
-                wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
-            }
+            forward.encodeSeen(pass, &draw);
         }
         passes.endRender(pass);
     }

@@ -20,7 +20,7 @@ Live window hosts (`zigame run` and the editor preview) interpolate cloth vertic
 
 ### `Cloth`
 
-Add `Cloth` to any entity to simulate a garment. Live particle positions and render buffers live in `Session.cloths`; `WorldRenderer` uploads deformed vertices in place via `wgpuQueueWriteBuffer` and flips shading normals on back faces (`@builtin(front_facing)` in `src/shaders/pbr.wgsl`) when `double_sided = true`.
+Add `Cloth` to any entity to simulate a garment. Live particle positions and render buffers live in `Session.cloths`; `WorldRenderer` uploads deformed vertices in place via `wgpuQueueWriteBuffer` (those of a cloth neither the camera nor a shadow in the picture sees stay where they are; the simulation runs on) and flips shading normals on back faces (`@builtin(front_facing)` in `src/shaders/pbr.wgsl`) when `double_sided = true`.
 
 - **Presets (`preset`)**:
   - `sheet` — flat panel (`width`, `height`, `cols`, `rows`) for banners, curtains, capes, tablecloths.

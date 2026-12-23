@@ -36,6 +36,7 @@ pub const state_snapshot = @import("state_snapshot.zig");
 pub const quantize = @import("quantize.zig");
 pub const replication = @import("replication.zig");
 pub const state_sync = @import("state_sync.zig");
+pub const about = @import("about.zig");
 pub const session = @import("session.zig");
 pub const lockstep = @import("lockstep.zig");
 pub const rollback = @import("rollback.zig");
@@ -73,6 +74,7 @@ test {
     _ = quantize;
     _ = replication;
     _ = state_sync;
+    _ = about;
     _ = session;
     _ = lockstep;
     _ = rollback;

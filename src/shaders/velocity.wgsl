@@ -28,7 +28,7 @@ struct VelocityIn {
 };
 
 struct VelocityOut {
-    @builtin(position) clip_position: vec4<f32>,
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) current: vec4<f32>,
     @location(1) previous: vec4<f32>,
     // The share of pixels the occluder fade removes (0 = none).

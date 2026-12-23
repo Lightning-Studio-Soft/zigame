@@ -1350,7 +1350,7 @@
       "parent": null,
       "components": {
         "Label": {
-          "text": "WASD walk, Space grab. Player two: the arrows and Enter.",
+          "text": "{action:up}{action:left}{action:down}{action:right} walk, {action:grab} grab. Player two: {action:p2_up}{action:p2_left}{action:p2_down}{action:p2_right} and {action:p2_grab}. {action:pause} menu.",
           "size": 20,
           "color": [1, 1, 1, 1],
           "anchor": "bottom_left",
@@ -4642,6 +4642,24 @@
           "priority": 1,
           "precision": 0.001,
           "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 78,
+      "name": "Game",
+      "parent": null,
+      "components": {
+        "Screens": {
+          "pause_screen": "pause",
+          "pause_action": "pause",
+          "screens": [
+            {
+              "name": "pause",
+              "path": "ui/pause.json",
+              "show_on_start": false
+            }
+          ]
         }
       }
     }

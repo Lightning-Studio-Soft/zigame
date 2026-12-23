@@ -23,9 +23,8 @@ tools/zig build -Doptimize=ReleaseFast --prefix zig-out-release   # the zigame t
 tools/zig build zigame -Doptimize=ReleaseFast --prefix zig-out-release   # zigame alone, without game-template: half the time and memory
 tools/zig build run -- <args>   # run zigame; no args = the editor when the cwd is a project
 tools/zig build test            # unit tests — core only, no C deps, fast (CI)
-tools/zig build test:all        # all tests, needs GPU deps (headless render, stb cross-check); also COMPILES the browser
-                                # game (`web`'s wasm32-wasi module): a thread or process spawn reachable from the Session
-                                # fails there and nowhere else — `web-check` covers the core tier only
+tools/zig build test:all        # all tests, needs GPU deps (headless render, stb cross-check); also builds the browser
+                                # game (`web`'s wasm32-wasi module): `web-check` only reads it for the compiler's errors
 tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose name contains this: 30 s, not 17 min
 tools/watch.sh start test:core a_tests b_tests   # keep those tests built and run them again 1 to 5 seconds after every save (`test:engine` for the
                                 # GPU ones); `tools/watch.sh wait` prints what is wrong, `stop` ends it (docs/TESTING.md -> "Seconds after a save")
@@ -66,6 +65,8 @@ tools/zig build docs-site [-- --ref <git ref>]   # README, AGENTS.md, CHANGELOG.
 tools/zig build fixtures -- --scale <project> [--static N] [--scripted N] [--asset-mb N]   # the scale scene (docs/TESTING.md -> "Targets")
 tools/zig build fixtures -- --crowd <project>   # the 100,000-unit crowd demo as scenes/crowd.json (docs/SCALE.md)
 tools/zig build fixtures -- --dense <project>   # a town in a forest: a few thousand placed models, 36 distinct, with pictures (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --street <project> [--objects N]   # a street of 100,000 still objects, nearly all behind the walls of its houses (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --land <project> [--side N]   # an 8 km landscape with a forest, rocks and bushes grown on it; its map is 134 MB (docs/TESTING.md -> "Targets")
 tools/zig build -Dtracy=true -Dtracy-src=../tracy   # the Tracy profiler client in zigame (zones in the tick and the render; free when off) — docs/TESTING.md
 tools/graph show|outline|def|refs|callers|calls|examples|cap|tests|imports|importers|doc <name|path>… [--limit N] [--all] [--full] [--json] [-- <query> …]
                                 # the code in one short answer, from the pinned compiler's own parser: a declaration's source, a
@@ -134,7 +135,8 @@ zig-out/bin/zigame drive <file> status | transcript [--since N] [--detail] | sen
                                                # clicks (Enter, the question card, Allow once/Deny, Stop, a window picture), run on the
                                                # frame thread. A thin MCP client like `ui dump`, NOT an ops function: it drives the
                                                # editor's window, not the project. Exit 0, 1 refused/no editor, 2 usage
-zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors
+zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors. `info` lines at the end say what
+                                               # the game lacks for the people who play it (docs/CONTROLS.md -> "What a game lacks")
 zig-out/bin/zigame native <dir> [--force] [--json]   # build the project's native code (src/root.zig, Zig) with the pinned compiler and load it:
                                                # its components, systems and any src/root.zig:<line> error (the build_native op,
                                                # docs/PROJECT_FORMAT.md -> "Native code"). Opening any session builds a changed src/ too
@@ -183,6 +185,11 @@ zig-out/bin/zigame update sign <downloads-dir> <version> <secret-key-file>   # m
                                                # zigame-update.json beside its downloads (size, SHA-256, URL of each); it expires
                                                # 180 days after signing: sign a release that is still the newest again before then.
                                                # A key whose public half is not the one built into this zigame signs nothing
+zig-out/bin/zigame update sign-engines <pins-dir> <out-dir> <secret-key-file>   # maintainers: write the signed list of every
+                                               # release, zigame-engines.json, from one runtimes.json a release (<version>.json);
+                                               # tools/release/engine_list.sh gathers them from GitHub and runs this.
+                                               # --replaced 1.0.1/macos-aarch64: take that one program although the published
+                                               # list names another, as its file was replaced on purpose since
 zig-out/bin/zigame update finish-msi <install-dir> [start [<project-dir>]]   # started by zigame itself from a copy outside the install:
                                                # waits for its editors to close, checks the .msi against its signed list again,
                                                # runs msiexec /qn on it, keeps it for rollback, and opens the project again
@@ -435,10 +442,22 @@ zig-out/bin/zigame progress <dir> ls [--json] | reset   # the start scene's Leve
                                                # is a tool too (live state, no CLI) — docs/PROJECT_FORMAT.md -> "Levels and progression"
 zig-out/bin/zigame strings <dir> ls|set <key> <value>|rm <key>  # strings.json: the table a game is translated by (@key)
 zig-out/bin/zigame input <dir> ls [--json]     # the project's input map: every named action and what presses it
-zig-out/bin/zigame input <dir> set <action> [--keys A,B] [--negative-keys A,B] [--mouse left] [--buttons south,dpright] [--negative-buttons dpleft] [--axes leftx,-lefty] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F] | rm <action>
+zig-out/bin/zigame input <dir> set <action> [--keys A,B] [--negative-keys A,B] [--mouse left] [--buttons south,dpright] [--negative-buttons dpleft] [--axes leftx,-lefty] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F] ['<row-json>'] | rm <action>
                                                # rebind one action in project.json (a game binds an ACTION, never a key —
-                                               # docs/PROJECT_FORMAT.md -> "Input map"); each list REPLACES that source
+                                               # docs/PROJECT_FORMAT.md -> "Input map"); each list REPLACES that source; the rest
+                                               # of its row is JSON: '{"trigger":"hold","seconds":0.4,"contexts":["on_foot"]}'
+zig-out/bin/zigame input <dir> context <name> [priority=N] [on] [alone] [menus] | <name> rm
+                                               # one context of the input map (input.contexts): what a button does on foot, driving,
+                                               # in a menu (docs/PROJECT_FORMAT.md -> "Contexts"); on=off undoes a word
 zig-out/bin/zigame input <dir> haptics on|off  # the project's rumble switch (input.haptics): off records every rumble and sends none
+zig-out/bin/zigame input <dir> rumble <name> <low,high,seconds[,left,right]>... | <name> rm
+                                               # a rumble pattern of the project's own (input.rumbles): beats one after the other, which
+                                               # a `rumble` row, a script and `zigame rumble` then take by its name
+zig-out/bin/zigame input <dir> lights off|<rrggbb>...
+                                               # the colour of each player's controller, 2b7bff ff4030 (input.lights)
+zig-out/bin/zigame input <dir> lost_controller pause|go_on
+                                               # what happens when the controller of somebody who plays is gone (input.lost_controller)
+zig-out/bin/zigame input <dir> drop_in on|off  # a controller nobody holds takes a free seat while the game plays (input.drop_in)
 zig-out/bin/zigame input <dir> players <1-8>   # how many people play at this machine (input.local_players): with more than one, each controller drives its own player
 zig-out/bin/zigame input <dir> controllers [--json]
                                                # this machine's controllers and the player each would drive in this project
@@ -454,8 +473,34 @@ zig-out/bin/zigame input <dir> hands off|<prefix>[=<label>]...
 zig-out/bin/zigame input <dir> join_actions default|<action>...
                                                # what takes a seat on the join screen (input.join_actions): default A, Start,
                                                # Enter, Space, a click; a hand presses one with its own key (light: F, J)
-zig-out/bin/zigame rumble <dir> [--low L] [--high H] [--seconds N] [--player N] [--pad N] [--json]
-                                               # shake THIS machine's controller once through the `rumble` op ("does the pad
+zig-out/bin/zigame input <dir> controls all|<action>...
+                                               # which actions a player has (input.controls): the controls page and a touch
+                                               # screen show these alone (controls Horizontal jump); all is every one again
+zig-out/bin/zigame player <dir> ls [player=N] [--json]
+                                               # what a player changed for themselves, and everything they can: their keys and
+                                               # buttons, looking, timing, text size, colours, subtitles (docs/CONTROLS.md). One
+                                               # file beside the saves, never the project; player 1 unless player=N
+zig-out/bin/zigame player <dir> bind <control> <input> [swap|take|both] [slot=2]
+                                               # another key or button for one control (J, Mouse2, west, righttrigger): one that
+                                               # somebody has is refused with whose it is, until a word says what becomes of them
+zig-out/bin/zigame player <dir> clear <control> keyboard|pad [slot=2] | once <control> on|off
+zig-out/bin/zigame player <dir> set <option> <value> | reset [controls|options|<control>]
+                                               # an option (text.size 1.5, colors deutan, one_hand left, read_aloud on), or
+                                               # back to the game as it is. A change that cannot be written fails with why
+zig-out/bin/zigame subtitles <dir> ls [--json] # the words of the project's sounds (subtitles.json, docs/AUDIO.md -> "Subtitles"),
+                                               # and the sounds that have none
+zig-out/bin/zigame subtitles <dir> set <sound> <words> [speaker=<who>] [at=<seconds>] [seconds=<seconds>] | rm <sound> [at=<seconds>]
+                                               # what a sound says; at= is one line of a longer recording, seconds= how long it
+                                               # stays (left out: as long as it takes to read)
+zig-out/bin/zigame subtitles <dir> speaker <who> [#rrggbb] [name=<what the player reads>] | rm speaker=<who>
+zig-out/bin/zigame subtitles <dir> place bottom|top
+zig-out/bin/zigame colorblind <dir> <picture.png> [see=protan|deutan|tritan] [helped] [out=<seen.png>] [--json]
+                                               # which colours of a picture in the project look alike to somebody who sees less
+                                               # red, green or blue; see= also writes it as they see it, helped with their own
+                                               # option on (docs/CONTROLS.md -> "Colours")
+zig-out/bin/zigame rumble <dir> [pattern] [--strength S] [--low L] [--high H] [--left L] [--right R] [--seconds N] [--player N] [--pad N] [--json]
+                                               # shake THIS machine's controller once through the `rumble` op, with a pattern (hit,
+                                               # explosion, the project's own) or the motors' own strengths ("does the pad
                                                # rumble at all"; exit 1 when nothing took it). Whether the GAME rumbles is a
                                                # `rumble` trace row: `zigame events <dir> --kind rumble`, `t.rumbles()` in a
                                                # play test, the `rumble` MCP tool on the live editor (docs/PROJECT_FORMAT.md -> "Rumble")
@@ -564,6 +609,8 @@ zig-out/bin/zigame run <dir> [--headless] [--seconds N] [--record out.replay] [-
                                                # PROJECT (not the shell), and may not climb out with `..` — the rule `screenshot --out` has.
                                                # --replay is the `replay` op: it runs in a SECOND Session on the same project, so a
                                                # live world (the editor's, a `zigame mcp` host's) is never touched by reproducing a bug;
+                                               # a recording another zigame made is played by that version when it is on this computer
+                                               # (docs/TESTING.md -> "Who plays a recording"; --this-engine plays it on this one);
                                                # --replay --watch instead plays it in THIS window in real time and ends on the same final
                                                # digest. Every 5 s the window logs its pacing line (frame intervals, steps per frame, how
                                                # evenly the picture moved — docs/RENDERING.md -> "Smooth motion")
@@ -632,11 +679,23 @@ zig-out/bin/zigame upgrade <dir> [--to <version>] [--try] [--json]
                                                # every difference is printed, the worst first; then it is taken as ONE checkpoint,
                                                # `upgrade: <old> → <new>`, that `zigame undo` reverts. --try stops before taking it.
                                                # An old engine not on this computer is not fetched: the report is one-sided
-                                               # (docs/PACKAGING.md -> "Upgrading a project"). The agent's upgrade_project asks you
+                                               # (docs/PACKAGING.md -> "Upgrading a project"). Exit 1 when the try could not go on, with
+                                               # what stopped it, or when it is refused. The agent's upgrade_project asks you
 zig-out/bin/zigame upgrade <dir> again|report|take|leave [--json]
                                                # the try's next step: again plays the copy again after a fix made in it, report
                                                # prints what it found, take writes it into the project (refused while the game plays
                                                # or when a file it changes was changed in the project since), leave deletes the copy
+zig-out/bin/zigame behaviour <dir> [ls] [--json]
+                                               # what this zigame does otherwise than an older one with the same game: each change by
+                                               # name, whether the project has it, and what both ways do. An upgraded project keeps the
+                                               # old way until you turn one on (docs/PROJECT_FORMAT.md -> "Behaviour")
+zig-out/bin/zigame behaviour <dir> on|off <name|all> [--json]   # turn one, or all, on or off as ONE edit: checkpoint
+zig-out/bin/zigame saves <dir> [ls] [--json]   # the project's saved games, the newest first
+zig-out/bin/zigame saves <dir> keep <slot|progress> [--name <name>]   # copy one to tests/saves/ as a sample every later version
+                                               # has to open (docs/PROJECT_FORMAT.md -> "Sample saves")
+zig-out/bin/zigame saves <dir> check [<name>] [--json]
+                                               # load each sample as a player's game does, let the scripts bring it forward
+                                               # (zigame.save.on_load), and say what is lost; exit 1 when one does not load whole
 zig-out/bin/zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]
                                                # "Publish from GitHub" (the write_publish_workflow op/tool): writes
                                                # .github/workflows/zigame-publish.yml — on every v* tag, one job per PINNED
@@ -678,7 +737,8 @@ zig-out/bin/zigame publish <dir> [--bump none|patch|minor|major|<version>] [--up
 docs/WEB.md is the reference; `web-check` runs whenever the core tier changes.
 
 ```bash
-./tools/zig build web-check                    # compiles the browser-clean tier (src/core_web.zig) for wasm32-freestanding and asserts zero imports — docs/WEB.md
+./tools/zig build web-check                    # compiles the browser-clean tier (src/core_web.zig) for wasm32-freestanding and asserts zero imports, and the whole
+                                               # web game as far as the compiler's errors go (no module) — docs/WEB.md
 ./tools/zig build mac-check                    # compiles AND links the core tier's tests for aarch64-macos, never runs them: the macOS check a non-Mac can make
                                                # (no Apple SDK; miniaudio's CoreAudio left out of that one build) — docs/RENDERING.md -> "The surface, per platform"
 ./tools/zig build web                          # the game for the browser: zig-out/web/zigame.wasm, a wasm32-wasi reactor exporting the zigame_web_* ABI, Jolt in

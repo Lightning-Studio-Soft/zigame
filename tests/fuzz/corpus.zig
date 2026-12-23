@@ -125,12 +125,18 @@ pub const folders = [_]Folder{
         seed("replay", "ci-platformer.replay"),
         seed("replay", "every-kind.replay"),
         seed("replay", "repro-frames-1e300.replay"),
+        seed("replay", "repro-nested-settings.replay"),
         seed("replay", "repro-step-9223372036854775807.replay"),
+        seed("replay", "two-players-settings.replay"),
     } },
     .{ .target = "project_json", .seeds = &.{
         seed("project_json", "empty.json"),
+        seed("project_json", "controllers.json"),
         seed("project_json", "every-section.json"),
+        seed("project_json", "old-keys.json"),
+        seed("project_json", "repro-engine-that-is-no-version.json"),
         seed("project_json", "sandbox3d.json"),
+        seed("project_json", "two-old-keys.json"),
     } },
     .{ .target = "import_sidecar", .seeds = &.{
         seed("import_sidecar", "model.json"),
@@ -149,6 +155,12 @@ pub const folders = [_]Folder{
         seed("strings", "empty.json"),
         seed("strings", "table.json"),
     } },
+    .{ .target = "subtitles", .seeds = &.{
+        seed("subtitles", "empty.json"),
+        seed("subtitles", "two-names.json"),
+        seed("subtitles", "voices.json"),
+        seed("subtitles", "what-is-wrong.json"),
+    } },
     .{ .target = "save", .seeds = &.{
         seed("save", "repro-entity-id-16777217.json"),
         seed("save", "repro-far-entity-id.json"),
@@ -157,6 +169,7 @@ pub const folders = [_]Folder{
         seed("save", "repro-unkeyed-row-on-a-destroyed-keyed-id.json"),
         seed("save", "repro-version-5000000000.json"),
         seed("save", "slot.json"),
+        seed("save", "the-scenes-own-under-another-key.json"),
         seed("save", "with-extras.json"),
     } },
     .{ .target = "tar", .seeds = &.{
@@ -178,6 +191,7 @@ pub const folders = [_]Folder{
         seed("net_packet", "lockstep-input.bin"),
         seed("net_packet", "refused-cut-inside-a-message.bin"),
         seed("net_packet", "refused-hello-another-version.bin"),
+        seed("net_packet", "repro-an-address-for-a-version.bin"),
         seed("net_packet", "rollback-input.bin"),
     } },
     .{ .target = "zip", .seeds = &.{
@@ -222,6 +236,12 @@ pub const folders = [_]Folder{
         seed("progress", "levels-and-settings.json"),
         seed("progress", "refused-future-version.json"),
         seed("progress", "repro-score-1e308.json"),
+    } },
+    .{ .target = "player_settings", .seeds = &.{
+        seed("player_settings", "a-later-version.json"),
+        seed("player_settings", "empty.json"),
+        seed("player_settings", "two-players.json"),
+        seed("player_settings", "what-is-no-setting.json"),
     } },
     .{ .target = "draco", .seeds = &.{
         seed("draco", "breaker-creases-normals.drc"),
@@ -306,6 +326,48 @@ pub const folders = [_]Folder{
         seed("animation_states", "hero.states.json"),
         seed("animation_states", "refused-state-for-states.states.json"),
         seed("animation_states", "wrong-names.states.json"),
+    } },
+    .{ .target = "old_names", .seeds = &.{
+        seed("old_names", "both-names.json"),
+        seed("old_names", "laid-out-by-hand.json"),
+        seed("old_names", "outgrown.json"),
+        seed("old_names", "reactions.json"),
+        seed("old_names", "refused-cut-off.json"),
+        seed("old_names", "repro-text-past-its-field.json"),
+    } },
+    .{ .target = "old_script", .seeds = &.{
+        seed("old_script", "both-names.lua"),
+        seed("old_script", "door.lua"),
+        seed("old_script", "own-names.lua"),
+        seed("old_script", "refused-not-lua.lua"),
+    } },
+    .{ .target = "old_script_play", .seeds = &.{
+        seed("old_script_play", "bare.txt"),
+        seed("old_script_play", "claw.txt"),
+        seed("old_script_play", "compared.txt"),
+        seed("old_script_play", "fallback.txt"),
+        seed("old_script_play", "hand.txt"),
+        seed("old_script_play", "nested.txt"),
+        seed("old_script_play", "read-too.txt"),
+    } },
+    .{ .target = "old_calls", .seeds = &.{
+        seed("old_calls", "check.yml"),
+        seed("old_calls", "play.sh"),
+        seed("old_calls", "settings.json"),
+    } },
+    .{ .target = "format_steps", .seeds = &.{
+        seed("format_steps", "credits.json"),
+        seed("format_steps", "credits-of-the-version-between.json"),
+        seed("format_steps", "newer-world-in-a-snapshot-with-sorted-keys.json"),
+        seed("format_steps", "refused-a-newer-zigame.json"),
+        seed("format_steps", "scene.json"),
+        seed("format_steps", "snapshot.json"),
+    } },
+    .{ .target = "json_rewrite", .seeds = &.{
+        seed("json_rewrite", "laid-out-by-hand.json"),
+        seed("json_rewrite", "one-line.json"),
+        seed("json_rewrite", "refused-a-key-twice.json"),
+        seed("json_rewrite", "tabs.json"),
     } },
 };
 

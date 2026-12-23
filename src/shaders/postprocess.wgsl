@@ -212,14 +212,19 @@ fn stylize(input: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
         let reach = smoothstep(start, 1.0, radial);
         color = mix(color, vec3<f32>(1.0), on * reach * min(speed * 1.5, 1.0));
     }
-    // The impact frame.
-    if (post.stylize2.x > 0.5) {
+    // The impact frame, as much of it as whoever looks has asked for.
+    let impact = post.stylize2.x;
+    if (impact > 0.0) {
+        let before = color;
         let style = u32(post.stylize2.y + 0.5);
         if (style == 0u || style == 2u) {
             color = vec3<f32>(1.0) - color;
         }
         if (style == 1u || style == 2u) {
             color = vec3<f32>(step(0.5, dot(color, LUMA)));
+        }
+        if (impact < 1.0) {
+            color = mix(before, color, impact);
         }
     }
     return color;

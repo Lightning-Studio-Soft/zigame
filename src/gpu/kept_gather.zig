@@ -1,0 +1,343 @@
+//! **The kept draws' instances on the GPU** (docs/RENDERING.md → "Kept
+//! draws"): one buffer holds every kept row's instance and is written only
+//! where a row changed; each frame uploads the picks, four bytes a drawn
+//! instance, and a compute pass copies those instances, in drawing order, into
+//! the buffer the passes draw from. The passes see what they always saw: a
+//! vertex buffer with this frame's instances side by side.
+//!
+//! On a frame that hides (`gpu/kept_hide.zig`), what the camera sees of each
+//! draw comes first and the draw is told how many that are.
+const std = @import("std");
+const wgpu = @import("wgpu");
+const compute = @import("compute.zig");
+const passes = @import("passes.zig");
+const submit = @import("submit.zig");
+const gpu_types = @import("gpu_types.zig");
+const kept_hide = @import("kept_hide.zig");
+const velocity_pass = @import("velocity_pass.zig");
+
+const InstanceData = gpu_types.InstanceData;
+const PreviousModel = velocity_pass.PreviousModel;
+
+pub const source = @embedFile("../shaders/kept_gather.wgsl");
+/// `@workgroup_size` in the shader.
+const group_size = 64;
+/// Groups one dispatch may have (WebGPU's own limit).
+const max_groups = 65535;
+/// The most a storage buffer binding holds on any device (WebGPU's default,
+/// which the renderer asks no more than).
+const max_binding = 128 << 20;
+/// Instances one gather can draw from, and draw. Past it the CPU lays them out.
+pub const max_instances: usize = @min(max_binding / @sizeOf(InstanceData), max_groups * group_size);
+
+/// One frame's work.
+pub const Input = struct {
+    /// What its pass is timed as.
+    name: []const u8 = "kept_gather",
+    /// Every row's instance; null for rows the caller writes (`writeRows`).
+    rows: ?[]const InstanceData,
+    /// The rows whose instance changed since the last `encode`.
+    stale: []const u32 = &.{},
+    /// `kept_draws.Arranged.ids`.
+    picks: []const u32,
+    /// The frame's own instances, for the picks with `kept_draws.fresh_bit`,
+    /// and how many the buffer has room for.
+    fresh: wgpu.WGPUBuffer,
+    fresh_capacity: u32,
+    /// On a frame with motion vectors: where each of `fresh` was drawn last.
+    fresh_before: ?wgpu.WGPUBuffer = null,
+    /// Test every pick first, and gather the seen of each run before the others.
+    hide: ?kept_hide.Input = null,
+};
+
+/// A buffer that grows by doubling and never shrinks.
+pub const Growing = struct {
+    handle: wgpu.WGPUBuffer = null,
+    capacity: usize = 0,
+
+    /// Room for `count` items of `stride` bytes; true when it is another buffer now.
+    pub fn ensure(self: *Growing, device: wgpu.WGPUDevice, name: []const u8, usage: wgpu.WGPUBufferUsage, stride: usize, count: usize) bool {
+        if (self.handle != null and count <= self.capacity) return false;
+        const most = max_binding / stride;
+        const capacity = @min(@max(std.math.ceilPowerOfTwoAssert(usize, @max(count, 256)), 256), @max(most, count));
+        if (self.handle != null) wgpu.wgpuBufferRelease(self.handle);
+        self.handle = wgpu.wgpuDeviceCreateBuffer(device, &.{
+            .nextInChain = null,
+            .label = label(name),
+            .usage = usage | wgpu.WGPUBufferUsage_CopyDst,
+            .size = capacity * stride,
+            .mappedAtCreation = @intFromBool(false),
+        });
+        self.capacity = capacity;
+        return true;
+    }
+
+    pub fn write(self: *const Growing, queue: wgpu.WGPUQueue, bytes: []const u8) void {
+        if (bytes.len > 0) wgpu.wgpuQueueWriteBuffer(queue, self.handle, 0, bytes.ptr, bytes.len);
+    }
+
+    pub fn deinit(self: *const Growing) void {
+        if (self.handle != null) wgpu.wgpuBufferRelease(self.handle);
+    }
+};
+
+pub const Gather = struct {
+    device: wgpu.WGPUDevice,
+    queue: wgpu.WGPUQueue,
+    scatter: compute.ComputePipeline,
+    /// By whether the picks were tested, and whether there are motion vectors;
+    /// each made the first frame that needs it.
+    gathers: [2][2]?compute.ComputePipeline = @splat(@splat(null)),
+    hider: ?kept_hide.Hider = null,
+    /// Every row's instance.
+    rows: Growing = .{},
+    /// The changed ones on their way there, and where each goes.
+    changed: Growing = .{},
+    places: Growing = .{},
+    picks: Growing = .{},
+    /// What the passes draw from.
+    gathered: Growing = .{},
+    gathered_before: Growing = .{},
+    scatter_sizes: wgpu.WGPUBuffer,
+    gather_sizes: wgpu.WGPUBuffer,
+    /// `rows` holds every row but the stale ones; false until it first did and
+    /// after a frame the CPU laid out.
+    current: bool = false,
+    /// The instances of the changed rows, side by side.
+    scratch: std.ArrayList(InstanceData) = .empty,
+    first_runs: std.ArrayList(u32) = .empty,
+
+    pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) Gather {
+        return .{
+            .device = device,
+            .queue = queue,
+            .scatter = .init(device, "kept_scatter", source, "scatter", &.{
+                layout(0, wgpu.WGPUBufferBindingType_Uniform),
+                layout(1, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
+                layout(2, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
+                layout(3, wgpu.WGPUBufferBindingType_Storage),
+            }),
+            .scatter_sizes = createSizes(device),
+            .gather_sizes = createSizes(device),
+        };
+    }
+
+    pub fn deinit(self: *Gather, allocator: std.mem.Allocator) void {
+        self.scatter.deinit();
+        for (&self.gathers) |*pair| for (pair) |*slot| if (slot.*) |*pipeline| pipeline.deinit();
+        if (self.hider) |*hider| hider.deinit(allocator);
+        inline for (.{ &self.rows, &self.changed, &self.places, &self.picks, &self.gathered, &self.gathered_before }) |buffer| buffer.deinit();
+        wgpu.wgpuBufferRelease(self.scatter_sizes);
+        wgpu.wgpuBufferRelease(self.gather_sizes);
+        self.scratch.deinit(allocator);
+        self.first_runs.deinit(allocator);
+        self.* = undefined;
+    }
+
+    pub const Target = struct {
+        instances: wgpu.WGPUBuffer,
+        /// Where each was drawn last, on a frame with motion vectors.
+        before: ?wgpu.WGPUBuffer,
+    };
+
+    /// Room for `count` rows that `writeRows` writes; the first `written` of
+    /// those there were stay as they are. False when a GPU error dropped the
+    /// copy of them: they have to be written again.
+    pub fn growRows(self: *Gather, written: usize, count: usize) bool {
+        if (self.rows.handle != null and count <= self.rows.capacity) return true;
+        const before = self.rows;
+        defer before.deinit();
+        self.rows = .{};
+        _ = self.ensureRows(count);
+        if (before.handle == null or written == 0) return true;
+        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = label("kept_rows") });
+        wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, before.handle, 0, self.rows.handle, 0, written * @sizeOf(InstanceData));
+        return submit.submitEncoderChecked(self.queue, encoder, "kept_rows");
+    }
+
+    fn ensureRows(self: *Gather, count: usize) bool {
+        return self.rows.ensure(self.device, "kept_rows", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopySrc, @sizeOf(InstanceData), count);
+    }
+
+    /// `instances` from row `first` on, before this frame's `encode`.
+    pub fn writeRows(self: *const Gather, first: usize, instances: []const InstanceData) void {
+        const bytes = std.mem.sliceAsBytes(instances);
+        wgpu.wgpuQueueWriteBuffer(self.queue, self.rows.handle, first * @sizeOf(InstanceData), bytes.ptr, bytes.len);
+    }
+
+    /// The buffers `count` instances will be drawn from: what a draw names
+    /// before `encode` has filled them. Good until the next call.
+    pub fn target(self: *Gather, count: usize, moving: bool) Target {
+        const usage = wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_Storage;
+        _ = self.gathered.ensure(self.device, "kept_gathered", usage, @sizeOf(InstanceData), count);
+        if (moving) _ = self.gathered_before.ensure(self.device, "kept_gathered_before", usage, @sizeOf(PreviousModel), count);
+        return .{ .instances = self.gathered.handle, .before = if (moving) self.gathered_before.handle else null };
+    }
+
+    /// What tests the picks; made the first time it is asked for.
+    pub fn hiding(self: *Gather, allocator: std.mem.Allocator) !*kept_hide.Hider {
+        if (self.hider == null) self.hider = try .init(allocator, self.device, self.queue);
+        return &self.hider.?;
+    }
+
+    /// Bring the rows up to date and gather the picks into `target`, in
+    /// `encoder`; `sent` once that is submitted.
+    pub fn encode(self: *Gather, allocator: std.mem.Allocator, encoder: wgpu.WGPUCommandEncoder, input: Input) !void {
+        const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label(input.name), .timestampWrites = null });
+        const scattered = if (input.rows) |rows| self.bringUp(allocator, rows, input.stale, pass) else null;
+        const taken = self.take(allocator, input, pass);
+        wgpu.wgpuComputePassEncoderEnd(pass);
+        wgpu.wgpuComputePassEncoderRelease(pass);
+        if (input.hide) |hide| self.hider.?.copyOut(allocator, encoder, hide, input.picks.len);
+        if (try scattered) |group| wgpu.wgpuBindGroupRelease(group);
+        wgpu.wgpuBindGroupRelease(try taken);
+    }
+
+    /// What `encode` recorded was submitted (`arrived`). When a GPU error
+    /// dropped it instead the changed rows never came, and nothing answers.
+    pub fn sent(self: *Gather, arrived: bool) void {
+        if (!arrived) self.current = false;
+        if (self.hider) |*hider| if (arrived) hider.listen() else {
+            hider.sent = null;
+        };
+    }
+
+    /// Write the changed rows: all of them at once when they are most, else
+    /// through the scatter pass, whose bind group this returns.
+    fn bringUp(self: *Gather, allocator: std.mem.Allocator, rows: []const InstanceData, stale: []const u32, pass: wgpu.WGPUComputePassEncoder) !wgpu.WGPUBindGroup {
+        const grown = self.ensureRows(rows.len);
+        if (grown or !self.current or stale.len * 2 > rows.len) {
+            self.rows.write(self.queue, std.mem.sliceAsBytes(rows));
+            self.current = true;
+            return null;
+        }
+        if (stale.len == 0) return null;
+        // Until the copy below is on its way the GPU's rows are behind.
+        self.current = false;
+        self.scratch.clearRetainingCapacity();
+        try self.scratch.ensureTotalCapacity(allocator, stale.len);
+        for (stale) |row| self.scratch.appendAssumeCapacity(rows[row]);
+        _ = self.changed.ensure(self.device, "kept_changed", wgpu.WGPUBufferUsage_Storage, @sizeOf(InstanceData), stale.len);
+        _ = self.places.ensure(self.device, "kept_places", wgpu.WGPUBufferUsage_Storage, @sizeOf(u32), stale.len);
+        self.changed.write(self.queue, std.mem.sliceAsBytes(self.scratch.items));
+        self.places.write(self.queue, std.mem.sliceAsBytes(stale));
+        writeSizes(self.queue, self.scatter_sizes, .{ @intCast(stale.len), 0, 0, 0 });
+        const group = self.scatter.createBindGroup(&.{
+            entry(0, self.scatter_sizes, 16),
+            entry(1, self.changed.handle, stale.len * @sizeOf(InstanceData)),
+            entry(2, self.places.handle, stale.len * @sizeOf(u32)),
+            entry(3, self.rows.handle, rows.len * @sizeOf(InstanceData)),
+        });
+        dispatch(pass, &self.scatter, group, stale.len);
+        self.current = true;
+        return group;
+    }
+
+    fn take(self: *Gather, allocator: std.mem.Allocator, input: Input, pass: wgpu.WGPUComputePassEncoder) !wgpu.WGPUBindGroup {
+        const count = input.picks.len;
+        const moving = input.fresh_before != null;
+        if (input.rows == null) _ = self.ensureRows(1);
+        const held = if (input.rows) |rows| @max(rows.len, 1) else self.rows.capacity;
+        // Behind the picks: where each block of them is among the runs.
+        const first_runs = try self.firstRuns(allocator, input);
+        _ = self.picks.ensure(self.device, "kept_picks", wgpu.WGPUBufferUsage_Storage, @sizeOf(u32), count + first_runs.len);
+        self.picks.write(self.queue, std.mem.sliceAsBytes(input.picks));
+        if (first_runs.len > 0) wgpu.wgpuQueueWriteBuffer(self.queue, self.picks.handle, count * @sizeOf(u32), first_runs.ptr, first_runs.len * @sizeOf(u32));
+        writeSizes(self.queue, self.gather_sizes, .{
+            @intCast(count),
+            if (input.hide) |hide| @intCast(hide.runs.len) else 0,
+            kept_hide.Hider.blocksOf(count),
+            @intCast(count),
+        });
+        const shared = [4]wgpu.WGPUBindGroupEntry{
+            entry(0, self.gather_sizes, 16),
+            entry(4, self.rows.handle, held * @sizeOf(InstanceData)),
+            entry(5, input.fresh, @min(@as(u64, input.fresh_capacity) * @sizeOf(InstanceData), max_binding / @sizeOf(InstanceData) * @sizeOf(InstanceData))),
+            entry(6, self.picks.handle, (count + first_runs.len) * @sizeOf(u32)),
+        };
+        var entries: [9]wgpu.WGPUBindGroupEntry = undefined;
+        var bound = std.ArrayList(wgpu.WGPUBindGroupEntry).initBuffer(&entries);
+        bound.appendSliceAssumeCapacity(&shared);
+        bound.appendAssumeCapacity(entry(7, self.gathered.handle, count * @sizeOf(InstanceData)));
+        if (moving) {
+            bound.appendAssumeCapacity(entry(8, input.fresh_before.?, wgpu.WGPU_WHOLE_SIZE));
+            bound.appendAssumeCapacity(entry(9, self.gathered_before.handle, count * @sizeOf(PreviousModel)));
+        }
+        if (input.hide) |hide| {
+            self.hider.?.encode(pass, hide, count, &shared);
+            bound.appendAssumeCapacity(self.hider.?.runsEntry(10, hide.runs.len));
+            bound.appendAssumeCapacity(self.hider.?.workEntry(11));
+        }
+        const pipeline = self.gatherFor(input.hide != null, moving);
+        const group = pipeline.createBindGroup(bound.items);
+        dispatch(pass, pipeline, group, count);
+        return group;
+    }
+
+    fn firstRuns(self: *Gather, allocator: std.mem.Allocator, input: Input) ![]const u32 {
+        const hide = input.hide orelse return &.{};
+        self.first_runs.clearRetainingCapacity();
+        const into = try self.first_runs.addManyAsSlice(allocator, kept_hide.Hider.blocksOf(input.picks.len) + 1);
+        kept_hide.Hider.firstRuns(hide.runs, into);
+        return into;
+    }
+
+    fn gatherFor(self: *Gather, tested: bool, moving: bool) *const compute.ComputePipeline {
+        const slot = &self.gathers[@intFromBool(tested)][@intFromBool(moving)];
+        if (slot.* == null) {
+            var entries: [9]wgpu.WGPUBindGroupLayoutEntry = undefined;
+            var bound = std.ArrayList(wgpu.WGPUBindGroupLayoutEntry).initBuffer(&entries);
+            bound.appendAssumeCapacity(layout(0, wgpu.WGPUBufferBindingType_Uniform));
+            for ([_]u32{ 4, 5, 6 }) |binding| bound.appendAssumeCapacity(layout(binding, wgpu.WGPUBufferBindingType_ReadOnlyStorage));
+            bound.appendAssumeCapacity(layout(7, wgpu.WGPUBufferBindingType_Storage));
+            if (moving) {
+                bound.appendAssumeCapacity(layout(8, wgpu.WGPUBufferBindingType_ReadOnlyStorage));
+                bound.appendAssumeCapacity(layout(9, wgpu.WGPUBufferBindingType_Storage));
+            }
+            if (tested) {
+                bound.appendAssumeCapacity(layout(10, wgpu.WGPUBufferBindingType_ReadOnlyStorage));
+                bound.appendAssumeCapacity(layout(11, wgpu.WGPUBufferBindingType_Storage));
+            }
+            const name = if (tested) (if (moving) "gather_seen_moving" else "gather_seen") else (if (moving) "gather_moving" else "gather");
+            slot.* = .init(self.device, name, if (tested) kept_hide.source else source, name, bound.items);
+        }
+        return &slot.*.?;
+    }
+};
+
+fn dispatch(pass: wgpu.WGPUComputePassEncoder, pipeline: *const compute.ComputePipeline, group: wgpu.WGPUBindGroup, count: usize) void {
+    wgpu.wgpuComputePassEncoderSetPipeline(pass, pipeline.handle);
+    wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
+    wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, @intCast((count + group_size - 1) / group_size), 1, 1);
+}
+
+fn createSizes(device: wgpu.WGPUDevice) wgpu.WGPUBuffer {
+    return wgpu.wgpuDeviceCreateBuffer(device, &.{
+        .nextInChain = null,
+        .label = label("kept_sizes"),
+        .usage = wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst,
+        .size = 16,
+        .mappedAtCreation = @intFromBool(false),
+    });
+}
+
+/// `Sizes` in the shader.
+fn writeSizes(queue: wgpu.WGPUQueue, buffer: wgpu.WGPUBuffer, sizes: [4]u32) void {
+    wgpu.wgpuQueueWriteBuffer(queue, buffer, 0, &sizes, @sizeOf(@TypeOf(sizes)));
+}
+
+pub fn layout(binding: u32, kind: wgpu.WGPUBufferBindingType) wgpu.WGPUBindGroupLayoutEntry {
+    var out = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
+    out.binding = binding;
+    out.visibility = wgpu.WGPUShaderStage_Compute;
+    out.buffer = .{ .nextInChain = null, .type = kind, .hasDynamicOffset = @intFromBool(false), .minBindingSize = 0 };
+    return out;
+}
+
+pub fn entry(binding: u32, buffer: wgpu.WGPUBuffer, size: u64) wgpu.WGPUBindGroupEntry {
+    return .{ .nextInChain = null, .binding = binding, .buffer = buffer, .offset = 0, .size = size, .sampler = null, .textureView = null };
+}
+
+pub fn label(text: []const u8) wgpu.WGPUStringView {
+    return .{ .data = text.ptr, .length = text.len };
+}

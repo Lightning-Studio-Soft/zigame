@@ -186,3 +186,341 @@ test "sprites and particles behind the camera are culled, and the frame does not
     try std.testing.expectEqual(@as(u32, 40), pair.stats.culled.particles);
     try reference_picture.expectSame(pair.whole, pair.culled);
 }
+
+/// Where a light shines `along`.
+fn aimed(along: math.Vec) Transform {
+    const way = math.normalize3(along);
+    const axis = math.cross3(math.vec3(0, 0, -1), way);
+    if (math.length3(axis)[0] < 1e-4) return Transform.ident;
+    return Transform.ident.withRotation(math.normalize3(axis), std.math.acos(std.math.clamp(-way[2], -1, 1)));
+}
+
+test "a caster out of view keeps its shadow in the sun's far maps, and under a spot light" {
+    for ([_]components.LightKind{ .directional, .spot }) |kind| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const floor = try addMesh(&world, "plane", "white", math.vec3(0, 0, 0), false);
+        world.getComponentMut(floor, Transform).?.scale = math.vec3(300, 1, 300);
+        const light = try world.createNamedEntity("Light");
+        const caster = try addMesh(&world, "cube", "white", math.vec3(0, 0, 0), true);
+        if (kind == .directional) {
+            // Four maps over 120 m, the nearest over by 15 m ahead. A block far to
+            // the left of the picture throws its shadow on the middle of a wall
+            // 50 m ahead.
+            const wall = try addMesh(&world, "cube", "white", math.vec3(0, 20, -45), false);
+            world.getComponentMut(wall, Transform).?.scale = math.vec3(200, 40, 1);
+            const along = math.vec3(1, -0.2, -0.6);
+            try world.setComponent(light, Transform, aimed(along));
+            try world.setComponent(light, components.LightComponent, .{ .kind = .directional, .intensity = 3, .shadow_cascades = 4, .shadow_distance = 120 });
+            try world.setComponent(caster, Transform, .{ .position = math.vec3(0, 5, -44.5) - along * math.splat3(55), .scale = math.splat3(10) });
+        } else {
+            // Over the camera's shoulder, on the ground ahead of it.
+            try world.setComponent(light, Transform, aimed(math.vec3(0, -0.3, -1)).translate(math.vec3(0, 5, 16)));
+            try world.setComponent(light, components.LightComponent, .{ .kind = .spot, .intensity = 900, .range = 60, .outer_cone = 40 });
+            try world.setComponent(caster, Transform, .{ .position = math.vec3(0, 3, 9), .scale = math.vec3(1, 1, 0.3) });
+        }
+        const pair = try renderBoth(&world);
+        defer pair.deinit();
+        var apart: usize = 0;
+        for (0..width * height) |index| apart += @intFromBool(!std.mem.eql(u8, pair.whole[index * 4 ..][0..4], pair.culled[index * 4 ..][0..4]));
+        std.debug.print("\n[culling] {s}: out of view {d}, for its shadow {d}, which is missing from {d} pixels\n", .{ @tagName(kind), pair.stats.culled.meshes, pair.stats.culled.shadow_only, apart });
+        try std.testing.expectEqual(@as(u32, 1), pair.stats.culled.meshes);
+        try std.testing.expectEqual(@as(usize, 0), apart);
+        try std.testing.expectEqual(@as(u32, 1), pair.stats.culled.shadow_only);
+
+        // And it is really there.
+        world.getComponentMut(caster, components.MeshRenderer).?.cast_shadows = false;
+        const lit = try renderBoth(&world);
+        defer lit.deinit();
+        var shaded: usize = 0;
+        for (0..width * height) |index| shaded += @intFromBool(pair.culled[index * 4] + 20 < @as(u16, lit.culled[index * 4]));
+        try std.testing.expect(shaded > 60);
+    }
+}
+
+test "where shadows are soft, a caster further out of view still darkens the picture's edge" {
+    // Straight down on a floor, from three metres to the left of the middle to
+    // three to the right.
+    var over: world_renderer.EntityCamera = .{ .pos = .{ 0, 3, 0, 0 }, .forward = .{ 0, -1, 0, 0 }, .up = .{ 0, 0, -1, 0 }, .fov_y = 1, .near = 0.1, .far = 100, .mode = .orthographic, .ortho_size = 2 };
+    const device = try headless.sharedDevice();
+    for ([_]components.LightKind{ .directional, .spot }, [_][3]f32{ .{ 0.2, 0.25, 0.3 }, .{ 0.7, 0.8, 0.9 } }) |kind, outs| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const floor = try addMesh(&world, "plane", "white", math.vec3(0, 0, 0), false);
+        world.getComponentMut(floor, Transform).?.scale = math.vec3(60, 1, 60);
+        const light = try world.createEntity();
+        const caster = try addMesh(&world, "cube", "white", math.vec3(0, 0, 0), true);
+        world.getComponentMut(caster, Transform).?.scale = math.vec3(2, 0.02, 2);
+        // The lamp hangs further to the left than the plate does. Its light goes
+        // on under the floor, into the picture, where the view does not end there.
+        if (kind == .spot) over.far = 3.2;
+        try world.setComponent(light, Transform, aimed(math.vec3(0, -1, 0)).translate(math.vec3(-10, 16, 0)));
+        try world.setComponent(light, components.LightComponent, if (kind == .directional)
+            .{ .kind = .directional, .intensity = 1, .shadow_distance = 40, .shadow_softness = 4 }
+        else
+            .{ .kind = .spot, .intensity = 400, .range = 24, .outer_cone = 40, .shadow_softness = 1.4 });
+        for (outs) |out| {
+            // Eight metres up, the middle of its shadow's right edge `out` metres
+            // to the left of the picture: the lamp throws it twice as far as the
+            // plate is from under it.
+            const right = if (kind == .directional) -3 - out else -10 + (7 - out) / 2;
+            world.getComponentMut(caster, Transform).?.position = math.vec3(right - 1, 8, 0);
+            var pictures: [3][]u8 = undefined;
+            var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+            defer renderer.deinit();
+            for (&pictures, 0..) |*picture, index| {
+                renderer.culling_enabled = index == 0;
+                world.getComponentMut(caster, components.MeshRenderer).?.cast_shadows = index != 2;
+                picture.* = try headless.renderToPixels(allocator, &renderer, device.instance, &world, over.camera(), width, height, 0, null);
+                if (index != 0) continue;
+                try std.testing.expectEqual(@as(u32, 1), renderer.frameStats().culled.meshes);
+                try std.testing.expectEqual(@as(u32, 1), renderer.frameStats().culled.shadow_only);
+            }
+            defer for (pictures) |picture| allocator.free(picture);
+            try reference_picture.expectSame(pictures[1], pictures[0]);
+            // And the edge is darker than with nothing there.
+            const edge = [2]f64{ meanLuma(pictures[1], 0, 1, 24, 40), meanLuma(pictures[2], 0, 1, 24, 40) };
+            std.debug.print("\n[culling] {s}, {d:.2} m out: the edge {d:.1}, with nothing there {d:.1}\n", .{ @tagName(kind), out, edge[0], edge[1] });
+            try std.testing.expect(edge[0] + 2 < edge[1]);
+        }
+    }
+}
+
+/// Shows, wherever it is worn, the sun's shadow nine metres to the right.
+const far_shader =
+    \\fn surface(in: Surface) -> vec4<f32> {
+    \\    let lit = sample_sun_shadow(vec3<f32>(9.0, 0.0, 2.0), vec3<f32>(0.0, 1.0, 0.0), 1.0);
+    \\    return vec4<f32>(vec3<f32>(lit), 1.0);
+    \\}
+    \\
+;
+
+test "a shader of a person's own may show the shadow of a place out of view" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "assets/shaders");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/shaders/far.wgsl", .data = far_shader });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(root);
+    var world = World.init(allocator);
+    defer world.deinit();
+    const sun = try world.createEntity();
+    try world.setComponent(sun, Transform, aimed(math.vec3(0, -1, 0)));
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2, .shadow_distance = 30 });
+    const floor = try addMesh(&world, "plane", "white", math.vec3(0, 0, 0), false);
+    world.getComponentMut(floor, Transform).?.scale = math.vec3(60, 1, 60);
+    var material = components.MaterialComponent{};
+    material.setShader("assets/shaders/far.wgsl");
+    try world.setComponent(floor, components.MaterialComponent, material);
+    // Beside the camera, nowhere near anything it sees.
+    const caster = try addMesh(&world, "cube", "white", math.vec3(9, 4, 2), true);
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(root);
+    renderer.setInstance(device.instance);
+    // The first frame, which builds the shader: a screenshot has no other.
+    const culled = try render(&renderer, &world);
+    defer allocator.free(culled);
+    try std.testing.expectEqual(@as(u32, 1), renderer.frameStats().culled.shadow_only);
+    const second = try render(&renderer, &world);
+    defer allocator.free(second);
+    try reference_picture.expectSame(culled, second);
+    renderer.culling_enabled = false;
+    const whole = try render(&renderer, &world);
+    defer allocator.free(whole);
+    try reference_picture.expectSame(whole, culled);
+    world.getComponentMut(caster, components.MeshRenderer).?.cast_shadows = false;
+    const lit = try render(&renderer, &world);
+    defer allocator.free(lit);
+    try std.testing.expect(meanLuma(culled, 0, width, height - 8, height) + 60 < meanLuma(lit, 0, width, height - 8, height));
+    try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
+}
+
+test "and it does in the first frame that shows the shader, however that comes about" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "assets/shaders", "assets/materials" }) |path| try tmp.dir.createDirPath(std.testing.io, path);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/shaders/far.wgsl", .data = far_shader });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/materials/far.json", .data = "{\"shader\": \"assets/shaders/far.wgsl\"}" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(root);
+    const Change = enum { put_on, put_on_an_outlined_one, by_a_material_file, its_file_edited, turned_to, come_near };
+    for (std.enums.values(Change)) |change| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const sun = try world.createEntity();
+        try world.setComponent(sun, Transform, aimed(math.vec3(0, -1, 0)));
+        try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2, .shadow_distance = 30 });
+        _ = try addMesh(&world, "cube", "white", math.vec3(9, 4, 2), true);
+        const plate = try addMesh(&world, "cube", "white", math.vec3(0, 0, 0), false);
+        world.getComponentMut(plate, Transform).?.scale = math.vec3(4, 0.2, 4);
+        var worn = components.MaterialComponent{};
+        worn.setShader("assets/shaders/far.wgsl");
+        switch (change) {
+            .put_on, .by_a_material_file => {},
+            .put_on_an_outlined_one => try world.setComponent(plate, components.Outline, .{}),
+            .its_file_edited, .turned_to => try world.setComponent(plate, components.MaterialComponent, worn),
+            .come_near => {
+                try world.setComponent(plate, components.MaterialComponent, worn);
+                try world.setComponent(plate, components.Lod, .{ .cull_distance = 20 });
+            },
+        }
+        // What an outline is on is drawn, and its shader built, only in view.
+        if (change == .turned_to) try world.setComponent(plate, components.Outline, .{});
+        var renderers: [2]world_renderer.WorldRenderer = undefined;
+        for (&renderers, 0..) |*renderer, index| {
+            renderer.* = .init(allocator, device.device, device.queue);
+            renderer.setAssetRoot(root);
+            renderer.setInstance(device.instance);
+            renderer.culling_enabled = index == 0;
+        }
+        defer for (&renderers) |*renderer| renderer.deinit();
+        for (0..6) |step| {
+            var view = camera;
+            if (step < 2 and change == .turned_to) view.forward = .{ 0, 0, 1, 0 };
+            if (step < 2 and change == .come_near) view.pos[2] = 46;
+            if (step == 2) switch (change) {
+                .put_on, .put_on_an_outlined_one => try world.setComponent(plate, components.MaterialComponent, worn),
+                .by_a_material_file => world.getComponentMut(plate, components.MeshRenderer).?.setMaterial("assets/materials/far.json"),
+                .its_file_edited => for (&renderers) |*renderer| renderer.invalidateAsset("assets/shaders/far.wgsl"),
+                .turned_to, .come_near => {},
+            };
+            // Once nothing shows it, the shadow is of no more use than any out of view.
+            if (step == 4) world.getComponentMut(plate, components.MeshRenderer).?.visible = false;
+            if (step == 5) world.getComponentMut(plate, components.MeshRenderer).?.visible = true;
+            var pictures: [2][]u8 = undefined;
+            for (&pictures, &renderers) |*picture, *renderer| picture.* = try headless.renderToPixels(allocator, renderer, device.instance, &world, view.camera(), width, height, 0, null);
+            defer for (pictures) |picture| allocator.free(picture);
+            errdefer std.debug.print("\n[far shadow] {s}: frame {d} is not the one with nothing left out\n", .{ @tagName(change), step });
+            try reference_picture.expectSame(pictures[1], pictures[0]);
+            if (step > 2) try std.testing.expectEqual(@intFromBool(step != 4), renderers[0].frameStats().culled.shadow_only);
+        }
+    }
+}
+
+test "what is just out of the picture is out of the one TAA takes from beside it" {
+    const device = try headless.sharedDevice();
+    var world = World.init(allocator);
+    defer world.deinit();
+    const sun = try world.createEntity();
+    try world.setComponent(sun, Transform, aimed(math.vec3(0.3, -1, -0.4)));
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2 });
+    const eye = try world.createEntity();
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .taa = true });
+    // Along each side of the picture 21 flat blocks six metres ahead, the first
+    // a pixel inside it, the last a pixel outside.
+    const tall = 6 * @tan(camera.fov_y / 2);
+    const wide = tall * @as(f32, width) / @as(f32, height);
+    const pixel = 2 * tall / @as(f32, height);
+    const size = 0.24;
+    for (0..4) |side| for (0..21) |index| {
+        const out = (@as(f32, @floatFromInt(index)) - 10) / 10 * pixel + size / 2.0;
+        const along = (@as(f32, @floatFromInt(index)) - 10) * 0.3;
+        const way: f32 = if (side % 2 == 0) 1 else -1;
+        const place = if (side < 2) math.vec3(way * (wide + out), 1.5 + along, 0) else math.vec3(along, 1.5 + way * (tall + out), 0);
+        const block = try addMesh(&world, "cube", "red", place, true);
+        world.getComponentMut(block, Transform).?.scale = math.vec3(size, size, 0.002);
+    };
+    var renderers: [2]world_renderer.WorldRenderer = undefined;
+    for (&renderers, 0..) |*renderer, index| {
+        renderer.* = .init(allocator, device.device, device.queue);
+        renderer.culling_enabled = index == 0;
+    }
+    defer for (&renderers) |*renderer| renderer.deinit();
+    // The eight looks it takes in turn, twice.
+    for (0..16) |_| {
+        const culled = try render(&renderers[0], &world);
+        defer allocator.free(culled);
+        const whole = try render(&renderers[1], &world);
+        defer allocator.free(whole);
+        try reference_picture.expectSame(whole, culled);
+    }
+    const left_out = renderers[0].frameStats().culled.meshes;
+    try std.testing.expect(left_out >= 36 and left_out <= 44);
+}
+
+test "whatever casts and in whatever light, the picture is the one with nothing left out" {
+    const device = try headless.sharedDevice();
+    // What the renderer keeps, what it collects anew every frame, and everything.
+    var renderers: [3]world_renderer.WorldRenderer = undefined;
+    for (&renderers, 0..) |*renderer, index| {
+        renderer.* = .init(allocator, device.device, device.queue);
+        renderer.keep_draws = index != 1;
+        renderer.culling_enabled = index != 2;
+    }
+    defer for (&renderers) |*renderer| renderer.deinit();
+    var prng = std.Random.DefaultPrng.init(0x5ade);
+    const random = prng.random();
+    const between = struct {
+        fn of(source: std.Random, low: f32, high: f32) f32 {
+            return low + (high - low) * source.float(f32);
+        }
+    }.of;
+    var shadows: usize = 0;
+    var casters: usize = 0;
+    for (0..24) |round| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const floor = try addMesh(&world, "plane", "white", math.vec3(0, 0, 0), true);
+        world.getComponentMut(floor, Transform).?.scale = math.vec3(200, 1, 200);
+        for (0..160) |index| {
+            const turn = random.float(f32) * std.math.tau;
+            const away = 3 + 45 * random.float(f32);
+            const entity = try addMesh(&world, if (index % 3 == 0) "sphere" else "cube", if (index % 2 == 0) "orange" else "blue", math.vec3(0, 0, 0), true);
+            try world.setComponent(entity, Transform, (Transform{
+                .position = math.vec3(@sin(turn) * away, between(random, 0, 8), @cos(turn) * away),
+                .scale = math.vec3(between(random, 0.2, 3), between(random, 0.2, 5), between(random, 0.2, 3)),
+            }).withRotation(math.vec3(0, 1, 0), turn));
+            // Some read their shadow a little wider.
+            if (index % 5 == 0) try world.setComponent(entity, components.MaterialComponent, .{ .model = .toon });
+        }
+        if (round % 4 != 3) {
+            const sun = try world.createEntity();
+            try world.setComponent(sun, Transform, aimed(math.vec3(between(random, -1, 1), between(random, -1.5, -0.15), between(random, -1, 1))));
+            try world.setComponent(sun, components.LightComponent, .{
+                .kind = .directional,
+                .intensity = 2,
+                .shadow_cascades = 1 + random.uintLessThan(u32, 4),
+                .shadow_distance = between(random, 15, 150),
+                .shadow_softness = if (round % 3 == 0) between(random, 0.5, 4) else 0,
+            });
+        }
+        if (round % 2 == 1) for (0..3) |lamp| {
+            const light = try world.createEntity();
+            try world.setComponent(light, Transform, aimed(math.vec3(between(random, -1, 1), -1, between(random, -1, 1))).translate(math.vec3(between(random, -15, 15), between(random, 2, 12), between(random, -15, 15))));
+            try world.setComponent(light, components.LightComponent, .{
+                .kind = if (lamp == 0) .point else .spot,
+                .intensity = 200,
+                .range = between(random, 8, 40),
+                .outer_cone = between(random, 20, 75),
+                .shadow_softness = if (lamp == 2) 0.4 else 0,
+            });
+        };
+        if (round % 5 == 4) {
+            const eye = try world.createEntity();
+            try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+            try world.setComponent(eye, components.PostProcess, .{ .taa = true });
+        }
+        const turn = random.float(f32) * std.math.tau;
+        var view = world_renderer.EntityCamera.lookingAt(math.vec3(between(random, -5, 5), between(random, 0.5, 6), between(random, -5, 5)), math.vec3(0, 0, 0));
+        view.forward = math.normalize3(math.vec3(@sin(turn), between(random, -0.7, 0.2), @cos(turn)));
+        view.fov_y = between(random, 0.5, 1.3);
+        if (round % 9 == 8) view.mode = .orthographic;
+        for (0..@as(usize, if (round % 5 == 4) 3 else 1)) |look| {
+            var pictures: [3][]u8 = undefined;
+            for (&renderers, &pictures) |*renderer, *picture| picture.* = try headless.renderToPixels(allocator, renderer, device.instance, &world, view.camera(), 160, 90, 0, null);
+            defer for (pictures) |picture| allocator.free(picture);
+            for (pictures[0..2], [_][]const u8{ "kept", "collected" }) |picture, how| {
+                errdefer std.debug.print("\n[culling] round {d}, look {d}, {s}, 160 pixels wide\n", .{ round, look, how });
+                try reference_picture.expectExact(device.repeats, picture, pictures[2]);
+            }
+        }
+        try std.testing.expectEqual(renderers[1].frameStats().culled.shadow_only, renderers[0].frameStats().culled.shadow_only);
+        shadows += renderers[0].frameStats().culled.shadow_only;
+        casters += renderers[0].frameStats().culled.meshes;
+    }
+    std.debug.print("\n[culling] of {d} casters out of view, {d} are drawn into a shadow map\n", .{ casters, shadows });
+}

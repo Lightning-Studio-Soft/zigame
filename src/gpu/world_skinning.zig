@@ -17,6 +17,8 @@ const World = @import("../ecs/world.zig").World;
 const animation = @import("../animation/animation.zig");
 const log = @import("../util/log.zig").scoped(.render);
 
+const culling = @import("culling.zig");
+const pose_bounds = @import("../assets/pose_bounds.zig");
 const world_renderer = @import("world_renderer.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
 
@@ -124,6 +126,34 @@ pub const MorphBuffer = struct {
     frame: u64,
 };
 
+/// `bounds` (a mesh's own, placed by `model`) with the line an `Outline` of
+/// `width` draws around it (pixels of a 1080-pixel-tall picture, wherever it
+/// stands), and one pixel of this picture to spare. Null when it may be
+/// anywhere.
+pub fn withLine(self: *const WorldRenderer, bounds: ?culling.Box, model: math.Mat, width: f32) ?culling.Box {
+    const box = bounds orelse return null;
+    if (!(width > 0)) return box;
+    const placed = culling.transformBox(box, model);
+    const away = self.view_depth;
+    // The depth of its far side: a pixel is widest there.
+    var far = away[3];
+    for (0..3) |axis| far += @max(placed.min[axis] * away[axis], placed.max[axis] * away[axis]);
+    const height: f32 = @floatFromInt(@max(self.pipeline.height, 1));
+    const world = 2 * @max(far, 0) / self.view_up * (width / 1080 + 1 / height);
+    // The least that a length along the mesh's three axes together adds to its
+    // box along any of the world's.
+    var least = std.math.inf(f32);
+    for (0..3) |axis| {
+        var sum: f32 = 0;
+        for (0..3) |row| {
+            const along: [4]f32 = model[row];
+            sum += @abs(along[axis]);
+        }
+        least = @min(least, sum);
+    }
+    return pose_bounds.grown(box, world / least);
+}
+
 /// The joint matrices of `plan` for one skinned primitive, staged for
 /// the shared joint buffer; returns the byte offset of their slot, or null
 /// when there is nothing to animate: the skin has no joints, or more than
@@ -143,9 +173,8 @@ pub fn skinnedJointOffset(
 ) ?u32 {
     if (skin_index >= asset.model.skins.len) return null;
     const skin = &asset.model.skins[skin_index];
-    if (skin.joints.len == 0) return null;
-    if (skin.joints.len > constants.MAX_JOINTS_PER_DRAW) {
-        warnOverJointCap(self, model_path, skin, skin_index);
+    if (!canPose(&asset.model, skin_index)) {
+        if (skin.joints.len > 0) warnOverJointCap(self, model_path, skin, skin_index);
         return null;
     }
 
@@ -175,6 +204,13 @@ pub fn skinnedJointOffset(
     self.joint_draw_count += 1;
     self.pose_cache.put(self.allocator, digest, .{ .key = key, .layers = plan.layers, .limbs = plan.limbs, .offset = offset }) catch {};
     return offset;
+}
+
+/// Whether `skinnedJointOffset` can pose this skin at all.
+pub fn canPose(model: *const gltf.Model, skin_index: u32) bool {
+    if (skin_index >= model.skins.len) return false;
+    const joints = model.skins[skin_index].joints.len;
+    return joints > 0 and joints <= constants.MAX_JOINTS_PER_DRAW;
 }
 
 fn layersDigest(playing: []const animation.layers.Playing) u32 {

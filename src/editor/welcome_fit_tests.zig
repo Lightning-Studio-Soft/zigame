@@ -203,8 +203,7 @@ fn expectWhole(harness: *harness_mod.Harness, scene: anytype, name: []const u8) 
 
 /// For a person to look at (`.zig-cache/ui-review/`).
 fn writePicture(harness: *harness_mod.Harness, name: []const u8) !void {
-    const headless = @import("../gpu/headless.zig");
-    const pixels = try headless.readback(testing.allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(testing.allocator);
     defer testing.allocator.free(pixels);
     var path_buffer: [128]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/welcome-fit-{s}.png", .{name});
@@ -244,6 +243,7 @@ test "the first screen fits: the actions and the first recent rows are on screen
     for (sizes) |size| {
         const fit = try Fit.open(size, try fixtureSheet(30, 20, .{}));
         defer fit.close();
+        fit.harness.drawn = true;
         const sheet = &fit.scene.sheet;
         errdefer std.debug.print("at {s}\n", .{size.name});
 
@@ -303,6 +303,7 @@ test "the projects that can't be found fold into one line that Show opens, and R
 
     const fit = try Fit.open(sizes[0], try fixtureSheet(30, 20, .{ .recent_file = file }));
     defer fit.close();
+    fit.harness.drawn = true;
     const sheet = &fit.scene.sheet;
     try testing.expectEqual(@as(usize, 20), sheet.goneCount());
     const gone = try goneRow(sheet);
@@ -392,6 +393,7 @@ test "removing a recent row forgets it and leaves the folder, and the rows under
 test "a search once the list is long keeps the rows that match every word, and they ease back when it is cleared" {
     const fit = try Fit.open(sizes[2], try fixtureSheet(30, 0, .{}));
     defer fit.close();
+    fit.harness.drawn = true;
     // The rows ease away and back: the harness is still unless told.
     fit.harness.motion = true;
     const sheet = &fit.scene.sheet;
@@ -615,6 +617,7 @@ test "a project that moved is found again by picking the folder it moved to" {
 test "New project and Examples are pages under the actions, and Esc goes back" {
     const fit = try Fit.open(sizes[3], try fixtureSheet(4, 0, .{}));
     defer fit.close();
+    fit.harness.drawn = true;
     const sheet = &fit.scene.sheet;
     try click(&fit.harness, &fit.scene, welcome.tags.new_project);
     try fit.settle(14);

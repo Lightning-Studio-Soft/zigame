@@ -8,10 +8,12 @@ const ops_mod = @import("ops.zig");
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const scene_ops = @import("scene_ops.zig");
+const pad_ops = @import("pad_ops.zig");
 const prefab_ops = @import("prefab_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const tick_ops = @import("tick_ops.zig");
+const prompt_ops = @import("prompt_ops.zig");
 const scripting = @import("../scripting/scripting.zig");
 const physics = @import("../physics/physics.zig");
 const animation = @import("../animation/animation.zig");
@@ -105,6 +107,7 @@ pub fn behaviourContext(self: *Session) reactions_mod.Context {
         .bus = &self.bus,
         .sound = .{ .ctx = self, .call = audio_ops.playReactionSound },
         .rumble = .{ .ctx = self, .call = input_ops.reactionRumble },
+        .pad_light = .{ .ctx = self, .call = pad_ops.reactionLight },
         .music_started = .{ .ctx = self, .call = audio_ops.noteMusicStarted },
         .input = .{
             .ctx = self,
@@ -123,6 +126,7 @@ pub fn behaviourContext(self: *Session) reactions_mod.Context {
         },
         .watch = .{ .ctx = self, .call = noteGameEvent },
         .strings = .{ .ctx = self, .lookup = lookupString },
+        .prompts = prompt_ops.labelHook(self),
         .spawn_prefab = .{ .ctx = self, .call = behaviourSpawnPrefab },
     };
 }

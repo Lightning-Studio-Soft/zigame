@@ -7,6 +7,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const permissions = @import("permissions.zig");
+const tool_table = @import("../ops/api/tool_table.zig");
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -342,4 +343,32 @@ test "isDryRun: the engine's own merge_lane with plan true, once, as JSON's true
         std.debug.print("taken for a dry run: {s} {s}\n", .{ call[0], call[1] });
         return error.TakenForADryRun;
     }
+}
+
+test "an answer given to a tool before it was renamed is the renamed tool's: a deny denies it, an allow allows it" {
+    // Made up: nothing real is renamed.
+    const renamed = [_]tool_table.Tool{
+        .{ .name = "remove_everything", .was = &.{.{ .name = "wipe", .since = "1.2.0" }}, .description = "", .input_schema = "{}", .mutates = true },
+        .{ .name = "look_around", .was = &.{.{ .name = "survey", .since = "1.2.0" }}, .description = "", .input_schema = "{}", .mutates = false },
+    };
+    const file = try std.fmt.allocPrint(allocator,
+        \\{{"version":1,"projects":[{{"path":{f},"tools":[{{"tool":"survey","allowed_at":5}}],"denied":[{{"tool":"wipe","denied_at":6}}]}}]}}
+    , .{std.json.fmt(game, .{})});
+    defer allocator.free(file);
+    const pretended = tool_table.pretend(&renamed);
+    defer _ = tool_table.pretend(pretended);
+    var store = permissions.decode(allocator, file);
+    defer store.deinit();
+    for ([_][]const u8{ "remove_everything", "wipe", "mcp__zigame__remove_everything", "zigame__wipe" }) |name| {
+        try expectEqual(permissions.Answer.deny, store.decide(game, .of(name)));
+    }
+    for ([_][]const u8{ "look_around", "survey", "mcp__zigame__look_around" }) |name| {
+        try expectEqual(permissions.Answer.allow, store.decide(game, .of(name)));
+    }
+    // The file is written with the names of today.
+    const written = try store.encode(allocator);
+    defer allocator.free(written);
+    try expect(std.mem.indexOf(u8, written, "\"remove_everything\"") != null);
+    try expect(std.mem.indexOf(u8, written, "\"look_around\"") != null);
+    try expect(std.mem.indexOf(u8, written, "\"wipe\"") == null and std.mem.indexOf(u8, written, "\"survey\"") == null);
 }

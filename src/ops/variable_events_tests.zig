@@ -7,6 +7,7 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
+const behaviour = @import("../project/behaviour.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -115,6 +116,37 @@ test "a variable a script writes is heard by the game's rows, by zigame.on and b
     defer rows.deinit();
     try expectEqual(@as(usize, 1), rows.count);
     try expectEqualStrings("{\"name\":\"score\",\"value\":5}", rows.last);
+}
+
+test "behaviour hear_script_variables: a game of 1.0.0 hears what its reactions write and no script, as it did, and both once that is on" {
+    for ([_]?[]const u8{ null, "{\"hear_script_variables\":true}" }, [_]f64{ 0, 1 }) |block, heard| {
+        var game = try Game.play(
+            \\function on_start(self)
+            \\  self.state.frame = 0
+            \\  zigame.on("variable", function(event)
+            \\    if event.event == "boss_down" then zigame.vars.add("heard", 1) end
+            \\  end)
+            \\end
+            \\function on_update(self, dt)
+            \\  self.state.frame = self.state.frame + 1
+            \\  if self.state.frame == 3 then
+            \\    zigame.vars.add("score", 5)
+            \\    zigame.emit("boss")
+            \\  end
+            \\end
+        );
+        defer game.close();
+        try game.session.ops().setPlayState(.stopped);
+        try game.session.project.setManifestKey(allocator, "engine", "\"1.0.0\"");
+        if (block) |said| try game.session.project.setManifestKey(allocator, behaviour.key, said);
+        try game.session.ops().setPlayState(.playing);
+        game.frames(10);
+        try expectEqual(@as(f64, 5), game.variable("score"));
+        // The script's write, by a reaction; the reaction's, by the script.
+        try expectEqual(heard, game.variable("won"));
+        try expectEqual(@as(f64, 1), game.variable("boss_down"));
+        try expectEqual(heard, game.variable("heard"));
+    }
 }
 
 test "a variable the drawer or the agent sets while the game plays is heard the same way" {

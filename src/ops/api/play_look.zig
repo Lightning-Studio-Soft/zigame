@@ -160,7 +160,7 @@ pub fn parseInput(text: []const u8) ?api.InjectInputRequest {
     if (std.mem.indexOfScalar(u8, rest, ':')) |colon| {
         if (std.meta.stringToEnum(api.InputKind, rest[0..colon])) |kind| {
             switch (kind) {
-                .mouse_move, .gamepad_axis => return null,
+                .mouse_move, .gamepad_axis, .action_axis => return null,
                 else => {},
             }
             request.kind = kind;

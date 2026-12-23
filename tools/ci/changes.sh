@@ -24,7 +24,7 @@ set -euo pipefail
 # <ERE over the whole repo-relative path>  <checks, or - for none>
 rules='
 ^\.github/workflows/release\.yml$                      tools
-^tools/ci/((release_[a-z_]+|channel_pre_test)\.sh|defender\.ps1)$   tools
+^tools/ci/((release_[a-z_]+|channel_pre_test|engine_list_test|old_games(_test)?)\.sh|defender\.ps1)$      tools
 ^\.github/(workflows|actions)/                        full
 ^\.github/[^/]+\.md$                                  docs tools
 ^\.github/                                            -
@@ -51,7 +51,7 @@ rules='
 
 # Files no test of the engine reads and no job but the release's runs: a commit that changes
 # nothing else is as well tested as the one before it (tools/ci/release_gate.sh).
-light='^(\.github/workflows/release\.yml|tools/ci/((release_[a-z_]+|channel_pre_test)\.sh|defender\.ps1)|tools/(release|mac)/.+|(README|AGENTS|CHANGELOG|CONTRIBUTING|CLAUDE)\.md|\.github/[^/]+\.md|\.claude/.+)$'
+light='^(\.github/workflows/release\.yml|tools/ci/((release_[a-z_]+|channel_pre_test|engine_list_test|old_games(_test)?)\.sh|defender\.ps1)|tools/(release|mac)/.+|(README|AGENTS|CHANGELOG|CONTRIBUTING|CLAUDE)\.md|\.github/[^/]+\.md|\.claude/.+)$'
 
 checks="full near binary docs tools rest web"
 

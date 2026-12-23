@@ -276,6 +276,34 @@ test "the bundle carries the game and leaves the workshop behind" {
     try expect(!config.value.fullscreen);
 }
 
+test "a bundle leaves the players' saves a project is checked against behind" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("Played");
+    defer allocator.free(project_dir);
+    try writeInto(project_dir, &.{ "tests", "saves", "one-player.json" }, "{\"zigame_save\":1}");
+    try writeInto(project_dir, &.{ "tests", "title.lua" }, "test('it starts', function() end)\n");
+    // A folder of that name anywhere else is the game's own.
+    try writeInto(project_dir, &.{ "assets", "saves", "first-level.json" }, "{}");
+    try writeInto(project_dir, &.{ "assets", "tests", "saves", "deeper.json" }, "{}");
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    var report = bundle.Report{};
+    defer report.deinit(allocator);
+    var result = try bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+    }, &report);
+    defer result.deinit();
+    try expect(!has(result.root, &.{ "game", "tests", "saves" }));
+    try expect(has(result.root, &.{ "game", "tests", "title.lua" }));
+    try expect(has(result.root, &.{ "game", "assets", "saves", "first-level.json" }));
+    try expect(has(result.root, &.{ "game", "assets", "tests", "saves", "deeper.json" }));
+}
+
 test "a bundle leaves the art's .blend sources and any signing certificate behind" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

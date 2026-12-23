@@ -13,6 +13,7 @@ const builtin = @import("builtin");
 const harness = @import("../harness/harness.zig");
 const checkpoint_pictures = @import("../ops/checkpoint_pictures.zig");
 const video_capture = @import("../ops/video_capture.zig");
+const player_settings = @import("../runtime/player_settings.zig");
 const video_maker = @import("video_maker.zig");
 const reveal = @import("reveal.zig");
 const blocking_io = @import("../util/blocking_io.zig");
@@ -33,8 +34,9 @@ const max_still_bytes: usize = 2 * 1024 * 1024;
 /// The first picture of a recording, and then one each time it is twice as
 /// long: the last one taken is always from its second half.
 const first_still: u64 = 45;
-/// The most of a `.replay` read for its first line.
-const header_bytes: usize = 16 * 1024;
+/// The most of a `.replay` read for its first line, which also holds what its
+/// players had changed for themselves.
+const header_bytes: usize = 16 * 1024 + player_settings.max_bytes;
 
 pub const State = enum {
     /// There is only the `.replay`.
@@ -281,8 +283,9 @@ pub const Shelf = struct {
     fn viewport(self: *Shelf, session: *Session, path: []const u8) [2]u32 {
         const absolute = session.project.resolve(self.allocator, path) catch return .{ 0, 0 };
         defer self.allocator.free(absolute);
-        var buffer: [header_bytes]u8 = undefined;
-        const text = std.Io.Dir.cwd().readFile(session.io, absolute, &buffer) catch return .{ 0, 0 };
+        const buffer = self.allocator.alloc(u8, header_bytes) catch return .{ 0, 0 };
+        defer self.allocator.free(buffer);
+        const text = std.Io.Dir.cwd().readFile(session.io, absolute, buffer) catch return .{ 0, 0 };
         var recording = harness.replay.parseHeader(self.allocator, text) catch return .{ 0, 0 };
         defer recording.deinit();
         return recording.header.viewport;

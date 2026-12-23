@@ -26,6 +26,9 @@ const std = @import("std");
 const api_world = @import("api/world.zig");
 const api_media = @import("api/media.zig");
 const api_play = @import("api/play.zig");
+const api_player = @import("api/player.zig");
+const api_subtitles = @import("api/subtitles.zig");
+const api_colors = @import("api/colors.zig");
 const api_screens = @import("api/screens.zig");
 const api_systems = @import("api/systems.zig");
 const api_agent_model = @import("api/agent_model.zig");
@@ -54,6 +57,9 @@ pub const Error = error{
     InvalidField,
     /// Malformed JSON in a request.
     InvalidJson,
+    /// A newer zigame wrote the file: it is neither read nor written over (the
+    /// log says its number, and the highest this zigame reads).
+    NewerFile,
     /// File system failure (details in the log).
     IoFailed,
     /// The implementation cannot do this (e.g. screenshot without a GPU device).
@@ -187,6 +193,24 @@ pub const JoinAsk = api_play.JoinAsk;
 pub const ControllerInfo = api_play.ControllerInfo;
 pub const ControllersResult = api_play.ControllersResult;
 pub const KeyboardHand = api_play.KeyboardHand;
+pub const ControlDevice = api_player.ControlDevice;
+pub const ControlWay = api_player.ControlWay;
+pub const PlayerSettingsReset = api_player.PlayerSettingsReset;
+pub const PlayerSettingsRequest = api_player.PlayerSettingsRequest;
+pub const ControlRow = api_player.ControlRow;
+pub const PlayerOption = api_player.PlayerOption;
+pub const PlayerSettings = api_player.PlayerSettings;
+pub const SubtitlesPlace = api_subtitles.SubtitlesPlace;
+pub const SubtitlesRequest = api_subtitles.SubtitlesRequest;
+pub const SubtitleLine = api_subtitles.SubtitleLine;
+pub const SubtitleSound = api_subtitles.SubtitleSound;
+pub const SubtitleSpeaker = api_subtitles.SubtitleSpeaker;
+pub const Subtitles = api_subtitles.Subtitles;
+pub const ColorEyes = api_colors.ColorEyes;
+pub const ColorArea = api_colors.ColorArea;
+pub const ColorPair = api_colors.ColorPair;
+pub const ColorblindRequest = api_colors.ColorblindRequest;
+pub const ColorblindReport = api_colors.ColorblindReport;
 pub const InjectInputRequest = api_play.InjectInputRequest;
 pub const StateRequest = api_play.StateRequest;
 pub const StateResult = api_play.StateResult;
@@ -225,6 +249,8 @@ pub const RunLuaResult = api_play.RunLuaResult;
 // api/screens.zig
 pub const InputActionKind = api_screens.InputActionKind;
 pub const InputAction = api_screens.InputAction;
+pub const InputContextInfo = api_screens.InputContextInfo;
+pub const InputContextChange = api_screens.InputContextChange;
 pub const SetInputMapRequest = api_screens.SetInputMapRequest;
 pub const ScreenInfo = api_screens.ScreenInfo;
 pub const ShowScreenRequest = api_screens.ShowScreenRequest;
@@ -393,6 +419,8 @@ pub const ArtCheckResult = api_blender.ArtCheckResult;
 // api/upgrade.zig
 pub const UpgradeAction = api_upgrade.UpgradeAction;
 pub const UpgradeRequest = api_upgrade.UpgradeRequest;
+pub const BehaviourRequest = api_upgrade.BehaviourRequest;
+pub const SampleSavesRequest = api_upgrade.SampleSavesRequest;
 pub const PublishWorkflowRequest = api_publish.PublishWorkflowRequest;
 pub const PublishWorkflowResult = api_publish.PublishWorkflowResult;
 pub const PublishBump = api_publish.PublishBump;
@@ -756,6 +784,12 @@ fn aimUnsupported(ctx: *anyopaque, request: AimRequest) Error!Aimed {
     return error.NotSupported;
 }
 
+/// A host with no input map of its own names no contexts.
+fn noInputContexts(ctx: *anyopaque, allocator: std.mem.Allocator) Error![]InputContextInfo {
+    _ = ctx;
+    return allocator.alloc(InputContextInfo, 0);
+}
+
 fn unpackSpawnerUnsupported(ctx: *anyopaque, entity: Entity) Error!UnpackedSpawner {
     _ = ctx;
     _ = entity;
@@ -854,6 +888,8 @@ pub const Ops = struct {
         getBuses: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]BusVolume,
         /// Every named action with what is bound to it (docs/PROJECT_FORMAT.md).
         getInputMap: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]InputAction,
+        /// Every context the input map names, and which are on.
+        getInputContexts: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]InputContextInfo = noInputContexts,
         /// Rebind one action, in `project.json` and in the live session.
         setInputMap: *const fn (ctx: *anyopaque, request: SetInputMapRequest) Error!void,
         /// Write the game's state (variables + `Persist` entities) to a slot.
@@ -1001,6 +1037,12 @@ pub const Ops = struct {
         rumble: *const fn (ctx: *anyopaque, request: RumbleRequest) Error!RumbleResult,
         /// Which controller drives which player at this machine.
         controllers: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: ControllersRequest) Error!ControllersResult,
+        /// A player's own controls and options, after changing one.
+        playerSettings: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlayerSettingsRequest) Error!PlayerSettings,
+        /// The words of the project's sounds, after changing some.
+        subtitles: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: SubtitlesRequest) Error!Subtitles,
+        /// Which colours of a picture look alike to somebody.
+        checkColorblind: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: ColorblindRequest) Error!ColorblindReport,
         getState: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: StateRequest) Error!StateResult,
         events: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, filter: EventFilter) Error![]EventRecord,
         probePixels: *const fn (ctx: *anyopaque, request: ProbeRequest) Error!ProbeResult,
@@ -1076,6 +1118,12 @@ pub const Ops = struct {
         /// Try an upgrade on a copy, or report, take or leave it, as JSON
         /// (caller frees).
         upgradeProject: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: UpgradeRequest) Error![]u8,
+        /// List what zigame does otherwise than an older one, and which of it
+        /// the project has, or turn one, as JSON (caller frees).
+        behaviour: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BehaviourRequest) Error![]u8,
+        /// Keep a saved game as a sample, or load the samples and say what is
+        /// lost, as JSON (caller frees).
+        sampleSaves: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: SampleSavesRequest) Error![]u8,
         // ─── Scene tree ──────────────────────────────────────────────────
         reparent: *const fn (ctx: *anyopaque, request: ReparentRequest) Error!void,
         /// Copy each entity with its subtree; returns the new roots (caller frees).
@@ -1359,6 +1407,12 @@ pub const Ops = struct {
     /// Every named action with what is bound to it and what it reads now.
     pub fn getInputMap(self: Ops, allocator: std.mem.Allocator) Error![]InputAction {
         return self.vtable.getInputMap(self.ctx, allocator);
+    }
+
+    /// Every context the input map names (docs/PROJECT_FORMAT.md ->
+    /// "Contexts"), and which are on for player 1 now.
+    pub fn getInputContexts(self: Ops, allocator: std.mem.Allocator) Error![]InputContextInfo {
+        return self.vtable.getInputContexts(self.ctx, allocator);
     }
 
     /// Rebind one action: `project.json` is rewritten and the live session
@@ -1715,6 +1769,25 @@ pub const Ops = struct {
     pub fn controllers(self: Ops, allocator: std.mem.Allocator, request: ControllersRequest) Error!ControllersResult {
         return self.vtable.controllers(self.ctx, allocator, request);
     }
+
+    /// A player's own controls and options, after changing what the request
+    /// names (docs/CONTROLS.md -> "The player's own settings").
+    pub fn playerSettings(self: Ops, allocator: std.mem.Allocator, request: PlayerSettingsRequest) Error!PlayerSettings {
+        return self.vtable.playerSettings(self.ctx, allocator, request);
+    }
+
+    /// What the project's sounds say in words, after changing what the request
+    /// names (docs/AUDIO.md -> "Subtitles").
+    pub fn subtitles(self: Ops, allocator: std.mem.Allocator, request: SubtitlesRequest) Error!Subtitles {
+        return self.vtable.subtitles(self.ctx, allocator, request);
+    }
+
+    /// Which colours of a picture look alike to somebody who sees less red,
+    /// green or blue (docs/CONTROLS.md -> "Colours").
+    pub fn checkColorblind(self: Ops, allocator: std.mem.Allocator, request: ColorblindRequest) Error!ColorblindReport {
+        return self.vtable.checkColorblind(self.ctx, allocator, request);
+    }
+
     /// The state digest, the frame counter and (optionally) the entities.
     pub fn getState(self: Ops, allocator: std.mem.Allocator, request: StateRequest) Error!StateResult {
         return self.vtable.getState(self.ctx, allocator, request);
@@ -1887,6 +1960,18 @@ pub const Ops = struct {
     /// one checkpoint or leave it. Caller frees.
     pub fn upgradeProject(self: Ops, allocator: std.mem.Allocator, request: UpgradeRequest) Error![]u8 {
         return self.vtable.upgradeProject(self.ctx, allocator, request);
+    }
+    /// **Whose behaviour the project has** (docs/PROJECT_FORMAT.md →
+    /// "Behaviour"): every change with whether it is on, or one turned on or
+    /// off as one `edit:` checkpoint. Caller frees.
+    pub fn behaviour(self: Ops, allocator: std.mem.Allocator, request: BehaviourRequest) Error![]u8 {
+        return self.vtable.behaviour(self.ctx, allocator, request);
+    }
+    /// **The project's sample saves** (docs/PROJECT_FORMAT.md → "Sample
+    /// saves"): keep a saved game as one, or start the game and load each of
+    /// them, and say what is lost. Caller frees.
+    pub fn sampleSaves(self: Ops, allocator: std.mem.Allocator, request: SampleSavesRequest) Error![]u8 {
+        return self.vtable.sampleSaves(self.ctx, allocator, request);
     }
     /// Move an entity under another (or to the root), optionally keeping its
     /// world transform.
@@ -2279,6 +2364,9 @@ pub const Ops = struct {
 
 pub const Tool = tool_table.Tool;
 pub const tools = tool_table.tools;
+pub const findTool = tool_table.find;
+pub const toolNameToday = tool_table.nameToday;
+pub const toolArgumentsToday = tool_table.argumentsToday;
 pub const forbidden_tool_names = tool_table.forbidden_tool_names;
 pub const Resource = tool_table.Resource;
 pub const resources = tool_table.resources;
@@ -2286,4 +2374,5 @@ pub const resources = tool_table.resources;
 test {
     _ = @import("api/tool_table_tests.zig");
     _ = @import("api/play_look.zig");
+    _ = @import("api/old_tools_tests.zig");
 }

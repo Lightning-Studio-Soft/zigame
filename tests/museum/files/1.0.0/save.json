@@ -1,0 +1,764 @@
+{
+  "zigame_save": 1,
+  "engine": "1.0.0",
+  "project": "every_component",
+  "scene": "scenes/main.json",
+  "playtime": 1.483332633972168,
+  "variables": {
+    "vars": [
+      {
+        "name": "museum",
+        "kind": "flag",
+        "number": 3,
+        "text": "hello",
+        "flag": true,
+        "description": "every field"
+      },
+      {
+        "name": "coins",
+        "kind": "number",
+        "number": 0,
+        "text": "",
+        "flag": false,
+        "description": ""
+      },
+      {
+        "name": "gems",
+        "kind": "number",
+        "number": 3,
+        "text": "",
+        "flag": false,
+        "description": ""
+      },
+      {
+        "name": "ticks",
+        "kind": "number",
+        "number": 3,
+        "text": "",
+        "flag": false,
+        "description": ""
+      }
+    ]
+  },
+  "entities": [
+    {
+      "id": 2,
+      "key": "kept-2",
+      "name": "Crate Template",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5.972388, 0.3085428, 9.948181],
+          "rotation": [-0.033942807, 0.000077805926, -0.019540217, 0.99923277],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#bc6c25",
+          "variant": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "detail_levels": true
+        },
+        "Tag": {
+          "value": "crate"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.3, 0.3, 0.3],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Persist": {
+          "key": "kept-2",
+          "active": true
+        },
+        "Prefab": {
+          "source": "prefabs/crate.json",
+          "root": 2,
+          "local": 0
+        }
+      }
+    },
+    {
+      "id": 9,
+      "key": "kept-9",
+      "name": "Crate 1",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4.375231, 0.4653895, -2.754336],
+          "rotation": [-0.009599078, -0.17683534, 0.016624328, 0.98405325],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#c9b784",
+          "variant": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "detail_levels": true
+        },
+        "Tag": {
+          "value": "crate"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.2,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Persist": {
+          "key": "kept-9",
+          "active": true
+        },
+        "ImpactSound": {
+          "material": "wood",
+          "clip": "assets/sounds/blip.wav",
+          "threshold": 0.75,
+          "max_impulse": 30,
+          "volume": 1.5,
+          "pitch_low": 1.275,
+          "pitch_high": 1.725,
+          "cooldown": 0.225,
+          "bus": "ui",
+          "pairs": [
+            {
+              "other": "stone",
+              "clip": "assets/sounds/blip.wav",
+              "volume": 0.8,
+              "pitch": 1.2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 14,
+      "key": "kept-14",
+      "name": "Vase",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2.4, 0.6, -1.6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Tag": {
+          "value": "prop"
+        },
+        "Persist": {
+          "key": "kept-14",
+          "active": true
+        },
+        "Breakable": {
+          "pieces": "assets/models/two-nodes.gltf",
+          "threshold": 2,
+          "piece_mass": 0.5,
+          "despawn_after": 4,
+          "scatter": 0.25,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 26,
+      "key": "kept-26",
+      "name": "Platform",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5.999997, 2, -6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2, 0.2, 2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#9a8c98",
+          "variant": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "detail_levels": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "kinematic",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1, 0.1, 1],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Mover": {
+          "mode": "oscillate",
+          "enabled": true,
+          "speed": 2,
+          "wait": 0,
+          "loop": "loop",
+          "axis": [1, 0, 0],
+          "amplitude": 2,
+          "period": 3,
+          "degrees_per_second": 90,
+          "target": null,
+          "turn_speed": 180,
+          "points": [],
+          "reactions": []
+        },
+        "Persist": {
+          "key": "kept-26",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 30,
+      "key": "kept-30",
+      "name": "Skinned Cat",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4, 1.5, 6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "assets/models/skinned-animated.gltf",
+          "material": "",
+          "variant": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "detail_levels": true
+        },
+        "Tag": {
+          "value": "actor"
+        },
+        "Animator": {
+          "clip": "Spin",
+          "speed": 0.5,
+          "playing": false,
+          "loop": false,
+          "time": 0.25,
+          "fade": 0.2,
+          "root_motion": true,
+          "step_fps": 12
+        },
+        "Persist": {
+          "key": "kept-30",
+          "active": true
+        },
+        "FootIk": {
+          "left_foot": "JointRoot",
+          "right_foot": "JointChild",
+          "ray_up": 0.75,
+          "ray_down": 0.75,
+          "weight": 0.5,
+          "enabled": false
+        },
+        "Morph": {
+          "weights": [0.1, 0.2, 0.3, 0.4],
+          "more_weights": [0.5, 0.6, 0.7, 0.8],
+          "replace": true,
+          "named": "smile"
+        }
+      }
+    },
+    {
+      "id": 38,
+      "key": "kept-38",
+      "name": "Cat Material",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [3.5, 1.5, -6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "",
+          "variant": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "detail_levels": true
+        },
+        "Material": {
+          "base_color": [0.75, 0.75, 0.75, 0.75],
+          "metallic": 0.25,
+          "roughness": 0.75,
+          "emissive": [0.25, 0.25, 0.25, 0.75],
+          "emissive_strength": 1.5,
+          "normal_scale": 1.5,
+          "occlusion_strength": 0.5,
+          "alpha": 0.75,
+          "alpha_mode": "cutout",
+          "alpha_cutoff": 0.75,
+          "uv_scale": [1.5, 2],
+          "uv_offset": [0.5, 1],
+          "double_sided": true,
+          "unlit": true,
+          "base_color_texture": "assets/textures/dot.png",
+          "metallic_roughness_texture": "assets/textures/dot.png",
+          "normal_texture": "assets/textures/dot.png",
+          "occlusion_texture": "assets/textures/dot.png",
+          "emissive_texture": "assets/textures/dot.png",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.25, 0.47, 0.63, 0.71],
+          "toon_softness": [0.29, 0.29, 0.29, 0.29],
+          "shadow_tint": [0.3, 0.25, 0.45, 0.75],
+          "rim_width": 0.25,
+          "rim_color": [0.75, 0.75, 0.75, 0.75],
+          "specular_size": 0.25,
+          "specular_sharpness": 0.4,
+          "ramp_texture": "assets/textures/dot.png",
+          "shader": "assets/shaders/tint.wgsl",
+          "keep_base": true,
+          "ior": 2.25,
+          "specular": 0.5,
+          "specular_color": [0.75, 0.75, 0.75, 0.75],
+          "clearcoat": 0.25,
+          "clearcoat_roughness": 0.25,
+          "sheen_color": [0.25, 0.25, 0.25, 0.75],
+          "sheen_roughness": 0.45,
+          "anisotropy": 0.25,
+          "anisotropy_rotation": 0.25,
+          "iridescence": 0.25,
+          "iridescence_ior": 1.95,
+          "iridescence_thickness": 600,
+          "transmission": 0.25,
+          "thickness": 0.25,
+          "attenuation_distance": 0.25,
+          "attenuation_color": [0.75, 0.75, 0.75, 0.75],
+          "diffuse_transmission": 0.25,
+          "diffuse_transmission_color": [0.75, 0.75, 0.75, 0.75]
+        },
+        "Persist": {
+          "key": "kept-38",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 50,
+      "key": "kept-50",
+      "name": "Cat Tilemap",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [2, 2, -9],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Tilemap": {
+          "tileset": "assets/textures/dot.png",
+          "tile_size": [8, 8],
+          "columns": 2,
+          "width": 4,
+          "height": 2,
+          "cell_size": [0.5, 0.5],
+          "layer": 1,
+          "map": "assets/tiles.txt",
+          "filter": "linear",
+          "solid": "filled",
+          "solid_first": 1,
+          "solid_last": 2,
+          "solid_depth": 0.5,
+          "auto_tile": true,
+          "auto_base": 1,
+          "solid_layer": "tiles"
+        },
+        "Persist": {
+          "key": "kept-50",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 56,
+      "key": "kept-56",
+      "name": "Cat Crowd",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [14, 0, 10],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Persist": {
+          "key": "kept-56",
+          "active": true
+        },
+        "Crowd": {
+          "capacity": 64,
+          "spawn_at_start": 12,
+          "spawn_radius": 3,
+          "region_size": 32,
+          "cell_size": 2,
+          "tick_rate": 20,
+          "speed": 2,
+          "radius": 0.3,
+          "separation": 1.5,
+          "climb_density": 9,
+          "climb_height": 4.5,
+          "climb_speed": 2.25,
+          "max_slope": 1.5,
+          "health": 3,
+          "target_tag": "player",
+          "avoid_layers": "props",
+          "mesh": "sphere",
+          "material": "#cc6633",
+          "unit_height": 0.6,
+          "seed": 7,
+          "attack_damage": 1,
+          "attack_range": 0.8,
+          "attack_tags": "hero",
+          "followers": 2,
+          "impostor_distance": 40,
+          "model": "assets/models/skinned-animated.gltf",
+          "walk_clip": "Spin",
+          "idle_clip": "Spin",
+          "look": "model",
+          "lod_model": "assets/models/skinned-animated.gltf",
+          "lod_distance": 30,
+          "attack_clip": "Spin",
+          "climb_clip": "Spin"
+        }
+      }
+    },
+    {
+      "id": 58,
+      "key": "kept-58",
+      "name": "Fighter A",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-14.8, 0.5, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#ef476f",
+          "variant": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "detail_levels": true
+        },
+        "Persist": {
+          "key": "kept-58",
+          "active": true
+        },
+        "Fighter": {
+          "moveset": "assets/fighters/juniper.moves.json",
+          "player": 2,
+          "input_prefix": "p2_",
+          "turn_model": false,
+          "health": 600,
+          "meter": 0,
+          "combo": 0,
+          "action": "idle"
+        }
+      }
+    },
+    {
+      "id": 65,
+      "key": "kept-65",
+      "name": "Cat Timer",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Timer": {
+          "duration": 0.5,
+          "mode": "repeat",
+          "running": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        },
+        "Persist": {
+          "key": "kept-65",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 71,
+      "key": "kept-71",
+      "name": "Crate Spawner",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-3, 6, 2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Spawner": {
+          "prefab": null,
+          "prefab_path": "prefabs/crate.json",
+          "interval": 0.75,
+          "count": 0,
+          "max_alive": 6,
+          "lifetime": 0,
+          "area": [2, 0, 2],
+          "offset": [0, 0, 0],
+          "enabled": true,
+          "reactions": []
+        },
+        "Persist": {
+          "key": "kept-71",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 82,
+      "key": "kept-82",
+      "name": "Scripted",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 1, -3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#06d6a0",
+          "variant": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "detail_levels": true
+        },
+        "Tag": {
+          "value": "scripted"
+        },
+        "Script": {
+          "path": "scripts/changer.lua",
+          "enabled": true,
+          "runs_while_paused": false
+        },
+        "Persist": {
+          "key": "kept-82",
+          "active": true
+        },
+        "HitFlash": {
+          "color": [1, 1, 1, 1],
+          "strength": 1,
+          "decay": 6
+        }
+      }
+    },
+    {
+      "id": 84,
+      "key": "keeper",
+      "name": "Cat Transform",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1.5, 2.5, -3.5],
+          "rotation": [0.23171523, 0.31491596, 0.0062132487, 0.92037904],
+          "scale": [0.5, 0.75, 1.25]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "variant": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "detail_levels": true
+        },
+        "Script": {
+          "path": "scripts/keep.lua",
+          "enabled": true,
+          "runs_while_paused": false
+        },
+        "Persist": {
+          "key": "keeper",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 85,
+      "key": "kept-85",
+      "name": "Cat Variables",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Variables": {
+          "vars": [
+            {
+              "name": "museum",
+              "kind": "flag",
+              "number": 3,
+              "text": "hello",
+              "flag": true,
+              "description": "every field"
+            },
+            {
+              "name": "coins",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": ""
+            },
+            {
+              "name": "gems",
+              "kind": "number",
+              "number": 3,
+              "text": "",
+              "flag": false,
+              "description": ""
+            },
+            {
+              "name": "ticks",
+              "kind": "number",
+              "number": 3,
+              "text": "",
+              "flag": false,
+              "description": ""
+            }
+          ]
+        },
+        "Persist": {
+          "key": "kept-85",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 92,
+      "key": "kept-92",
+      "name": "Cat Bar",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-9, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Persist": {
+          "key": "kept-92",
+          "active": true
+        },
+        "Bar": {
+          "source": "{coins}",
+          "min": 10,
+          "max": 50,
+          "fill_color": "#e04040",
+          "color": "#203040",
+          "direction": "right_to_left",
+          "radius": 4,
+          "anchor": "top",
+          "pivot": "top",
+          "offset": [24.5, 25],
+          "size": [320.5, 25],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": false
+        }
+      }
+    }
+  ],
+  "script_states": {"82":{"n":3,"t":0},"84":{"bag":{"gems":3,"names":["key","lamp"]},"frames":90}},
+  "procgen": [
+    {
+      "entity": 51,
+      "edits": "{\"version\": 1, \"edits\": [\n  {\"op\": \"dig\", \"shape\": \"sphere\", \"at\": [0, 8, 0], \"radius\": 1}\n]}\n"
+    },
+    {
+      "entity": 52,
+      "edits": "{\"version\": 1, \"edits\": [\n  {\"op\": \"dig\", \"shape\": \"sphere\", \"at\": [0, 3, 0], \"radius\": 1}\n]}\n"
+    }
+  ],
+  "crowds": "WkdDUwEAAAABAAAAOAAAAImICD0dAAAAAAAAANADAABaR0NSAQAAAArvw2XPlwTeDAAAAAAAAAAAAAAAAAAAAB0AAAAAAAAAQAAAAAwAAAA0AAAAH6IPQbEBLUECfTZBqyE8QREST0E40QZBucQPQb5XNEHNYz5BKrcWQQCaNkEh7lJBn7SrPVMLJD5TCyQ+ch6PPVKFuj3LIrg9yyK4PXIejz1yHo89yyK4PXIejz3lSUg9gkP8QP59+0AUdf9AwlIIQcUxDEHE9RFBuH0OQUjjDUHSzBFBDGEaQRpIF0G3TyFBAGP7vwD4/L+g/fK/gFHxv8DJ979g4um/wNzpvwA49L8gbe+/4N/pv2Ab97/Abeq/AAAAAAAAAABBNuc/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgIvBvgAXnb5ALxq/wJMcv4CkAL9AcUG/AHVBv8CEF7+ARyG/wHNBv8B+E7+AjEW/wGJ7vz74fL98A3S/lYFzv6vJd7+4kWy/OJBsv3aBdL/ym3K/5pBsv+9Odb8S6mu/T4tBviYXHb5o1Zq+J/+dvnWkgL6+qcO+ALHDvlOyl75ebKO+sK3Dvutrkr79zMa+AABAQAAAQEAAAEBAAABAQAAAQEAAAEBAAABAQAAAQEAAAEBAAABAQAAAQEAAAEBA4p/RPjnu1T69W7c+TPTePmQD1T4Qowc/BWycPvYvAj8r77g+WGPFPqzuzj6YtdE+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAQAAoAEAAAABAACQAQAAEAEAAIABAABgAQAAMAEAACABAABAAQAAsAEAAFABAAAAAAAAAAAAAAAAAAPwAAAD4AAAA9AAAAPAAAADsAAAA6AAAAOQAAADgAAAA3AAAANgAAADUAAAA0AAAAMwAAADIAAAAxAAAAMAAAAC8AAAAuAAAALQAAACwAAAArAAAAKgAAACkAAAAoAAAAJwAAACYAAAAlAAAAJAAAACMAAAAiAAAAIQAAACAAAAAfAAAAHgAAAB0AAAAcAAAAGwAAABoAAAAZAAAAGAAAABcAAAAWAAAAFQAAABQAAAATAAAAEgAAABEAAAAQAAAADwAAAA4AAAANAAAADAAAAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEA"
+}

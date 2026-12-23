@@ -16,9 +16,12 @@ const serialization = @import("../scene/serialization.zig");
 const scene_set_mod = @import("../scene/scene_set.zig");
 const hot_reload_ops = @import("hot_reload_ops.zig");
 const editor_settings = @import("../project/editor_settings.zig");
+const behaviour = @import("../project/behaviour.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const join_ops = @import("join_ops.zig");
+const lost_pad_ops = @import("lost_pad_ops.zig");
+const player_ops = @import("player_ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const history_ops = @import("history_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
@@ -58,6 +61,9 @@ pub fn opSetPlayState(ctx: *anyopaque, state: api.PlayState) api.Error!void {
     switch (state) {
         .playing => {
             if (self.play_state == .stopped) {
+                // A recording whose play a scene load ended has no say in
+                // this one.
+                replay_watch.end(self);
                 try takeSnapshot(self);
                 beginPlayChanges(self);
                 beginRun(self);
@@ -95,6 +101,7 @@ pub fn opSetPlayState(ctx: *anyopaque, state: api.PlayState) api.Error!void {
             // `seq` is deliberately not reset: it is what tells a reader
             // the ring wrapped, and it stays monotonic for the session.
             harness_ops.resetHarness(self);
+            lost_pad_ops.runEnded(self);
             join_ops.runEnded(self);
             controller_ops.runEnded(self);
             replay_watch.end(self);
@@ -121,6 +128,11 @@ fn beginRun(self: *Session) void {
     // What was said before the run, such as a variable set while the game
     // was stopped, is where it starts and not something that happens in it.
     self.bus.clear();
+    const behaves = behaviour.of(self.project.manifest());
+    self.bus.hears_written = behaves.hear_script_variables;
+    self.window_has_scale = behaves.slow_motion_in_window;
+    // Whose own controls and options count.
+    player_ops.beginPlay(self);
     // A local match's seats: picked on the join screen, or dealt.
     join_ops.beginPlay(self);
 }
@@ -135,10 +147,29 @@ fn takeSnapshot(self: *Session) api.Error!void {
     dropSceneSetSnapshot(self);
     self.scene_set_snapshot = try scene_set_mod.capture(self.allocator, &self.scene_set, &self.world);
     if (self.scene_path) |path| self.snapshot_scene_path = try self.allocator.dupe(u8, path);
+    noteStartVariables(self);
 }
 
-/// Forget what Play kept of the loaded scenes and of the open scene's path.
+/// The game's variables as their scene has them, and the entity they are on.
+pub const StartVariables = struct { owner: world_mod.Entity, table: components.Variables };
+
+/// Keep the variables of the scene that has just come up, by Play or as a
+/// level: a save from before the game had one leaves it with this value
+/// (`save.Options.start`), whatever was played before the load. A table that
+/// is known stays as it was noted.
+pub fn noteStartVariables(self: *Session) void {
+    const owner = components.variables_mod.owner(&self.world) orelse {
+        self.start_variables = null;
+        return;
+    };
+    if (self.start_variables) |known| if (known.owner == owner) return;
+    self.start_variables = .{ .owner = owner, .table = self.world.getComponent(owner, components.Variables).?.* };
+}
+
+/// Forget what Play kept of the loaded scenes, of the open scene's path and of
+/// the variables.
 pub fn dropSceneSetSnapshot(self: *Session) void {
+    self.start_variables = null;
     if (self.scene_set_snapshot) |*captured| captured.deinit(self.allocator);
     self.scene_set_snapshot = null;
     if (self.snapshot_scene_path) |path| self.allocator.free(path);

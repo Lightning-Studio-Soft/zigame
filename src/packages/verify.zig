@@ -156,7 +156,8 @@ fn inspectOne(scratch: Allocator, io: std.Io, root: []const u8, name: []const u8
             },
             .refused => |problem| {
                 package.state = .invalid;
-                package.problem = try std.fmt.allocPrint(scratch, "packages/{s}/{s}", .{ name, problem.words() });
+                var words: [package_json.max_words]u8 = undefined;
+                package.problem = try std.fmt.allocPrint(scratch, "packages/{s}/{s}", .{ name, package_json.whyNot(problem, scratch, text, &words) });
             },
         }
     } else {
