@@ -12,6 +12,7 @@ const feature_door = @import("feature_door.zig");
 const ui_lint = @import("ui_lint.zig");
 const tour = @import("tour.zig");
 const tour_steps = @import("tour_steps.zig");
+const title_bar = @import("title_bar.zig");
 const chat_pane = @import("chat_pane.zig");
 const ui_dump = @import("ui_dump.zig");
 const harness_mod = @import("pane_test_harness.zig");
@@ -422,7 +423,10 @@ test "features_sheet: a closed row says one sentence" {
 test "features_sheet: looks like its recorded picture" {
     // The game of a run for pictures shows through the sheet's glass.
     if (wantsPictures()) return error.SkipZigTest;
-    const editor = try openSheet(1280, 720, 1.75);
+    // The sheet is as tall as the room under the title bar, which is taller on a
+    // Mac: the window is too, so that one picture stands for every system.
+    const room = 684;
+    const editor = try openSheet(1280, room + title_bar.height, 1.75);
     defer editor.destroy();
     editor.harness.drawn = true;
     editor.scene.preview.features_sheet.reach(features.find("tripo").?);
