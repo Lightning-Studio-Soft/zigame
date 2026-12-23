@@ -165,39 +165,38 @@ pub const all = [_]Recipe{
         .budget = 6 * 1024,
         .intro =
         \\For a first idea ("a fox collecting mushrooms in a forest"): a playable first version
-        \\in two or three minutes, shown, then ONE question. The person sees the game before they
-        \\answer anything, so do not ask first — unless the idea is too vague to start; then one
+        \\in two or three minutes, shown, then ONE question. The person watches the preview all
+        \\along, so do not ask first — unless the idea is too vague to start; then one
         \\`ask_person` card with one question.
         \\
-        \\1. **Only the engine's own pieces.** No web search, downloads, shell, Python or Blender
-        \\   scripts: those ask. `list_entities` shows what the template has: retune its player,
-        \\   camera, ground, walls, pickups and counter with `set_component` (a `Transform` moves
-        \\   one, a `MeshRenderer` recolours it); `destroy` a piece the idea has no use for (an
-        \\   enemy, a finish). `spawn` the rest from primitives (`cube`, `sphere`, `cylinder`,
-        \\   `cone`, `plane`) in a preset or `#rrggbb` colour, a copy each:
-        \\   several `spawn` calls in one message. Project edits (`destroy`, `rename`,
-        \\   `transform`, `place`, `make_prefab`, `save_scene`) raise no card: Undo takes them
-        \\   back. The look (`set_art_style`, `set_environment`) waits for the full pass.
-        \\2. **The loop, in one go**: the player (`PlayerController`, `CharacterBody`, a `Tag` the
+        \\1. **Something to look at in your first answer**, once `list_entities` has said what is
+        \\   there: the sky and the light (`set_environment`) and one `place` with a row for the
+        \\   ground, the player and each thing around them. From then on a thing goes into the
+        \\   scene the moment it exists, never all of it at the end.
+        \\2. **Only the engine's own pieces.** No web search, downloads, shell, Python or Blender
+        \\   scripts: those ask. Retune the template's own (camera, ground, walls, pickups) with
+        \\   `set_component`; `destroy` a piece the idea has no use for. The rest is primitives
+        \\   (`cube`, `sphere`, `cylinder`, `cone`, `plane`) in a preset or `#rrggbb` colour.
+        \\   Project edits (`destroy`, `rename`, `transform`, `place`, `make_prefab`,
+        \\   `save_scene`) raise no card: Undo takes them back. The style (`set_art_style`)
+        \\   waits for the full pass.
+        \\3. **The loop, in one go**: the player (`PlayerController`, `CharacterBody`, a `Tag` the
         \\   pickups name), pickups (`Collectible` with a `variable` and a `sound`), a count on
         \\   screen (`Variables`, a `Label` showing `{mushrooms}`), a camera that follows
         \\   (`FollowCamera`); `make_sound` for the pickup, `make_music` for a loop.
-        \\3. **Check it**: one `play_look` plays, presses and pictures it: read what happened, look
+        \\4. **Check it**: one `play_look` plays, presses and pictures it: read what happened, look
         \\   at the pictures; `check`; `checkpoint`.
-        \\4. **Show it** in three lines: what it is, the keys, what is a stand-in.
-        \\5. **Then ONE `ask_person` card, "What next?"**: the full art and asset pass first and
+        \\5. **Show it** in three lines: what it is, the keys, what is a stand-in.
+        \\6. **Then ONE `ask_person` card, "What next?"**: the full art and asset pass first and
         \\   recommended (the recipe **real_game**: its questions, then real
         \\   models, sky and sound), more gameplay, or their own direction (Other). End the turn
         \\   there.
         ,
-        .tools = &.{ "list_entities", "spawn", "make_sound", "make_music", "play_look", "ask_person" },
+        .tools = &.{ "list_entities", "place", "spawn", "make_sound", "make_music", "play_look", "ask_person" },
         .example = &.{
-            .{ .tool = "spawn", .args = "{\"name\":\"Ground\",\"components\":{\"Transform\":{\"scale\":[2,1,2]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"#4a7a3a\"},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"box\",\"size\":[10,0.5,10],\"offset\":[0,-0.5,0]}}}", .note = "a forest floor: id 2" },
-            .{ .tool = "spawn", .args = "{\"name\":\"Fox\",\"components\":{\"Transform\":{\"position\":[0,0.45,0],\"scale\":[0.6,0.9,0.6]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"orange\"},\"Tag\":{\"value\":\"player\"},\"CharacterBody\":{\"radius\":0.3,\"height\":0.9},\"PlayerController\":{\"preset\":\"top_down\",\"speed\":5}}}", .note = "the player: id 3" },
-            .{ .tool = "spawn", .args = "{\"name\":\"Tree\",\"components\":{\"Transform\":{\"position\":[-3,1,-2],\"scale\":[1,2,1]},\"MeshRenderer\":{\"mesh\":\"cone\",\"material\":\"green\"},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"box\",\"size\":[0.5,1,0.5]}}}", .note = "a few of these" },
+            .{ .tool = "place", .args = "{\"entities\":[{\"name\":\"Ground\",\"scale\":[2,1,2],\"components\":{\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"#4a7a3a\"},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"box\",\"size\":[10,0.5,10],\"offset\":[0,-0.5,0]}}},{\"name\":\"Fox\",\"position\":[0,0.45,0],\"scale\":[0.6,0.9,0.6],\"components\":{\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"orange\"},\"Tag\":{\"value\":\"player\"},\"CharacterBody\":{\"radius\":0.3,\"height\":0.9},\"PlayerController\":{\"preset\":\"top_down\",\"speed\":5}}},{\"name\":\"Tree\",\"position\":[-3,1,-2],\"scale\":[1,2,1],\"components\":{\"MeshRenderer\":{\"mesh\":\"cone\",\"material\":\"green\"},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"box\",\"size\":[0.5,1,0.5]}}},{\"name\":\"Mushroom\",\"position\":[2.5,0.3,0],\"scale\":[0.4,0.4,0.4],\"components\":{\"MeshRenderer\":{\"mesh\":\"sphere\",\"material\":\"red\"},\"Collectible\":{\"variable\":\"mushrooms\",\"sound\":\"assets/sounds/pickup.wav\"}}},{\"name\":\"Game\",\"components\":{\"Variables\":{\"vars\":[{\"name\":\"mushrooms\",\"kind\":\"number\",\"number\":0}]},\"Label\":{\"text\":\"Mushrooms: {mushrooms}\",\"size\":32,\"offset\":[24,24]}}}]}", .note = "ids 2 to 6; more trees and mushrooms, a row each" },
+            .{ .tool = "set_environment", .args = "{\"preset\":\"sunset\"}", .note = "in the same message" },
             .{ .tool = "make_sound", .args = "{\"preset\":\"pickup\"}", .note = "assets/sounds/pickup.wav" },
-            .{ .tool = "spawn", .args = "{\"name\":\"Mushroom\",\"components\":{\"Transform\":{\"position\":[2.5,0.3,0],\"scale\":[0.4,0.4,0.4]},\"MeshRenderer\":{\"mesh\":\"sphere\",\"material\":\"red\"},\"Collectible\":{\"variable\":\"mushrooms\",\"sound\":\"assets/sounds/pickup.wav\"}}}", .note = "a few of these too" },
-            .{ .tool = "spawn", .args = "{\"name\":\"Game\",\"components\":{\"Variables\":{\"vars\":[{\"name\":\"mushrooms\",\"kind\":\"number\",\"number\":0}]},\"Label\":{\"text\":\"Mushrooms: {mushrooms}\",\"size\":32,\"offset\":[24,24]}}}", .note = "the count on screen" },
             .{ .tool = "make_music", .args = "{\"mood\":\"playful\",\"bars\":8}", .note = "assets/music/playful.wav" },
             .{ .tool = "spawn", .args = "{\"name\":\"Music\",\"components\":{\"Music\":{\"track\":\"assets/music/playful.wav\",\"volume\":0.5}}}" },
             .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"Transform\",\"fields\":{\"position\":[0,10,6],\"rotation\":[-0.5,0,0,0.8660254]}}", .note = "the camera, looking down" },
@@ -233,7 +232,8 @@ pub const all = [_]Recipe{
         \\The person directs the build; the bar is a game a player would choose, set beside shipped
         \\games in its genre — never a scene that renders. Build in passes, **in the plan's order**;
         \\each ends playable, with a `checkpoint`, so a turn that stops early still leaves a game.
-        \\No sound, screens or level before the look is approved.
+        \\No sound, screens or level before the look is approved. A thing goes into the scene the
+        \\moment it exists: they watch.
         \\
         \\1. **Ask** first, before reading the project, with `ask_person`: four questions a card,
         \\   the one you recommend first, on what the description left open that changes the
@@ -245,11 +245,12 @@ pub const all = [_]Recipe{
         \\2. **Design**, in `DESIGN.md`: their answers under "Decisions" (theirs to edit), the core
         \\   loop, what makes it fun, how it is won and lost; an art direction — 4–6 colours, 2–3
         \\   real games as references; these passes as the plan. Show the plan and ask to start.
-        \\3. **Look**, before any layout: the hero (the player character) and ONE piece of the world
-        \\   (a platform, a tree, a house) in their style (`set_art_style` first: what follows wears
-        \\   it) and from their source — made (the Art recipe), from the kit, or both. Look at them:
-        \\   `blender_render` with `views` three_quarter and turntable, or a `screenshot` in the
-        \\   engine. Judge them beside your references, show them, and `ask_person` "Is this the
+        \\3. **Look**, before any layout: at once the style (`set_art_style`: what follows wears
+        \\   it), a sky and light (`set_environment`) and a ground; then the hero (the player
+        \\   character) and ONE piece of the world (a platform, a tree, a house) from their source —
+        \\   made (the Art recipe: a stage's `spawn`), from the kit, or both. Look at them:
+        \\   `blender_render` with `views` three_quarter and turntable, or a `screenshot`.
+        \\   Judge them beside your references, show them, and `ask_person` "Is this the
         \\   look?" Change them until the answer is yes.
         \\4. **Greybox** the play space only after that yes: the approved pieces where they exist,
         \\   primitives elsewhere, many at once with `place` (a `group` a kind; placing it again
@@ -274,7 +275,7 @@ pub const all = [_]Recipe{
             \\9. **The loop**: menus, levels, progress (the finished-game recipe); keys and pad.
             \\
             \\**After every pass**: pictures from the player's view (`play_look`), what changed and what
-            \\is next, then `ask_person` whether to go on; they may redirect at any pass.
+            \\is next, then `ask_person` whether to go on.
             \\
             \\**Side by side**: after the yes to the look, `checkpoint`, tell the person what runs where,
             \\and start a lane at once for each: the layout (4); scenery and props (5: models, prefabs);
@@ -290,16 +291,17 @@ pub const all = [_]Recipe{
         // them, the question), then the light, the score and the feel.
         .example = &.{
             .{ .tool = "set_art_style", .args = "{\"style\":\"anime\"}", .note = "Look: the style they picked; what follows wears it" },
+            .{ .tool = "set_environment", .args = "{\"preset\":\"sunset\"}", .note = "light and sky first" },
             .{ .tool = "import_assets", .args = "{\"paths\":[\"" ++ download_placeholder ++ "/fox.glb\",\"" ++ download_placeholder ++ "/island.glb\",\"" ++ download_placeholder ++ "/sunset_puresky_2k.hdr\",\"" ++ download_placeholder ++ "/hurt.wav\",\"" ++ download_placeholder ++ "/theme.ogg\"],\"license\":\"CC0\",\"source\":\"Kenney\"}", .note = download_placeholder ++ ": the kit on disk, in one call" },
-            .{ .tool = "spawn", .args = "{\"name\":\"Player\",\"components\":{\"Transform\":{\"position\":[0,0.5,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/fox.glb\"},\"HitFlash\":{}}}", .note = "the hero: id 2" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Player\",\"components\":{\"Transform\":{\"position\":[0,0.5,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/fox.glb\"},\"HitFlash\":{}}}", .note = "the hero: id 3" },
             .{ .tool = "spawn", .args = "{\"name\":\"Island\",\"components\":{\"Transform\":{\"position\":[0,-1,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/island.glb\"}}}", .note = "one piece of the world" },
             .{ .tool = "screenshot", .note = "the hero on the piece, in the look", .runs = false },
             .{ .tool = "ask_person", .args = "{\"questions\":[{\"question\":\"Is this the look?\",\"header\":\"Look\",\"options\":[{\"label\":\"Yes, lay out the level\",\"description\":\"Build on these pieces\",\"recommended\":true},{\"label\":\"Change it\",\"description\":\"Say what to change\"}]}]}", .note = "nothing more is built before a yes", .runs = false },
-            .{ .tool = "set_environment", .args = "{\"preset\":\"sunset\",\"environment\":{\"sky\":\"hdri\",\"hdri\":\"assets/skies/sunset_puresky_2k.hdr\",\"fog\":\"linear\",\"fog_start\":30,\"fog_end\":120}}", .note = "Light: a low warm sun, haze for depth" },
+            .{ .tool = "set_environment", .args = "{\"environment\":{\"sky\":\"hdri\",\"hdri\":\"assets/skies/sunset_puresky_2k.hdr\",\"fog\":\"linear\",\"fog_start\":30,\"fog_end\":120}}", .note = "Light: a low warm sun, haze for depth" },
             .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"PostProcess\",\"fields\":{\"bloom\":0.15,\"vignette\":0.2,\"fxaa\":true}}" },
             .{ .tool = "spawn", .args = "{\"name\":\"Music\",\"components\":{\"Music\":{\"track\":\"assets/sounds/theme.ogg\",\"volume\":0.6,\"fade_in\":2}}}", .note = "Score" },
-            .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"Health\",\"fields\":{\"reactions\":[{\"on\":\"hit\",\"do\":\"set_field\",\"target\":\"HitFlash.strength\",\"value\":\"1\"},{\"on\":\"hit\",\"do\":\"play_sound\",\"target\":\"assets/sounds/hurt.wav\"}]}}", .note = "Feel: a hit flashes and sounds" },
-            .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"FollowCamera\",\"fields\":{\"target\":2,\"damping\":6,\"look_ahead\":1.5}}" },
+            .{ .tool = "set_component", .args = "{\"entity\":3,\"component\":\"Health\",\"fields\":{\"reactions\":[{\"on\":\"hit\",\"do\":\"set_field\",\"target\":\"HitFlash.strength\",\"value\":\"1\"},{\"on\":\"hit\",\"do\":\"play_sound\",\"target\":\"assets/sounds/hurt.wav\"}]}}", .note = "Feel: a hit flashes and sounds" },
+            .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"FollowCamera\",\"fields\":{\"target\":3,\"damping\":6,\"look_ahead\":1.5}}" },
         },
         .verify = &.{
             .{ .tool = "play_look", .args = "{\"moments\":[{\"name\":\"the start\",\"frames\":30,\"perf\":true},{\"name\":\"running\",\"input\":\"right:hold\",\"frames\":60}]}", .note = "judge both pictures against the bar" },
@@ -405,7 +407,8 @@ pub const all = [_]Recipe{
         \\a spawner, a moving platform. Add one with `set_component` (or in
         \\`spawn`'s `components`) and tune its fields; what happens NEXT is its `reactions`
         \\table. Script only what the rows cannot say (`zigame.on` hears the same events). Many
-        \\entities or a formula (a row of coins, every enemy twice as fast): one `run_lua` chunk.
+        \\entities or a formula (a row of coins, every enemy twice as fast): one `run_lua` chunk
+        \\(rows are lists of tables; a failed chunk changes nothing).
         \\A `CharacterBody` rides a `Mover` platform (kinematic `RigidBody` + `Collider`) by
         \\itself: never add its motion in a script.
         ,
@@ -418,6 +421,7 @@ pub const all = [_]Recipe{
             .{ .tool = "spawn", .args = "{\"name\":\"Banner\",\"components\":{\"Label\":{\"text\":\"\",\"size\":48,\"anchor\":\"top\"}}}", .note = "where show_text writes" },
             .{ .tool = "spawn", .args = "{\"name\":\"Goal\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"Trigger\":{\"size\":[1,1,1],\"once\":true,\"reactions\":[{\"on\":\"enter\",\"do\":\"add_to_variable\",\"target\":\"score\",\"value\":\"10\"},{\"on\":\"enter\",\"do\":\"show_text\",\"target\":\"Banner\",\"value\":\"Goal!\"}]}}}" },
             .{ .tool = "spawn", .args = "{\"name\":\"Ball\",\"components\":{\"Transform\":{\"position\":[0,3,0]},\"MeshRenderer\":{\"mesh\":\"sphere\",\"material\":\"red\"},\"RigidBody\":{},\"Collider\":{\"shape\":\"sphere\"}}}", .note = "something to fall through it" },
+            .{ .tool = "run_lua", .args = "{\"code\":\"for i = 1, 3 do local e = zigame.world.spawn('Ring ' .. i) e:add('Transform', {position = {i * 3, 1, 0}}) e:add('Trigger', {once = true, reactions = { {on = 'enter', ['do'] = 'add_to_variable', target = 'score', value = '1'} }}) end\"}", .note = "three more, each with its row" },
         },
         .verify = &.{
             .{ .tool = "play_look", .args = "{\"moments\":[{\"until\":\"score\",\"read\":\"vars.score\"}],\"end\":\"paused\"}", .note = "played to the frame the score changes, and pictured there" },
@@ -889,10 +893,12 @@ pub const all = [_]Recipe{
         \\{"export": false} (only rendered). `blender_stage` runs a shipped stage, no approval:
         \\creature (fox, cat, kit, a biped; face, ears, tail, idle/run/jump), rock, island, tree,
         \\bush, crystal, lantern, lods. Ask `blender_stages` what one takes before you guess: a
-        \\key it does not take is refused. Each answers triangles, smoothness and silhouette.
-        \\Your own Python is `blender_run`: it asks, and is kept as art/scripts/. JUDGE before you
-        \\show it: the three
-        \\checks green (a prop passes rig and animation as static), then LOOK at `blender_render`
+        \\key it does not take is refused. **Every model in ONE message**: each call answers at once
+        \\and they are made side by side. `spawn` says where it stands (a list of rows for copies):
+        \\it is in the scene from then on, a plain box until it is made, so the person sees the
+        \\scene fill. A later answer says what each came to: triangles, size, clips.
+        \\Your own Python is `blender_run`: it asks, and is kept as art/scripts/. JUDGE each: the
+        \\three checks green (a prop passes rig and animation as static), then LOOK at `blender_render`
         \\three_quarter and front and at the exported file (`render_asset`; `left` is the model's
         \\own left): a silhouette that reads, no facets or ripples, the face reads, clean colour
         \\borders. Short of that, change the params and build again. If `blender_status` finds no
@@ -907,17 +913,17 @@ pub const all = [_]Recipe{
         .example = &.{
             .{ .tool = "blender_status", .note = "found? its version" },
             .{ .tool = "blender_stages", .args = "{\"stage\":\"creature\"}", .note = "what it takes: types, defaults, a line each" },
-            .{ .tool = "blender_stage", .args = "{\"file\":\"art/fox.blend\",\"stage\":\"creature\",\"params\":{\"preset\":\"fox\",\"name\":\"Fox\",\"palette\":{\"scarf\":\"#2fa3dd\"}}}", .note = "triangles, face, ears, clips, silhouette", .runs = false },
+            .{ .tool = "blender_stage", .args = "{\"file\":\"art/fox.blend\",\"stage\":\"creature\",\"params\":{\"preset\":\"fox\",\"name\":\"Fox\",\"palette\":{\"scarf\":\"#2fa3dd\"}},\"spawn\":{\"position\":[0,0,0]}}", .note = "in the scene at once, in its idle once it is made", .runs = false },
+            .{ .tool = "blender_stage", .args = "{\"file\":\"art/pine.blend\",\"stage\":\"tree\",\"params\":{\"kind\":\"pine\"},\"spawn\":[{\"position\":[-3,0,-2]},{\"position\":[3,0,-3]}]}", .note = "in the same message: two of it", .runs = false },
             .{ .tool = "art_check_mesh", .args = "{\"file\":\"art/fox.blend\",\"triangle_budget\":12000}", .note = "manifold, no flips or scraps, its declared pieces, symmetric", .runs = false },
             .{ .tool = "art_check_rig", .args = "{\"file\":\"art/fox.blend\"}", .note = "4 influences; every bone bent: no folds or leaks", .runs = false },
             .{ .tool = "art_check_animation", .args = "{\"file\":\"art/fox.blend\"}", .note = "idle, run, jump: loop seams", .runs = false },
-            .{ .tool = "blender_stage", .args = "{\"file\":\"art/island.blend\",\"stage\":\"lods\",\"params\":{\"view\":{\"distance\":2,\"fov\":60,\"height\":1080},\"levels\":[1,4]}}", .note = "levels of detail by on-screen error; set_component its `apply`", .runs = false },
+            .{ .tool = "blender_stage", .args = "{\"file\":\"art/island.blend\",\"stage\":\"lods\",\"params\":{\"view\":{\"distance\":2,\"fov\":60,\"height\":1080},\"levels\":[1,4]}}", .note = "levels of detail by on-screen error, answered when made; set_component its `apply`", .runs = false },
             .{ .tool = "blender_export", .args = "{\"file\":\"art/fox.blend\"}", .note = "skin and clips, read back", .runs = false },
         },
         .verify = &.{
             .{ .tool = "blender_render", .args = "{\"file\":\"art/fox.blend\",\"views\":[\"three_quarter\",\"front\"]}", .runs = false },
-            .{ .tool = "spawn", .args = "{\"name\":\"Fox\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/fox.glb\"},\"Animator\":{\"clip\":\"idle\"}}}", .note = "in the scene, playing its idle" },
-            .{ .tool = "screenshot", .runs = false },
+            .{ .tool = "screenshot", .note = "in the scene, playing its idle", .runs = false },
             .{ .tool = "check", .note = "the model and its clips" },
         },
     },

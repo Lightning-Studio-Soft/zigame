@@ -86,7 +86,8 @@ src/
 │                       (zigame's add-on written into Blender's user scripts), scripts.zig + scripts/ (the embedded Python: the shared lib,
 │                       the headless runner, the add-on with its loopback socket, the three checks, the pipeline stages), bridge.zig (a job
 │                       folder run headless with --disable-autoexec, or in the connected window), report.zig (the JSON between the markers),
-│                       art.zig (art/*.blend -> assets/ twins). The ops are ops/blender_ops.zig + art_ops.zig; the card editor/blender_card.zig
+│                       art.zig (art/*.blend -> assets/ twins). The ops are ops/blender_ops.zig + art_ops.zig; the jobs side by side
+│                       ops/blender_background.zig (blender_wait.zig: which call waits for which); the cards editor/blender_card.zig + blender_jobs_card.zig
 ├── physics/            PhysicsWorld over Jolt (vendor/zphysics) + the Box2D seam; RigidBody/Collider live in components/; docs/PHYSICS.md.
 │                       Joint (jolt_joints/box2d_joints), Buoyancy (water.zig), Vehicle (jolt_vehicles/box2d_vehicles),
 │                       ragdoll.zig (a humanoid of jointed primitives), all in BOTH engines; jolt_glue.zig declares zigame's own

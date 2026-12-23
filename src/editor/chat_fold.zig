@@ -279,6 +279,8 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             try self.closeStream();
             // A turn the fresh session was sent again is still running.
             const resent = agent.resume_fallback and agent.resent_turns;
+            // Nobody is left to use what Blender makes for it.
+            if (!resent) _ = self.session.blender_jobs.stop(self.session);
             self.busy = self.busy and resent;
             self.plan_turn = self.plan_turn and resent;
             self.announced = false;

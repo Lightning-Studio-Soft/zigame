@@ -25,6 +25,7 @@ const harness_ops = @import("harness_ops.zig");
 const script_ops = @import("script_ops.zig");
 const log_buffer = @import("log_buffer.zig");
 const prefab_mod = @import("../scene/prefab.zig");
+const usage = @import("../assets/usage.zig");
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -316,6 +317,29 @@ pub fn sceneSavesWholeWorld(self: *const Session) bool {
         if (self.scene_set_snapshot) |*captured| return captured.set.count == 0 or captured.set.baseIsIdentity();
     }
     return scene_ops.savesWholeWorld(self);
+}
+
+/// **The scenes that are open, as a save would write them now**, for whoever
+/// asks what uses a file of the project (`assets/usage.zig`): what is in all of
+/// them under the first one's path, and nothing more under the others'. With
+/// `saved_too` what their files say counts besides, for a deletion that nothing
+/// brings back. None when nothing was opened: the files are all there is.
+pub fn openScenes(self: *Session, arena: Allocator, saved_too: bool) api.Error![]const usage.Open {
+    const loaded = self.scene_set.slice();
+    if (loaded.len == 0 and self.scene_path == null and self.world.entityCount() == 0) return &.{};
+    var scene_world: World = undefined;
+    const world = try sceneWorld(self, &scene_world);
+    defer if (world != &self.world) scene_world.deinit();
+    var notes = prefab_mod.Notes.init(self.allocator);
+    defer notes.deinit();
+    const first = if (loaded.len > 0) loaded[0].getPath() else self.scene_path orelse "";
+    const path = if (self.play_state == .stopped) first else self.snapshot_scene_path orelse first;
+    const open = try arena.alloc(usage.Open, @max(loaded.len, 1));
+    open[0] = .{ .path = try arena.dupe(u8, path), .text = try prefab_mod.writeDocument(arena, &self.prefabs, world, &notes), .saved_too = saved_too };
+    if (loaded.len > 1) for (loaded[1..], open[1..]) |*scene, *slot| {
+        slot.* = .{ .path = try arena.dupe(u8, scene.getPath()), .text = "", .saved_too = saved_too };
+    };
+    return open;
 }
 
 /// The whole live world as one scene document, prefab instances collapsed

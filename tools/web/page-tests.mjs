@@ -32,7 +32,7 @@ import {
   connectAudio, audioProcessorName, audioLeadSeconds, anyButtonDown,
 } from "../../web/zigame.js";
 import { createWebGpuBridge, layoutHash } from "../../web/zigame-webgpu.js";
-import { loadFaces, builtinFaces, paintUi } from "../../web/zigame-ui.js";
+import { loadFaces, builtinFaces, labelCorner, paintUi } from "../../web/zigame-ui.js";
 import { structs as layoutStructs, constants as layoutConstants } from "../../web/wgpu-layout.js";
 // Looked up by name, so a runtime that lacks one fails its own test, not every test's import.
 import * as pageRuntime from "../../web/zigame.js";
@@ -970,6 +970,23 @@ await test("files: a project served loose is fetched through its files.json list
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+// ---- where a HUD label's line goes -------------------------------------------------------------------
+await test("labels: a line that keeps itself inside slides in from every edge, its outline too, as the native overlay's does", () => {
+  // The cases of src/gpu/hud_tests.zig (an outline of 3 reaches 5 pixels past the words).
+  const place = (x, y, keep, width = 200) => labelCorner({ x, y, align_x: 0.5, align_y: 1, outline: 3, shadow: 0, keep_inside: keep }, width, 40, { width: 1280, height: 720 });
+  for (const [x, y, off, on] of [
+    [640, 360, [540, 320], [540, 320]],
+    [0, 360, [-100, 320], [5, 320]],
+    [1280, 360, [1180, 320], [1075, 320]],
+    [640, 0, [540, -40], [540, 5]],
+    [640, 720, [540, 680], [540, 675]],
+  ]) {
+    assert.deepEqual(place(x, y, false), off);
+    assert.deepEqual(place(x, y, true), on);
+  }
+  assert.deepEqual(place(640, 720, true, 2000), [5, 675]);
 });
 
 // ---- the faces the screens are painted with ----------------------------------------------------------

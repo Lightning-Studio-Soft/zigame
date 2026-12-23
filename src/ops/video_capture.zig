@@ -17,6 +17,7 @@ const ops_mod = @import("ops.zig");
 const capture_ops = @import("capture_ops.zig");
 const avi = @import("../video/avi.zig");
 const jpeg_encode = @import("../image/jpeg_encode.zig");
+const child_run = @import("../util/child_run.zig");
 const program_path = @import("../util/program_path.zig");
 const log = @import("../util/log.zig").scoped(.capture);
 
@@ -219,7 +220,7 @@ fn convert(session: *Session, arena: Allocator, ffmpeg: []const u8, from: []cons
     };
     var environ = program_path.childEnviron(arena) catch null;
     const cwd = std.Io.Dir.cwd();
-    const ran = std.process.run(arena, session.io, .{
+    const ran = child_run.runUnheld(arena, session.io, .{
         .argv = &argv,
         .environ_map = if (environ) |*map| map else null,
         .create_no_window = true,

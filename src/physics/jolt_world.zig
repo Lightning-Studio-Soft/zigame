@@ -26,6 +26,7 @@ const jolt_glue = @import("jolt_glue.zig");
 const jolt_height_field = @import("jolt_height_field.zig");
 const jolt_joints = @import("jolt_joints.zig");
 const jolt_ragdolls = @import("jolt_ragdolls.zig");
+const jolt_trial = @import("jolt_trial.zig");
 const water_mod = @import("water.zig");
 const jolt_vehicles = @import("jolt_vehicles.zig");
 const state_mod = @import("state.zig");
@@ -612,7 +613,7 @@ const BodyShapeSignature = struct {
 };
 
 /// One streamed chunk's static body (`setStaticMesh`).
-const StaticMeshRecord = struct {
+pub const StaticMeshRecord = struct {
     id: zphy.BodyId,
     body: *zphy.Body,
     shape: *zphy.Shape,
@@ -640,6 +641,10 @@ pub const BodyRecord = struct {
     /// which is also what `parentOrigin` answers, so an unparented body never
     /// trips the check.
     parent_origin: math.Vec = math.vec3_zero,
+    /// The world's `write_revision` when a piece of a broken thing got its
+    /// body between two syncs (`jolt_trial.exchange`); 0 for one `sync` made.
+    /// The entity was born after the last `sync`, but this body is its own.
+    made_at: u64 = 0,
     /// Marks bodies still present in the ECS during a `sync` sweep.
     seen: bool = false,
 };
@@ -873,6 +878,9 @@ pub const JoltWorld = struct {
     /// (`jolt_ragdolls.zig`, docs/PHYSICS.md -> "Active ragdolls").
     ragdolls: std.AutoHashMapUnmanaged(Entity, jolt_ragdolls.Record) = .empty,
     grabs: std.AutoHashMapUnmanaged(Entity, jolt_ragdolls.GrabRecord) = .empty,
+    /// Set while a chunk of the agent's runs that may be taken back: the
+    /// bodies it made and the ones it took away (`jolt_trial.zig`).
+    trial: ?jolt_trial.Trial = null,
 
     /// What a body id resolves to.
     pub const BodyRef = struct { entity: Entity, body: *zphy.Body, is_trigger: bool = false };
@@ -1084,6 +1092,7 @@ pub const JoltWorld = struct {
     /// Take every constraint, body and character out of the system and drop
     /// the queued events: what both `reset` and `destroy` start with.
     fn dropEverything(self: *JoltWorld) void {
+        jolt_trial.keep(self);
         // Constraints hold raw body pointers: they go first.
         jolt_ragdolls.dropAll(self);
         jolt_joints.dropAll(self);
@@ -1106,7 +1115,15 @@ pub const JoltWorld = struct {
         self.broad_phase_ready = false;
     }
 
-    fn destroyBody(self: *JoltWorld, record: *BodyRecord) void {
+    /// Whether there is no place for one more body. Jolt's own count: the ground,
+    /// the characters' and what a trial has set aside have places too, and asked
+    /// for one more than there are, a Debug build of it stops the program.
+    fn isFull(self: *const JoltWorld) bool {
+        return self.system.getNumBodies() >= max_bodies;
+    }
+
+    /// Destroy a body that is in no table any more, or is about to leave it.
+    pub fn destroyBody(self: *JoltWorld, record: *BodyRecord) void {
         const body_interface = self.system.getBodyInterfaceMut();
         if (body_interface.isAdded(record.id)) body_interface.removeBody(record.id);
         body_interface.destroyBody(record.id);
@@ -1122,6 +1139,7 @@ pub const JoltWorld = struct {
     pub fn setStaticMesh(self: *JoltWorld, key: u64, entity: Entity, positions: []const [3]f32, indices: []const u32, position: [3]f32, rotation: [4]f32) !void {
         if (positions.len < 3 or indices.len < 3) return error.EmptyMesh;
         if (self.bodies.count() + self.static_meshes.count() >= max_bodies) return error.TooManyBodies;
+        try jolt_trial.reserve(self, 2);
         self.removeStaticMesh(key);
         try self.static_meshes.ensureUnusedCapacity(self.allocator, 1);
         try self.body_to_entity.ensureUnusedCapacity(self.allocator, 1);
@@ -1132,6 +1150,9 @@ pub const JoltWorld = struct {
         const shape = try settings.asShapeSettings().createShape();
         errdefer shape.release();
 
+        const is_noted = jolt_trial.makeAgain(self, key);
+        if (!is_noted) jolt_trial.makeRoom(self, 1);
+        if (self.isFull()) return error.TooManyBodies;
         const body_interface = self.system.getBodyInterfaceMut();
         const body = try body_interface.createBody(.{
             .position = .{ position[0], position[1], position[2], 1 },
@@ -1145,15 +1166,15 @@ pub const JoltWorld = struct {
         body_interface.addBody(body_id, .dont_activate);
         self.static_meshes.putAssumeCapacity(key, .{ .id = body_id, .body = body, .shape = shape });
         self.body_to_entity.putAssumeCapacity(@backingInt(body_id), .{ .entity = entity, .body = body });
+        if (!is_noted) jolt_trial.noteGround(self, key);
         self.broad_phase_ready = false;
     }
 
     /// Drop the static mesh body `key`, if there is one.
     pub fn removeStaticMesh(self: *JoltWorld, key: u64) void {
-        const record = self.static_meshes.getPtr(key) orelse return;
-        _ = self.body_to_entity.remove(@backingInt(record.id));
-        self.destroyStaticMesh(record);
-        _ = self.static_meshes.remove(key);
+        var gone = self.static_meshes.fetchRemove(key) orelse return;
+        const ref = self.body_to_entity.fetchRemove(@backingInt(gone.value.id)).?.value;
+        if (!jolt_trial.setGroundAside(self, key, gone.value, ref)) self.destroyStaticMesh(&gone.value);
         self.broad_phase_ready = false;
     }
 
@@ -1161,8 +1182,9 @@ pub const JoltWorld = struct {
     /// map's shape, placed at `position` with `rotation` (docs/PHYSICS.md →
     /// "Height maps"). Takes a reference to the shape, so `field` may go first.
     pub fn setHeightField(self: *JoltWorld, entity: Entity, field: *const jolt_height_field.HeightField, position: [3]f32, rotation: [4]f32) !void {
+        jolt_trial.keep(self);
         self.removeHeightField(entity);
-        if (self.bodies.count() + self.static_meshes.count() + 1 > max_bodies) return error.TooManyBodies;
+        if (self.isFull()) return error.TooManyBodies;
         try self.height_fields.ensureUnusedCapacity(self.allocator, 1);
         try self.static_meshes.ensureUnusedCapacity(self.allocator, 1);
         try self.body_to_entity.ensureUnusedCapacity(self.allocator, 1);
@@ -1194,6 +1216,7 @@ pub const JoltWorld = struct {
     /// Drop the ground of `entity`, if it has any.
     pub fn removeHeightField(self: *JoltWorld, entity: Entity) void {
         if (!self.height_fields.remove(entity)) return;
+        jolt_trial.keep(self);
         self.removeStaticMesh(heightBodyKey(entity));
         if (self.height_fields.count() == 0) self.sweepBodies(false);
     }
@@ -1224,7 +1247,9 @@ pub const JoltWorld = struct {
         return self.static_meshes.count();
     }
 
-    fn destroyStaticMesh(self: *JoltWorld, record: *StaticMeshRecord) void {
+    /// Destroy a static mesh body that is in no table any more, or is about
+    /// to leave it.
+    pub fn destroyStaticMesh(self: *JoltWorld, record: *StaticMeshRecord) void {
         const body_interface = self.system.getBodyInterfaceMut();
         if (body_interface.isAdded(record.id)) body_interface.removeBody(record.id);
         body_interface.destroyBody(record.id);
@@ -1240,9 +1265,10 @@ pub const JoltWorld = struct {
     pub fn forgetReborn(self: *JoltWorld, world: *const World, revision: u64) void {
         var reborn: std.ArrayList(Entity) = .empty;
         defer reborn.deinit(self.allocator);
-        var bodies = self.bodies.keyIterator();
-        while (bodies.next()) |entity| {
-            if (world.bornAfter(entity.*, revision)) reborn.append(self.allocator, entity.*) catch continue;
+        var bodies = self.bodies.iterator();
+        while (bodies.next()) |entry| {
+            const entity = entry.key_ptr.*;
+            if (world.bornAfter(entity, @max(revision, entry.value_ptr.made_at))) reborn.append(self.allocator, entity) catch continue;
         }
         for (reborn.items) |entity| self.removeEntity(entity);
         reborn.clearRetainingCapacity();
@@ -1263,26 +1289,7 @@ pub const JoltWorld = struct {
         var characters = self.characters.valueIterator();
         while (characters.next()) |record| record.seen = false;
 
-        for (world.entitiesWith(RigidBody)) |entity| {
-            // One entity cannot be both driven and simulated; the character
-            // wins and its RigidBody is ignored (docs/PHYSICS.md).
-            if (world.getComponent(entity, CharacterBody) != null) continue;
-            const rigid = (world.getComponent(entity, RigidBody) orelse continue).*;
-            // A `mesh` or `convex` collider that names no file is the model its
-            // entity draws (docs/PHYSICS.md).
-            const collider = (world.getComponent(entity, Collider) orelse continue).withOwnModel(world.getComponent(entity, components.MeshRenderer));
-            // A collider switched off is out of the simulation entirely: an
-            // open door, a platform that is not there yet. The sweep below
-            // removes whatever body it had.
-            if (!collider.enabled) continue;
-            // An entity with no `Transform` still has no body; one WITH a
-            // parent is placed at its **world** transform, so a static crate
-            // inside a grouping entity collides where it is drawn
-            // (docs/PHYSICS.md -> "Parented bodies").
-            if (world.getComponent(entity, Transform) == null) continue;
-            const transform = self.placeOf(world, entity) orelse continue;
-            self.syncOne(entity, rigid, collider, transform, parentOrigin(world, entity));
-        }
+        for (world.entitiesWith(RigidBody)) |entity| self.syncBody(world, entity);
 
         // A `Tilemap` with solid cells is static level geometry: one body per
         // map, its shape the merged runs of solid tiles (docs/PHYSICS.md ->
@@ -1332,6 +1339,29 @@ pub const JoltWorld = struct {
         // the last step said they touch.
         jolt_ragdolls.sync(self, world);
         jolt_ragdolls.syncGrabs(self, world);
+    }
+
+    /// One entity's body, brought in line with its components: made, retuned
+    /// or moved. `sync` does it for all of them and drops what lost its own.
+    pub fn syncBody(self: *JoltWorld, world: *World, entity: Entity) void {
+        // One entity cannot be both driven and simulated; the character
+        // wins and its RigidBody is ignored (docs/PHYSICS.md).
+        if (world.getComponent(entity, CharacterBody) != null) return;
+        const rigid = (world.getComponent(entity, RigidBody) orelse return).*;
+        // A `mesh` or `convex` collider that names no file is the model its
+        // entity draws (docs/PHYSICS.md).
+        const collider = (world.getComponent(entity, Collider) orelse return).withOwnModel(world.getComponent(entity, components.MeshRenderer));
+        // A collider switched off is out of the simulation entirely: an
+        // open door, a platform that is not there yet. The sweep at the end
+        // of `sync` removes whatever body it had.
+        if (!collider.enabled) return;
+        // An entity with no `Transform` still has no body; one WITH a
+        // parent is placed at its **world** transform, so a static crate
+        // inside a grouping entity collides where it is drawn
+        // (docs/PHYSICS.md -> "Parented bodies").
+        if (world.getComponent(entity, Transform) == null) return;
+        const transform = self.placeOf(world, entity) orelse return;
+        self.syncOne(entity, rigid, collider, transform, parentOrigin(world, entity));
     }
 
     /// Where `entity` stands, or null while its `Transform` is no place (`types.bodyPlace`): the
@@ -1404,7 +1434,7 @@ pub const JoltWorld = struct {
         transform: Transform,
         signature: BodyShapeSignature,
     ) !void {
-        if (self.bodies.count() >= max_bodies) return error.TooManyBodies;
+        if (self.isFull()) return error.TooManyBodies;
         var boxes: [tile_colliders.max_boxes]tile_colliders.Box = undefined;
         const count = tile_colliders.boxesOfPatched(&self.tiles, self.allocator, tilemap, patch, &boxes);
         if (count == 0) return;
@@ -1478,7 +1508,7 @@ pub const JoltWorld = struct {
         transform: Transform,
         parent_origin: ?math.Vec,
     ) !void {
-        if (self.bodies.count() >= max_bodies) return error.TooManyBodies;
+        if (self.isFull()) return error.TooManyBodies;
 
         // Both side tables get their room before the body exists, so there is no
         // window where Jolt owns a body no map can name (which would leave it
@@ -1752,6 +1782,7 @@ pub const JoltWorld = struct {
         transform: Transform,
         parent_origin: ?math.Vec,
     ) !void {
+        if (self.isFull()) return error.TooManyBodies;
         try self.characters.ensureUnusedCapacity(self.allocator, 1);
         try self.body_to_entity.ensureUnusedCapacity(self.allocator, 1);
 
@@ -3075,9 +3106,9 @@ pub const JoltWorld = struct {
     /// constraint's impulses, the step's warm-start ratio) plus what this
     /// file keeps beside it — each character's controller and requests, each
     /// joint's value and whether it snapped, the pairs touching — and, first,
-    /// the body set (entity → Jolt id, sorted) that a restore must find
-    /// unchanged. A save and a restore later step to the same floats the
-    /// original run did (`gate26a_tests.zig`).
+    /// the body set (entity → Jolt id, sorted, and the ids of the ground's
+    /// chunks) that a restore must find unchanged. A save and a restore later
+    /// step to the same floats the original run did (`gate26a_tests.zig`).
     pub fn saveState(self: *JoltWorld, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
         var out = try state_mod.Writer.init(allocator, .three_d);
         errdefer out.deinit();
@@ -3091,6 +3122,14 @@ pub const JoltWorld = struct {
             try out.word(entity);
             try out.word(@backingInt(record.id));
         }
+
+        const grounds = try scratch.alloc(u32, self.static_meshes.count());
+        defer scratch.free(grounds);
+        var ground_records = self.static_meshes.valueIterator();
+        for (grounds) |*id| id.* = @backingInt(ground_records.next().?.id);
+        std.mem.sort(u32, grounds, {}, std.sort.asc(u32));
+        try out.word(@intCast(grounds.len));
+        for (grounds) |id| try out.word(id);
 
         const characters = try state_mod.sortedKeys(CharacterRecord, scratch, &self.characters);
         defer scratch.free(characters);
@@ -3156,8 +3195,9 @@ pub const JoltWorld = struct {
     }
 
     /// Put the simulation back to `bytes`. `StateMismatch` when they were
-    /// saved from another body set (a body or a joint came or went since,
-    /// or a joint snapped) or the other engine, `StateCorrupt` when they
+    /// saved from another body set (a body, a chunk of the ground or a joint
+    /// came or went since, or a joint snapped) or the other engine,
+    /// `StateCorrupt` when they
     /// are not a state at all — and either way nothing has been touched:
     /// every check runs before the first write.
     pub fn restoreState(self: *JoltWorld, bytes: []const u8) StateError!void {
@@ -3170,6 +3210,11 @@ pub const JoltWorld = struct {
             const id = try check.word();
             const record = self.bodies.getPtr(entity) orelse return error.StateMismatch;
             if (@as(u32, @backingInt(record.id)) != id) return error.StateMismatch;
+        }
+        const ground_count = try check.word();
+        if (ground_count != self.static_meshes.count()) return error.StateMismatch;
+        for (0..ground_count) |_| {
+            if (!self.body_to_entity.contains(try check.word())) return error.StateMismatch;
         }
         const character_count = try check.word();
         if (character_count != self.characters.count()) return error.StateMismatch;
@@ -3220,6 +3265,8 @@ pub const JoltWorld = struct {
             _ = try in.word();
             _ = try in.word();
         }
+        _ = try in.word();
+        for (0..ground_count) |_| _ = try in.word();
         _ = try in.word();
         for (0..character_count) |_| {
             const entity = try in.word();

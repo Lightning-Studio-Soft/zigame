@@ -230,13 +230,21 @@ pub const ErasedStore = struct {
     /// (`entities.len * elem_size` bytes, in the same order) — what a state
     /// snapshot puts back (`ecs/world_snapshot.zig`). On failure the store is
     /// left empty rather than half-filled.
-    pub fn setAll(self: *ErasedStore, members: []const Entity, data: []const u8) std.mem.Allocator.Error!void {
+    pub fn setAll(self: *ErasedStore, members: []align(1) const Entity, data: []const u8) std.mem.Allocator.Error!void {
         std.debug.assert(data.len == members.len * self.elem_size);
         self.clear();
         errdefer self.clear();
-        try self.dense_entities.appendSlice(self.allocator, members);
+        try self.dense_entities.appendUnalignedSlice(self.allocator, members);
         try self.dense_data.appendSlice(self.allocator, data);
         for (members, 0..) |entity, index| try self.sparse.put(self.allocator, entity, index);
+    }
+
+    /// Room for `members`, so that `setAll` of them cannot fail. What the store
+    /// holds stays.
+    pub fn makeRoom(self: *ErasedStore, members: []align(1) const Entity) std.mem.Allocator.Error!void {
+        try self.dense_entities.ensureTotalCapacity(self.allocator, members.len);
+        try self.dense_data.ensureTotalCapacity(self.allocator, members.len * self.elem_size);
+        for (members) |entity| try self.sparse.reserve(self.allocator, entity);
     }
 };
 

@@ -135,6 +135,9 @@ pub extern fn JPC_ZG_System_RestoreState(system: *anyopaque, data: [*]const u8, 
 /// A `CharacterVirtual`'s own state, which the system's does not include.
 pub extern fn JPC_ZG_Character_SaveState(character: *const anyopaque, out_data: ?[*]u8, capacity: u32) u32;
 pub extern fn JPC_ZG_Character_RestoreState(character: *anyopaque, data: [*]const u8, size: u32) bool;
+/// Destroy a body and have its slot forget it, so the next body made gets the
+/// ID it would have got without this one. The last body made goes first.
+pub extern fn JPC_ZG_Body_Unmake(system: *anyopaque, body_id: u32) void;
 
 pub extern fn JPC_ZG_Body_ApplyBuoyancy(
     system: *anyopaque,

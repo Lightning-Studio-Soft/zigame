@@ -974,6 +974,52 @@ test "a rollback ends both runs: it replaced the tree, and a reverse patch would
     try expectEqual(@as(?usize, 0), both.redo);
 }
 
+test "a copy kept before a removal is no step of the stack, and the agent's own goes back with its turn" {
+    const shop = "agent: Kept ui/shop.json before removing it";
+    const theirs = "edit: Kept assets/mine.png before removing it";
+    const old = "agent: Kept ui/old.json before removing it";
+    const turns = [_][]const u8{ "agent: two", shop, theirs, "agent: Kept assets/try.png before removing it", "agent: one", old, first_commit };
+    try expectEqual(@as(?usize, 0), history.undoTarget(&turns));
+    try expectIndices(&.{ 1, 3 }, try history.keptUnder(std.testing.allocator, &turns, 0));
+    try expectIndices(&.{}, try history.keptOver(std.testing.allocator, &turns, 0));
+
+    // One Undo later the next step is the turn before, with its own copy, and
+    // Redo is what it was.
+    const once = [_][]const u8{reverted("agent: two")} ++ turns;
+    try expectEqual(@as(?usize, 5), history.undoTarget(&once));
+    try expectEqual(@as(?usize, 0), history.redoTarget(&once));
+    try expectIndices(&.{6}, try history.keptUnder(std.testing.allocator, &once, 5));
+    try expectIndices(&.{ 2, 3, 4 }, try history.keptOver(std.testing.allocator, &once, 5));
+
+    // A redo is one commit with everything in it.
+    const redone = [_][]const u8{reapplied("agent: two")} ++ once;
+    try expectEqual(@as(?usize, 0), history.undoTarget(&redone));
+    try expectIndices(&.{}, try history.keptUnder(std.testing.allocator, &redone, 0));
+
+    // An Undo pressed while a turn runs lies between the turn and its copy.
+    const between = [_][]const u8{ "agent: three", reverted("agent: one"), shop, "agent: one", first_commit };
+    try expectIndices(&.{2}, try history.keptUnder(std.testing.allocator, &between, 0));
+    // A copy at HEAD: a file went since the last undo, which ends the redo run.
+    const removing = [_][]const u8{ shop, reverted("agent: one"), "agent: one", first_commit };
+    try expectEqual(@as(?usize, null), history.redoTarget(&removing));
+    try expectEqual(@as(?usize, null), history.undoTarget(&removing));
+    // An older engine took such a copy for a step, and undid it: no other step
+    // is thought undone for that.
+    const older = [_][]const u8{ reverted(theirs), "agent: two", theirs, first_commit };
+    try expectEqual(@as(?usize, 1), history.undoTarget(&older));
+
+    // Only that caption, whole.
+    for ([_][]const u8{ "edit: Kept lane copies out of the game (.gitignore)", "agent: Kept", "agent: Kept before removing it", "Kept a.png before removing it" }) |subject| {
+        try expect(!history.read(subject).isKept());
+    }
+    try expect(history.read(reverted(theirs)).isKept());
+}
+
+fn expectIndices(wanted: []const usize, found: []usize) !void {
+    defer std.testing.allocator.free(found);
+    try std.testing.expectEqualSlices(usize, wanted, found);
+}
+
 test "an undo and a redo classify as revert commits, and caption with what they moved" {
     try expectEqual(history.Kind.undo, history.classify(reverted("edit: Moved Cube"), &.{}, &.{}));
     try expectEqual(history.Kind.undo, history.classify(reapplied("edit: Moved Cube"), &.{}, &.{}));

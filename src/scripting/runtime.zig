@@ -46,6 +46,7 @@ const subtitles = @import("../runtime/subtitles.zig");
 const procgen_edits = @import("../procgen/edits.zig");
 const HeightMap = @import("../terrain/height_map.zig").HeightMap;
 const bench = @import("../harness/bench.zig");
+const WritingCalls = @import("writing_calls.zig").WritingCalls;
 
 pub const Lua = zlua.Lua;
 pub const World = core.ecs.World;
@@ -343,6 +344,9 @@ pub const ScriptRuntime = struct {
     /// watch): every binding that changes the game raises instead
     /// (`bindings.refuseReadOnly`).
     read_only: bool = false,
+    /// Where the calls that change the game are noted while a chunk that may
+    /// be taken back runs (`ops/run_lua_ops.zig`); null for everything else.
+    writing_calls: ?*WritingCalls = null,
     /// Why the last `exportPersistStatesJson` refused (`zigame.save.write`
     /// answers it as its second value).
     state_refusal: StateRefusal = .none,
@@ -1919,12 +1923,19 @@ pub const ScriptRuntime = struct {
         self.coroutines.clearRetainingCapacity();
     }
 
-    fn dropQueuedEvents(self: *ScriptRuntime) void {
-        for (self.pending.items) |event| {
+    /// Forget the events queued after the first `kept`: a chunk that failed
+    /// emitted them (`ops/lua_take_back.zig`).
+    pub fn dropEventsFrom(self: *ScriptRuntime, kept: usize) void {
+        if (kept >= self.pending.items.len) return;
+        for (self.pending.items[kept..]) |event| {
             self.dropRef(event.payload_ref);
             self.allocator.free(event.name);
         }
-        self.pending.clearRetainingCapacity();
+        self.pending.shrinkRetainingCapacity(kept);
+    }
+
+    fn dropQueuedEvents(self: *ScriptRuntime) void {
+        self.dropEventsFrom(0);
         for (self.delivering.items) |event| {
             self.dropRef(event.payload_ref);
             self.allocator.free(event.name);

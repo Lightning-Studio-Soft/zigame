@@ -149,6 +149,7 @@ test "the destructive ones ask first: the table's requires_user_interaction plus
     try expect(slash.needsConfirmation(slash.find("destroy").?));
     try expect(slash.needsConfirmation(slash.find("delete_camera_bookmark").?));
     try expect(slash.needsConfirmation(slash.find("remove_package").?));
+    try expect(slash.needsConfirmation(slash.find("remove_file").?));
     try expect(slash.needsConfirmation(slash.find("fetch_asset").?));
     // A project edit the person types runs at once, as the agent's does.
     try expect(!slash.needsConfirmation(slash.find("save_scene").?));
@@ -461,6 +462,37 @@ test "/lua runs a chunk as the person, and stopped, the row's edit: checkpoint n
     try expect(std.mem.startsWith(u8, result.stdout, "edit: /lua local coin = zigame.world.spawn(\"Coin\")"));
     try expect(std.mem.indexOf(u8, result.stdout, "\nrun_lua: local coin = zigame.world.spawn(\"Coin\") coin:add(") != null);
     try expect(std.mem.indexOf(u8, result.stdout, " (1 change)") != null);
+}
+
+test "/remove_file asks first, takes a path with spaces, and makes one edit: checkpoint" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try expectEqualStrings("remove_file {\"path\":\"assets/old fox.png\"}", try built(arena, "/remove_file assets/old fox.png"));
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &path);
+    const Session = @import("../ops/ops.zig").Session;
+    var project = try @import("../ops/ops.zig").Project.createWithOptions(std.testing.allocator, path[0..length], "empty", "Slash", .{ .git = true });
+    defer project.deinit();
+    if (!project.exists(".git/refs/heads")) return error.SkipZigTest;
+    try project.writeFile("assets/old fox.png", "png");
+    const session = try Session.open(std.testing.allocator, std.testing.io, path[0..length]);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    const made = try session.ops().checkpoint(arena, .{ .summary = "drew a fox" });
+    try expect(made.commit.len > 0);
+
+    try expect((try slash.run(arena, session, "/remove_file assets/old fox.png", .{})) == .confirm);
+    try expect(session.project.exists("assets/old fox.png"));
+    const outcome = try slash.run(arena, session, "/remove_file assets/old fox.png", .{ .confirmed = true });
+    try expect(outcome == .done and !outcome.done.failed);
+    try expectEqual(@as(u32, 1), (outcome.done.checkpoint orelse return error.NoCheckpoint).files_changed);
+    try expect(!session.project.exists("assets/old fox.png"));
+    _ = try session.undoLastCheckpoint(arena);
+    try expect(session.project.exists("assets/old fox.png"));
 }
 
 test "a command that is missing a word says which, and too many words is refused" {

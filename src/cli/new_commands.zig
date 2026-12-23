@@ -50,6 +50,7 @@ pub const New = struct {
 pub const table = [_]New{
     .{ .command = "animation", .since = "1.1.0" },
     .{ .command = "behaviour", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "blender stage", .flag = "--spawn", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "capture", .flag = "--progress", .since = "1.1.0", .not_yet_in = "1.1.0-rc.2" },
     .{ .command = "checkpoint", .since = "1.1.0", .not_yet_in = "1.1.0-rc.2" },
     .{ .command = "colorblind", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
@@ -67,6 +68,7 @@ pub const table = [_]New{
     .{ .command = "perf", .alone = true, .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "play-look", .since = "1.1.0", .not_yet_in = "1.1.0-rc.2" },
     .{ .command = "player", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "remove-file", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "rumble", .flag = "--left", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "rumble", .flag = "--right", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "rumble", .flag = "--strength", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },

@@ -440,8 +440,10 @@ pub const Live = struct {
     /// The net session's clock: this match's milliseconds, from 1. Its
     /// timers take 0 for "never", and a page's first frame is 0 s long: from
     /// 0, that frame's hello did not count as sent, and the next frame sent a
-    /// second one, which the host refused as already joined.
-    fn netNow(self: *const Live) u64 {
+    /// second one, which the host refused as already joined. Whoever asks the
+    /// session to send between two frames passes this too: by any other clock
+    /// it takes a player just heard for one long gone.
+    pub fn netNow(self: *const Live) u64 {
         return 1 + @as(u64, @intFromFloat(@max(self.now_ms, 0)));
     }
 

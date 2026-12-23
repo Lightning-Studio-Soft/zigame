@@ -19,6 +19,7 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const compiler = @import("compiler.zig");
 const diagnostics = @import("diagnostics.zig");
+const child_run = @import("../util/child_run.zig");
 const program_path = @import("../util/program_path.zig");
 
 const Allocator = std.mem.Allocator;
@@ -147,7 +148,7 @@ pub fn link(options: Options) !Outcome {
     try argv.appendSlice(arena, &.{ options.archive, "-lc", "-lc++" });
     try argv.appendSlice(arena, &.{ "--name", "zigame", emit, "--cache-dir", compiler.cache_dir });
     compiler.noteCompile();
-    const result = std.process.run(allocator, io, .{
+    const result = child_run.runUnheld(allocator, io, .{
         .argv = argv.items,
         .cwd = .{ .path = options.project_root },
         .stdout_limit = .limited(1 << 20),

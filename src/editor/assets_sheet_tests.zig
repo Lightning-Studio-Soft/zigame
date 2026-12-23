@@ -136,6 +136,18 @@ test "a row says where its file is named, and says maybe where a name is only pu
     }
 }
 
+test "Delete unused takes what nothing uses and leaves the rest, a picture only the unsaved scene wears too" {
+    const allocator = std.testing.allocator;
+    var game = try @import("../ops/file_use_doors_tests.zig").Game.init(true);
+    defer game.deinit();
+    var sheet: assets_sheet.AssetsSheet = .{};
+    defer sheet.deinit();
+    sheet.refresh(game.session, allocator);
+    // Nothing names the two lists of pictures either.
+    try std.testing.expectEqual(@as(u32, 3), sheet.deleteUnused(game.session, allocator));
+    try game.expectOnlyIdleGone();
+}
+
 /// A project with a sound in it that nothing plays, added since its last version.
 const Unused = struct {
     tmp: std.testing.TmpDir,

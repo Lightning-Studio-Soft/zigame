@@ -256,6 +256,23 @@ test "download check: a file that only a text speaks of is told with its size, w
     try testing.expectStringStartsWith(try game.next(arena), "Nothing in the project names assets/boss giant.glb: `zigame asset <dir> rm \"assets/boss giant.glb\"` takes it out.");
 }
 
+test "download check: a model nothing uses is told with the .blend it is exported from, and no way to delete it" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var game = try Game.init();
+    defer game.deinit();
+    try game.write("assets/models/boss.glb", 3 * megabyte);
+    try game.project.writeFile("art/boss.blend", "BLENDER");
+    try game.setBudget(1);
+    const said = try game.next(arena);
+    try expectKept(said);
+    try testing.expectEqualStrings("assets/models/boss.glb takes 3.0 MB. No scene, screen, script or table of the game names it, but art/boss.blend is exported to it: see whether the game still needs it.", said);
+    // One the game uses is one to make smaller.
+    try game.project.writeFile("scripts/game.lua", "zigame.spawn_model(\"assets/models/boss.glb\")\n");
+    try testing.expectEqualStrings("Give assets/models/boss.glb smaller pictures, or fewer triangles.", try game.next(arena));
+}
+
 test "download check: what is no asset of the game's own is not one to delete either" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();

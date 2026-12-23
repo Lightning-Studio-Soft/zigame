@@ -10,11 +10,12 @@
 //! sheet adds four verbs on top: select the users, delete the unused, reveal in
 //! the folder, re-import.
 //!
-//! ⚠ **There is no `remove_asset` MCP tool** and there is a confirmation card
-//! here, for the same reason `rollback` has one: deleting a person's file is
-//! the person's decision (docs/HISTORY.md → "The confirmation card"). The op
-//! refuses a used file on its own; the sheet says so rather than offering
-//! `--force`.
+//! ⚠ **Deleting a person's file is the person's decision** (docs/HISTORY.md →
+//! "The confirmation card"), as `rollback` is: there is a confirmation card
+//! here, and no `remove_asset` MCP tool. The agent's door is `remove_file`
+//! (`ops/remove_file_ops.zig`): one file nothing uses, on an approval card, and
+//! never one that Undo could not bring back. The op here refuses a used file on
+//! its own; the sheet says so rather than offering `--force`.
 //!
 //! The pure half — filtering, the cursor, the size text, what "unused" means —
 //! is at the top and is what the tests drive. The draw is below it.
@@ -29,6 +30,7 @@ const asset_thumbs = @import("asset_thumbs.zig");
 const thumbnail = @import("thumbnail.zig");
 const git = @import("../history/git.zig");
 const Session = @import("../ops/ops.zig").Session;
+const child_run = @import("../util/child_run.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const program_path = @import("../util/program_path.zig");
 const log = @import("../util/log.zig").scoped(.assets);
@@ -464,7 +466,7 @@ pub const AssetsSheet = struct {
         const resolved = resolved_buffer[0..argv.len];
         @memcpy(resolved, argv);
         resolved[0] = program;
-        const finished = std.process.run(allocator, blocking_io.io(), .{ .argv = resolved }) catch |err| {
+        const finished = child_run.runUnheld(allocator, blocking_io.io(), .{ .argv = resolved }) catch |err| {
             log.warn("reveal {s}: {s}", .{ path, @errorName(err) });
             self.setNotice("The file manager could not be opened");
             return;

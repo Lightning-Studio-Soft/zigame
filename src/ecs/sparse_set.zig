@@ -321,6 +321,39 @@ pub const EntityAllocator = struct {
         }
     };
 
+    /// How much room a `FreeBuilder` needs for the same ids, counted by its own
+    /// rule. `make` then gets it, and the builder cannot fail.
+    pub const FreeRoom = struct {
+        singles: usize = 0,
+        runs: usize = 0,
+        first: Entity = 0,
+        len: Entity = 0,
+
+        /// The next free id up the stack.
+        pub fn push(self: *FreeRoom, entity: Entity) void {
+            if (self.len != 0 and @as(u64, self.first) + self.len == entity) {
+                self.len += 1;
+                return;
+            }
+            self.count();
+            self.first = entity;
+            self.len = 1;
+        }
+
+        fn count(self: *FreeRoom) void {
+            if (self.len < min_run) self.singles += self.len else self.runs += 1;
+            self.len = 0;
+        }
+
+        /// Make room for all that was pushed in `target`'s free list, which
+        /// stays as it is.
+        pub fn make(self: *FreeRoom, target: *EntityAllocator) error{OutOfMemory}!void {
+            self.count();
+            try target.free.ensureTotalCapacity(target.allocator, self.singles);
+            try target.runs.ensureTotalCapacity(target.allocator, self.runs);
+        }
+    };
+
     /// Push free ids onto this allocator's list through a `FreeBuilder`.
     pub fn freeBuilder(self: *EntityAllocator) FreeBuilder {
         return .{ .target = self };

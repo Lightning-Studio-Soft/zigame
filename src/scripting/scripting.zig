@@ -28,6 +28,10 @@ pub const lua_json = @import("lua_json.zig");
 /// The agent's Lua: a chunk with the scripts' API, answering JSON (D24 as
 /// amended, docs/SCRIPTING.md → "The agent's Lua").
 pub const run_lua = @import("run_lua.zig");
+/// A component's rows from a Lua table (docs/SCRIPTING.md → "Rows").
+pub const row_tables = @import("row_tables.zig");
+/// Which calls that change the game a chunk made (`ops/lua_take_back.zig`).
+pub const writing_calls = @import("writing_calls.zig");
 /// A registry that knows every script's declared fields, for a caller with no
 /// Session (`zigame build`'s check, a test loading a scene on its own).
 pub const fields_registry = @import("fields_registry.zig");
@@ -39,6 +43,7 @@ pub const ScriptError = errors.ScriptError;
 pub const Phase = errors.Phase;
 pub const InputSnapshot = input.InputSnapshot;
 pub const MemoryLimiter = limits.MemoryLimiter;
+pub const WritingCalls = writing_calls.WritingCalls;
 
 /// The Lua binding package this layer is built on (Lua 5.4).
 pub const zlua = @import("zlua");
@@ -64,6 +69,7 @@ test {
     _ = @import("tool_schema_tests.zig");
     _ = @import("lua_json_tests.zig");
     _ = @import("fields_registry_tests.zig");
+    _ = @import("row_tables.zig");
     // The old names a script says, found without running it.
     _ = @import("lua_old_names.zig");
     // The agent's Lua (D24 as amended): the writing door's sandbox and budget.

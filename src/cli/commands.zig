@@ -239,6 +239,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .sfx => return game_commands.runSfx(init, invocation, out),
         .music => return game_commands.runMusic(init, invocation, out),
         .texture => return game_commands.runTexture(init, invocation, out),
+        .remove_file => return asset_commands.runRemoveFile(init, invocation, out),
         .scene => return scene_commands.runScene(init, invocation, out),
         .mcp => return runMcp(init, invocation, out),
         .schema => return runSchema(init, invocation, out),
@@ -672,6 +673,7 @@ fn runBlender(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 
         .script = script,
         .stage = if (named_stage) (if (words.len > 0) words[0] else null) else invocation.stage,
         .params = invocation.params,
+        .spawn = invocation.spawn,
         .views = invocation.views,
         .to = invocation.to,
         .object = invocation.object,
@@ -884,7 +886,11 @@ fn runMcp(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .io = init.io,
         .project_dir = session.project.root,
         .lanes = lane_workers.router(),
+        // Blender's jobs run beside the calls (docs/ASSETS.md → "Side by side"):
+        // this loop steps them, and an answer says what they came to.
+        .job_note = .{ .ctx = &session.blender_jobs.news, .take = @import("../ops/blender_background.zig").takeNews },
     }, session.threadSafeOps(), .terminal);
+    session.blender_jobs.host_steps = true;
     const server = launched.server;
     defer server.stop();
     defer session.mailbox.close();

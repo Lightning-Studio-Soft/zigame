@@ -584,6 +584,7 @@ test {
     // The art pipeline (Phase 23): Blender found, installed, driven; the
     // ops over it and the command line's door. Named so a filter finds them.
     _ = @import("blender/blender.zig");
+    _ = @import("util/free_memory.zig");
     _ = @import("ops/blender_ops.zig");
     _ = @import("ops/art_ops.zig");
     _ = @import("cli/blender_command.zig");
@@ -642,6 +643,7 @@ test {
     _ = @import("ops/gpu_times.zig");
     _ = @import("ops/budget_readings.zig");
     _ = @import("ops/play_look_report.zig");
+    _ = @import("ops/stage_spawn.zig");
     _ = @import("procgen/noise.zig");
     _ = @import("procgen/terrain.zig");
     _ = @import("project/procgen_check.zig");

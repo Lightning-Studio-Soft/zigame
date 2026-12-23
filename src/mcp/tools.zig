@@ -116,13 +116,17 @@ pub const Context = struct {
     /// could not be made, and why: Claude Code shows it only "HTTP 500"),
     /// as one more text block on its next answer of the main copy.
     answer_note: ?AnswerNote = null,
+    /// **What Blender's jobs came to** since the last answer
+    /// (`ops/blender_news.zig`), the same way.
+    job_note: ?AnswerNote = null,
     /// The old names this server's answers have said already
     /// (`old_name_note.zig`). Null: each answer says its own.
     old_names: ?*old_name_note.Told = null,
 };
 
 /// Who has words for the agent's next answer (`lanes/hooks.zig` →
-/// `takeNote`): `take` answers them once, in `arena`, or null.
+/// `takeNote`, `ops/blender_background.zig` → `takeNews`): `take` answers them
+/// once, in `arena`, or null.
 pub const AnswerNote = struct {
     ctx: *anyopaque,
     take: *const fn (ctx: *anyopaque, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8,
@@ -172,7 +176,7 @@ pub const CheckpointReminder = struct {
         "set_physics_settings", "set_snap_settings", "set_metadata_settings", "set_net_settings",   "set_perf_settings",
         "set_camera_bookmark",  "set_tag_color",     "make_ragdoll",          "break_now",          "edit_planet",
         "blender_run",          "blender_export",    "save_scene",            "blender_stage",      "aim",
-        "edit_entities",        "unpack_spawner",    "subtitles",
+        "edit_entities",        "unpack_spawner",    "remove_file",           "subtitles",
     };
 
     /// The call of a run whose answer names the batch tool, and every
@@ -552,6 +556,7 @@ const ToolName = enum {
     get_variables,
     import_asset,
     list_assets,
+    remove_file,
     import_assets,
     fetch_asset,
     credit_asset,
@@ -862,7 +867,7 @@ fn callCounted(
     out: *Stringify,
     problem: *[]const u8,
 ) CallError!void {
-    if (ctx.person or (ctx.reminder == null and ctx.edit_trail == null and ctx.answer_note == null)) return callTool(ctx, name, arguments, out, problem);
+    if (ctx.person or (ctx.reminder == null and ctx.edit_trail == null and ctx.answer_note == null and ctx.job_note == null)) return callTool(ctx, name, arguments, out, problem);
     // The agent is acting for as long as its call runs: a file written in
     // that time is its own, not the person's (`EditTrail.recordFile`).
     const window = if (ctx.edit_trail) |trail| trail.agentBegin(0, nowMs(ctx.io)) else 0;
@@ -888,9 +893,9 @@ fn callCounted(
     if (ctx.edit_trail) |trail| answer = try withTrailNote(ctx.arena, trail, name, answer);
     // Never on a permission answer, which the CLI reads as one JSON text.
     if (!std.mem.eql(u8, name, "approve")) {
-        if (ctx.answer_note) |note| {
+        for ([_]?AnswerNote{ ctx.answer_note, ctx.job_note }) |teller| if (teller) |note| {
             if (try note.take(note.ctx, ctx.arena)) |text| answer = try withText(ctx.arena, answer, text);
-        }
+        };
         // A lane session that ended since: the main agent hears it here, once.
         if (ctx.lane_sessions) |sessions| {
             if (try sessions.takeNote(ctx.arena)) |text| answer = try withText(ctx.arena, answer, text);
@@ -1053,6 +1058,7 @@ fn callTool(
         .get_variables => try game_tools.getVariables(ctx, args, out),
         .import_asset => try asset_tools.importAsset(ctx, args, out),
         .list_assets => try asset_tools.listAssets(ctx, args, out),
+        .remove_file => try asset_tools.removeFile(ctx, args, out),
         .import_assets => try asset_tools.importAssets(ctx, args, out),
         .fetch_asset => try asset_tools.fetchAsset(ctx, args, out),
         .credit_asset => try asset_tools.creditAsset(ctx, args, out),
@@ -1077,7 +1083,7 @@ fn callTool(
         .check => try build_tools.check(ctx, out),
         .write_agent_files => try build_tools.writeAgentFiles(ctx, out),
         .build_native => try build_tools.buildNative(ctx, args, out),
-        .blender_status => try build_tools.blenderStatus(ctx, out),
+        .blender_status => try build_tools.blenderStatus(ctx, args, out),
         .blender_run => try build_tools.blenderRun(ctx, args, out),
         .blender_stage => try build_tools.blenderStage(ctx, args, out),
         .blender_stages => try build_tools.blenderStages(ctx, args, out),
@@ -1392,6 +1398,8 @@ test {
     // `eval`: the agent's read-only watch, on a real session.
     _ = @import("eval_tool_tests.zig");
     _ = @import("how_to_tool_tests.zig");
+    // `blender_stage`: which stage is answered when, on a real session.
+    _ = @import("blender_stage_tool_tests.zig");
     // `run_lua`: the agent's writing door, on a real session (D24 as amended).
     _ = @import("run_lua_tool_tests.zig");
     // Lean answers: the seven largest answers held to a budget (round 16).

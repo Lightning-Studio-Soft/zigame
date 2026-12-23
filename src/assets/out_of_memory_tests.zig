@@ -106,7 +106,9 @@ const Sandbox = struct {
         try host.project.writeFile("assets/models/crate.glb", cube);
         try host.project.writeFile("assets/materials/wood.json", "{\"base_color_texture\": \"assets/textures/wood.png\"}");
         try host.project.writeFile("assets/textures/wood.png", "stand-in");
-        try host.project.writeFile("scripts/pickup.lua", "zigame.audio.play(\"assets/sounds/coin.wav\")\n");
+        try host.project.writeFile("scripts/pickup.lua", "zigame.audio.play(\"assets/sounds/coin.wav\")\nlocal purse = zigame.require(\"purse\")\n");
+        try host.project.writeFile("art/fox.blend", "BLENDER");
+        try host.project.writeFile("art/fox.blend.export.json", "{\"to\": \"assets/models/red fox.glb\"}");
         try host.project.writeFile("scenes/level.json",
             \\{"zigame_scene":1,"entities":[{"id":1,"name":"Crate","components":{"MeshRenderer":{"mesh":"assets/models/crate.glb","material":"assets/materials/wood.json"}}}]}
         );
@@ -129,11 +131,19 @@ const Sandbox = struct {
 fn findUses(allocator: Allocator, project: *const project_mod.Project) !void {
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    const uses = try usage.usesOf(arena.allocator(), project, &.{ "assets/models/crate.glb", "assets/nobody.png", "assets/sounds/coin.wav" });
+    const open = [_]usage.Open{.{
+        .path = "scenes/level.json",
+        .text = "{\"entities\":[{\"name\":\"Hat\",\"components\":{\"Sprite\":{\"texture\":\"assets/hat.png\"}}}]}",
+        .saved_too = true,
+    }};
+    const paths = [_][]const u8{ "assets/nobody.png", "assets/models/crate.glb", "assets/sounds/coin.wav", "assets/hat.png", "scripts/purse.lua", "assets/models/red fox.glb" };
+    const uses = try usage.usesOf(arena.allocator(), project, &open, &paths);
     // The answer, not just the absence of a leak: a scan that ran out of
     // memory half way must not come back as "nobody uses the crate".
-    if (uses[0].times != 1 or uses[2].times != 1) return error.WrongCount;
-    if (uses[1].times != 0) return error.WrongCount;
+    if (uses[0].times != 0) return error.WrongCount;
+    for (uses[1..]) |*use| if (use.times != 1) return error.WrongCount;
+    const hat = try usage.useOf(arena.allocator(), project, &open, "assets/hat.png");
+    try testing.expectEqualStrings("scenes/level.json (Hat)", (try hat.lines(arena.allocator()))[0]);
 }
 
 test "the where-used scan never answers a count it did not finish counting" {

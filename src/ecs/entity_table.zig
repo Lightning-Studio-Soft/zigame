@@ -179,6 +179,38 @@ pub const EntityTable = struct {
         self.count = count;
     }
 
+    /// Room for what `restoreAliveBytes` is given, so that it cannot fail. Who is alive and every
+    /// birth stay.
+    pub fn makeRoom(self: *EntityTable, allocator: std.mem.Allocator, bytes: []const u8, count: usize) std.mem.Allocator.Error!void {
+        try self.growFlat(allocator, @min(bytes.len, near_slack +| near_factor *| count));
+        const flat_end = @min(bytes.len, self.births.items.len);
+        try self.alive.ensureTotalCapacity(allocator, flat_end);
+        try self.far.makeRoom(allocator, bytes[flat_end..], flat_end);
+    }
+
+    /// The birth of every alive id, in ascending order of id: what `putBirthsBack` needs. The
+    /// caller frees it.
+    pub fn aliveBirths(self: *const EntityTable, allocator: std.mem.Allocator) std.mem.Allocator.Error![]u64 {
+        const births = try allocator.alloc(u64, self.count);
+        var ids = self.iterator();
+        for (births) |*born| born.* = self.birth(ids.next().?);
+        return births;
+    }
+
+    /// Give the ids their births from before back, once the ids alive then are alive again
+    /// (`WorldSnapshot.restore`). An id destroyed and handed out again in between was born anew, and
+    /// what keeps a body or a sound by entity would take the old entity for a new one
+    /// (`World.bornAfter`).
+    pub fn putBirthsBack(self: *EntityTable, births: []const u64) void {
+        std.debug.assert(births.len == self.count);
+        var ids = self.iterator();
+        for (births) |born| {
+            const entity = ids.next().?;
+            const index: usize = entity;
+            if (index < self.births.items.len) self.births.items[index] = born else self.far.setBirth(entity, born);
+        }
+    }
+
     /// Bytes held, by capacity.
     pub fn storageBytes(self: *const EntityTable) usize {
         return self.alive.capacity * @sizeOf(bool) +

@@ -40,6 +40,7 @@
 const std = @import("std");
 const test_project = @import("../../project/test_project.zig");
 const builtin = @import("builtin");
+const child_run = @import("../../util/child_run.zig");
 const copy_file = @import("../../util/copy_file.zig");
 const update = @import("../../package/update.zig");
 const single_file = @import("../../package/single_file.zig");
@@ -106,7 +107,7 @@ pub fn git(allocator: Allocator, root: []const u8, args: []const []const u8) ![]
     defer argv.deinit(allocator);
     try argv.appendSlice(allocator, &.{ "git", "-C", root });
     try argv.appendSlice(allocator, args);
-    const result = try std.process.run(allocator, io, .{ .argv = argv.items });
+    const result = try child_run.runUnheld(allocator, io, .{ .argv = argv.items });
     defer allocator.free(result.stderr);
     defer allocator.free(result.stdout);
     if (!result.term.success()) return error.GitFailed;

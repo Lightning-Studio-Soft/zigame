@@ -85,6 +85,33 @@ test "a material file and a Lua script are users too" {
     try std.testing.expectEqual(@as(u32, 1), index.get("assets/sounds/coin.wav"));
 }
 
+test "a # is a letter of a file's name as well as what a model's node comes after" {
+    var host = try Sandbox.init();
+    defer host.deinit();
+    try host.project.writeFile("scenes/main.json",
+        \\{"entities": [
+        \\  {"id": 1, "name": "Harp", "components": {"AudioSource": {"clip": "assets/notes/C#4.wav"}}},
+        \\  {"id": 2, "name": "Key", "components": {
+        \\     "MeshRenderer": {"mesh": "assets/models/key.glb#Top", "material": "textures/F#.png"}}}
+        \\]}
+    );
+    try host.project.writeFile("assets/models/lute.gltf", "{\"images\":[{\"uri\":\"wood%23a.png\"}]}");
+    try host.project.writeFile("scripts/song.lua",
+        \\zigame.audio.play('assets/notes/D#4.wav')
+        \\zigame.audio.play('assets/notes/G#' .. octave .. '.wav')
+    );
+    var index = try usage.ReferenceIndex.build(allocator, &host.project);
+    defer index.deinit();
+    for ([_][]const u8{ "assets/notes/C#4.wav", "assets/textures/F#.png", "assets/notes/D#4.wav", "assets/models/key.glb", "assets/models/wood#a.png", "assets/notes/G#3.wav" }) |path| {
+        errdefer std.debug.print("{s}\n", .{path});
+        try std.testing.expectEqual(@as(u32, 1), index.get(path));
+    }
+    for ([_][]const u8{ "assets/notes/C.wav", "assets/notes/C#5.wav", "assets/notes/Go.wav" }) |path| {
+        errdefer std.debug.print("{s}\n", .{path});
+        try std.testing.expectEqual(@as(u32, 0), index.get(path));
+    }
+}
+
 test "a screen, a theme, a state graph, a moveset, the game's own tables and native code are users too" {
     var host = try Sandbox.init();
     defer host.deinit();
@@ -240,7 +267,7 @@ test "who uses a file is told with the place, and with whether that is certain" 
         try host.project.writeFile(case.file, case.text);
         // Beside one that a file of the engine names, and in either order.
         try host.project.writeFile("assets/materials/wood.json", "{\"base_color_texture\":\"assets/wood.png\"}");
-        const uses = try usage.usesOf(arena, &host.project, &.{ "assets/wood.png", "assets/kit/a.png", "assets/b.png" });
+        const uses = try usage.usesOf(arena, &host.project, &.{}, &.{ "assets/wood.png", "assets/kit/a.png", "assets/b.png" });
         try std.testing.expectEqualStrings("is used: assets/materials/wood.json:1 names it", try uses[0].says(arena));
         try std.testing.expectEqualStrings(case.says, try uses[1].says(arena));
         try std.testing.expectEqual(std.mem.startsWith(u8, case.says, "may be"), uses[1].mayBe());
@@ -313,9 +340,9 @@ test "whatever way a game names a file, it is not called unused" {
         try host.project.writeFile("assets/nobody.png", "x");
         const paths = [_][]const u8{ way.asset, "assets/nobody.png" };
         // Not before it is named.
-        for (try usage.usesOf(arena_state.allocator(), &host.project, &paths)) |use| try std.testing.expectEqual(0, use.times);
+        for (try usage.usesOf(arena_state.allocator(), &host.project, &.{}, &paths)) |use| try std.testing.expectEqual(0, use.times);
         try host.project.writeFile(way.file, way.text);
-        const uses = try usage.usesOf(arena_state.allocator(), &host.project, &paths);
+        const uses = try usage.usesOf(arena_state.allocator(), &host.project, &.{}, &paths);
         try std.testing.expect(uses[0].times != 0);
         try host.project.writeFile(way.file, "");
     }
@@ -327,15 +354,15 @@ test "a file that only a scene of more than eight megabytes names is used" {
     const arena = arena_state.allocator();
     var host = try Sandbox.init();
     defer host.deinit();
-    const scene = try arena.alloc(u8, usage.max_scan_bytes + 1024);
+    const scene = try arena.alloc(u8, (8 << 20) + 1024);
     @memset(scene, ' ');
     const begins = "{\"zigame_scene\":1,\"entities\":[";
     const ends = "{\"id\":1,\"name\":\"Tree\",\"components\":{\"MeshRenderer\":{\"mesh\":\"assets/models/tree.glb\"}}}]}";
     @memcpy(scene[0..begins.len], begins);
     @memcpy(scene[scene.len - ends.len ..], ends);
     try host.project.writeFile("scenes/big.json", scene);
-    const uses = try usage.usesOf(arena, &host.project, &.{ "assets/models/tree.glb", "assets/models/rock.glb" });
-    try std.testing.expectEqualStrings("may be used: scenes/big.json:1 has its name", try uses[0].says(arena));
+    const uses = try usage.usesOf(arena, &host.project, &.{}, &.{ "assets/models/tree.glb", "assets/models/rock.glb" });
+    try std.testing.expectEqualStrings("is used: scenes/big.json:1 names it", try uses[0].says(arena));
     try std.testing.expectEqual(0, uses[1].times);
 }
 
@@ -347,7 +374,7 @@ test "a Blender file is kept: a model may be made from it, and nothing says so" 
     defer host.deinit();
     const paths = [_][]const u8{ "assets/models/hero.blend", "assets/Tree.BLEND", "assets/models/hero.blend1", "assets/models/blend.png" };
     for (paths) |path| try host.project.writeFile(path, "x");
-    const uses = try usage.usesOf(arena, &host.project, &paths);
+    const uses = try usage.usesOf(arena, &host.project, &.{}, &paths);
     for (uses[0..2]) |use| {
         try std.testing.expectEqual(1, use.times);
         try std.testing.expectEqualStrings("is a Blender file, which a model can be made from", try use.says(arena));
@@ -365,13 +392,13 @@ test "a licence is kept as long as a file is there that it can be about" {
     const licences = [_][]const u8{ "assets/fonts/Monoton/OFL.txt", "assets/kit/License.txt", "assets/kit/README.md", "assets/voice/COPYING" };
     for (licences) |licence| try host.project.writeFile(licence, "x");
     // Alone, with another of its kind, or as a word in a name.
-    for (try usage.usesOf(arena, &host.project, &licences)) |use| try std.testing.expectEqual(0, use.times);
+    for (try usage.usesOf(arena, &host.project, &.{}, &licences)) |use| try std.testing.expectEqual(0, use.times);
     try host.project.writeFile("assets/fonts/Monoton/Monoton-Regular.ttf", "x");
     try host.project.writeFile("assets/kit/parts/b.png", "x");
     try host.project.writeFile("assets/kit/a.png", "x");
     try host.project.writeFile("assets/voice/licensed.wav", "x");
     try host.project.writeFile("assets/voice/notice.wav", "x");
-    const uses = try usage.usesOf(arena, &host.project, &(licences ++ .{ "assets/kit/a.png", "assets/voice/notice.wav" }));
+    const uses = try usage.usesOf(arena, &host.project, &.{}, &(licences ++ .{ "assets/kit/a.png", "assets/voice/notice.wav" }));
     try std.testing.expectEqualStrings("goes with assets/fonts/Monoton/Monoton-Regular.ttf", try uses[0].says(arena));
     try std.testing.expectEqualStrings("goes with assets/kit/a.png", try uses[1].says(arena));
     try std.testing.expectEqualStrings("goes with assets/kit/a.png", try uses[2].says(arena));
@@ -389,7 +416,7 @@ test "a file that a model or an unreadable one may name is told so" {
     defer host.deinit();
     try host.project.writeFile("assets/crate.gltf", "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"wood.png\"}]}");
     try host.tmp.dir.symLink(std.testing.io, "nowhere", "shared", .{});
-    const uses = try usage.usesOf(arena, &host.project, &.{ "assets/wood.png", "assets/b.png" });
+    const uses = try usage.usesOf(arena, &host.project, &.{}, &.{ "assets/wood.png", "assets/b.png" });
     try std.testing.expectEqualStrings("is used: assets/crate.gltf names it", try uses[0].says(arena));
     try std.testing.expectEqualStrings("may be used: shared could not be read", try uses[1].says(arena));
 }

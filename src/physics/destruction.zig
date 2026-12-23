@@ -5,8 +5,9 @@
 //!
 //! Engine-free: the pieces are ordinary entities (`Transform`, `MeshRenderer`,
 //! `RigidBody`, `Collider`, a `Lifetime` when they despawn), so the next
-//! `sync` builds their bodies in either engine — and the kit runs one `sync`
-//! right away so they have bodies and velocities before the next step. The
+//! `sync` builds their bodies in either engine — and the kit has them made
+//! right away (`PhysicsWorld.exchange`), so they have bodies and velocities
+//! before the next step. The
 //! piece layouts (a node's name and bounds) are read once per file through
 //! `gltf.loadFile`, with the file's import settings applied, and kept until
 //! the file or its sidecar changes (`State.invalidate`), like the mesh cache.
@@ -51,8 +52,8 @@ pub const Layout = struct {
     pieces: []Piece,
 };
 
-/// A piece waiting for its body (made on the sync the kit runs after the
-/// break) to be given the velocity it inherits.
+/// A piece waiting for its body (made at the end of the break) to be given the
+/// velocity it inherits.
 const Pending = struct {
     entity: Entity,
     velocity: math.Vec,
@@ -117,8 +118,8 @@ pub const State = struct {
 /// Every hit of this step that shatters something. `root` is the project
 /// folder the pieces file lives under.
 pub fn tick(state: *State, simulation: *PhysicsWorld, world: *World, root: []const u8) void {
-    // Copy the hits first: shattering runs a `sync`, and a backend's event
-    // list is its own to keep or clear.
+    // Copy the hits first: shattering makes and drops bodies, and a backend's
+    // event list is its own to keep or clear.
     var hits: [32]types.CollisionEvent = undefined;
     var count: usize = 0;
     for (simulation.events()) |event| {
@@ -166,6 +167,8 @@ pub fn shatter(
     const settings = breakable.*;
     breakable.broken = true;
     breakable.impulse = impulse;
+    // Nothing waits after a break that ran out of memory half way.
+    defer state.pending.clearRetainingCapacity();
 
     const transform = world_matrices.transformOf(world, entity);
     // No simulation (a stopped scene edited by `break_now`): the pieces are
@@ -190,7 +193,7 @@ pub fn shatter(
     const pieces = layout.pieces;
     if (pieces.len == 0) {
         log.warn("entity {d}: broke, but \"{s}\" has no pieces to make", .{ entity, settings.getPieces() });
-        if (simulation) |live| live.sync(world) else world.removeComponent(entity, Breakable);
+        if (simulation) |live| try live.exchange(world, entity, &.{}) else world.removeComponent(entity, Breakable);
         return 0;
     }
 
@@ -239,7 +242,9 @@ pub fn shatter(
 
     // Bodies now, so the pieces move from the next step.
     if (simulation) |live| {
-        live.sync(world);
+        var fragments: [max_pieces]Entity = undefined;
+        for (fragments[0..made], state.pending.items) |*fragment, pending| fragment.* = pending.entity;
+        try live.exchange(world, entity, fragments[0..made]);
         for (state.pending.items) |pending| _ = live.setVelocity(pending.entity, pending.velocity);
     } else {
         // An edit made rubble of it for good: it is no longer a Breakable.
@@ -247,7 +252,6 @@ pub fn shatter(
         // second set of pieces once the scene was saved and opened again.
         world.removeComponent(entity, Breakable);
     }
-    state.pending.clearRetainingCapacity();
     return made;
 }
 

@@ -373,6 +373,39 @@ test "review_net_n5_lockstep_dig: a dig in a lockstep match is made once on ever
     try expect(host_session.net_live.?.edit_sync == null);
 }
 
+test "a dig a script asks for in the frame the other player was heard in throws nobody out of the match" {
+    var project = try test_project.create();
+    defer project.deinit();
+    try writeTestFile(project.root, "scripts/dig_once.lua", "-- Here the test digs.");
+    const network = try sim_network.SimNetwork.create(allocator, 2, .{ .latency_ms = 20 }, 5);
+    defer network.destroy();
+    const options = live_mod.Options{ .model = .state_sync, .expected_players = 2 };
+    const host_session = try openDigger(project.root);
+    defer host_session.deinit();
+    const client_session = try openDigger(project.root);
+    defer client_session.deinit();
+    host_session.net_live = try Live.host(allocator, std.testing.io, host_session, network.transport(0), null, options);
+    client_session.net_live = try Live.join(allocator, std.testing.io, client_session, network.transport(1), null, .{ .hub = 0 }, options);
+    const sessions = [_]*Session{ host_session, client_session };
+    for (0..120) |_| {
+        for (sessions) |session| _ = session.advance(1.0 / 60.0);
+        network.advanceMicros(16_667);
+    }
+    for (sessions, 1..) |digger, digs| {
+        try expect(digger.net_live.?.isRunning());
+        const x: f32 = if (digger == host_session) -6 else 6;
+        try expect(procgen_ops.scriptEdit(digger, .dig, .{ x, 0, 0 }, 3) != null);
+        for (0..60) |_| {
+            for (sessions) |session| _ = session.advance(1.0 / 60.0);
+            network.advanceMicros(16_667);
+        }
+        for (sessions) |session| {
+            try expect(session.net_live.?.isRunning());
+            try expectEqual(digs, editCount(session));
+        }
+    }
+}
+
 // ─── N7, N9a: the edits follow the world that is there now ─────────────────
 
 test "review_net_n7_rebuilt_world: a world rebuilt mid-match gets its edits, not the freed one" {

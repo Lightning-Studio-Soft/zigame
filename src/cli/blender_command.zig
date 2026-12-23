@@ -30,6 +30,7 @@ pub const BlenderCommand = struct {
     script: ?[]const u8 = null,
     stage: ?[]const u8 = null,
     params: ?[]const u8 = null,
+    spawn: ?[]const u8 = null,
     views: ?[]const u8 = null,
     to: ?[]const u8 = null,
     object: ?[]const u8 = null,
@@ -132,6 +133,7 @@ fn run(arena: std.mem.Allocator, ops: api.Ops, command: BlenderCommand, out: *Wr
         .stage = command.stage orelse "",
         .params_json = command.params orelse "{}",
         .background = command.background,
+        .spawn_json = command.spawn orelse "",
     }) catch |err| return opFailed(out, err);
     defer answer.deinit();
     if (command.json) {
@@ -152,11 +154,13 @@ fn run(arena: std.mem.Allocator, ops: api.Ops, command: BlenderCommand, out: *Wr
     }
     try out.print("ok: {s} on {s} ({s}, {d} ms)\n", .{ if (answer.stage.len > 0) answer.stage else "script", answer.file, @tagName(answer.mode), answer.milliseconds });
     if (answer.script_path.len > 0) try out.print("the script is kept as {s}\n", .{answer.script_path});
+    if (answer.spawned.len > 0) try out.print("in the scene: {d} of {s}, the first is entity {d}\n", .{ answer.spawned.len, answer.asset_path, answer.spawned[0] });
+    if (answer.spawn_note.len > 0) try out.print("{s}\n", .{answer.spawn_note});
     return exit_ok;
 }
 
-/// `zigame blender <dir> stage <stage> art/<name>.blend [--params {…}]`: a
-/// shipped stage, headless (the `blender_stage` tool's door).
+/// `zigame blender <dir> stage <stage> art/<name>.blend [--params {…}] [--spawn {…}]`:
+/// a shipped stage, headless (the `blender_stage` tool's door).
 fn stage(arena: std.mem.Allocator, ops: api.Ops, command: BlenderCommand, out: *Writer) !u8 {
     var forced = command;
     forced.background = true;
@@ -187,12 +191,17 @@ fn stages(arena: std.mem.Allocator, ops: api.Ops, command: BlenderCommand, out: 
             try out.writeAll(", with one parameter set:\n");
         }
         for (entry.params) |param| {
-            try out.print("  {s} ({s}", .{ param.name, param.kind });
-            if (param.default.len > 0) try out.print(", default {s}", .{param.default});
-            try out.print("): {s}\n", .{param.about});
+            try writeParam(out, "  ", param);
+            for (param.keys) |key| try writeParam(out, "    ", key);
         }
     }
     return exit_ok;
+}
+
+fn writeParam(out: *Writer, indent: []const u8, param: api.BlenderStageParam) Writer.Error!void {
+    try out.print("{s}{s} ({s}", .{ indent, param.name, param.kind });
+    if (param.default.len > 0) try out.print(", default {s}", .{param.default});
+    try out.print("): {s}\n", .{param.about});
 }
 
 fn render(arena: std.mem.Allocator, ops: api.Ops, command: BlenderCommand, out: *Writer) !u8 {

@@ -165,6 +165,39 @@ test "edit trail: a Write's window covers its own file only, and takes that file
     try expect(trail.isAgentActing(6000));
 }
 
+test "edit trail: a file somebody else wrote since the last checkpoint is theirs, in a host that sees the agent's own tools" {
+    const trail = try newTrail();
+    defer testing.allocator.destroy(trail);
+    trail.noteFile(1000, "assets/mine.png", .created);
+    trail.settle(std.math.maxInt(i64));
+    // No window is open for the call that asks: the file may be the agent's.
+    try expect(!trail.othersWrote(9000, "assets/mine.png"));
+    _ = trail.agentBegin(0, 9000);
+    try expect(trail.othersWrote(9000, "assets/mine.png"));
+    try expect(!trail.othersWrote(9000, "assets/try.png"));
+    // Once a checkpoint has it, a later change is the agent's…
+    trail.noteCheckpoint();
+    try expect(!trail.othersWrote(9000, "assets/mine.png"));
+    trail.agentEndAll(9000);
+    // …until somebody else writes it again, which folds into the same entry.
+    try expect(trail.recordFile(20_000, "assets/mine.png", .modified));
+    try expectEqual(@as(usize, 1), trail.len);
+    _ = trail.agentBegin(0, 30_000);
+    try expect(trail.othersWrote(30_000, "assets/mine.png"));
+    trail.agentEndAll(30_000);
+    // They deleted it: one that is there again is the agent's.
+    try expect(trail.recordFile(40_000, "assets/mine.png", .deleted));
+    _ = trail.agentBegin(0, 50_000);
+    try expect(!trail.othersWrote(50_000, "assets/mine.png"));
+    trail.agentEndAll(50_000);
+    // One file kept by itself says nothing of the others.
+    for ([_][]const u8{ "assets/mine.png", "assets/more.png" }) |path| try expect(trail.recordFile(60_000, path, .created));
+    trail.noteKept("assets/mine.png");
+    _ = trail.agentBegin(0, 70_000);
+    try expect(!trail.othersWrote(70_000, "assets/mine.png"));
+    try expect(trail.othersWrote(70_000, "assets/more.png"));
+}
+
 test "edit trail: a window naming a path too long to keep covers every file, and a full queue judges its oldest at once" {
     const trail = try newTrail();
     defer testing.allocator.destroy(trail);

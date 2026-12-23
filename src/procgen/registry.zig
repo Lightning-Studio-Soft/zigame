@@ -40,6 +40,8 @@ pub const Instance = struct {
     edits_path_len: u8 = 0,
     /// Edits made since the log was last written to its file.
     edits_dirty: bool = false,
+    /// It was here when a trial began (`Registry.beginTrial`).
+    before_trial: bool = false,
     /// The structures' tile set file (`assets/<name>.wfc.json`), when it
     /// names one, and the tile set read from it — the world's structures
     /// borrow it, so it lives here, as long as the instance.
@@ -107,12 +109,17 @@ pub const Registry = struct {
     /// Bumped whenever an instance is made or dropped, so a reader knows to
     /// look again.
     revision: u32 = 0,
+    on_trial: bool = false,
+    /// What was replaced or dropped since `beginTrial`, and may come back.
+    aside: std.ArrayList(*Instance) = .empty,
 
     pub fn init(allocator: std.mem.Allocator) Registry {
         return .{ .allocator = allocator };
     }
 
     pub fn deinit(self: *Registry) void {
+        self.keepTrial();
+        self.aside.deinit(self.allocator);
         var instances = self.instances.valueIterator();
         while (instances.next()) |instance| self.destroy(instance.*);
         self.instances.deinit(self.allocator);
@@ -134,7 +141,7 @@ pub const Registry = struct {
         };
         instance.world = try ChunkWorld.init(self.allocator, &instance.graph, spec, options);
         errdefer instance.world.deinit();
-        if (self.instances.fetchRemove(entity)) |old| self.destroy(old.value);
+        if (self.instances.fetchRemove(entity)) |old| self.retire(old.value);
         try self.instances.put(self.allocator, entity, instance);
         self.revision +%= 1;
         return instance;
@@ -148,7 +155,7 @@ pub const Registry = struct {
     /// Drop `entity`'s instance, if any.
     pub fn remove(self: *Registry, entity: Entity) void {
         if (self.instances.fetchRemove(entity)) |old| {
-            self.destroy(old.value);
+            self.retire(old.value);
             self.revision +%= 1;
         }
     }
@@ -156,9 +163,56 @@ pub const Registry = struct {
     /// Drop every instance.
     pub fn clear(self: *Registry) void {
         var instances = self.instances.valueIterator();
-        while (instances.next()) |instance| self.destroy(instance.*);
+        while (instances.next()) |instance| self.retire(instance.*);
         self.instances.clearRetainingCapacity();
         self.revision +%= 1;
+    }
+
+    /// **From now on what is replaced or dropped is set aside**, not destroyed,
+    /// until `undoTrial` or `keepTrial`: a chunk of the agent's Lua that fails
+    /// gets each world back with what it had built (`ops/lua_take_back.zig`).
+    pub fn beginTrial(self: *Registry) error{OutOfMemory}!void {
+        self.keepTrial();
+        try self.aside.ensureTotalCapacity(self.allocator, self.instances.count());
+        self.on_trial = true;
+        var instances = self.instances.valueIterator();
+        while (instances.next()) |instance| instance.*.before_trial = true;
+    }
+
+    /// What was set aside is gone for good.
+    pub fn keepTrial(self: *Registry) void {
+        for (self.aside.items) |instance| self.destroy(instance);
+        self.endTrial();
+    }
+
+    /// The instances are the ones there were when the trial began.
+    pub fn undoTrial(self: *Registry) void {
+        if (!self.on_trial) return;
+        while (self.madeSince()) |entity| self.remove(entity);
+        // No more of them than there were, so there is room.
+        for (self.aside.items) |instance| self.instances.putAssumeCapacity(instance.entity, instance);
+        if (self.aside.items.len > 0) self.revision +%= 1;
+        self.endTrial();
+    }
+
+    fn endTrial(self: *Registry) void {
+        self.on_trial = false;
+        self.aside.clearRetainingCapacity();
+        var instances = self.instances.valueIterator();
+        while (instances.next()) |instance| instance.*.before_trial = false;
+    }
+
+    fn madeSince(self: *const Registry) ?Entity {
+        var instances = self.instances.valueIterator();
+        while (instances.next()) |instance| {
+            if (!instance.*.before_trial) return instance.*.entity;
+        }
+        return null;
+    }
+
+    /// `instance` has left the table.
+    fn retire(self: *Registry, instance: *Instance) void {
+        if (instance.before_trial) self.aside.appendAssumeCapacity(instance) else self.destroy(instance);
     }
 
     pub fn count(self: *const Registry) usize {

@@ -113,6 +113,7 @@ test "a label placed at infinity or holding broken UTF-8 still makes a document 
     var label = components.Label{ .size = 32 };
     label.setText("caf\xc3");
     label.offset = .{ std.math.inf(f32), -std.math.inf(f32), 0, 0 };
+    label.keep_inside = true;
     try host.session.world.setComponent(entity, components.Label, label);
 
     var out: std.Io.Writer.Allocating = .init(allocator);
@@ -124,7 +125,10 @@ test "a label placed at infinity or holding broken UTF-8 still makes a document 
     for (parsed.value.object.get("labels").?.array.items) |item| {
         const text = item.object.get("text").?;
         try std.testing.expect(text == .string);
-        if (std.mem.startsWith(u8, text.string, "caf")) found = true;
+        if (!std.mem.startsWith(u8, text.string, "caf")) continue;
+        found = true;
+        // The page holds the line in the picture itself (`labelCorner`).
+        try std.testing.expect(item.object.get("keep_inside").?.bool);
     }
     try std.testing.expect(found);
 }

@@ -42,6 +42,7 @@ const components = @import("../components/mod.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
 const art_style_ops = @import("art_style_ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
+const scene_file_ops = @import("scene_file_ops.zig");
 const gltf = @import("../assets/gltf.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const mip_chain = @import("../assets/mip_chain.zig");
@@ -1171,7 +1172,10 @@ pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Asset
     std.mem.sort([]u8, names.items, {}, lessThanPath);
     var scanned: std.heap.ArenaAllocator = .init(self.allocator);
     defer scanned.deinit();
-    const uses = try asset_usage.usesOf(scanned.allocator(), &self.project, names.items);
+    // Nothing brings back what is deleted by this list, so what a scene's
+    // file says counts beside the scene as it is open.
+    const open = try scene_file_ops.openScenes(self, scanned.allocator(), true);
+    const uses = try asset_usage.usesOf(scanned.allocator(), &self.project, open, names.items);
     // Where each came from (`credits.json`); a broken one credits nothing
     // here and is `check`'s to report.
     var credit_diag = credits_mod.Diag{};
@@ -1272,7 +1276,8 @@ pub fn opRemoveAsset(ctx: *anyopaque, request: api.RemoveAssetRequest) api.Error
     if (!request.force) {
         var scanned: std.heap.ArenaAllocator = .init(self.allocator);
         defer scanned.deinit();
-        const use = (try asset_usage.usesOf(scanned.allocator(), &self.project, &.{canonical}))[0];
+        const open = try scene_file_ops.openScenes(self, scanned.allocator(), true);
+        const use = (try asset_usage.usesOf(scanned.allocator(), &self.project, open, &.{canonical}))[0];
         if (use.times > 0) {
             ops_log.err("asset rm: {s} {s}; pass --force to delete it anyway", .{ canonical, try use.says(scanned.allocator()) });
             return error.InvalidField;
@@ -1300,17 +1305,27 @@ pub fn opRemoveAsset(ctx: *anyopaque, request: api.RemoveAssetRequest) api.Error
         } else |_| {}
     }
     if (self.renderer) |live| live.invalidateAsset(canonical);
-    // The file's own credit goes with it (a folder's stays for the rest).
-    var credit_diag = credits_mod.Diag{};
-    if (credits_mod.read(self.allocator, &self.project, &credit_diag)) |read_credits| {
-        var credits = read_credits;
+    if (creditsWithout(self, canonical)) |without| {
+        var credits = without;
         defer credits.deinit();
-        if (credits.remove(canonical)) credits_mod.write(self.allocator, &self.project, &credits) catch {};
-    } else |_| {}
+        credits_mod.write(self.allocator, &self.project, &credits) catch {};
+    }
     ops_log.info("deleted {s}", .{canonical});
+}
+
+/// The project's credits without the file `path`'s own (a folder's stays for the
+/// rest of it), to write once it is gone; null when it has none. The caller
+/// `deinit`s them.
+pub fn creditsWithout(self: *Session, path: []const u8) ?credits_mod.Credits {
+    var diag = credits_mod.Diag{};
+    var credits = credits_mod.read(self.allocator, &self.project, &diag) catch return null;
+    if (credits.remove(path)) return credits;
+    credits.deinit();
+    return null;
 }
 
 test {
     _ = @import("asset_kit_ops_tests.zig");
+    _ = @import("file_use_doors_tests.zig");
     _ = @import("packed_import_tests.zig");
 }

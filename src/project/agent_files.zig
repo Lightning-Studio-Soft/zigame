@@ -554,8 +554,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\content, and with `at` or `onto` places it. An `.fbx`, `.obj` or compressed glTF
         \\becomes a `.glb`; re-import after a change. One checkpoint.
         \\
-        \\- `list_assets`: every file, its kind and how many scenes and scripts use it. An unused
-        \\  one is the person's to delete (`zigame asset <dir> rm`); there is no tool for it.
+        \\- `list_assets`: every file, its kind and how many scenes and scripts use it.
+        \\  `remove_file` deletes one nothing uses.
         \\- `assets/<file>.import.json`: that file's import settings, only the keys that differ
         \\  (`.zigame/schema/import-settings.schema.json`); `check` validates them.
         \\- `assets/materials/<name>.json`: a `Material` in a file, worn by naming it in

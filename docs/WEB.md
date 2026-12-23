@@ -544,7 +544,7 @@ how `tools/web/play_check.mjs` and `tools/web/gate.mjs` drive it. `?audio=off` (
 first frame; `recording()` is the `.replay` so far ([Touch controls](#touch-controls)).
 
 ```
-node tools/web/page-tests.mjs           # the page's runtime under Node: tar, the WASI shim call by call, input, the loop, sound, what an embed refuses, the faces, the canvas formats, the 2026-09-26 review's five (44 tests)
+node tools/web/page-tests.mjs           # the page's runtime under Node: tar, the WASI shim call by call, input, the loop, sound, what an embed refuses, where a label's line goes, the faces, the canvas formats, the 2026-09-26 review's five (45 tests)
 node tools/web/serve.mjs <project>      # http://127.0.0.1:8080/?project=game: the page over zig-out/web/zigame.wasm and the project's loose files
                                         # (127.0.0.1 only; a Host other than 127.0.0.1/localhost is a 403, a path stays under its
                                         # root — not `mygame-private` beside `mygame` — .git/.zigame are never served, a bad URL is a 400)

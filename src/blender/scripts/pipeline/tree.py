@@ -9,22 +9,22 @@
 # params:
 #   name: string = "Tree" -- the object's name in the file
 #   kind: "round" | "pine" = "round" -- a leafy tree or a pine
-#   height: number = 3.0 -- the whole tree (m)
-#   trunk: number -- the trunk radius (m); default 5 % of the height
+#   height: number(>0) = 3.0 -- the whole tree (m)
+#   trunk: number(>0) -- the trunk radius (m); default 5 % of the height
 #   lean: number = 0.08 -- the trunk's lean, as a share of the height
-#   canopy: number -- the canopy radius (m); default 37 % of the height (round) or 30 % (pine)
-#   puffs: integer -- canopy puffs, or a pine's tiers; default 7 (round) or 4 (pine)
-#   branches: integer -- branches into the canopy; default 3 (round) or 0 (pine)
-#   roots: integer = 4 -- root flares at the base
+#   canopy: number(>0) -- the canopy radius (m); default 37 % of the height (round) or 30 % (pine)
+#   puffs: integer(0..200) -- canopy puffs, or a pine's tiers; default 7 (round) or 4 (pine)
+#   branches: integer(0..100) -- branches into the canopy; default 3 (round) or 0 (pine)
+#   roots: integer(0..100) = 4 -- root flares at the base
 #   seed: integer = 5 -- another seed, another tree
 #   sway: boolean = true -- add the looping sway clip
-#   sway_degrees: number = 2.5 -- how far the canopy sways (degrees)
-#   sway_seconds: number = 2.6 -- the sway loop's length (s)
-#   palette: object{bark, leaves, leaves_light, leaves_dark} = {"bark": "#8a5a3c", "leaves": "#5aa84f", "leaves_light": "#8fd16a", "leaves_dark": "#3e7b48"} -- colours
+#   sway_degrees: number(0..90) = 2.5 -- how far the canopy sways (degrees)
+#   sway_seconds: number(0..) = 2.6 -- the sway loop's length (s)
+#   palette: object{bark, leaves, leaves_light, leaves_dark} of colour = {"bark": "#8a5a3c", "leaves": "#5aa84f", "leaves_light": "#8fd16a", "leaves_dark": "#3e7b48"} -- colours
 #       (#rrggbb) laid over these, region by region
-#   triangle_budget: integer = 5000 -- the most triangles to keep
-#   fps: integer = 30 -- the sway clip's frame rate
-#   voxel: number -- the remesh voxel size (m); default 1/90 of the height
+#   triangle_budget: integer(0..) = 5000 -- the most triangles to keep; 0 keeps every one
+#   fps: integer(1..240) = 30 -- the sway clip's frame rate
+#   voxel: number(>0) -- the remesh voxel size (m); default 1/90 of the height
 #   rig_name: string -- the armature's name; default the tree's name plus "Rig"
 #
 import math
@@ -156,7 +156,7 @@ if kind != "round":
     leaf_parts = [part for part in parts if isinstance(part, Skirt)]
 
 # The colour borders' cuts add about a fifth.
-body, field = lib.fuse(name, parts, voxel, budget=int(budget * 0.78), symmetric=False, blend=voxel * 2.0)
+body, field = lib.fuse(name, parts, voxel, budget=lib.share_of(budget, 0.78), symmetric=False, blend=voxel * 2.0)
 regions = lib.Regions(parts, surface=field)
 leaf_names = [part.name for part in leaf_parts]
 rules = [

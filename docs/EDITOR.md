@@ -355,9 +355,9 @@ for a moment without it:
 - **The agent, the lanes' workers and their agents are all asked to end at once**, and get a second and
   a half together. One that is still there is ended, with what it started. Nothing zigame started for
   the project stays behind, except what you opened yourself: a browser, a game's window.
-- **A merge being written, an `.art` export under way and a model order just being sent to Tripo
-  finish.** A play-test run or a Blender step the agent had asked for is ended, and so is another
-  zigame that plays a recording or an upgrade's copy.
+- **A merge being written and a model order just being sent to Tripo finish.** A play-test run and
+  every Blender step are ended, and so is another zigame that plays a recording or an upgrade's copy.
+  The export of a `.blend` you had saved is made the next time the project opens.
 
 **If the scene cannot be saved, the editor stays open and says why**: the disk is full, zigame may not
 write there, the file was changed and no longer opens. **Try again** (Enter) saves and closes once that
