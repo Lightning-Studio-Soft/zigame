@@ -24,7 +24,7 @@ pub const all = blk: {
     break :blk list;
 };
 
-/// A release whose program for one platform does not start on every PC, and
+/// A release whose program for one platform does not start on every computer, and
 /// the fix release its projects run on there instead: the same version, built
 /// again. Nothing else ever takes a fix by itself.
 pub const StandIn = struct {

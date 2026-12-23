@@ -611,7 +611,7 @@ test "upgrade project: where another version runs the project's own, the report 
     bench.session.engine_versions_host.store = bench.fixture.store();
     const answer = try bench.tryAndWait(.{});
     defer allocator.free(answer);
-    try expectSays(answer, "zigame 1.0.1 (the same version as 1.0.0, built for every PC) is not on this computer: `zigame engine fetch 1.0.1` gets it");
+    try expectSays(answer, "zigame 1.0.1 (the same version as 1.0.0, built for every computer) is not on this computer: `zigame engine fetch 1.0.1` gets it");
     try expectSays(answer, "then play the try again");
 }
 

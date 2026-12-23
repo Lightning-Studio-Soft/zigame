@@ -140,7 +140,7 @@ fn rowOf(arena: Allocator, rows: *std.ArrayList(Row), name: []const u8) Allocato
 pub fn writeReport(out: *std.Io.Writer, found: Report) std.Io.Writer.Error!void {
     if (found.project) |named| {
         if (found.stand_in) |other|
-            try out.print("this project names zigame {s} and runs on {s} here: the same version, built to start on every PC\n", .{ named, other })
+            try out.print("this project names zigame {s} and runs on {s} here: the same version, built to start on every computer\n", .{ named, other })
         else
             try out.print("this project runs on zigame {s}\n", .{named});
     }
@@ -155,7 +155,7 @@ pub fn writeReport(out: *std.Io.Writer, found: Report) std.Io.Writer.Error!void 
         try out.writeByte('\n');
     }
     if (found.stand_in) |other| if (stateOf(found, other) == .not_here and stateOf(found, found.project.?) == .kept)
-        try out.print("until {s} is here, the {s} on this machine opens it if this PC can start it\n", .{ other, found.project.? });
+        try out.print("until {s} is here, the {s} on this machine opens it if this computer can start it\n", .{ other, found.project.? });
     if (found.patch) |patch| try out.print("zigame {s} fixes {s}. Nothing takes it by itself: to use it, set \"engine\" to \"{s}\" in project.json\n", .{ patch, found.project.?, patch });
     if (found.folder) |folder| try out.print("kept in {s}; nothing there is ever deleted by zigame\n", .{folder});
 }
@@ -242,7 +242,7 @@ pub fn needed(arena: Allocator, store: *const Store, project_root: ?[]const u8, 
 /// name (`Store.stand_ins`); "" when it is that one.
 fn inPlaceOf(arena: Allocator, wanted: []const u8, started: []const u8) Allocator.Error![]const u8 {
     if (std.mem.eql(u8, wanted, started)) return "";
-    return std.fmt.allocPrint(arena, " (the same version as {s}, built for every PC)", .{wanted});
+    return std.fmt.allocPrint(arena, " (the same version as {s}, built for every computer)", .{wanted});
 }
 
 /// `list_engines` (the vtable entry): JSON, caller frees.

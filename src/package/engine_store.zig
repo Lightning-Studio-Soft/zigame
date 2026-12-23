@@ -127,7 +127,7 @@ pub const Store = struct {
     stand_ins: []const pins_mod.StandIn = &pins_mod.stand_ins,
     /// The platform engines are kept for; null on one nothing is released for.
     target: ?runtimes.Target = runtimes.Target.host(),
-    /// Tests: what this PC's CPU has (`StandIn.needs`); null asks the PC.
+    /// Tests: what this computer's CPU has (`StandIn.needs`); null asks it.
     cpu: ?[]const u8 = null,
 
     /// Every release known here, oldest first: the pins, then what the list

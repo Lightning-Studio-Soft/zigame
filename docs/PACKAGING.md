@@ -1463,7 +1463,7 @@ and `engine fetch` replaces it. The digests come from two places:
 
 A fix on the project's line (1.0.1 for a project on 1.0.0) is named beside it, and is never taken
 by itself: the version that runs is the one `project.json` names. There is one exception, for a release
-whose program does not start on every PC (`stand_ins` in `engine_store_pins.zig`): 1.0.0's Linux program
+whose program does not start on every computer (`stand_ins` in `engine_store_pins.zig`): 1.0.0's Linux program
 needs a recent CPU with AVX-512 and its Mac program an M5, so on Linux and on a Mac a 1.0.0 project runs
 on 1.0.1, which is 1.0.0 built for any x86-64 PC and any Apple silicon Mac. `project.json` still names
 1.0.0, and what says or fetches a version says 1.0.1, and why. A copy of 1.0.0 that is already on the

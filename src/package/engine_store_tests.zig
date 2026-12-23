@@ -47,8 +47,8 @@ test "engine store: 1.0.0 is known with no list at all, by the digest this zigam
     for (std.enums.values(runtimes.Target)) |target| {
         const store: store_mod.Store = .{ .allocator = allocator, .io = io, .dir = null, .target = target };
         const release = (try store.release(arena, "1.0.0")).?;
-        // As its own program everywhere but on Linux.
-        try expectEqualStrings(if (target == .linux_x86_64) "1.0.1" else "1.0.0", release.version);
+        // As its own program on Windows alone.
+        try expectEqualStrings(if (target == .windows_x86_64) "1.0.0" else "1.0.1", release.version);
         try expectEqual(store_mod.Release.From.pinned, release.from);
         try expect(release.entry.?.size > 1024 * 1024);
         try expect(try store.locate(arena, null, "1.0.0") == .missing);
@@ -57,7 +57,7 @@ test "engine store: 1.0.0 is known with no list at all, by the digest this zigam
     try expect(try nowhere.locate(arena, null, "1.0.0") == .no_build);
 }
 
-test "engine store: where 1.0.0 does not start on every PC, 1.0.1 runs its projects, and nowhere else" {
+test "engine store: where 1.0.0 does not start on every computer, 1.0.1 runs its projects, and nowhere else" {
     var fixture: Fixture = undefined;
     try fixture.init();
     defer fixture.deinit();
