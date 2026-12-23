@@ -422,10 +422,11 @@ pub const PassTimers = struct {
             const end = words[slot * 2 + 1];
             const query = readback.frame.fragments[slot];
             const counts: [counts_per_query]u64 = if (query == no_fragments) @splat(0) else words[timestamp_bytes / @sizeOf(u64) + @as(usize, query) * counts_per_query ..][0..counts_per_query].*;
-            const ticks = if (readback.frame.partial.isSet(slot)) null else ticksOf(start, end);
+            var ticks = if (readback.frame.partial.isSet(slot)) null else ticksOf(start, end);
             if (ticks != null) {
                 spans[timed] = .{ .start = start, .end = end };
                 timed += 1;
+                ticks = gpu_timings.added(spans[0..timed]);
             }
             const time = if (ticks) |count| self.toNs(count) else null;
             frame.add(readback.frame.names[slot], time, counts[1]);

@@ -181,6 +181,31 @@ test "a picture's time is what its passes cover: two at once count once, and wha
     try std.testing.expectEqual(@as(u64, 0), covered(&.{}));
 }
 
+test "a pass that ran beside an earlier one has the time it added, and all of them add up to what they cover" {
+    const added = gpu_timings.added;
+    var after = [_]gpu_timings.Stamps{ .{ .start = 100, .end = 200 }, .{ .start = 210, .end = 260 } };
+    try std.testing.expectEqual(@as(u64, 50), added(&after));
+    // The air's light, and the main pass whose pixels wait for it.
+    var waits = [_]gpu_timings.Stamps{ .{ .start = 100, .end = 1000 }, .{ .start = 110, .end = 1070 } };
+    try std.testing.expectEqual(@as(u64, 70), added(&waits));
+    var within = [_]gpu_timings.Stamps{ .{ .start = 100, .end = 1000 }, .{ .start = 300, .end = 400 } };
+    try std.testing.expectEqual(@as(u64, 0), added(&within));
+    var alone = [_]gpu_timings.Stamps{.{ .start = 5, .end = 9 }};
+    try std.testing.expectEqual(@as(u64, 4), added(&alone));
+
+    var several = [_]gpu_timings.Stamps{
+        .{ .start = 500, .end = 600 },
+        .{ .start = 100, .end = 550 },
+        .{ .start = 700, .end = 720 },
+        .{ .start = 590, .end = 900 },
+        .{ .start = 300, .end = 310 },
+    };
+    var sum: u64 = 0;
+    for (1..several.len + 1) |count| sum += added(several[0..count]);
+    try std.testing.expectEqual(@as(u64, 800), sum);
+    try std.testing.expectEqual(gpu_timings.covered(&several), sum);
+}
+
 /// `count` pictures alike, the main pass and the whole.
 fn noteMany(timings: *Timings, count: usize, main_ns: u64, span_ns: u64) void {
     for (0..count) |_| timings.note(&frameOf(main_ns, 0, span_ns));

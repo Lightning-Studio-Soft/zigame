@@ -63,9 +63,19 @@ pub fn covered(spans: []Stamps) u64 {
     return ticks;
 }
 
+/// How long the last of `spans` ran beside none of the others, which were asked
+/// for before it: all of its time where it came after them. A tile-based card,
+/// as in a Mac, shades a pass's corners while the pass before is still at its
+/// pixels, so what both of them were at is the earlier one's. Sorts them.
+pub fn added(spans: []Stamps) u64 {
+    const before = covered(spans[0 .. spans.len - 1]);
+    return covered(spans) - before;
+}
+
 /// Every pass of one name in one frame.
 pub const Pass = struct {
     name: Name = .{},
+    /// What they added to the frame (`added`).
     ns: u64 = 0,
     /// How many passes ran under the name (six for a point light's shadow).
     count: u32 = 0,

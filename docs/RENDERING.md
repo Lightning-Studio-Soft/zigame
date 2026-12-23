@@ -5067,6 +5067,12 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   genuinely runtime value (`error: expected type 'c_uint', found 'c_int'`, "unsigned 32-bit int
   cannot represent all possible signed 32-bit values"). Fix: `@intCast` each branch into an
   explicitly `c_uint`-typed `const` (`assets/texture.zig`'s `createSampler`).
+- ⚠ **An Apple GPU can draw a pixel that two `discard`s in a row threw away**, black and with its
+  depth, with no error from anybody. `pbr_layers.wgsl` had two (the alpha cut-out, then the fade).
+  They did what they should until the air was laid over the surface after them; then a varnished
+  model that faded between two detail levels had 600 black pixels on an M5. One `discard` that asks
+  both is right on every card (`detail_render_tests.zig`, "the levels of a varnished model share the
+  pixels too"). No other GPU shows it, so run a change to a shader that throws pixels away on a Mac.
 - ⚠ **Direct3D 12's FXC refuses WGSL that every other backend takes.** On Direct3D 12 wgpu
   compiles each pipeline's HLSL with FXC (`d3dcompiler_47`) on a machine without
   `dxcompiler.dll`, and a pipeline FXC refuses is an uncaptured error that ends the process.
