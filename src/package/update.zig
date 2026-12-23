@@ -704,12 +704,12 @@ pub const HttpFetcher = struct {
     fn fetchLargeImpl(context: *anyopaque, url: []const u8, into: *Guarded) FetchError!void {
         const self: *HttpFetcher = @ptrCast(@alignCast(context));
         const stall_ms = self.stall_ms orelse return self.race(url, &into.writer, self.budget_ms, null);
-        return self.race(url, &into.writer, stall_ms, &into.written);
+        return self.race(url, &into.writer, stall_ms, &into.arrived);
     }
 
     /// The request against `limit_ms`: for all of it, or, with `arrived`, for
     /// each time that adds nothing to it. 0 means no limit.
-    fn race(self: *HttpFetcher, url: []const u8, sink: *std.Io.Writer, limit_ms: u32, arrived: ?*const u64) FetchError!void {
+    fn race(self: *HttpFetcher, url: []const u8, sink: *std.Io.Writer, limit_ms: u32, arrived: ?*const usize) FetchError!void {
         if (!std.mem.startsWith(u8, url, "http://") and !std.mem.startsWith(u8, url, "https://")) return FetchError.BadUrl;
         if (limit_ms == 0) return self.request(url, sink);
 
@@ -735,11 +735,11 @@ pub const HttpFetcher = struct {
 
     /// Ends after `milliseconds`, or after the first that `arrived` did not
     /// grow in.
-    fn wait(io: std.Io, milliseconds: u32, arrived: ?*const u64) void {
-        var before: u64 = 0;
+    fn wait(io: std.Io, milliseconds: u32, arrived: ?*const usize) void {
+        var before: usize = 0;
         while (true) {
             std.Io.sleep(io, .fromMilliseconds(milliseconds), .awake) catch return;
-            const now = @atomicLoad(u64, arrived orelse return, .monotonic);
+            const now = @atomicLoad(usize, arrived orelse return, .monotonic);
             if (now == before) return;
             before = now;
         }
@@ -794,8 +794,11 @@ pub const HttpFetcher = struct {
 pub const Guarded = struct {
     out: *std.Io.Writer,
     limit: u64,
-    /// Read by another thread too, which waits for it to grow (`HttpFetcher.wait`).
     written: u64 = 0,
+    /// Grows with `written`, for another thread that waits for it to
+    /// (`HttpFetcher.wait`). Apart from it: 32-bit systems, the browser among
+    /// them, share no 64-bit number between threads.
+    arrived: usize = 0,
     writer: std.Io.Writer,
 
     pub fn init(out: *std.Io.Writer, limit: u64, buffer: []u8) Guarded {
@@ -834,7 +837,8 @@ pub const Guarded = struct {
 
     /// Add `bytes` to the running total; refuses once it exceeds `limit`.
     fn count(self: *Guarded, bytes: usize) std.Io.Writer.Error!void {
-        @atomicStore(u64, &self.written, self.written + bytes, .monotonic);
+        self.written += bytes;
+        @atomicStore(usize, &self.arrived, self.arrived +% bytes, .monotonic);
         if (self.written > self.limit) return error.WriteFailed;
     }
 };
