@@ -2,7 +2,7 @@
 //! they can mean.
 const std = @import("std");
 const built_names = @import("built_names.zig");
-const WorkClock = @import("../harness/work_clock.zig").WorkClock;
+const bench = @import("../harness/bench.zig");
 
 const testing = std.testing;
 
@@ -110,14 +110,14 @@ fn reading(part: []const u8, bytes: usize) !u64 {
     defer testing.allocator.free(line);
     for (line, 0..) |*byte, at| byte.* = part[at % part.len];
     line[0] = '"';
-    var clock: WorkClock = .init(.{ .real = testing.io });
-    defer clock.deinit();
+    const clock: bench.Clock = .{ .real = testing.io };
     var quickest: u64 = std.math.maxInt(u64);
-    for (0..3) |_| {
-        const began = clock.clock().now();
+    // The quickest of a few: another program can have the processor meanwhile.
+    for (0..8) |_| {
+        const began = clock.now();
         var names: built_names.Names = .{ .line = line };
         while (names.next()) |_| std.mem.doNotOptimizeAway(names.isTest());
-        quickest = @min(quickest, @as(u64, @intCast(clock.clock().now() - began)));
+        quickest = @min(quickest, @as(u64, @intCast(clock.now() - began)));
     }
     return @max(quickest, 1);
 }
