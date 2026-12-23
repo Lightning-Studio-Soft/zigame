@@ -56,11 +56,12 @@ test "gpu passes: a rendered bench names each pass, its time and its pixels" {
     const shadow = find(gpu, "sun_shadow") orelse return error.NoShadowPass;
     try std.testing.expect(result.mesh_bytes > 0);
     try std.testing.expect(shadow.passes >= 1);
-    // The passes are inside the frame's span, and the costliest comes first.
+    // The passes are inside the frame's span, and the costliest comes first. By
+    // their means: a shadow map that is kept is drawn in some of the frames, and
+    // its cheapest one may cost more than a whole frame without it.
     var sum: f64 = 0;
     for (gpu.passes, 0..) |pass, index| {
-        sum += pass.best_ms.?;
-        try std.testing.expect(pass.best_ms.? <= gpu.ms_per_frame.? * 1.01);
+        sum += pass.ms_per_frame.?;
         if (index > 0) try std.testing.expect(gpu.passes[index - 1].ms_per_frame.? >= pass.ms_per_frame.?);
     }
     // Also on an Apple GPU, which works on one pass's vertices while it shades
@@ -524,8 +525,8 @@ test "gpu passes: each light's shadow is timed under its own entity" {
         // Nothing went without a time of its own.
         try std.testing.expectEqual(@as(u32, 0), owned.untimed);
         // On an Apple GPU a pass can run wholly beside the ones before it, which
-        // have the time then: the spot's one picture may be left with none.
-        if (light[0] != spot or !builtin.os.tag.isDarwin()) try std.testing.expect(owned.ns > 0);
+        // have the time then: a light may be left with none, but not all three.
+        if (!builtin.os.tag.isDarwin()) try std.testing.expect(owned.ns > 0);
     }
     // What the shadows' names add up to is what the lights do.
     var by_name: u64 = 0;
@@ -534,6 +535,7 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     };
     var by_light: u64 = 0;
     for (frame.owners()) |*owned| by_light += owned.ns;
+    try std.testing.expect(by_light > 0);
     try std.testing.expectEqual(by_name, by_light);
 
     // Nothing moved since: the maps are kept, and no light has a pass.
