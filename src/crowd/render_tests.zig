@@ -161,6 +161,18 @@ fn renderWith(device: *headless.HeadlessDevice, world: *const World, camera: wor
     return headless.renderToPixels(allocator, &renderer, device.instance, world, camera.camera(), width, height, 0, null);
 }
 
+/// Fail unless two pictures of one crowd are the same but for a tie's pixels.
+/// Units are one mesh on one flat ground, so overlapping ones have coplanar
+/// faces at exactly one depth; there the first drawn wins, and the cull pass
+/// appends in whatever order its atomics land: 3 bytes of 76,800 in most runs
+/// on a Radeon 8060S (RADV), in few on a software adapter, 0 on NVIDIA. A unit
+/// that is missing or stands elsewhere costs far more than 8 pixels, even at the
+/// far edge of these frames.
+fn expectSameButForTies(one: []const u8, other: []const u8) !void {
+    if (render_support.differingBytes(one, other) <= 24) return;
+    try reference_picture.expectSame(one, other);
+}
+
 test "the GPU-driven crowd is part 1's picture, shadows included" {
     const device = try headless.sharedDevice();
     var scene = try Scene.init(2000, "orange");
@@ -174,7 +186,7 @@ test "the GPU-driven crowd is part 1's picture, shadows included" {
     defer allocator.free(driven);
     const differing = render_support.differingBytes(reference, driven);
     std.debug.print("crowd render: GPU-driven vs part 1: {d} of {d} bytes differ\n", .{ differing, reference.len });
-    try reference_picture.expectSame(reference, driven);
+    try expectSameButForTies(reference, driven);
 }
 
 test "the cull pass keeps what the camera sees and nothing else, and culling changes no pixel" {
@@ -197,15 +209,9 @@ test "the cull pass keeps what the camera sees and nothing else, and culling cha
 
     const whole = try renderWith(device, &scene.world, camera, true, false);
     defer allocator.free(whole);
-    // Units are one mesh on one flat ground, so overlapping ones have coplanar
-    // faces at exactly one depth; there the first drawn wins, and the cull pass
-    // appends in whatever order its atomics land. The same picture but for a
-    // tie's pixel: 3 bytes of 76,800 in most runs on a Radeon 8060S (RADV), 0
-    // in others and on NVIDIA (2026-11-11). A unit culled while in view costs
-    // far more than 8 pixels even at the far edge of this frame.
     const differing = render_support.differingBytes(whole, culled);
     std.debug.print("crowd cull: {d} of {d} bytes differ from the unculled picture\n", .{ differing, whole.len });
-    try std.testing.expect(differing <= 24);
+    try expectSameButForTies(whole, culled);
 }
 
 /// The crowd's cascade-list counts: mesh and card casters over every sun
