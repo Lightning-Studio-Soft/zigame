@@ -183,7 +183,7 @@ pub const CanvasView = struct {
         self.renderer.chunk_source = &session.procgen.registry;
         self.renderer.presentation = presentation;
         defer self.renderer.presentation = null;
-        self.renderer.renderWithSettings(&session.world, camera.camera(), &frame, session.shownElapsed(presentation), session.project.manifest().rendering orelse .{}) catch |err| {
+        self.renderer.renderWithSettings(&session.world, camera.camera(), &frame, session.shownElapsed(presentation), zigame.ops.gameflow.renderingSettings(session)) catch |err| {
             log.err("render failed: {s}", .{@errorName(err)});
             return false;
         };

@@ -17,6 +17,7 @@ const perf = @import("perf.zig");
 const parts = @import("parts.zig");
 const memory_report = @import("memory_report.zig");
 const words = @import("frame_report_words.zig");
+const pixels = @import("frame_report_pixels.zig");
 const history_words = @import("frame_history_words.zig");
 const writers = @import("frame_report_write.zig");
 const opened_frame = @import("opened_frame.zig");
@@ -227,8 +228,8 @@ pub const Drawn = struct {
     detail_off: bool = false,
     /// Its texture, as `Facts.textures` names it.
     texture: []const u8 = "",
-    /// How much of the picture its copies may cover, in pixels: what a share
-    /// of the pass is worked out from, with the triangles.
+    /// How much of the picture its copies may cover, in the pixels the scene is
+    /// drawn with: what a share of the pass is worked out from, with the triangles.
     pixels: u64 = 0,
 
     /// Whether it takes what it takes for its pixels: two triangles can fill a
@@ -251,9 +252,23 @@ pub const Texture = struct {
     drawn_px: u32 = 0,
 };
 
+/// How the scene itself is drawn, before it is as large as the picture
+/// (docs/RENDERING.md → "Render scale").
+pub const Scene = struct {
+    /// Its pixels for each of the picture's, along each side: 0.5 at half the size.
+    across: f64 = 1,
+    down: f64 = 1,
+    /// A flat game: sprites alone, whose pixels are its look.
+    flat: bool = false,
+    /// The project's windows hold a frame rate, and choose the size themselves
+    /// (`rendering.resolution.frame_rate`).
+    holds_rate: bool = false,
+};
+
 /// What a picture was made of, as the renderer tells it: who, how much of
 /// it, and no times (`gpu/frame_costs.zig`).
 pub const Picture = struct {
+    scene: Scene = .{},
     lights: []Light = &.{},
     drawn: []Drawn = &.{},
     textures: []Texture = &.{},
@@ -356,6 +371,7 @@ pub const Facts = struct {
     others_ms: f64 = 0,
     width: u32 = 0,
     height: u32 = 0,
+    scene: Scene = .{},
     /// What the game holds in memory, and the project's budget for it.
     memory_bytes: u64 = 0,
     memory_budget_bytes: ?u64 = null,
@@ -378,6 +394,17 @@ pub const Facts = struct {
     /// The entity whose PostProcess the picture has.
     post_process: Named = .{},
     hitches: Hitches = .{},
+
+    /// The pixels the scene is drawn with for each of the picture's: 0.25 at
+    /// half its size.
+    pub fn fineness(self: *const Facts) f64 {
+        return self.scene.across * self.scene.down;
+    }
+
+    /// The size the scene is drawn at, for a picture of this one.
+    pub fn sceneSize(self: *const Facts) [2]u32 {
+        return .{ @round(@as(f64, @floatFromInt(self.width)) * self.scene.across), @round(@as(f64, @floatFromInt(self.height)) * self.scene.down) };
+    }
 };
 
 /// What a finding is about.
@@ -411,6 +438,8 @@ pub const Kind = enum {
     texture,
     effect,
     pass,
+    /// How many pixels the scene is drawn with (`rendering.resolution`).
+    resolution,
     /// Room: the entities and their components, and a kind of thing as a
     /// whole.
     entities,
@@ -473,6 +502,8 @@ pub const Report = struct {
     stretch: ?Stretch,
     width: u32,
     height: u32,
+    /// The size the scene is drawn at. Null: the picture's.
+    scene: ?[2]u32 = null,
     memory_bytes: u64,
     memory_budget_bytes: ?u64,
     /// The dearest first: the first one is the culprit.
@@ -522,6 +553,14 @@ pub fn judge(arena: Allocator, facts: *const Facts) error{OutOfMemory}!Report {
     const order = Order{ .lead = if ((facts.gpu_ms orelse 0) > cpu_ms) .gpu else .cpu, .big_ms = frame_ms * big_share, .room_first = over_memory and !over };
     std.mem.sort(Finding, findings.items, order, Order.before);
     bringForward(findings.items, order.lead, if (order.room_first) 1 else 0);
+    // Right after what the graphics card takes longest over: to draw less of
+    // that comes before to draw all of it with fewer pixels.
+    if (try pixels.finding(arena, facts)) |fewer| {
+        const place = for (findings.items, 1..) |*finding, after| {
+            if (finding.side == .gpu) break after;
+        } else findings.items.len;
+        try findings.insert(arena, place, fewer);
+    }
     if (over and over_memory) bringForward(findings.items, .memory, 1);
 
     // Other programs lead when the game would be fast enough without them:
@@ -578,6 +617,7 @@ pub fn judge(arena: Allocator, facts: *const Facts) error{OutOfMemory}!Report {
         .stretch = facts.stretch,
         .width = facts.width,
         .height = facts.height,
+        .scene = if (facts.width == 0 or (facts.scene.across == 1 and facts.scene.down == 1)) null else facts.sceneSize(),
         .memory_bytes = facts.memory_bytes,
         .memory_budget_bytes = facts.memory_budget_bytes,
         .findings = worth,
@@ -902,7 +942,7 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
             .ms = pass.ms,
             .name = pass.name,
             .what = try words.passWhat(arena, pass, facts),
-            .next = words.passNext(pass.name),
+            .next = try words.passNext(arena, pass.name, facts.passes),
         });
     }
 }
@@ -1074,7 +1114,7 @@ fn passRows(arena: Allocator, facts: *const Facts) error{OutOfMemory}![]const Ro
         try rows.append(arena, .{
             .name = pass.name,
             .ms = pass.ms,
-            .note = try words.passNote(arena, pass, facts.width, facts.height),
+            .note = try words.passNote(arena, pass, facts),
             .rows = under,
         });
     }
@@ -1141,6 +1181,7 @@ pub fn stemOf(name: []const u8) []const u8 {
 
 test {
     _ = words;
+    _ = pixels;
     _ = writers;
     _ = opened_frame;
     _ = history_words;

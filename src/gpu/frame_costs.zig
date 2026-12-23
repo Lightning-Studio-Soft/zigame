@@ -24,6 +24,7 @@ const pipeline_share = @import("pipeline_share.zig");
 const forward = @import("forward_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
 const world_instances = @import("world_instances.zig");
+const world_sprites = @import("world_sprites.zig");
 const frame_others = @import("frame_others.zig");
 
 const Allocator = std.mem.Allocator;
@@ -54,7 +55,7 @@ const Seen = struct {
     triangles: u64 = 0,
     see_through: bool = false,
     in_view: bool = false,
-    /// Its box in the picture, in pixels.
+    /// How tall its box is in the picture, and the pixels it is drawn with.
     height_px: f32 = 0,
     area_px: f32 = 0,
 };
@@ -102,8 +103,12 @@ pub const Walk = struct {
     eye: math.Vec,
     projection: Mat,
     view_proj: Mat,
+    /// The picture's size.
     width: f32,
     height: f32,
+    /// The pixels the scene was drawn with for each of the picture's: 0.25 at
+    /// half its size (docs/RENDERING.md → "Render scale").
+    fineness: f32,
     groups: std.ArrayHashMapUnmanaged(GroupKey, Group, GroupKey.Context, true) = .empty,
     worn: std.StringArrayHashMapUnmanaged(Worn) = .empty,
 };
@@ -119,6 +124,7 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
     const width: f32 = @floatFromInt(@max(view.width, 1));
     const height: f32 = @floatFromInt(@max(view.height, 1));
     const projection = camera.projectionMatrix(width / height);
+    const across, const down = self.frame_size.ratio();
     var walk = Walk{
         .self = self,
         .arena = arena,
@@ -128,10 +134,11 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
         .view_proj = zm.mul(camera.viewMatrix(), projection),
         .width = width,
         .height = height,
+        .fineness = across * down,
     };
     for (world.entitiesWith(components.MeshRenderer)) |entity| try addModel(&walk, entity);
 
-    var picture = report.Picture{};
+    var picture = report.Picture{ .scene = .{ .across = across, .down = down, .flat = world_sprites.isFlat(world, projection) } };
     for (self.draws.items) |draw| {
         if (!draw.cast_shadows or draw.indirect != null) continue;
         const corners: u64 = if (draw.index_buffer != null) draw.index_count else draw.vertex_count;
@@ -292,7 +299,7 @@ pub fn joined(left: culling.Box, right: culling.Box) culling.Box {
     return out;
 }
 
-/// What a box takes of the picture, in pixels.
+/// How tall a box is in the picture, and the pixels it is drawn with.
 pub const Room = struct { height_px: f32, area_px: f32 };
 
 /// How much of the picture a box takes: the rectangle around its corners, cut
@@ -308,7 +315,7 @@ pub fn roomOf(walk: *const Walk, box: culling.Box) Room {
             1,
         );
         const clip: [4]f32 = zm.mul(point, walk.view_proj);
-        if (clip[3] <= 0.0001) return .{ .height_px = walk.height, .area_px = walk.width * walk.height };
+        if (clip[3] <= 0.0001) return .{ .height_px = walk.height, .area_px = walk.width * walk.height * walk.fineness };
         for (0..2) |axis| {
             const place = clip[axis] / clip[3];
             low[axis] = @min(low[axis], place);
@@ -321,7 +328,7 @@ pub fn roomOf(walk: *const Walk, box: culling.Box) Room {
         // How tall it is does not stop at the picture's edge: its texture is
         // stretched over all of it.
         .height_px = (high[1] - low[1]) * 0.5 * walk.height,
-        .area_px = across * 0.5 * walk.width * down * 0.5 * walk.height,
+        .area_px = across * 0.5 * walk.width * down * 0.5 * walk.height * walk.fineness,
     };
 }
 

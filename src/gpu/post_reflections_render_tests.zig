@@ -17,7 +17,9 @@ const fox_bytes = @embedFile("../assets/fixtures/Fox.glb");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const reference_picture = @import("reference_picture.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 
+const Settings = rendering_settings.Settings;
 const Vec = math.Vec;
 const allocator = std.testing.allocator;
 
@@ -440,6 +442,165 @@ test "reflections hold still under TAA and beside the other effects" {
     std.debug.print("ssr: under TAA the image stays within {any}..{any}, without {any}\n", .{ rounded(low), rounded(high), rounded(colorAt(still, front, image)) });
     try std.testing.expect(apart(low, high) < 3);
     try std.testing.expect(apart(low, colorAt(still, front, image)) < 12);
+}
+
+/// How much redder than `without` a part of a picture `side` times as wide and high is,
+/// in pixels' worth of full red, however thinly it is spread. `part` is in the
+/// picture's own columns and rows.
+fn redIn(pixels: []const u8, without: []const u8, side: u32, part: struct { left: u32 = 0, right: u32 = width, top: u32 = 0, bottom: u32 = height }) f64 {
+    var light: [256]f64 = undefined;
+    for (&light, 0..) |*value, code| value.* = std.math.pow(f64, @as(f64, @floatFromInt(code)) / 255, 2.2);
+    var sum: f64 = 0;
+    for (part.top * side..part.bottom * side) |row| for (part.left * side..part.right * side) |column| {
+        const index = (row * width * side + column) * 4;
+        sum += light[pixels[index]] - light[pixels[index + 2]] - light[without[index]] + light[without[index + 2]];
+    };
+    return sum / @as(f64, @floatFromInt(side * side));
+}
+
+/// The red light the floor has of its own beside the lamps standing on it.
+fn redOnFloor(pixels: []const u8, without: []const u8, side: u32) f64 {
+    const foot: u32 = @intFromFloat(project(front, math.vec3(0, 0, lamps_at))[1]);
+    return redIn(pixels, without, side, .{ .top = foot + 2 });
+}
+
+const lamps_at: f32 = -3.4;
+
+fn addLamp(world: *World, index: usize) !Entity {
+    const across = (@as(f32, @floatFromInt(index)) - 4) * 0.47;
+    return mesh(world, "Lamp", "sphere", red, math.vec3(across, 0.6 + 0.013 * @as(f32, @floatFromInt(index)), lamps_at), math.splat3(0.055), .{ .unlit = true });
+}
+
+/// A world filmed by a renderer of its own, `side` times as wide and high. What a thing
+/// adds to a floor is told from a film of the empty floor drawn the same way: the floor
+/// alone is a hair bluer rebuilt than drawn once, and there is a lot of floor.
+const Film = struct {
+    renderer: world_renderer.WorldRenderer,
+    world: *const World,
+    settings: Settings,
+    side: u32 = 1,
+    frame: u32 = 0,
+
+    fn of(world: *const World, settings: Settings, side: u32) !Film {
+        const device = try headless.sharedDevice();
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        renderer.film = true;
+        return .{ .renderer = renderer, .world = world, .settings = settings, .side = side };
+    }
+
+    fn deinit(self: *Film) void {
+        self.renderer.deinit();
+    }
+
+    /// The next picture, 1/60 s after the last one. The caller frees it.
+    fn next(self: *Film) ![]u8 {
+        const device = try headless.sharedDevice();
+        defer self.frame += 1;
+        return headless.renderToPixelsWithSettings(allocator, &self.renderer, device.instance, self.world, front.camera(), width * self.side, height * self.side, @as(f32, @floatFromInt(self.frame)) / 60.0, null, self.settings);
+    }
+};
+
+const half_enlarged: Settings = .{ .resolution = .{ .scale = 0.5, .upscaler = .spatial } };
+const half_rebuilt: Settings = .{ .resolution = .{ .scale = 0.5 } };
+
+test "a lamp down the street has its reflection however small it is drawn" {
+    // Which way a face is turned was told from the pixels beside it. A lamp a pixel
+    // or two across has the sky beside it, and most of its light was left out.
+    var world = try floorWorld(.{ .ssr = 1 }, 0.12);
+    defer world.deinit();
+    for (0..9) |index| _ = try addLamp(&world, index);
+    var empty = try floorWorld(.{ .ssr = 1 }, 0.12);
+    defer empty.deinit();
+    // `least` is the share of the first one's light it has to have. One frame at half
+    // the side meets a lamp a pixel wide by luck: 57 to 64 % on the GPUs tried.
+    const Way = struct { name: []const u8, settings: Settings, side: u32 = 1, frames: u32 = 1, least: f64 = 0 };
+    const ways = [_]Way{
+        .{ .name = "sixteen samples a pixel", .settings = .{ .resolution = .{ .upscaler = .spatial } }, .side = 4 },
+        .{ .name = "every pixel", .settings = .{ .resolution = .{ .upscaler = .spatial } }, .least = 0.8 },
+        .{ .name = "half the side, enlarged", .settings = half_enlarged, .least = 0.45 },
+        .{ .name = "half the side, rebuilt", .settings = half_rebuilt, .frames = 40, .least = 0.6 },
+    };
+    var light: [ways.len]f64 = undefined;
+    for (ways, &light) |way, *sum| {
+        var film = try Film.of(&world, way.settings, way.side);
+        defer film.deinit();
+        var dark = try Film.of(&empty, way.settings, way.side);
+        defer dark.deinit();
+        for (0..way.frames) |_| {
+            const pixels = try film.next();
+            defer allocator.free(pixels);
+            const without = try dark.next();
+            defer allocator.free(without);
+            sum.* = redOnFloor(pixels, without, way.side);
+        }
+        std.debug.print("ssr: small lamps, {s}: {d:.2} pixels of red light on the floor\n", .{ way.name, sum.* });
+    }
+    for (ways[1..], light[1..]) |way, sum| {
+        try std.testing.expect(sum > light[0] * way.least);
+        try std.testing.expect(sum < light[0] * 1.6);
+    }
+}
+
+test "a lamp that goes out leaves the floor within half a second" {
+    // The rays of the last frames are averaged in a picture rebuilt over time.
+    var world = try floorWorld(.{ .ssr = 1 }, 0.12);
+    defer world.deinit();
+    var lamps: [9]Entity = undefined;
+    for (&lamps, 0..) |*lamp, index| lamp.* = try addLamp(&world, index);
+    var empty = try floorWorld(.{ .ssr = 1 }, 0.12);
+    defer empty.deinit();
+    var film = try Film.of(&world, half_rebuilt, 1);
+    defer film.deinit();
+    var dark = try Film.of(&empty, half_rebuilt, 1);
+    defer dark.deinit();
+    var light: [56]f64 = undefined;
+    for (&light, 0..) |*sum, frame| {
+        if (frame == 24) for (lamps) |lamp| world.destroyEntity(lamp);
+        const pixels = try film.next();
+        defer allocator.free(pixels);
+        const without = try dark.next();
+        defer allocator.free(without);
+        sum.* = redOnFloor(pixels, without, 1);
+    }
+    const lit = light[23];
+    std.debug.print("ssr: lamps give the floor {d:.2} pixels of red light, {d:.2} a frame after they go out, {d:.2} after eight and {d:.2} after 24\n", .{ lit, light[24], light[32], light[48] });
+    try std.testing.expect(lit > 2);
+    try std.testing.expect(light[32] < lit * 0.65);
+    try std.testing.expect(light[48] < lit * 0.15);
+}
+
+test "what moves has its reflection where it is, and none where it was" {
+    var world = try floorWorld(.{ .ssr = 1 }, 0.12);
+    defer world.deinit();
+    const box = try mesh(&world, "Box", "cube", red, math.vec3(-1, 0.4, -0.5), math.splat3(0.4), .{ .unlit = true });
+    var empty = try floorWorld(.{ .ssr = 1 }, 0.12);
+    defer empty.deinit();
+    var whole: [2]f64 = undefined;
+    var trail: [2]f64 = undefined;
+    for ([_]Settings{ half_enlarged, half_rebuilt }, &whole, &trail) |settings, *all, *behind| {
+        var film = try Film.of(&world, settings, 1);
+        defer film.deinit();
+        var dark = try Film.of(&empty, settings, 1);
+        defer dark.deinit();
+        for (0..40) |frame| {
+            // Two or three pixels a frame to the right.
+            const at = math.vec3(-1 + 0.045 * @as(f32, @floatFromInt(frame)), 0.4, -0.5);
+            world.getComponentMut(box, Transform).?.position = at;
+            const picture = try film.next();
+            defer allocator.free(picture);
+            const without = try dark.next();
+            defer allocator.free(without);
+            // Below the box's own foot, and left of it.
+            const foot: u32 = @intFromFloat(project(front, at + math.vec3(0, -0.2, 0.2))[1]);
+            const left: u32 = @intFromFloat(project(front, at + math.vec3(-0.2, 0, 0.2))[0]);
+            all.* = redIn(picture, without, 1, .{ .top = foot + 2 });
+            behind.* = redIn(picture, without, 1, .{ .top = foot + 2, .right = left -| 4 });
+        }
+    }
+    std.debug.print("ssr: a box that moves has {d:.1} pixels of red light in the floor from one frame, {d:.1} rebuilt, and {d:.1} and {d:.1} where it was\n", .{ whole[0], whole[1], trail[0], trail[1] });
+    try std.testing.expect(whole[0] > 20);
+    try std.testing.expectApproxEqRel(whole[0], whole[1], 0.25);
+    try std.testing.expect(trail[1] < trail[0] + whole[0] * 0.04);
 }
 
 test "a skinned mesh can be the mirror, through the pose the frame drew" {

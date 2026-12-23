@@ -428,7 +428,7 @@ zig-out/bin/zigame theme <dir> fonts [--json] | fonts add <name>...   # every fa
 zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/size/fullscreen/vsync; partial patches, null resets a field
 zig-out/bin/zigame physics <dir> ls|set <json-object>       # mode/gravity/collision matrix; partial patches, apply only while stopped
 zig-out/bin/zigame audio <dir> ls|set <json-object>         # saved bus names/starting gains; null resets/removes a bus; stopped Apply
-zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback; camera overrides keep priority
+zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback; camera overrides keep priority; {"resolution": {"scale": 0.67}} draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale")
 zig-out/bin/zigame perf <dir> [--frames N | --replay R] [--frame N] [--scene S] [--render WxH] [--json]   # why a game is slow: the verdict, what
                                                # costs the most (the script and its line, the light, the texture, the effect)
                                                # and the next step, then the tables. Plays the saved scene (300 frames) or a
@@ -523,7 +523,8 @@ zig-out/bin/zigame rumble <dir> [pattern] [--strength S] [--low L] [--high H] [-
 zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]
                                                # photo mode and capture (docs/RENDERING.md -> "Capture"): one frame at any size
                                                # (3840x2160 by default) to a PNG at FULL resolution, never scaled; --replay re-runs a
-                                               # recording in a second session and writes every fixed step (every second one at --fps 30)
+                                               # recording in a second session and writes every fixed step (every second one at --fps 30),
+                                               # drawn at the project's own render scale as the game is,
                                                # as frame_00001.png... with the replay's own digests, joined into capture.mp4 when
                                                # ffmpeg is on PATH ("no ffmpeg" otherwise). The MCP `capture` tool and `/capture` take
                                                # stills only; a long sequence is the person's command line.

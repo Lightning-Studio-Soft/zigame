@@ -329,6 +329,41 @@ const made_for_pictures = [_]Made{
     },
 };
 
+test "a game the graphics card is slow with has the project's resolution as a step, until it draws fewer pixels" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    for (0..6) |index| {
+        var name: [16]u8 = undefined;
+        _ = try fixture.spawn(try std.fmt.bufPrint(&name, "Pane {d}", .{index + 1}), "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\",\"cast_shadows\":false},\"Material\":{\"alpha\":0.5}}");
+    }
+    try bothWays(&fixture, {}, struct {
+        fn check(_: void, found: *const report.Report) !void {
+            try testing.expect(found.over);
+            // What the panes are can be changed first.
+            try testing.expectEqualStrings("Pane", report.stemOf(found.findings[0].name));
+            try testing.expectEqual(report.Kind.resolution, found.findings[1].kind);
+            try expectSays(found.findings[1].next, "Set `scale` to 0.67 in the project's `rendering.resolution`");
+            try testing.expect(found.findings[1].ms > 16.6);
+        }
+    }.check);
+
+    const session = fixture.session;
+    try session.ops().setPlayState(.stopped);
+    const none = struct {
+        fn check(_: void, found: *const report.Report) !void {
+            try testing.expect(found.over);
+            for (found.findings) |*finding| try testing.expect(finding.kind != .resolution);
+        }
+    }.check;
+    // It has fewer, or its windows say how many.
+    fixture.card.scene = .{ .across = 0.5, .down = 0.5 };
+    try bothWays(&fixture, {}, none);
+    fixture.card.scene = .{};
+    try session.ops().setPlayState(.stopped);
+    try session.ops().setRenderingSettings("{\"resolution\":{\"frame_rate\":60}}");
+    try bothWays(&fixture, {}, none);
+}
+
 test "what the processor makes for a picture is told by its name, with whose it is and what to set" {
     for (&made_for_pictures) |*made| {
         var fixture = try Fixture.init();

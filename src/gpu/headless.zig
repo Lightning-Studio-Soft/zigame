@@ -572,7 +572,11 @@ pub fn renderSessionToPixels(
     height: u32,
     overlay: ?*hud_dvui.HudOverlay,
 ) RenderError![]u8 {
-    return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.elapsed, overlay, session, session.project.manifest().rendering orelse .{});
+    const settings: @import("../project/rendering_settings.zig").Settings = session.project.manifest().rendering orelse .{};
+    const was_film = renderer.film;
+    renderer.film = session.picture == .film;
+    defer renderer.film = was_film;
+    return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.elapsed, overlay, session, if (session.picture == .photo) settings.forPhoto() else settings);
 }
 
 fn renderWithScreens(

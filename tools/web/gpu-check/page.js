@@ -235,6 +235,17 @@ async function renderCheck(gpu, config) {
   results.info.firstFrameMs = Math.round(submitted * 10) / 10;
   results.info.frameMsMedian = Math.round(times[times.length >> 1] * 100) / 100;
 
+  // The same world drawn smaller and enlarged. The third frame of three: a browser takes nothing
+  // from the frames before, so it is the picture of a first one, which is what a screenshot is.
+  exports.render_check_scale(config.scale);
+  for (let frame = 0; frame < 3; frame++) {
+    const scaled = exports.render_check_render(config.width, config.height);
+    if (frame === 2) check("render: a smaller scene is enlarged into the same target", scaled !== 0);
+    if (scaled === 0) continue;
+    if (frame === 2) keep("web-scaled", await readTexture(gpu.device, bridge.lookup(scaled)));
+    exports.render_check_release(scaled);
+  }
+
   const presentHandle = exports.render_check_present(config.width, config.height);
   const presentRead = presentHandle ? readTexture(gpu.device, bridge.lookup(presentHandle)) : null; // same task
   check("render: offered only BGRA8, the canvas takes the engine's present pass", presentHandle !== 0 && exports.render_check_present_route() === 1,

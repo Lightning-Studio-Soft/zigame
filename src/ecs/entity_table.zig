@@ -65,6 +65,16 @@ pub const EntityTable = struct {
         return self.far.birth(entity);
     }
 
+    /// The alive `entity` counts as born at revision `born` from here on: a
+    /// `WorldSnapshot` put it back on an id that another one had since.
+    pub fn setBirth(self: *EntityTable, entity: Entity, born: u64) void {
+        std.debug.assert(self.isAlive(entity));
+        const index: usize = entity;
+        if (index < self.births.items.len) {
+            self.births.items[index] = born;
+        } else self.far.setBirth(entity, born);
+    }
+
     /// One past the highest alive id; 0 when nobody is.
     pub inline fn limit(self: *const EntityTable) usize {
         return if (self.far.count != 0) self.far.limit else self.alive.items.len;

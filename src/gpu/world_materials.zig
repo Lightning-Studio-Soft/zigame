@@ -618,6 +618,8 @@ pub fn pushOutline(
         .instance_count = 1,
         .skin_vertex_buffer = skin_vertex_buffer,
         .joint_offset = joint_offset,
+        .previous_vertex_buffer = mesh.previous_vertex_buffer,
+        .previous_joint_offset = if (skin_vertex_buffer != null) self.motion.pose_before else null,
         .color_buffer = mesh.color_buffer,
         .outline_normal_buffer = hull_normals,
     });

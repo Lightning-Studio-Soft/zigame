@@ -263,7 +263,7 @@ pub const Growth = struct {
         if (self.picks.items.len == 0) return;
         if (self.gather == null) self.gather = .init(renderer.device, renderer.queue);
         const gather = &self.gather.?;
-        const target = gather.target(self.picks.items.len, renderer.velocity_frame);
+        const target = gather.target(self.picks.items.len, renderer.drawsAllMotion());
         const testing = renderer.hiding.testing;
         const arguments = if (testing) (try gather.hiding(renderer.allocator)).target(self.lots.items.len) else null;
         for (self.lots.items, 0..) |*lot, index| {
@@ -289,7 +289,7 @@ pub const Growth = struct {
             .picks = self.picks.items,
             .fresh = renderer.instance_buffer,
             .fresh_capacity = renderer.instance_capacity,
-            .fresh_before = if (renderer.velocity_frame) renderer.previous_buffer else null,
+            .fresh_before = if (renderer.drawsAllMotion()) renderer.mesh_velocity.?.previous else null,
             .hide = if (pyramid) |group| .{ .pyramid = group, .runs = self.runs.items } else null,
         });
     }

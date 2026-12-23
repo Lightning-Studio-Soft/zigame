@@ -29,6 +29,7 @@ const log = @import("../util/log.zig").scoped(.render);
 const world_renderer = @import("world_renderer.zig");
 const world_camera = @import("world_camera.zig");
 const world_instances = @import("world_instances.zig");
+const world_motion = @import("world_motion.zig");
 const Primitive = world_renderer.Primitive;
 const placedMatrix = world_renderer.placedMatrix;
 const WorldRenderer = world_renderer.WorldRenderer;
@@ -171,7 +172,7 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
         .scale = scale,
         .stretch = stretch,
         .eye = .{ eye[0], eye[1], eye[2] },
-        .pixels = self.pipeline.height,
+        .pixels = self.detail.height,
         .whole = self.chunk_stream_on_render or self.readback,
         .glance = self.capturing,
     });
@@ -433,7 +434,9 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
             @bitCast(water.wave_speed),  @bitCast(water.direction),
             @bitCast(self.frame_time),   resolution,
         };
+        const key = world_motion.ShapeKey{ .shape = .water, .entity = entity };
         if (!std.mem.eql(u32, &written, &mesh.written)) {
+            self.motion.rewrite(self, key, &mesh.buffer.vertex_buffer, mesh.buffer.vertex_count);
             self.writeWater(mesh, water, resolution);
             mesh.written = written;
         }
@@ -446,8 +449,9 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         const material = self.resolveMaterial(params, null, world.getComponent(entity, components.MaterialComponent), .linear);
         const model = self.world_matrices.worldOf(entity);
         self.draw_scene_group = self.probeGroupFor(model);
-        // The waves are vertex motion no model matrix carries: the water
-        // moves with its entity (and the camera) in the motion vectors.
+        // The waves are vertex motion no model matrix carries: the motion
+        // vectors read them out of the last frame's grid.
+        mesh.buffer.previous_vertex_buffer = self.motion.shapeBefore(self, key, mesh.buffer.vertex_count);
         if (try self.pushDraw(&mesh.buffer, model, self.previousWorld(entity, model), material, .{}, true, camera_pos, null, 0, mesh.bounds) == .drawn) {
             self.noteHeaviest(entity, meshTriangles(mesh.buffer));
         }
@@ -552,7 +556,16 @@ pub fn dropTerrainAndWater(self: *WorldRenderer) void {
     }
     self.grounds.clearAndFree(self.allocator);
     self.height_scatter.deinit(self.allocator);
-    var waters = self.water_meshes.valueIterator();
-    while (waters.next()) |mesh| self.dropWater(mesh);
-    self.water_meshes.clearRetainingCapacity();
+    dropWaters(self, self.allocator);
+}
+
+/// Release every water grid of a line of frames: the renderer's own, or a
+/// `frame_past.FramePast`.
+pub fn dropWaters(line: anytype, allocator: std.mem.Allocator) void {
+    var waters = line.water_meshes.valueIterator();
+    while (waters.next()) |mesh| {
+        mesh.buffer.deinit();
+        allocator.free(mesh.vertices);
+    }
+    line.water_meshes.clearRetainingCapacity();
 }

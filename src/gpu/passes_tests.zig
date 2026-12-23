@@ -178,6 +178,40 @@ test "gpu passes: the HUD has a time where an encoder writes none between passes
     try std.testing.expectEqual(@as(?u64, null), frame.span_ns);
 }
 
+test "gpu passes: a window that wants to know how long the GPU works counts nothing, and hears once of a frame, by its number" {
+    const device = try headless.sharedDevice();
+    if (!canTime(device)) return error.SkipZigTest;
+    const components = @import("../components/mod.zig");
+    var world = @import("../ecs/world.zig").World.init(allocator);
+    defer world.deinit();
+    const crate = try world.createNamedEntity("Crate");
+    var mesh = components.MeshRenderer{};
+    mesh.setMesh("cube");
+    try world.setComponent(crate, components.MeshRenderer, mesh);
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    const clock = &renderer.frame_clock;
+    var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 5, 1 }, .{ 0, 0, 0, 1 });
+    var heard = [2]u64{ 0, 0 };
+    for ([_]u32{ 7, 0, 9 }) |number| {
+        try std.testing.expect(!passes.isTiming());
+        clock.beginTimes(allocator, device.device, device.queue);
+        if (number > 0) clock.mark(number);
+        try std.testing.expect(passes.isTiming());
+        allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null));
+        clock.end();
+        clock.finish();
+        const worked = clock.worked(&heard[0]) orelse return error.NoPassTimes;
+        try std.testing.expect(worked.milliseconds > 0);
+        try std.testing.expectEqual(number, worked.mark);
+        try std.testing.expectEqual(@as(?passes.FrameClock.Worked, null), clock.worked(&heard[0]));
+        try std.testing.expectEqual(@as(?passes.FrameClock.Worked, worked), clock.worked(&heard[1]));
+    }
+    // Whoever shows the times still gets the frame.
+    const frame = clock.latest() orelse return error.NoPassTimes;
+    for (frame.slice()) |pass| try std.testing.expectEqual(@as(u64, 0), pass.fragments);
+}
+
 test "gpu passes: what the processor does between two submits is no time of the graphics card's" {
     const device = try headless.sharedDevice();
     if (!canTime(device)) return error.SkipZigTest;
@@ -331,6 +365,62 @@ test "gpu passes: every post-processing effect has a time of its own" {
             for (frame.slice()) |*pass| std.debug.print(" {s}", .{pass.name.slice()});
             std.debug.print("\n", .{});
             return error.PassNotTimed;
+        }
+    }
+}
+
+test "gpu passes: a frame with everything in it has a row for each, and what makes a smaller scene the window's size says so" {
+    const device = try headless.sharedDevice();
+    if (!canTime(device)) return error.SkipZigTest;
+    const Scene = @import("measured_scene_fixture.zig").Scene;
+    const words = @import("../harness/frame_report_words.zig");
+    var scene: Scene = try .everything();
+    defer scene.deinit();
+    // Every pass there is: what a picture costs is shown over it too.
+    scene.renderer.world.views.shown = .hidden;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const Case = struct {
+        /// The project's settings from here on. Null: as they were.
+        rendering: ?[]const u8 = null,
+        /// Passes it has for its size, and passes it has not.
+        has: []const []const u8,
+        has_not: []const []const u8,
+    };
+    const rebuilds = [_][]const u8{ "temporal_follow", "temporal_gather", "temporal_sharpen" };
+    const marks = [_][]const u8{ "crowd_motion", "layer_surfaces", "layer_change" };
+    for ([_]Case{
+        .{ .has = &.{ "velocity", "taa" }, .has_not = &(rebuilds ++ marks ++ [_][]const u8{"upscale"}) },
+        .{ .rendering = "{\"resolution\":{\"scale\":0.5}}", .has = &(rebuilds ++ marks ++ [_][]const u8{"velocity"}), .has_not = &.{ "taa", "upscale" } },
+        .{ .rendering = "{\"resolution\":{\"scale\":0.5,\"upscaler\":\"spatial\"}}", .has = &(marks ++ [_][]const u8{ "velocity", "taa", "upscale" }), .has_not = &rebuilds },
+    }) |case| {
+        errdefer std.debug.print("\nwith {s}\n", .{case.rendering orelse "no block"});
+        if (case.rendering) |settings| try scene.session.ops().setRenderingSettings(settings);
+        // From the third on it has everything to go on from.
+        for (0..2) |_| {
+            try scene.session.ops().step(1);
+            _ = try scene.session.renderer.?.renderFrame(scene.session, 320, 180);
+        }
+        try scene.session.ops().step(1);
+        const stats = try scene.session.renderer.?.renderFrame(scene.session, 320, 180);
+        const frame = stats.gpu orelse return error.NoPassTimes;
+        errdefer for (frame.slice()) |*pass| std.debug.print(" {s}", .{pass.name.slice()});
+        for (case.has) |name| {
+            errdefer std.debug.print("\nno row for '{s}' in:", .{name});
+            const pass = for (frame.slice()) |*pass| {
+                if (std.mem.eql(u8, pass.name.slice(), name)) break pass;
+            } else return error.PassNotTimed;
+            try std.testing.expectEqual(0, pass.untimed);
+            if (std.mem.eql(u8, name, "taa")) continue;
+            const said = try words.passName(arena_state.allocator(), name);
+            errdefer std.debug.print("\nit is called \"{s}\"", .{said});
+            try std.testing.expect(std.mem.find(u8, said, "`resolution`") != null);
+        }
+        for (frame.slice()) |*pass| {
+            errdefer std.debug.print("\na row for '{s}' among:", .{pass.name.slice()});
+            // Where the passes end up that a frame has no row left for.
+            try std.testing.expect(!std.mem.eql(u8, pass.name.slice(), "other"));
+            for (case.has_not) |name| try std.testing.expect(!std.mem.eql(u8, pass.name.slice(), name));
         }
     }
 }

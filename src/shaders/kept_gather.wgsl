@@ -55,7 +55,7 @@ fn gather(@builtin(global_invocation_id) id: vec3<u32>) {
     take(id.x, id.x);
 }
 
-// ── the same on a frame with motion vectors: where each was drawn last, too ──
+// ── the same on a frame with 1.0's motion vectors: where each was drawn last, too ──
 @group(0) @binding(8) var<storage, read> fresh_before: array<vec4<u32>>;
 @group(0) @binding(9) var<storage, read_write> gathered_before: array<vec4<u32>>;
 

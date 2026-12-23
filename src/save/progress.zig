@@ -33,6 +33,7 @@
 //! the file (`ops/gameflow_ops.zig`).
 const std = @import("std");
 const formats = @import("../project/formats.zig");
+const Resolution = @import("../project/rendering_settings.zig").Resolution;
 
 const Stringify = std.json.Stringify;
 const Value = std.json.Value;
@@ -118,6 +119,12 @@ pub const Progress = struct {
     /// The player chose full screen (true) or a window (false); null is the
     /// project's own `window.fullscreen`.
     fullscreen: ?bool = null,
+    /// How large the player has the scene drawn against the screen; null is
+    /// the project's own `rendering.resolution.scale`.
+    render_scale: ?f32 = null,
+    /// The frame rate the player has that scale held for, 0 for none; null is
+    /// the project's own `rendering.resolution.frame_rate`.
+    frame_rate: ?f32 = null,
 
     pub fn records(self: *const Progress) []const LevelRecord {
         return self.levels[0..@min(self.level_count, max_levels)];
@@ -129,7 +136,7 @@ pub const Progress = struct {
 
     /// Nothing earned and nothing chosen: what a first launch reads.
     pub fn isEmpty(self: *const Progress) bool {
-        return self.level_count == 0 and self.volume_count == 0 and self.fullscreen == null;
+        return self.level_count == 0 and self.volume_count == 0 and self.fullscreen == null and self.render_scale == null and self.frame_rate == null;
     }
 
     /// The record for a level's scene, or null when it was never completed.
@@ -285,6 +292,14 @@ fn writeDocument(jws: *Stringify, progress: *const Progress, levels: []const u8,
         try jws.objectField("fullscreen");
         try jws.write(fullscreen);
     }
+    if (progress.render_scale) |scale| {
+        try jws.objectField("render_scale");
+        try jws.write(scale);
+    }
+    if (progress.frame_rate) |rate| {
+        try jws.objectField("frame_rate");
+        try jws.write(rate);
+    }
     try jws.endObject();
     try jws.endObject();
 }
@@ -333,6 +348,12 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) Error!Progress {
             if (fields.get("fullscreen")) |value| switch (value) {
                 .bool => |flag| progress.fullscreen = flag,
                 else => {},
+            };
+            if (fields.get("render_scale")) |value| if (numberOf(value)) |scale| {
+                if (scale >= Resolution.least_scale and scale <= Resolution.most_scale) progress.render_scale = @floatCast(scale);
+            };
+            if (fields.get("frame_rate")) |value| if (numberOf(value)) |rate| {
+                if (rate == 0 or (rate >= Resolution.least_rate and rate <= Resolution.most_rate)) progress.frame_rate = @floatCast(rate);
             };
         },
         else => {},

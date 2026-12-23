@@ -59,6 +59,25 @@ test "noting everything answers all to whoever looked before it, and a list to w
     try expectEqual(@as(u64, 2), stamps.stampOf(70_000));
 }
 
+test "one entity is asked for by its id, wherever the list stands" {
+    var stamps: ChangeStamps = .{};
+    defer stamps.deinit(allocator);
+    try expect(!stamps.since(0).has(7));
+    stamps.note(allocator, 7, 1);
+    stamps.note(allocator, 5000, 2);
+    var changes = stamps.since(0);
+    try expectEqual(@as(?Entity, 7), changes.some.next());
+    try expect(changes.has(7) and changes.has(5000));
+    // A neighbour, one of a page nobody made, one past every page.
+    try expect(!changes.has(8) and !changes.has(2000) and !changes.has(900_000));
+    try expect(!stamps.since(1).has(7) and stamps.since(1).has(5000));
+    try expect(!stamps.since(2).has(5000));
+    // Noted all at once, any of them may be another.
+    stamps.noteAll(3);
+    try expect(stamps.since(2).has(8) and stamps.since(2).has(900_000));
+    try expect(!stamps.since(3).has(8));
+}
+
 test "with no memory for a page, everything is noted instead of nothing" {
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     var stamps: ChangeStamps = .{};

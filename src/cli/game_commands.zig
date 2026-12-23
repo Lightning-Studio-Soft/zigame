@@ -332,6 +332,16 @@ fn writeProgressText(arena: std.mem.Allocator, json: []const u8, out: *Writer) !
         .bool => |on| try out.print("full screen: {s}\n", .{if (on) "on" else "off"}),
         else => try out.writeAll("full screen: as the project's window says\n"),
     }
+    switch (root.get("render_scale").?) {
+        .float => |scale| try out.print("render scale: {d:.0}%\n", .{scale * 100}),
+        .integer => |scale| try out.print("render scale: {d}%\n", .{scale * 100}),
+        else => try out.writeAll("render scale: as the project's rendering says\n"),
+    }
+    switch (root.get("frame_rate").?) {
+        .float => |rate| try out.print("frame rate to hold: {d}\n", .{rate}),
+        .integer => |rate| if (rate == 0) try out.writeAll("frame rate to hold: none\n") else try out.print("frame rate to hold: {d}\n", .{rate}),
+        else => try out.writeAll("frame rate to hold: as the project's rendering says\n"),
+    }
 }
 
 /// `zigame planet <dir> stats | regenerate <id> | dig|fill|smooth <id>` — the

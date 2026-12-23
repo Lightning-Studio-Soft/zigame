@@ -135,3 +135,46 @@ test "bytes that are not a capture, or a capture cut short, are refused and leav
     try snapshot.restore(&fixture.world);
     try expectEqual(@as(usize, 3), fixture.world.entityCount());
 }
+
+test "after a restore an id that another entity had since is a new one, and every other is who it was" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const stays = try world.createEntity();
+    const lost = try world.createEntity();
+    const gone = try world.createEntity();
+    // Past the flat ids, in a page of its own.
+    const far = 20_000;
+    try world.createEntityWithId(far);
+    var snapshot = try WorldSnapshot.capture(allocator, &world);
+    defer snapshot.deinit(allocator);
+
+    // Two ids change hands and a third is free, and somebody looks at the world.
+    for ([_]u32{ lost, far }) |entity| {
+        world.destroyEntity(entity);
+        try world.createEntityWithId(entity);
+    }
+    world.destroyEntity(gone);
+    const looked = world.write_revision;
+    try snapshot.restore(&world);
+    try expectEqual(@as(usize, 4), world.entityCount());
+    // What follows an entity by its id has the other one's sound and place there.
+    try expect(world.bornAfter(lost, looked));
+    try expect(world.bornAfter(far, looked));
+    // Nobody else ever had these: whoever knows them still does.
+    try expect(!world.bornAfter(stays, looked));
+    try expect(!world.bornAfter(gone, looked));
+    // Whoever looks from here on knows all four, over a rollback that changes nothing too.
+    const settled = world.write_revision;
+    var again = try WorldSnapshot.capture(allocator, &world);
+    defer again.deinit(allocator);
+    try again.restore(&world);
+    for ([_]u32{ stays, lost, gone, far }) |entity| try expect(!world.bornAfter(entity, settled));
+
+    // In another world everybody is new, on ids it handed out before and on others.
+    var other = World.init(allocator);
+    defer other.deinit();
+    _ = try other.createEntity();
+    const other_looked = other.write_revision;
+    try snapshot.restore(&other);
+    for ([_]u32{ stays, lost, gone, far }) |entity| try expect(other.bornAfter(entity, other_looked));
+}

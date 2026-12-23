@@ -14,7 +14,6 @@ const detail_choice = @import("detail_choice.zig");
 const kept_gather = @import("kept_gather.zig");
 const kept_hide = @import("kept_hide.zig");
 const world_hiding = @import("world_hiding.zig");
-const world_kept = @import("world_kept.zig");
 const forward = @import("forward_pipeline.zig");
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/world.zig").Entity;
@@ -29,6 +28,8 @@ const toon_fixtures = @import("../assets/toon_fixtures.zig");
 const material_fixture = @import("../assets/material_fixture.zig");
 const limb_ik = @import("../animation/limb_ik.zig");
 const dense_models = @import("../harness/dense_models.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
+const moved_panes = @import("moved_panes.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -36,8 +37,8 @@ const expectEqual = std.testing.expectEqual;
 const EntityCamera = world_renderer.EntityCamera;
 const WorldRenderer = world_renderer.WorldRenderer;
 
-const width: u32 = 160;
-const height: u32 = 120;
+pub const width: u32 = 160;
+pub const height: u32 = 120;
 
 const clear = [4]u8{ 0, 0, 0, 0 };
 const red = [4]u8{ 220, 30, 30, 255 };
@@ -54,7 +55,13 @@ pub const Way = enum {
     /// hides what").
     hiding,
 
-    const all = [_]Way{ .here, .gpu, .hiding };
+    pub const all = [_]Way{ .here, .gpu, .hiding };
+
+    /// Have `renderer` lay its draws out so.
+    pub fn take(self: Way, renderer: *WorldRenderer) void {
+        if (self != .here) renderer.kept.gather_from = 1;
+        renderer.hiding.mode = if (self == .hiding) .always else .never;
+    }
 };
 
 /// One world, and a renderer for each of the two ways to draw it: keeping, and
@@ -76,6 +83,9 @@ pub const Pair = struct {
     /// A GPU error comes before each renderer's next frames, and drops the
     /// first thing they submit (`gpu_errors.zig`).
     fails: bool = false,
+    /// What the project asks of both: with a `resolution` the picture is drawn
+    /// smaller, or rebuilt over time from what moved by itself.
+    settings: rendering_settings.Settings = .{},
 
     pub fn create(way: Way) !*Pair {
         const device = try headless.sharedDevice();
@@ -101,8 +111,7 @@ pub const Pair = struct {
             target.* = try .create(device.device, width, height);
         }
         pair.renderers[1].keep_draws = false;
-        if (way != .here) pair.renderers[0].kept.gather_from = 1;
-        pair.renderers[0].hiding.mode = if (way == .hiding) .always else .never;
+        way.take(&pair.renderers[0]);
         return pair;
     }
 
@@ -150,7 +159,7 @@ pub const Pair = struct {
         var pictures: [2][]u8 = undefined;
         for (&self.renderers, &self.targets, &pictures) |*renderer, *target, *picture| {
             if (self.fails) gpu_errors.report("validation", "one a test makes");
-            try renderer.renderWithSettings(&self.world, self.view.camera(), target, self.time, .{});
+            try renderer.renderWithSettings(&self.world, self.view.camera(), target, self.time, self.settings);
             picture.* = try headless.readback(allocator, self.device.instance, self.device.device, self.device.queue, target);
         }
         defer allocator.free(pictures[1]);
@@ -162,6 +171,7 @@ pub const Pair = struct {
         try expect(self.renderers[0].kept.ready or self.renderers[0].kept.patient);
         try expect(!self.renderers[1].kept.ready);
         try expectSameDraws(&self.renderers[0], &self.renderers[1]);
+        try expectSameMotion(&self.renderers[0], &self.renderers[1]);
         var counted = self.renderers[0].frameStats();
         // All but what the GPU left out of it.
         counted.hidden = .{};
@@ -194,7 +204,7 @@ pub const Pair = struct {
         try self.world.setComponent(entity, components.MaterialComponent, material);
     }
 
-    fn renderer_of(self: *Pair, entity: Entity) *components.MeshRenderer {
+    pub fn renderer_of(self: *Pair, entity: Entity) *components.MeshRenderer {
         return self.world.getComponentMut(entity, components.MeshRenderer).?;
     }
 
@@ -240,6 +250,35 @@ fn expectSameDraws(kept: *const WorldRenderer, plain: *const WorldRenderer) !voi
             try std.testing.expectEqualSlices(u8, std.mem.asBytes(&one), std.mem.asBytes(&same));
         }
     }
+}
+
+/// The same things moved by themselves, from the same places to the same places,
+/// in the order they are drawn in. In 1.0's motion vectors every instance is
+/// drawn, and the pictures alone say where each came from.
+fn expectSameMotion(kept: *const WorldRenderer, plain: *const WorldRenderer) !void {
+    try expectEqual(plain.velocity_frame, kept.velocity_frame);
+    if (!plain.velocity_frame) return;
+    // Those one sees through have no motion vectors, and are told apart. No order
+    // among them says anything.
+    try expectEqual(plain.moved_panes.items.len, kept.moved_panes.items.len);
+    for (plain.moved_panes.items) |pane| {
+        try expectEqual(timesIn(plain.moved_panes.items, pane), timesIn(kept.moved_panes.items, pane));
+    }
+    if (!plain.follows_all) return;
+    const wanted = plain.velocity.?.moved.items;
+    const found = kept.velocity.?.moved.items;
+    errdefer for ([_]@TypeOf(wanted){ wanted, found }, [_][]const u8{ "collected anew", "kept" }) |all, name| {
+        std.debug.print("\n[kept draws] {s}, what moved:\n", .{name});
+        for (all) |*one| std.debug.print("  {any} from {any}\n", .{ one.model[12..15].*, one.before[12..15].* });
+    };
+    try expectEqual(wanted.len, found.len);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(wanted), std.mem.sliceAsBytes(found));
+}
+
+fn timesIn(panes: []const moved_panes.Pane, wanted: moved_panes.Pane) usize {
+    var times: usize = 0;
+    for (panes) |pane| times += @intFromBool(std.meta.eql(pane, wanted));
+    return times;
 }
 
 /// A file of each kind a draw is made from.
@@ -927,9 +966,10 @@ fn sow(pair: *Pair, count: usize, random: std.Random, out: *std.ArrayList(Entity
 
 /// `frames` frames with something else happening before each, one of `random`'s
 /// choosing.
-fn fly(way: Way, post: ?components.PostProcess, frames: usize, seed: u64) !void {
+fn fly(way: Way, post: ?components.PostProcess, resolution: ?rendering_settings.Resolution, frames: usize, seed: u64) !void {
     const pair = try Pair.create(way);
     defer pair.destroy();
+    pair.settings.resolution = resolution;
     const stage = try Stage.build(pair);
     var prng = std.Random.DefaultPrng.init(seed);
     const random = prng.random();
@@ -975,29 +1015,46 @@ fn fly(way: Way, post: ?components.PostProcess, frames: usize, seed: u64) !void 
 }
 
 test "kept draws: a flight over a field that changes is the same film" {
-    try fly(.here, null, 40, 0x5ce1e);
+    try fly(.here, null, null, 40, 0x5ce1e);
 }
 
 test "kept draws: the same flight with the draws laid out by the GPU" {
-    try fly(.gpu, null, 40, 0x5ce1e);
+    try fly(.gpu, null, null, 40, 0x5ce1e);
 }
 
 test "kept draws: the same flight with what is hidden left out" {
-    try fly(.hiding, null, 40, 0x5ce1e);
+    try fly(.hiding, null, null, 40, 0x5ce1e);
 }
 
 test "kept draws: motion vectors, reflections and the eye's history over a flight" {
     // Reflections ask how glossy each draw is, and the motion vectors where each
     // instance was: both read what only the GPU has.
-    try fly(.here, .{ .motion_blur = 1, .taa = true, .ssr = 1 }, 24, 0xb1a7);
+    try fly(.here, .{ .motion_blur = 1, .taa = true, .ssr = 1 }, null, 24, 0xb1a7);
 }
 
 test "kept draws: and so when the GPU lays the draws out" {
-    try fly(.gpu, .{ .motion_blur = 1, .taa = true, .ssr = 1 }, 24, 0xb1a7);
+    try fly(.gpu, .{ .motion_blur = 1, .taa = true, .ssr = 1 }, null, 24, 0xb1a7);
 }
 
 test "kept draws: and so when what is hidden is left out" {
-    try fly(.hiding, .{ .motion_blur = 1, .taa = true, .ssr = 1 }, 24, 0xb1a7);
+    try fly(.hiding, .{ .motion_blur = 1, .taa = true, .ssr = 1 }, null, 24, 0xb1a7);
+}
+
+test "kept draws: a picture rebuilt over time from fewer pixels, over a flight" {
+    // Every frame goes into the next, so one wrong motion vector stays to be seen.
+    try fly(.here, null, .{ .scale = 0.5 }, 24, 0x5ca1e);
+}
+
+test "kept draws: and rebuilt from what the GPU laid out" {
+    try fly(.gpu, .{ .motion_blur = 1, .ssr = 1 }, .{ .scale = 0.8 }, 24, 0x5ca1e);
+}
+
+test "kept draws: and rebuilt with what is hidden left out" {
+    try fly(.hiding, null, .{ .scale = 0.5 }, 24, 0x5ca1e);
+}
+
+test "kept draws: and enlarged from one frame alone" {
+    try fly(.hiding, .{ .taa = true }, .{ .scale = 0.67, .upscaler = .spatial }, 24, 0x5ca1e);
 }
 
 test "kept draws: motion vectors asked for where only the camera moves" {
@@ -1044,6 +1101,8 @@ test "kept draws: what moved by itself since the last frame and where it was, no
     for (Way.all) |way| {
         const pair = try Pair.create(way);
         defer pair.destroy();
+        // Without it every instance is drawn, as in 1.0.
+        pair.settings.resolution = .{};
         const eye = try pair.world.createNamedEntity("Camera");
         try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
         try pair.world.setComponent(eye, components.PostProcess, .{ .motion_blur = 1 });
@@ -1058,10 +1117,7 @@ test "kept draws: what moved by itself since the last frame and where it was, no
         const glass = try pair.mesh("cube", "white", Transform.ident.translate(.{ -5, 1, 0, 0 }));
         try pair.wear(glass, .{ .alpha = 0.5 });
         _ = try pair.mesh("plane", "green", Transform.ident);
-        var movers: std.ArrayList(world_kept.Mover) = .empty;
-        defer movers.deinit(allocator);
-        pair.kept().kept.told = &movers;
-        var before: [2]math.Mat = undefined;
+        var before: [3]math.Mat = undefined;
         for (0..6) |step| {
             const along = @as(f32, @floatFromInt(step)) * 0.1;
             pair.at(walker).position[0] = -3 + along;
@@ -1078,29 +1134,57 @@ test "kept draws: what moved by itself since the last frame and where it was, no
             pair.view = .lookingAt(.{ along * 3, 5, 14, 1 }, .{ 0, 1, 0, 1 });
             _ = try pair.frame("what moved by itself");
             const matrices = &pair.kept().world_matrices;
-            defer before = .{ matrices.worldOf(walker), matrices.worldOf(hand) };
+            defer before = .{ matrices.worldOf(walker), matrices.worldOf(hand), matrices.worldOf(glass) };
+            const moved = pair.kept().velocity.?.moved.items;
             // Nothing is known of the frame before the first.
             if (step == 0) {
-                try expectEqual(0, movers.items.len);
+                try expectEqual(0, moved.len);
                 continue;
             }
-            try expectEqual(@as(usize, if (step == 3) 3 else 2), movers.items.len);
-            for ([_]Entity{ walker, hand }, before) |entity, was| {
-                const mover = for (movers.items) |*mover| {
-                    if (mover.entity == entity) break mover;
+            try expectEqual(@as(usize, if (step == 3) 3 else 2), moved.len);
+            for ([_]Entity{ walker, hand, resting }, [_]math.Mat{ before[0], before[1], Transform.ident.translate(.{ 0, 1, 0, 0 }).toMat4() }) |entity, was| {
+                if (entity == resting and step != 3) continue;
+                const now = math.matToColMajor(matrices.worldOf(entity));
+                const mover = for (moved) |*mover| {
+                    if (std.mem.eql(f32, &mover.model, &now)) break mover;
                 } else return error.NotThere;
-                try expectEqual(math.matToColMajor(matrices.worldOf(entity)), mover.now.columns);
-                try expectEqual(math.matToColMajor(was), mover.before.columns);
-                try expectEqual(1, mover.draw.instance_count);
-                try expect(mover.draw.vertex_count > 0);
+                try expectEqual(math.matToColMajor(was), mover.before);
             }
-            if (step == 3) for (movers.items) |mover| {
-                if (mover.entity != resting) continue;
-                try expectEqual(1, mover.before.columns[13]);
-                try expectEqual(2, mover.now.columns[13]);
-            };
+            // The glass writes none, and says where it was all the same.
+            const panes = pair.kept().moved_panes.items;
+            try expectEqual(1, panes.len);
+            try expectEqual(matrices.worldOf(glass), panes[0].now);
+            try expectEqual(before[2], panes[0].before);
+            // Each is one draw of its own mesh.
+            for (pair.kept().velocity.?.items.items) |*item| {
+                try expectEqual(1, item.count);
+                try expect(item.draw.vertex_count > 0);
+            }
         }
     }
+}
+
+test "kept draws: where a see-through thing was is told where the vectors follow everything, and 1.0's pay for no list" {
+    for (Way.all) |way| for ([_]bool{ false, true }) |follows| {
+        const pair = try Pair.create(way);
+        defer pair.destroy();
+        if (follows) pair.settings.resolution = .{};
+        const eye = try pair.world.createNamedEntity("Camera");
+        try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
+        try pair.world.setComponent(eye, components.PostProcess, .{ .motion_blur = 1 });
+        const glass = try pair.mesh("cube", "white", Transform.ident.translate(.{ 0, 1, 0, 0 }));
+        try pair.wear(glass, .{ .alpha = 0.5 });
+        for (0..3) |step| {
+            pair.at(glass).position[0] = @as(f32, @floatFromInt(step)) * 0.2;
+            pair.time += 1.0 / 60.0;
+            _ = try pair.frame("glass that moves");
+            // The one that keeps its draws, and the one that collects them anew.
+            for (&pair.renderers) |*renderer| {
+                try expect(renderer.velocity_frame);
+                try expectEqual(@as(usize, @intFromBool(follows and step > 0)), renderer.moved_panes.items.len);
+            }
+        }
+    };
 }
 
 test "kept draws: which shadow casters changed since a mark, and where" {

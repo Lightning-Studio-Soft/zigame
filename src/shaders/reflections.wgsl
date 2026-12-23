@@ -5,6 +5,7 @@
 //   fs_nearest_first / fs_nearest_next   the depth buffer's nearest-depth pyramid
 //   fs_trace                             each glossy pixel's mirror ray, walked
 //                                        through the pyramid
+//   fs_trace_over_time                   the same, and the mean of the last frames'
 //   fs_reduce                            the trace at half size, again and again
 //   fs_resolve                           the trace blurred by roughness and put
 //                                        in the place of the sky's reflection
@@ -192,6 +193,23 @@ fn depth_normal(pixel: vec2<i32>) -> vec3<f32> {
     return normalize(cross(along_x, along_y));
 }
 
+// Whether what is a single pixel wide or high is mirrored like anything else. A
+// project without a `rendering.resolution` block has 1.0's picture, which leaves
+// most of it out (`Reflections.trace`).
+override SMALL_THINGS: bool = false;
+
+/// Whether what stands at `pixel`, `here` metres away, is a single pixel wide or
+/// high there: what is beside it stands further behind it than a thing is deep. A
+/// lamp down the street has no neighbour to tell by which way its face is turned; of
+/// one that has, close by, half the pixels are turned to the ray.
+fn stands_alone(pixel: vec2<i32>, here: f32) -> bool {
+    let left = metres(nearest_depth(pixel + vec2<i32>(-1, 0), 0));
+    let right = metres(nearest_depth(pixel + vec2<i32>(1, 0), 0));
+    let up = metres(nearest_depth(pixel + vec2<i32>(0, -1), 0));
+    let down = metres(nearest_depth(pixel + vec2<i32>(0, 1), 0));
+    return max(min(left, right), min(up, down)) > here + rx.params.z;
+}
+
 /// One mirror ray per glossy pixel. The ray is a straight line in pixels and
 /// depth, so it is walked cell by cell through the nearest-depth pyramid: past
 /// any cell whose nearest surface lies behind the whole of the ray's stretch
@@ -200,15 +218,19 @@ fn depth_normal(pixel: vec2<i32>) -> vec3<f32> {
 /// than the thickness behind it; a ray that goes further behind walks on.
 @fragment
 fn fs_trace(in: ReflectVsOut) -> Trace {
+    return trace_from(in.clip_position.xy);
+}
+
+fn trace_from(place: vec2<f32>) -> Trace {
     let nothing = Trace(vec4<f32>(0.0), vec4<f32>(0.0));
-    let pixel = vec2<i32>(in.clip_position.xy);
+    let pixel = vec2<i32>(place);
     let surface = textureLoad(rx_surface, pixel, 0);
     if (surface.w <= 0.0 || surface.w >= rx.params.w) {
         return nothing;
     }
     let missed = Trace(vec4<f32>(0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0));
     let depth = surface.z + textureLoad(rx_replaced, pixel, 0).w;
-    let origin = view_position(in.clip_position.xy, depth);
+    let origin = view_position(place, depth);
     let normal = view_direction(surface_normal(surface.xy));
     let ray = reflect(looking_at(origin), normal);
 
@@ -221,7 +243,7 @@ fn fs_trace(in: ReflectVsOut) -> Trace {
     if (length_metres <= 0.0) {
         return missed;
     }
-    let start = vec3<f32>(in.clip_position.xy, depth);
+    let start = vec3<f32>(place, depth);
     let end = screen_position(origin + ray * length_metres);
     var delta = end - start;
     // A ray along the view covers no pixels: nothing on screen is in it.
@@ -359,6 +381,9 @@ fn fs_trace(in: ReflectVsOut) -> Trace {
     // camera, most of which leaves the screen past it.
     let facing = -dot(depth_normal(vec2<i32>(at.xy)), ray);
     var sure = smoothstep(0.0, 0.15, facing);
+    if (SMALL_THINGS && stands_alone(vec2<i32>(at.xy), metres(surface_depth))) {
+        sure = 0.5;
+    }
     let margin = min(uv, vec2<f32>(1.0) - uv);
     sure = sure * smoothstep(0.0, 0.08, margin.x) * smoothstep(0.0, 0.08, margin.y);
     sure = sure * (1.0 - smoothstep(0.75, 1.0, travelled / rx.params.y));
@@ -375,6 +400,105 @@ fn fs_trace(in: ReflectVsOut) -> Trace {
     let met = clamp(vec2<i32>(floor(at.xy)), vec2<i32>(0), vec2<i32>(rx.size.xy) - 1);
     let color = min(textureLoad(rx_source, met, 0).rgb, vec3<f32>(1.0e4));
     return Trace(vec4<f32>(color * sure, sure), vec4<f32>(travelled * sure, known, 0.0, 0.0));
+}
+
+// ─── The trace over time ───────────────────────────────────────────────────
+
+// One ray a pixel finds a lamp down the street by luck, and the streak of light under
+// it would come and go with every frame. So the trace of a picture that is rebuilt over
+// time is the mean of the last ones: read where the last frame had the image of what is
+// mirrored, which is as far behind the surface as the thing is before it.
+struct PastUniforms {
+    // This frame's view space to the last frame's clip space.
+    to_last: mat4x4<f32>,
+    // .x 1 with a last frame to go on from, .y 1 with what moved by itself on it.
+    goes_on: vec4<f32>,
+};
+
+@group(1) @binding(0) var<uniform> past: PastUniforms;
+@group(1) @binding(1) var past_trace: texture_2d<f32>;
+@group(1) @binding(2) var past_reach: texture_2d<f32>;
+// .x how many traces are in the mean, 0 for one that shows something that moves; .y how
+// far away the surface was, in metres.
+@group(1) @binding(3) var past_held: texture_2d<f32>;
+// What moved by itself on the last frame, and what did not (`velocity.wgsl`).
+@group(1) @binding(4) var past_motion: texture_2d<f32>;
+
+// The most traces a mean holds. A polished surface has one: its ray meets the same
+// thing every time, and nothing is told by the last.
+const MOST_TRACES: f32 = 8.0;
+
+struct TraceOverTime {
+    @location(0) color: vec4<f32>,
+    @location(1) reach: vec4<f32>,
+    @location(2) held: vec4<f32>,
+};
+
+// Where the last frame had a view-space position: .xy from 0 to 1, .z how far away; 0
+// where it was off the picture.
+fn on_the_last(view: vec3<f32>) -> vec3<f32> {
+    let clip = past.to_last * vec4<f32>(view, 1.0);
+    let uv = vec2<f32>(clip.x, -clip.y) / max(clip.w, 1.0e-4) * 0.5 + 0.5;
+    let inside = clip.w > 0.0 && all(uv == saturate(uv));
+    return select(vec3<f32>(0.0), vec3<f32>(uv, clip.w), inside);
+}
+
+fn texel_at(uv: vec2<f32>, size: vec2<u32>) -> vec2<i32> {
+    return clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), vec2<i32>(size) - 1);
+}
+
+fn moved_by_itself(uv: vec2<f32>) -> bool {
+    return past.goes_on.y > 0.5 && textureLoad(past_motion, texel_at(uv, textureDimensions(past_motion)), 0).x < 8.0;
+}
+
+@fragment
+fn fs_trace_over_time(in: ReflectVsOut) -> TraceOverTime {
+    let now = trace_from(in.clip_position.xy);
+    let pixel = vec2<i32>(in.clip_position.xy);
+    let surface = textureLoad(rx_surface, pixel, 0);
+    if (surface.w <= 0.0 || surface.w >= rx.params.w) {
+        return TraceOverTime(now.color, now.reach, vec4<f32>(0.0));
+    }
+    let origin = view_position(in.clip_position.xy, surface.z + textureLoad(rx_replaced, pixel, 0).w);
+    let away = -origin.z;
+    let stood = on_the_last(origin);
+    if (past.goes_on.x < 0.5 || stood.z <= 0.0) {
+        return TraceOverTime(now.color, now.reach, vec4<f32>(1.0, away, 0.0, 0.0));
+    }
+
+    // What moves by itself, before this surface or as this surface, is not where the
+    // camera's own motion says it was: it is shown as this frame has it.
+    let moving = TraceOverTime(now.color, now.reach, vec4<f32>(0.0, away, 0.0, 0.0));
+    if (moved_by_itself(stood.xy)) {
+        return moving;
+    }
+    let looking = looking_at(origin);
+    var reach: f32 = 0.0;
+    if (now.color.a > 0.0) {
+        reach = now.reach.x / now.color.a;
+        let ray = reflect(looking, view_direction(surface_normal(surface.xy)));
+        let met = on_the_last(origin + ray * reach);
+        if (met.z > 0.0 && moved_by_itself(met.xy)) {
+            return moving;
+        }
+    } else {
+        // This ray met nothing: as far as the last ones went.
+        let here = texel_at(stood.xy, textureDimensions(past_trace));
+        reach = textureLoad(past_reach, here, 0).x / max(textureLoad(past_trace, here, 0).a, 1.0e-4);
+    }
+
+    let image = on_the_last(origin + looking * reach);
+    let from_there = texel_at(image.xy, textureDimensions(past_trace));
+    let held = textureLoad(past_held, from_there, 0);
+    let same_surface_then = image.z > 0.0 && (rx.shape.z > 0.5 || abs(held.y - stood.z) < 0.1 * stood.z);
+    let most = mix(1.0, MOST_TRACES, smoothstep(0.02, 0.12, surface.w));
+    let count = select(0.0, min(held.x, most - 1.0), same_surface_then);
+    let share = 1.0 / (count + 1.0);
+    return TraceOverTime(
+        mix(textureLoad(past_trace, from_there, 0), now.color, share),
+        mix(textureLoad(past_reach, from_there, 0), now.reach, share),
+        vec4<f32>(count + 1.0, away, 0.0, 0.0),
+    );
 }
 
 /// Both halves of the trace at half size: the mean of four.

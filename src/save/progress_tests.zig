@@ -31,6 +31,34 @@ test "a completion keeps the fastest time and the highest score" {
     try expect(progress.recordCompletion("", 1, null) == null);
 }
 
+test "a render scale is kept as the player chose it, and one no scene can be drawn at is skipped" {
+    var progress = progress_mod.Progress{ .render_scale = 0.7 };
+    try std.testing.expect(!progress.isEmpty());
+    const text = try progress_mod.write(allocator, &progress);
+    defer allocator.free(text);
+    try std.testing.expectEqual(@as(?f32, 0.7), (try progress_mod.parse(allocator, text)).render_scale);
+    for ([_][]const u8{ "0", "3", "-1", "\"half\"", "null", "1e99" }) |slip| {
+        const edited = try std.fmt.allocPrint(allocator, "{{\"zigame_progress\":1,\"settings\":{{\"render_scale\":{s}}}}}", .{slip});
+        defer allocator.free(edited);
+        try std.testing.expectEqual(@as(?f32, null), (try progress_mod.parse(allocator, edited)).render_scale);
+    }
+}
+
+test "a frame rate is kept as the player chose it, none included, and one nothing can hold is skipped" {
+    for ([_]f32{ 0, 60, 144 }) |rate| {
+        var progress = progress_mod.Progress{ .frame_rate = rate };
+        try std.testing.expect(!progress.isEmpty());
+        const text = try progress_mod.write(allocator, &progress);
+        defer allocator.free(text);
+        try std.testing.expectEqual(@as(?f32, rate), (try progress_mod.parse(allocator, text)).frame_rate);
+    }
+    for ([_][]const u8{ "5", "1000", "-60", "\"60\"", "null", "1e99" }) |slip| {
+        const edited = try std.fmt.allocPrint(allocator, "{{\"zigame_progress\":1,\"settings\":{{\"frame_rate\":{s}}}}}", .{slip});
+        defer allocator.free(edited);
+        try std.testing.expectEqual(@as(?f32, null), (try progress_mod.parse(allocator, edited)).frame_rate);
+    }
+}
+
 test "a volume is a share of the mix, clamped, and 1 until the player moves it" {
     var progress = progress_mod.Progress{};
     try expectEqual(@as(f32, 1), progress.volume("music"));

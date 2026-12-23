@@ -42,6 +42,7 @@ const constants = @import("constants.zig");
 const submit = @import("submit.zig");
 const compute = @import("compute.zig");
 const culling = @import("culling.zig");
+const crowd_motion = @import("crowd_motion.zig");
 const depth_pyramid = @import("depth_pyramid.zig");
 const units_mod = @import("../crowd/units.zig");
 const simulation_mod = @import("../crowd/simulation.zig");
@@ -174,7 +175,7 @@ pub const max_drawn_lod: u32 = 1_860_000;
 
 /// Invocations per cull workgroup, and workgroups per dispatch row.
 const cull_group_size: u32 = 256;
-const cull_groups_x: u32 = 4096;
+pub const cull_groups_x: u32 = 4096;
 /// Impostor atlas: cells around the unit, cells from the side to above, and
 /// texels per cell side.
 pub const atlas_yaw_cells: u32 = 8;
@@ -401,6 +402,9 @@ pub const Look = struct {
     wide: f32,
     tall: f32,
     followers: u32 = 0,
+    /// Which crowd it is (`crowd.Instance.serial`): the units of another one that comes
+    /// on the same entity have the same ids.
+    crowd: u64 = 0,
     /// A closed mesh (every primitive but `plane`): its shadow pass culls
     /// back faces, half the triangles for the same map.
     closed: bool = true,
@@ -539,6 +543,12 @@ const State = struct {
     considered: u32 = 0,
     /// Prepared this frame and not culled yet (`CrowdDraw.dispatch`).
     pending: bool = false,
+    /// Where its units stood on the last frame of either line of frames
+    /// (`crowd_motion.CrowdMotion.line`), kept on frames that draw motion
+    /// vectors.
+    motion: [2]?crowd_motion.Places = @splat(null),
+    /// Whose places they are (`Look.crowd`).
+    crowd: u64 = 0,
     atlas: ?Atlas = null,
     seen: u64 = 0,
 
@@ -549,8 +559,15 @@ const State = struct {
         }
     }
 
+    /// Let go of where the units stood on `line`'s last frame.
+    fn dropPlaces(self: *State, line: u1) void {
+        if (self.motion[line]) |*places| places.release();
+        self.motion[line] = null;
+    }
+
     fn release(self: *State, device: wgpu.WGPUDevice) void {
         self.releaseGroups();
+        for (0..self.motion.len) |line| self.dropPlaces(@intCast(line));
         wgpu.wgpuBindGroupRelease(self.cull_group);
         wgpu.wgpuBufferRelease(self.rows);
         wgpu.wgpuBufferRelease(self.placed);
@@ -677,6 +694,12 @@ pub const CrowdDraw = struct {
         if (self.dummy_vat) |buffer| wgpu.wgpuBufferRelease(buffer);
         if (self.dummy_atlas) |*atlas| atlas.release();
         if (self.sampler) |sampler| wgpu.wgpuSamplerRelease(sampler);
+    }
+
+    /// Let go of where every crowd stood on `line`'s frames (`State.motion`).
+    pub fn dropPlaces(self: *CrowdDraw, line: u1) void {
+        var states = self.states.valueIterator();
+        while (states.next()) |state| state.*.dropPlaces(line);
     }
 
     /// Start a frame: every readback that landed since the last one becomes
@@ -964,6 +987,8 @@ pub const CrowdDraw = struct {
         }
         const state = try self.stateFor(entity, units.capacity, units.capacity * (followers + 1), sections);
         state.seen = self.frame;
+        if (state.crowd != look_now.crowd) for (0..state.motion.len) |line| state.dropPlaces(@intCast(line));
+        state.crowd = look_now.crowd;
 
         // 1. The rows, one copy per field, and the alive bytes.
         const stride_bytes: u64 = @as(u64, state.capacity) * 4;
@@ -1185,7 +1210,7 @@ pub const CrowdDraw = struct {
         errdefer _ = self.states.remove(entity);
         const state = try self.allocator.create(State);
         errdefer self.allocator.destroy(state);
-        const rows_bytes: u64 = @as(u64, capacity) * 4 * (row_state_field) + std.mem.alignForward(u64, capacity, 4);
+        const rows_bytes = rowsBytes(capacity);
         const lists_bytes: u64 = @as(u64, list_stride) * 4 * sections;
         const placed_bytes = placedBytes(instances);
         state.* = .{
@@ -1681,8 +1706,13 @@ pub fn leaderPhaseOffset(id: u32, seed: u32) f32 {
     return unitFloat(crowdHash(id ^ leader_phase_salt ^ seed));
 }
 
+/// Bytes of a crowd's rows: a word a field, then the alive bytes.
+pub fn rowsBytes(capacity: u32) u64 {
+    return @as(u64, capacity) * 4 * row_state_field + std.mem.alignForward(u64, capacity, 4);
+}
+
 /// Bytes of the placed records for `instances` (two vec4 each).
-fn placedBytes(instances: u32) u64 {
+pub fn placedBytes(instances: u32) u64 {
     return @as(u64, @max(instances, 1)) * 32;
 }
 
@@ -1746,11 +1776,13 @@ fn createAtlasTexture(device: wgpu.WGPUDevice, name: []const u8, width: u32, hei
     });
 }
 
-fn bufferEntry(binding: u32, buffer: wgpu.WGPUBuffer, offset: u64, size: u64) wgpu.WGPUBindGroupEntry {
+/// A buffer in a bind group.
+pub fn bufferEntry(binding: u32, buffer: wgpu.WGPUBuffer, offset: u64, size: u64) wgpu.WGPUBindGroupEntry {
     return .{ .nextInChain = null, .binding = binding, .buffer = buffer, .offset = offset, .size = size, .sampler = null, .textureView = null };
 }
 
-fn bufferLayout(binding: u32, visibility: u64, kind: wgpu.WGPUBufferBindingType) wgpu.WGPUBindGroupLayoutEntry {
+/// A buffer in a bind group's layout.
+pub fn bufferLayout(binding: u32, visibility: u64, kind: wgpu.WGPUBufferBindingType) wgpu.WGPUBindGroupLayoutEntry {
     var entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
     entry.binding = binding;
     entry.visibility = visibility;
@@ -1758,7 +1790,8 @@ fn bufferLayout(binding: u32, visibility: u64, kind: wgpu.WGPUBufferBindingType)
     return entry;
 }
 
-fn createShaderModule(device: wgpu.WGPUDevice, name: []const u8, source: []const u8) wgpu.WGPUShaderModule {
+/// A WGSL module, shared by its source (`pipeline_share.zig`).
+pub fn createShaderModule(device: wgpu.WGPUDevice, name: []const u8, source: []const u8) wgpu.WGPUShaderModule {
     var wgsl = wgpu.WGPUShaderSourceWGSL{
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = label(source),

@@ -160,7 +160,7 @@ pub const InstanceData = extern struct {
 /// Scene-wide uniform data uploaded to GPU. Matches WGSL SceneUniforms struct.
 ///
 /// Contains camera matrices, timing, screen info, lighting metadata, and cluster params.
-/// 128 bytes total (mat4x4 + four 16-byte rows), matching `shaders/scene_uniforms.wgsl`.
+/// 144 bytes total (mat4x4 + five 16-byte rows), matching `shaders/scene_uniforms.wgsl`.
 pub const SceneUniforms = extern struct {
     // View-projection matrix (column-major) — 64 bytes
     vp_c0: [4]f32,
@@ -186,6 +186,15 @@ pub const SceneUniforms = extern struct {
     cluster_z: u32 = 24,
     /// 1 when the camera is orthographic: its depth is even, not a perspective's.
     orthographic: u32 = 0,
+    // How sharply textures are read — 16 bytes
+    /// Levels added to every texture read of a surface: 0, or less when the
+    /// scene is drawn smaller than it is shown (docs/RENDERING.md → "Render
+    /// scale").
+    mip_bias: f32 = 0,
+    /// What a read with gradients of its own multiplies them by: two to the
+    /// power of `mip_bias`.
+    gradient_scale: f32 = 1,
+    _pad: [2]f32 = .{ 0, 0 },
 };
 
 /// One particle billboard, per instance: world position, size, colour and an
@@ -345,7 +354,7 @@ pub const PostUniforms = extern struct {
 // Size assertions — must match WGSL
 comptime {
     std.debug.assert(@sizeOf(InstanceData) == 176);
-    std.debug.assert(@sizeOf(SceneUniforms) == 128);
+    std.debug.assert(@sizeOf(SceneUniforms) == 144);
     std.debug.assert(@sizeOf(ParticleInstance) == 48);
     std.debug.assert(@sizeOf(SpriteInstance) == 80);
     std.debug.assert(@sizeOf(BlurUniforms) == 16);

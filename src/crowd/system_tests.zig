@@ -309,6 +309,7 @@ test "the digest follows the rows, a structural change rebuilds, a live change d
     try fixture.crowds.tick(&fixture.world, 1.0 / 30.0);
     try expect(fixture.crowds.digest() != before);
     const instance = fixture.crowds.instanceOf(fixture.crowd).?;
+    const serial = instance.serial;
     // Speed is live: the same instance, the new speed.
     var live = fixture.world.getComponent(fixture.crowd, components.Crowd).?.*;
     live.speed = 7;
@@ -325,6 +326,13 @@ test "the digest follows the rows, a structural change rebuilds, a live change d
     try expectEqual(@as(u32, 50), rebuilt.sim.aliveCount());
     try expectEqual(@as(u64, 0), rebuilt.ticks);
     try expect(fixture.world.getComponent(fixture.crowd, system.Handle).?.instance == rebuilt);
+    // Its units are numbered from the start again: it says that it is another crowd.
+    // One whose rows are put back is the same.
+    try expect(rebuilt.serial != serial);
+    const saved = try fixture.crowds.serialize(allocator);
+    defer allocator.free(saved);
+    try fixture.crowds.restore(saved);
+    try expectEqual(serial + 1, fixture.crowds.instanceOf(fixture.crowd).?.serial);
 }
 
 test "serialize and restore carry every crowd's rows and clock across a fresh table" {

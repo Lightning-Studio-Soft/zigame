@@ -13,6 +13,7 @@ const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const harness = @import("../harness/harness.zig");
 const png = @import("../image/png.zig");
+const picture_error = @import("picture_error.zig");
 const program_path = @import("../util/program_path.zig");
 
 const Session = ops_mod.Session;
@@ -94,6 +95,35 @@ test "a still lands at the asked size, from the game camera and from the editor'
     try std.testing.expectEqual(@as(u32, 64), editor_image.width);
     // A bookmark nobody saved is NotFound.
     try std.testing.expectError(error.NotFound, fixture.session.ops().capture(allocator, .{ .out = "captures/x.png", .width = 8, .height = 8, .bookmark = "Tower" }));
+}
+
+test "a still has every pixel, however small the project draws the game" {
+    const device = try headless.sharedDevice();
+    var fixture = try Fixture.init(device);
+    defer fixture.deinit();
+    fixture.attach();
+    const Photo = struct {
+        fn take(of: *Fixture, name: []const u8) !png.Image {
+            const result = try of.session.ops().capture(allocator, .{ .out = name, .width = 320, .height = 180 });
+            defer Session.freeCaptureResult(allocator, result);
+            return of.readPng(name);
+        }
+    };
+    var whole = try Photo.take(&fixture, "captures/whole.png");
+    defer whole.deinit(allocator);
+    for ([_][]const u8{
+        "{\"resolution\":{\"scale\":0.5}}",
+        "{\"resolution\":{\"scale\":0.33,\"upscaler\":\"spatial\"}}",
+        "{\"resolution\":{\"scale\":0.7,\"min_scale\":0.4,\"frame_rate\":60}}",
+    }) |settings| {
+        try fixture.session.ops().setRenderingSettings(settings);
+        var photo = try Photo.take(&fixture, "captures/photo.png");
+        defer photo.deinit(allocator);
+        errdefer std.debug.print("\n[capture] a still of a project with {s} is {d:.2} of 255 off one with every pixel\n", .{ settings, picture_error.rms(whole.rgba, photo.rgba) });
+        try std.testing.expectEqualSlices(u8, whole.rgba, photo.rgba);
+        // The scene was drawn that large, not enlarged.
+        try std.testing.expectEqual(@as(u32, 320), fixture.renderer.world.pipeline.width);
+    }
 }
 
 test "a replay as a sequence: every second frame at fps 30, the recording's digests, a video only with ffmpeg" {

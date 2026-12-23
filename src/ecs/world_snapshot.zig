@@ -10,6 +10,13 @@
 //! and a file; this is for a rollback every frame. `restore` goes through
 //! `World.clear` first, which bumps `write_revision`, so a consumer caching on
 //! the revision sees the restore as the write it is.
+//!
+//! **Who is still the same** is kept beside the bytes, as when each entity was
+//! born. Whatever follows an entity by its id (a sound, a body, its last place on
+//! the screen) goes on with it over a restore. Only an id that another entity had
+//! since the capture counts as born at the restore (`World.bornAfter`), or the one
+//! that comes back would go on from where the other stood, with its sound. Not all
+//! of them: every rollback would start every sound over.
 const std = @import("std");
 const world_mod = @import("world.zig");
 const sparse_set = @import("sparse_set.zig");
@@ -36,6 +43,10 @@ pub const RestoreError = error{
 
 pub const WorldSnapshot = struct {
     bytes: []u8,
+    /// When each entity was born, by ascending id. Not among `bytes`: it says
+    /// something in the world it was taken of alone, and two captures of one state
+    /// are the same bytes. A snapshot without it brings everything back as new.
+    births: []const u64 = &.{},
 
     /// Capture `world`.
     pub fn capture(allocator: Allocator, world: *const World) error{OutOfMemory}!WorldSnapshot {
@@ -72,17 +83,22 @@ pub const WorldSnapshot = struct {
             for (entities) |entity| try writer.int(u32, entity);
             try writer.bytes(store.dense_data.items[0 .. entities.len * store.elem_size]);
         }
-        return .{ .bytes = try out.toOwnedSlice(allocator) };
+        const births = try allocator.alloc(u64, world.entityCount());
+        errdefer allocator.free(births);
+        var alive = world.entityIterator();
+        for (births) |*born| born.* = world.entity_table.birth(alive.next().?);
+        return .{ .bytes = try out.toOwnedSlice(allocator), .births = births };
     }
 
     pub fn deinit(self: *WorldSnapshot, allocator: Allocator) void {
         allocator.free(self.bytes);
+        allocator.free(self.births);
         self.* = undefined;
     }
 
     /// Bytes the capture holds.
     pub fn len(self: *const WorldSnapshot) usize {
-        return self.bytes.len;
+        return self.bytes.len + std.mem.sliceAsBytes(self.births).len;
     }
 
     /// Put the world back exactly as captured. On a malformed capture the
@@ -110,6 +126,7 @@ pub const WorldSnapshot = struct {
         const alive_len = try reader.int(u32);
         const alive_count = try reader.int(u32);
         try world.entity_table.restoreAliveBytes(world.allocator, try reader.take(alive_len), alive_count);
+        self.noteBirths(world);
         try reader.sparse(Name, &world.names);
         try reader.sparse(Parent, &world.parents);
         try reader.sparse(Children, &world.children);
@@ -140,6 +157,17 @@ pub const WorldSnapshot = struct {
             try store.setAll(entities.items, data);
         }
         if (reader.pos != self.bytes.len) return error.Malformed;
+    }
+
+    /// Have whoever is back on an id that was handed out since the capture count
+    /// as born now: the table still says when that was.
+    fn noteBirths(self: *const WorldSnapshot, world: *World) void {
+        var alive = world.entityIterator();
+        var place: usize = 0;
+        while (alive.next()) |entity| : (place += 1) {
+            if (place < self.births.len and self.births[place] == world.entity_table.birth(entity)) continue;
+            world.entity_table.setBirth(entity, world.write_revision);
+        }
     }
 };
 

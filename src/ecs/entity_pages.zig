@@ -63,6 +63,12 @@ pub const EntityPages = struct {
         return page.births[entity & (page_len - 1)];
     }
 
+    /// `entity`, whose page exists, counts as born at revision `born` from here
+    /// on.
+    pub fn setBirth(self: *EntityPages, entity: Entity, born: u64) void {
+        self.pages.items[entity >> page_bits].?.births[entity & (page_len - 1)] = born;
+    }
+
     /// Make `entity`'s page, so `markAlive` on it cannot fail.
     pub fn reserve(self: *EntityPages, allocator: std.mem.Allocator, entity: Entity) std.mem.Allocator.Error!void {
         const page_index: usize = entity >> page_bits;

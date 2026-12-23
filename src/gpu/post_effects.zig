@@ -18,6 +18,7 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const submit = @import("submit.zig");
+const forward_pipeline = @import("forward_pipeline.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
@@ -48,9 +49,12 @@ pub const EffectsUniforms = extern struct {
     sun: [4]f32,
     /// .rgb the sun's colour × intensity, .w 1 when the sun is in front of the camera.
     sun_color: [4]f32,
+    /// .xy the depth's pixels in one of the picture's: 1, unless the picture
+    /// was made larger than its scene was drawn (`Inputs.drawn`).
+    under: [4]f32,
 
     comptime {
-        std.debug.assert(@sizeOf(EffectsUniforms) == 352);
+        std.debug.assert(@sizeOf(EffectsUniforms) == 368);
     }
 };
 
@@ -70,8 +74,18 @@ pub const Inputs = struct {
     depth: wgpu.WGPUTextureView,
     /// Motion vectors (`gpu/velocity_pass.zig`), when the frame drew them.
     velocity: ?wgpu.WGPUTextureView = null,
+    /// The project has a `rendering.resolution` block, so `velocity` is
+    /// `gpu/velocity_pass.zig`'s; without one it is `gpu/mesh_velocity.zig`'s,
+    /// and the passes that read it are 1.0's to the last bit.
+    follows_all: bool = false,
+    /// Where a layer without a surface changed (`gpu/layer_change.zig`), on a
+    /// frame that has one.
+    layers: ?wgpu.WGPUTextureView = null,
     width: u32,
     height: u32,
+    /// The size of the depth and the motion vectors, when it is not the
+    /// picture's. Motion blur alone reads them at another size.
+    drawn: ?[2]u32 = null,
     params: post_pipeline.Params,
     /// The camera's projection this frame (unjittered).
     projection: Mat,
@@ -176,10 +190,11 @@ pub const PostEffects = struct {
     dof_half_pipeline: wgpu.WGPURenderPipeline,
     dof_pipeline: wgpu.WGPURenderPipeline,
     dof_apply_pipeline: wgpu.WGPURenderPipeline,
-    motion_blocks_pipeline: wgpu.WGPURenderPipeline,
     motion_fastest_pipeline: wgpu.WGPURenderPipeline,
-    motion_blur_pipeline: wgpu.WGPURenderPipeline,
-    taa_pipeline: wgpu.WGPURenderPipeline,
+    /// The passes that read motion vectors: 1.0's, and those of a project with
+    /// a `rendering.resolution` block (`Inputs.follows_all`), each made for the
+    /// first frame of its kind.
+    moving: [2]?MovingPasses = .{ null, null },
     /// The stylized passes (docs/RENDERING.md → "Stylized post").
     edges_pipeline: wgpu.WGPURenderPipeline,
     paint_rows_pipeline: wgpu.WGPURenderPipeline,
@@ -231,10 +246,7 @@ pub const PostEffects = struct {
             .dof_half_pipeline = createPass(device, shader, layout, post_pipeline.hdr_format, "fs_dof_half"),
             .dof_pipeline = createPass(device, shader, layout, post_pipeline.hdr_format, "fs_dof"),
             .dof_apply_pipeline = createPass(device, shader, layout, post_pipeline.hdr_format, "fs_dof_apply"),
-            .motion_blocks_pipeline = createPass(device, shader, layout, streak_format, "fs_motion_blocks"),
             .motion_fastest_pipeline = createPass(device, shader, layout, streak_format, "fs_motion_fastest"),
-            .motion_blur_pipeline = createPass(device, shader, layout, post_pipeline.hdr_format, "fs_motion_blur"),
-            .taa_pipeline = createPass(device, shader, layout, post_pipeline.hdr_format, "fs_taa"),
             .edges_pipeline = createPass(device, shader, layout, post_pipeline.hdr_format, "fs_edges"),
             .paint_rows_pipeline = createPass(device, shader, layout, post_pipeline.hdr_format, "fs_paint_rows"),
             .paint_windows_pipeline = createPass(device, shader, layout, post_pipeline.hdr_format, "fs_paint_windows"),
@@ -253,10 +265,8 @@ pub const PostEffects = struct {
         pipeline_share.releaseRenderPipeline(self.dof_half_pipeline);
         pipeline_share.releaseRenderPipeline(self.dof_pipeline);
         pipeline_share.releaseRenderPipeline(self.dof_apply_pipeline);
-        pipeline_share.releaseRenderPipeline(self.motion_blocks_pipeline);
         pipeline_share.releaseRenderPipeline(self.motion_fastest_pipeline);
-        pipeline_share.releaseRenderPipeline(self.motion_blur_pipeline);
-        pipeline_share.releaseRenderPipeline(self.taa_pipeline);
+        for (self.moving) |passes_made| if (passes_made) |made| made.release();
         pipeline_share.releaseRenderPipeline(self.edges_pipeline);
         pipeline_share.releaseRenderPipeline(self.paint_rows_pipeline);
         pipeline_share.releaseRenderPipeline(self.paint_windows_pipeline);
@@ -267,7 +277,17 @@ pub const PostEffects = struct {
         pipeline_share.releaseBindGroupLayout(self.layout);
     }
 
-    fn releaseSized(self: *PostEffects) void {
+    /// The passes that read motion vectors, for a project with or without a
+    /// `rendering.resolution` block. `run` makes them; public so a test can
+    /// compile both (`d3d12_fxc_pipelines_tests.zig`).
+    pub fn movingPasses(self: *PostEffects, follows_all: bool) MovingPasses {
+        const slot = &self.moving[@intFromBool(follows_all)];
+        if (slot.* == null) slot.* = MovingPasses.create(self.device, self.layout, follows_all);
+        return slot.*.?;
+    }
+
+    /// Give back what is as large as a picture; the next frame has no past.
+    pub fn releaseSized(self: *PostEffects) void {
         for ([_]*?Surface{
             &self.scratch[0], &self.scratch[1],
             &self.paint[0],   &self.paint[1],
@@ -280,6 +300,8 @@ pub const PostEffects = struct {
             slot.* = null;
         }
         self.history_ready = false;
+        self.width = 0;
+        self.height = 0;
     }
 
     fn historyView(self: *PostEffects, index: usize) wgpu.WGPUTextureView {
@@ -319,6 +341,7 @@ pub const PostEffects = struct {
         const params = inputs.params;
         if (!params.wantsEffects()) return inputs.scene;
         self.ensureSize(inputs.width, inputs.height);
+        const moving = self.movingPasses(inputs.follows_all);
         // Last frame's history is only this frame's past if nothing came
         // between (`ensureSize` drops it on a resize).
         const history_valid = params.taa and self.history_ready and self.history_frame +% 1 == inputs.frame and self.history_world == inputs.world;
@@ -347,7 +370,7 @@ pub const PostEffects = struct {
             const read = self.history_written;
             const write = 1 - read;
             const out = self.historyView(write);
-            self.pass(encoder, &groups, "taa", self.taa_pipeline, out, .{ .source = source, .depth = inputs.depth, .aux = if (self.history_ready) self.historyView(read) else null, .exact = inputs.velocity });
+            self.pass(encoder, &groups, "taa", moving.taa, out, .{ .source = source, .depth = inputs.depth, .aux = if (self.history_ready) self.historyView(read) else null, .exact = inputs.velocity, .layers = inputs.layers });
             self.history_written = write;
             self.history_frame = inputs.frame;
             self.history_world = inputs.world;
@@ -359,9 +382,9 @@ pub const PostEffects = struct {
             const out = self.scratchView(next_scratch);
             const blocks = self.smallView(&self.streaks[0], motion_block, streak_format);
             const fastest = self.smallView(&self.streaks[1], motion_block, streak_format);
-            self.pass(encoder, &groups, "motion_search", self.motion_blocks_pipeline, blocks, .{ .source = source, .depth = inputs.depth, .exact = inputs.velocity });
+            self.pass(encoder, &groups, "motion_search", moving.blocks, blocks, .{ .source = source, .depth = inputs.depth, .exact = inputs.velocity });
             self.pass(encoder, &groups, "motion_search", self.motion_fastest_pipeline, fastest, .{ .source = source, .depth = inputs.depth, .aux = blocks });
-            self.pass(encoder, &groups, "motion_blur", self.motion_blur_pipeline, out, .{ .source = source, .depth = inputs.depth, .aux = fastest, .exact = inputs.velocity });
+            self.pass(encoder, &groups, "motion_blur", moving.blur, out, .{ .source = source, .depth = inputs.depth, .aux = fastest, .exact = inputs.velocity });
             source = out;
             next_scratch = 1 - next_scratch;
         }
@@ -420,7 +443,7 @@ pub const PostEffects = struct {
             // The largest blur radius, in this image's pixels.
             .dof = .{ inputs.params.depth_of_field * dof_radius_at_1080 * height / 1080.0, inputs.params.focus_distance, inputs.params.focus_range, 0 },
             .motion = .{ inputs.params.motion_blur, taa_current_weight, 0, 0 },
-            .flags = .{ if (history_valid) 1 else 0, if (inputs.velocity != null) 1 else 0, @floatFromInt(inputs.frame % 1024), 0 },
+            .flags = .{ if (history_valid) 1 else 0, if (inputs.velocity != null) 1 else 0, @floatFromInt(inputs.frame % 1024), if (inputs.layers != null) 1 else 0 },
             // Widths authored at 1080p, scaled with this target's height.
             .edges = .{ inputs.params.edges, @max(inputs.params.edge_thickness * height / 1080.0, 1.0), edge_depth_step, edge_normal_cosine },
             .edge_color = .{ inputs.params.edge_color[0], inputs.params.edge_color[1], inputs.params.edge_color[2], 0 },
@@ -437,6 +460,7 @@ pub const PostEffects = struct {
                 if (inputs.sun) |sun| sun.color[2] else 0,
                 if (inputs.sun != null) 1 else 0,
             },
+            .under = if (inputs.drawn) |drawn| .{ @as(f32, @floatFromInt(drawn[0])) / width, @as(f32, @floatFromInt(drawn[1])) / height, 0, 0 } else .{ 1, 1, 0, 0 },
         };
         wgpu.wgpuQueueWriteBuffer(self.queue, self.uniform_buffer, 0, std.mem.asBytes(&uniforms), @sizeOf(EffectsUniforms));
     }
@@ -448,6 +472,8 @@ pub const PostEffects = struct {
         /// Only ever read texel by texel, so it need not be filterable: the
         /// motion vectors, or SSAO's distances.
         exact: ?wgpu.WGPUTextureView = null,
+        /// Where a layer without a surface changed.
+        layers: ?wgpu.WGPUTextureView = null,
     };
 
     /// One full-screen pass of `pipeline` into `target`.
@@ -459,6 +485,7 @@ pub const PostEffects = struct {
             .{ .nextInChain = null, .binding = 3, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = bindings.aux orelse self.placeholder.view },
             .{ .nextInChain = null, .binding = 4, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = bindings.exact orelse self.placeholder.view },
             .{ .nextInChain = null, .binding = 5, .buffer = null, .offset = 0, .size = 0, .sampler = self.sampler, .textureView = null },
+            .{ .nextInChain = null, .binding = 6, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = bindings.layers orelse self.placeholder.view },
         };
         const group = wgpu.wgpuDeviceCreateBindGroup(self.device, &.{
             .nextInChain = null,
@@ -514,7 +541,7 @@ fn label(text: []const u8) wgpu.WGPUStringView {
 }
 
 fn createLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
-    var entries: [6]wgpu.WGPUBindGroupLayoutEntry = undefined;
+    var entries: [7]wgpu.WGPUBindGroupLayoutEntry = undefined;
     for (&entries, 0..) |*entry, index| {
         entry.* = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
         entry.binding = @intCast(index);
@@ -528,6 +555,7 @@ fn createLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
     entries[4].texture = float_texture;
     entries[4].texture.sampleType = wgpu.WGPUTextureSampleType_UnfilterableFloat;
     entries[5].sampler = .{ .nextInChain = null, .type = wgpu.WGPUSamplerBindingType_Filtering };
+    entries[6].texture = float_texture;
     return pipeline_share.bindGroupLayout(device, &.{
         .nextInChain = null,
         .label = label("post_effects_bgl"),
@@ -536,7 +564,36 @@ fn createLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
     });
 }
 
+/// The passes that read motion vectors, made for one of the two ways these are
+/// drawn (`FOLLOWS_ALL` in `post_effects.wgsl`).
+const MovingPasses = struct {
+    blocks: wgpu.WGPURenderPipeline,
+    blur: wgpu.WGPURenderPipeline,
+    taa: wgpu.WGPURenderPipeline,
+
+    fn create(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, follows_all: bool) MovingPasses {
+        const shader = createShaderModule(device, "post_effects", @embedFile("../shaders/post_effects.wgsl"));
+        defer pipeline_share.releaseShaderModule(shader);
+        const constants = [_]wgpu.WGPUConstantEntry{forward_pipeline.constantEntry("FOLLOWS_ALL", follows_all)};
+        return .{
+            .blocks = createPassWith(device, shader, layout, streak_format, "fs_motion_blocks", &constants),
+            .blur = createPassWith(device, shader, layout, post_pipeline.hdr_format, "fs_motion_blur", &constants),
+            .taa = createPassWith(device, shader, layout, post_pipeline.hdr_format, "fs_taa", &constants),
+        };
+    }
+
+    fn release(self: MovingPasses) void {
+        for ([_]wgpu.WGPURenderPipeline{ self.blocks, self.blur, self.taa }) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+    }
+};
+
 fn createPass(device: wgpu.WGPUDevice, shader: wgpu.WGPUShaderModule, layout: wgpu.WGPUBindGroupLayout, format: wgpu.WGPUTextureFormat, fragment_entry: []const u8) wgpu.WGPURenderPipeline {
+    return createPassWith(device, shader, layout, format, fragment_entry, &.{});
+}
+
+/// `createPass` with the shader's `override` constants set. Naming one the
+/// entry point does not use is allowed.
+fn createPassWith(device: wgpu.WGPUDevice, shader: wgpu.WGPUShaderModule, layout: wgpu.WGPUBindGroupLayout, format: wgpu.WGPUTextureFormat, fragment_entry: []const u8, constants: []const wgpu.WGPUConstantEntry) wgpu.WGPURenderPipeline {
     const layouts = [_]wgpu.WGPUBindGroupLayout{layout};
     const pipeline_layout = pipeline_share.pipelineLayout(device, &.{
         .nextInChain = null,
@@ -554,7 +611,7 @@ fn createPass(device: wgpu.WGPUDevice, shader: wgpu.WGPUShaderModule, layout: wg
         .primitive = .{ .nextInChain = null, .topology = wgpu.WGPUPrimitiveTopology_TriangleList, .stripIndexFormat = wgpu.WGPUIndexFormat_Undefined, .frontFace = wgpu.WGPUFrontFace_CCW, .cullMode = wgpu.WGPUCullMode_None, .unclippedDepth = @intFromBool(false) },
         .depthStencil = null,
         .multisample = .{ .nextInChain = null, .count = 1, .mask = 0xFFFFFFFF, .alphaToCoverageEnabled = @intFromBool(false) },
-        .fragment = &.{ .nextInChain = null, .module = shader, .entryPoint = label(fragment_entry), .constantCount = 0, .constants = null, .targetCount = 1, .targets = &target },
+        .fragment = &.{ .nextInChain = null, .module = shader, .entryPoint = label(fragment_entry), .constantCount = constants.len, .constants = constants.ptr, .targetCount = 1, .targets = &target },
     });
 }
 

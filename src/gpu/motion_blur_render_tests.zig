@@ -13,6 +13,8 @@ const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const zm = @import("zmath");
+const scenes = @import("motion_scenes.zig");
+const Settings = @import("../project/rendering_settings.zig").Settings;
 
 const Vec = math.Vec;
 const allocator = std.testing.allocator;
@@ -79,50 +81,60 @@ fn edges(pixels: []const u8) Edges {
     };
 }
 
-/// Render the world twice through one renderer, calling `between` in between,
-/// and return the second frame.
-fn twoFrames(world: *World, cube: Entity, first: world_renderer.EntityCamera, second: world_renderer.EntityCamera, move_cube: bool) ![]u8 {
+/// A project without a `rendering.resolution` block has the motion vectors of
+/// 1.0, one with it those of everything that moves (docs/RENDERING.md → "Motion
+/// vectors"): what these tests ask of a moving cube and camera both do.
+const every_way = [_]Settings{ .{}, .{ .resolution = .{ .upscaler = .spatial } } };
+
+/// Render the world twice through one renderer, moving the cube in between
+/// or the camera, and return the second frame.
+fn twoFrames(world: *World, cube: Entity, first: world_renderer.EntityCamera, second: world_renderer.EntityCamera, move_cube: bool, settings: Settings) ![]u8 {
     const device = try headless.sharedDevice();
     var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer renderer.deinit();
+    renderer.film = true;
     if (move_cube) world.getComponentMut(cube, Transform).?.position = math.vec3(-0.3, 0, 0);
-    const before = try headless.renderToPixels(allocator, &renderer, device.instance, world, first.camera(), width, height, 0, null);
+    const before = try headless.renderToPixelsWithSettings(allocator, &renderer, device.instance, world, first.camera(), width, height, 0, null, settings);
     allocator.free(before);
     if (move_cube) world.getComponentMut(cube, Transform).?.position = math.vec3(0.3, 0, 0);
-    return headless.renderToPixels(allocator, &renderer, device.instance, world, second.camera(), width, height, 0, null);
+    return headless.renderToPixelsWithSettings(allocator, &renderer, device.instance, world, second.camera(), width, height, 0, null, settings);
 }
 
 test "motion blur smears a moving cube along its motion and not across it" {
-    var readings: [2]Edges = undefined;
-    for ([_]f32{ 0, 1 }, 0..) |shutter, case| {
-        var scene = try cubeWorld(.{ .motion_blur = shutter });
-        defer scene.world.deinit();
-        const pixels = try twoFrames(&scene.world, scene.cube, frontCamera(0), frontCamera(0), true);
-        defer allocator.free(pixels);
-        readings[case] = edges(pixels);
+    for (every_way) |settings| {
+        var readings: [2]Edges = undefined;
+        for ([_]f32{ 0, 1 }, 0..) |shutter, case| {
+            var scene = try cubeWorld(.{ .motion_blur = shutter });
+            defer scene.world.deinit();
+            const pixels = try twoFrames(&scene.world, scene.cube, frontCamera(0), frontCamera(0), true, settings);
+            defer allocator.free(pixels);
+            readings[case] = edges(pixels);
+        }
+        std.debug.print("motion blur, moving cube: edge pixels along the motion {d} -> {d}, across it {d} -> {d}\n", .{ readings[0].horizontal, readings[1].horizontal, readings[0].vertical, readings[1].vertical });
+        // 0.6 m at 4 m is 35 px of motion. A box filter over that path would
+        // spend 2 x 28 px between 10 % and 90 %; the reconstruction filter keeps
+        // the object's own core more solid, so less — but tens, where a sharp
+        // frame has none.
+        try std.testing.expect(readings[1].horizontal >= readings[0].horizontal + 20);
+        try std.testing.expect(readings[1].vertical <= readings[0].vertical + 2);
     }
-    std.debug.print("motion blur, moving cube: edge pixels along the motion {d} -> {d}, across it {d} -> {d}\n", .{ readings[0].horizontal, readings[1].horizontal, readings[0].vertical, readings[1].vertical });
-    // 0.6 m at 4 m is 35 px of motion. A box filter over that path would
-    // spend 2 x 28 px between 10 % and 90 %; the reconstruction filter keeps
-    // the object's own core more solid, so less — but tens, where a sharp
-    // frame has none.
-    try std.testing.expect(readings[1].horizontal >= readings[0].horizontal + 20);
-    try std.testing.expect(readings[1].vertical <= readings[0].vertical + 2);
 }
 
 test "motion blur follows the camera moving past a still cube, and a still frame stays sharp" {
-    var scene = try cubeWorld(.{ .motion_blur = 1 });
-    defer scene.world.deinit();
-    const still = try twoFrames(&scene.world, scene.cube, frontCamera(0), frontCamera(0), false);
-    defer allocator.free(still);
-    const panned = try twoFrames(&scene.world, scene.cube, frontCamera(-0.6), frontCamera(0), false);
-    defer allocator.free(panned);
-    const still_edges = edges(still);
-    const panned_edges = edges(panned);
-    std.debug.print("motion blur, camera: still frame edges {d}/{d}, panned {d}/{d}\n", .{ still_edges.horizontal, still_edges.vertical, panned_edges.horizontal, panned_edges.vertical });
-    try std.testing.expect(still_edges.horizontal <= 4);
-    try std.testing.expect(panned_edges.horizontal >= still_edges.horizontal + 30);
-    try std.testing.expect(panned_edges.vertical <= still_edges.vertical + 2);
+    for (every_way) |settings| {
+        var scene = try cubeWorld(.{ .motion_blur = 1 });
+        defer scene.world.deinit();
+        const still = try twoFrames(&scene.world, scene.cube, frontCamera(0), frontCamera(0), false, settings);
+        defer allocator.free(still);
+        const panned = try twoFrames(&scene.world, scene.cube, frontCamera(-0.6), frontCamera(0), false, settings);
+        defer allocator.free(panned);
+        const still_edges = edges(still);
+        const panned_edges = edges(panned);
+        std.debug.print("motion blur, camera: still frame edges {d}/{d}, panned {d}/{d}\n", .{ still_edges.horizontal, still_edges.vertical, panned_edges.horizontal, panned_edges.vertical });
+        try std.testing.expect(still_edges.horizontal <= 4);
+        try std.testing.expect(panned_edges.horizontal >= still_edges.horizontal + 30);
+        try std.testing.expect(panned_edges.vertical <= still_edges.vertical + 2);
+    }
 }
 
 test "motion vectors stay in step with every instance, mesh particles included" {
@@ -159,14 +171,45 @@ test "a reflection probe's capture renders do not break the motion history" {
     // renders move the renderer's frame counter too, and the history used to
     // be keyed on it — so a scene with a probe never had a "last frame" and
     // the camera's pan did not blur (nor did TAA ever accumulate).
-    var scene = try cubeWorld(.{ .motion_blur = 1 });
-    defer scene.world.deinit();
-    const probe = try scene.world.createNamedEntity("Probe");
-    try scene.world.setComponent(probe, Transform, Transform.ident.translate(math.vec3(0, 0, 2)));
-    try scene.world.setComponent(probe, components.ReflectionProbe, .{ .resolution = 16, .realtime = true });
-    const panned = try twoFrames(&scene.world, scene.cube, frontCamera(-0.6), frontCamera(0), false);
-    defer allocator.free(panned);
-    const panned_edges = edges(panned);
-    std.debug.print("motion blur with a probe: panned {d}/{d}\n", .{ panned_edges.horizontal, panned_edges.vertical });
-    try std.testing.expect(panned_edges.horizontal >= 30);
+    for (every_way) |settings| {
+        var scene = try cubeWorld(.{ .motion_blur = 1 });
+        defer scene.world.deinit();
+        const probe = try scene.world.createNamedEntity("Probe");
+        try scene.world.setComponent(probe, Transform, Transform.ident.translate(math.vec3(0, 0, 2)));
+        try scene.world.setComponent(probe, components.ReflectionProbe, .{ .resolution = 16, .realtime = true });
+        const panned = try twoFrames(&scene.world, scene.cube, frontCamera(-0.6), frontCamera(0), false, settings);
+        defer allocator.free(panned);
+        const panned_edges = edges(panned);
+        std.debug.print("motion blur with a probe: panned {d}/{d}\n", .{ panned_edges.horizontal, panned_edges.vertical });
+        try std.testing.expect(panned_edges.horizontal >= 30);
+    }
+}
+
+test "motion blur follows whatever moves by itself, not only what its transform moves" {
+    // A limb of a walking fox, a morph, a wave, cloth, a crowd's units, mesh
+    // particles and an outline's line all went by the camera's motion alone:
+    // under a still camera, none.
+    const device = try headless.sharedDevice();
+    var sharp_still: usize = 0;
+    for (scenes.Mover.all) |mover| {
+        var pictures: [2][]u8 = undefined;
+        for ([_]f32{ 0, 1 }, 0..) |shutter, case| {
+            var scene = try scenes.Scene.init(mover, .{ .motion_blur = shutter });
+            defer scene.deinit();
+            var renderer = scene.renderer(device);
+            defer renderer.deinit();
+            allocator.free(try scene.draw(&renderer, device, scene.camera()));
+            try scene.step();
+            pictures[case] = try scene.draw(&renderer, device, scene.camera());
+        }
+        defer for (pictures) |picture| allocator.free(picture);
+        var blurred: usize = 0;
+        for (0..scenes.width * scenes.height) |index| {
+            const sharp: i32 = pictures[0][index * 4 + 1];
+            blurred += @intFromBool(@abs(sharp - pictures[1][index * 4 + 1]) > 6);
+        }
+        std.debug.print("motion blur, {s}: {d} pixels blurred\n", .{ @tagName(mover), blurred });
+        sharp_still += @intFromBool(blurred <= 150);
+    }
+    try std.testing.expectEqual(@as(usize, 0), sharp_still);
 }

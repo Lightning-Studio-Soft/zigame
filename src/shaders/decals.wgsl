@@ -123,7 +123,7 @@ fn project(in: DecalOut) -> Projected {
     // the same). The surface's normal comes from how the rebuilt position
     // changes across the pixel quad: y runs down the screen, so dy x dx
     // points back at the camera.
-    let texel = textureSample(decal_texture, decal_sampler, uv);
+    let texel = textureSampleBias(decal_texture, decal_sampler, uv, scene.mip_bias);
     let normal = normalize(cross(dpdy(world), dpdx(world)));
 
     // Nothing drew here (the clear), or the surface is outside the box.

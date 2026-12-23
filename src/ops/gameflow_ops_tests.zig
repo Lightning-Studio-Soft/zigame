@@ -95,7 +95,9 @@ pub const Game = struct {
                 \\{"zigame_scene": 1, "entities": [
                 \\  {"id": 0, "name": "Screen", "parent": null, "components": {"Screen": {"name": "options", "order": 300}}},
                 \\  {"id": 1, "name": "Music", "parent": 0, "components": {"Setting": {"setting": "volume.music", "label": "Music"}}},
-                \\  {"id": 2, "name": "Fullscreen", "parent": 0, "components": {"Setting": {"setting": "fullscreen", "label": "Full screen", "offset": [0, 120]}}}]}
+                \\  {"id": 2, "name": "Fullscreen", "parent": 0, "components": {"Setting": {"setting": "fullscreen", "label": "Full screen", "offset": [0, 120]}}},
+                \\  {"id": 3, "name": "Render scale", "parent": 0, "components": {"Setting": {"setting": "render_scale", "label": "Render scale", "offset": [0, 240]}}},
+                \\  {"id": 4, "name": "Frame rate", "parent": 0, "components": {"Setting": {"setting": "frame_rate", "label": "Frame rate", "offset": [0, 360]}}}]}
             );
             try project.writeFile("ui/credits.json",
                 \\{"zigame_scene": 1, "entities": [
@@ -589,6 +591,93 @@ test "a setting on a shown screen: left on the focused music lowers it, a click 
     defer allocator.free(file);
     try expect(std.mem.indexOf(u8, file, "\"music\": 0.9") != null);
     try expect(std.mem.indexOf(u8, file, "\"fullscreen\": true") != null);
+}
+
+test "the player's render scale: a press moves it within the project's limits, the frame follows, and it is kept" {
+    const game = try Game.open();
+    defer game.close();
+    // Nobody chose: the project draws as it always did.
+    try expect(gameflow_ops.renderingSettings(game.session).resolution == null);
+    try expectEqualStrings("100%", game.binding("setting.render_scale"));
+    try game.session.ops().setRenderingSettings("{\"resolution\":{\"scale\":0.8,\"min_scale\":0.6}}");
+    try expectEqualStrings("80%", game.binding("setting.render_scale"));
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), gameflow_ops.bindingNumber(game.session, "setting.render_scale").?, 1e-5);
+
+    try game.session.showScreenNamed("options", false);
+    game.frames(1);
+    const options = screenInstance(game, "options");
+    options.focus = options.world.getComponent(3, components.Setting).?.value;
+    for ([_]f32{ 0.7, 0.6, 0.6 }) |expected| {
+        try game.session.ops().injectInput(.{ .kind = .action, .name = "ui_left" });
+        game.frames(2);
+        try std.testing.expectApproxEqAbs(expected, gameflow_ops.renderingSettings(game.session).resolution.?.scale, 1e-5);
+    }
+    try expectEqualStrings("60%", game.binding("setting.render_scale"));
+    const file = game.progressFile() orelse return error.TestUnexpectedResult;
+    defer allocator.free(file);
+    try expect(std.mem.indexOf(u8, file, "\"render_scale\": 0.6") != null);
+    // The project's own file and what a screenshot draws are as they were.
+    try expectEqual(@as(f32, 0.8), game.session.project.manifest().rendering.?.resolution.?.scale);
+    // A choice from before the project moved its limits stays inside them.
+    try game.session.ops().setRenderingSettings("{\"resolution\":{\"min_scale\":0.75}}");
+    try expectEqual(@as(f32, 0.75), gameflow_ops.renderingSettings(game.session).resolution.?.scale);
+    try game.session.ops().resetProgress();
+    try expectEqual(@as(f32, 0.8), gameflow_ops.renderScale(game.session));
+}
+
+test "a player who turns the render scale or the frame rate off again has the picture the project draws" {
+    const game = try Game.open();
+    defer game.close();
+    const session = game.session;
+    const drawn = struct {
+        fn drawn(of: *Session) ?@import("../project/rendering_settings.zig").Resolution {
+            return gameflow_ops.renderingSettings(of).resolution;
+        }
+    }.drawn;
+    try expect(drawn(session) == null);
+    gameflow_ops.setFrameRate(session, 60);
+    try expectEqual(@as(f32, 60), drawn(session).?.frame_rate);
+    gameflow_ops.setFrameRate(session, 0);
+    try expect(drawn(session) == null);
+    gameflow_ops.setRenderScale(session, 0.8);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.8), drawn(session).?.scale, 1e-5);
+    gameflow_ops.setRenderScale(session, 1);
+    try expect(drawn(session) == null);
+    // One the project asked for stays: its picture is rebuilt at every scale.
+    try session.ops().setRenderingSettings("{\"resolution\":{}}");
+    try expectEqual(@as(f32, 1), drawn(session).?.scale);
+}
+
+test "the player's frame rate: a press goes to the next one, the scale is held below what they chose, and it is kept" {
+    const game = try Game.open();
+    defer game.close();
+    try expectEqualStrings("Off", game.binding("setting.frame_rate"));
+    try game.session.ops().setRenderingSettings("{\"resolution\":{\"scale\":0.8,\"min_scale\":0.6,\"frame_rate\":40}}");
+    try expectEqualStrings("40", game.binding("setting.frame_rate"));
+
+    try game.session.showScreenNamed("options", false);
+    game.frames(1);
+    const options = screenInstance(game, "options");
+    options.focus = options.world.getComponent(4, components.Setting).?.value;
+    // From the project's own rate to its neighbour, up to the last, and round.
+    for ([_][]const u8{ "ui_left", "ui_left", "ui_left", "ui_right", "ui_right", "ui_accept" }, [_]f32{ 30, 0, 0, 30, 60, 90 }) |press, expected| {
+        try game.session.ops().injectInput(.{ .kind = .action, .name = press });
+        game.frames(2);
+        try expectEqual(expected, gameflow_ops.renderingSettings(game.session).resolution.?.frame_rate);
+    }
+    try expectEqualStrings("90", game.binding("setting.frame_rate"));
+    try expectEqual(@as(?f64, 90), gameflow_ops.bindingNumber(game.session, "setting.frame_rate"));
+    // The project's limits hold it, or the scale the player chose for the most.
+    try expectEqual([2]f32{ 0.6, 1 }, gameflow_ops.renderingSettings(game.session).resolution.?.limits());
+    gameflow_ops.setRenderScale(game.session, 0.7);
+    try expectEqual([2]f32{ 0.6, 0.7 }, gameflow_ops.renderingSettings(game.session).resolution.?.limits());
+
+    const file = game.progressFile() orelse return error.TestUnexpectedResult;
+    defer allocator.free(file);
+    try expect(std.mem.indexOf(u8, file, "\"frame_rate\": 90") != null);
+    try expectEqual(@as(f32, 40), game.session.project.manifest().rendering.?.resolution.?.frame_rate);
+    try game.session.ops().resetProgress();
+    try expectEqual(@as(f32, 40), gameflow_ops.frameRate(game.session));
 }
 
 test "a window follows the player's full-screen choice at the start and when it moves" {

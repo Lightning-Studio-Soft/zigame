@@ -23,6 +23,15 @@ test "passes of one name are one row, in the order they first ran" {
     try std.testing.expectEqual(@as(u32, 3), frame.count);
 }
 
+test "how long the GPU worked is its passes' time, or the stretch they ran side by side in, and unknown when one has none" {
+    var frame = frameOf(5_000_000, 2_000_000, 9_000_000);
+    try std.testing.expectEqual(@as(?f32, 7), frame.workedMs());
+    frame.add(.of("bloom"), 4_000_000, 0);
+    try std.testing.expectEqual(@as(?f32, 9), frame.workedMs());
+    frame.span_ns = null;
+    try std.testing.expectEqual(@as(?f32, null), frame.workedMs());
+}
+
 test "a frame with more passes than rows keeps every nanosecond" {
     var frame = Frame{};
     var buffer: [8]u8 = undefined;

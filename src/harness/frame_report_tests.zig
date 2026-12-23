@@ -581,7 +581,7 @@ test "frame report: what is done to the whole picture goes by its size, and no m
         try expectFirst(
             .pass,
             try std.fmt.bufPrint(&buffer, "The pass `{s}` takes 19.0 ms of the GPU a frame.", .{pass}),
-            "It goes by the size of the picture, whatever is in it: a smaller window or fewer pixels take less.",
+            "It goes by the size of the picture, whatever is in it: a smaller window takes less.",
             &.{ .budget_ms = 16.6, .gpu_ms = 24, .passes = &.{.{ .name = pass, .ms = 19 }} },
         );
     }
@@ -824,6 +824,83 @@ test "frame report: how each pixel moves is told as of the effect that asked for
     try testing.expectEqual(report.Kind.pass, first.kind);
     try testing.expectEqualStrings("Finding out how each pixel moves takes 14.0 ms of the GPU a frame.", first.what);
     try testing.expectEqualStrings("Both `taa` and `motion_blur` need it: it is gone when both are off.", first.next);
+}
+
+test "frame report: what rebuilds a picture is told by the setting that asked for it, and so is what it shares" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const camera: report.Named = .{ .entity = 1, .name = "Camera" };
+    const main: report.Pass = .{ .name = "main", .ms = 6 };
+    const rebuilt = [_]report.Pass{
+        .{ .name = "velocity", .ms = 4 },
+        .{ .name = "crowd_motion", .ms = 1 },
+        .{ .name = "layer_surfaces", .ms = 0.5 },
+        .{ .name = "layer_change", .ms = 1.5 },
+        .{ .name = "temporal_follow", .ms = 2 },
+        .{ .name = "temporal_gather", .ms = 5 },
+        .{ .name = "temporal_sharpen", .ms = 1 },
+    };
+    {
+        const found = try report.judge(arena, &.{ .budget_ms = 16.6, .gpu_ms = 21, .passes = &([_]report.Pass{main} ++ rebuilt), .post_process = camera });
+        const first = found.culprit().?;
+        try testing.expectEqualStrings("resolution", first.name);
+        try testing.expectEqual(null, first.entity);
+        try testing.expectApproxEqAbs(15, first.ms, 0.001);
+        try testing.expectEqualStrings("Rebuilding the picture from the frames before it takes 15.0 ms of the GPU a frame (`resolution` in the project's `rendering`).", first.what);
+        try testing.expectEqualStrings("Set `upscaler` to `spatial` in the project's `rendering.resolution`: each frame is enlarged alone, which is quicker and less sharp.", first.next);
+        for ([_][]const u8{ "`taa`", "motion_blur", "Camera" }) |other| try expectSilent(&found, other);
+    }
+    {
+        // Motion blur needs to know what moved too, and not what changed.
+        const blur: report.Pass = .{ .name = "motion_blur", .ms = 2 };
+        const found = try report.judge(arena, &.{ .budget_ms = 16.6, .gpu_ms = 23, .passes = &([_]report.Pass{ main, blur } ++ rebuilt), .post_process = camera });
+        try testing.expectApproxEqAbs(10, found.culprit().?.ms, 0.001);
+        for (found.findings) |*finding| {
+            if (!std.mem.eql(u8, finding.name, "velocity")) continue;
+            try testing.expectEqualStrings("Finding out how each pixel moves takes 4.0 ms of the GPU a frame.", finding.what);
+            try testing.expectEqualStrings("Both `resolution` and `motion_blur` need it: it is gone when both are off.", finding.next);
+            break;
+        } else return error.NobodySaidIt;
+    }
+    try expectFirst(
+        .effect,
+        "Making the picture as large as the window takes 11.0 ms of the GPU a frame (`resolution` in the project's `rendering`).",
+        "It goes by the size of the window, whatever is in the picture.",
+        &.{ .budget_ms = 16.6, .gpu_ms = 17, .passes = &.{ main, .{ .name = "upscale", .ms = 11 } }, .post_process = camera },
+    );
+}
+
+test "frame report: of a scene drawn at half the size, each pass is held against what it is drawn into" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const facts: report.Facts = .{
+        .budget_ms = 16.6,
+        .frames = 60,
+        .tick_ms = 1,
+        .gpu_ms = 3.5,
+        .width = 100,
+        .height = 100,
+        .scene = .{ .across = 0.5, .down = 0.5 },
+        .passes = &.{ .{ .name = "main", .ms = 2, .fragments = 5000 }, .{ .name = "temporal_gather", .ms = 1, .fragments = 10_000 }, .{ .name = "motion_blur", .ms = 0.5, .fragments = 10_000 } },
+    };
+    const text = try textOf(arena, &facts);
+    try testing.expectEqualStrings(
+        \\GPU 3.5 ms a frame (100 x 100, the scene at 50 x 50)
+        \\     2.0  main             2.0 x the scene's size
+        \\     1.0  temporal_gather  1.0 x the picture
+        \\    0.50  motion_blur      1.0 x the picture
+        \\
+    , text[std.mem.find(u8, text, "\nGPU").? + 1 ..]);
+    try testing.expect(std.mem.find(u8, text, "it shades the picture 2.0 times over") != null);
+
+    var json: std.Io.Writer.Allocating = .init(arena);
+    var out: std.json.Stringify = .{ .writer = &json.writer };
+    try out.beginObject();
+    try report.writeJson(&out, arena, &try report.judge(arena, &facts), .{ .findings = 0, .tables = true });
+    try out.endObject();
+    try testing.expect(std.mem.find(u8, json.written(), "\"picture\":[100,100],\"scene\":[50,50]") != null);
 }
 
 test "frame report: what the scripts take and no file has is told, and not left out" {

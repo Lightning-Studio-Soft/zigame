@@ -156,6 +156,8 @@ pub const ops = struct {
     pub const session = @import("ops/ops.zig");
     pub const log_buffer = @import("ops/log_buffer.zig");
     pub const mailbox = @import("ops/mailbox.zig");
+    /// Levels, progress and the player's options, which a host follows.
+    pub const gameflow = @import("ops/gameflow_ops.zig");
     pub const Session = session.Session;
     pub const Renderer = session.Renderer;
     pub const Mailbox = mailbox.Mailbox;
@@ -448,15 +450,27 @@ test {
     _ = @import("editor/upgrade_card.zig");
     _ = @import("gpu/color_pass.zig");
     _ = @import("gpu/environment_maps.zig");
+    _ = @import("gpu/flat_render_tests.zig");
+    _ = @import("gpu/frame_past.zig");
+    _ = @import("gpu/frame_rate.zig");
+    _ = @import("gpu/layer_change.zig");
+    _ = @import("gpu/older_look_render_tests.zig");
+    _ = @import("gpu/moved_panes.zig");
     _ = @import("gpu/overlay_surface.zig");
     _ = @import("gpu/particle_pipeline.zig");
     _ = @import("gpu/passes.zig");
     _ = @import("gpu/post_effects.zig");
     _ = @import("gpu/post_pipeline.zig");
+    _ = @import("gpu/small_particles.zig");
+    _ = @import("gpu/sprite_motion.zig");
     _ = @import("gpu/sprite_pipeline.zig");
+    _ = @import("gpu/temporal_upscaler.zig");
+    _ = @import("gpu/temporal_upscaler_tests.zig");
+    _ = @import("gpu/velocity_pass.zig");
     _ = @import("gpu/world_camera.zig");
     _ = @import("gpu/world_instances.zig");
     _ = @import("gpu/world_lighting.zig");
+    _ = @import("gpu/world_motion.zig");
     _ = @import("lanes/person_door.zig");
     _ = @import("lanes/workers.zig");
     _ = @import("platform/gamepad.zig");
@@ -493,6 +507,7 @@ test {
     // What a picture was made of, for the frame report. Named so a filter finds it.
     _ = @import("gpu/frame_costs.zig");
     _ = @import("gpu/held_memory.zig");
+    _ = @import("gpu/measured_frame.zig");
     _ = @import("gpu/frame_view_reading.zig");
     _ = @import("gpu/frame_report_scene_tests.zig");
     _ = @import("gpu/frame_report_template_tests.zig");

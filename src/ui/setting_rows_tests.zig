@@ -149,14 +149,28 @@ test "left and right step a focused volume instead of moving the focus; a click 
     var click = stack.Input{ .click = true, .pointer = .{ button.x + button.w * 0.74, button.y + button.h / 2 } };
     var elsewhere: Entity = sparse_set.null_entity;
     const set = setting_rows.input(&fixture.world, nodes, &elsewhere, &click).?;
-    try std.testing.expectApproxEqAbs(@as(f32, 0.7), set.change.set, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.7), setting_rows.changed(set.change, 0, music.step, 0, 1), 1e-6);
     try expectEqual(music.value, elsewhere);
     try expect(!click.click);
 
     // Steps snap and stay in 0 … 1.
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), setting_rows.stepped(0.4, 0.1, 1), 1e-6);
-    try std.testing.expectApproxEqAbs(@as(f32, 1), setting_rows.stepped(1, 0.1, 1), 1e-6);
-    try std.testing.expectApproxEqAbs(@as(f32, 0), setting_rows.stepped(0.04, 0.1, -1), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), setting_rows.changed(.{ .step = 1 }, 0.4, 0.1, 0, 1), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), setting_rows.changed(.{ .step = 1 }, 1, 0.1, 0, 1), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), setting_rows.changed(.{ .step = -1 }, 0.04, 0.1, 0, 1), 1e-6);
+    // An amount with other ends: a third of the way along 0.5 … 2 is 1.
+    try std.testing.expectApproxEqAbs(@as(f32, 1), setting_rows.changed(.{ .set = 0.33 }, 0.5, 0.1, 0.5, 2), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.33), setting_rows.changed(.{ .step = -1 }, 0.4, 0.1, 0.33, 1), 1e-6);
+}
+
+test "a frame rate goes to its neighbour and stops at the ends; accept goes round" {
+    const right = setting_rows.Change{ .step = 1 };
+    const left = setting_rows.Change{ .step = -1 };
+    for ([_][2]f32{ .{ 0, 30 }, .{ 30, 60 }, .{ 50, 60 }, .{ 120, 144 }, .{ 144, 144 }, .{ 240, 144 } }) |pair|
+        try expectEqual(pair[1], setting_rows.frameRateAfter(right, pair[0]));
+    for ([_][2]f32{ .{ 0, 0 }, .{ 30, 0 }, .{ 50, 30 }, .{ 144, 120 }, .{ 240, 144 } }) |pair|
+        try expectEqual(pair[1], setting_rows.frameRateAfter(left, pair[0]));
+    for ([_][2]f32{ .{ 0, 30 }, .{ 50, 60 }, .{ 144, 0 } }) |pair|
+        try expectEqual(pair[1], setting_rows.frameRateAfter(.flip, pair[0]));
 }
 
 test "accept and a click flip the switch; a press on anything else is not a setting's" {

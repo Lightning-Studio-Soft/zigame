@@ -8,8 +8,8 @@ test "InstanceData size is 176 bytes" {
     try expect(@sizeOf(gpu_types.InstanceData) == 176);
 }
 
-test "SceneUniforms size is 128 bytes" {
-    try expect(@sizeOf(gpu_types.SceneUniforms) == 128);
+test "SceneUniforms size is 144 bytes" {
+    try expect(@sizeOf(gpu_types.SceneUniforms) == 144);
 }
 
 test "SpriteInstance size is 80 bytes" {

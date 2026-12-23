@@ -88,7 +88,7 @@ pub const Flags = packed struct(u16) {
     fading: bool = false,
     /// What it wears depends on how large it stands: moved, it is made again.
     by_scale: bool = false,
-    /// It moved since the last frame with motion vectors.
+    /// It was written since the last frame with motion vectors, and may have moved.
     moved: bool = false,
     /// The GPU's copy of its instance is older than this one.
     stale: bool = false,
@@ -242,6 +242,8 @@ pub const State = struct {
     faded: bool = false,
     /// It may draw a shader of a person's own.
     custom: bool = false,
+    /// Its `MeshRenderer` says it is to be seen.
+    visible: bool = false,
     /// Waiting in `touched`: what to do with it.
     touched: Touch = .no,
 
@@ -429,7 +431,7 @@ pub const Kept = struct {
     custom: u32 = 0,
     /// Rows whose instance the GPU has not been given (`Flags.stale`).
     stale: std.ArrayList(u32) = .empty,
-    /// Rows moved since the last frame with motion vectors (`Flags.moved`).
+    /// The rows with `Flags.moved`.
     moved: std.ArrayList(u32) = .empty,
     /// Where a row that throws a shadow came, went, moved or changed its mesh.
     casters: caster_changes.Log = .{},
@@ -535,6 +537,19 @@ pub const Kept = struct {
         const flags = self.rows.items(.flags);
         for (self.moved.items) |row| flags[row].moved = false;
         self.moved.clearRetainingCapacity();
+    }
+
+    /// `entity` may stand elsewhere than on the frame this one is measured from,
+    /// though no row of it was written since the last frame there was.
+    pub fn noteMoved(self: *Kept, allocator: Allocator, entity: Entity) Allocator.Error!void {
+        const rows = self.rows.slice();
+        var row = self.stateOf(entity).first;
+        while (row != none) : (row = rows.items(.next)[row]) {
+            const flags = &rows.items(.flags)[row];
+            if (flags.moved) continue;
+            try self.moved.append(allocator, row);
+            flags.moved = true;
+        }
     }
 
     /// Something `entity`'s rows are made from changed: they are to be made again.

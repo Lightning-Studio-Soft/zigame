@@ -87,12 +87,75 @@ pub const PostProcess = struct {
     }
 };
 
+/// How large the scene is drawn against the screen it is shown on
+/// (docs/RENDERING.md -> "Render scale"). The HUD, the screens and the text
+/// are always drawn at the screen's own size.
+pub const Resolution = struct {
+    /// The drawn picture's side as a share of the screen's: 0.5 draws a quarter
+    /// of the pixels, 2 draws four times as many and averages them.
+    scale: f32 = 1,
+    /// The least and the most a player may choose instead (`Setting`
+    /// `render_scale`); `scale` itself is always allowed.
+    min_scale: f32 = 0.5,
+    max_scale: f32 = 1,
+    /// Frames a second a window holds by drawing the scene smaller when the GPU
+    /// is late and larger when it has time, between `min_scale` and `max_scale`,
+    /// from `scale` on (`gpu/scale_hold.zig`); 0 leaves the scale alone. A
+    /// picture somebody asks for is always drawn at `scale`.
+    frame_rate: f32 = 0,
+    /// How the picture is made the size of the screen.
+    upscaler: Upscaler = .temporal,
+    /// How much of the sharpness an average over time loses is given back, 0
+    /// to 1; `temporal` only.
+    sharpness: f32 = 0.5,
+
+    pub const Upscaler = enum {
+        /// From this frame and the ones before it: more detail than was drawn,
+        /// and smooth edges. A frame with none before it, a frame drawn larger
+        /// than the screen and a browser's frame use `spatial`.
+        temporal,
+        /// From this frame alone.
+        spatial,
+    };
+
+    /// The smallest and the largest scale of all.
+    pub const least_scale: f32 = 0.33;
+    pub const most_scale: f32 = 2;
+
+    /// The lowest and the highest frame rate that can be held.
+    pub const least_rate: f32 = 15;
+    pub const most_rate: f32 = 500;
+
+    pub fn validate(self: Resolution) Error!void {
+        for ([_]f32{ self.scale, self.min_scale, self.max_scale }) |scale| try range(scale, least_scale, most_scale);
+        if (self.min_scale > self.max_scale) return error.InvalidRenderingSettings;
+        if (self.frame_rate != 0) try range(self.frame_rate, least_rate, most_rate);
+        try range(self.sharpness, 0, 1);
+    }
+
+    /// The least and the most the scale may become while the game runs.
+    pub fn limits(self: Resolution) [2]f32 {
+        return .{ @min(self.min_scale, self.scale), @max(self.max_scale, self.scale) };
+    }
+};
+
 pub const Settings = struct {
     /// Null keeps the renderer's existing path when the camera has no override.
     post_process: ?PostProcess = null,
+    /// Null draws the scene at the size of the screen.
+    resolution: ?Resolution = null,
 
     pub fn validate(self: Settings) Error!void {
         if (self.post_process) |post| try post.validate();
+        if (self.resolution) |resolution| try resolution.validate();
+    }
+
+    /// The same for a photo (`zigame capture`): worth every pixel, it is never
+    /// drawn smaller than it is.
+    pub fn forPhoto(self: Settings) Settings {
+        var settings = self;
+        if (settings.resolution) |*resolution| resolution.scale = @max(resolution.scale, 1);
+        return settings;
     }
 
     /// Normalized saved defaults, including an explicit null when unset.
@@ -120,18 +183,13 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json: []const u8) (Error || e
     if (value != .object) return error.InvalidRenderingSettings;
     var entries = value.object.iterator();
     while (entries.next()) |entry| {
-        if (!std.mem.eql(u8, entry.key_ptr.*, "post_process")) return error.InvalidRenderingSettings;
-        const post = entry.value_ptr.*;
-        if (post == .null) continue;
-        if (post != .object) return error.InvalidRenderingSettings;
-        var fields = post.object.iterator();
-        while (fields.next()) |field| {
-            var known = false;
-            inline for (@typeInfo(PostProcess).@"struct".field_names) |name| {
-                if (std.mem.eql(u8, field.key_ptr.*, name)) known = true;
-            }
-            if (!known) return error.InvalidRenderingSettings;
-        }
+        const known = if (std.mem.eql(u8, entry.key_ptr.*, "post_process"))
+            onlyFieldsOf(PostProcess, entry.value_ptr.*)
+        else if (std.mem.eql(u8, entry.key_ptr.*, "resolution"))
+            onlyFieldsOf(Resolution, entry.value_ptr.*)
+        else
+            false;
+        if (!known) return error.InvalidRenderingSettings;
     }
     var object: std.json.ObjectMap = .empty;
     try object.put(arena.allocator(), "rendering", value);
@@ -139,4 +197,19 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json: []const u8) (Error || e
     defer writer.deinit();
     std.json.Stringify.value(std.json.Value{ .object = object }, .{}, &writer.writer) catch return error.OutOfMemory;
     return writer.toOwnedSlice();
+}
+
+/// Whether `value` is null, or an object that names nothing `Block` lacks.
+fn onlyFieldsOf(comptime Block: type, value: std.json.Value) bool {
+    if (value == .null) return true;
+    if (value != .object) return false;
+    var fields = value.object.iterator();
+    while (fields.next()) |field| {
+        var known = false;
+        inline for (@typeInfo(Block).@"struct".field_names) |name| {
+            if (std.mem.eql(u8, field.key_ptr.*, name)) known = true;
+        }
+        if (!known) return false;
+    }
+    return true;
 }

@@ -460,6 +460,17 @@ pub fn dropTilemapBuilds(self: *WorldRenderer) void {
     self.tilemap_builds.clearRetainingCapacity();
 }
 
+/// Whether a world is a flat game's: sprites and tile maps before a camera that draws
+/// nothing smaller for being far away, and nothing with a surface
+/// (docs/RENDERING.md → "Render scale" → "A flat game").
+pub fn isFlat(world: *const World, projection: math.Mat) bool {
+    if (projection[3][3] < 0.5) return false;
+    inline for (.{ components.MeshRenderer, components.Crowd, components.Terrain, components.Water, components.Planet }) |Solid| {
+        if (world.entitiesWith(Solid).len > 0) return false;
+    }
+    return world.entitiesWith(components.Sprite).len > 0 or world.entitiesWith(components.Tilemap).len > 0;
+}
+
 /// Every `Sprite` and every non-empty `Tilemap` cell becomes one
 /// `SpriteEntry`; the whole set is then sorted by `layer` then `y`
 /// (docs/RENDERING.md → "Sprites and tilemaps": "higher layer wins on
@@ -472,6 +483,10 @@ pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *co
     defer self.work.end(.sprites, began);
     self.sprite_instances.clearRetainingCapacity();
     self.sprite_draws.clearRetainingCapacity();
+    // Where each was on the last frame, on one that draws motion vectors.
+    // A reflection probe draws them before the frame does, and is no last frame.
+    const follows = self.velocity_frame and self.motion.keeps;
+    if (!self.capturing) self.sprite_motion.begin(self.motion.kept);
 
     var entries: std.ArrayList(SpriteEntry) = .empty;
     const sprite_entities = world.entitiesWith(components.Sprite);
@@ -510,6 +525,7 @@ pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *co
         const local_center = [2]f32{ (0.5 - sprite.pivot[0]) * sprite.size[0], (0.5 - sprite.pivot[1]) * sprite.size[1] };
         const half_extent = [2]f32{ sprite.size[0] * 0.5, sprite.size[1] * 0.5 };
         const basis = sprite_basis.fromMatrix(world_matrix, local_center, half_extent);
+        const world_before = if (follows) self.previousWorld(entity, world_matrix) else world_matrix;
         // Out of view (docs/RENDERING.md → "Culling"). A billboard turns
         // to the camera in the shader, so it is bounded by its diagonal.
         if (self.cull_view) |view| {
@@ -537,6 +553,7 @@ pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *co
             break :group group;
         };
 
+        if (follows) try self.sprite_motion.sprite(self.allocator, entity, entries.items.len, &world_matrix, &world_before, local_center, half_extent, .{ .uv_rect = uv_offset ++ uv_scale, .picture = bind_group });
         entries.appendAssumeCapacity(.{
             .instance = gpu_types.SpriteInstance.init(basis.center, basis.right, basis.up, sprite.billboard, uv_offset, uv_scale, sprite.color).withLighting(lighting.lit, lighting.strength),
             .layer = sprite.layer,
@@ -546,7 +563,12 @@ pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *co
     }
 
     for (world.entitiesWith(components.Tilemap)) |entity| {
+        const first = entries.items.len;
         try self.appendTilemap(arena, world, entity, frustum, eye, &entries);
+        if (!follows) continue;
+        const now = self.world_matrices.worldOf(entity);
+        const before = self.previousWorld(entity, now);
+        try self.sprite_motion.tiles(self.allocator, first, entries.items.len - first, &now, &before);
     }
     self.pruneTilemapBuilds();
     self.pruneTilemapStreams();
@@ -587,6 +609,7 @@ pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *co
         self.sprite_draws.items[self.sprite_draws.items.len - 1].instance_count += 1;
         self.sprite_instances.appendAssumeCapacity(entry.instance);
     }
+    if (!self.capturing) try self.sprite_motion.place(self.allocator, arena, self.sprite_instances.items, order);
 }
 
 /// Resolve `MeshRenderer.material`: empty → nothing (the mesh's own), a PNG

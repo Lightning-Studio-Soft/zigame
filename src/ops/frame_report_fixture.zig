@@ -89,6 +89,8 @@ pub const Card = struct {
     side: u32 = picture_side,
     drawn_px: u32 = 0,
     near: ?struct { from: u64, until: u64, px: u32 } = null,
+    /// How large it says it draws the scene.
+    scene: report.Scene = .{},
     /// The Material this entity last wore in a picture, when it wore one.
     watch: ?api.Entity = null,
     watched: ?components.MaterialComponent = null,
@@ -233,7 +235,8 @@ pub const Card = struct {
     }
 
     /// Every model and every light by itself. The models fill the picture.
-    fn describeFrame(_: *anyopaque, arena: std.mem.Allocator, session: *Session, width: u32, height: u32) anyerror!report.Picture {
+    fn describeFrame(ctx: *anyopaque, arena: std.mem.Allocator, session: *Session, width: u32, height: u32) anyerror!report.Picture {
+        const self: *Card = @ptrCast(@alignCast(ctx));
         const world = &session.world;
         const models = world.entitiesWith(components.MeshRenderer);
         const drawn = try arena.alloc(report.Drawn, models.len);
@@ -261,7 +264,7 @@ pub const Card = struct {
             .ms = 0,
             .range = 10,
         };
-        return .{ .drawn = drawn, .lights = lights, .casting_triangles = 12 * models.len };
+        return .{ .scene = self.scene, .drawn = drawn, .lights = lights, .casting_triangles = 12 * models.len };
     }
 
     /// Each picture a Material wears, once.

@@ -6,6 +6,7 @@ const world_renderer = @import("world_renderer.zig");
 const frame_costs = @import("frame_costs.zig");
 const report = @import("../harness/frame_report.zig");
 const components = @import("../components/mod.zig");
+const Settings = @import("../project/rendering_settings.zig").Settings;
 const WorkClock = @import("../harness/work_clock.zig").WorkClock;
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
@@ -194,4 +195,55 @@ test "a picture's textures are told with who wears them and how tall they get" {
     try testing.expect(!plain.mipmaps);
     try testing.expectEqualStrings("Floor", plain.who.name);
     try testing.expectEqual(256 * 128 * 4, plain.bytes);
+}
+
+test "what a picture shows covers the pixels the scene is drawn with, and is as tall as it is shown" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    const wall = try place(&world, "Wall 7", "cube", "white", .{ 0, 0, -3 });
+    try world.setComponent(wall, Transform, Transform.ident.translate(.{ 0, 0, -3, 0 }).withScale(20));
+    _ = try place(&world, "Barrel", "cylinder", "assets/bricks.png", .{ 0.5, 0, 0 });
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(testing.io, &buffer)];
+    try tmp.dir.createDirPath(testing.io, "assets");
+    const grey: [16 * 16 * 4]u8 = @splat(200);
+    const bytes = try @import("../image/png.zig").encodeRgba(testing.allocator, 16, 16, &grey);
+    defer testing.allocator.free(bytes);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "assets/bricks.png", .data = bytes });
+
+    const device = try headless.sharedDevice();
+    var renderer = world_renderer.WorldRenderer.init(testing.allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(root);
+    var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 6, 1 }, .{ 0, 0, 0, 1 });
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var plain: ?report.Picture = null;
+    for ([_]struct { settings: Settings, side: u32 }{
+        .{ .settings = .{}, .side = width },
+        .{ .settings = .{ .resolution = .{} }, .side = width },
+        .{ .settings = .{ .resolution = .{ .scale = 0.5 } }, .side = width / 2 },
+        .{ .settings = .{ .resolution = .{ .scale = 0.5, .upscaler = .spatial } }, .side = width / 2 },
+        .{ .settings = .{ .resolution = .{ .scale = 2 } }, .side = width * 2 },
+    }) |case| {
+        errdefer std.debug.print("\nthe scene at {d} x {d}\n", .{ case.side, case.side });
+        testing.allocator.free(try headless.renderToPixelsWithSettings(testing.allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null, case.settings));
+        const picture = try frame_costs.collect(&renderer, arena_state.allocator(), &world, .{ .camera = camera.camera(), .width = width, .height = height });
+        const across = @as(f64, @floatFromInt(case.side)) / width;
+        try testing.expectEqual(report.Scene{ .across = across, .down = across }, picture.scene);
+        try testing.expectEqual(@as(u64, case.side) * case.side, (try find(&picture, "Wall 7")).pixels);
+        if (plain == null) plain = picture;
+        const barrel = try find(&picture, "Barrel");
+        const share = @as(f64, @floatFromInt(barrel.pixels)) / @as(f64, @floatFromInt((try find(&plain.?, "Barrel")).pixels));
+        try testing.expectApproxEqRel(@as(f64, @floatFromInt(case.side * case.side)) / (width * height), share, 0.05);
+        // Its texture is as good as it has to be for the window.
+        try testing.expectEqual(plain.?.textures[0].drawn_px, picture.textures[0].drawn_px);
+        try testing.expect(picture.textures[0].drawn_px > 15);
+        // A picture of another size has the same share of its pixels drawn.
+        const larger = try frame_costs.collect(&renderer, arena_state.allocator(), &world, .{ .camera = camera.camera(), .width = width * 2, .height = height * 2 });
+        try testing.expectEqual(picture.scene, larger.scene);
+        try testing.expectEqual(@as(u64, case.side) * case.side * 4, (try find(&larger, "Wall 7")).pixels);
+    }
 }

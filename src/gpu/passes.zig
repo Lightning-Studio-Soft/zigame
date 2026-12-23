@@ -45,6 +45,11 @@ const resolve_waits = !builtin.os.tag.isDarwin();
 /// need no pointer handed down through every pipeline.
 threadlocal var current: ?*PassTimers = null;
 
+/// Whether the passes this thread begins are being timed.
+pub fn isTiming() bool {
+    return current != null;
+}
+
 // ─── The door ────────────────────────────────────────────────────────────────
 
 /// `wgpuCommandEncoderBeginRenderPass`, timed under the descriptor's label.
@@ -55,12 +60,12 @@ pub fn beginRender(encoder: wgpu.WGPUCommandEncoder, desc: *const wgpu.WGPURende
         var timed = desc.*;
         timed.timestampWrites = &writes;
         const pass = wgpu.wgpuCommandEncoderBeginRenderPass(encoder, &timed);
-        if (timers.recording.fragment_set) |set| {
+        if (timers.recording.fragment_set) |set| if (timers.counts) {
             timers.frame.fragments[slot] = timers.frame.counted;
             wgpu.wgpuRenderPassEncoderBeginPipelineStatisticsQuery(pass, set, timers.frame.counted);
             timers.frame.counted += 1;
             timers.counting = pass;
-        }
+        };
         return pass;
     };
     return wgpu.wgpuCommandEncoderBeginRenderPass(encoder, desc);
@@ -202,6 +207,8 @@ const Recorded = struct {
     counted: u32 = 0,
     /// Queries whose two stamps are only a part of what their name ran.
     partial: std.StaticBitSet(max_slots) = .empty,
+    /// The caller's own number for the frame (`FrameClock.mark`).
+    mark: u32 = 0,
 };
 
 const no_fragments: u32 = std.math.maxInt(u32);
@@ -237,12 +244,17 @@ pub const PassTimers = struct {
     /// The frame being recorded.
     frame: Recorded = .{},
     counting: wgpu.WGPURenderPassEncoder = null,
+    /// Whether a render pass's vertices and pixels are counted as well.
+    counts: bool = true,
     /// The frame's lights, and the one the next passes are for (`ofLight`).
     lights: Lights = .{},
     owner: ?u32 = null,
     latest_frame: gpu_timings.Frame = .{},
     /// Whether `latest` has a frame nobody has taken.
     fresh: bool = false,
+    /// Frames the GPU has answered for, and the mark of the last.
+    answers: u64 = 0,
+    latest_mark: u32 = 0,
 
     /// Null when `device` cannot time a pass (it was not asked to, its
     /// adapter cannot, or a browser runs it).
@@ -309,6 +321,7 @@ pub const PassTimers = struct {
         self.frame.used = 0;
         self.frame.counted = 0;
         self.frame.partial = .empty;
+        self.frame.mark = 0;
         self.counting = null;
         self.lights = .{};
         self.owner = null;
@@ -421,7 +434,9 @@ pub const PassTimers = struct {
         }
         frame.span_ns = if (timed < readback.frame.used) null else self.toNs(gpu_timings.covered(spans[0..timed]));
         self.latest_frame = frame;
+        self.latest_mark = readback.frame.mark;
         self.fresh = true;
+        self.answers += 1;
     }
 
     /// What a pass took, or null when its two stamps are not one pass's: a
@@ -474,13 +489,26 @@ pub const FrameClock = struct {
         self.* = .{};
     }
 
-    /// Time every pass this thread begins until `end`.
+    /// Time every pass this thread begins until `end`, and count its vertices
+    /// and pixels.
     pub fn begin(self: *FrameClock, allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) void {
+        self.beginFrame(allocator, device, queue, true);
+    }
+
+    /// `begin` without the counts: for a window that wants to know how long the
+    /// GPU works and nothing else (`scale_hold.zig`).
+    pub fn beginTimes(self: *FrameClock, allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) void {
+        self.beginFrame(allocator, device, queue, false);
+    }
+
+    fn beginFrame(self: *FrameClock, allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, counts: bool) void {
         if (self.timers == null and !self.cannot) {
             self.timers = PassTimers.init(allocator, device, queue) catch null;
             self.cannot = self.timers == null;
         }
-        if (self.timers) |timers| timers.beginFrame();
+        const timers = self.timers orelse return;
+        timers.counts = counts;
+        timers.beginFrame();
     }
 
     pub fn end(self: *FrameClock) void {
@@ -495,6 +523,30 @@ pub const FrameClock = struct {
     /// The newest frame the GPU has answered for (`PassTimers.latest`).
     pub fn latest(self: *FrameClock) ?*const gpu_timings.Frame {
         return if (self.timers) |timers| timers.latest() else null;
+    }
+
+    /// Give the frame that has begun a number of the caller's own. Its answer
+    /// comes back a few frames later and brings the number along (`worked`).
+    pub fn mark(self: *FrameClock, number: u32) void {
+        if (self.timers) |timers| timers.frame.mark = number;
+    }
+
+    /// How long the GPU worked on a frame.
+    pub const Worked = struct {
+        milliseconds: f32,
+        /// The number the frame was given (`mark`), or 0.
+        mark: u32,
+    };
+
+    /// How long the GPU worked on the newest frame it has answered for, once
+    /// for each caller's own `heard`. `latest` still hands the frame out to
+    /// whoever shows it.
+    pub fn worked(self: *FrameClock, heard: *u64) ?Worked {
+        const timers = self.timers orelse return null;
+        timers.collect();
+        if (timers.answers == heard.*) return null;
+        heard.* = timers.answers;
+        return .{ .milliseconds = timers.latest_frame.workedMs() orelse return null, .mark = timers.latest_mark };
     }
 };
 

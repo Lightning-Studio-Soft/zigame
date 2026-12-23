@@ -754,13 +754,46 @@ pub fn passName(arena: Allocator, pass: []const u8) Text {
         .other => {},
     }
     if (std.mem.eql(u8, pass, "hud")) return "the game's screens";
-    if (std.mem.eql(u8, pass, motion_pass)) return "how each pixel moves (for `taa` and `motion_blur`)";
-    for (&effects) |*effect| if (effect.owns(pass)) return print(arena, "`{s}`", .{effect.name});
+    if (sharedWork(pass)) |shared| return switch (shared) {
+        .motion => "how each pixel moves (for `taa`, `motion_blur` and `resolution`)",
+        .changes => "where glass and particles changed (for `taa` and `resolution`)",
+    };
+    for (&effects) |*effect| if (effect.owns(pass)) return if (effect.of_post_process) print(arena, "`{s}`", .{effect.name}) else print(arena, "the picture at its full size (`{s}`)", .{effect.name});
     return print(arena, "`{s}`", .{pass});
 }
 
-/// The picture of how far each pixel moved, drawn for whoever asks for it.
-const motion_pass = "velocity";
+/// What is drawn once for every effect that asks for it.
+const Shared = enum {
+    /// How far each pixel moved, and each unit of a crowd.
+    motion,
+    /// Where glass, sprites and particles are not what they were.
+    changes,
+};
+
+fn sharedWork(pass: []const u8) ?Shared {
+    if (std.mem.eql(u8, pass, "velocity") or std.mem.eql(u8, pass, "crowd_motion")) return .motion;
+    return if (std.mem.startsWith(u8, pass, "layer_")) .changes else null;
+}
+
+/// Passes that go by the size of the window, whatever size the scene is drawn
+/// at (docs/RENDERING.md → "Render scale").
+const window_passes = [_][]const u8{ "hud", "postprocess", "bloom", "upscale", "temporal_gather", "temporal_sharpen", "particles_small", "overlay", "view" };
+
+pub fn goesByWindow(pass: []const u8, passes: []const report.Pass) bool {
+    for (window_passes) |start| if (std.mem.startsWith(u8, pass, start)) return true;
+    // A picture rebuilt over time is blurred by its motion once it is whole.
+    if (!std.mem.startsWith(u8, pass, "motion_")) return false;
+    return for (passes) |*other| {
+        if (std.mem.eql(u8, other.name, "temporal_gather")) break true;
+    } else false;
+}
+
+/// Whether a pass is drawn over the whole picture for an effect.
+pub fn isEffect(pass: []const u8) bool {
+    if (sharedWork(pass)) |shared| return shared == .changes;
+    for (&effects) |*effect| if (effect.owns(pass)) return true;
+    return false;
+}
 
 /// An effect over the whole picture: the passes it draws and the setting that
 /// turns it on.
@@ -772,10 +805,13 @@ pub const Effect = struct {
     takes: []const u8 = "takes",
     /// Its passes start with one of these.
     passes: []const []const u8,
-    /// A PostProcess field, against a component of its own.
+    /// A PostProcess field, against a setting that is `kept` elsewhere.
     of_post_process: bool = true,
-    /// It needs `motion_pass` drawn first.
+    kept: []const u8 = "",
+    /// It needs to know how each pixel moved.
     needs_motion: bool = false,
+    /// It goes on from the frame before: it needs to know what changed too.
+    keeps_past: bool = false,
     next: []const u8,
 
     pub fn owns(self: *const Effect, pass: []const u8) bool {
@@ -785,10 +821,17 @@ pub const Effect = struct {
 
     /// Whether `pass`, one of the picture's, is there for this effect alone.
     pub fn drew(self: *const Effect, pass: []const u8, passes: []const report.Pass) bool {
-        if (!std.mem.eql(u8, pass, motion_pass)) return self.owns(pass);
-        if (!self.needs_motion or !self.isIn(passes)) return false;
-        for (&effects) |*other| if (other != self and other.needs_motion and other.isIn(passes)) return false;
+        const shared = sharedWork(pass) orelse return self.owns(pass);
+        if (!self.needs(shared) or !self.isIn(passes)) return false;
+        for (&effects) |*other| if (other != self and other.needs(shared) and other.isIn(passes)) return false;
         return true;
+    }
+
+    fn needs(self: *const Effect, shared: Shared) bool {
+        return switch (shared) {
+            .motion => self.needs_motion,
+            .changes => self.keeps_past,
+        };
     }
 
     fn isIn(self: *const Effect, passes: []const report.Pass) bool {
@@ -803,27 +846,47 @@ pub const effects = [_]Effect{
     .{ .name = "bloom", .title = "Bloom", .passes = &.{"bloom"}, .next = "Set `bloom` to 0" },
     .{ .name = "depth_of_field", .title = "Depth of field", .passes = &.{"depth_of_field"}, .next = "Set `depth_of_field` to 0" },
     .{ .name = "motion_blur", .title = "Motion blur", .passes = &.{"motion_"}, .needs_motion = true, .next = "Set `motion_blur` to 0" },
-    .{ .name = "taa", .title = "Temporal antialiasing", .passes = &.{"taa"}, .needs_motion = true, .next = "Turn `taa` off, or use `fxaa`" },
+    .{ .name = "taa", .title = "Temporal antialiasing", .passes = &.{"taa"}, .needs_motion = true, .keeps_past = true, .next = "Turn `taa` off, or use `fxaa`" },
     .{ .name = "painterly", .title = "The painted look", .passes = &.{"painterly"}, .next = "Lower `painterly`, or set it to 0" },
     .{ .name = "edges", .title = "The edge lines", .takes = "take", .passes = &.{"edges"}, .next = "Set `edges` to 0" },
     .{ .name = "god_rays", .title = "The god rays", .takes = "take", .passes = &.{"god_rays"}, .next = "Set `god_rays` to 0" },
+    .{ .name = "resolution", .title = "Rebuilding the picture from the frames before it", .passes = &.{"temporal_"}, .of_post_process = false, .kept = project_rendering, .needs_motion = true, .keeps_past = true, .next = "Set `upscaler` to `spatial` in the project's `rendering.resolution`: each frame is enlarged alone, which is quicker and less sharp" },
+    .{ .name = "resolution", .title = "Making the picture as large as the window", .passes = &.{"upscale"}, .of_post_process = false, .kept = project_rendering, .next = "It goes by the size of the window, whatever is in the picture" },
 };
 
+const project_rendering = " in the project's `rendering`";
+
 pub fn effectWhat(arena: Allocator, effect: *const Effect, cost_ms: f64, post_process: *const report.Named) Text {
-    const where = if (post_process.name.len == 0) "" else try print(arena, " on {s}'s PostProcess", .{post_process.name});
+    const where = if (!effect.of_post_process) effect.kept else if (post_process.name.len == 0) "" else try print(arena, " on {s}'s PostProcess", .{post_process.name});
     return print(arena, "{s} {s} {f} ms of the GPU a frame (`{s}`{s}).", .{ effect.title, effect.takes, ms(cost_ms), effect.name, where });
 }
 
 pub fn effectNext(arena: Allocator, effect: *const Effect, post_process: *const report.Named) Text {
-    if (post_process.name.len == 0) return print(arena, "{s}.", .{effect.next});
+    if (!effect.of_post_process or post_process.name.len == 0) return print(arena, "{s}.", .{effect.next});
     return print(arena, "{s} on the PostProcess of {s}.", .{ effect.next, post_process.name });
 }
 
-/// How many times over a pass shaded the picture. Null: not counted.
-fn layersOf(pass: *const report.Pass, width: u32, height: u32) ?f64 {
-    const pixels = @as(u64, width) * height;
+// ------------------------------------------------------- how many pixels
+
+/// `cost_ms`: what of the frame goes by how many there are.
+pub fn resolutionWhat(arena: Allocator, facts: *const report.Facts, cost_ms: f64) Text {
+    const scene = facts.sceneSize();
+    if (facts.fineness() > 1) return print(arena, "Drawing the scene with more pixels than the picture has, {d} x {d} for {d} x {d}, takes about {f} ms of the GPU a frame: `scale` in the project's `rendering.resolution` is above 1.", .{ scene[0], scene[1], facts.width, facts.height, ms(cost_ms) });
+    return print(arena, "Drawing the scene with every pixel of the picture, {d} x {d}, takes about {f} ms of the GPU a frame: a `scale` of 0.67 in the project's `rendering.resolution` draws less than half of them.", .{ facts.width, facts.height, ms(cost_ms) });
+}
+
+pub fn resolutionNext(facts: *const report.Facts) []const u8 {
+    const doors = " in the project's `rendering.resolution` (`zigame rendering <dir> set`, or `set_rendering_settings`)";
+    if (facts.fineness() > 1) return "Lower `scale`" ++ doors ++ ": at 1 the scene has the picture's own pixels, at 0.67 less than half of them.";
+    return "Set `scale` to 0.67" ++ doors ++ ": the scene is drawn with less than half of the pixels and the picture rebuilt at its full size, with the game's screens as sharp as they are.";
+}
+
+/// How many times over a pass shaded what it is drawn into: the picture, or
+/// the scene where that has another size. Null: not counted.
+fn layersOf(pass: *const report.Pass, facts: *const report.Facts) ?f64 {
+    const pixels = @as(f64, @floatFromInt(@as(u64, facts.width) * facts.height)) * if (goesByWindow(pass.name, facts.passes)) 1 else facts.fineness();
     if (pixels == 0 or pass.fragments == 0) return null;
-    return @as(f64, @floatFromInt(pass.fragments)) / @as(f64, @floatFromInt(pixels));
+    return @as(f64, @floatFromInt(pass.fragments)) / pixels;
 }
 
 pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report.Facts) Text {
@@ -831,28 +894,46 @@ pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report
         .shadows => "Drawing the shadows",
         .models => if (std.mem.eql(u8, pass.name, "main")) "Drawing the scene" else "Drawing the see-through things",
         .particles => "Drawing the particles",
-        .other => if (std.mem.eql(u8, pass.name, "hud")) "Drawing the game's screens" else if (std.mem.eql(u8, pass.name, motion_pass)) "Finding out how each pixel moves" else try print(arena, "The pass `{s}`", .{pass.name}),
+        .other => if (std.mem.eql(u8, pass.name, "hud")) "Drawing the game's screens" else if (sharedWork(pass.name)) |shared| switch (shared) {
+            .motion => if (std.mem.eql(u8, pass.name, "velocity")) "Finding out how each pixel moves" else "Finding out how each unit of a crowd moves",
+            .changes => "Finding out where glass and particles changed the picture",
+        } else try print(arena, "The pass `{s}`", .{pass.name}),
     };
-    const layers = layersOf(pass, facts.width, facts.height) orelse return print(arena, "{s} takes {f} ms of the GPU a frame.", .{ title, ms(pass.ms) });
+    const layers = layersOf(pass, facts) orelse return print(arena, "{s} takes {f} ms of the GPU a frame.", .{ title, ms(pass.ms) });
     if (layers < 1.05) return print(arena, "{s} takes {f} ms of the GPU a frame.", .{ title, ms(pass.ms) });
     return print(arena, "{s} takes {f} ms of the GPU a frame: it shades the picture {d:.1} times over.", .{ title, ms(pass.ms), layers });
 }
 
-pub fn passNext(pass: []const u8) []const u8 {
+pub fn passNext(arena: Allocator, pass: []const u8, passes: []const report.Pass) Text {
     if (std.mem.eql(u8, pass, "hud")) return "Show fewer things on the game's screens at once.";
     if (std.mem.eql(u8, pass, "outlines")) return "Have fewer entities with an Outline.";
-    if (std.mem.eql(u8, pass, motion_pass)) return "Both `taa` and `motion_blur` need it: it is gone when both are off.";
+    if (sharedWork(pass)) |shared| return sharedNext(arena, shared, passes);
     if (std.mem.eql(u8, pass, "decals")) return "Have fewer Decals, and smaller ones.";
     if (std.mem.eql(u8, pass, "sprites")) return "Draw fewer sprites over each other.";
     if (std.mem.startsWith(u8, pass, "crowd")) return "Lower `capacity` on the Crowds, or set `impostor_distance`.";
     if (std.mem.startsWith(u8, pass, "probe")) return "Keep the sky still: every change of it makes the reflections again.";
     if (std.mem.startsWith(u8, pass, "overlay")) return "Turn the debug drawing off.";
-    if (std.mem.startsWith(u8, pass, "postprocess_")) return "It goes by the size of the picture, whatever is in it: a smaller window or fewer pixels take less.";
+    if (std.mem.startsWith(u8, pass, "postprocess_")) return "It goes by the size of the picture, whatever is in it: a smaller window takes less.";
     return "`zigame perf` finds which lights and models are behind it.";
 }
 
-pub fn passNote(arena: Allocator, pass: *const report.Pass, width: u32, height: u32) Text {
+/// Of what several effects of the picture need: which they are.
+fn sharedNext(arena: Allocator, shared: Shared, passes: []const report.Pass) Text {
+    var names: [effects.len][]const u8 = undefined;
+    var len: usize = 0;
+    var index: usize = effects.len;
+    while (index > 0) {
+        index -= 1;
+        if (!effects[index].needs(shared) or !effects[index].isIn(passes)) continue;
+        names[len] = effects[index].name;
+        len += 1;
+    }
+    if (len == 2) return print(arena, "Both `{s}` and `{s}` need it: it is gone when both are off.", .{ names[0], names[1] });
+    return "It is gone when `taa`, `motion_blur` and the project's `rendering.resolution` are off.";
+}
+
+pub fn passNote(arena: Allocator, pass: *const report.Pass, facts: *const report.Facts) Text {
     const times = if (pass.count > 1) try print(arena, "{f} times", .{count(pass.count)}) else "";
-    const layers = layersOf(pass, width, height) orelse return times;
-    return print(arena, "{s}{s}{d:.1} x the picture", .{ times, if (times.len == 0) "" else ", ", layers });
+    const layers = layersOf(pass, facts) orelse return times;
+    return print(arena, "{s}{s}{d:.1} x the {s}", .{ times, if (times.len == 0) "" else ", ", layers, if (facts.fineness() == 1 or goesByWindow(pass.name, facts.passes)) "picture" else "scene's size" });
 }

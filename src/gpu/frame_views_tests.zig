@@ -11,6 +11,7 @@ const particles = @import("../particles/particles.zig");
 const png = @import("../image/png.zig");
 const views = @import("../debug_draw/views.zig");
 const Entity = @import("../ecs/world.zig").Entity;
+const Settings = @import("../project/rendering_settings.zig").Settings;
 const Transform = @import("../math/transform.zig").Transform;
 const World = @import("../ecs/world.zig").World;
 const headless = @import("headless.zig");
@@ -56,6 +57,7 @@ const Rig = struct {
     device: *headless.HeadlessDevice,
     renderer: world_renderer.WorldRenderer,
     target: world_renderer.ColorTarget,
+    settings: Settings = .{},
 
     fn init() !Rig {
         var tmp = std.testing.tmpDir(.{});
@@ -84,7 +86,7 @@ const Rig = struct {
 
     /// The game's own picture.
     fn picture(self: *Rig, world: *const World, from: world_renderer.EntityCamera) ![]u8 {
-        try self.renderer.render(world, from.camera(), &self.target, clock);
+        try self.renderer.renderWithSettings(world, from.camera(), &self.target, clock, self.settings);
         return self.pixels();
     }
 
@@ -95,11 +97,16 @@ const Rig = struct {
     fn take(self: *Rig, world: *const World, from: world_renderer.EntityCamera, view: View) !Taken {
         var shot: Shot = .begin(&self.renderer, view);
         defer shot.end();
-        try self.renderer.render(world, from.camera(), &self.target, clock);
-        const seen = try shot.read(allocator, self.device.instance, world, from.camera(), &self.target, clock, .{});
-        const numbers = try headless.readbackTexture(allocator, self.device.instance, self.device.device, self.device.queue, self.renderer.views.numbers().?, size, size, frame_views.numbers_pixel_bytes);
+        try self.renderer.renderWithSettings(world, from.camera(), &self.target, clock, self.settings);
+        const seen = try shot.read(allocator, self.device.instance, world, from.camera(), &self.target, clock, self.settings);
+        const numbers = try self.readNumbers();
         errdefer allocator.free(numbers);
         return .{ .seen = seen, .numbers = numbers, .pixels = try self.pixels() };
+    }
+
+    /// The numbers under the last picture of a view.
+    fn readNumbers(self: *Rig) ![]u8 {
+        return headless.readbackTexture(allocator, self.device.instance, self.device.device, self.device.queue, self.renderer.views.numbers().?, size, size, frame_views.numbers_pixel_bytes);
     }
 };
 
@@ -422,6 +429,46 @@ test "frame views: with none asked for, the picture is the one it was and nothin
     }
 }
 
+/// How many pixels of a view have another number in the two.
+fn differing(one: []const u8, other: []const u8) usize {
+    var count: usize = 0;
+    for (std.mem.bytesAsSlice([4]u16, one), std.mem.bytesAsSlice([4]u16, other)) |left, right| count += @intFromBool(!std.mem.eql(u16, &left, &right));
+    return count;
+}
+
+test "frame views: a view of a window stands still while its picture is rebuilt from frames that do not" {
+    var world: World = .init(allocator);
+    defer world.deinit();
+    _ = try addSun(&world);
+    _ = try addWall(&world, -5, .{});
+    const glass = try addMesh(&world, "sphere", .{ .position = math.vec3(0.3, 0.2, 0), .scale = math.vec3(2, 2, 2) });
+    try world.setComponent(glass, components.MaterialComponent, .{ .alpha = 0.6 });
+    const eye = try world.createEntity();
+    try world.setComponent(eye, components.CameraComponent, .{});
+    try world.setComponent(eye, components.PostProcess, .{ .taa = true });
+    var whole: Rig = try .init();
+    defer whole.deinit();
+    for ([_]View{ .overdraw, .lights }) |view| {
+        const expected = try whole.take(&world, near_camera, view);
+        defer expected.deinit();
+        // The last one is TAA by itself, as it is without a block.
+        for ([_]Settings{ .{ .resolution = .{ .scale = 0.5 } }, .{ .resolution = .{} }, .{ .resolution = .{ .scale = 0.5, .upscaler = .spatial } }, .{} }) |settings| {
+            var rig: Rig = try .init();
+            defer rig.deinit();
+            rig.settings = settings;
+            rig.renderer.readback = false;
+            rig.renderer.views.shown = view;
+            for (0..4) |frame| {
+                try rig.renderer.renderWithSettings(&world, near_camera.camera(), &rig.target, clock + @as(f32, @floatFromInt(frame)) / 60, rig.settings);
+                const numbers = try rig.readNumbers();
+                defer allocator.free(numbers);
+                errdefer std.debug.print("the {s} view, frame {d} with {any}\n", .{ @tagName(view), frame, settings.resolution });
+                try expectEqual(@as(usize, 0), differing(expected.numbers, numbers));
+            }
+        }
+    }
+}
+
 /// One thing before the camera, drawn in the way its name says.
 const Kind = enum {
     mesh,
@@ -567,6 +614,15 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
                 extra += @intFromBool(in_view and !in_picture);
             }
             errdefer std.debug.print("the {s} view: {d} pixels, {d} missing, {d} that the game does not show\n", .{ @tagName(view), drawn, missing, extra });
+            // It is as large as the window, with a scene that is drawn at half
+            // the size (docs/RENDERING.md → "Render scale") too.
+            rig.settings = .{ .resolution = .{ .scale = 0.5 } };
+            defer rig.settings = .{};
+            const smaller = try rig.take(&world, near_camera, view);
+            defer smaller.deinit();
+            const apart = differing(taken.numbers, smaller.numbers);
+            errdefer std.debug.print("{d} pixels have another number where the scene is drawn at half the size\n", .{apart});
+            try expectEqual(@as(usize, 0), apart);
             if (!there) {
                 try expectEqual(@as(usize, 0), drawn);
                 continue;

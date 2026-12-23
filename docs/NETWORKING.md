@@ -394,7 +394,10 @@ message's window": stuck at tick 140 with 260 waits; now 378 ticks, 22 waits).
   entities — a hidden store (a particle pool) rides along — the entity allocator's next id
   and free list (so an entity made after a restore gets the id it got on the first
   timeline), the alive table, every name, parent, child list and the root order; restored
-  through `World.clear`, one revision bump;
+  through `World.clear`, one revision bump. An entity stays who it was for whatever follows it by
+  its id. One that comes back on an id another entity had since counts as born then
+  (`World.bornAfter`): it starts its own sound over, and has no last place on the screen to be
+  blurred from;
 - the frame counter, the simulated clock and the scene fade;
 - the events waiting for the next frame's reaction rows (a script's `zigame.emit` and the
   variables it wrote): the frame a rollback goes back to hears what the one before it said;

@@ -78,7 +78,8 @@ pub const ScreenshotRequest = struct {
 
 /// A capture (docs/RENDERING.md → "Capture"): one frame at any size, full
 /// resolution and never scaled — or, with `replay`, a recording re-run in a
-/// second session at fixed steps and rendered frame by frame into `out/`
+/// second session at fixed steps and rendered frame by frame, at the project's
+/// own render scale, into `out/`
 /// (`frame_00001.png` …), the same digests the replay holds, and a video
 /// when ffmpeg is on PATH. The MCP tool takes stills only; the sequence is
 /// the person's command line (`zigame capture --replay`).

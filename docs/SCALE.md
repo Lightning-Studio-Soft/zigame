@@ -450,10 +450,16 @@ upload and the draws), then `CrowdDraw.dispatch` once for every crowd (the cull,
    draws the mesh list with `drawIndexedIndirect` through a PBR pipeline spliced like a custom
    material's (`crowd_vs.wgsl` + `pbr.wgsl`), the card list with `drawIndirect`; every shadow
    pass draws its own list (a closed primitive's back faces culled — the same map for half the
-   triangles). The velocity pass skips them (no instances in the instance buffer): their pixels
-   take the camera's motion from the depth buffer, as part 1's "no history" draw did.
+   triangles).
    ⚠ A GPU-driven draw (`forward.DrawCommand.indirect` set) has no instances in the instance
    buffer, so any pass that walks the draws and reads `instance_offset` must skip it.
+4. **The motion**, only on a frame that draws motion vectors (motion blur, TAA; docs/RENDERING.md →
+   "Motion vectors"): after the cull, `shaders/crowd_motion.wgsl` goes over the instances once
+   more, hands each the place it was drawn at on the last frame and keeps this one, 48 bytes an
+   instance on the GPU. A place belongs to a unit's stable id, so a unit whose row moved up when
+   another died keeps its own, and one that is new or was not drawn last frame starts where it
+   stands. The motion pass then draws the camera's lists from both places, and an animated unit
+   in the pose its clip had on the last frame.
 
 The GPU builds the matrix part 1's walk built, so **the GPU-driven frame is part 1's picture,
 shadows included**, and a culled frame equals an unculled one

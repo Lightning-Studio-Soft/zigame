@@ -5,10 +5,11 @@
 # artifacts; a file a time-out or a crash cut short keeps the more of its time there and its
 # earlier weight, and a file the run never reached weighs its earlier weight times that run's
 # ratio to the earlier weights in the file's module.
+1605900000000	gpu.temporal_upscaler_render_tests
 1500000000000	editor.sheet_blur_tests
 1300000000000	editor.chrome_tests
+1038600000000	gpu.kept_draws_render_tests
 974814614400	editor.keyboard_nav_tests
-822000000000	gpu.kept_draws_render_tests
 671425278591	editor.type_scale_tests
 652000000000	gpu.kept_growth_render_tests
 650000000000	gpu.world_occlusion_render_tests
@@ -17,28 +18,36 @@
 509176511500	gpu.height_terrain_flight_tests
 478016467600	editor.welcome_settings_tests
 440937457578	gpu.gate22_tests
+382600000000	gpu.kept_draws_random_tests
 347562055842	editor.ui_lint_gate_tests
 327000000000	gpu.unseen_render_tests
 319072464000	editor.chat_scroll_cases_tests
 309337285000	editor.game_screen_picture_tests
 298327888000	editor.settings_buses_tests
-293000000000	gpu.kept_draws_random_tests
+247300000000	gpu.flat_render_tests
 243889727900	editor.appearance_tests
+243400000000	gpu.small_particles_render_tests
 223619486900	ops.climb_gate_tests
 217755054610	editor.gizmo_follow_tests
 216048635941	crowd.gate25c_tests
 212813935000	editor.ui_shots_tests
 209061253600	editor.chat_scroll_hand_tests
+207600000000	gpu.post_reflections_render_tests
 206346914600	gpu.gate25b_tests
 202108160400	editor.history_sheet_tests
+198500000000	gpu.kept_motion_render_tests
+198400000000	gpu.frame_rate_render_tests
 197473498246	editor.drawer_number_width_tests
 195518016800	editor.setup_card_tests
 189516188109	editor.permissions_settings_tests
 176013421600	animation.climb_tests
+174900000000	gpu.layer_change_render_tests
 170000000000	editor.perf_overlay_idle_tests
+168000000000	gpu.frame_past_render_tests
 163941129603	editor.gate20_native_tests
 161000000000	gpu.culling_render_tests
 157987492829	editor.chat_top_row_tests
+152900000000	gpu.velocity_render_tests
 135534719000	gpu.climb_render_tests
 131772531800	editor.settings_scrim_tests
 123302005473	editor.window_keys_tests
@@ -59,15 +68,17 @@
 83189550300	history.history_tests
 79339441400	net.many_actions_net_tests
 78392444716	gpu.debug_draw_render_tests
-78270007512	gpu.post_reflections_render_tests
 77926566500	ops.history_ops_tests
 77121826000	mcp.agent_recipes_tool_tests
+73700000000	gpu.render_scale_render_tests
 73171400100	editor.engine_card_tests
+72000000000	gpu.motion_ray_render_tests
 70595740400	ops.publish_ops_tests
 68305820699	crowd.render_tests
 67341130596	editor.screen_editor_tests
 66269658296	editor.chat_viewers_tests
 64104501257	ops.merge_background_tests
+61100000000	gpu.older_look_render_tests
 60634524103	scripting.review_lua_tests
 60513822782	assets.mesh_simplify_tests
 59989314100	lanes.keep_tests
@@ -96,6 +107,8 @@
 41033314104	editor.permissions_turbo_tests
 41006838624	history.merge_tests
 40744888400	editor.time_controls_tests
+40000000000	gpu.passes_tests
+38000000000	gpu.held_memory_tests
 37989186700	editor.checkpoint_pictures_ui_tests
 36844224400	editor.drawer_sections_tests
 36763997500	editor.update_notice_tests
@@ -105,6 +118,7 @@
 36192704380	gpu.block_texture_tests
 36035930200	ops.museum_tests
 35276902946	editor.tripo_settings_tests
+35000000000	gpu.measured_frame_tests
 34922539600	lanes.hooks_tests
 34814666900	ops.gate13_tests
 34744450900	package.native_package_tests
@@ -125,6 +139,7 @@
 29659892400	runtime.standalone_surface_tests
 29546819398	editor.errors_for_humans_tests
 29295773500	editor.welcome_tests
+29200000000	gpu.render_scale_frame_render_tests
 28854500200	editor.drawer_scroll_tests
 28687390403	editor.hdri_live_tests
 27714492000	editor.chat_subagents_tests
@@ -507,7 +522,6 @@
 861575600	editor.document_sheet_tests
 858738703	editor.chat_attach_tests
 857089800	ops.cloth_ops_tests
-854741500	gpu.passes_tests
 851010000	ops.tests_background_tests
 836061000	editor.thumbnail_tests
 827554633	editor.preview_pane_tests
