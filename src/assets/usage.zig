@@ -13,12 +13,15 @@
 //! answer that keeps `zigame asset rm` from deleting a sound the game plays —
 //! and so is JSON that does not parse. A name put together from parts counts
 //! for every file it can be (`built_names.zig`): each of those "may be used".
+//! `usesOf` looks for the rest in every other file of the project, and keeps a
+//! licence as long as a file is there that it can be about.
 //!
 //! Core layer: `project/` and `std.json` only.
 const std = @import("std");
 const project_mod = @import("../project/project.zig");
 const asset_path = @import("asset_path.zig");
 const built_names = @import("built_names.zig");
+const import_mod = @import("import.zig");
 const import_settings = @import("import_settings.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
 const manifest_mod = @import("../project/manifest.zig");
@@ -34,20 +37,15 @@ pub const scenes_dir = "scenes";
 pub const prefabs_dir = "prefabs";
 /// Directory reusable material files live in (docs/ASSETS.md → "Materials as files").
 pub const materials_dir = "assets/materials";
-/// Directory Lua behaviour lives in.
-pub const scripts_dir = "scripts";
+/// Directory native code lives in.
+const native_dir = "src";
 
 /// Where JSON that names assets is, `assets/` itself among them: a material, a
 /// state graph and a moveset are files there.
 const json_dirs = [_][]const u8{ scenes_dir, prefabs_dir, "ui", asset_path.assets_dir, "data", "snapshots", "packages" };
 
-/// Where code is, and what it ends in.
-const code_dirs = [_]struct { []const u8, []const u8 }{
-    .{ scripts_dir, ".lua" }, .{ "data", ".lua" },     .{ "tests", ".lua" },
-    .{ "tools", ".lua" },     .{ "packages", ".lua" }, .{ "src", ".zig" },
-};
-
-/// Largest text file the scan reads (a scene, a material, a script).
+/// Largest text file the scan reads (a scene, a material, a script). What a
+/// larger one names, `usesOf` finds.
 pub const max_scan_bytes: usize = 8 * 1024 * 1024;
 
 /// Where a file is named.
@@ -82,11 +80,15 @@ pub const Use = struct {
         mentioned,
         /// That file could not be read, and may name it.
         unread,
+        /// It is a licence or a note, and that file is there with it.
+        beside,
+        /// It is what a model is made from, and no file says so.
+        source,
     };
 
     pub fn mayBe(self: *const Use) bool {
         return switch (self.how) {
-            .nobody, .named => false,
+            .nobody, .named, .beside, .source => false,
             .fits, .mentioned, .unread => true,
         };
     }
@@ -104,6 +106,8 @@ pub const Use = struct {
             .fits => print(arena, "may be used: {f} puts a name together that fits it", .{self.place}),
             .mentioned => print(arena, "may be used: {f} has its name", .{self.place}),
             .unread => print(arena, "may be used: {f} could not be read", .{self.place}),
+            .beside => print(arena, "goes with {f}", .{self.place}),
+            .source => "is a Blender file, which a model can be made from",
         };
     }
 };
@@ -133,7 +137,44 @@ pub fn usesOf(arena: Allocator, project: *const project_mod.Project, paths: []co
             .place = .{ .file = said.file, .line = said.line },
         };
     }
+    for (paths, uses) |path, *use| {
+        if (use.times != 0) continue;
+        if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".blend")) use.* = .{ .times = 1, .how = .source };
+        if (!isLicence(path)) continue;
+        const beside = try fileBeside(arena, project, path) orelse continue;
+        use.* = .{ .times = 1, .how = .beside, .place = .{ .file = beside } };
+    }
     return uses;
+}
+
+/// Whether a file says who made the others in its folder, or on which terms
+/// they are passed on. Nothing names it, and a copy without it is no licensed
+/// one: `OFL.txt` is with every font zigame puts into a project.
+fn isLicence(path: []const u8) bool {
+    const name = std.fs.path.basenamePosix(path);
+    if (import_mod.classify(name) != null or import_settings.isSidecar(name)) return false;
+    var words = std.mem.tokenizeAny(u8, name, " ._-()");
+    while (words.next()) |word| {
+        for ([_][]const u8{
+            "license", "licence", "licenses", "licences", "ofl",         "ufl",
+            "copying", "notice",  "notices",  "credits",  "attribution", "copyright",
+            "readme",
+        }) |known| if (std.ascii.eqlIgnoreCase(word, known)) return true;
+    }
+    return false;
+}
+
+/// The first file, by name, that a licence can be about: one in its folder or
+/// below. Null when it is alone there.
+fn fileBeside(arena: Allocator, project: *const project_mod.Project, licence: []const u8) error{OutOfMemory}!?[]const u8 {
+    var names: std.ArrayList([]u8) = .empty;
+    try listFiles(arena, project, std.fs.path.dirnamePosix(licence) orelse return null, "", &names);
+    var first: ?[]const u8 = null;
+    for (names.items) |name| {
+        if (isLicence(name) or import_settings.isSidecar(name)) continue;
+        if (first == null or std.mem.lessThan(u8, name, first.?)) first = name;
+    }
+    return first;
 }
 
 /// What the project's own files name, and where.
@@ -156,7 +197,8 @@ pub const ReferenceIndex = struct {
         // An asset only a prefab, a screen or a table uses is still in use.
         for (json_dirs) |dir| try index.scanDir(project, dir, ".json");
         try index.scanFile(project, manifest_mod.file_name);
-        for (code_dirs) |code| try index.scanDir(project, code[0], code[1]);
+        try index.scanScripts(project);
+        try index.scanDir(project, native_dir, ".zig");
         // A model's own buffers and textures are used by the model: a kit's
         // `Textures/colormap.png` is named by every GLB of the kit and by no
         // scene, and called unused it would be the first thing deleted.
@@ -180,10 +222,13 @@ pub const ReferenceIndex = struct {
     pub fn use(self: *const ReferenceIndex, path: []const u8) Use {
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const canonical = asset_path.normalize(&buffer, asset_path.parseRef(path).path) orelse return .{};
+        // A file can have a `#` in its own name: `C#4.wav`.
+        var uncut_buffer: [asset_path.max_path_len]u8 = undefined;
+        const uncut = asset_path.normalize(&uncut_buffer, path) orelse canonical;
         var found: Use = .{};
         if (self.whole.get(canonical)) |named| found = .{ .times = named.times, .named = named.times, .how = .named, .place = named.first };
         for (self.built.keys(), self.built.values()) |pattern, named| {
-            if (!built_names.fits(pattern, canonical)) continue;
+            if (!built_names.fits(pattern, canonical) and !built_names.fits(pattern, uncut)) continue;
             if (found.times == 0) found = .{ .how = .fits, .place = named.first };
             found.times += named.times;
         }
@@ -294,6 +339,31 @@ pub const ReferenceIndex = struct {
         for (names.items) |name| try self.scanFile(project, name);
     }
 
+    /// Every Lua file of the project: `zigame.require` reads one in any folder.
+    fn scanScripts(self: *ReferenceIndex, project: *const project_mod.Project) error{OutOfMemory}!void {
+        const io = blocking_io.io();
+        const arena = self.arena.allocator();
+        var root = std.Io.Dir.cwd().openDir(io, project.root, .{ .iterate = true }) catch return;
+        defer root.close(io);
+        var walker = try root.walkSelectively(self.arena.child_allocator);
+        defer walker.deinit();
+        while (walker.next(io) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        }) |entry| switch (entry.kind) {
+            .directory => if (!mentions.isWorkshop(entry.basename, entry.depth() - 1)) walker.enter(io, entry) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {},
+            },
+            .file => if (std.ascii.endsWithIgnoreCase(entry.basename, ".lua")) {
+                const name = try arena.dupe(u8, entry.path);
+                std.mem.replaceScalar(u8, name, '\\', '/');
+                try self.scanFile(project, name);
+            },
+            else => {},
+        };
+    }
+
     /// `name` is the index's own, or a literal.
     fn scanFile(self: *ReferenceIndex, project: *const project_mod.Project, name: []const u8) error{OutOfMemory}!void {
         // A sidecar describes its own asset; counting that would make every
@@ -352,6 +422,11 @@ pub const ReferenceIndex = struct {
         while (lines.next()) |line| : (place.line += 1) {
             var names: built_names.Names = .{ .line = line };
             while (names.next()) |name| {
+                var put_in: [built_names.Names.max_put_in]u8 = undefined;
+                if (names.putIn(&put_in)) |pattern| {
+                    try self.count(&self.built, pattern, place);
+                    continue;
+                }
                 if (names.isTest() and !built_names.isWhole(name)) continue;
                 try self.noteText(name, place);
                 var parts = names.parts();
