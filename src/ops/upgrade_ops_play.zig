@@ -277,11 +277,13 @@ pub fn runProgram(arena: Allocator, io: std.Io, argv: []const []const u8, cwd: [
         error.Canceled => .{ .ok = false, .problem = "stopped" },
         else => .{ .ok = false, .problem = try std.fmt.allocPrint(arena, "{s} did not start: {s}", .{ std.fs.path.basename(argv[0]), @errorName(err) }) },
     };
-    defer tied.kill(io);
     var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var reader: std.Io.File.MultiReader = undefined;
     reader.init(arena, io, buffer.toStreams(), &.{ tied.child.stdout.?, tied.child.stderr.? });
     defer reader.deinit();
+    // Before the reader goes: on Windows it waits until each read has ended, and
+    // those of a program that prints nothing end with the program.
+    defer tied.kill(io);
     const started = std.Io.Timestamp.now(io, .awake);
     while (true) {
         if (stop) |flag| if (flag.load(.acquire)) return .{ .ok = false, .problem = "stopped" };
