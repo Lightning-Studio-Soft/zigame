@@ -197,6 +197,23 @@ test "engine_handover: a command its version doesn't have is worth no download, 
     try expectEqual(0, bench.fixture.net.asked.items.len);
 }
 
+test "engine_handover: a command that a pre-release did not have yet is not passed on to it, nor is that one worth a download" {
+    var bench: Bench = undefined;
+    try bench.init();
+    defer bench.deinit();
+    const arena = bench.fixture.arena.allocator();
+    // As the signed list of every release names it: with a program.
+    bench.store.pins = &.{ bench.pins[0], try testing.pinFor(arena, "1.1.0-rc.1", testing.own_target, "a program") };
+    try testing.writeFile(try bench.path("game/project.json"), "{\"name\":\"Game\",\"engine\":\"1.1.0-rc.1\"}");
+    try expectEqual(1, try bench.run(&.{ "checkpoint", bench.root, "before the boss" }));
+    try bench.expectSaid("`checkpoint` came with zigame 1.1.0, and this project runs on 1.1.0-rc.1\n");
+    try expect(std.mem.indexOf(u8, bench.said.written(), "engine fetch") == null);
+    // What it had is its to run.
+    try expectEqual(1, try bench.run(&.{ "scene", bench.root, "read" }));
+    try bench.expectSaid("runs on zigame 1.1.0-rc.1, which is not on this computer");
+    try expectEqual(0, bench.started);
+}
+
 test "engine_handover: where another version runs the project's own, the words say which and why, and its own still starts where it can" {
     var bench: Bench = undefined;
     try bench.init();

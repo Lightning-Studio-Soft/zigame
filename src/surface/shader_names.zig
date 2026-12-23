@@ -4,6 +4,7 @@
 //!     shader light_radiance  kind=fn  parameters=(GpuLight, vec3<f32>)  result=vec3<f32>
 //!     shader Surface  kind=struct
 //!     shader Surface.uv  type=vec2<f32>
+//!     shader GpuLight  kind=struct  fields=(direction_kind, color_intensity, position_range, params)
 //!     shader scene  kind=var  type=SceneUniforms
 //!
 //! They come from the text such a shader is compiled with
@@ -31,7 +32,9 @@ const vertex_stage = [_][]const u8{"VertexIn"};
 /// shader has a reason to make itself, whole: `calculate_light_pbr(GpuLight(a,
 /// b, c, d), …)`, for a light of its own. With one more field that line no
 /// longer compiles, so each of its fields says it must be given
-/// (`compare.zig`: a new one that must be given breaks).
+/// (`compare.zig`: a new one that must be given breaks). With two of one type
+/// changed about, it compiles and lights with the wrong numbers, so the
+/// structure's own line says their order.
 const made_by_shaders = [_][]const u8{"GpuLight"};
 
 pub const Error = Allocator.Error || Writer.Error;
@@ -79,7 +82,9 @@ fn writeLines(writer: *Writer, each: wgsl.Declaration) Writer.Error!void {
             try writer.writeByte('\n');
         },
         .structure => {
-            try writer.print("shader {s}\tkind=struct\n", .{each.name});
+            try writer.print("shader {s}\tkind=struct", .{each.name});
+            if (isOneOf(&made_by_shaders, each.name)) try writeOrder(writer, tokens);
+            try writer.writeByte('\n');
             while (nextName(&tokens)) |member| {
                 try writer.print("shader {s}.{s}\ttype=", .{ each.name, member });
                 try writeType(writer, &tokens);
@@ -102,6 +107,18 @@ fn writeLines(writer: *Writer, each: wgsl.Declaration) Writer.Error!void {
             try writer.writeByte('\n');
         },
     }
+}
+
+/// The names of a structure's fields as they stand in it.
+fn writeOrder(writer: *Writer, structure: wgsl.Tokens) Writer.Error!void {
+    var tokens = structure;
+    try writer.writeAll("\tfields=(");
+    var count: usize = 0;
+    while (nextName(&tokens)) |member| : (count += 1) {
+        if (count != 0) try writer.writeAll(", ");
+        try writer.writeAll(member);
+    }
+    try writer.writeByte(')');
 }
 
 /// The next `name:` of a list of parameters or members, its attributes passed

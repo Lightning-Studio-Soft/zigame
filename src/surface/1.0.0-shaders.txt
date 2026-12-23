@@ -24,7 +24,7 @@ shader EnvUniforms.sky_ground	type=vec4<f32>
 shader EnvUniforms.sky_horizon	type=vec4<f32>
 shader EnvUniforms.sky_zenith	type=vec4<f32>
 shader EnvUniforms.sun	type=vec4<f32>
-shader GpuLight	kind=struct
+shader GpuLight	kind=struct	fields=(direction_kind, color_intensity, position_range, params)
 shader GpuLight.color_intensity	type=vec4<f32>	required=true
 shader GpuLight.direction_kind	type=vec4<f32>	required=true
 shader GpuLight.params	type=vec4<f32>	required=true

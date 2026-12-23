@@ -6,7 +6,8 @@
 //!
 //! A new command needs a row here, and so does a new flag of an old one: the
 //! tests hold the table against each release's frozen surface
-//! (`src/surface/releases.zig`).
+//! (`src/surface/releases.zig`). Where a pre-release of its version is out
+//! already, the row says the last one without it.
 const std = @import("std");
 const args = @import("args.zig");
 const old_commands = @import("old_commands.zig");
@@ -21,11 +22,18 @@ pub const New = struct {
     /// words is new. The flags it takes then came with that.
     alone: bool = false,
     since: []const u8,
+    /// The last pre-release of `since` that did not have it yet; null where the
+    /// first of them did. A project may be on one, and it can be fetched.
+    not_yet_in: ?[]const u8 = null,
 
     /// Whether zigame `engine` is from before this. A pre-release of `since`
-    /// may have it already, so it is not.
+    /// after `not_yet_in` may have it already, so it is not.
     pub fn isLackedBy(self: New, engine: []const u8) bool {
         var older = std.SemanticVersion.parse(engine) catch return false;
+        if (self.not_yet_in) |last| {
+            const without = std.SemanticVersion.parse(last) catch return false;
+            if (older.order(without) != .gt) return true;
+        }
         older.pre = null;
         const since = std.SemanticVersion.parse(self.since) catch return false;
         return older.order(since) == .lt;
@@ -41,41 +49,41 @@ pub const New = struct {
 
 pub const table = [_]New{
     .{ .command = "animation", .since = "1.1.0" },
-    .{ .command = "behaviour", .since = "1.1.0" },
-    .{ .command = "capture", .flag = "--progress", .since = "1.1.0" },
-    .{ .command = "checkpoint", .since = "1.1.0" },
-    .{ .command = "colorblind", .since = "1.1.0" },
+    .{ .command = "behaviour", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "capture", .flag = "--progress", .since = "1.1.0", .not_yet_in = "1.1.0-rc.2" },
+    .{ .command = "checkpoint", .since = "1.1.0", .not_yet_in = "1.1.0-rc.2" },
+    .{ .command = "colorblind", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "engine", .since = "1.1.0" },
-    .{ .command = "input context", .since = "1.1.0" },
-    .{ .command = "input controls", .since = "1.1.0" },
-    .{ .command = "input drop_in", .since = "1.1.0" },
-    .{ .command = "input lights", .since = "1.1.0" },
-    .{ .command = "input lost_controller", .since = "1.1.0" },
-    .{ .command = "input rumble", .since = "1.1.0" },
+    .{ .command = "input context", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "input controls", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "input drop_in", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "input lights", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "input lost_controller", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "input rumble", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "limbs", .since = "1.1.0" },
     // 1.0.0 had `perf <dir> ls` and `perf <dir> set`.
-    .{ .command = "perf", .alone = true, .since = "1.1.0" },
-    .{ .command = "play-look", .since = "1.1.0" },
-    .{ .command = "player", .since = "1.1.0" },
-    .{ .command = "rumble", .flag = "--left", .since = "1.1.0" },
-    .{ .command = "rumble", .flag = "--right", .since = "1.1.0" },
-    .{ .command = "rumble", .flag = "--strength", .since = "1.1.0" },
-    .{ .command = "saves", .since = "1.1.0" },
+    .{ .command = "perf", .alone = true, .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "play-look", .since = "1.1.0", .not_yet_in = "1.1.0-rc.2" },
+    .{ .command = "player", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "rumble", .flag = "--left", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "rumble", .flag = "--right", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "rumble", .flag = "--strength", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "saves", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "scene edit", .since = "1.1.0" },
     .{ .command = "scene read", .since = "1.1.0" },
     .{ .command = "scene unpack", .since = "1.1.0" },
-    .{ .command = "screenshot", .flag = "--view", .since = "1.1.0" },
-    .{ .command = "subtitles", .since = "1.1.0" },
+    .{ .command = "screenshot", .flag = "--view", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "subtitles", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "ui dump", .flag = "--live", .since = "1.1.0" },
     .{ .command = "ui lint", .flag = "--live", .since = "1.1.0" },
     .{ .command = "ui shots", .flag = "--live", .since = "1.1.0" },
     .{ .command = "update apply", .since = "1.1.0" },
-    .{ .command = "update channel", .since = "1.1.0" },
+    .{ .command = "update channel", .since = "1.1.0", .not_yet_in = "1.1.0-rc.1" },
     .{ .command = "update finish-msi", .since = "1.1.0" },
     .{ .command = "update new-key", .since = "1.1.0" },
     .{ .command = "update rollback", .since = "1.1.0" },
     .{ .command = "update sign", .since = "1.1.0" },
-    .{ .command = "update sign-engines", .since = "1.1.0" },
+    .{ .command = "update sign-engines", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "upgrade", .since = "1.1.0" },
 };
 

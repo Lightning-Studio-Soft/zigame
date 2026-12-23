@@ -76,7 +76,14 @@ test "new_commands: a row is a command or a flag of today's, from this version o
         errdefer std.debug.print("the row of `{f}`\n", .{row});
         const name = if (row.flag) |flag| try std.fmt.allocPrint(arena, "flag {s} {s}", .{ row.command, flag }) else try std.fmt.allocPrint(arena, "command {s}", .{row.command});
         try expect(today.contains(name));
-        try expect((try std.SemanticVersion.parse(row.since)).order(ours) != .gt);
+        const since = try std.SemanticVersion.parse(row.since);
+        try expect(since.order(ours) != .gt);
+        if (row.not_yet_in) |last| {
+            var without = try std.SemanticVersion.parse(last);
+            try expect(without.pre != null and without.order(since) == .lt);
+            without.pre = null;
+            try expectEqual(.eq, without.order(since));
+        }
     }
 }
 
@@ -109,11 +116,48 @@ test "new_commands: a typed line lacks what its command or one of its flags lack
     try expectLacked(null, "1.0.0", &.{ "check", "checkpoint" });
 }
 
-test "new_commands: the version it came with has it, a pre-release of that one may, and one nobody can read is asked itself" {
+test "new_commands: what came after the first pre-release of 1.1.0 says the last one without it" {
+    // All that 1.1.0-rc.1 had already. It is out, so nothing is added here.
+    const had = [_][]const u8{
+        "animation",       "engine",            "limbs",
+        "scene edit",      "scene read",        "scene unpack",
+        "ui dump --live",  "ui lint --live",    "ui shots --live",
+        "update apply",    "update finish-msi", "update new-key",
+        "update rollback", "update sign",       "upgrade",
+    };
+    var left: usize = had.len;
+    var buffer: [64]u8 = undefined;
+    for (new_commands.table) |row| {
+        if (row.not_yet_in != null or !std.mem.eql(u8, row.since, "1.1.0")) continue;
+        const name = try std.fmt.bufPrint(&buffer, "{f}", .{row});
+        for (had) |known| {
+            if (std.mem.eql(u8, known, name)) break;
+        } else {
+            std.debug.print("1.1.0-rc.1 did not have `{s}`: give its row the last pre-release without it (`.not_yet_in`)\n", .{name});
+            return error.NoLastPreRelease;
+        }
+        left -= 1;
+    }
+    try expectEqual(0, left);
+}
+
+test "new_commands: a pre-release that did not have it yet lacks it, and one after that may have it" {
+    const checkpoint: []const []const u8 = &.{ "checkpoint", "game", "before the boss" };
+    for ([_][]const u8{ "1.1.0-rc.1", "1.1.0-rc.2" }) |engine| try expectLacked("checkpoint", engine, checkpoint);
+    for ([_][]const u8{ "1.1.0-rc.3", "1.1.0-rc.4", "1.1.0" }) |engine| try expectLacked(null, engine, checkpoint);
+    const player: []const []const u8 = &.{ "player", "game", "ls" };
+    for ([_][]const u8{ "1.1.0-rc.1", "1.1.0-rc.3" }) |engine| try expectLacked("player", engine, player);
+    for ([_][]const u8{ "1.1.0-rc.4", "1.1.0-rc.10", "1.1.0" }) |engine| try expectLacked(null, engine, player);
+    // What the first of them had.
+    try expectLacked(null, "1.1.0-rc.1", &.{ "scene", "game", "read" });
+    try expectLacked(null, "1.1.0-rc.1", &.{ "ui", "lint", "game", "--live" });
+}
+
+test "new_commands: the version it came with has it, and one nobody can read is asked itself" {
     const typed: []const []const u8 = &.{ "checkpoint", "game", "before the boss" };
     try expectLacked("checkpoint", "0.9.0", typed);
     try expectLacked("checkpoint", "1.0.9-rc.1", typed);
-    for ([_][]const u8{ "1.1.0", "1.1.1", "1.2.0", "2.0.0", "1.1.0-rc.1", "yesterday" }) |engine| try expectLacked(null, engine, typed);
+    for ([_][]const u8{ "1.1.0", "1.1.1", "1.2.0", "2.0.0", "yesterday" }) |engine| try expectLacked(null, engine, typed);
 }
 
 test "new_commands: a renamed command is new by its new name only" {

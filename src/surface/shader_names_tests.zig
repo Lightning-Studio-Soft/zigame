@@ -55,7 +55,7 @@ test "shader names: a line for all that a project's shader can name, and none fo
             "shader steps\tkind=const\n" ++
             "shader LIT\tkind=override\ttype=bool\n" ++
             "shader Color\tkind=alias\ttype=vec3<f32>\n" ++
-            "shader GpuLight\tkind=struct\n" ++
+            "shader GpuLight\tkind=struct\tfields=(direction, color)\n" ++
             "shader GpuLight.direction\ttype=vec4<f32>\trequired=true\n" ++
             "shader GpuLight.color\ttype=vec3<f32>\trequired=true\n" ++
             "shader Surface\tkind=struct\n" ++
@@ -107,7 +107,11 @@ test "shader names: what is new, and what no shader can see, breaks nothing" {
 
 test "shader names: a field more breaks a structure that a shader makes itself, and no other" {
     try expectBreaks("", "uv: vec2<f32>,", "uv: vec2<f32>, fog: f32,");
-    try expectBreaks("shader GpuLight.range is new and must be given, so a call that worked is refused\n", "color: vec3f", "color: vec3f, range: f32");
+    try expectBreaks("shader GpuLight its fields went from (direction, color) to (direction, color, range)\n" ++
+        "shader GpuLight.range is new and must be given, so a call that worked is refused\n", "color: vec3f", "color: vec3f, range: f32");
+    // Two that change places: `GpuLight(a, b)` gives each the other's numbers.
+    try expectBreaks("shader GpuLight its fields went from (direction, color) to (color, direction)\n", "direction: vec4<f32>, @size(16) color: vec3f", "@size(16) color: vec3f, direction: vec4<f32>");
+    try expectBreaks("", "uv: vec2<f32>, maps: array<vec4<u32>, 2>", "maps: array<vec4<u32>, 2>, uv: vec2<f32>");
     // One gone or of another type breaks either.
     try expectBreaks("shader Surface.uv is gone\n", "uv: vec2<f32>,", "");
     try expectBreaks("shader Surface.uv its type went from vec2<f32> to vec4<f32>\n", "uv: vec2<f32>", "uv: vec4<f32>");
