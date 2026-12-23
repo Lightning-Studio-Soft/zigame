@@ -1018,6 +1018,8 @@ pub const ChatPane = struct {
             .session = session,
             .convo = Conversation.init(allocator),
             .mode = .{ .live = agent },
+            // What was logged before there was a chat is no turn's.
+            .turn_facts = .{ .log_errors_seen = log_buffer.errorCount() },
             .history_arena = .init(allocator),
             .side_arena = .init(allocator),
             .thumbs = .init(allocator),
