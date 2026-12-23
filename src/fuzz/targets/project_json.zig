@@ -198,7 +198,8 @@ fn oldKeys(allocator: Allocator, input: []const u8) anyerror!void {
 }
 
 /// Whose behaviour the project has: each change turned on and off alone, and
-/// the project moved to other versions, written and read again.
+/// the project moved to other versions, written and read again. Each of them
+/// lets go of its memory before the next, as each is a call of its own.
 fn behaviours(allocator: Allocator, project: *const manifest.Manifest) anyerror!void {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
@@ -207,6 +208,7 @@ fn behaviours(allocator: Allocator, project: *const manifest.Manifest) anyerror!
     _ = behaviour.of(project);
     _ = try said.problems(arena);
     for (behaviour.rows()) |turned| for ([_]bool{ true, false }) |on| {
+        _ = arena_state.reset(.free_all);
         var other = project.*;
         other.behaviour = try said.turned(arena, turned.name, on);
         const now = try writtenAndRead(arena, &other);
@@ -216,6 +218,7 @@ fn behaviours(allocator: Allocator, project: *const manifest.Manifest) anyerror!
         }
     };
     for ([_][]const u8{ "1.0.0", "1.1.0-rc.1", "1.1.0", "2.0.0" }) |engine| {
+        _ = arena_state.reset(.free_all);
         var other = project.*;
         other.engine = engine;
         other.behaviour = try said.moved(arena, engine);
