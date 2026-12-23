@@ -100,6 +100,20 @@ pub const Entry = union(enum) {
     /// The agent's plan as a checklist (Codex `todo_list`), one card updated
     /// in place however often the plan changes.
     todo: Todo,
+
+    /// **Whether it waits for the person**: a card that asks and was not answered,
+    /// or a program that runs for them (an install, a sign-in).
+    pub fn waits(self: *const Entry) bool {
+        return switch (self.*) {
+            .approval => |*card| card.choice == .none,
+            .question => |*card| !card.submitted,
+            .plan => |*card| card.choice == .none,
+            .play_changes => |*card| !card.answered,
+            .history_confirm => |*card| !card.answered,
+            .console => |*card| !card.handled_exit,
+            .user, .assistant, .system, .tool, .screenshot, .err, .checkpoint, .test_run, .events, .recording, .comparison, .perf_warning, .thinking, .todo => false,
+        };
+    }
 };
 
 /// What the agent thought before it acted, apart from its answer.
@@ -201,6 +215,11 @@ pub const Assistant = struct {
 /// A muted status note ("session resumed").
 pub const System = struct {
     text: []const u8,
+    /// The pane's own answer to what the person asked (`/help trailer`): Markdown,
+    /// and drawn like a reply.
+    answer: bool = false,
+    /// What they asked, as they would type it, shown over the answer ("": not shown).
+    question: []const u8 = "",
 };
 
 /// One tool call.
@@ -620,6 +639,11 @@ pub const Conversation = struct {
     /// Append a system note.
     pub fn appendSystem(self: *Conversation, text: []const u8) !void {
         try self.append(.{ .system = .{ .text = text } });
+    }
+
+    /// Append the pane's own answer to `question`, in Markdown.
+    pub fn appendAnswer(self: *Conversation, question: []const u8, text: []const u8) !void {
+        try self.append(.{ .system = .{ .text = text, .answer = true, .question = question } });
     }
 
     /// Append a system note, copying the text.

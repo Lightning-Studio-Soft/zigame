@@ -8,6 +8,7 @@ const agent_api = @import("../agent/api.zig");
 const runtimes = @import("../package/runtimes.zig");
 const engine_list_publish = @import("../package/engine_list_publish.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
+const net_address = @import("net_address.zig");
 const OldWord = @import("../ecs/old_name.zig").OldWord;
 /// What an old command or flag is called now.
 pub const old_commands = @import("old_commands.zig");
@@ -175,8 +176,12 @@ pub const Command = enum {
     colorblind,
     /// `zigame docs components` — print the generated built-in component table
     /// (the one `docs/PROJECT_FORMAT.md` carries), or write it back into a file
-    /// between the generated markers with `--out <file>`.
+    /// between the generated markers with `--out <file>`. `zigame docs features`
+    /// prints or writes `docs/FEATURES.md`, the whole page.
     docs,
+    /// `zigame features [words]` — what zigame can do, or where one thing is and
+    /// what it needs: the chat's `/help <words>`, in a terminal.
+    features,
     /// `zigame ui dump|lint|shots <dir>` — measure the editor's own layout
     /// headless (docs/TESTING.md → "The UI dump and lint"): the widget tree
     /// with rects and source lines, the rules over it, or a PNG per pane.
@@ -446,9 +451,11 @@ pub const PublishAction = enum { ls, set, plan, upload, connect };
 /// group has all four verbs in one place.
 pub const PackagesAction = enum { ls, add, update, rm };
 
-/// `zigame docs <what>`. One kind today: the built-in component table every
-/// component's own `description`/`tooltip`s generate (`components/docs.zig`).
-pub const DocsWhat = enum { components };
+/// `zigame docs <what>`: what the engine writes about itself. The built-in
+/// component table every component's own `description`/`tooltip`s generate
+/// (`components/docs.zig`), and the page on everything zigame can do
+/// (`project/features_page.zig`).
+pub const DocsWhat = enum { components, features };
 
 /// How `zigame ui dump` prints.
 pub const UiFormat = enum { tree, json };
@@ -1051,6 +1058,7 @@ pub const ParseError = error{
     UnknownPerfAction,
     UnknownNetworkAction,
     UnknownNetAction,
+    MissingPort,
     UnknownCrowdAction,
     UnknownClothAction,
     UnknownAnimationAction,
@@ -1816,6 +1824,7 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .simulate, .host, .serve => .{ .min = 0, .max = 0 },
                 .join => .{ .min = 1, .max = 1 },
             });
+            if (action == .join and !net_address.namesPort(found[3])) return error.MissingPort;
         },
         .permissions => {
             if (found.len < 3) return error.MissingArgument;
@@ -2162,6 +2171,8 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.docs_what = std.meta.stringToEnum(DocsWhat, found[1]) orelse return error.UnknownDocsWhat;
             invocation.rest_start = 2;
         },
+        // The words are the question, quoted or not; none asks for everything.
+        .features => invocation.rest_start = @min(found.len, 1),
         // `zigame ui <action> <dir>`: the action comes FIRST here, unlike
         // `asset`/`scene`, because "dump this project's chat pane" reads as a
         // verb on a project and there is no third form to confuse it with.
@@ -2244,7 +2255,8 @@ fn actionIndex(comptime Action: type, found: []const []const u8, comptime unknow
     return 2;
 }
 
-fn commandFromName(name: []const u8) ?Command {
+/// The command a line names, or null.
+pub fn commandFromName(name: []const u8) ?Command {
     // `Command.update_check` cannot come back from `stringToEnum` under its
     // own name — a Zig identifier has no hyphen — so it is mapped by hand.
     if (std.mem.eql(u8, name, "update-check")) return .update_check;
@@ -2722,8 +2734,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame capture <dir> [--out p.png|folder|clip.mp4|clip.avi] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered, at the project's own render scale, into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). With --replay and an --out ending in .avi or .mp4 the recording becomes that one video, with sound (1280x720 unless --size says, 30 a second unless --fps does): the .avi is written by the engine itself, the .mp4 by ffmpeg when it is on PATH, else an .avi is left in its place; --progress prints how far it is. An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
     .{ .syntax = "zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]", .tool = "net_simulate" },
-    .{ .syntax = "zigame net host <dir> [--port N] [--ws-port N] [--model lockstep|rollback|state_sync] [--players N] [--delay N] [--headless] [--seconds N]", .text = "Host a match of this project over UDP on this machine (docs/NETWORKING.md): the window (or --headless) waits until --players (2) have joined, then the game runs in lockstep, or what --model names (rollback; or state sync: the host simulates, the clients draw its snapshots and predict their own players); a joiner plays the host's model, so a join line or link names none. --port picks the port (4242; 0 for any free one; the address is printed). --ws-port N also takes WebSocket joiners on TCP port N in the same match (a browser page opened with ?join=ws://<host>:N, or zigame net join ws://<host>:N; 0 for any free one; the ws:// address is printed); plain ws:// only, so an https page needs a proxy that ends the TLS in front (wss://). --seconds N ends it after N seconds. Sends datagrams to the peers that joined and to nobody else (docs/PRIVACY.md)." },
-    .{ .syntax = "zigame net join <dir> <host:port|ws://host:port> [--model lockstep|rollback|state_sync] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]", .text = "Join a match hosted at host:port over UDP, or at a ws://host:port URL over WebSocket (a host started with --ws-port), with the same project, with a window or --headless; it plays the host's model, which the host names as it lets it in (--model names one, and a host playing another refuses the join). --bot presses a seeded random walk over the input map instead of the keys (the one net simulate presses; --seed picks it, 1 by default): one machine can fill a server with players. A state-sync client prints its corrections and any desync when it ends. Sends datagrams to that host and to nobody else." },
+    .{ .syntax = "zigame net host <dir> [--port N] [--ws-port N] [--model lockstep|rollback|state_sync] [--players N] [--delay N] [--headless] [--seconds N]", .text = "Host a match of this project over UDP on this machine (docs/NETWORKING.md): the window (or --headless) waits until --players (2) have joined, then the game runs in lockstep, or what --model names (rollback; or state sync: the host simulates, the clients draw its snapshots and predict their own players); a joiner plays the host's model, so a join line or link names none. --port picks the port (4242; 0 for any free one). It prints what the others type to join: this machine's own address and that port. --ws-port N also takes WebSocket joiners on TCP port N in the same match (a browser page opened with ?join=ws://<host>:N, or zigame net join ws://<host>:N; 0 for any free one; the ws:// address is printed); plain ws:// only, so an https page needs a proxy that ends the TLS in front (wss://). --seconds N ends it after N seconds. Sends datagrams to the peers that joined and to nobody else (docs/PRIVACY.md)." },
+    .{ .syntax = "zigame net join <dir> <host:port|ws://host:port> [--model lockstep|rollback|state_sync] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]", .text = "Join a match hosted at host:port over UDP (4242 is the port unless the host chose another; an address without one is refused), or at a ws://host:port URL over WebSocket (a host started with --ws-port), with the same project, with a window or --headless; it plays the host's model, which the host names as it lets it in (--model names one, and a host playing another refuses the join). --bot presses a seeded random walk over the input map instead of the keys (the one net simulate presses; --seed picks it, 1 by default): one machine can fill a server with players. A state-sync client prints its corrections and any desync when it ends. Sends datagrams to that host and to nobody else." },
     .{ .syntax = "zigame serve <dir> [--port N] [--ws-port N] [--bind ADDR] [--max-players N] [--seconds N]", .text = "Run a dedicated server for this project (docs/NETWORKING.md -> \"A dedicated server\"): state sync with no player of its own, no window, no GPU and no sound. Players join at any time, up to --max-players (16; 1 to 16), and leave; a leaver's slot goes to the next, and it runs on with nobody there. It listens on UDP --port (4242; 0 for any free one) on --bind (every interface, 0.0.0.0, unless told; 127.0.0.1 for this machine only), and with --ws-port N on that TCP port of the same interface too, for browser pages (?join=ws://<server>:N) and ws:// bots (0 for any free one); it prints the addresses to join, a status line every 10 s (players, bytes a second each way, tick p50/p99) and one at the end. --seconds N stops it after N seconds. Sends datagrams only to the players who joined (docs/PRIVACY.md)." },
     .{ .syntax = "zigame rumble <dir> [pattern] [--strength S] [--low L] [--high H] [--left L] [--right R] [--seconds N] [--pad N] [--player N] [--json]", .tool = "rumble" },
     .{ .syntax = "zigame fighter <dir> frames <moveset> [--move NAME] [--json]", .tool = "fighter_frames" },
@@ -2871,6 +2883,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame subtitles <dir> place bottom|top", .text = "Where on the window the words are" },
     .{ .syntax = "zigame colorblind <dir> <picture.png> [see=protan|deutan|tritan] [helped] [out=<seen.png>] [--json]", .tool = "check_colorblind" },
     .{ .syntax = "zigame docs components [--out <file>]", .text = "Print the built-in component table: every component with its description and every field with its type, default and range, generated from the component metadata itself. --out <file> writes it back into that file between the generated markers (docs/PROJECT_FORMAT.md carries one, and a test fails when it has drifted)." },
+    .{ .syntax = "zigame docs features [--out <file>]", .text = "Print what zigame can do as one page, docs/FEATURES.md: every feature with where to click and what it needs, and what people ask first. --out <file> writes the whole file. From the same list the agent answers from (src/project/features.zig)." },
+    .{ .syntax = "zigame features [words]", .text = "What zigame can do. With words (`zigame features trailer`, quoted or not): where that is, what it needs and whether this computer has it, the same answer as /help in the chat. No project, no agent." },
     .{ .syntax = "zigame runtimes pin <tag|runtimes.json-url> [--out <file>]", .text = "Maintainers: read a release's runtimes.json (the release workflow attaches it; a tag means the engine's own GitHub release), download every runtime it names, check each one's size, sha256 and executable format, and print the pin -- or write it to --out, which is src/package/runtimes/<engine version>.json in the engine's tree (docs/PACKAGING.md)." },
     .{ .syntax = "zigame runtimes bundle [--out <dir>]", .text = "Maintainers: wrap this zigame in the download a person installs on this platform, into --out (default downloads): zigame.app on macOS (tools/mac/make_dmg.sh puts it in the .dmg), zigame-windows-x86_64.zip on Windows, zigame-linux-x86_64.tar.gz and zigame.AppDir (appimagetool makes the AppImage) on Linux -- each with LICENSE and THIRD_PARTY_NOTICES.md, each opening the editor (docs/RELEASING.md step 7)." },
     .{ .syntax = "zigame runtimes [ls [--json] | fetch <windows-x86_64|linux-x86_64|macos-aarch64|all>]", .text = "The zigame runtimes this engine pins for packaging to another platform (docs/PACKAGING.md -> \"Cross-packaging\"): each target's size, whether it is this machine, cached or not downloaded, and the release it comes from. fetch downloads one (or all) into the per-user cache and verifies its size and sha256; a build does the same on demand." },
@@ -2950,6 +2964,41 @@ pub fn usage(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     );
 }
 
+/// **What a command line nobody can read is answered with**: what is wrong, how
+/// its command is written, and where all commands are. Not the whole help: its
+/// hundreds of lines would push what is wrong out of sight.
+pub fn writeMistake(writer: *std.Io.Writer, typed: []const []const u8, err: ParseError) std.Io.Writer.Error!void {
+    try writer.print("zigame: {s}\n\n", .{describeError(err)});
+    for ([_]bool{ true, false }) |whole| {
+        var written = false;
+        for (usage_lines) |line| {
+            if (!isUsageOf(line.syntax, typed, whole)) continue;
+            try writer.print("  {s}\n", .{line.syntax});
+            written = true;
+        }
+        if (written) break;
+    }
+    try writer.writeAll("`zigame --help` lists every command.\n");
+}
+
+/// Whether `syntax` is how the command that `typed` begins with is written; with
+/// `whole`, only when the word after it is there too: `net join`, `scene <dir> spawn`.
+fn isUsageOf(syntax: []const u8, typed: []const []const u8, whole: bool) bool {
+    var tokens = std.mem.tokenizeScalar(u8, syntax, ' ');
+    _ = tokens.next();
+    // A bare `zigame --port 0` is the editor.
+    const command = if (typed.len == 0 or std.mem.startsWith(u8, typed[0], "-")) "editor" else typed[0];
+    if (!std.mem.eql(u8, std.mem.trim(u8, tokens.next() orelse return false, "[]"), command)) return false;
+    if (!whole) return true;
+    var action = tokens.next() orelse return false;
+    if (action[0] == '<') action = tokens.next() orelse return false;
+    var words = std.mem.tokenizeScalar(u8, action, '|');
+    while (words.next()) |word| {
+        for (typed[@min(typed.len, 1)..@min(typed.len, 3)]) |said| if (std.mem.eql(u8, word, said)) return true;
+    }
+    return false;
+}
+
 /// Describe a parse error for the user.
 pub fn describeError(err: ParseError) []const u8 {
     return switch (err) {
@@ -2985,6 +3034,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownPerfAction => "perf takes a project alone (why is it slow?), or ls or set for its budgets (`zigame perf . set '{\"budget_ms\":33.3}'`)",
         error.UnknownNetworkAction => "network action must be ls or set (`zigame network . set '{\"tick_rate\":30}'`)",
         error.UnknownNetAction => "net action must be simulate, host, join or serve (`zigame net simulate . --peers 2 --model rollback --latency 150`)",
+        error.MissingPort => "net join needs the host's port after its address (`zigame net join . 192.168.0.20:4242`): it is 4242 unless the host chose another, and `zigame net host` prints it",
         error.UnknownCrowdAction => "crowd action must be stats (`zigame crowd . stats`)",
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",
         error.UnknownAnimationAction => "animation action must be states or graph (`zigame animation . states 3`, `zigame animation . graph 3`)",
@@ -2994,7 +3044,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownSubtitlesAction => "subtitles action must be ls, set, rm, speaker or place (`zigame subtitles . set assets/voice/gate.wav \"The gate is open.\" speaker=Mira`)",
         error.UnknownFighterAction => "fighter action must be frames (`zigame fighter . frames assets/fighters/rei.moves.json`)",
         error.UnknownTripoAction => "tripo takes key set|clear|status, or a project and check, generate, poll, download, clean, import, jobs or budget (`zigame tripo . check prop art/refs/crate.png`)",
-        error.UnknownDocsWhat => "docs takes one subject: components (`zigame docs components`)",
+        error.UnknownDocsWhat => "docs takes one subject, components or features (`zigame docs components`)",
         error.UnknownTrustAction => "trust action must be ls, add <dir> or rm <dir> (`zigame trust add ./cloned-game`)",
         error.UnknownUpdateAction => "update takes check, apply, rollback, channel, new-key, sign or sign-engines (`zigame update check`: is a newer zigame out?)",
         error.UnknownUpgradeAction => "upgrade takes again, report, take or leave after the folder (`zigame upgrade . --try`, then `zigame upgrade . take`)",
@@ -3018,6 +3068,7 @@ test {
     _ = @import("args_tests.zig");
     _ = @import("old_commands.zig");
     _ = @import("new_commands.zig");
+    _ = @import("net_address.zig");
     // `zigame add`, `packages` and `tool`: core tier, like the parser.
     _ = @import("package_commands.zig");
     _ = @import("engine_commands.zig");

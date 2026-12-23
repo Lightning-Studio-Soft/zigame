@@ -869,4 +869,5 @@ test {
     // find the source tree, so it belongs to the FULL test module — and it is
     // named here for the same reason as the two above.
     _ = @import("theme_accent_tests.zig");
+    _ = @import("theme_words_tests.zig");
 }

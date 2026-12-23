@@ -347,6 +347,7 @@ compile exactly what they did before:
 | no `realpath` | `project/project.zig` -> `canonicalRoot` | a project is opened by the absolute path of a preopened directory (`/game`), taken as given |
 | read-only project | `src/web/host.zig` -> `setSideFilesDefault(false)` | a shipped game never writes into its folder: no `.zigame/schema` export |
 | no files only the editor uses | `project/templates.zig`, `blender/scripts.zig`, `project/engine_docs.zig`, `web/page.zig` and the other lists `src/web/download_tests.zig` adds up | empty: the templates' models, the art pipeline's Python, the docs and the page itself are not in a player's download (4.5 MB less, 1.2 MB gzipped). A new file an op writes into a project joins that test |
+| no answers about zigame itself | `project/features.zig` and `project/facts.zig` -> `all`, `documented` (`src/web/download_tests.zig`) | empty: nobody asks a game in a page what zigame can do |
 | no SDL | `src/web/` never imports it | the page owns the canvas, keys and pads; the renderer is the engine's `wgpu*` calls over the page's WebGPU (below) |
 | no picture rebuilt over time | `gpu/render_scale.zig` -> `rebuilt` | with `rendering.resolution` every frame is enlarged by itself (`spatial`), and no frame rate is held ([RENDERING.md](RENDERING.md) → "Render scale") |
 
@@ -483,8 +484,9 @@ gives it.
 bundler, no npm; plain ES modules). Everything it does is `startGame()`:
 
 1. **WebGPU, or a sentence.** Without `navigator.gpu` the page says "This browser cannot run
-   the game: it has no WebGPU. Use a current Chrome or Edge (or Firefox with WebGPU turned
-   on), then reload this page." The adapter and device are acquired (the bridge's
+   the game: it has no WebGPU. Use a current Chrome, Edge or Firefox, or Safari 26 or later,
+   then reload this page. On Linux it also depends on the graphics card." ([which browsers
+   have it](#browsers)). The adapter and device are acquired (the bridge's
    `acquireGpu()`) while the files and the module download, before the module runs.
 2. **The game's files, into memory**, from one of: `game.tar` beside the page (the packaged
    folder, [below](#building-for-the-web)); `?project=<url>` — its `files.json` listing and
@@ -1124,6 +1126,19 @@ fullscreen (touch arrives as the pointer; there are no on-screen keys); and Fire
 Safari, whose focus and storage rules the check did not drive.
 
 ## Browsers
+
+The page needs WebGPU. Browsers that have it switched on, with the version it came in, as
+the group that makes WebGPU
+[lists them](https://github.com/gpuweb/gpuweb/wiki/Implementation-Status):
+
+- **Windows:** Chrome and Edge 113, Firefox 141.
+- **macOS:** Chrome and Edge 113, Safari with macOS 26, Firefox 147 on Apple silicon.
+- **Linux:** Chrome alone, and it depends on the graphics card: a newer Intel one from 144
+  on, NVIDIA on Wayland from 147 on. Firefox has it switched off.
+- **iPhone and iPad:** Safari with iOS 26 and iPadOS 26.
+- **Android:** Chrome 121, on most phones from Android 12 on.
+
+Everywhere else the page says that the browser has no WebGPU, and which ones to use.
 
 Which browsers play the packaged game — measured on a test machine (Windows 11, NVIDIA
 Lovelace), 2026-09-25, over the same `zigame build --web` folder of the unmodified top-down

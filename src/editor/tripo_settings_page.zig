@@ -5,7 +5,7 @@
 //!
 //! The page says whether a key is set — never the key, not even a masked
 //! piece of it — and where it is kept on this computer (`tripo.json` beside
-//! `signing.json`, the person's alone). **Link Tripo** opens a field that
+//! `signing.json`, the person's alone). **Connect Tripo** opens a field that
 //! shows a dot for every character typed or pasted; **Save key** (or Enter)
 //! checks it with `tripo.key.clean` — the CLI's own check, its refusal in its
 //! own words — and writes it with `tripo.key.save`. The typed bytes are then
@@ -101,7 +101,7 @@ pub const Page = struct {
         self.path_allocator = allocator;
         self.state = switch (tripo_key.state(allocator, blocking_io.io(), path) catch |err| {
             self.state = .unreadable;
-            self.setMessage(.problem, "The key file could not be read ({s}); Link Tripo writes a new one.", .{@errorName(err)});
+            self.setMessage(.problem, "The key file could not be read ({s}); Connect Tripo writes a new one.", .{@errorName(err)});
             return;
         }) {
             .not_set => .not_set,
@@ -181,8 +181,8 @@ pub const Page = struct {
         };
         self.linking = false;
         self.show(session, allocator);
-        self.setMessage(.good, "Linked: the key is saved on this computer.", .{});
-        return "Linked Tripo on this computer (the key is yours, never part of the project)";
+        self.setMessage(.good, "Connected: the key is saved on this computer.", .{});
+        return "Connected Tripo on this computer (the key is yours, never part of the project)";
     }
 
     /// Wipe the field and leave it open (a refused key is pasted again).
@@ -205,8 +205,19 @@ pub const Page = struct {
         return "Forgot the Tripo key on this computer";
     }
 
-    /// **The account's card** on the Art tools page: linked or not, the field
-    /// while a key is being linked, and the buttons. Answers the strip's words
+    /// **Open the key's field**, with the keyboard in it: the card's button, and
+    /// the tour's "Connect Tripo". Nothing where there is no place for a key.
+    pub fn link(self: *Page) void {
+        if (self.path == null) return;
+        self.wipeTyped();
+        self.linking = true;
+        self.focus_pending = true;
+        self.message_len = 0;
+        self.message_kind = .none;
+    }
+
+    /// **The account's card** on the Art tools page: connected or not, the
+    /// field while a key is typed, and the buttons. Answers the strip's words
     /// when the key changed.
     pub fn drawCard(self: *Page, session: *Session, allocator: Allocator) ?[]const u8 {
         const theme = ds.tokens.current;
@@ -224,17 +235,12 @@ pub const Page = struct {
                 if (linked or self.state == .not_ours) {
                     if (ds.button(@src(), "Forget the key").tag(forget_tag).variant(.outlined).size(.sm).draw()) said = self.clear(session, allocator);
                 }
-                if (ds.button(@src(), if (linked) "Replace the key" else "Link Tripo").tag(link_tag).disabled(self.path == null).variant(if (linked) .outlined else .filled).size(.sm).draw()) {
-                    self.wipeTyped();
-                    self.linking = true;
-                    self.focus_pending = true;
-                    self.message_len = 0;
-                    self.message_kind = .none;
-                }
+                if (ds.button(@src(), if (linked) "Replace the key" else "Connect Tripo").tag(link_tag).disabled(self.path == null).variant(if (linked) .outlined else .filled).size(.sm).draw()) self.link();
             }
         }
         if (self.linking) {
-            var line = card.rowAt(@src(), 1, null, .{ .name = "API key", .help = "Paste the key from Tripo's site (API keys); it starts with tsk_. Each character shows as a dot.", .control = .below });
+            // Outside: https://www.tripo3d.ai/help/credit/how-do-credits-work, checked 2026-12-22
+            var line = card.rowAt(@src(), 1, null, .{ .name = "API key", .help = "Paste the key from Tripo's developer platform (API keys); it starts with tsk_. It spends the credits you have there, not those of a plan on Tripo's website. Each character shows as a dot.", .control = .below });
             defer line.end();
             const entered = self.keyField();
             if (ds.button(@src(), "Cancel").tag(cancel_tag).variant(.ghost).size(.sm).gravityY(0.5).draw()) self.forget();
@@ -275,7 +281,12 @@ pub const Page = struct {
             .password_char = "●",
             .focus_border = false,
         }, options);
-        if (self.focus_pending) dvui.focusWidget(entry.data().id, null, null);
+        if (self.focus_pending) {
+            // The sheet first: after the tour the window behind it has the
+            // keyboard.
+            dvui.focusSubwindow(dvui.subwindowCurrentId(), null);
+            dvui.focusWidget(entry.data().id, null, null);
+        }
         // Enter keeps the key — taken in the field's own event loop, because a
         // focused text entry is handed the key first.
         var entered = false;
@@ -299,13 +310,13 @@ pub const Page = struct {
     }
 };
 
-/// Whether the account is linked, in words: the line under its name.
+/// Whether the account is connected, in words: the line under its name.
 pub fn summary(page: *const Page) []const u8 {
     return switch (page.state) {
         .unread => "",
         .nowhere => "No config folder here",
-        .not_set => "Not linked",
-        .set => "Linked on this computer",
+        .not_set => "Not connected",
+        .set => "Connected on this computer",
         .not_ours => "The key file is not zigame's",
         .unreadable => "The key file could not be read",
     };

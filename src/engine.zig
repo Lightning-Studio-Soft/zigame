@@ -427,6 +427,7 @@ test {
     _ = @import("editor/console_card.zig");
     _ = @import("editor/drawer_states.zig");
     _ = @import("editor/environment_card.zig");
+    _ = @import("editor/feature_doors_tests.zig");
     _ = @import("editor/gizmo.zig");
     _ = @import("editor/history_cards.zig");
     _ = @import("editor/history_thumbs.zig");
@@ -492,6 +493,7 @@ test {
     // executable and this tier, never the core tier.
     _ = @import("assets/fbx.zig");
     _ = @import("ops/model_import_tests.zig");
+    _ = @import("ops/tripo_fbx_tests.zig");
     // Two lanes with real worker processes: it starts the zigame
     // executable this build makes, which only this tier builds.
     _ = @import("lanes/workers_e2e_tests.zig");

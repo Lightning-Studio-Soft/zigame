@@ -484,7 +484,13 @@ pub fn earlyClaim(key: dvui.enums.Key, mod: dvui.enums.Mod) ?Action {
 /// `.window` row is never answered here: `window_keys.claim` took it at the
 /// top of the frame, and answering it twice would run it twice.
 pub fn lookup(key: dvui.enums.Key, mod: dvui.enums.Mod) ?Action {
-    return lookupIn(.preview, key, mod);
+    return lookupIn(.preview, asMarked(key, primary_is_command), mod);
+}
+
+/// The key somebody presses by its mark. The one marked "delete" on a Mac sends
+/// Backspace, and its Delete takes fn as well: there the picture takes either.
+pub fn asMarked(key: dvui.enums.Key, on_a_mac: bool) dvui.enums.Key {
+    return if (on_a_mac and key == .backspace) .delete else key;
 }
 
 /// The `.window` row bound to this key and modifier set, or null — what

@@ -467,6 +467,13 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\or that the engine has no such feature. It takes names too ("Trigger", "zigame.ui", "t.")
         \\and knows this project's own files. Open a guide only at the lines an answer names.
         \\
+        \\**A question about zigame itself** ("can I sell my game", "where are the settings") goes to
+        \\`how_to` too, never to memory: answer in a few plain words, with where to click.
+        \\**A connection the person lacks** (Tripo, Blender, itch.io, a certificate) that would do this
+        \\job better is offered once, in one sentence with what it costs, and the work
+        \\goes on without it. Keep the answer under "Decisions" in `DESIGN.md` (`- Tripo: offered`,
+        \\`- Tripo: yes`, `- Tripo: no`), and never offer again what stands there.
+        \\
         \\**Everything you need is in this folder:** a `docs/<NAME>.md` that a file here or a tool
         \\cites is `{s}/<NAME>.md`, the engine's own docs (git-ignored, so name that folder to
         \\search it); never search outside this folder.

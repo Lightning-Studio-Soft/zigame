@@ -1,6 +1,7 @@
 # The editor
 
-The editor has two panes: a chat with your coding agent, and your game running live.
+The editor has two panes: a chat with your coding agent, and your game running live. Everything it can
+do is on one page: [What zigame can do](FEATURES.md).
 
 ```bash
 zigame editor my-game
@@ -12,8 +13,9 @@ you trust it ([why](PRIVACY.md#trusting-a-project)).
 ## The first screen
 
 `zigame` with no project shows the first screen. Its top line, at every window size, is the
-version and **New project**, **Open folder…**, **Examples** and **Documentation** (these docs, for
-your version, in your browser).
+version and **New project**, **Open folder…**, **Examples**,
+[**What zigame can do**](#what-zigame-can-do) and **Documentation** (these docs, for your version, in
+your browser).
 
 - **Open folder…** asks your system's folder picker. A project opens. A folder inside a project
   offers to open that project, an empty folder offers to make a new project in it, and any other
@@ -37,6 +39,71 @@ your version, in your browser).
 A row that is removed or filtered out eases away, the rows below slide up, and the folded group
 and each page ease open; under **Reduced motion** (see "Motion") each change shows on one frame.
 
+## The tour
+
+The first time a project is open, six bubbles show the window in under a minute: where to say what you
+want (the caret is there, so you can type at once), how to talk about a thing in the picture, Play, how
+to take back a step, and your agent; the last leads to
+[everything zigame can do](#what-zigame-can-do). `Enter` or `→` goes on, `←` goes back and `Esc`
+closes. It comes once; `/tour` shows it again.
+
+With no agent on the computer, the steps about it say that one comes first and point to the card in
+the chat that installs one; they also say when yours has to be signed in to or started again. What you
+have typed by then stays in the chat box. A card that waits for your answer is never covered, and in a
+project you have not trusted yet the tour begins once you have answered the card about it.
+
+There is more of it, about what zigame can do:
+
+| Command | What it shows |
+| --- | --- |
+| `/tour making` | models from Blender and from your pictures, kits, sounds and music, art styles |
+| `/tour playing` | slow motion, a video, tests the agent plays, keys and controllers, online matches |
+| `/tour agent` | attachments, several agents at once, what it may do unasked, going back |
+| `/tour sharing` | a download, a page in the browser, signing |
+| `/tour split screen` | the one feature your words mean |
+
+A step opens the real sheet or settings page and points at the control it is about. **Nothing starts
+by itself:** a button may put words in the chat box, which you send, or leave you on the page where an
+account is connected. When it ends, or you close it in the middle, the sheet that was up before comes
+back with what you had typed there, and everything else is as it was. Open or close a sheet yourself,
+and the tour steps aside.
+
+While the game plays, a menu is open or an action waits for its new key, the keys are theirs. A press
+on the bubble gives them back to the tour.
+
+Undo and the history need Git, a free program ([git-scm.com](https://git-scm.com)). In a project that
+has no history yet, the steps about them say what is missing.
+
+## What zigame can do
+
+`/features` lists everything zigame can do, by area, with a search (`/features music` starts one).
+Press a feature to read how it is done and what it needs, and whether that is there on this computer.
+Then:
+
+- **Show me** points at it in the real window, as the tour does, and brings the list back.
+- **Try it** puts a sentence for it in the chat box. You send it.
+- **Open** goes to its sheet or settings page, and **Connect** to the field for its key.
+
+**Show me around**, over a page of the list, shows a few things of that page in the window.
+
+What the newest version brought has an entry of its own at the top. After an update, a card in the
+chat says so once.
+
+**The agent can point there too.** A link in its answer, such as *Connect Tripo*, opens the place it
+speaks of, with the control marked. It opens nothing else. **Show me** under an answer of `/help` does
+the same.
+
+**Tips.** Now and then one line over the chat box says what zigame could do about the thing you are
+doing: that Tripo makes a model from a picture, when you ask for a model and have not connected it;
+that you can make a video, once the game's tests pass. Each comes once, never while the agent works or
+a card waits for your answer, and one at most from when you open a project until you close it. If your
+message goes out before you could read it, it waits for the answer and comes back. Settings →
+Appearance → **Tips** turns them off, in every window.
+
+The **help button** at the right end of the status strip opens a short menu: this list, the tour, the
+shortcuts (`F1`), these docs, and the page where you report a problem. The last two open in your
+browser.
+
 ## The chat
 
 Type what you want. Your own Claude Code, Codex or Gemini CLI does the work. The agent changes the
@@ -53,6 +120,11 @@ project's files, plays the game, looks at screenshots and runs the tests through
   allow* remembers your answer on this computer, and Settings → Permissions lists them.
 - **`/`** opens every command zigame has, so a small change doesn't need the agent: `/place`, `/undo`,
   `/test`, `/publish`.
+- **`/help` and a few words** look something up without the agent: `/help trailer`, `/help photo to 3d`.
+  The answer says where to click, what it needs, and whether this computer has that (git, Blender, a
+  Tripo key, a certificate). Something is wrong? `/help it does not work` says how to find out, and what
+  to do when it is zigame itself. `/help` alone lists the commands. The agent answers such questions too,
+  from the same list.
 - **`@`** mentions a file, an entity or a copy of the project.
 - **The paperclip** opens your system's file picker; the files you pick go into your message as paths.
   On Linux it needs the desktop portal (`xdg-desktop-portal`) or `zenity`.
@@ -65,7 +137,8 @@ project's files, plays the game, looks at screenshots and runs the tests through
   empties the chat.
 - **While the agent works**, a thin bar moves over the message box and one line at the end of the chat
   says what it is doing and for how long: *Thinking…*, *Writing…*, *Running run_tests…* or *Waiting
-  for your answer*. Both go away when the turn ends.
+  for your answer*. Both go away when the turn ends. The Stop button in the message box, or `Esc` there,
+  ends it early.
 - **The chat moves, it never jumps.** New messages fade in, a reply appears a few words at a time
   (a whole reply within half a second), the chat glides to its end, and an answered card shrinks to
   its one line. Under reduced motion everything stops at its end at once and the bar stands still.
@@ -75,6 +148,9 @@ project's files, plays the game, looks at screenshots and runs the tests through
   drag the panes. A chat opens at its end, its question's buttons in view, wherever the keyboard is.
   While you hold the scroll bar, only your hand moves the chat. Go back to the end, press `End` or
   click *New messages*, and it follows again.
+  A long answer that comes at once, from `/help` and a few words or another `/` command, opens at its
+  beginning, what you asked over it, and waits there for you to read on. `/events` and `/replays` open
+  at their end, where the newest is.
 - **Many calls to one tool in a row are one card**, such as *set_component ×452 · 140 entities*: its
   status is the worst of the calls, and it shows a working sign while the newest one runs. Click
   it to see every call. The calls that play the game and look at it (`step`, `screenshot` and the like)
@@ -106,6 +182,21 @@ A change of agent, model or reasoning applies from the next turn, on the same co
 saved for the project in `.zigame/agent.json`, and `zigame agent-model` sets it from a terminal
 ([commands](COMMANDS.md)).
 
+Each agent works on an account of your own with its maker, who sets the price:
+
+| The agent | What it needs |
+| --- | --- |
+| Claude Code | A paid Claude plan, or an Anthropic API key. |
+| Codex | A ChatGPT account, a free one too, with small limits; or an OpenAI API key. |
+| Gemini CLI | A paid Gemini API key, or your company's Gemini Code Assist licence. Google closed it to personal accounts in June 2026. |
+
+Claude Code and Codex sign in from the card the chat shows, or with `/login`. Gemini CLI signs in
+outside the editor: run `gemini` once in a terminal, or put `GEMINI_API_KEY=<your key>` in the file
+`.gemini/.env` in your home folder. Then click *Check again*.
+
+Any other agent that speaks MCP, Google's Antigravity CLI for one, is not in the chat; it can work
+on a project through `zigame mcp <project>`.
+
 ## The preview
 
 Click something in the picture to select it. Double-click to open its fields in the drawer.
@@ -118,7 +209,7 @@ Click something in the picture to select it. Double-click to open its fields in 
 | `Alt` + drag, middle-drag, wheel | orbit, pan, zoom |
 | `F`, `Home` | frame the selection, the whole scene |
 | `Ctrl+1…9`, `Ctrl+Shift+1…9` | go to a saved camera view, save one |
-| `Ctrl+D`, `Delete` | duplicate, delete |
+| `Ctrl+D`, `Delete` | duplicate, delete (on a Mac either delete key) |
 | `End` | drop the selection onto what is below it |
 | `I` | the drawer: the scene tree and the fields of what is selected |
 
@@ -375,6 +466,7 @@ report is one-sided. What a try compares, and when taking it is refused: docs/PA
 | `/publish` | build, sign and upload |
 | `/upgrade` | try the project on this zigame on a copy, then take it or leave it |
 | `/settings` | preferences, permissions and the project's settings |
+| `/features` | [everything zigame can do](#what-zigame-can-do), and a button that shows it |
 
 A sheet sits on a scrim over the picture: what it covers is blurred under a dim (the picture, or the
 whole lane grid), fading in and out with the sheet. A click there still reaches the picture behind.

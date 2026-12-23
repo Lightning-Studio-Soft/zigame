@@ -116,7 +116,7 @@ test "the setup card offers Claude Code, Codex and Gemini, Gemini last, and call
     try std.testing.expectEqual(@as(usize, 0), occurrences(tree, "ntested"));
 }
 
-test "an installed Gemini's row says how to sign in from a terminal, and has no button that cannot" {
+test "an installed Gemini's row says where its key goes, and has no button that cannot" {
     var harness = try harness_mod.openShared(allocator, 560, 1000);
     defer harness.deinit();
     var fixture = try Fixture.init(&.{.gemini}, .gemini);
@@ -124,7 +124,11 @@ test "an installed Gemini's row says how to sign in from a terminal, and has no 
     fixture.pane.setup_open = true;
     const tree = try dumpText(&harness, &fixture);
     defer allocator.free(tree);
-    try std.testing.expect(std.mem.indexOf(u8, tree, "run `gemini` there once") != null);
+    for ([_][]const u8{ "Needs a paid Gemini API key", "GEMINI_API_KEY=", "run `gemini` once in a terminal" }) |words| {
+        if (std.mem.indexOf(u8, tree, words) != null) continue;
+        std.debug.print("Gemini's row does not say \"{s}\"\n", .{words});
+        return error.KeyNotSaid;
+    }
     // Claude Code and Codex are not installed here, so any Sign in is Gemini's.
     try std.testing.expect(std.mem.indexOf(u8, tree, "\"Sign in\"") == null);
     // The chip after a sign-in error brings the row up, and arms nothing.
@@ -135,7 +139,7 @@ test "an installed Gemini's row says how to sign in from a terminal, and has no 
     try std.testing.expect(std.mem.indexOf(u8, opened, "Confirm sign in") == null);
     // /login says the same words.
     fixture.pane.signInAgain();
-    try std.testing.expect(std.mem.startsWith(u8, lastNote(&fixture), "Gemini CLI signs in from a terminal"));
+    try std.testing.expect(std.mem.startsWith(u8, lastNote(&fixture), "Gemini CLI signs in outside the editor"));
     var lint = try harness.lintUi(&fixture, allocator);
     defer lint.findings.deinit();
     defer lint.dump.deinit();
@@ -285,6 +289,8 @@ test "the setup card says, per CLI, how it asks for approval" {
         // --permission-prompt-tool, Codex through its PermissionRequest hook,
         // Gemini through its host).
         try std.testing.expectEqual(@as(usize, 3), occurrences(tree, session_mod.approvals_via_card_sentence));
+        // Whoever reads this has no agent yet, so no line takes "CLI" for known: it stands in a name only.
+        try std.testing.expectEqual(occurrences(tree, "Gemini CLI"), occurrences(tree, "CLI"));
         var lint = try harness.lintUi(&fixture, allocator);
         defer lint.findings.deinit();
         defer lint.dump.deinit();

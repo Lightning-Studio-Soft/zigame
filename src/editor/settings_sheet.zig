@@ -75,6 +75,9 @@ pub const sheet_width: f32 = 800;
 pub const sheet_height: f32 = 640;
 /// A sheet narrower than this has the list as icons alone.
 const rail_below: f32 = 620;
+/// A sheet with less room than this inside has the words about a page at the top
+/// of what scrolls: over it they would leave the page a line or two.
+const words_scroll_below: f32 = 240;
 
 /// What the sheet asked the pane to do.
 pub const Outcome = union(enum) {
@@ -457,6 +460,8 @@ pub const SettingsSheet = struct {
                 self.nav.drawField();
                 used += settings_nav.fieldHeight();
             }
+        } else if (inner.h < words_scroll_below) {
+            rows.leadWith(self.page.about());
         } else {
             const about = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
             // Last frame's words: what this frame lays the page out under.

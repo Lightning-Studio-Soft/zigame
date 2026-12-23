@@ -603,6 +603,10 @@ pub const Session = struct {
     /// What the engine knows about itself, indexed at the first `how_to`
     /// (`how_to_ops.zig`).
     knowhow: ?*knowhow.Engine = null,
+    /// **What this session's agent writes is read in the editor's chat**, where a
+    /// link can open a place (`features.show_link`), so `how_to` gives one. Off
+    /// everywhere else: a terminal has no such place.
+    links_open: bool = false,
     /// **What `run_lua` changed in the scene since the last checkpoint** —
     /// the lines that checkpoint's message body carries, so the commit that
     /// holds a chunk's change names it (`run_lua_ops.Notes`, D24 as amended).

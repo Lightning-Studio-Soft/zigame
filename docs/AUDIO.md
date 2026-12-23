@@ -935,8 +935,9 @@ project in `mcp/agent_recipes_tool_tests.zig`.
   nothing under `assets/`; `check`'s three rules; `list_assets` and `remove_asset`.
 - `mcp/sound_design_tools_tests.zig` — the tools' answers, and a `Music` on a made track heard
   on the music bus with its `"music": true` row.
-- `editor/sound_sheet_tests.zig` — the sliders' mapping, the requests, and `/sounds` through
-  both panes with a real mouse at 1.0 and 1.75 with no lint findings.
+- `editor/sound_sheet_tests.zig` — the sliders' mapping, the requests, `/sounds` through both
+  panes with a real mouse at 1.0 and 1.75 with no lint findings, and the smallest window: the
+  list has room and both buttons are whole.
 
 ## The layout check
 

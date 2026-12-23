@@ -146,6 +146,7 @@ pub const ProjectRuntime = struct {
 
         const session = try Session.openWith(allocator, options.io, options.project_dir, session_options);
         errdefer session.deinit();
+        session.links_open = true;
         // **The trust card** (`trust_card.zig`), before anything of the
         // project's own runs: a folder this person trusted, listing what it
         // listed then, is trusted now (its native code builds here, before

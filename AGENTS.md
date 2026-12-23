@@ -83,6 +83,7 @@ measuring). `.claude/rules/zig-conventions.md` loads for any `.zig` file. Skills
 - the layout, tick order, ECS and registry, toolchain, the six repos: docs/ARCHITECTURE.md
 - any build step or `zigame` subcommand: docs/COMMANDS.md
 - judging or building a game: docs/GAME_QUALITY.md; using the editor: docs/EDITOR.md
+- what zigame can do, one row a feature (`how_to`, `/help`, docs/FEATURES.md): `src/project/features.zig`
 - project files, scenes, prefabs, hot reload, checkpoints, saves, packages, the agent guide: docs/PROJECT_FORMAT.md
 - rollback, versions, forks: docs/HISTORY.md
 - Lua, the console, `run_lua`: docs/SCRIPTING.md

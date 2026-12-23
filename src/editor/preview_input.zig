@@ -550,6 +550,8 @@ pub fn escapeStack(self: *PreviewPane, event_num: u16) bool {
         self.show_snapshots = false;
     } else if (self.show_debug_menu) {
         self.show_debug_menu = false;
+    } else if (self.show_help_menu) {
+        self.show_help_menu = false;
     } else if (self.scene.session.watching != null) {
         self.stopPlay();
     } else if (self.recording_notice.open) {
@@ -678,7 +680,7 @@ fn noteGameFocus(self: *PreviewPane, viewport: dvui.Rect.Physical) void {
 
 /// The game has the keyboard: it plays, the person turned to it last
 /// (`noteGameFocus`), and no text field is taking text.
-fn gameHasKeys(self: *const PreviewPane, ctx: *const Context) bool {
+pub fn gameHasKeys(self: *const PreviewPane, ctx: *const Context) bool {
     return self.scene.session.play_state == .playing and self.game_focused and !ctx.text_input_active;
 }
 

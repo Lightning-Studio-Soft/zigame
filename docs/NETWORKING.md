@@ -781,8 +781,8 @@ may only come down.
 
 | Door | What |
 | --- | --- |
-| `zigame net host <dir> [--port N] [--ws-port N] [--model lockstep\|rollback\|state_sync] [--players N] [--delay N] [--headless] [--seconds N]` | host a match on this machine: binds UDP `--port` (4242; 0 for any free one, the address is printed) and, with `--ws-port`, takes WebSocket joiners there too (a browser page; [below](#the-browser-transport)), the window (or `--headless`) waits until `--players` (2) have joined, then the game runs. The person's command: it opens a socket (docs/PRIVACY.md) |
-| `zigame net join <dir> <host:port\|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]` | join one — the same project; it plays the host's model, which the welcome names (`--model` names one, and a host on another refuses the join, ["Sessions"](#sessions)); in lockstep the host's `--delay` is the match's (a joiner's is not used); `--bot` presses a seeded random walk instead of the keys ("A dedicated server") |
+| `zigame net host <dir> [--port N] [--ws-port N] [--model lockstep\|rollback\|state_sync] [--players N] [--delay N] [--headless] [--seconds N]` | host a match on this machine: binds UDP `--port` (4242; 0 for any free one), prints what the others type to join (this machine's own address and the port) and, with `--ws-port`, takes WebSocket joiners there too (a browser page; [below](#the-browser-transport)), the window (or `--headless`) waits until `--players` (2) have joined, then the game runs. The person's command: it opens a socket (docs/PRIVACY.md) |
+| `zigame net join <dir> <host:port\|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]` | join one, by the host's address and its port (one without a port is refused) — the same project; it plays the host's model, which the welcome names (`--model` names one, and a host on another refuses the join, ["Sessions"](#sessions)); in lockstep the host's `--delay` is the match's (a joiner's is not used); `--bot` presses a seeded random walk instead of the keys ("A dedicated server") |
 | `zigame serve <dir> [--port N] [--bind ADDR] [--max-players N] [--seconds N]` | a dedicated server: state sync with no player of its own, headless, up to 16 joiners who come and go ("A dedicated server", below). The person's command: it opens a socket |
 | `net_status` (tool), `/net_status` | the live match: role, model (empty on a joiner until the host's welcome names it), address (and `ws_address`, the `ws://` address a page joins, on a host with `--ws-port`; empty otherwise), players with their round trips and `transport` (`udp`, `ws`, or `sim` in the harness), the tick, the delay, rollbacks / re-simulated ticks or stalls, bytes each way, a desync tick, and the last thing that happened; in state sync a client's corrections (max, mean cm) and interpolation delay and the snapshots sent or received; `NotSupported` with none |
 | the **network pill** in the preview's status strip (tag `net-pill`) | `net: 2/2 · 306 ms · 12 rb` while a match is live on the editor's session (`waiting 1/2` before it starts, red once a peer left); a state-sync client shows its largest correction (`· 2.1 cm`), the host its clients' late inputs (`· 0 late`) |
@@ -1054,7 +1054,7 @@ connected; players join late and leave whenever they like.
 
 It is the person's command. It binds UDP `--port` (4242; 0 for any free one) on `--bind`
 (every interface, `0.0.0.0`, unless told otherwise; the tests and the soak bind `127.0.0.1`)
-and prints what to type to join (`zigame net join <dir> <address>`, no model: a joiner plays the
+and prints what to type to join (`zigame net join <dir> <address>:<port>`, no model: a joiner plays the
 server's; bound to
 every interface it says so and leaves this machine's address to the person). Like
 hosting, it is never an MCP tool; `net_status` reads it.
@@ -1103,7 +1103,7 @@ stops.
   tick time: `tick_p50_us` and `tick_p99_us` over its last 3,600 ticks (a minute) and
   `tick_max_us`, the longest since it started. `zigame serve` prints the same as a line every
   ten seconds, and once at the end (`server done: …`).
-- **Bots.** `zigame net join <dir> <address> --headless --bot [--seed N]`
+- **Bots.** `zigame net join <dir> <address>:<port> --headless --bot [--seed N]`
   joins as a player whose hands are a seeded random walk over the input map (`net/bot.zig`),
   over UDP (`<address>` is `ip:port`) or WebSocket (`ws://ip:port`, a server with `--ws-port`).
   It is the same walk `net simulate`'s peers press, and the same seed presses the same

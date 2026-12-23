@@ -145,6 +145,7 @@ pub const Setting = enum {
     high_contrast,
     reduced_transparency,
     reduced_motion,
+    tips,
 
     compact_at,
     sign_in_again,
@@ -239,6 +240,7 @@ const table: std.EnumArray(Setting, Info) = .init(.{
     .high_contrast = .{ .page = .appearance, .name = "High contrast", .help = "Every label and focus ring at WCAG AA.", .also = "theme accessibility colors colours" },
     .reduced_transparency = .{ .page = .appearance, .name = "Reduced transparency", .help = "Turns the frosted blur off. Same tint, same hairline.", .also = "glass opaque accessibility" },
     .reduced_motion = .{ .page = .appearance, .name = "Reduced motion", .help = "Sheets, menus and pages appear at once, without easing in or out.", .also = "animation accessibility" },
+    .tips = .{ .page = .appearance, .name = "Tips", .help = "Now and then, a line about something zigame can do. Each comes once.", .also = "offers hints suggestions" },
 
     .compact_at = .{ .page = .agent, .name = "Compact the conversation at", .help = "Tokens. Earlier keeps each turn smaller and cheaper; Auto leaves it to the CLI.", .also = "context window cost claude codex" },
     .sign_in_again = .{ .page = .agent, .name = "Sign in again", .help = "For when you are signed out, or on another account.", .also = "account login log in claude codex" },

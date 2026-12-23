@@ -10,6 +10,8 @@
 //!   play tests' of docs/TESTING.md (`knowhow_lua_tests.zig` walks the real
 //!   `zigame` table and fails on a function with no row);
 //! - recipes: `agent_recipes.all`; templates: `templates.all`;
+//! - what zigame can do and what people ask about it: `features.all`,
+//!   `facts.all`, a list of their own (`about`);
 //! - everything else a doc says: each paragraph, list item and table row of the
 //!   docs a project holds (`engine_docs.shipped`), under its heading, with the
 //!   lines it has in the project's copy.
@@ -21,6 +23,9 @@ const recipes = @import("../project/agent_recipes.zig");
 const templates = @import("../project/templates.zig");
 const agent_files = @import("../project/agent_files.zig");
 const engine_docs = @import("../project/engine_docs.zig");
+const features_page = @import("../project/features_page.zig");
+const facts = @import("../project/facts.zig");
+const features = @import("../project/features.zig");
 const moves_format = @import("../fighting/moves_format.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const entry_mod = @import("entry.zig");
@@ -86,8 +91,9 @@ pub fn engine(arena: Allocator) error{OutOfMemory}!Lists {
         });
     }
     for (engine_docs.all) |doc| {
-        // The two references sit beside the folder too, where the guide names them.
-        const folder: engine_docs.Folder = if (std.mem.eql(u8, doc.name, "SCRIPTING.md") or std.mem.eql(u8, doc.name, "TESTING.md")) .parent else .docs;
+        // Its rows are entries of their own (`about`).
+        if (std.mem.eql(u8, doc.path, features_page.shipped_path)) continue;
+        const folder: engine_docs.Folder = if (isBeside(doc.name)) .parent else .docs;
         var out: std.Io.Writer.Allocating = .init(arena);
         engine_docs.writeShipped(&out.writer, doc.bytes, folder) catch return error.OutOfMemory;
         const path = if (folder == .parent) try std.fmt.allocPrint(arena, ".zigame/{s}", .{doc.name}) else doc.path;
@@ -97,6 +103,64 @@ pub fn engine(arena: Allocator) error{OutOfMemory}!Lists {
     moves_format.write(&moves.writer) catch return error.OutOfMemory;
     try readDoc(arena, &lists, moves_format.dir_path ++ "/moves.md", moves.written());
     return lists;
+}
+
+/// What zigame can do (`project/features.zig`) and what else people ask about it
+/// (`project/facts.zig`): entries of a list of their own, so a question about
+/// zigame is weighed among these and one about a name of the API among the
+/// engine's.
+pub fn about(arena: Allocator) error{OutOfMemory}![]const Entry {
+    var entries: std.ArrayList(Entry) = .empty;
+    for (features.all) |*feature| {
+        var rest: std.ArrayList(u8) = .empty;
+        try rest.print(arena, "{s} {s} {s}", .{ feature.how, feature.ask, feature.area.title() });
+        for (feature.needs) |need| {
+            // Every third row needs an agent: its name would tell none from another.
+            if (need != .agent) try rest.print(arena, " {s}", .{need.title()});
+        }
+        try entries.append(arena, .{
+            .kind = .feature,
+            .names = try one(arena, feature.name),
+            .text = feature.what,
+            .fields = feature.also,
+            .also = rest.items,
+            .path = try docPath(arena, feature.doc.file),
+            .section = feature.doc.heading,
+            .source = .{ .feature = feature },
+        });
+    }
+    for (facts.all) |*fact| try entries.append(arena, .{
+        .kind = .fact,
+        .names = try one(arena, fact.name),
+        .text = fact.found_by orelse try withoutAddresses(arena, fact.answer),
+        .fields = fact.also,
+        .path = if (fact.doc) |doc| try docPath(arena, doc.file) else "",
+        .section = if (fact.doc) |doc| doc.heading else "",
+        .source = .{ .fact = fact },
+    });
+    return entries.items;
+}
+
+/// `text` without the web addresses in it, whose words are nobody's question:
+/// `github.com/Lightning-Studio-Soft` is not about lightning.
+fn withoutAddresses(arena: Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var parts = std.mem.splitScalar(u8, text, ' ');
+    while (parts.next()) |part| {
+        if (!std.mem.startsWith(u8, part, "https://")) try out.print(arena, "{s} ", .{part});
+    }
+    return out.items;
+}
+
+/// Where a project holds the doc `name`.
+fn docPath(arena: Allocator, name: []const u8) error{OutOfMemory}![]const u8 {
+    const folder = if (isBeside(name)) ".zigame" else engine_docs.dir_path;
+    return std.fmt.allocPrint(arena, "{s}/{s}", .{ folder, name });
+}
+
+/// The two references that sit beside the folder too, where the guide names them.
+fn isBeside(name: []const u8) bool {
+    return std.mem.eql(u8, name, "SCRIPTING.md") or std.mem.eql(u8, name, "TESTING.md");
 }
 
 fn one(arena: Allocator, name: []const u8) error{OutOfMemory}![]const []const u8 {

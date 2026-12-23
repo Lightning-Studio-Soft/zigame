@@ -102,6 +102,23 @@ test "the instructions file names the project and the three verification habits"
     try expect(std.mem.indexOf(u8, text, "Undo") != null);
 }
 
+test "the instructions send every question to how_to first, about zigame itself too, and answer a person in plain words" {
+    // Asked "can I sell my game" or "where are the settings", the agent
+    // answered from memory: the line spoke of how a thing is built, no more.
+    const text = try agent_session.renderSystemPrompt(testing.allocator, "My Game");
+    defer testing.allocator.free(text);
+    var lines = std.mem.splitSequence(u8, text, "\n- ");
+    const line = while (lines.next()) |each| {
+        if (std.mem.indexOf(u8, each, "`how_to`") != null) break each;
+    } else return error.HowToMissing;
+    for ([_][]const u8{ "what can zigame do", "never from memory", "plain words", "where to click" }) |needle| {
+        if (std.mem.indexOf(u8, line, needle) == null) {
+            std.debug.print("the standing instructions do not say \"{s}\" of how_to: {s}\n", .{ needle, line });
+            return error.QuestionRuleMissing;
+        }
+    }
+}
+
 /// Bytes the standing instructions may take: they ride EVERY turn, a "make it
 /// blue" as much as "make me a game", so growth is a cost every turn pays.
 const system_prompt_budget_bytes: usize = 3 * 1024;
@@ -303,6 +320,8 @@ test "isAuthError recognises the CLI's sign-in failures and nothing else" {
     // chips offered "Fix the error" (a paid turn failing the same way) instead
     // of Sign in, because neither "authentication" nor "oauth token" matched.
     try expect(agent_session.isAuthError("Failed to authenticate: OAuth session expired and could not be refreshed"));
+    // The editor's own words for a Gemini CLI that has no key.
+    try expect(agent_session.isAuthError(@import("../agent/gemini.zig").sign_in_text));
     try expect(!agent_session.isAuthError("interrupted"));
     try expect(!agent_session.isAuthError("Reached max turns (12)"));
     try expect(!agent_session.isAuthError(""));

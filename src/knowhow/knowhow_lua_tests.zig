@@ -4,6 +4,7 @@
 const std = @import("std");
 const zlua = @import("zlua");
 const knowhow = @import("knowhow.zig");
+const knowhow_tests = @import("knowhow_tests.zig");
 const games = @import("games.zig");
 const components = @import("../components/mod.zig");
 const schema = @import("../schema/schema.zig");
@@ -59,8 +60,7 @@ const Walk = struct {
 };
 
 test "how_to: every function of zigame.* and of an entity's handle has its row in the reference" {
-    const engine = try knowhow.Engine.create(testing.allocator);
-    defer engine.destroy();
+    const engine = try knowhow_tests.sharedEngine();
     var harness: test_support.Harness = .{};
     try harness.start(.{});
     defer harness.deinit();
@@ -96,8 +96,7 @@ test "how_to: every function of zigame.* and of an entity's handle has its row i
 }
 
 test "how_to: every Lua block of the docs an answer can quote compiles" {
-    const engine = try knowhow.Engine.create(testing.allocator);
-    defer engine.destroy();
+    const engine = try knowhow_tests.sharedEngine();
     const lua = try zlua.Lua.init(testing.allocator);
     defer lua.deinit();
     var blocks: usize = 0;
@@ -116,8 +115,7 @@ test "how_to: every Lua block of the docs an answer can quote compiles" {
 }
 
 test "how_to: every component's example loads" {
-    const engine = try knowhow.Engine.create(testing.allocator);
-    defer engine.destroy();
+    const engine = try knowhow_tests.sharedEngine();
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

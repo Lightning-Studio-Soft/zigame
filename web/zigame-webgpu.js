@@ -187,7 +187,7 @@ function checkFlagBits() {
  */
 export async function acquireGpu({ powerPreference = "high-performance", requiredLimits, requiredFeatures } = {}) {
   if (typeof navigator === "undefined" || !navigator.gpu) {
-    throw new Error("This browser has no WebGPU (navigator.gpu is missing): use a current Chrome, Edge or Firefox, or enable WebGPU.");
+    throw new Error("This browser has no WebGPU (navigator.gpu is missing): use a current Chrome, Edge or Firefox, or Safari 26 or later, or enable WebGPU.");
   }
   const adapter = await navigator.gpu.requestAdapter({ powerPreference });
   if (!adapter) throw new Error("WebGPU is present but offered no adapter (a blocklisted GPU or driver?).");

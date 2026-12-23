@@ -543,6 +543,22 @@ test "the text the publish sheet shows names what players click, and no price" {
     }
 }
 
+test "the text on Windows says what a new version starts from, and what Smart App Control refuses" {
+    // Somebody pays for a certificate on these words.
+    for ([_][]const u8{
+        "every new version starts again from nothing",
+        "no kind of certificate skips that wait",
+        "Where Smart App Control is on",
+        "refused outright, with no Run anyway",
+        "one with a valid signature runs",
+    }) |words| {
+        if (std.mem.indexOf(u8, signing.reality.windows.body, words) == null) {
+            std.debug.print("the text does not say \"{s}\"\n", .{words});
+            return error.NotSaid;
+        }
+    }
+}
+
 test "signtool is found where the person put it, on PATH, or in the newest Windows SDK" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

@@ -3,7 +3,8 @@
 //!
 //! With the fake Tripo and the fake Blender: a character job runs from the
 //! sheet to an imported GLB — generate, poll, download (Tripo sends a quad
-//! model as FBX), clean, import — and the refusals on the way.
+//! model as FBX), clean, import — and the refusals on the way. Without the
+//! clean-up the same FBX comes in too: `tripo_fbx_tests.zig`, where its reader is.
 //!
 //! With a REAL Blender (skipped when none is found, like the art tests): a
 //! quad FBX at the wrong place and in centimetres comes out a GLB in metres
@@ -188,16 +189,14 @@ test "tripo character job from the sheet to an imported GLB: the FBX Tripo sends
         polled.deinit();
     }
 
-    // The download is FBX: the next step is the clean-up, and import refuses
-    // it until then, saying so.
+    // The download is FBX: import takes it, and the clean-up is offered for a
+    // computer that has Blender.
     var got = try scratch.ops().tripoDownload(allocator, .{ .job = "hero" });
     defer got.deinit();
     try expectEqualStrings("", got.refused);
     try expectEqualStrings("art/tripo/hero/hero.fbx", got.files[0]);
-    try expect(contains(got.next, "tripo_clean"));
-    var early = try scratch.ops().tripoImport(allocator, .{ .job = "hero" });
-    defer early.deinit();
-    try expect(contains(early.refused, "tripo_clean"));
+    try expect(contains(got.next, "tripo_clean job=hero"));
+    try expect(contains(got.next, "if Blender is on this machine"));
 
     // The clean-up: Blender (the fake copies its cube to `--out`) writes the
     // GLB, which the engine reads back.

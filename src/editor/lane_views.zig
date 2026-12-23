@@ -591,6 +591,11 @@ pub const LaneViews = struct {
         self.mode = .{ .compare = view };
     }
 
+    /// A menu of a view's bar, or its list of speeds, is open.
+    pub fn menuOpen(self: *const LaneViews) bool {
+        return self.play_menu_open or self.menu_view != null;
+    }
+
     /// `Esc`: the open list, then the open menu, then the grid back. True when
     /// it took the key.
     pub fn escape(self: *LaneViews) bool {

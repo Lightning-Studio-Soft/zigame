@@ -1952,8 +1952,14 @@ was added and is **0 at 1.0, 1.75 and 2.0** now.
 **So is the first-launch tour** (`--pane tour`, 2026-09-26): the shell drawn exactly as for
 `--pane shell` with the tour started on its first step, and the dump is the bubble's own
 subtree (`tour.zig`), so `tour@1.00` and `tour@1.75` are in the ratchet and have fixtures
-like every pane. Its other three steps are measured by `editor/tour_pane_tests.zig`, which
-also holds each bubble against the widget it points at.
+like every pane. **Every other step is measured by `editor/tour_pane_tests.zig`**, from the rows of
+`tour_steps.zig`: in a 1280 x 720 window and in the smallest one, at 1.0 and 1.75, the control it
+names is on screen with enough of it to press or to read, the bubble is in the window and off that
+control, and it lints clean. A new step is one row, measured as soon as it is written. The sheet
+`/features`, in the smallest window with every row open (`features_sheet_tests.zig`), the help menu
+(`help_menu_tests.zig`), each offer over the chat box (`tip_line_tests.zig`) and "New in 1.1"
+(`whats_new_tests.zig`) are measured the same way. `ZIGAME_TOUR_SHOTS=<folder>` writes all of them as
+pictures.
 
 **And so are the lane views** (`--pane views`, 2026-12-10): the preview with three pretend
 lanes (`lane_views_demo.uiDumpViews`: one at work, one done, one waiting for the person),
@@ -2230,7 +2236,9 @@ that each row starts below the one before it.
 
 `settings_pages_tests.zig` lints every page of Settings and its search, in a usual and a small window
 at 1.0 and 1.75, with no words cut off, and leaves a picture of each in
-`.zig-cache/ui-review/settings/`.
+`.zig-cache/ui-review/settings/`. In the smallest window it holds that every page keeps room for a
+setting and that no word is broken inside (`ui_lint.wordsBroken`). Opened at any setting, as the
+search and the tour open it, a page shows that one from its first line, as much as there is room for.
 
 ### The blur under a sheet
 

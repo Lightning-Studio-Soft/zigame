@@ -1,7 +1,8 @@
 //! **What a player downloads holds no editor.** The browser module is the whole
 //! engine, the ops layer included, so a file an op would write into a project
 //! (a template's models, the art pipeline's Python, the docs) lands in every
-//! page's download unless its declaration leaves it out of a wasm build.
+//! page's download unless its declaration leaves it out of a wasm build. So does
+//! what zigame answers about itself: nobody asks a game in a page.
 //! Run in both builds: the browser's list is empty, the native one is not.
 const std = @import("std");
 const builtin = @import("builtin");
@@ -9,6 +10,8 @@ const agent_files = @import("../project/agent_files.zig");
 const compiler = @import("../native/compiler.zig");
 const editor_icon = @import("../package/editor_icon.zig");
 const engine_docs = @import("../project/engine_docs.zig");
+const facts = @import("../project/facts.zig");
+const features = @import("../project/features.zig");
 const notices = @import("../package/notices.zig");
 const scripts = @import("../blender/scripts.zig");
 const templates = @import("../project/templates.zig");
@@ -34,6 +37,27 @@ fn filesBytes(files: []const templates.File) usize {
     var total: usize = 0;
     for (files) |file| total += file.contents.len;
     return total;
+}
+
+/// The bytes of every answer about zigame itself, with the words it is found by.
+fn answerBytes() usize {
+    var total: usize = 0;
+    for ([_][]const features.Feature{ features.all, features.documented }) |list| {
+        for (list) |*row| total += row.name.len + row.what.len + row.how.len + row.ask.len + row.also.len;
+    }
+    for ([_][]const facts.Fact{ facts.all, facts.documented }) |list| {
+        for (list) |*row| total += row.name.len + row.answer.len + row.also.len;
+    }
+    return total;
+}
+
+test "a browser build carries no answer about zigame itself" {
+    const bytes = answerBytes();
+    if (builtin.cpu.arch.isWasm()) {
+        try std.testing.expectEqual(@as(usize, 0), bytes);
+    } else {
+        try std.testing.expect(bytes > 50_000);
+    }
 }
 
 test "a browser build carries none of the files only the editor uses" {
