@@ -247,7 +247,8 @@ test "upgrade play: of what a program prints the end is kept, however much it is
     try expect(std.mem.endsWith(u8, ran.stdout, "\nthe answer\n"));
     try expect(ran.stdout.len >= 16 << 20 and ran.stdout.len <= 33 << 20);
     try expect(ran.stderr.len <= 1 << 20);
-    try expect(arena_state.queryCapacity() < 160 << 20);
+    // What is kept, and the arena's room for half as much again.
+    try expect(arena_state.queryCapacity() < 64 << 20);
 }
 
 test "upgrade play: a program that is told to stop ends at once, and so does one whose time is up" {

@@ -183,7 +183,7 @@ test "engine versions: a project another version runs says so, and is not offere
     try testing.writeProgram(try engine_store.programPath(arena, fixture.dir, "1.0.0", try testing.entryFor(arena, "1.0.0", own), testing.target), own);
     out.clearRetainingCapacity();
     try engine_versions_ops.writeReport(&out.writer, try engine_versions_ops.report(arena, &store, "1.2.0", .{ .root = fixture.sandbox.path(), .engine = "1.0.0" }));
-    try expectSays(out.written(), "until 1.0.1 is here, the 1.0.0 on this machine opens it if this PC can start it");
+    try expectSays(out.written(), "until 1.0.1 is here, the 1.0.0 on this machine opens it if this computer can start it");
 }
 
 test "engine versions: where another version runs the project's own, the agent's fetch and keep name the one they bring, and say why" {

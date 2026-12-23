@@ -2,6 +2,7 @@
 //! believed, what is fetched and when, and what a damaged file does. Every
 //! store is in a temp folder, every key and release is made up.
 const std = @import("std");
+const builtin = @import("builtin");
 const runtimes = @import("runtimes.zig");
 const store_mod = @import("engine_store.zig");
 const list_mod = @import("engine_store_list.zig");
@@ -46,8 +47,8 @@ test "engine store: 1.0.0 is known with no list at all, by the digest this zigam
     for (std.enums.values(runtimes.Target)) |target| {
         const store: store_mod.Store = .{ .allocator = allocator, .io = io, .dir = null, .target = target };
         const release = (try store.release(arena, "1.0.0")).?;
-        // As its own program everywhere but on Linux.
-        try expectEqualStrings(if (target == .linux_x86_64) "1.0.1" else "1.0.0", release.version);
+        // As its own program on Windows alone.
+        try expectEqualStrings(if (target == .windows_x86_64) "1.0.0" else "1.0.1", release.version);
         try expectEqual(store_mod.Release.From.pinned, release.from);
         try expect(release.entry.?.size > 1024 * 1024);
         try expect(try store.locate(arena, null, "1.0.0") == .missing);
@@ -56,7 +57,7 @@ test "engine store: 1.0.0 is known with no list at all, by the digest this zigam
     try expect(try nowhere.locate(arena, null, "1.0.0") == .no_build);
 }
 
-test "engine store: where 1.0.0 does not start on every PC, 1.0.1 runs its projects, and nowhere else" {
+test "engine store: where 1.0.0 does not start on every computer, 1.0.1 runs its projects, and nowhere else" {
     var fixture: Fixture = undefined;
     try fixture.init();
     defer fixture.deinit();
@@ -84,6 +85,31 @@ test "engine store: where 1.0.0 does not start on every PC, 1.0.1 runs its proje
     try expect(try store.release(arena, "1.0.2") == null);
     store.target = .windows_x86_64;
     try expectEqualStrings("1.0.0", (try store.release(arena, "1.0.0")).?.version);
+}
+
+test "engine store: 1.0.0's projects run on 1.0.1 on Linux and on a Mac, and on 1.0.0 itself on Windows" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    // The pins as they are released, and no folder of anybody's.
+    var store: store_mod.Store = .{ .allocator = allocator, .io = io, .dir = null };
+    for ([_]struct { on: runtimes.Target, runs: []const u8 }{
+        .{ .on = .linux_x86_64, .runs = "1.0.1" },
+        .{ .on = .macos_aarch64, .runs = "1.0.1" },
+        .{ .on = .windows_x86_64, .runs = "1.0.0" },
+    }) |case| {
+        store.target = case.on;
+        try expectEqualStrings(case.runs, (try store.release(arena_state.allocator(), "1.0.0")).?.version);
+    }
+}
+
+test "engine store: a Mac is asked for what its CPU has, a name at a time" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    // Every Apple chip a Mac was sold with has the first two, and none the last.
+    const has = try store_mod.cpuOf(arena_state.allocator(), io, &.{ "FEAT_LSE", "FEAT_FP16", "FEAT_NO_SUCH_THING" });
+    try expectEqualStrings("FEAT_LSE FEAT_FP16", has);
+    try expect(store_mod.hasAll(has, &.{"FEAT_FP16"}) and !store_mod.hasAll(has, &.{"FEAT_NO_SUCH_THING"}));
 }
 
 test "engine store: until the one that stands in is here, a copy of the project's own version opens it on a CPU it starts on" {

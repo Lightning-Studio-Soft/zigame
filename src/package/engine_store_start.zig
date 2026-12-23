@@ -155,7 +155,7 @@ pub fn note(here: Here, ours: []const u8, buffer: []u8) ?[]const u8 {
 /// same version.
 pub fn standInNote(arena: Allocator, named: []const u8, runs_on: []const u8) Allocator.Error!?[]const u8 {
     if (std.mem.eql(u8, named, runs_on)) return null;
-    return try std.fmt.allocPrint(arena, "This project names zigame {s}, whose program for this system does not start on every PC. {s} is the same version, built for all of them.", .{ named, runs_on });
+    return try std.fmt.allocPrint(arena, "This project names zigame {s}, whose program for this system does not start on every computer. {s} is the same version, built for all of them.", .{ named, runs_on });
 }
 
 /// Whether another zigame started this process to open a project: the mark
