@@ -1271,10 +1271,8 @@ GPU spent is measured apart, on the GPU's own clock, one time per pass:
   between two of them is not in it. A picture is handed over in parts, the game's screens after the
   scene, and what the processor does before the next part is no work of the GPU's.
 - **On a Mac** a pass's time runs from its first vertex to its last pixel, and an Apple GPU starts
-  a pass's vertices while the one before still shades. So the passes add up to more than the frame,
-  and a small pass behind a big one can read as long as it (on an M5 a HUD of 0.02 ms at best read
-  2.6 ms on average, behind a `main` of 2.8). Go by the frame there, and by `best_ms` for a small
-  pass.
+  a pass's vertices while the one before still shades. The time the two share is the earlier one's,
+  so the passes add up to the frame there too, and a small pass behind a big one reads as small.
 - **`best_ms`** is each pass's cheapest frame. ⚠ **A GPU time is only as good as the clock it
   ran at.** A GPU left idle between frames lowers its clock, and another program's load raises
   it again: on a Radeon 8060S the same frame, the same 19.85 M pixels, read 27.2 ms for one
@@ -1297,8 +1295,10 @@ frame waits for them (`FrameClock.finish` does, for a host that waits for its fr
 frame on its way has query sets of its own, and on Metal they are resolved only once the frame is
 done: sent with the frame, the resolve ran while the last pass was still being drawn and read the
 frame before's end (measured on an M5). Metal also writes no time between two passes, so there the
-HUD's is its first pass's, and `not measured` in a frame where dvui began others. A host that never asks makes no query set. Passes with one name add up
-(`point_shadow` is six faces), and past 64 names the rest are `other`. Not timed yet:
+HUD's is its first pass's, and `not measured` in a frame where dvui began others. Nor does Metal run
+a compute pass that dispatches nothing: that pass has no time, and then the whole frame has none. So
+begin one only when there is something to dispatch. A host that never asks makes no query set. Passes
+with one name add up (`point_shadow` is six faces), and past 64 names the rest are `other`. Not timed yet:
 the standalone window, procedural meshing's compute and the copy to the swapchain
 (`gpu/passes_tests.zig`, `harness/gpu_timings_tests.zig`).
 

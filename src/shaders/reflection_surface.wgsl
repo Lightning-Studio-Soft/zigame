@@ -47,10 +47,9 @@ fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
     let maps = read_maps(in);
     let albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
-    if (in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff) {
-        discard;
-    }
-    if (faded_out(in.fade, in.clip_position.xy)) {
+    // ONE `discard`, as `shade_maps` has it.
+    let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;
+    if (cut_out || faded_out(in.fade, in.clip_position.xy)) {
         discard;
     }
 

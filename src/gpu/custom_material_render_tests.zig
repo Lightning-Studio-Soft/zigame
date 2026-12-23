@@ -44,6 +44,7 @@ const ShaderDir = struct {
         try dir.write("assets/shaders/broken.wgsl", toon_fixtures.broken_wgsl);
         try dir.write("assets/shaders/bound.wgsl", "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(1.0); }\n@group(0) @binding(9) var mine: texture_2d<f32>;\n");
         try dir.write("assets/shaders/lit.wgsl", "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), in.alpha); }\n");
+        try dir.write("assets/shaders/half.wgsl", "fn surface(in: Surface) -> vec4<f32> { if (in.world_position.x < 0.0) { discard; } return vec4<f32>(pbr_lighting(in), in.alpha); }\n");
         try dir.write("assets/shaders/helpers.wgsl", helpers_wgsl);
         const humanoid = try toon_fixtures.humanoidGlb(allocator);
         defer allocator.free(humanoid);
@@ -141,6 +142,36 @@ test "the stripes shader draws its stripes: yellow at a quarter, dark at three q
     try std.testing.expect(dark[0] < 90 and dark[1] < 90 and dark[2] < 90);
     try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
     try reference_picture.expect(.render, "custom_stripes", .{ .pixels = pixels, .width = width, .height = height });
+}
+
+test "what a shader throws away shows what is behind it" {
+    const device = try headless.sharedDevice();
+    var shaders = try ShaderDir.init();
+    defer shaders.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(shaders.root());
+    renderer.setInstance(device.instance);
+    var world = try floorWorld("assets/shaders/half.wgsl");
+    defer world.deinit();
+    const pixels = try render(&renderer, device, &world);
+    defer allocator.free(pixels);
+    var without = World.init(allocator);
+    defer without.deinit();
+    try addSun(&without);
+    const behind = try render(&renderer, device, &without);
+    defer allocator.free(behind);
+    var gone: usize = 0;
+    var kept: usize = 0;
+    for (0..height) |y| for (0..width) |x| {
+        const at = (y * width + x) * 4;
+        const same = std.mem.eql(u8, pixels[at..][0..4], behind[at..][0..4]);
+        if (x < width / 2 - 1) gone += @intFromBool(same) else if (x > width / 2) kept += @intFromBool(!same);
+    };
+    // Every pixel left of the middle, and right of it the floor.
+    try std.testing.expectEqual(@as(usize, height * (width / 2 - 1)), gone);
+    try std.testing.expect(kept > 1000);
+    try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
 }
 
 test "a shader that does not compile draws magenta, fails once, and is not recompiled every frame" {
