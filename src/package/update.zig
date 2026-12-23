@@ -1397,6 +1397,9 @@ pub const max_swap_version_len: usize = 64;
 pub const Swap = struct {
     /// True when a new version is now in place.
     swapped: bool = false,
+    /// True when the marker is gone too: a program that is started now does not
+    /// swap this version in again.
+    settled: bool = false,
     kind: Kind = .single_file,
     /// Files replaced beside the executable (the launch file, `game/`).
     replaced: usize = 0,
@@ -1430,6 +1433,8 @@ pub const Swap = struct {
 /// Order: rename the running executable aside, move the new one in; for a
 /// folder bundle `swapBundle`. Best-effort throughout: a failure logs, leaves
 /// a game that plays, and leaves the marker, so the next start tries again.
+/// Afterwards the process is still the old version's program: the caller starts
+/// the new one (`cli/launched_game.playSwapped`).
 pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8) Swap {
     var parsed = (readPending(allocator, io, exe_dir) catch return .{}) orelse return .{};
     defer parsed.deinit();
@@ -1439,7 +1444,7 @@ pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe
     defer allocator.free(staged);
     Dir.cwd().access(io, staged, .{}) catch {
         log.warn("update {s}: {s} is gone; the marker is dropped", .{ pending.version, staged });
-        clearPending(allocator, io, exe_dir);
+        _ = clearPending(allocator, io, exe_dir);
         return .{};
     };
 
@@ -1451,7 +1456,7 @@ pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe
     verifyStaged(allocator, io, exe_dir, exe_name, staged, kind, pending) catch |err| {
         log.warn("update {s}: the staged build no longer matches the manifest ({s}); it is dropped", .{ pending.version, @errorName(err) });
         if (kind == .bundle) takeBackGame(allocator, io, exe_dir, staged);
-        clearPending(allocator, io, exe_dir);
+        _ = clearPending(allocator, io, exe_dir);
         if (std.fs.path.dirname(staged)) |folder| Dir.cwd().deleteTree(io, folder) catch {};
         return .{};
     };
@@ -1461,7 +1466,7 @@ pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe
         return .{};
     };
 
-    clearPending(allocator, io, exe_dir);
+    const settled = clearPending(allocator, io, exe_dir);
     // The staged copy has been moved into place; what is left of the folder is
     // scaffolding. Failing to delete it costs disk, not correctness.
     if (std.fs.path.dirname(staged)) |folder| Dir.cwd().deleteTree(io, folder) catch {};
@@ -1470,7 +1475,7 @@ pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe
     // valid — the `defer` above already ran `clearPending` but not
     // `parsed.deinit()`, which is still pending and would otherwise free the
     // bytes this slice points to before the caller ever saw them.
-    return Swap.withVersion(.{ .swapped = true, .kind = kind, .replaced = result }, pending.version);
+    return Swap.withVersion(.{ .swapped = true, .settled = settled, .kind = kind, .replaced = result }, pending.version);
 }
 
 /// Re-check the staged file against the marker's `size` and `sha256` before it
@@ -1703,10 +1708,12 @@ fn liesBeside(name: []const u8) bool {
     return false;
 }
 
-fn clearPending(allocator: Allocator, io: std.Io, exe_dir: []const u8) void {
-    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name }) catch return;
+/// Whether there is no marker any more.
+fn clearPending(allocator: Allocator, io: std.Io, exe_dir: []const u8) bool {
+    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name }) catch return false;
     defer allocator.free(path);
-    Dir.cwd().deleteFile(io, path) catch {};
+    Dir.cwd().deleteFile(io, path) catch |err| return err == error.FileNotFound;
+    return true;
 }
 
 /// Delete the `<Name>.old` a previous swap left behind. Called at every start,

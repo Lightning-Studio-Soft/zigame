@@ -663,6 +663,7 @@ test "a folder bundle is unpacked, staged and swapped in whole" {
 
     const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
     try expect(swap.swapped);
+    try expect(swap.settled);
     try expectEqual(update.Kind.bundle, swap.kind);
     try expectEqualStrings(new_executable, try world.read(&.{exe_name}));
     try expectEqualStrings(old_executable, try world.read(&.{exe_name ++ update.old_suffix}));
@@ -740,6 +741,23 @@ test "a start that is stopped in a folder's swap is ended by the next one" {
         try expect(!world.has(&.{ update.dir_name, "1.2.0", "bundle" }));
         try expect(!world.has(&.{ update.dir_name, update.pending_name }));
     }
+}
+
+test "a swap whose marker cannot be deleted says so" {
+    // Elsewhere a folder that may not be written in still lets go of its files.
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    var world = try stagedFolder();
+    defer world.deinit();
+    const path = try world.join(&.{update.dir_name});
+    defer allocator.free(path);
+    var staging = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+    defer staging.close(io);
+    try staging.setPermissions(io, .fromMode(0o555));
+    defer staging.setPermissions(io, .fromMode(0o755)) catch {};
+    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    try expect(swap.swapped);
+    try expect(!swap.settled);
 }
 
 test "a folder's swap is refused while a file of the game is open, and changes nothing" {

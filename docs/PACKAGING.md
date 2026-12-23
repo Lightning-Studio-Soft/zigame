@@ -1345,6 +1345,10 @@ the top as in the bundle: a game built with zigame 1.0 takes the one file beside
 `zigame-launch.json` for its launcher, and refuses an update with more. So the copies players
 already have take the next version too, when it downloads in the three seconds they give it.
 
+Keep to one of the two, the folder or the one file. A copy of the other kind takes the new
+version as well, but a player who had one file finds a folder's parts beside it afterwards,
+and a copy with something else in their place stays at the version it has.
+
 and stamps the bundle's own `zigame-launch.json` with two more fields:
 
 ```json
@@ -1428,14 +1432,16 @@ can fail a launch, and both are silent unless something is worth a log line:
    is open (a second copy that still plays, a virus scanner), and then nothing has changed;
    the launcher; `zigame-launch.json`, which says the version; and what `beside/` holds. The
    old `game/` waits in `.update/` and goes back when the launcher is refused. A start that is
-   stopped anywhere in it leaves the marker, and the next one does the rest. The
-   re-verification matters because `.update/` sat on disk between the two runs: the marker
+   stopped anywhere in it leaves the marker, and the next one does the rest. A game of one
+   file has nothing of its own beside it: when its next version is a folder and something with
+   the name of one of its parts lies there, nothing is replaced and that copy keeps its version.
+   The re-verification matters because `.update/` sat on disk between the two runs: the marker
    records the `size` and `sha256` of *the file that will be renamed over the running
    executable* (the artefact for a single-file build, the launcher inside the folder for a
    bundle), and a mismatch — or a marker too old to carry a `size` at all — drops the
    marker and the staging folder instead of running what is there. Any failure
    (`error.FileBusy` and friends) is logged and changes nothing — the installed game keeps
-   playing exactly as it was, and the next start tries again;
+   playing exactly as it was, and the next start tries again (without downloading it again);
 2. **check** — started on its own thread right beside the window opening, never before it,
    so a slow or unreachable server can never delay a frame: fetch `latest.json` (3 s
    budget) → verify the signature → compare versions (`update.isNewer`: dotted numbers
@@ -1518,10 +1524,12 @@ the freshly downloaded image, another program with it open), the rename is still
 `FileBusy`, and the swap is refused exactly as any other failure is: logged, the installed
 build keeps playing, and the next start tries again.
 
-**On the start that swaps**, the process is still the *old* build's code, and
-`single_file.prepareSelf` opens the executable by path — now the new file — so that one
-run plays the new payload with the old engine. Harmless while both builds share an engine
-version; an update that also moves the engine should relaunch after a swap (not built yet).
+**On the start that swaps**, the process is still the *old* build's code, with the old
+engine. So it starts the new build's program with the arguments it was given, and that one
+plays (`cli/launched_game.playSwapped`): on Linux and macOS the process becomes that program;
+on Windows it waits for it and ends with its exit code. The old one goes on only when that
+program does not start. Up to 1.0.1 it always did, so a copy built with 1.0.0 or 1.0.1 still
+plays the first start after an update with its old engine.
 
 ## Signing and what players see
 
