@@ -8,6 +8,7 @@ const std = @import("std");
 const decode = @import("decode.zig");
 const fixtures = @import("fixtures.zig");
 const import_settings = @import("import_settings.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const allocator = std.testing.allocator;
 
@@ -99,6 +100,26 @@ fn jpegSeed(name: []const u8) []const u8 {
     @panic("no such seed");
 }
 
+test "a picture longer than a texture may be comes halved, worn as a map too" {
+    var disk = MemoryDisk{};
+    defer disk.deinit();
+    const rgba = try allocator.alloc(u8, 16_384 * 8 * 4);
+    defer allocator.free(rgba);
+    @memset(rgba, 200);
+    const wide = try @import("../image/png.zig").encodeRgba(allocator, 16_384, 8, rgba);
+    defer allocator.free(wide);
+    try disk.put("/p/assets/wide.png", wide);
+    var alone = decode.decodeTexture(disk.source(), "assets/wide.png", "/p/assets/wide.png", import_settings.default, .srgb).?;
+    defer alone.deinit(allocator);
+    var worn = decode.decodeMap(disk.source(), "assets/wide.png", "/p/assets/wide.png", import_settings.default, .color).?;
+    defer worn.deinit(allocator);
+    for ([_]*const decode.DecodedTexture{ &alone, &worn }) |one| {
+        try std.testing.expectEqual([2]u32{ 8192, 4 }, [2]u32{ one.chain.width(), one.chain.height() });
+        try std.testing.expectEqual([2]u32{ 16_384, 8 }, one.chain.whole.?);
+        try std.testing.expectEqual(@import("mip_chain.zig").Coding.rgba8, one.chain.coding);
+    }
+}
+
 test "a missing file and a file that is not a PNG both answer null" {
     var disk = MemoryDisk{};
     defer disk.deinit();
@@ -145,6 +166,29 @@ test "a glTF's external buffer comes through the same reader" {
     try std.testing.expectEqual(@as(usize, 1), model.model.primitives.len);
     try std.testing.expectEqual(@as(usize, 2), disk.reads);
     try std.testing.expectEqual(@as(usize, 1), model.model.dependencies.len);
+}
+
+test "a model's outside file is read by the name the loader checked, and none above its folder" {
+    var disk = MemoryDisk{};
+    defer disk.deinit();
+    const positions = [_]f32{ 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+    try disk.put("/p/assets/tri.gltf",
+        \\{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        \\"buffers":[{"byteLength":36,"uri":"%252e%252e/secret.bin"}],
+        \\"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],
+        \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}
+    );
+    // `%252e` is the name `%2e`, no dot: this one is outside the model's folder.
+    const outside = try std.fs.path.join(allocator, &.{ "/p/assets", "../secret.bin" });
+    defer allocator.free(outside);
+    try disk.put(outside, std.mem.asBytes(&positions));
+    try std.testing.expect(decode.decodeModel(disk.source(), "assets/tri.gltf", "/p/assets/tri.gltf", import_settings.default) == null);
+    const inside = try std.fs.path.join(allocator, &.{ "/p/assets", "%2e%2e/secret.bin" });
+    defer allocator.free(inside);
+    try disk.put(inside, std.mem.asBytes(&positions));
+    var model = decode.decodeModel(disk.source(), "assets/tri.gltf", "/p/assets/tri.gltf", import_settings.default).?;
+    model.deinit(allocator);
 }
 
 test "a model's sidecar keys are applied and its embedded image is decoded" {
@@ -202,7 +246,7 @@ test "every allocation a model decode makes can fail without leaking" {
     settings.scale = 2;
 
     const needed = blk: {
-        var counting = std.testing.FailingAllocator.init(allocator, .{});
+        var counting = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
         const source = decode.Source{ .io = std.testing.io, .reader = disk.reader(), .allocator = counting.allocator() };
         var model = decode.decodeModel(source, "assets/cube.glb", "/p/assets/cube.glb", settings).?;
         model.deinit(counting.allocator());
@@ -210,7 +254,7 @@ test "every allocation a model decode makes can fail without leaking" {
     };
     try std.testing.expect(needed > 10);
     for (0..needed) |fail_index| {
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = fail_index });
         const source = decode.Source{ .io = std.testing.io, .reader = disk.reader(), .allocator = failing.allocator() };
         if (decode.decodeModel(source, "assets/cube.glb", "/p/assets/cube.glb", settings)) |loaded| {
             var model = loaded;

@@ -4,6 +4,7 @@
 //! pinned in `texture_tests.zig` (sRGB in linear light, numbers as stored).
 const std = @import("std");
 const mip_chain = @import("mip_chain.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const allocator = std.testing.allocator;
 
@@ -53,7 +54,7 @@ test "the level count follows the larger side" {
 test "out of memory part-way keeps the levels above it, and never leaks" {
     // Count the allocations one whole chain makes...
     const needed = blk: {
-        var counting = std.testing.FailingAllocator.init(allocator, .{});
+        var counting = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
         const rgba = try flatImage(counting.allocator(), 16, 16, .{ 50, 60, 70, 255 });
         var chain = try mip_chain.build(counting.allocator(), rgba, 16, 16, .srgb, true);
         chain.deinit(counting.allocator());
@@ -61,7 +62,7 @@ test "out of memory part-way keeps the levels above it, and never leaks" {
     };
     // ...then fail each one in turn after the image itself.
     for (1..needed) |fail_index| {
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = fail_index });
         const rgba = try flatImage(failing.allocator(), 16, 16, .{ 50, 60, 70, 255 });
         if (mip_chain.build(failing.allocator(), rgba, 16, 16, .srgb, true)) |built| {
             var chain = built;
@@ -131,5 +132,42 @@ test "a colour chain asks the sRGB formula for next to nothing: the curve is a t
     if (asked > 100) {
         std.debug.print("the chain evaluated the curve {d} times\n", .{asked});
         return error.TooManyCurveEvaluations;
+    }
+}
+
+test "a picture longer than a texture may be is halved until it fits, and its own size is kept" {
+    const blue = [4]u8{ 90, 140, 200, 255 };
+    for ([_]struct { size: [2]u32, drawn: [2]u32 }{
+        .{ .size = .{ 20_000, 2 }, .drawn = .{ 5000, 1 } },
+        .{ .size = .{ 1, mip_chain.max_side + 1 }, .drawn = .{ 1, mip_chain.max_side / 2 } },
+        .{ .size = .{ 2 * mip_chain.max_side, 4 }, .drawn = .{ mip_chain.max_side, 2 } },
+        .{ .size = .{ mip_chain.max_side, 1 }, .drawn = .{ mip_chain.max_side, 1 } },
+    }) |case| for ([_]bool{ false, true }) |mips| {
+        const width, const height = case.size;
+        var chain = try mip_chain.build(allocator, try flatImage(allocator, width, height, blue), width, height, .srgb, mips);
+        defer chain.deinit(allocator);
+        try std.testing.expectEqual(case.drawn, [2]u32{ chain.width(), chain.height() });
+        try std.testing.expectEqual(if (mips) mip_chain.levelCount(chain.width(), chain.height()) else 1, chain.built);
+        try std.testing.expectEqualSlices(u8, &blue, chain.levels()[0].rgba[0..4]);
+        if (std.meta.eql(case.size, case.drawn)) {
+            try std.testing.expectEqual(null, chain.whole);
+            try std.testing.expectEqual(null, mip_chain.TooBig.of(width, height));
+        } else {
+            try std.testing.expectEqual(case.size, chain.whole.?);
+            try std.testing.expectEqual(case.drawn, mip_chain.TooBig.of(width, height).?.drawn());
+        }
+    };
+}
+
+test "memory running out while a picture is halved to fit loses none of it" {
+    for (0..4) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = 1 + fail_index });
+        const rgba = try flatImage(failing.allocator(), 4 * mip_chain.max_side, 1, .{ 1, 2, 3, 4 });
+        if (mip_chain.build(failing.allocator(), rgba, 4 * mip_chain.max_side, 1, .linear, false)) |built| {
+            var chain = built;
+            try std.testing.expectEqual(@as(usize, 3), fail_index);
+            chain.deinit(failing.allocator());
+        } else |err| try std.testing.expectEqual(error.OutOfMemory, err);
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
     }
 }

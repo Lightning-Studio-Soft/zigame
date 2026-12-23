@@ -4,6 +4,8 @@ const std = @import("std");
 const save = @import("save.zig");
 const sample = @import("sample.zig");
 const components = @import("../components/mod.zig");
+const serialization = @import("../scene/serialization.zig");
+const field_access = @import("../ecs/field_access.zig");
 const World = @import("../ecs/world.zig").World;
 const ComponentRegistry = @import("../ecs/component_registry.zig").ComponentRegistry;
 const Transform = @import("../math/transform.zig").Transform;
@@ -353,6 +355,64 @@ test "an entity marked inactive stays out of the save entirely" {
     try fixture.world.setComponent(hero, Transform, .{ .position = math.vec3(7, 0.5, 0) });
     _ = try save.read(allocator, &fixture.world, &fixture.registry, text);
     try expectEqual(@as(f32, 7), fixture.world.getComponent(hero, Transform).?.position[0]);
+}
+
+test "a clip that plays backwards, or has for an hour, comes back from a save playing" {
+    for ([_][2]f32{ .{ -12.3, 0 }, .{ 3700.5, 3600 }, .{ 12.5, 12.5 } }) |case| {
+        const time, const wanted = case;
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const walker = try fixture.world.createNamedEntity("Walker");
+        try fixture.world.setComponent(walker, components.Persist, .{});
+        var animator = components.Animator{ .speed = -1, .time = time };
+        animator.setClip("Walk");
+        try fixture.world.setComponent(walker, components.Animator, animator);
+        const text = try save.write(allocator, &fixture.world, &fixture.registry, .{});
+        defer allocator.free(text);
+
+        // A script made the walker, so the game that loads the save has none.
+        fixture.world.destroyEntity(walker);
+        _ = try save.read(allocator, &fixture.world, &fixture.registry, text);
+        const back = fixture.world.entitiesWith(components.Animator);
+        try expectEqual(@as(usize, 1), back.len);
+        const shown = fixture.world.getComponent(back[0], components.Animator).?;
+        try expectEqualStrings("Walk", shown.getClip());
+        try expectEqual(@as(f32, -1), shown.speed);
+        try expectEqual(wanted, shown.time);
+    }
+}
+
+test "a number past its field's range costs a save nothing else of the component" {
+    var pushed: usize = 0;
+    var registry = ComponentRegistry.init(allocator);
+    defer registry.deinit();
+    try components.registerBuiltins(&registry);
+    for (registry.allMetas()) |*meta| {
+        const ranged = for (meta.fields) |*descriptor| {
+            if (descriptor.field_type == .float and descriptor.max < 1e30) break descriptor;
+        } else continue;
+        var world = World.init(allocator);
+        defer world.deinit();
+        const thing = try world.createNamedEntity("Thing");
+        try world.setComponent(thing, components.Persist, .{});
+        const running = try world.ensureComponentByMeta(thing, meta);
+        field_access.writeFloat(running, ranged, ranged.max);
+        const wanted = try serialization.componentToJson(allocator, meta, running);
+        defer allocator.free(wanted);
+        field_access.writeFloat(running, ranged, @abs(ranged.max) * 2 + 1);
+        const text = try save.write(allocator, &world, &registry, .{});
+        defer allocator.free(text);
+
+        world.destroyEntity(thing);
+        _ = try save.read(allocator, &world, &registry, text);
+        var entities = world.entityIterator();
+        const back = world.getComponentByMeta(entities.next().?, meta).?;
+        const got = try serialization.componentToJson(allocator, meta, back);
+        defer allocator.free(got);
+        try expectEqualStrings(wanted, got);
+        pushed += 1;
+    }
+    try expect(pushed > 30);
 }
 
 test "a file that is not a save, and one from a newer engine, are named not guessed" {

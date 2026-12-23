@@ -770,6 +770,10 @@ pub const PreviewPane = struct {
     screen_drag: ?screen_edit.Drag = null,
     game_taps: input_map.HostInput = .{},
     game_input_frame: u64 = std.math.maxInt(u64),
+    /// The mouse's motion no step of the game has had, and how many this frame
+    /// runs.
+    game_look: input_map.Look = .{},
+    game_steps: u32 = 1,
     /// What the keyboard and the controllers hold, borrowed from a test; null
     /// polls the real devices (`sdl_keys.collectHeld`). A person's key is down
     /// for several frames and a harness key event for one, so a test that

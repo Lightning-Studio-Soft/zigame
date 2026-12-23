@@ -15,7 +15,7 @@
 //! a thread parked in `accept`, woken by a connection to itself; every
 //! connection is one task in `tasks`, whose reader and writer race in an
 //! `Io.Select`; `destroy` gives the writers a moment to send what is queued
-//! and their close frames, then cancels whatever is left.
+//! and their close frames, then ends whatever is left itself (`endAll`).
 //!
 //! **A peer cannot hurt the host.** The upgrade has `handshake_ms` to arrive
 //! and `ws_handshake.max_head` bytes; a frame that breaks the protocol, or
@@ -50,7 +50,7 @@ pub const handshake_ms: u64 = 5000;
 /// After a peer closes or breaks the protocol, how long its writer may take
 /// to send the close frame and what was queued before it.
 const linger_ms: u64 = 1000;
-/// How long `destroy` lets the writers flush before it cancels them.
+/// How long `destroy` lets the writers flush before it ends their connections.
 const destroy_flush_ms: u64 = 500;
 /// Received datagrams held before the oldest is dropped.
 const ring_len: usize = 256;
@@ -85,6 +85,9 @@ const Conn = struct {
     finishing: bool = false,
     /// Upgraded: the reader and writer run.
     open: bool = false,
+    /// The transport has ended the connection (`Ws.endAll`): what its timers
+    /// wait on.
+    over: std.Io.Event = .unset,
     /// A full queue was reported for this connection already.
     told_full: bool = false,
 };
@@ -106,8 +109,9 @@ pub const Ws = struct {
     active: std.atomic.Value(u32) = .init(0),
     /// Guards `conns`, the ring and every connection's queue.
     mutex: std.Io.Mutex = .init,
-    /// Connections a datagram can be sent on: a host's once upgraded, a
-    /// joiner's one from the start (its sends wait for the upgrade).
+    /// Every connection there is, from its start, so that `destroy` can end
+    /// each one. A datagram can be sent on a host's once it is upgraded, on a
+    /// joiner's one at any time (it waits for the upgrade).
     conns: std.ArrayList(*Conn) = .empty,
     ring: []Slot,
     ring_head: usize = 0,
@@ -199,8 +203,8 @@ pub const Ws = struct {
     }
 
     /// Stop listening, tell every peer the host is going away (close 1001,
-    /// after whatever was queued for it), and free everything. A writer that
-    /// cannot finish in `destroy_flush_ms` is canceled.
+    /// after whatever was queued for it), and free everything. What is not
+    /// done in `destroy_flush_ms` is ended (`endAll`).
     pub fn destroy(self: *Ws) void {
         self.stopping.store(true, .release);
         if (self.thread) |thread| {
@@ -215,9 +219,26 @@ pub const Ws = struct {
         while (self.openCount() > 0 and waited < destroy_flush_ms) : (waited += 5) {
             std.Io.sleep(self.io, .fromMilliseconds(5), .awake) catch break;
         }
+        self.endAll();
         self.tasks.cancel(self.io);
         if (self.side == .host) self.listener.deinit(self.io);
         self.free();
+    }
+
+    /// **End every connection that is still there, without counting on a
+    /// cancel to reach it.** One can pass by a task that has only just begun
+    /// (`mcp.Server.endAll` says how), and then `destroy` waited for ever for a
+    /// client that had connected and said nothing. So the timers are told, and
+    /// a read or a write ends with its socket.
+    fn endAll(self: *Ws) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (self.conns.items) |conn| {
+            conn.over.set(self.io);
+            // On Windows only a cancel may end a read: the pinned std has no
+            // answer for the status a socket shut down under one gives.
+            if (builtin.os.tag != .windows and conn.connected) conn.stream.shutdown(self.io, .both) catch {};
+        }
     }
 
     pub fn transport(self: *Ws) Transport {
@@ -254,7 +275,7 @@ pub const Ws = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         for (self.conns.items) |conn| {
-            if (!conn.peer.eql(&to.ws)) continue;
+            if (!conn.peer.eql(&to.ws) or (self.side == .host and !conn.open)) continue;
             self.queue(conn, .binary, bytes);
             return;
         }
@@ -386,11 +407,10 @@ pub const Ws = struct {
         };
         conn.* = .{ .stream = stream, .connected = true, .peer = stream.socket.address, .decoder = .init(.server) };
         _ = self.active.fetchAdd(1, .acq_rel);
-        self.tasks.concurrent(self.io, serveHost, .{ self, conn }) catch {
-            _ = self.active.fetchSub(1, .acq_rel);
-            stream.close(self.io);
-            std.heap.page_allocator.destroy(conn);
-        };
+        self.mutex.lockUncancelable(self.io);
+        self.conns.appendAssumeCapacity(conn);
+        self.mutex.unlock(self.io);
+        self.tasks.concurrent(self.io, serveHost, .{ self, conn }) catch self.finish(conn);
     }
 
     /// The end of a connection's task: out of the table, closed, freed.
@@ -416,7 +436,6 @@ pub const Ws = struct {
         if (!self.withDeadline(conn, upgradeAsHost)) return;
         self.mutex.lockUncancelable(self.io);
         conn.open = true;
-        self.conns.appendAssumeCapacity(conn);
         self.mutex.unlock(self.io);
         self.pump(conn);
     }
@@ -443,7 +462,7 @@ pub const Ws = struct {
         var select: std.Io.Select(Step) = .init(self.io, &results);
         defer select.cancelDiscard();
         select.concurrent(.done, step, .{ self, conn }) catch return false;
-        select.concurrent(.timer, sleepMs, .{ self.io, handshake_ms }) catch return false;
+        select.concurrent(.timer, timer, .{ self.io, conn, handshake_ms }) catch return false;
         const first = select.await() catch return false;
         return switch (first) {
             .done => |ok| ok,
@@ -451,8 +470,18 @@ pub const Ws = struct {
         };
     }
 
-    fn sleepMs(io: std.Io, ms: u64) void {
-        std.Io.sleep(io, .fromMilliseconds(@intCast(ms)), .awake) catch {};
+    /// Returns after `ms`, or as soon as the transport ends `conn`.
+    fn timer(io: std.Io, conn: *Conn, ms: u64) void {
+        const clock: std.Io.Clock = .awake;
+        const end = clock.now(io).addDuration(.fromMilliseconds(@intCast(ms)));
+        // A wait may also end for no reason.
+        while (clock.now(io).nanoseconds < end.nanoseconds) {
+            conn.over.waitTimeout(io, .{ .deadline = .{ .raw = end, .clock = clock } }) catch |err| switch (err) {
+                error.Timeout => continue,
+                error.Canceled => return,
+            };
+            return;
+        }
     }
 
     /// Read a joiner's upgrade request and answer it: 101, or a refusal.
@@ -490,8 +519,13 @@ pub const Ws = struct {
 
     /// Connect, send the upgrade request and check the host's answer.
     fn upgradeAsJoiner(self: *Ws, conn: *Conn) bool {
-        conn.stream = conn.peer.connect(self.io, .{ .mode = .stream }) catch return false;
+        const stream = conn.peer.connect(self.io, .{ .mode = .stream }) catch return false;
+        self.mutex.lockUncancelable(self.io);
+        conn.stream = stream;
         conn.connected = true;
+        self.mutex.unlock(self.io);
+        // `endAll` came before there was a socket to end.
+        if (conn.over.isSet()) return false;
         var raw: [16]u8 = undefined;
         self.io.random(&raw);
         var key: [24]u8 = undefined;
@@ -532,7 +566,7 @@ pub const Ws = struct {
         self.mutex.lockUncancelable(self.io);
         self.queueClose(conn, ws_frame.close_normal);
         self.mutex.unlock(self.io);
-        select.concurrent(.linger, sleepMs, .{ self.io, linger_ms }) catch return;
+        select.concurrent(.linger, timer, .{ self.io, conn, linger_ms }) catch return;
         _ = select.await() catch return;
     }
 

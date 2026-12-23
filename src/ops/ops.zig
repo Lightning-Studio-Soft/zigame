@@ -735,8 +735,9 @@ pub const Session = struct {
     started_scene: [reactions_mod.max_scene_path + 1]u8 = @splat(0),
     started_scene_len: usize = 0,
     /// The input-free screens (the HUD) up at the last scene load.
-    overlays_at_load: [ui.stack.max_shown][ui.stack.max_name_len + 1]u8 = @splat(@splat(0)),
-    overlays_at_load_count: usize = 0,
+    overlays_at_load: screen_ops.Names = .{},
+    /// The screens that were up at Play, which Stop puts back.
+    screens_at_play: screen_ops.Names = .{},
 
     // ─── The harness (docs/TESTING.md) ──────────────────────────────────
 
@@ -905,6 +906,9 @@ pub const Session = struct {
     /// Whether `time_scale` counts in a game's own window too (`windowScale`):
     /// `slow_motion_in_window` in `project/behaviour.zig`, set as a run begins.
     window_has_scale: bool = true,
+    /// How the mouse turns the view (`input_map.Look`), for the host that collects it:
+    /// `even_mouse_look` in `project/behaviour.zig`, set as a run begins.
+    even_look: bool = true,
     /// Fixed steps owed to real time, in units of one step: what `advance`
     /// was given and has not simulated yet. Counting steps rather than
     /// seconds keeps 60 frames of 1/60 s at 0.25x exactly 15 steps — an f32
@@ -1625,6 +1629,7 @@ pub const Session = struct {
     // The frame: `tick_ops.zig`.
     pub const tick = tick_ops.tick;
     pub const advance = tick_ops.advance;
+    pub const stepsDue = tick_ops.stepsDue;
     pub const stepScale = tick_ops.stepScale;
     pub const windowScale = tick_ops.windowScale;
     pub const presentationAt = tick_ops.presentationAt;
@@ -2471,9 +2476,13 @@ test {
     _ = @import("play_look_ops.zig");
     // `render_asset`: the views, the numbers, the refusals, the sheet.
     _ = @import("asset_render_ops.zig");
+    // The Lua on docs/SCRIPTING.md: every example of the page runs.
+    _ = @import("scripting_examples_tests.zig");
     // Which audio mode a host opens, and why a device cannot change a digest.
     _ = @import("audio_host_tests.zig");
     _ = @import("harness_ops_tests.zig");
+    // A project's JSON files nested without end, at every door.
+    _ = @import("deep_json_tests.zig");
     _ = @import("player_slots_ops_tests.zig");
     _ = @import("net_ops_tests.zig");
     _ = @import("perf_ops_tests.zig");

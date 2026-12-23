@@ -123,6 +123,18 @@ test "sample: a save the game still has a place for loses nothing" {
     try expectEqual(@as(usize, 0), losses.removed.items.len);
 }
 
+test "sample: the clock of a clip that plays backwards, or has for an hour, is no loss" {
+    for ([_]f32{ -12.3, 3700.5 }) |time| {
+        var game = try Game.init();
+        defer game.deinit();
+        var animator: components.Animator = .{ .speed = -1, .time = time };
+        animator.setClip("Walk");
+        try game.world.setComponent(game.named("Hero"), components.Animator, animator);
+        const losses = try game.load(try game.saved(null), null);
+        try expectLost(&losses, "");
+    }
+}
+
 test "sample: a component that is gone, one that is refused, a variable gained since and an entity the save does not know are each named" {
     var game = try Game.init();
     defer game.deinit();

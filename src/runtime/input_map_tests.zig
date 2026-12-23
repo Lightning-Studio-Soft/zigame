@@ -127,6 +127,43 @@ test "a quick tap and the wheel's notches wait for the game's next step, however
     try expect(!snapshot.actionDown("jump"));
 }
 
+/// How far a second of the hand moving 600 pixels turns the view on a screen of `rate` pictures a
+/// second: what the game's 60 steps read of `mousedx`, added up.
+fn turned(rate: usize, even: bool) f32 {
+    var look = input_map.Look{};
+    var owed: f64 = 0;
+    var sum: f32 = 0;
+    for (0..rate) |_| {
+        owed += 60.0 / @as(f64, @floatFromInt(rate));
+        const steps: u32 = @intFromFloat(@floor(owed + 1e-9));
+        owed -= @floatFromInt(steps);
+        var host = input_map.HostInput{};
+        look.into(&host, .{ 600.0 / @as(f32, @floatFromInt(rate)), 0 }, steps, even);
+        sum += host.axis("mousedx") * @as(f32, @floatFromInt(steps));
+        look.stepped(steps);
+    }
+    return sum;
+}
+
+test "the same movement of the hand turns the view as far on every screen, or as 1.0.0 did" {
+    // At 60 pictures a second the two are the same.
+    for ([_]usize{ 30, 60, 90, 144, 240 }) |rate| try expectApproxEqAbs(@as(f32, 30), turned(rate, true), 0.3);
+    try expectApproxEqAbs(@as(f32, 30), turned(60, false), 0.01);
+    try expectApproxEqAbs(@as(f32, 12.5), turned(144, false), 0.3);
+    try expectApproxEqAbs(@as(f32, 60), turned(30, false), 0.01);
+
+    // A flick is one full deflection, and is over when the hand is.
+    var look = input_map.Look{};
+    var host = input_map.HostInput{};
+    look.into(&host, .{ -300, 0 }, 0, true);
+    try expectApproxEqAbs(@as(f32, -1), host.axis("mousedx"), 0.0001);
+    try expectApproxEqAbs(@as(f32, 0), host.axis("mousedy"), 0.0001);
+    look.stepped(1);
+    host.clear();
+    look.into(&host, .{ 0, 0 }, 1, true);
+    try expectApproxEqAbs(@as(f32, 0), host.axis("mousedx"), 0.0001);
+}
+
 test "two controllers reporting the same axis do not fight: the bigger one wins" {
     var pad = input_map.HostInput{};
     pad.setAxis("leftx", 0.2);

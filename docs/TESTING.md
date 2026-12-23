@@ -671,7 +671,8 @@ every picture on one labelled sheet. At most 24 moments, 16 pictures and `step`'
 
 **The answer** is a line for each moment (its frame, what happened with counts, then fields, times,
 warnings and errors), and after it each picture under a caption. The command line prints the
-pictures' files; `--json` prints everything.
+pictures' files; `--json` prints everything. An event counts once, in the moment it was sent in,
+however many rows `events` has for it.
 
 ```
 zigame play-look . "30 name=start" "90 up:hold perf" "jump until=landed look=game,editor read=Hero.Transform.position" --sheet
@@ -3360,4 +3361,9 @@ other (docs/TESTING.md → "Two kinds of test: the engine's and a game's").
   would — the file on disk, `git log`, the world.
 - Every fix ships with a test that failed before it, and every phase gate is a headless
   scenario test (`gate_<n>_tests.zig`) written before any live drive.
+- A test that makes allocations fail (`FailingAllocator`, `checkAllAllocationFailures`) counts
+  them on `steady_memory.allocator` (`src/util/steady_memory.zig`). Zig's test allocator grows a
+  block in place when the memory beside it happens to be free, so on it the count differs from
+  run to run and such a test fails now and then. `steady_memory_tests.zig` scans `src/` for one
+  that counts on another.
 

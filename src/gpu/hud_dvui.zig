@@ -39,6 +39,7 @@ const ColorPass = @import("color_pass.zig").ColorPass;
 const color_vision = @import("../runtime/color_vision.zig");
 const ui_layout = @import("../ui/layout.zig");
 const asset_path = @import("../assets/asset_path.zig");
+const mip_chain = @import("../assets/mip_chain.zig");
 const components = @import("../components/mod.zig");
 const project_fonts = @import("../project/fonts.zig");
 const text_outline = @import("text_outline.zig");
@@ -175,7 +176,7 @@ pub const HudOverlay = struct {
     pub fn destroy(self: *HudOverlay) void {
         var images = self.images.iterator();
         while (images.next()) |entry| {
-            if (entry.value_ptr.bytes) |bytes| self.allocator.free(bytes);
+            entry.value_ptr.free(self.allocator);
             self.allocator.free(entry.key_ptr.*);
         }
         self.images.deinit(self.allocator);
@@ -1093,11 +1094,12 @@ fn drawPanelImage(self: *HudOverlay, box: dvui.Rect, node: ui_layout.Node) void 
     if (box.w <= 0 or box.h <= 0) return;
     const path = (imagePath(self.allocator, self.asset_root, node.texture) catch null) orelse return;
     defer self.allocator.free(path);
-    const bytes = imageBytes(self, path) orelse return;
-    const source: dvui.ImageSource = .{ .imageFile = .{ .bytes = bytes, .name = node.texture } };
-    const texture = source.getTexture() catch return;
-    const image_w: f32 = @floatFromInt(texture.width);
-    const image_h: f32 = @floatFromInt(texture.height);
+    const held = heldImage(self, path) orelse return;
+    const texture = (held.source(node.texture) orelse return).getTexture() catch return;
+    // `image_slice` counts the picture's own pixels, whatever it is drawn from.
+    const whole: [2]u32 = if (held.halved) |half| half.whole else .{ texture.width, texture.height };
+    const image_w: f32 = @floatFromInt(whole[0]);
+    const image_h: f32 = @floatFromInt(whole[1]);
     if (image_w < 1 or image_h < 1) return;
     const scale = dvui.parentGet().data().contentRectScale();
     const tint = dvui.Color.white;
@@ -1182,61 +1184,101 @@ fn paintText(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, colo
 /// One `Image` file as the overlay holds it: its bytes (null when it could
 /// not be read) and the size and modified time they were read at.
 const ImageFile = struct {
-    bytes: ?[]u8,
+    bytes: ?[]u8 = null,
+    /// Its pixels, in place of its bytes, when its picture is longer on a side
+    /// than a texture may be.
+    halved: ?Halved = null,
     size: u64,
     mtime: i96,
+
+    /// A picture halved until it is a texture, and the size it had.
+    const Halved = struct { pixels: []dvui.Color.PMA, width: u32, height: u32, whole: [2]u32 };
+
+    /// What dvui draws, and keeps the texture of by its address; null when
+    /// the file could not be read.
+    fn source(self: *const ImageFile, name: []const u8) ?dvui.ImageSource {
+        if (self.halved) |half| return .{ .pixelsPMA = .{ .rgba = half.pixels, .width = half.width, .height = half.height } };
+        return .{ .imageFile = .{ .bytes = self.bytes orelse return null, .name = name } };
+    }
+
+    fn free(self: *ImageFile, allocator: std.mem.Allocator) void {
+        if (self.bytes) |bytes| allocator.free(bytes);
+        if (self.halved) |half| allocator.free(half.pixels);
+        self.bytes = null;
+        self.halved = null;
+    }
 };
 
-/// The bytes of the `Image` file at `path`: read on first use and again only
-/// when its size or modified time changes (one `stat` a frame, not a read), at
-/// an address that stays put while they are unchanged. Null draws the tint.
-fn imageBytes(self: *HudOverlay, path: []const u8) ?[]const u8 {
+/// The `Image` file at `path`: read on first use and again only when its size
+/// or modified time changes (one `stat` a frame, not a read), at an address
+/// that stays put while they are unchanged. Null draws the tint.
+fn heldImage(self: *HudOverlay, path: []const u8) ?*const ImageFile {
     const io = @import("../util/blocking_io.zig").io();
     const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch {
         forgetImage(self, path);
         return null;
     };
     if (self.images.getPtr(path)) |held| {
-        if (held.size == stat.size and held.mtime == stat.mtime.nanoseconds) return held.bytes;
-        dropImageBytes(self, held);
+        if (held.size == stat.size and held.mtime == stat.mtime.nanoseconds) return held;
+        dropImage(self, held);
         held.* = readImage(self, io, path, stat);
-        return held.bytes;
+        return held;
     }
     const key = self.allocator.dupe(u8, path) catch return null;
-    const read = readImage(self, io, path, stat);
-    self.images.put(self.allocator, key, read) catch {
-        if (read.bytes) |bytes| self.allocator.free(bytes);
+    var read = readImage(self, io, path, stat);
+    const slot = self.images.getOrPut(self.allocator, key) catch {
+        read.free(self.allocator);
         self.allocator.free(key);
         return null;
     };
-    return read.bytes;
+    slot.value_ptr.* = read;
+    return slot.value_ptr;
 }
 
 fn readImage(self: *HudOverlay, io: std.Io, path: []const u8, stat: std.Io.File.Stat) ImageFile {
     self.image_reads += 1;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, self.allocator, .limited(max_image_bytes)) catch null;
-    return .{ .bytes = bytes, .size = stat.size, .mtime = stat.mtime.nanoseconds };
+    var file: ImageFile = .{ .size = stat.size, .mtime = stat.mtime.nanoseconds };
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, self.allocator, .limited(max_image_bytes)) catch return file;
+    file.bytes = bytes;
+    const header: dvui.ImageSource = .{ .imageFile = .{ .bytes = bytes } };
+    const size = header.size() catch return file;
+    const big = mip_chain.TooBig.of(@intFromFloat(size.w), @intFromFloat(size.h)) orelse return file;
+    log.warn("{s}: {f}", .{ std.fs.path.basename(path), big });
+    file.halved = halvedImage(self.allocator, bytes);
+    // Never handed over whole: a texture that is none takes the frame with it.
+    self.allocator.free(bytes);
+    file.bytes = null;
+    return file;
 }
 
-/// Free held bytes, and first drop the texture dvui cached under their
-/// address: new bytes may be given the same one.
-fn dropImageBytes(self: *HudOverlay, held: *ImageFile) void {
-    const bytes = held.bytes orelse return;
-    const source: dvui.ImageSource = .{ .imageFile = .{ .bytes = bytes } };
-    dvui.textureInvalidateCache(source.hash());
-    self.allocator.free(bytes);
-    held.bytes = null;
+/// The picture in `bytes`, halved until it is a texture; null when it cannot be decoded.
+fn halvedImage(allocator: std.mem.Allocator, bytes: []const u8) ?ImageFile.Halved {
+    const image = dvui.Color.PMAImage.fromImageFile("image", allocator, bytes) catch return null;
+    // Its colours are multiplied by its alpha already, so they are averaged as they are stored.
+    var chain = mip_chain.build(allocator, @ptrCast(image.pma), image.width, image.height, .linear, false) catch return null;
+    defer chain.deinit(allocator);
+    const drawn = chain.levels()[0];
+    const pixels = allocator.alloc(dvui.Color.PMA, @as(usize, drawn.width) * drawn.height) catch return null;
+    @memcpy(std.mem.sliceAsBytes(pixels), drawn.rgba);
+    return .{ .pixels = pixels, .width = drawn.width, .height = drawn.height, .whole = .{ image.width, image.height } };
+}
+
+/// Free a held picture, and first drop the texture dvui cached under its
+/// address: a new one may be given the same.
+fn dropImage(self: *HudOverlay, held: *ImageFile) void {
+    if (held.source("")) |source| dvui.textureInvalidateCache(source.hash());
+    held.free(self.allocator);
 }
 
 fn forgetImage(self: *HudOverlay, path: []const u8) void {
     const removed = self.images.fetchRemove(path) orelse return;
     var held = removed.value;
-    dropImageBytes(self, &held);
+    dropImage(self, &held);
     self.allocator.free(removed.key);
 }
 
 /// An `Image` widget: the file's bytes handed to dvui, which caches the texture
-/// by their address (`imageBytes` keeps it stable). A file that cannot be read
+/// by their address (`heldImage` keeps it stable). A file that cannot be read
 /// draws as its tint, so a missing picture is a coloured rectangle and not an
 /// invisible hole.
 fn drawImage(
@@ -1250,12 +1292,13 @@ fn drawImage(
         return;
     };
     defer self.allocator.free(path);
-    const bytes = imageBytes(self, path) orelse {
+    const held = heldImage(self, path);
+    const source = (if (held) |file| file.source(node.texture) else null) orelse {
         if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
         return;
     };
     _ = dvui.image(@src(), .{
-        .source = .{ .imageFile = .{ .bytes = bytes, .name = node.texture } },
+        .source = source,
         .shrink = switch (node.fit) {
             .stretch => .both,
             .contain => .ratio,

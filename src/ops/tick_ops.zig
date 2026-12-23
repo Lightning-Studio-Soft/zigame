@@ -119,6 +119,13 @@ pub fn advance(self: *Session, real_seconds: f64) u32 {
     return steps;
 }
 
+/// The steps `advance` runs for `real_seconds`, when nothing ends play among them: a host asks
+/// before it reads the input they share (`input_map.Look`).
+pub fn stepsDue(self: *const Session, real_seconds: f64) u32 {
+    const owed = self.steps_owed + time_controls.stepsFor(real_seconds, stepScale(self));
+    return @intFromFloat(@max(0, @floor(owed + Session.step_epsilon)));
+}
+
 /// **How many steps a real second holds, over sixty**: `time_scale` while
 /// the game plays, and 1 stopped, paused — or behind a screen that pauses
 /// the world: nothing the scale slows is moving then, and the menu answers

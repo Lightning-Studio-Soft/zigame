@@ -22,6 +22,7 @@ const ds = @import("dvui_ds");
 const glass_capture = @import("glass_capture.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const sdl3 = @import("sdl3");
+const wgpu = @import("wgpu");
 
 const expectEqual = std.testing.expectEqual;
 
@@ -407,6 +408,11 @@ test "the owning door makes its own device and gives it back" {
     try std.testing.expect(harness.device.device != shared.device);
     var body: Field = .{};
     try harness.settle(&body, 3);
+    // Held past the harness, so that it can still be asked.
+    const instance = harness.device.instance;
+    wgpu.wgpuInstanceAddRef(instance);
+    defer wgpu.wgpuInstanceRelease(instance);
+    try expectEqual(@as(usize, 1), headless.census(instance).devices);
     harness.deinit();
 
     // Its instance, its device, its window and its target: the SHARED device
@@ -415,6 +421,11 @@ test "the owning door makes its own device and gives it back" {
     try expectEqual(before.devices, after.devices);
     try expectEqual(before.textures, after.textures);
     try expectEqual(before.texture_views, after.texture_views);
+    // And its own instance has none of them left.
+    const left = headless.census(instance);
+    try expectEqual(@as(usize, 0), left.devices);
+    try expectEqual(@as(usize, 0), left.textures);
+    try expectEqual(@as(usize, 0), left.texture_views);
 }
 
 test "SDL's video subsystem survives a harness closing" {

@@ -19,12 +19,19 @@
 //! exactly the events the reactions saw.
 const std = @import("std");
 const sparse_set = @import("../ecs/sparse_set.zig");
+const letters = @import("../util/letters.zig");
 
 pub const Entity = sparse_set.Entity;
 pub const null_entity = sparse_set.null_entity;
 
-/// Longest custom event or variable name an event carries.
+/// Longest custom event or variable name an event carries, in bytes.
 pub const max_name_len: usize = 31;
+
+/// What an event keeps of `name`: a longer one ends with a whole letter. Who looks for an event
+/// by its name compares with this.
+pub fn kept(name: []const u8) []const u8 {
+    return letters.whole(name, max_name_len);
+}
 
 /// What happened. The names are the strings a `Reactions` row's `on` column
 /// holds, the strings `zigame.on` subscribes to, and the strings the trace
@@ -102,12 +109,12 @@ pub const Event = struct {
         return self.name_buffer[0..self.name_len];
     }
 
-    /// Set the name, cut at `max_name_len` bytes.
+    /// Set the name, as much of it as an event keeps (`kept`).
     pub fn setName(self: *Event, text: []const u8) void {
-        const copy_len = @min(text.len, max_name_len);
-        @memcpy(self.name_buffer[0..copy_len], text[0..copy_len]);
-        @memset(self.name_buffer[copy_len..], 0);
-        self.name_len = @intCast(copy_len);
+        const whole = kept(text);
+        @memcpy(self.name_buffer[0..whole.len], whole);
+        @memset(self.name_buffer[whole.len..], 0);
+        self.name_len = @intCast(whole.len);
     }
 
     /// The name a listener matches on: the custom name when there is one, else

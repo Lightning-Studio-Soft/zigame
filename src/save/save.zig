@@ -44,6 +44,7 @@ const serialization = @import("../scene/serialization.zig");
 const components = @import("../components/mod.zig");
 const json_depth = @import("../util/json_depth.zig");
 const formats = @import("../project/formats.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
 const device_names = @import("../package/name.zig");
 const sample = @import("sample.zig");
 
@@ -260,6 +261,10 @@ fn writeDocument(
     try jws.write(header.scene);
     try jws.objectField("playtime");
     try jws.write(header.playtime);
+    if (floating_origin.stateOf(world)) |state| {
+        try jws.objectField("origin");
+        try jws.write(.{ .x = state.origin[0], .y = state.origin[1], .z = state.origin[2], .cell = state.cell });
+    }
 
     try jws.objectField("variables");
     if (findVariables(world)) |entity| {
@@ -345,6 +350,9 @@ pub const Summary = struct {
     playtime: f64 = 0,
     entities: u32 = 0,
     variables: u32 = 0,
+    /// Where the scene's floating origin was: what the positions are counted from. Null when the
+    /// scene has none, and in a save of zigame 1.0.
+    origin: ?floating_origin.Place = null,
 };
 
 /// A save as this zigame would have written it: parsed, and brought forward
@@ -376,6 +384,7 @@ pub fn summarize(allocator: std.mem.Allocator, text: []const u8) Error!Summary {
     summary.game_version = try dupeField(allocator, object, "version");
     summary.scene = try dupeField(allocator, object, "scene");
     if (object.get("playtime")) |value| summary.playtime = playtimeOf(value);
+    if (object.get("origin")) |value| summary.origin = originOf(value);
     if (object.get("entities")) |value| switch (value) {
         .array => |array| summary.entities = std.math.cast(u32, array.items.len) orelse std.math.maxInt(u32),
         else => {},
@@ -390,6 +399,26 @@ pub fn summarize(allocator: std.mem.Allocator, text: []const u8) Error!Summary {
         else => {},
     };
     return summary;
+}
+
+fn originOf(value: Value) ?floating_origin.Place {
+    const object = switch (value) {
+        .object => |object| object,
+        else => return null,
+    };
+    var cells: floating_origin.Cells = undefined;
+    for (&cells, [_][]const u8{ "x", "y", "z" }) |*cell, axis| {
+        cell.* = switch (object.get(axis) orelse return null) {
+            .integer => |whole| std.math.cast(i32, whole) orelse return null,
+            else => return null,
+        };
+    }
+    const cell: f32 = switch (object.get("cell") orelse return null) {
+        .integer => |whole| @floatFromInt(whole),
+        .float => |number| @floatCast(number),
+        else => return null,
+    };
+    return .{ .cells = cells, .cell = floating_origin.sanitisedCell(cell) };
 }
 
 fn dupeField(allocator: std.mem.Allocator, object: std.json.ObjectMap, key: []const u8) error{OutOfMemory}![]const u8 {
@@ -777,7 +806,7 @@ fn applyComponents(world: *World, registry: *const ComponentRegistry, entity: En
         };
         if (serialization.saidAnew(table, entry.key_ptr.*, meta)) continue;
         const ptr = world.ensureComponentByMeta(entity, meta) catch return error.OutOfMemory;
-        var diag = serialization.Diag{};
+        var diag = serialization.Diag{ .hold_range = true };
         serialization.applyComponentJsonRegistryDiag(registry, meta, ptr, entry.value_ptr.*, &diag) catch {
             log.warn("save: entity {d} {s}: {s}", .{ entity, meta.name, diag.message() });
             if (lost) |losses| {
@@ -988,7 +1017,7 @@ fn applyVariables(world: *World, registry: *const ComponentRegistry, value: Valu
     const meta = &components.variables_meta;
     const entity = findVariables(world) orelse return;
     const ptr = world.getComponentByMetaMut(entity, meta) orelse return;
-    var diag = serialization.Diag{};
+    var diag = serialization.Diag{ .hold_range = true };
     serialization.applyComponentJsonRegistryDiag(registry, meta, ptr, value, &diag) catch {
         log.warn("save: variables not restored: {s}", .{diag.message()});
         return error.Malformed;

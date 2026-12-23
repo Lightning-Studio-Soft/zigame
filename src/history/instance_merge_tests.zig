@@ -192,3 +192,18 @@ test "instance merge: an untouched scene with prefabs comes out as the engine wr
     try expectEqualStrings(written, result.text.?);
     try expectEqual(@as(usize, 0), result.entities.len);
 }
+
+test "instance merge: a scene nested without end does not read as one" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const levels = 5_000;
+    const arena = fixture.arena_state.allocator();
+    const deep = try arena.alloc(u8, 2 * levels);
+    @memset(deep[0..levels], '[');
+    @memset(deep[levels..], ']');
+    const base = try fixture.scene(lantern_one, "");
+    const lane = try fixture.scene(lantern_one, try std.fmt.allocPrint(arena, ",{{\"id\":9,\"name\":\"Deep\",\"parent\":null,\"components\":{{\"Transform\":{{\"position\":{s}}}}}}}", .{deep}));
+    const result = try fixture.merge(base, lane, base, .{});
+    try expectEqualStrings("the lane's file does not read as a scene", result.fallback orelse "");
+}

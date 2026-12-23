@@ -45,6 +45,13 @@ pub fn exceeds(bytes: []const u8, limit: usize) bool {
     return false;
 }
 
+/// `text` as a free-form value that whatever walks or writes one can take: `error.NestedTooDeep`
+/// past `max_depth`, before a byte of it is parsed. Everything it answers is `arena`'s.
+pub fn parseLeaky(arena: std.mem.Allocator, text: []const u8, options: std.json.ParseOptions) (std.json.ParseError(std.json.Scanner) || error{NestedTooDeep})!std.json.Value {
+    if (exceeds(text, max_depth)) return error.NestedTooDeep;
+    return std.json.parseFromSliceLeaky(std.json.Value, arena, text, options);
+}
+
 test {
     _ = @import("json_depth_tests.zig");
 }

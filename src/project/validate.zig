@@ -18,6 +18,7 @@ const gltf = @import("../assets/gltf.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const picture = @import("../image/picture.zig");
 const material_file = @import("../assets/material_file.zig");
+const mip_chain = @import("../assets/mip_chain.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const asset_usage = @import("../assets/usage.zig");
 const collision_layers = @import("../physics/layers.zig");
@@ -1111,6 +1112,8 @@ pub const RowProblem = struct {
         bad_scene_mode,
         /// `emit_event` with no event name.
         unnamed_event,
+        /// `emit_event` with a longer name than an event keeps.
+        long_event,
         /// A save slot that is a path rather than a name.
         bad_slot,
         /// An entity name nothing in this scene is called.
@@ -1143,6 +1146,7 @@ pub const RowProblem = struct {
             .missing_scene => try writer.print("loads \"{s}\", which does not exist", .{self.subject}),
             .bad_scene_mode => try writer.print("loads with \"{s}\", which is not replace, additive, unload or swap (empty is replace)", .{self.subject}),
             .unnamed_event => try writer.writeAll("emits an event with no name"),
+            .long_event => try writer.print("emits \"{s}\", and an event keeps {d} bytes of its name (\"{s}\"): a script that listens for all of it hears nothing", .{ self.subject, components.event_bus.max_name_len, components.event_bus.kept(self.subject) }),
             .bad_slot => try writer.print("names the save slot \"{s}\", which is not a slot name (letters, digits, . - and _)", .{self.subject}),
             .unknown_entity => try writer.print("names \"{s}\", and nothing in this scene is called that", .{self.subject}),
             .bad_rumble => try writer.print("rumbles with \"{s}\": {s}", .{ self.subject, self.reason }),
@@ -1286,6 +1290,9 @@ pub fn diagnoseReactionRow(
         .emit_event => {
             if (target.len == 0) {
                 out[count] = .{ .severity = .warn, .kind = .unnamed_event, .action = row.do };
+                count += 1;
+            } else if (target.len > components.event_bus.max_name_len) {
+                out[count] = .{ .severity = .warn, .kind = .long_event, .action = row.do, .subject = target };
                 count += 1;
             }
         },
@@ -1545,7 +1552,10 @@ fn checkTextureAsset(allocator: std.mem.Allocator, collector: *Collector, projec
         error.OutOfMemory => return error.OutOfMemory,
         else => return collector.add(.err, rel, null, "{s}: material \"{s}\": {s} is {s}", .{ label, name, path, picture.explain(bytes, err) }),
     };
-    image.deinit(allocator);
+    defer image.deinit(allocator);
+    if (mip_chain.TooBig.of(image.width, image.height)) |big| {
+        try collector.add(.warn, rel, null, "{s}: material \"{s}\": {s}: {f}", .{ label, name, path, big });
+    }
 }
 
 /// A material file names the same fields the `Material` component does, so a

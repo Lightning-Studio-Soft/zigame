@@ -149,6 +149,35 @@ pub const Quick = struct {
     }
 };
 
+/// **How far the mouse moved, as the `mousedx` and `mousedy` axes** a first-person `LookX` binds to:
+/// a brisk flick is about a full deflection, and more than one counts as one, so a stick and a mouse
+/// feel like the same knob to everything downstream.
+pub const Look = struct {
+    /// Pixels no step has had.
+    moved: [2]f32 = .{ 0, 0 },
+
+    /// Pixels in one step that are a full deflection.
+    pub const full_deflection: f32 = 20;
+
+    /// What the mouse moved since the last picture, in pixels, into what the host has this frame.
+    /// `even` (`Session.even_look`): added to what the pictures without a step left, and shared by
+    /// the `steps` this one runs, so the same movement of the hand turns the view as far on every
+    /// screen. Otherwise as it is, whole in every step, and lost in a picture without one.
+    pub fn into(self: *Look, held: *HostInput, motion: [2]f32, steps: u32, even: bool) void {
+        const share: f32 = if (even) @floatFromInt(@max(1, steps)) else 1;
+        for (&self.moved, motion, [_][]const u8{ "mousedx", "mousedy" }) |*moved, now, axis| {
+            moved.* = if (even) moved.* + now else now;
+            const value = std.math.clamp(moved.* / (full_deflection * share), -1, 1);
+            if (value != 0) held.setAxis(axis, value);
+        }
+    }
+
+    /// This frame ran `steps` steps: any at all, and they had it.
+    pub fn stepped(self: *Look, steps: u64) void {
+        if (steps > 0) self.moved = .{ 0, 0 };
+    }
+};
+
 /// What `HostInput` used to be called, when it only carried keys. Kept as an
 /// alias so a host that only feeds keys reads the same as it always did.
 pub const HeldKeys = HostInput;

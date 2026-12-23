@@ -25,6 +25,7 @@ const component_meta = @import("../ecs/component_meta.zig");
 const serialization = @import("../scene/serialization.zig");
 const old_names = @import("../scene/old_names.zig");
 const formats = @import("../project/formats.zig");
+const json_depth = @import("../util/json_depth.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -46,7 +47,7 @@ const Document = struct {
     /// Null when `text` does not read as a scene whose ids are each one
     /// entity's.
     fn read(arena: Allocator, text: []const u8) Oom!?Document {
-        const written = std.json.parseFromSliceLeaky(Value, arena, text, .{ .parse_numbers = false }) catch |err| switch (err) {
+        const written = json_depth.parseLeaky(arena, text, .{ .parse_numbers = false }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };

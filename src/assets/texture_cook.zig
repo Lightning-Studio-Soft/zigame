@@ -323,8 +323,8 @@ pub fn unpack(allocator: Allocator, bytes: []const u8, coding: mip_chain.Coding)
     return null;
 }
 
-/// No picture the engine decodes is larger (`image/picture.zig`).
-const max_side = 16384;
+/// No chain is larger: a picture that is, is halved first (`mip_chain.build`).
+const max_side = mip_chain.max_side;
 
 test {
     _ = @import("texture_cook_tests.zig");

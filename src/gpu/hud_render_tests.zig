@@ -371,6 +371,51 @@ test "an Image whose texture leaves the project draws its tint, never the file" 
     try std.testing.expect((try hud_dvui.imagePath(allocator, "root", "")) == null);
 }
 
+test "an Image and a Panel draw a picture longer than a texture may be, its frame counted in its own pixels" {
+    const device = try headless.sharedDevice();
+    const overlay = hud_dvui.HudOverlay.create(allocator, device.device, device.queue, world_renderer.target_format, true) catch return error.SkipZigTest;
+    defer overlay.destroy();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root_len = try tmp.dir.realPath(std.testing.io, &root_buffer);
+    overlay.asset_root = root_buffer[0..root_len];
+    // Blue, with 64 red pixels at either end: 32 once it is halved.
+    const long = 16_384;
+    const high = 256;
+    const picture = try allocator.alloc([4]u8, long * high);
+    defer allocator.free(picture);
+    for (picture, 0..) |*pixel, index| pixel.* = if (index % long < 64 or index % long >= long - 64) .{ 255, 0, 0, 255 } else .{ 0, 0, 255, 255 };
+    const encoded = try png.encodeRgba(allocator, long, high, std.mem.sliceAsBytes(picture));
+    defer allocator.free(encoded);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "long.png", .data = encoded });
+
+    const half = @as(f32, @floatFromInt(width)) / 2;
+    const high_box: f32 = @floatFromInt(height);
+    const nodes = [_]ui_layout.Node{
+        .{ .kind = .image, .rect = .{ .x = 0, .y = 0, .w = half, .h = high_box }, .color = .{ 1, 1, 1, 1 }, .texture = "long.png", .fit = .stretch },
+        .{ .kind = .panel, .rect = .{ .x = half, .y = 0, .w = half, .h = high_box }, .color = .{ 0, 0, 0, 0 }, .texture = "long.png", .image_slice = 64, .image_inset = 40 },
+    };
+    var target = try world_renderer.ColorTarget.create(device.device, width, height);
+    defer target.deinit();
+    for (0..3) |_| overlay.drawScreens(&nodes, target.view, width, height);
+    try std.testing.expectEqual(@as(u64, 1), overlay.image_reads);
+    const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
+    defer allocator.free(pixels);
+    const at = struct {
+        fn pixel(all: []const u8, x: u32, y: u32) [4]u8 {
+            return all[(y * width + x) * 4 ..][0..4].*;
+        }
+    }.pixel;
+    const middle = at(pixels, width / 4, height / 2);
+    try std.testing.expect(middle[2] > 200 and middle[0] < 60);
+    // The panel's border, 40 wide, is the picture's own 64 red pixels and no more.
+    const inside = at(pixels, width / 2 + 36, height / 2);
+    const past = at(pixels, width / 2 + 60, height / 2);
+    try std.testing.expect(inside[0] > 200 and inside[2] < 60);
+    try std.testing.expect(past[2] > 200 and past[0] < 60);
+}
+
 test "two Images show their own pictures, and a still screen reads each file once" {
     // dvui caches an imageFile texture by the bytes' ADDRESS, and the HUD read
     // each file every frame and freed it after the draw: a 16 MB read sixty

@@ -309,6 +309,7 @@ never disagree:
 | `café` | `caf` |
 | `***` | refused — pass `--name` |
 | `CON` | refused — Windows reserves it for a device |
+| `game` | `game.exe`; refused for Linux and macOS — the program would have the name of the folder beside it. For a Mac and for Windows `Game` is the same name, so it is refused for macOS, and for Linux when one of them builds the game |
 
 ## What is copied, and what is not
 
@@ -362,8 +363,10 @@ an older build cannot survive into a new one. The safety rules around that:
 
 - only `<out>/<Name>/` is ever deleted — never its parent, never anything beside it;
 - a folder is only emptied when it holds a `zigame-launch.json`, i.e. when it is a
-  previous bundle. Any other non-empty folder is left untouched and the build stops with
+  previous bundle, or a `.zigame-unfinished`, which a build keeps there until it is done.
+  Any other non-empty folder is left untouched and the build stops with
   "the output folder already holds something that is not a zigame bundle";
+- a build that fails takes its own half-made folder away again;
 - the output folder may not contain the project it packages.
 
 ## Before it builds
@@ -1821,6 +1824,12 @@ single-file exe too when `--single-file` is also given) and additionally writes:
                                               bundle (targz.zig)
 ```
 
+In that `.tar.gz` the licences, the credits and the icons lie in a folder, `beside/`, and not at
+the top as in the bundle: a game built with zigame 1.0 takes the one file beside
+`zigame-launch.json` for its launcher, and refuses an update with more. So the copies players
+already have take the next version too. (A game called `beside` has them in `beside_/`, which no
+update takes: its players keep the ones they have.)
+
 and stamps the bundle's own `zigame-launch.json` with two more fields:
 
 ```json
@@ -1901,7 +1910,8 @@ can fail a launch, and both are silent unless something is worth a log line:
    image is renamed to `<Name>.old`, the staged build moves into its place, and the next
    start — by which point the old image is no longer running — deletes `<Name>.old`. A
    folder bundle's swap also replaces `zigame-launch.json` and `game/`, each staged aside
-   until its own move lands, so a failure half-way still leaves a complete bundle. The
+   until its own move lands, so a failure half-way still leaves a complete bundle, and then
+   puts what `beside/` holds beside the launcher. The
    re-verification matters because `.update/` sat on disk between the two runs: the marker
    records the `size` and `sha256` of *the file that will be renamed over the running
    executable* (the artefact for a single-file build, the launcher inside the folder for a

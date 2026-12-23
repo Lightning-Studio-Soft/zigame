@@ -779,6 +779,21 @@ warning saying so.
 loop that ends before it starts, a non-finite number) and leaves the file on
 disk as it was, so a sidecar the editor wrote always loads.
 
+### A picture longer than 8192 pixels
+
+A texture is at most 8192 pixels on a side. A longer picture is halved, both sides together,
+until it fits, in linear light like its mip levels (`assets/mip_chain.zig` `build`), and is drawn
+from that copy: in a material, a model, a sprite, a tile map, on a game's screens and in the chat.
+The file stays as it is.
+
+- **What counts the picture's own pixels goes on doing so**: a tile map's `tile_size`, the
+  `image_slice` of a `Panel`. A sprite sheet's cells are parts of the picture, so they stay too.
+- **You are told**: by the import, by `zigame check` for a material's picture, and by one line in
+  the log when it loads, with the size it has and the size it is drawn from.
+- **A long strip loses the most**: 16384x256 is drawn from 8192x128. Cut it into rows, or save it
+  smaller.
+- The copy is not kept as blocks ("Compressed textures").
+
 ### The model keys: `scale`, `up_axis`, `merge`
 
 One function acts on them, `gltf.Model.applyImport`, and **every consumer of a
@@ -1360,7 +1375,7 @@ numbers is left alone. `scale` and `up_axis` come after, once, as for any model.
 | `src/image/block_encode.zig` | the BC7 and BC5 encoder |
 | `src/package/cook_assets.zig` | detail levels and blocks made for a packaged game |
 | `src/assets/loader.zig` | the background loader: one to four worker threads, `submit` / `takeDone` / `claim` / `cancel` |
-| `src/assets/mip_chain.zig` | the CPU mip chain, averaged in linear light; the sRGB curve is a table filled once from the formula, and gives the formula's bytes |
+| `src/assets/mip_chain.zig` | the CPU mip chain, averaged in linear light, and the halving of a picture longer than a texture may be; the sRGB curve is a table filled once from the formula, and gives the formula's bytes |
 | `src/assets/texture.zig` | GPU textures, uploaded from a chain |
 | `src/project/fonts.zig` | the project's fonts, held for the process |
 | `src/ops/asset_ops.zig` | `importAsset`, `listAssets`, `removeAsset` |
@@ -1961,7 +1976,9 @@ order). The numbers are the drawn part's (`#Node`), read with the
 file's import sidecar applied, the way the renderer reads it. Without a GPU the answer still
 carries the numbers and says nothing was drawn (`ok: false`). **`views: ["none"]`**
 (`--views none`) asks for the numbers alone: nothing is drawn, no GPU is needed, and the answer
-is `ok: true` — how an agent learns a model's node and clip names.
+is `ok: true` — how an agent learns a model's node and clip names. One call draws at most 2^30
+pixels, all its pictures together (16 of 8192x8192, 73 of 3835x3835): past that it is refused,
+and the answer says how many of that size it draws, or at what size it draws them all.
 
 **The views, defined once** (`viewAngle` in `ops/asset_render_ops.zig`). glTF's frame: +Y up,
 the model facing +Z, so its own left is +X. Each view is named for the side of the model it

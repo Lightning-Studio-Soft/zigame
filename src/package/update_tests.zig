@@ -16,6 +16,7 @@ const targz = @import("targz.zig");
 const bundle = @import("bundle.zig");
 const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
+const png = @import("../image/png.zig");
 
 const testing = std.testing;
 const io = std.testing.io;
@@ -696,6 +697,122 @@ test "a folder bundle is unpacked, staged and swapped in whole" {
     try expect(!world.has(&.{"game.old"}));
 }
 
+test "a game built as a folder takes the next version, published as a folder" {
+    try takesNextVersion("My Game", "zigame.exe");
+}
+
+test "a folder game whose launcher is called as the folder an update has its licences in takes the next version too" {
+    try takesNextVersion(update.beside_dir, "zigame");
+}
+
+fn takesNextVersion(game: []const u8, engine: []const u8) !void {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try buildProject(&sandbox, game, null);
+    defer allocator.free(project_dir);
+    try addIconAndCredit(project_dir);
+    try writeVersion(project_dir, game, "1.0.0");
+    const executable = try sandbox.sub(engine);
+    defer allocator.free(executable);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = executable, .data = old_executable });
+    try sign.writeSecret(allocator, io, project_dir, sign.generate(io));
+
+    // The copy a player has, from an engine whose licence said something else.
+    const installed_out = try sandbox.sub("installed");
+    defer allocator.free(installed_out);
+    var installed = try bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .out_dir = installed_out,
+        .executable = executable,
+        .customize_windows_executable = false,
+        .update_url = "https://example.test/mygame/",
+    }, null);
+    defer installed.deinit();
+    try writeUnder(installed.root, &.{"THIRD_PARTY_NOTICES.md"}, "the notices of the old version");
+    // Such a launcher takes the folder's name in the archive, and the player keeps the texts they have.
+    const texts_too = !std.mem.eql(u8, installed.executable_name, update.beside_dir);
+
+    // The next version, on its way to the player.
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = executable, .data = new_executable });
+    try writeVersion(project_dir, game, "1.1.0");
+    const published_out = try sandbox.sub("published");
+    defer allocator.free(published_out);
+    var published = try bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .out_dir = published_out,
+        .executable = executable,
+        .customize_windows_executable = false,
+        .update_url = "https://example.test/mygame/",
+    }, null);
+    defer published.deinit();
+    const emitted = &published.update.?;
+    const manifest_body = try std.Io.Dir.cwd().readFileAlloc(io, emitted.manifest_path, allocator, .limited(1 << 20));
+    defer allocator.free(manifest_body);
+    const artefact_body = try std.Io.Dir.cwd().readFileAlloc(io, emitted.artefact_path, allocator, .limited(1 << 26));
+    defer allocator.free(artefact_body);
+
+    var network = FakeFetcher{
+        .manifest_url = emitted.manifest_url,
+        .manifest_body = manifest_body,
+        .artefact_url = emitted.artefact_url,
+        .artefact_body = artefact_body,
+    };
+    var launched = (try launch.findIn(allocator, io, installed.root)).?;
+    defer launched.deinit(allocator);
+    try expectEqual(update.Outcome.available, update.runForLaunch(allocator, io, network.fetcher(), installed.root, launched.config()));
+
+    // A game built with zigame 1.0 takes the one file beside the launch file for its launcher.
+    {
+        var pending = (try update.readPending(allocator, io, installed.root)).?;
+        defer pending.deinit();
+        const staged = try std.fs.path.join(allocator, &.{ installed.root, pending.value.path });
+        defer allocator.free(staged);
+        try expectEqual(2, try countFiles(staged));
+        // Put there between the two starts: only the launcher at the top is checked again.
+        if (texts_too) try writeUnder(staged, &.{ update.beside_dir, installed.executable_name }, "MZ nobody checked this one");
+    }
+
+    const swap = update.applyPendingIn(allocator, io, installed.root, installed.executable_name);
+    try expect(swap.swapped);
+    var updated = (try launch.findIn(allocator, io, installed.root)).?;
+    defer updated.deinit(allocator);
+    try expectEqualStrings("1.1.0", updated.config().version);
+    try expectSameFile(published.root, installed.root, installed.executable_name);
+    if (texts_too) for ([_][]const u8{ "THIRD_PARTY_NOTICES.md", "CREDITS.md", "icon.png" }) |name| {
+        try expectSameFile(published.root, installed.root, name);
+    };
+    // What the installed folder holds is what the build made, and the old launcher until the next start.
+    try expectEqual(try countFiles(published.root) + 1, try countFiles(installed.root));
+}
+
+test "an update a game takes may have the licences beside its launcher, as zigame 1.0 published it" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try world.write(&.{launch.file_name}, "{\"zigame_launch\":1,\"project\":\"game\"}");
+    try world.write(&.{ "game", "project.json" }, "{\"name\":\"old\"}");
+    world.beside_launcher = &.{ "THIRD_PARTY_NOTICES.md", "zigame-LICENSE.txt", "CREDITS.md", "icon.png", "icon.ico", "icon.icns" };
+    try world.makeBundleArtefact();
+
+    try expectEqual(update.Outcome.available, world.run());
+    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+    try expectEqualStrings(new_executable, try world.read(&.{exe_name}));
+}
+
+test "an update with two files that could be its launcher changes nothing" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    world.beside_launcher = &.{"Another Game" ++ update.single_file_extension};
+    try world.makeBundleArtefact();
+
+    try expectEqual(update.Outcome.not_staged, world.run());
+    try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+    try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
+}
+
 // ─── Publishing ──────────────────────────────────────────────────────────────
 
 test "the emitted update folder holds the artefact and a manifest that verifies" {
@@ -971,16 +1088,58 @@ fn buildProject(sandbox: *Sandbox, name: []const u8, version: ?[]const u8) ![]u8
     errdefer allocator.free(dir);
     var created = try project_mod.Project.createWithOptions(allocator, dir, "sandbox3d", name, .{ .git = false });
     created.deinit();
-    if (version) |v| {
-        const path = try std.fs.path.join(allocator, &.{ dir, manifest_mod.file_name });
-        defer allocator.free(path);
-        const contents = try std.fmt.allocPrint(allocator,
-            \\{{"name":"{s}","engine":"{s}","default_scene":"scenes/main.json","version":"{s}"}}
-        , .{ name, manifest_mod.engine_version, v });
-        defer allocator.free(contents);
-        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = contents });
-    }
+    if (version) |text| try writeVersion(dir, name, text);
     return dir;
+}
+
+/// A `project.json` of this version, with the icon `addIconAndCredit` puts in place when it is there.
+fn writeVersion(project_dir: []const u8, name: []const u8, version: []const u8) !void {
+    const icon = try std.fs.path.join(allocator, &.{ project_dir, "assets", "icon.png" });
+    defer allocator.free(icon);
+    const has_icon = if (std.Io.Dir.cwd().access(io, icon, .{})) |_| true else |_| false;
+    const contents = try std.fmt.allocPrint(allocator,
+        \\{{"name":"{s}","engine":"{s}","default_scene":"scenes/main.json","version":"{s}"{s}}}
+    , .{ name, manifest_mod.engine_version, version, if (has_icon) ",\"icon\":\"assets/icon.png\"" else "" });
+    defer allocator.free(contents);
+    try writeUnder(project_dir, &.{manifest_mod.file_name}, contents);
+}
+
+/// What puts more files at the top of a bundle: an icon, and an asset with a credit.
+fn addIconAndCredit(project_dir: []const u8) !void {
+    const pixels: [32 * 32 * 4]u8 = @splat(200);
+    const icon = try png.encodeRgba(allocator, 32, 32, &pixels);
+    defer allocator.free(icon);
+    try writeUnder(project_dir, &.{ "assets", "icon.png" }, icon);
+    try writeUnder(project_dir, &.{"credits.json"},
+        \\{"credits":[{"path":"assets/icon.png","author":"A. Person","license":"CC-BY-4.0","source":"https://example.org/icon"}]}
+    );
+}
+
+/// How many files, folders left out, lie at the top of `dir_path`.
+fn countFiles(dir_path: []const u8) !usize {
+    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
+    defer dir.close(io);
+    var iterator = dir.iterate();
+    var count: usize = 0;
+    while (try iterator.next(io)) |entry| {
+        if (entry.kind == .file) count += 1;
+    }
+    return count;
+}
+
+/// The file `name` holds the same bytes in both folders.
+fn expectSameFile(expected_dir: []const u8, actual_dir: []const u8, name: []const u8) !void {
+    var texts: [2][]u8 = undefined;
+    for ([_][]const u8{ expected_dir, actual_dir }, &texts) |dir, *text| {
+        const path = try std.fs.path.join(allocator, &.{ dir, name });
+        defer allocator.free(path);
+        text.* = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1 << 22)) catch |err| {
+            std.debug.print("{s}: {s}\n", .{ path, @errorName(err) });
+            return err;
+        };
+    }
+    defer for (texts) |text| allocator.free(text);
+    try expect(std.mem.eql(u8, texts[0], texts[1]));
 }
 
 /// The stand-in for the running binary (`bundle.build` tests must not copy
@@ -1086,6 +1245,8 @@ const World = struct {
     manifest_body: ?[]u8 = null,
     artefact_url: []u8 = &.{},
     bundle_artefact: ?[]u8 = null,
+    /// Names of files `makeBundleArtefact` puts at the top of the folder too, beside the launcher.
+    beside_launcher: []const []const u8 = &.{},
 
     const manifest_url = "https://example.test/mygame/latest.json";
 
@@ -1210,6 +1371,7 @@ const World = struct {
         defer allocator.free(launch_json);
         try writeUnder(source, &.{launch.file_name}, launch_json);
         try writeUnder(source, &.{ "game", "project.json" }, "{\"name\":\"new\"}");
+        for (self.beside_launcher) |name| try writeUnder(source, &.{name}, "neither the launcher nor the launch file");
 
         const tarball = try self.sandbox.sub("published.tar.gz");
         defer allocator.free(tarball);

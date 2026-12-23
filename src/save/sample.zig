@@ -24,6 +24,7 @@ const Allocator = std.mem.Allocator;
 const World = world_mod.World;
 const ComponentRegistry = registry_mod.ComponentRegistry;
 const ComponentMeta = component_meta.ComponentMeta;
+const FieldDescriptor = component_meta.FieldDescriptor;
 const Entity = sparse_set.Entity;
 const ObjectMap = std.json.ObjectMap;
 const Value = std.json.Value;
@@ -514,7 +515,7 @@ const Walk = struct {
                         const text = if (word) |index| descriptor.enum_names[index] else continue;
                         if (now != .string or !std.mem.eql(u8, now.string, text)) try self.changed(&at, .{ .string = text }, now);
                     },
-                    else => try self.below(&at, value, now),
+                    else => if (!isClipClock(known, descriptor)) try self.below(&at, value, now),
                 }
                 continue;
             }
@@ -536,6 +537,14 @@ const Walk = struct {
             // A field the script on it declares.
             try self.below(&.{ .up = path, .name = member.key_ptr.* }, value, has.get(member.key_ptr.*) orelse .null);
         }
+    }
+
+    /// The clock of a looping clip has no end, and falls below 0 when the clip
+    /// plays backwards; its field has a range, and a load holds it to that
+    /// (`Diag.hold_range`). The player has the clip either way.
+    fn isClipClock(known: anytype, descriptor: *const FieldDescriptor) bool {
+        if (@TypeOf(known) != *const ComponentMeta) return false;
+        return known.type_id == components.animator_meta.type_id and std.mem.eql(u8, descriptor.name, "time");
     }
 
     /// An entity a field points at: a load gives a saved entity another id
