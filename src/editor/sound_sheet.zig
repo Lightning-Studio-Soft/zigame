@@ -111,7 +111,7 @@ pub const SoundSheet = struct {
     status_len: usize = 0,
     /// Whether that answer was a refusal.
     refused: bool = false,
-    /// It was not drawn yet.
+    /// It was not drawn yet, and has to be seen.
     unread: bool = false,
 
     /// Open it (where it was left, or a jump the first time).
@@ -200,6 +200,8 @@ pub const SoundSheet = struct {
                 .sound => self.say(false, "Playing: {d:.2} s, peak {d:.2}.", .{ made.seconds, made.peak }),
                 .music => self.say(false, "Playing: {s}, {d:.0} bpm, {s} ({d:.1} s).", .{ made.key, made.tempo, made.chords, made.seconds }),
             }
+            // It is heard: the list stays at the slider it is tuned with.
+            self.unread = false;
             return;
         }
         self.say(false, "Saved {s}{s}: {d:.2} s. Undo takes it back.", .{ made.path, if (made.remade) " again" else "", made.seconds });

@@ -158,8 +158,12 @@ pub const StateGraphSheet = struct {
             .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(layout.control_height) },
         });
         defer row.deinit();
-        view.drawTitle(if (picture) |*found| found else null);
-        return ds.iconButton(@src(), "close_state_graph", ds.icons.x).variant(.ghost).draw();
+        // The cross first, from the right: no name or path is so long that it takes its room.
+        var corner = dvui.box(@src(), .{}, .{ .gravity_x = 1 });
+        const closed = ds.iconButton(@src(), "close_state_graph", ds.icons.x).variant(.ghost).draw();
+        corner.deinit();
+        view.drawTitle(if (picture) |*found| found else null, layout.snap(layout.name_least));
+        return closed;
     }
 
     /// The graph for `machine` in this frame's fonts and scale, laid out again

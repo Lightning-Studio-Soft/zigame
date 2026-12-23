@@ -47,6 +47,9 @@ pub const lane_tags = tagList("merge-lane-");
 pub const main_tags = tagList("merge-main-");
 
 pub const sheet_width: f32 = 620;
+/// With less room than this across, a sentence beside two buttons is a word a
+/// line, and pushes the list and the footer off a low sheet.
+const narrow_room: f32 = 320;
 
 fn tagList(comptime prefix: []const u8) [max_tagged][]const u8 {
     var out: [max_tagged][]const u8 = undefined;
@@ -682,6 +685,7 @@ pub const MergeSheet = struct {
     fn drawConflicts(self: *MergeSheet, source: Source, room: f32) void {
         const theme = ds.tokens.current;
         if (self.header("Both copies changed these")) return self.close();
+        const narrow = room < narrow_room;
         {
             // A copy's name can be long: the sentence wraps, and the row grows.
             var choose = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
@@ -691,13 +695,8 @@ pub const MergeSheet = struct {
             defer choose.deinit();
             if (layout.button(@src(), "All main", .outlined).tag(all_main_tag).gravityX(1).draw()) self.chooseAll(.main);
             if (layout.button(@src(), "All this copy", .outlined).tag(all_lane_tag).gravityX(1).draw()) self.chooseAll(.lane);
-            var say_buffer: [120]u8 = undefined;
-            theme_dvui.words(@src(), std.fmt.bufPrint(&say_buffer, "Keep {s}'s value or main's, for each:", .{self.lane.slice()}) catch "Keep this copy's value or main's, for each:", .{
-                .font = ds.font(theme.font_size_md),
-                .color_text = .{ .color = theme.text_secondary },
-                .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(layout.text_inset) },
-                .gravity_y = 0.5,
-            });
+            const inset = layout.snap(layout.text_inset);
+            if (!narrow) self.askWhich(.{ .padding = .{ .x = inset, .w = inset }, .gravity_y = 0.5 });
         }
         {
             var viewport = listViewport(@src());
@@ -706,6 +705,7 @@ pub const MergeSheet = struct {
             defer scroll.deinit();
             var list = listBox(@src(), theme.space_sm);
             defer list.deinit();
+            if (narrow) self.askWhich(.{ .padding = dvui.Rect.all(0) });
             if (self.answer) |answer| {
                 var shown: usize = 0;
                 for (answer.conflicts, 0..) |conflict, index| {
@@ -727,6 +727,15 @@ pub const MergeSheet = struct {
         var count_buffer: [64]u8 = undefined;
         const all = self.relevantConflicts();
         line(std.fmt.bufPrint(&count_buffer, "{d} of {d} chosen", .{ all - still_open, all }) catch "", theme.text_muted, 2);
+    }
+
+    /// What is asked of each choice.
+    fn askWhich(self: *const MergeSheet, options: dvui.Options) void {
+        const theme = ds.tokens.current;
+        var buffer: [120]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "Keep {s}'s value or main's, for each:", .{self.lane.slice()}) catch "Keep this copy's value or main's, for each:";
+        const words: dvui.Options = .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.text_secondary } };
+        theme_dvui.words(@src(), text, words.override(options));
     }
 
     /// One conflict: what it is, then this copy's value and main's side by

@@ -19,6 +19,8 @@ const style_sheet = @import("style_sheet.zig");
 const screens_sheet = @import("screens_sheet.zig");
 const state_graph_sheet = @import("state_graph_sheet.zig");
 const upgrade_card = @import("upgrade_card.zig");
+const merge_sheet = @import("merge_sheet.zig");
+const lane_views_demo = @import("lane_views_demo.zig");
 const ui_lint = @import("ui_lint.zig");
 const layout = @import("layout.zig");
 const Shell = @import("shell.zig").Shell;
@@ -932,4 +934,105 @@ test "sheet_fit: the fitted sheets lint clean and cut no words at every scale" {
         }
     }
     try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+// ─── In a narrow window: the cross, the merge sheet, a sound played again ───
+
+/// 1 when a press where the cross belongs does not close the sheet that is open.
+fn crossIsGone(editor: *Editor, one: Fitted, what: []const u8) !usize {
+    const panel = drawn(editor, one.tag) orelse return error.NoSheet;
+    try editor.frameWith(Click{ .at = crossOf(editor, panel) });
+    if (!one.sheet.isOpen(&editor.scene.preview)) {
+        try editor.frames(settled);
+        return 0;
+    }
+    std.debug.print("{s} in a window of {d}x{d}: no cross at the end of its title's row\n", .{ what, editor.harness.width, editor.harness.height });
+    try closeAndSettle(editor);
+    return 1;
+}
+
+test "sheet_fit_cross: every sheet has its cross in a narrow window, the state graph of a long path too" {
+    var failed: usize = 0;
+    const windows = [_][2]f32{ .{ Shell.min_window_width, Shell.min_window_height }, .{ 760, 720 }, .{ 900, 720 }, .{ 1280, 720 } };
+    for (windows) |window| {
+        const editor = try Editor.create("platformer_game", window[0], window[1], 1);
+        defer editor.destroy();
+        try editor.session.project.writeFile("assets/animations/small.states.json", small_machine);
+        try editor.frames(4);
+        for (sheets) |one| {
+            try openAndSettle(editor, one.sheet);
+            failed += try crossIsGone(editor, one, one.name());
+        }
+        // One whose file is not there, and one that is drawn.
+        for ([_][]const u8{ "none", "small" }) |machine| {
+            var json: [128]u8 = undefined;
+            const components = try std.fmt.bufPrint(&json, "{{\"AnimationStates\":{{\"machine\":\"assets/animations/{s}.states.json\"}}}}", .{machine});
+            editor.scene.preview.openStateGraph(try editor.session.ops().spawn(.{ .name = "Hero", .components_json = components }));
+            try editor.framesToPicture(settled);
+            try editor.save("sheets-fit-review/cross-of-{s}-in-{d}x{d}.png", .{ machine, window[0], window[1] });
+            failed += try crossIsGone(editor, .{ .sheet = .@"state-graph", .tag = state_graph_sheet.sheet_tag }, machine);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "sheet_fit_merge: the merge sheet keeps the buttons of each of its pages and a row of its list in a narrow window" {
+    var failed: usize = 0;
+    const pages = [_]struct { page: merge_sheet.Page, buttons: []const []const u8 }{
+        .{ .page = .planning, .buttons = &.{merge_sheet.cancel_tag} },
+        .{ .page = .parts, .buttons = &.{ merge_sheet.next_tag, merge_sheet.cancel_tag } },
+        .{ .page = .conflicts, .buttons = &.{ merge_sheet.go_tag, merge_sheet.cancel_tag, merge_sheet.back_tag, merge_sheet.all_main_tag, merge_sheet.all_lane_tag } },
+    };
+    for ([_][2]f32{ .{ Shell.min_window_width, Shell.min_window_height }, .{ Shell.min_window_width, 720 }, .{ 760, 720 } }) |window| {
+        const editor = try Editor.create("platformer_game", window[0], window[1], 1);
+        defer editor.destroy();
+        const preview = &editor.scene.preview;
+        const views = try lane_views_demo.uiDumpViews(allocator, editor.session.io, editor.session.project.root);
+        preview.lane_views = views;
+        const demo: *lane_views_demo.Demo = @ptrCast(@alignCast(views.source.ctx));
+        demo.merge_conflicts = 2;
+        demo.merge_hold = true;
+        try editor.frames(8);
+        preview.openMergeSheet("fox-flee");
+        for (pages) |one| {
+            if (one.page == .parts) demo.merge_hold = false;
+            if (one.page == .conflicts) preview.merge_sheet.page = .conflicts;
+            try editor.framesToPicture(settled);
+            try std.testing.expectEqual(one.page, preview.merge_sheet.page);
+            try editor.save("sheets-fit-review/merge-{s}-in-{d}x{d}.png", .{ @tagName(one.page), window[0], window[1] });
+            const panel = drawn(editor, merge_sheet.sheet_tag) orelse return error.NoSheet;
+            for (one.buttons) |tag| {
+                const button = drawn(editor, tag) orelse Rect{};
+                if (@min(button.w, button.h) + 1 >= layout.control_height and button.y + button.h <= panel.y + panel.h) continue;
+                std.debug.print("the merge sheet's {s} in a window of {d}x{d}: {s} is {d:.0}x{d:.0} px\n", .{ @tagName(one.page), window[0], window[1], tag, button.w, button.h });
+                failed += 1;
+            }
+            if (one.page == .planning) continue;
+            // What the list is left with once everything else has its height.
+            const list = panel.h - (asked(editor, merge_sheet.sheet_tag) orelse return error.NoSheet) + layout.list_viewport;
+            if (list + 1 >= layout.control_height) continue;
+            std.debug.print("the merge sheet's {s} in a window of {d}x{d}: {d:.0} px are left for its list\n", .{ @tagName(one.page), window[0], window[1], list });
+            failed += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "sheet_fit_played: a sound played again leaves the sound designer's list where it was" {
+    const editor = try Editor.create("platformer_game", Shell.min_window_width, Shell.min_window_height, 1);
+    defer editor.destroy();
+    try editor.frames(4);
+    const sound = &editor.scene.preview.sound_sheet;
+    fixture.openSheet(&editor.scene.preview, .sound);
+    try editor.frames(settled);
+    // The first answer takes its line at the top of the list.
+    try editor.click(sound_sheet.play_tag);
+    _ = try listScrolledAway(editor);
+    const before = (drawn(editor, sound_sheet.list_tag) orelse return error.NoList).y;
+    try editor.click(sound_sheet.play_tag);
+    try editor.framesToPicture(settled);
+    try editor.save("sheets-fit-review/sound-played-again.png", .{});
+    try std.testing.expect(!sound.refused and std.mem.startsWith(u8, sound.statusText(), "Playing"));
+    const after = (drawn(editor, sound_sheet.list_tag) orelse return error.NoList).y;
+    try std.testing.expectApproxEqAbs(before, after, 1);
 }
