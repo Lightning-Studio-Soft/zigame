@@ -107,6 +107,7 @@ const overlay_pipeline_mod = @import("overlay_pipeline.zig");
 const decal_pipeline_mod = @import("decal_pipeline.zig");
 const reflection_probes = @import("reflection_probes.zig");
 const environment_maps_mod = @import("environment_maps.zig");
+const bounced_light = @import("bounced_light.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
 const atmosphere = @import("../environment/atmosphere.zig");
 const culling = @import("culling.zig");
@@ -563,6 +564,11 @@ pub const WorldRenderer = struct {
     /// (docs/RENDERING.md → "Environment"). Nothing is built until a scene
     /// has an `Environment`.
     environment_maps: environment_maps_mod.EnvironmentMaps,
+    /// Light that bounces (docs/RENDERING.md → "Bounced light").
+    bounced: bounced_light.BouncedLight = .{},
+    /// Make the next pictures by following light's paths (docs/RENDERING.md →
+    /// "Path tracing"): seconds each, so only a still asks. Null draws as always.
+    path_traced: ?@import("path_tracer.zig").Options = null,
     /// The shadow-casting sun's cascade settings for this frame, from its
     /// `Light` (`collectLights`; the defaults when no sun casts).
     frame_sun: shadow.SunSettings = .{},
@@ -858,6 +864,7 @@ pub const WorldRenderer = struct {
         self.previous_covered.deinit(self.allocator);
         self.overlay.deinit();
         self.environment_maps.deinit();
+        self.bounced.deinit();
         self.styles.deinit(self.allocator);
         self.style_lookup.deinit(self.allocator);
         self.layer_params.deinit(self.allocator);
@@ -1029,6 +1036,7 @@ pub const WorldRenderer = struct {
         // all (`util/trace.zig`; nothing at all without `-Dtracy=true`).
         const zone = trace.zone(@src(), "render");
         defer zone.end();
+        if (!self.capturing) self.bounced.open(camera.position(), shadow.viewForward(camera.viewMatrix()));
         // Reflection probes that need a capture take it first, each by six
         // renders of this same world (docs/RENDERING.md → "Reflection probes").
         if (!self.capturing) try self.captureProbes(world, time, settings);
@@ -1065,7 +1073,9 @@ pub const WorldRenderer = struct {
         // TAA shifts the scene's camera by a fraction of a pixel every frame
         // (docs/RENDERING.md → "TAA"); everything else — the shadow fit, the
         // motion vectors, the screen-space effects — keeps the true camera.
-        const early_post = activePostParamsWithSettings(world, time, settings);
+        const asked_post = activePostParamsWithSettings(world, time, settings);
+        const paths = if (self.capturing) null else self.path_traced;
+        const early_post = if (paths == null) asked_post else bounced_light.withoutGuesses(asked_post);
         const jittered = taa_jitter.JitteredCamera{ .base = camera, .pixels = taa_jitter.offset(self.view_frame), .width = width_f, .height = height_f };
         const scene_camera = if (!self.capturing and early_post != null and early_post.?.taa) jittered.camera() else camera;
 
@@ -1116,6 +1126,7 @@ pub const WorldRenderer = struct {
         self.prepareCulling(view_proj, &frame, data.gpu_lights[0..data.light_count]);
         try self.prepareOcclusion(world, view_proj, camera.position());
         var environment_uniforms = env_uniforms.disabled;
+        try bounced_light.begin(self, if (environment) |component| component.bounced_light else .off);
         if (environment) |component| {
             // An atmosphere sky lights the scene as the gradient it makes at
             // the camera (`atmosphere.Frame.gradientAt`), rounded so the
@@ -1131,8 +1142,9 @@ pub const WorldRenderer = struct {
                 .reader = self.assets.reader,
                 .background = self.assets.loading == .background,
             });
-            self.pipeline.bindEnvironmentMaps(maps.specular, maps.background, maps.brdf_lut, maps.generation);
+            self.pipeline.bindEnvironmentMaps(maps.specular, maps.background, self.bounced.tableOf(maps.brdf_lut), maps.generation +% self.bounced.generation);
             environment_uniforms = env_uniforms.pack(value, &maps.sh, environment_maps_mod.max_lod, maps.hdri_ready);
+            bounced_light.describe(self, &environment_uniforms);
             if (self.atmosphere_frame) |*sky_frame| env_uniforms.packAtmosphere(&environment_uniforms, sky_frame);
             environment_uniforms.inv_view_proj = math.matToColMajor(zm.inverse(view_proj));
         }
@@ -1268,7 +1280,7 @@ pub const WorldRenderer = struct {
         // Reflections stand between the two as well: they are worked out on
         // the opaque picture and lie under the glass.
         const reflects = self.planReflections(post_params, proj, view, target.width, target.height);
-        const one_pass = self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass;
+        const one_pass = self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass and paths == null;
         const main_draws = if (one_pass) self.draws.items else self.draws.items[0..self.opaque_count];
         // The crowds' cull passes, now that every opaque draw and its
         // instances are uploaded: the occluders' depth and pyramid first
@@ -1283,7 +1295,16 @@ pub const WorldRenderer = struct {
             .width = target.width,
             .height = target.height,
         } else null);
+        try bounced_light.learn(self, arena, world, data.gpu_lights[0..data.light_count], &environment_uniforms);
         self.pipeline.renderWithSky(color_view, main_draws, &frame, hdr, environment != null);
+        if (paths) |options| try bounced_light.paintPaths(self, arena, .{
+            .world = world,
+            .eye = .{ camera.position()[0], camera.position()[1], camera.position()[2] },
+            .view_proj = view_proj,
+            .lights = data.gpu_lights[0..data.light_count],
+            .width = target.width,
+            .height = target.height,
+        }, color_view, hdr, options);
 
         // The outlines (docs/RENDERING.md → "Outlines"): every `Outline`'s
         // inverted hull over the opaque picture, before the decals. No

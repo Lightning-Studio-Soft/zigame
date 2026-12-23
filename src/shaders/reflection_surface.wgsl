@@ -69,8 +69,15 @@ fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
     var replaced: vec3<f32>;
     if (env_active()) {
         let brdf = env_brdf(n_dot_v, roughness);
-        weight = fresnel * brdf.x + brdf.y;
-        replaced = env_specular_sample(reflect(-view_dir, normal), roughness) * weight * env.lighting.z;
+        // As `ambient_image_based` weighs it.
+        weight = select(fresnel, f0, LIT_PROBES) * brdf.x + brdf.y;
+        let mirror = reflect(-view_dir, normal);
+        if (LIT_PROBES) {
+            let around = probe_light(in.world_position, geometric_normal, normal, probe_lean(mirror, normal, roughness), roughness < PROBE_DULL);
+            replaced = probe_mirror(around, mirror, normal, roughness) * weight;
+        } else {
+            replaced = env_specular_sample(mirror, roughness) * weight * env.lighting.z;
+        }
     } else {
         // No Environment: the flat ambient term is all the light from around
         // a surface has, and the metal's share of it stood in for a reflection.

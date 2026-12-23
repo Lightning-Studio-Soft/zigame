@@ -472,6 +472,18 @@ test "screenshot --debug names the debug-draw layers over the picture" {
     try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--debug", "coliders" }));
 }
 
+test "screenshot --path-traced follows light's paths, as many as it says" {
+    const plain = try parse(&.{ "screenshot", "." });
+    try expect(plain.path_traced == null);
+    const asked = try parse(&.{ "screenshot", ".", "--path-traced", "--size", "64x48" });
+    try expectEqual(@import("../ops/api.zig").PathTraced.default_samples, asked.path_traced.?.samples);
+    try expectEqual(@as(?u32, 64), asked.width);
+    const many = try parse(&.{ "screenshot", ".", "--path-traced=1024" });
+    try expectEqual(@as(u32, 1024), many.path_traced.?.samples);
+    try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--path-traced=0" }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--path-traced=lots" }));
+}
+
 test "camera bookmarks have CLI list, set and remove commands" {
     const read = try parse(&.{ "camera", "demo", "ls", "--json" });
     try expectEqual(args.Command.camera, read.command);

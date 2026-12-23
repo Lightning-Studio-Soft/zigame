@@ -34,6 +34,15 @@ pub const DebugDrawRequest = struct {
 /// wgpu-native's uncaptured validation error aborts the process.
 pub const max_render_side: u32 = 8192;
 
+/// A picture made by following light's paths (docs/RENDERING.md → "Path tracing").
+pub const PathTraced = struct {
+    /// Paths followed for every pixel: more is less grain and longer.
+    samples: u32 = default_samples,
+
+    pub const default_samples: u32 = 256;
+    pub const most_samples: u32 = 16384;
+};
+
 pub const ScreenshotRequest = struct {
     /// Output PNG path, inside the project (relative, or absolute under its
     /// root) and ending in `.png`. Parent directories are created.
@@ -54,6 +63,9 @@ pub const ScreenshotRequest = struct {
     /// colliders,triggers`). Null draws what the session has on — in the
     /// editor, what the person is looking at; in a fresh CLI session, nothing.
     debug_draw: ?DebugDraw = null,
+    /// Follow light's paths instead of drawing as the game does (`zigame
+    /// screenshot --path-traced`): seconds, and as right as the scene is.
+    path_traced: ?PathTraced = null,
 };
 
 /// A capture (docs/RENDERING.md → "Capture"): one frame at any size, full

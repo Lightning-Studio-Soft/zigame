@@ -320,7 +320,8 @@ and rounded once. Children ride their parents; a planet's chunks and edits live 
 space, so its entity moving back moves its whole world and rebuilds nothing. The physics
 bodies follow (`procgen_ops.recentreOrigin`): a dynamic body's position is the engine's own,
 so the physics world is made again from the shifted `Transform`s — every dynamic body keeps
-its speed — and the chunks' static bodies are added again where the planet now stands.
+its speed — and the chunks' static bodies are added again where the planet now stands. Bounced
+light goes along with all it knows (docs/RENDERING.md → "How the probes learn").
 
 **The digest and the network.** The origin is integers in a component, so it is part of the
 state digest, restored by Stop and saved in a replay. It is not hidden from the digest; it is

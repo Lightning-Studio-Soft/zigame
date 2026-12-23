@@ -31,6 +31,8 @@ const surface_present = @import("surface_present.zig");
 const surface_format = @import("surface_format.zig");
 const sdf_compute = @import("../procgen/gpu/sdf_compute.zig");
 const mesh_compute = @import("../procgen/gpu/mesh_compute.zig");
+const texture_mod = @import("../assets/texture.zig");
+const trace_tiles = @import("trace_tiles.zig");
 const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
@@ -155,14 +157,19 @@ const Checker = struct {
     instance: wgpu.WGPUInstance,
     steps: usize = 0,
     failures: usize = 0,
+    began: std.Io.Timestamp = undefined,
 
-    fn open(self: *const Checker) void {
+    fn open(self: *Checker) void {
         self.recorder.count.store(0, .release);
+        self.began = .now(std.testing.io, .awake);
     }
 
     fn close(self: *Checker, comptime what: []const u8, args: anytype) void {
         wgpu.wgpuInstanceProcessEvents(self.instance);
         self.steps += 1;
+        // What the first use of it costs whoever plays on such a machine.
+        const took = self.began.durationTo(.now(std.testing.io, .awake)).toMilliseconds();
+        if (took >= 1000) std.debug.print("FXC: " ++ what ++ ": {d} ms\n", args ++ .{took});
         const errors = self.recorder.count.load(.acquire);
         if (errors == 0) return;
         self.failures += 1;
@@ -225,6 +232,69 @@ fn frameWorld(world: *World) !void {
     try world.setComponent(sparks, components.ParticleEmitter, .{ .simulation = .gpu, .rate = 60, .lifetime = 0.5, .max_particles = 64 });
 }
 
+/// What bounced light and the path tracer add: the surfaces that ask the
+/// probes, the pictures rays read, a frame of `world` in which the probes
+/// learn, and one made by following light's paths.
+fn checkBouncedLight(checker: *Checker, gpu: *const headless.HeadlessDevice, renderer: *world_renderer.WorldRenderer, world: *World, camera: world_renderer.EntityCamera) !void {
+    checker.open();
+    renderer.pipeline.useProbes(true);
+    checker.close("warmUp with light probes", .{});
+    for ([_]bool{ false, true }) |choice| {
+        // All the layers together have every line one of them has.
+        checker.open();
+        layered_pipeline.LayeredPipelines.prepare(&renderer.pipeline, &.{layeredDraw(.full)}, choice);
+        checker.close("layered pipeline with light probes, hdr {}", .{choice});
+        var message: [512]u8 = undefined;
+        checker.open();
+        const build = try renderer.pipeline.buildCustomPipelines(allocator, custom_surface, choice, gpu.instance, &message);
+        checker.close("custom material with light probes, skinned {}", .{choice});
+        switch (build) {
+            .built => |built| {
+                var pipelines = built;
+                pipelines.deinit();
+            },
+            .failed => |text| {
+                checker.failures += 1;
+                std.debug.print("FXC: custom material with light probes, skinned {}: {s}\n", .{ choice, text });
+            },
+        }
+    }
+    renderer.pipeline.useProbes(false);
+
+    checker.open();
+    var picture = texture_mod.Texture.init(gpu.device, gpu.queue, 2, 2, &@as([16]u8, @splat(255)), .srgb);
+    defer picture.deinit();
+    var tiles = trace_tiles.Tiles.init(allocator, gpu.device, gpu.queue, 16);
+    defer tiles.deinit();
+    _ = try tiles.tileOf(&picture);
+    try tiles.bake();
+    checker.close("the pictures rays read", .{});
+
+    // As a window draws it: for a picture that is read back the probes learn
+    // until they rest, minutes of rays on WARP. The reflections' surfaces ask
+    // the probes too.
+    const surroundings = try world.createNamedEntity("Surroundings");
+    try world.setComponent(surroundings, components.Environment, .{ .bounced_light = .low });
+    try world.setComponent(surroundings, components.PostProcess, .{ .ssr = 1, .ssr_max_roughness = 1 });
+    var target = try world_renderer.ColorTarget.create(gpu.device, 96, 64);
+    defer target.deinit();
+    checker.open();
+    // The probes learn once the trees of what is around them are there.
+    var frames: usize = 0;
+    while (frames < 2000) : (frames += 1) {
+        try renderer.renderWithSettings(world, camera.camera(), &target, 0.25, .{});
+        if (renderer.bounced.live.?.probes.groups_traced > 0) break;
+    }
+    checker.close("a frame with bounced light and reflections", .{});
+    try std.testing.expect(renderer.bounced.live.?.probes.groups_traced > 0);
+
+    world.getComponentMut(surroundings, components.Environment).?.bounced_light = .off;
+    checker.open();
+    renderer.path_traced = .{ .samples = 1 };
+    allocator.free(try headless.renderToPixels(allocator, renderer, gpu.instance, world, camera.camera(), 96, 64, 0.25, null));
+    checker.close("a path-traced picture", .{});
+}
+
 const custom_surface = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in) + in.emissive, in.alpha); }\n";
 const sphere_sdf = "fn sdf_distance(p: vec3f) -> f32 { return length(p) - 1.0; }\n";
 
@@ -246,10 +316,14 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
 
     // Every lit variant a draw can ask for, the second UV layout and the
     // occlusion map included (`warmUp` leaves those two to the first model
-    // that needs one). One at a time, so each failure names its variant.
-    for (0..256) |bits| {
-        const variant: forward.LitVariant = @bitCast(@as(u8, @intCast(bits)));
+    // that needs one), with light probes and without. One at a time, so each
+    // failure names its variant.
+    const Bits = @typeInfo(forward.LitVariant).@"struct".backing_integer.?;
+    for (0..std.math.maxInt(Bits) + 1) |bits| {
+        const variant: forward.LitVariant = @bitCast(@as(Bits, @intCast(bits)));
         if (variant.translucent and !variant.holes) continue;
+        // What the probes add has nothing to do with these two.
+        if (variant.probes and (variant.uv1 or variant.occlusion_map)) continue;
         checker.open();
         renderer.pipeline.ensureLit(variant);
         checker.close("lit pipeline {any}", .{variant});
@@ -336,6 +410,8 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     const pixels = try headless.renderToPixels(allocator, &renderer, gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
     allocator.free(pixels);
     checker.close("a frame with an outline, a crowd and GPU particles", .{});
+
+    try checkBouncedLight(&checker, &gpu, &renderer, &world, camera);
 
     std.debug.print("FXC: {d} build steps, {d} failed\n", .{ checker.steps, checker.failures });
     try std.testing.expectEqual(@as(usize, 0), checker.failures);

@@ -535,7 +535,12 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) ?*const 
     const entry = slot.value_ptr.*;
     if (entry.failed) return null;
     const built: *?forward.CustomPipelines = if (skinned) &entry.skinned else &entry.unskinned;
-    if (built.*) |*pipelines| return pipelines;
+    if (built.*) |*pipelines| {
+        if (pipelines.probes == self.pipeline.probes) return pipelines;
+        // Bounced light went on or off since.
+        pipelines.deinit();
+        built.* = null;
+    }
     const source = self.assets.readText(self.allocator, entry.path, shader_check.max_bytes) orelse {
         entry.failed = true;
         self.custom_failures += 1;

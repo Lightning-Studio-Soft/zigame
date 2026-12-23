@@ -112,8 +112,12 @@ fn direct_light(s: Surface) -> vec3<f32> {
 }
 
 /// The ambient light at `s`: the sky's irradiance with an Environment, the
-/// scene's flat ambient without one.
+/// scene's flat ambient without one, and what really arrives there from all
+/// around with bounced light on.
 fn ambient_light(s: Surface) -> vec3<f32> {
+    if (LIT_PROBES) {
+        return probe_matte(probe_light(s.world_position, s.normal, s.normal, s.normal, false), s.normal);
+    }
     if (env_active()) {
         return sh_irradiance(s.normal) * env.lighting.y;
     }

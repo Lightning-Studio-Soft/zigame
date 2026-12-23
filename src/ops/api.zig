@@ -103,6 +103,7 @@ pub const DebugDraw = api_media.DebugDraw;
 pub const DebugDrawLayer = api_media.DebugDrawLayer;
 pub const DebugDrawRequest = api_media.DebugDrawRequest;
 pub const max_render_side = api_media.max_render_side;
+pub const PathTraced = api_media.PathTraced;
 pub const ScreenshotRequest = api_media.ScreenshotRequest;
 pub const CaptureRequest = api_media.CaptureRequest;
 pub const CaptureProgress = api_media.CaptureProgress;

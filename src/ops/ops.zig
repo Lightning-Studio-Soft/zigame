@@ -37,6 +37,7 @@ const procgen_ops = @import("procgen_ops.zig");
 const height_terrain_ops = @import("height_terrain_ops.zig");
 const environment_atmosphere = @import("../environment/atmosphere.zig");
 const capture_ops = @import("capture_ops.zig");
+const path_trace_ops = @import("path_trace_ops.zig");
 const fighting_ops = @import("fighting_ops.zig");
 const vat_ops = @import("vat_ops.zig");
 const asset_render_ops = @import("asset_render_ops.zig");
@@ -416,6 +417,9 @@ pub const Session = struct {
     /// it for its one call and clears it, so `probe_pixels`, a golden and
     /// `bench` — which render the same way — never measure debug lines.
     render_debug_draw: api.DebugDraw = .{},
+    /// How the render IN PROGRESS follows light's paths, for the one
+    /// `screenshot` that asked (`ops/path_trace_ops.zig`).
+    render_path_traced: ?api.PathTraced = null,
     /// **What a person tuned while the scene was playing**:
     /// the drawer and the gizmo record
     /// into it while `play_state != .stopped`, a fresh Play empties it, a load
@@ -1675,7 +1679,7 @@ pub const Session = struct {
         .deleteScene = scene_ops.opDeleteScene,
         .setStartScene = scene_ops.opSetStartScene,
         .setActiveScene = scene_ops.opSetActiveScene,
-        .screenshot = capture_ops.opScreenshot,
+        .screenshot = path_trace_ops.opScreenshot,
         .capture = capture_ops.opCapture,
         .playSound = audio_ops.opPlaySound,
         .setVariable = entity_ops.opSetVariable,
@@ -2303,6 +2307,7 @@ test {
     _ = @import("capture_ops.zig");
     // `play_look`: the same digests as the calls one by one, `until`, a failure in the middle.
     _ = @import("play_look_ops.zig");
+    _ = @import("path_trace_ops.zig");
     // `render_asset`: the views, the numbers, the refusals, the sheet.
     _ = @import("asset_render_ops.zig");
     // Which audio mode a host opens, and why a device cannot change a digest.

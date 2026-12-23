@@ -112,7 +112,9 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
     // The panorama is laid out in the sky's frame: the scene HDRI's yaw.
     var yaw_cos: f32 = 1;
     var yaw_sin: f32 = 0;
+    var bounces = false;
     if (components.environment_mod.active(world)) |environment| {
+        bounces = environment.bounced_light != .off;
         const sh: [9][3]f32 = @splat(.{ 0, 0, 0 });
         const packed_env = env_uniforms.pack(environment, &sh, environment_maps_mod.max_lod, self.environment_maps.hdri_ready);
         yaw_cos = packed_env.rotation[0];
@@ -141,7 +143,8 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
         }
         key[16] = @bitCast(yaw_cos);
         const stale = if (capture.captured_key) |last| !std.mem.eql(u32, &last, &key) else true;
-        if (!stale and !probe.realtime) continue;
+        const relit = bounces and !stale and self.bounced.relights(capture.light, model[3], self.readback);
+        if (!stale and !relit and !probe.realtime) continue;
         const eye = math.vec3(model[3][0], model[3][1], model[3][2]);
         for (reflection_probes.faces, capture.face_views) |face, view| {
             const face_camera = EntityCamera{
@@ -162,6 +165,7 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
         } else {
             self.probe_prefilter.run(capture, yaw_cos, yaw_sin);
             capture.captured_key = key;
+            capture.light = self.bounced.lightAt(model[3]);
             capture.captures +|= 1;
             self.probe_captures_total +|= 1;
         }

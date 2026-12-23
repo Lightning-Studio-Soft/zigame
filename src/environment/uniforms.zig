@@ -1,4 +1,4 @@
-//! The `Environment` component as the shader reads it: one 400-byte uniform
+//! The `Environment` component as the shader reads it: one 512-byte uniform
 //! block (`EnvUniforms`, `shaders/scene_uniforms.wgsl`'s `EnvUniforms`, group 0
 //! binding 8), plus the CPU mirror of the fog formula the shaders apply.
 //!
@@ -59,16 +59,33 @@ pub const EnvUniforms = extern struct {
     atmosphere_scatter: [4]f32 = @splat(0),
     /// `.xyz` the unit vector toward the sun.
     sun: [4]f32 = @splat(0),
+    /// The light probes (`gpu/light_probes.zig`), read by nothing while they
+    /// are off. A level each: `.xyz` the grid's number of its lowest probe,
+    /// `.w` metres between two.
+    probe_levels: [5][4]f32 = @splat(@splat(0)),
+    /// `.xyz` probes along a level's sides, `.w` how many levels.
+    probe_size: [4]f32 = @splat(0),
+    /// `.x` 1 when the specular chain is a picture of this very place (a
+    /// reflection probe's), `.yz` one texel of the probes' texture.
+    probe_flags: [4]f32 = @splat(0),
+    /// The part of each level surfaces ask: `.xyz` its middle, `.w` how far it
+    /// has drawn in from the level's edges, 0 to 1.
+    probe_bands: [5][4]f32 = @splat(@splat(0)),
+    /// `.xyz` where the levels' grids begin: not at the world's zero once its
+    /// origin has moved.
+    probe_origin: [4]f32 = @splat(0),
 };
 
 comptime {
-    std.debug.assert(@sizeOf(EnvUniforms) == 400);
+    std.debug.assert(@sizeOf(EnvUniforms) == 608);
     std.debug.assert(@offsetOf(EnvUniforms, "sky_zenith") == 64);
     std.debug.assert(@offsetOf(EnvUniforms, "lighting") == 128);
     std.debug.assert(@offsetOf(EnvUniforms, "fog_color") == 144);
     std.debug.assert(@offsetOf(EnvUniforms, "sh") == 192);
     std.debug.assert(@offsetOf(EnvUniforms, "atmosphere_camera") == 336);
     std.debug.assert(@offsetOf(EnvUniforms, "sun") == 384);
+    std.debug.assert(@offsetOf(EnvUniforms, "probe_levels") == 400);
+    std.debug.assert(@offsetOf(EnvUniforms, "probe_size") == 480);
 }
 
 /// What a scene with no `Environment` uploads.

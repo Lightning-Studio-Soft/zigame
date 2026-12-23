@@ -388,6 +388,10 @@ test {
     // Which detail level each mesh shows: pure, and only the world renderer
     // calls it — docs/ASSETS.md -> "Detail levels".
     _ = @import("gpu/detail_choice.zig");
+    // The trees rays are traced through, and a mesh packed for them: pure, and
+    // only the traced scene (not in this tier) uses them.
+    _ = @import("gpu/trace_bvh.zig");
+    _ = @import("gpu/trace_mesh.zig");
     // The MCP stub implements the SAME `api.Ops.VTable` as the Session, and it
     // is otherwise only compiled by `test:all` — so a new op used to land here
     // green and break the slow target hours later (2026-09-05, `spawn_now`).

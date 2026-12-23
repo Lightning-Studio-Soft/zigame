@@ -14,10 +14,12 @@
 //              uploads and samples, computes, maps, pops an error scope and draws into the canvas
 //              through the bridge; test (b) is the engine's WorldRenderer on the same scene;
 //              the page's pixels come back here and are compared with the native picture
+//  5. light    the same for a courtyard with its light bounced, a still: the shaders that trace rays
 //
 // Captures land in --out (default .zig-cache/web-gpu-check/): smoke-*.png, web-render.png,
-// native.png, render-diff.png (|web - native| x 8), web-surface.png and page.png (the page as a
-// person sees it). The compilers are called directly (tools/web/zig.mjs), never the build runner.
+// native-top_down.png, render-diff.png (|web - native| x 8), web-surface.png and page.png (the page
+// as a person sees it); native-light.png, web-light.png and light-diff.png are the courtyard. The
+// compilers are called directly (tools/web/zig.mjs), never the build runner.
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -186,7 +188,7 @@ function nativeReference(project) {
     check("native: zigame screenshot of the same scene", false, `no ${binary} (build it, or pass --zigame)`);
     return null;
   }
-  const out = path.join(outDir, "native.png");
+  const out = path.join(outDir, `native-${path.basename(project)}.png`);
   fs.rmSync(out, { force: true });
   try {
     execFileSync(binary, ["screenshot", project, "--camera", "game", "--size", `${size.width}x${size.height}`, "--out", out], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -197,6 +199,23 @@ function nativeReference(project) {
   const image = decodePng(fs.readFileSync(out));
   check("native: zigame screenshot of the same scene", image.width === size.width && image.height === size.height, `${image.width}x${image.height} -> ${path.relative(repoRoot, out)}`);
   return image;
+}
+
+/**
+ * The courtyard of tests/light, its light bounced. Its two textures are taken out: the page has no
+ * files to read them from.
+ */
+function prepareLight() {
+  const project = path.join(outDir, "light");
+  fs.rmSync(project, { recursive: true, force: true });
+  fs.cpSync(path.join(repoRoot, "tests", "light", "courtyard"), project, { recursive: true });
+  const scenePath = path.join(project, "scenes", "main.json");
+  const scene = JSON.parse(fs.readFileSync(scenePath, "utf8"));
+  for (const entity of scene.entities) delete entity.components.Material?.base_color_texture;
+  const text = `${JSON.stringify(scene, null, 2)}\n`;
+  fs.writeFileSync(scenePath, text);
+  fs.writeFileSync(path.join(outDir, "light.json"), text);
+  return project;
 }
 
 // ---- 4. browser ----------------------------------------------------------------------------------
@@ -354,6 +373,7 @@ async function main() {
   await importChecks();
   const { project, entities } = prepareProject();
   const native = nativeReference(project);
+  const nativeLight = nativeReference(prepareLight());
   const constants = { WGPUBackendType_WebGPU: all.WGPUBackendType_WebGPU, WGPUErrorType_Validation: all.WGPUErrorType_Validation };
   const formats = { rgba8unorm: all.WGPUTextureFormat_RGBA8Unorm, bgra8unorm: all.WGPUTextureFormat_BGRA8Unorm };
   const page = await browser({ ...size, entities, constants, formats });
@@ -377,6 +397,15 @@ async function main() {
   if (page.images["web-render"] && page.images["web-present"]) {
     const result = compare(imageFrom(page.images["web-present"]), imageFrom(page.images["web-render"]));
     check("compare: the BGRA canvas the present pass filled is the offscreen frame, channel for channel", result.max === 0, `max |diff| ${result.max}`);
+  }
+  if (page.images["web-light"] && nativeLight) {
+    const web = imageFrom(page.images["web-light"]);
+    const result = compare(web, nativeLight);
+    fs.writeFileSync(path.join(outDir, "light-diff.png"), encodePng(web.width, web.height, result.diff));
+    // Learned from random rays, so one last bit rounded the other way makes other noise of the same size.
+    check(`compare: bounced light in the browser is the native one (mean |diff| <= ${tolerance.meanAbs}, <= ${tolerance.over8Percent}% of pixels off by more than 8)`,
+      result.meanAbs <= tolerance.meanAbs && result.over8Percent <= tolerance.over8Percent,
+      `mean |diff| ${result.meanAbs.toFixed(3)}/255, max ${result.max}, ${result.over8Percent.toFixed(3)}% of pixels > 8`);
   }
   console.log(`     info: ${JSON.stringify(page.info)}`);
   if (page.warnings.length) console.log(`     WGSL warnings: ${page.warnings.length} (first: ${page.warnings[0]})`);
