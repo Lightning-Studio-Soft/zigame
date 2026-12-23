@@ -42,6 +42,8 @@ const Session = ops_mod.Session;
 
 /// The input line's dvui tag (what a test clicks to type).
 pub const input_tag = "log-console-input";
+/// The whole row the line is in.
+pub const row_tag = "log-console-row";
 /// The "Watch" button beside it: the typed line becomes a watch.
 pub const watch_tag = "log-console-watch";
 /// The first watch's remove button.
@@ -304,35 +306,44 @@ pub const Console = struct {
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
             });
             defer row.deinit();
-            dvui.labelNoFmt(@src(), watch.sourceText(), .{ .ellipsize = true }, .{
+            {
+                // First and from the right, or a long value leaves it no room.
+                var corner = dvui.box(@src(), .{}, .{ .id_extra = index, .gravity_x = 1, .gravity_y = 0.5 });
+                defer corner.deinit();
+                var close = ds.iconButton(@src(), "unwatch", ds.icons.x).variant(.ghost).size(.sm).idExtra(index);
+                if (index == 0) close = close.tag(unwatch_tag);
+                if (close.draw()) remove = index;
+            }
+            // Either may end in "…": a watch on a part of the value shows the rest.
+            theme_dvui.oneLine(@src(), watch.sourceText(), .{}, .{
                 .id_extra = index,
                 .font = ds.fontMono(theme.font_size_sm),
                 .color_text = .{ .color = theme.text_muted },
                 .gravity_y = 0.5,
                 .max_size_content = .{ .w = 260, .h = dvui.max_float_safe },
             });
-            dvui.labelNoFmt(@src(), watch.valueText(), .{ .ellipsize = true }, .{
+            theme_dvui.oneLine(@src(), watch.valueText(), .{}, .{
                 .id_extra = index,
                 .font = ds.fontMono(theme.font_size_sm),
                 .color_text = .{ .color = if (watch.ok) theme.text_primary else theme.destructive },
                 .gravity_y = 0.5,
                 .expand = .horizontal,
             });
-            var close = ds.iconButton(@src(), "unwatch", ds.icons.x).variant(.ghost).size(.sm).idExtra(index);
-            if (index == 0) close = close.tag(unwatch_tag);
-            if (close.draw()) remove = index;
         }
         if (remove) |index| self.removeWatch(index);
     }
 
-    /// The input row: a prompt, the line, and Watch. Enter runs the line; Up
-    /// and Down walk the history while the line has the keyboard.
+    /// The input row: a prompt, the line, and Watch, at the foot of the box it
+    /// is drawn in (draw it first there). Enter runs the line; Up and Down walk
+    /// the history while the line has the keyboard.
     pub fn drawInput(self: *Console, allocator: std.mem.Allocator, session: *Session) ?Edit {
         const theme = ds.tokens.current;
         // The field brings its own 4 px margin (`inspect_drawer.value_margin`),
         // so a 4 px gap puts the prompt and Watch 8 px from it: on the grid.
         var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, .{
             .expand = .horizontal,
+            .gravity_y = 1,
+            .tag = row_tag,
             .padding = ds.paddingXY(layout.snap(theme.space_md), 0),
             .border = .{ .y = layout.snap(theme.border_width) },
             .color_border = .{ .color = theme.border_subtle },
@@ -349,6 +360,7 @@ pub const Console = struct {
             .placeholder = "Lua, an op (get_state), or /command — Enter runs",
             .tag = input_tag,
             .focus_now = self.refocus,
+            .gives_way = true,
         });
         if (field.focused) self.refocus = false;
         var edit: ?Edit = null;

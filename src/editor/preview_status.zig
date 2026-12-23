@@ -8,6 +8,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const motion = @import("motion.zig");
 const layout = @import("layout.zig");
+const theme_dvui = @import("theme_dvui.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const shortcuts = @import("shortcuts.zig");
 const bench = @import("../harness/bench.zig");
@@ -29,6 +30,8 @@ const errors_tag = preview_pane.errors_tag;
 const log_all_tag = preview_pane.log_all_tag;
 const log_list_tag = preview_pane.log_list_tag;
 const log_latest_tag = preview_pane.log_latest_tag;
+/// What stands over the log in its drawer.
+const log_over_tag = "preview.log-over";
 /// "merging <lane>…" with its spinner, while a merge runs off the frame.
 pub const merging_tag = "preview.merging";
 
@@ -458,7 +461,7 @@ pub fn nowPlaying(self: *PreviewPane) ?NowPlaying {
 pub fn drawPerfTable(self: *PreviewPane) void {
     const theme = ds.tokens.current;
     const timings = &self.scene.session.timings;
-    var table = dvui.box(@src(), .{ .dir = .vertical, .gap = 1 }, .{
+    var table = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
         .padding = ds.paddingXY(theme.space_md, theme.space_xs),
         // An explicit background: a bordered box with none makes dvui warn
@@ -479,13 +482,21 @@ pub fn drawPerfTable(self: *PreviewPane) void {
             timings.frameMs(),
             timings.worstFrameMs(),
         }) catch "frame timings";
-        dvui.labelNoFmt(@src(), head, .{}, .{
+        {
+            // First and from the right, so that a narrow pane cuts the words.
+            var corner = dvui.box(@src(), .{}, .{ .gravity_x = 1, .gravity_y = 0.5 });
+            defer corner.deinit();
+            if (ds.button(@src(), "hide").variant(.ghost).size(.sm).draw()) self.show_perf_table = false;
+        }
+        theme_dvui.oneLine(@src(), head, .{}, .{
             .font = ds.fontMono(theme.font_size_sm),
             .color_text = .{ .color = if (self.perf_warm) theme.destructive else theme.text_primary },
             .expand = .horizontal,
+            .gravity_y = 0.5,
         });
-        if (ds.button(@src(), "hide").variant(.ghost).size(.sm).draw()) self.show_perf_table = false;
     }
+    // The rows' words start under the heading's.
+    const row_padding: dvui.Rect = .{ .x = layout.text_inset, .w = layout.text_inset };
     inline for (@typeInfo(bench.System).@"enum".field_names, 0..) |name, index| {
         const system = @field(bench.System, name);
         var line_buffer: [64]u8 = undefined;
@@ -494,7 +505,9 @@ pub fn drawPerfTable(self: *PreviewPane) void {
             .id_extra = index,
             .font = ds.fontMono(theme.font_size_sm),
             .color_text = .{ .color = theme.text_secondary },
-            .padding = dvui.Rect.all(0),
+            // As wide as the table: as wide as its words, a number ended in "…".
+            .expand = .horizontal,
+            .padding = row_padding,
             .margin = dvui.Rect.all(0),
         });
     }
@@ -509,10 +522,33 @@ pub fn drawPerfTable(self: *PreviewPane) void {
     dvui.labelNoFmt(@src(), counts, .{}, .{
         .font = ds.fontMono(theme.font_size_sm),
         .color_text = .{ .color = theme.text_muted },
-        .padding = dvui.Rect.all(0),
+        .expand = .horizontal,
+        .padding = row_padding,
         .margin = dvui.Rect.all(0),
     });
 }
+
+/// The least of the log a drawer with much over its list still shows: three lines.
+const least_list: f32 = 75;
+/// How much of the pane the log drawer may take at most.
+const drawer_share: f32 = 0.6;
+
+/// **How tall the log drawer is**: `drawer_height`, and more only for what
+/// stands over the list (the frame-time table, the watches), so that a table
+/// asked for is whole and some of the log stays in view.
+const LogRoom = struct {
+    height: f32,
+    /// What stands over the list may take this much; the rest of it scrolls.
+    over: f32,
+
+    fn of() LogRoom {
+        const asked = preview_pane.heightAsked(log_over_tag) orelse 0;
+        const line = preview_pane.heightAsked(console_mod.row_tag) orelse layout.control_height;
+        const pane = dvui.parentGet().data().contentRect().h;
+        const height = @max(drawer_height, layout.snap(@min(asked + line + least_list, pane * drawer_share)));
+        return .{ .height = height, .over = layout.snapDown(height - line - least_list) };
+    }
+};
 
 /// The log drawer, with the full per-system frame-time table above the log
 /// lines when it was opened by clicking the perf line. The table is the
@@ -520,10 +556,11 @@ pub fn drawPerfTable(self: *PreviewPane) void {
 /// read one accumulator, so their numbers cannot disagree.
 pub fn drawLogDrawer(self: *PreviewPane) void {
     const theme = ds.tokens.current;
+    const room = LogRoom.of();
     var drawer = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
-        .min_size_content = .{ .w = 0, .h = drawer_height },
-        .max_size_content = .{ .w = dvui.max_float_safe, .h = drawer_height },
+        .min_size_content = .{ .w = 0, .h = room.height },
+        .max_size_content = .{ .w = dvui.max_float_safe, .h = room.height },
         .background = true,
         .color_fill = .{ .color = theme.surface_0 },
         .border = .{ .y = 1 },
@@ -531,17 +568,28 @@ pub fn drawLogDrawer(self: *PreviewPane) void {
     });
     defer drawer.deinit();
 
-    if (self.show_perf_table) self.drawPerfTable();
-    if (self.log_view == .run_errors) drawRunErrors(self);
-    // The console's watches over the log, its input line under it.
-    self.console.drawWatches(self.scene.session);
-    defer if (self.console.drawInput(self.allocator, self.scene.session)) |edit| self.recordDirectEdit(edit.text());
+    // The console's line stands under the log and is drawn first, from the
+    // bottom: a box gives its room away in the order its children are drawn,
+    // and a log of seven lines left none for the line that came last.
+    if (self.console.drawInput(self.allocator, self.scene.session)) |edit| self.recordDirectEdit(edit.text());
+    // The console's watches are over the log.
+    if (self.show_perf_table or self.log_view == .run_errors or self.console.watch_count > 0) {
+        var most = dvui.box(@src(), .{}, .{ .expand = .horizontal, .max_size_content = .{ .w = dvui.max_float_safe, .h = room.over } });
+        defer most.deinit();
+        var scroll = ds.scrollArea(@src()).expand(.both).draw();
+        defer scroll.deinit();
+        var over = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = log_over_tag });
+        defer over.deinit();
+        if (self.show_perf_table) self.drawPerfTable();
+        if (self.log_view == .run_errors) drawRunErrors(self);
+        self.console.drawWatches(self.scene.session);
+    }
 
     // The list follows the newest line only while the person is at its
     // bottom: a wheel or a drag up stays put while new lines arrive, and the
     // "Jump to latest" button over the list's corner follows again
     // (`follow_scroll`). Drawn after the list, so it sits on top of it.
-    var stack = dvui.overlay(@src(), .{ .expand = .both });
+    var stack = dvui.overlay(@src(), .{ .expand = .both, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport } });
     defer stack.deinit();
     defer if (!self.log_follow.following) {
         var corner = dvui.box(@src(), .{}, .{

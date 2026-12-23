@@ -10,6 +10,8 @@ const console_mod = @import("console.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
 const preview_pane = @import("preview_pane.zig");
+const layout = @import("layout.zig");
+const bench = @import("../harness/bench.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
@@ -314,10 +316,16 @@ const Pane = struct {
     }
 };
 
-fn openPane(scale: f32) !struct { harness: *Harness, pane: *Pane } {
+const Opened = struct { harness: *Harness, pane: *Pane };
+
+fn openPane(scale: f32) !Opened {
+    return openPaneIn(.{ 1920, 1080 }, scale);
+}
+
+fn openPaneIn(window: [2]u32, scale: f32) !Opened {
     const harness = try allocator.create(Harness);
     errdefer allocator.destroy(harness);
-    harness.* = try harness_mod.openShared(allocator, 1920, 1080);
+    harness.* = try harness_mod.openShared(allocator, window[0], window[1]);
     errdefer harness.deinit();
     harness.scale = scale;
     const pane = try Pane.init(harness);
@@ -381,5 +389,81 @@ test "Watch turns the typed line into a live row over the log, and its × takes 
 
         try pane.clickTag(console_mod.unwatch_tag);
         try expectEqual(@as(usize, 0), pane.scene.preview.console.watch_count);
+    }
+}
+
+// ─── The line under everything the drawer can hold ──────────────────────────
+
+/// What the log drawer holds: lines of the log, and what stands over them.
+const Holding = struct {
+    name: []const u8,
+    lines: usize = 0,
+    watches: usize = 0,
+    table: bool = false,
+    errors: bool = false,
+
+    fn put(self: Holding, pane: *Pane) !void {
+        const preview = &pane.scene.preview;
+        log_buffer.clear();
+        for (0..self.lines) |_| log_buffer.push(if (self.errors) .err else .info, "a line of the log");
+        while (preview.console.watch_count > 0) preview.console.removeWatch(0);
+        // The first one's value is a sentence: nothing of that name is there.
+        for (0..self.watches) |index| preview.console.addWatch(if (index == 0) "Nobody.Transform.position.z" else "Player.Transform.position.z");
+        preview.show_perf_table = self.table;
+        preview.log_view = if (self.errors) .run_errors else .all;
+        try pane.settle(4);
+    }
+};
+
+test "the console's line stays at the foot of the log drawer, however long the log is and whatever stands over it" {
+    const holdings = [_]Holding{
+        .{ .name = "an empty log" },
+        .{ .name = "seven lines", .lines = 7 },
+        .{ .name = "a full log", .lines = log_buffer.capacity },
+        .{ .name = "a full log under every watch", .lines = log_buffer.capacity, .watches = console_mod.max_watches },
+        .{ .name = "a full log under the frame-time table", .lines = log_buffer.capacity, .table = true },
+        .{ .name = "a run of errors", .lines = log_buffer.capacity, .errors = true },
+    };
+    var lost: usize = 0;
+    for ([_][2]u32{ .{ 1920, 1080 }, .{ 1280, 720 } }) |window| for ([_]f32{ 1, 1.75 }) |scale| {
+        const opened = try openPaneIn(window, scale);
+        defer closePane(opened);
+        for (holdings) |holding| {
+            try holding.put(opened.pane);
+            const line = opened.harness.window().tags.get(console_mod.input_tag) orelse return error.NoSuchTag;
+            if (line.visible and line.rect.h >= layout.control_height * scale - 1) {
+                try opened.pane.expectLintClean(holding.name);
+                continue;
+            }
+            std.debug.print("{d}x{d} @{d}, {s}: the console's line is {d:.0} px high\n", .{ window[0], window[1], scale, holding.name, line.rect.h });
+            lost += 1;
+        }
+    };
+    try expectEqual(@as(usize, 0), lost);
+}
+
+test "the frame-time table is whole in the log drawer, with some of the log under it" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const opened = try openPane(scale);
+        defer closePane(opened);
+        try (Holding{ .name = "", .lines = log_buffer.capacity, .table = true }).put(opened.pane);
+        var dump = try ui_dump.captureUi(allocator, opened.harness, opened.pane, .{ .pane = .preview, .scale = scale });
+        defer dump.deinit();
+        const foot = opened.harness.window().tags.get(console_mod.row_tag) orelse return error.NoSuchTag;
+        var systems: usize = 0;
+        var cut: usize = 0;
+        var lines: usize = 0;
+        for (dump.frame.widgets) |widget| {
+            if (!widget.visible or widget.border.h < 10) continue;
+            if (std.mem.endsWith(u8, widget.text, " ms") and bench.System.parse(std.mem.sliceTo(widget.text, ' ')) != null) {
+                systems += 1;
+                // A label no wider than its words ends in "…" when rounding takes a hair of it.
+                if (widget.border.w < (widget.min_size orelse return error.NothingAsked).w + 1) cut += 1;
+            }
+            if (std.mem.eql(u8, widget.text, "a line of the log") and widget.border.y + widget.border.h <= foot.rect.y / scale + 1) lines += 1;
+        }
+        if (systems == std.enums.values(bench.System).len and cut == 0 and lines >= 2) continue;
+        std.debug.print("@{d}: {d} of {d} systems in the table, {d} of them with no room to spare, {d} lines of the log under it\n", .{ scale, systems, std.enums.values(bench.System).len, cut, lines });
+        return error.TableCut;
     }
 }

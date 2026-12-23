@@ -638,7 +638,7 @@ fn heightFor(fitted: Fitted) ?f32 {
 }
 
 /// The height the widget tagged `tag` asked for in the last frame.
-fn heightAsked(tag: []const u8) ?f32 {
+pub fn heightAsked(tag: []const u8) ?f32 {
     const last = dvui.tagGet(tag) orelse return null;
     const asked = dvui.minSizeGet(last.id) orelse return null;
     return asked.h;
