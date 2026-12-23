@@ -1,6 +1,7 @@
 const std = @import("std");
 const assets_sheet = @import("assets_sheet.zig");
 const preview_pane = @import("preview_pane.zig");
+const git_mod = @import("../history/git.zig");
 const ops_mod = @import("../ops/ops.zig");
 const program_path = @import("../util/program_path.zig");
 const ui_dump = @import("ui_dump.zig");
@@ -212,6 +213,60 @@ test "Delete unused saves a version first: a file that was in none is brought ba
     const back = try project.tmp.dir.readFileAlloc(std.testing.io, "proj/" ++ Unused.sound, allocator, .limited(1024));
     defer allocator.free(back);
     try std.testing.expectEqualStrings(Unused.bytes, back);
+}
+
+test "Delete unused keeps a file that git ignores: Undo could not bring it back" {
+    const allocator = std.testing.allocator;
+    if (try program_path.find(allocator, std.testing.io, "git")) |git| allocator.free(git) else return error.SkipZigTest;
+    var project: Unused = try .init(true);
+    defer project.deinit();
+    const dir = project.tmp.dir;
+    // The big files a picture is painted in, which many keep out of git.
+    const painting = "proj/assets/source/hero.psd";
+    try dir.createDirPath(std.testing.io, "proj/assets/source");
+    try dir.writeFile(std.testing.io, .{ .sub_path = painting, .data = Unused.bytes });
+    const lines = try dir.readFileAlloc(std.testing.io, "proj/.gitignore", allocator, .limited(4096));
+    defer allocator.free(lines);
+    const longer = try std.mem.concat(allocator, u8, &.{ lines, "\n*.psd\n" });
+    defer allocator.free(longer);
+    try dir.writeFile(std.testing.io, .{ .sub_path = "proj/.gitignore", .data = longer });
+
+    var sheet: assets_sheet.AssetsSheet = .{};
+    defer sheet.deinit();
+    sheet.show(project.session, allocator, "unused");
+    const deleted = sheet.deleteUnused(project.session, allocator);
+    dir.access(std.testing.io, painting, .{}) catch return error.GoneForGood;
+    try std.testing.expectEqual(1, deleted);
+    try std.testing.expect(!project.has());
+    try std.testing.expectEqualStrings("Deleted 1; kept 1 that Undo could not bring back", sheet.notice_text());
+}
+
+test "Delete unused keeps the files of a repository inside the project's" {
+    const allocator = std.testing.allocator;
+    if (try program_path.find(allocator, std.testing.io, "git")) |git| allocator.free(git) else return error.SkipZigTest;
+    var project: Unused = try .init(true);
+    defer project.deinit();
+    const dir = project.tmp.dir;
+    const kit = "proj/assets/kit/";
+    try dir.createDirPath(std.testing.io, kit);
+    try dir.writeFile(std.testing.io, .{ .sub_path = kit ++ "rain.wav", .data = Unused.bytes });
+    const root = try std.fs.path.join(allocator, &.{ project.root, "assets", "kit" });
+    defer allocator.free(root);
+    var repository: git_mod.Runner = .{ .io = std.testing.io, .root = root };
+    for ([_][]const []const u8{ &.{ "init", "-q" }, &.{ "add", "-A" }, &.{ "commit", "-q", "-m", "a kit" } }) |args| {
+        try std.testing.expect(try repository.succeeds(allocator, args));
+    }
+
+    var sheet: assets_sheet.AssetsSheet = .{};
+    defer sheet.deinit();
+    sheet.show(project.session, allocator, "unused");
+    const deleted = sheet.deleteUnused(project.session, allocator);
+    // Its history too: `HEAD` is a file nothing points at.
+    for ([_][]const u8{ kit ++ "rain.wav", kit ++ ".git/HEAD" }) |path| {
+        dir.access(std.testing.io, path, .{}) catch return error.GoneForGood;
+    }
+    try std.testing.expectEqual(1, deleted);
+    try std.testing.expect(!project.has());
 }
 
 test "Delete unused deletes nothing where no version can be saved" {

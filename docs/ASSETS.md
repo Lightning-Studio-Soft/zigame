@@ -1486,8 +1486,9 @@ kind's icon, the file's name, its folder, its size, how many files use it, and a
   is generic (every string field of every component), like the where-used count;
 - **Delete unused** → a confirmation card, then a version, then `ops.removeAsset`
   per unused file, so Undo brings them back; where no version can be saved, nothing is
-  deleted. The op refuses a file that gained a user in between, and the sheet says
-  how many it could not delete;
+  deleted, and a file that no version holds (`.gitignore` leaves it out, or it is in a
+  repository of its own) is kept. The op refuses a file that gained a user in between, and
+  the sheet says how many it kept or could not delete;
 - **Reveal** → the platform's file manager, on the current row;
 - **Re-import** → exactly what a hot reload does, through the same door
   (`Session.onAssetChanged`): the renderer's cached texture or mesh, the
