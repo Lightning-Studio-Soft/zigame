@@ -472,6 +472,13 @@ fn differing(one: []const u8, other: []const u8) usize {
     return count;
 }
 
+/// How many pixels are drawn in one of two views and not in the other.
+fn drawnInOne(one: []const u8, other: []const u8) usize {
+    var count: usize = 0;
+    for (std.mem.bytesAsSlice([4]f16, one), std.mem.bytesAsSlice([4]f16, other)) |left, right| count += @intFromBool((left[3] > 0) != (right[3] > 0));
+    return count;
+}
+
 test "frame views: a view of a window stands still while its picture is rebuilt from frames that do not" {
     var world: World = .init(allocator);
     defer world.deinit();
@@ -656,7 +663,10 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
             defer rig.settings = .{};
             const smaller = try rig.take(&world, near_camera, view);
             defer smaller.deinit();
-            const apart = differing(taken.numbers, smaller.numbers);
+            // The card puts a crowd's people in order, not the same twice, and
+            // how often one is drawn over another goes by that (`crowd_cull.wgsl`).
+            const in_any_order = view == .overdraw and kind.isCrowd();
+            const apart = if (in_any_order) drawnInOne(taken.numbers, smaller.numbers) else differing(taken.numbers, smaller.numbers);
             errdefer std.debug.print("{d} pixels have another number where the scene is drawn at half the size\n", .{apart});
             try expectEqual(@as(usize, 0), apart);
             if (!there) {
