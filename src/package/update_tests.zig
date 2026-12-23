@@ -12,6 +12,7 @@ const builtin = @import("builtin");
 const update = @import("update.zig");
 const sign = @import("manifest_sign.zig");
 const launch = @import("launch.zig");
+const notices = @import("notices.zig");
 const targz = @import("targz.zig");
 const bundle = @import("bundle.zig");
 const single_file = @import("single_file.zig");
@@ -944,6 +945,26 @@ test "a game of one file replaces nothing beside it when its next version is a f
     try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
     try expectWhole(&world, .new);
     try expectEqualStrings("the game's own", try world.read(&.{"icon.png"}));
+}
+
+test "a game of one file with its licences beside it, as `zigame build` puts them there, takes a folder too" {
+    var world = try stagedFolderForOneFile();
+    defer world.deinit();
+    const licences = [_]notices.File{
+        .{ .name = notices.notices_name, .bytes = notices.third_party },
+        .{ .name = notices.license_name, .bytes = notices.license },
+    };
+    for (licences) |file| {
+        try world.write(&(staged_parts ++ .{ update.beside_dir, file.name }), "the new version's");
+        try world.write(&.{file.name}, file.bytes);
+    }
+    // Another program's file of the same name stays, and the game with it.
+    try world.write(&.{notices.notices_name}, "# Third-party notices\n\nof somebody else's program");
+    try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+    try world.write(&.{notices.notices_name}, notices.third_party);
+    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+    try expectWhole(&world, .new);
+    for (licences) |file| try expectEqualStrings("the new version's", try world.read(&.{file.name}));
 }
 
 test "a start that is stopped while a game of one file becomes a folder is ended by the next one" {
