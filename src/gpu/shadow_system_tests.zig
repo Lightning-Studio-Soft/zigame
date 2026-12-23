@@ -317,7 +317,8 @@ test "GpuShadowData matches the WGSL uniform layout" {
     try std.testing.expectEqual(@as(usize, 816), @offsetOf(shadow.GpuShadowData, "camera_forward"));
     try std.testing.expectEqual(@as(usize, 832), @offsetOf(shadow.GpuShadowData, "cascade_view_proj"));
     try std.testing.expectEqual(@as(usize, 1088), @offsetOf(shadow.GpuShadowData, "cascade_params"));
-    try std.testing.expectEqual(@as(usize, 1152), @sizeOf(shadow.GpuShadowData));
+    try std.testing.expectEqual(@as(usize, 1152), @offsetOf(shadow.GpuShadowData, "cascade_offsets"));
+    try std.testing.expectEqual(@as(usize, 1216), @sizeOf(shadow.GpuShadowData));
 }
 
 test "a spot's shadow projection holds its whole outer cone, just inside the edge" {

@@ -165,7 +165,12 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
     // the models have the copies one draw covers.
     picture.casting_triangles = @max(picture.casting_triangles, all_casting);
     picture.drawn = drawn;
+    picture.shadows_kept = self.shadow_maps.choosing;
     picture.lights = try lights(arena, world);
+    if (picture.shadows_kept) for (picture.lights) |*light| {
+        light.shadow_kept = castsAny(world, light.members);
+        light.shadow_shared = light.shadow_kept and light.kind != .sun and self.shadow_maps.atlas_active;
+    };
     picture.textures = try textures(&walk);
     picture.tiles = try tiles(&walk);
     return picture;
@@ -388,6 +393,14 @@ pub fn lights(arena: Allocator, world: *const World) ![]report.Light {
         try out.append(arena, alike.light);
     };
     return out.items;
+}
+
+fn castsAny(world: *const World, members: []const u32) bool {
+    for (members) |entity| {
+        const light = world.getComponent(entity, components.LightComponent) orelse continue;
+        if (light.cast_shadows) return true;
+    }
+    return false;
 }
 
 /// Every picture on the graphics card, with who wears it.

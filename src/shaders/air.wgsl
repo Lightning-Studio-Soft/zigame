@@ -185,7 +185,10 @@ fn sun_reaches(point: vec3<f32>) -> f32 {
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || at.z < 0.0 || at.z > 1.0) {
         return 1.0;
     }
-    return textureSampleCompareLevel(sun_shadow_map, shadow_sampler, uv, i32(index), at.z - 0.02 / shadow_data.cascade_params[index].y);
+    // A kept map goes round its layer: `sun_lit` in pbr.wgsl.
+    let half_texel = 0.5 / f32(textureDimensions(sun_shadow_map).x);
+    let inside = clamp(uv, vec2<f32>(half_texel), vec2<f32>(1.0 - half_texel)) + shadow_data.cascade_offsets[index].xy;
+    return textureSampleCompareLevel(sun_shadow_map, shadow_wrap_sampler, inside, i32(index), at.z - 0.02 / shadow_data.cascade_params[index].y);
 }
 
 fn map_of(owners: array<vec4<u32>, 2>, count: u32, light: u32) -> i32 {
@@ -198,9 +201,36 @@ fn map_of(owners: array<vec4<u32>, 2>, count: u32, light: u32) -> i32 {
     return -1;
 }
 
+/// How much of a light with maps in the atlas (docs/RENDERING.md -> "More
+/// lights with shadows") reaches a point in the air, by its maps of now or
+/// those before. One tap: the cells blur it as they blur everything.
+fn atlas_reaches(entry: i32, latest: bool, point: vec3<f32>, spot: bool) -> f32 {
+    let at = shadow_atlas_at(entry, latest, spot, point);
+    if (at.distance == 0.0) {
+        return 1.0;
+    }
+    let lens = shadow_atlas.lights[entry].lens;
+    // Two centimetres before the point.
+    let bias = 0.02 * lens.x / at.distance;
+    let depth = lens.y * (at.distance - lens.x - bias) / (at.distance * (lens.y - lens.x));
+    return shadow_atlas_tap(at.uv, at.place, at.page, depth);
+}
+
 fn lamp_reaches(light: GpuLight, index: u32, point: vec3<f32>, spot: bool) -> f32 {
     if (light.params.z < 0.5) {
         return 1.0;
+    }
+    if (shadow_atlas.head.x != 0u) {
+        let entry = shadow_atlas_entry(index);
+        if (entry < 0) {
+            return 1.0;
+        }
+        let blend = shadow_atlas.lights[entry].position_blend.w;
+        let now = atlas_reaches(entry, true, point, spot);
+        if (blend >= 1.0) {
+            return now;
+        }
+        return mix(atlas_reaches(entry, false, point, spot), now, blend);
     }
     if (spot) {
         let map = map_of(shadow_data.spot_indices, shadow_data.spot_count, index);

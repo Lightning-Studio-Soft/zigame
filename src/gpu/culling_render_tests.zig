@@ -400,6 +400,71 @@ test "and it does in the first frame that shows the shader, however that comes a
     }
 }
 
+test "and it does in a mirror whose picture is taken again under many lamps" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "assets/shaders");
+    // Nine metres to the left: the first of the mirror's six pictures looks to the right.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/shaders/left.wgsl", .data =
+        \\fn surface(in: Surface) -> vec4<f32> {
+        \\    let lit = sample_sun_shadow(vec3<f32>(-9.0, 0.0, 2.0), vec3<f32>(0.0, 1.0, 0.0), 1.0);
+        \\    return vec4<f32>(vec3<f32>(lit), 1.0);
+        \\}
+        \\
+    });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(root);
+    var world = World.init(allocator);
+    defer world.deinit();
+    const sun = try world.createEntity();
+    try world.setComponent(sun, Transform, aimed(math.vec3(0, -1, 0)));
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2, .shadow_distance = 30 });
+    const floor = try addMesh(&world, "plane", "white", math.vec3(0, 0, 0), false);
+    world.getComponentMut(floor, Transform).?.scale = math.vec3(60, 1, 60);
+    var material = components.MaterialComponent{};
+    material.setShader("assets/shaders/left.wgsl");
+    try world.setComponent(floor, components.MaterialComponent, material);
+    const caster = try addMesh(&world, "cube", "white", math.vec3(-9, 4, 2), true);
+    const ball = try addMesh(&world, "sphere", "white", math.vec3(0, 1.5, 0), false);
+    world.getComponentMut(ball, Transform).?.scale = math.vec3(2.4, 2.4, 2.4);
+    try world.setComponent(ball, components.MaterialComponent, .{ .metallic = 1, .roughness = 0 });
+    const probe = try world.createEntity();
+    try world.setComponent(probe, components.ReflectionProbe, .{ .size = .{ 60, 60, 60, 0 }, .resolution = 64 });
+    const sky = try world.createEntity();
+    try world.setComponent(sky, components.Environment, .{ .sky = .color, .sky_color = .{ 0.3, 0.3, 0.3, 1 }, .shadow_lights = 40 });
+    for (0..20) |index| {
+        const lamp = try world.createEntity();
+        const angle = @as(f32, @floatFromInt(index)) * 0.7;
+        try world.setComponent(lamp, Transform, Transform.ident.translate(math.vec3(@sin(angle) * 5, 2, @cos(angle) * 5)));
+        try world.setComponent(lamp, components.LightComponent, .{ .kind = .point, .intensity = 2, .range = 3 });
+    }
+    var view = camera;
+    view.pos = .{ 0, 1.5, 4.5, 0 };
+    const side = 128;
+    var pictures: [3][]u8 = .{ &.{}, &.{}, &.{} };
+    defer for (pictures) |picture| allocator.free(picture);
+    for (&pictures, 0..) |*picture, index| {
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.setAssetRoot(root);
+        renderer.setInstance(device.instance);
+        renderer.culling_enabled = index == 0;
+        world.getComponentMut(caster, components.MeshRenderer).?.cast_shadows = index != 2;
+        var target = try world_renderer.ColorTarget.create(device.device, side, side);
+        defer target.deinit();
+        for ([_]f32{ 0, 0, 0, 0.1, 0.1 }) |across| {
+            // It moves, and its picture is taken again while the lamps' maps are in use.
+            try world.setComponent(probe, Transform, Transform.ident.translate(math.vec3(across, 1.5, 0)));
+            try renderer.render(&world, view.camera(), &target, 0);
+        }
+        picture.* = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
+    }
+    try reference_picture.expectSame(pictures[1], pictures[0]);
+    // And the mirror shows it.
+    try reference_picture.expectNotSame(pictures[1], pictures[2]);
+}
+
 test "what is just out of the picture is out of the one TAA takes from beside it" {
     const device = try headless.sharedDevice();
     var world = World.init(allocator);

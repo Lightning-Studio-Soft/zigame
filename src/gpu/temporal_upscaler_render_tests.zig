@@ -178,12 +178,16 @@ test "temporal: a cut to another camera shows nothing of the one before" {
     defer yard.deinit();
     var renderer = yard.renderer(device);
     defer renderer.deinit();
+    // The sun's maps may stay where the first camera had them, which is no past of a picture's
+    // (docs/RENDERING.md → "Kept shadow maps", "Not to the last pixel").
+    renderer.keep_shadow_maps = false;
     allocator.free(try yard.run(&renderer, device, width, height, scaled(0.5, .temporal), 12));
     yard.step();
     const cut = try yard.drawFrom(Yard.otherCamera(), &renderer, device, width, height, scaled(0.5, .temporal));
     defer allocator.free(cut);
     var other = yard.renderer(device);
     defer other.deinit();
+    other.keep_shadow_maps = false;
     const alone = try yard.drawFrom(Yard.otherCamera(), &other, device, width, height, scaled(0.5, .spatial));
     defer allocator.free(alone);
     try reference_picture.expectExact(device.repeats, alone, cut);

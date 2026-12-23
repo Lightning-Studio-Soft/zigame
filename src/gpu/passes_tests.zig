@@ -529,4 +529,13 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     var by_light: u64 = 0;
     for (frame.owners()) |*owned| by_light += owned.ns;
     try std.testing.expectEqual(by_name, by_light);
+
+    // Nothing moved since: the maps are kept, and no light has a pass.
+    clock.beginFrame();
+    const again = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null);
+    allocator.free(again);
+    clock.endFrame();
+    clock.finish();
+    const still = clock.latest() orelse return error.NoPassTimes;
+    try std.testing.expectEqual(0, still.owners().len);
 }

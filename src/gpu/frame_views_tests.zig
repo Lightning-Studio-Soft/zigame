@@ -287,6 +287,8 @@ test "frame views: shadows is a mesh's triangles, times its copies, times the pi
     var world: World = .init(allocator);
     defer world.deinit();
     const wall = try addWall(&world, 0, .{});
+    // With every map drawn anew in every frame.
+    rig.renderer.keep_shadow_maps = false;
     // A cube has 12 triangles, and a lamp draws six pictures.
     const lamp = try addLight(&world, math.vec3(0, 0, 4), .{ .kind = .point, .range = 30, .cast_shadows = true });
     const lit = try rig.take(&world, camera, .shadows);
@@ -310,6 +312,40 @@ test "frame views: shadows is a mesh's triangles, times its copies, times the pi
     const dark = try rig.take(&world, camera, .shadows);
     defer dark.deinit();
     try expectEqual(@as(f64, 0), dark.seen.mean());
+}
+
+test "frame views: of shadows that are kept, only what is drawn again counts" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    var world: World = .init(allocator);
+    defer world.deinit();
+    _ = try addWall(&world, 0, .{});
+    _ = try addLight(&world, math.vec3(0, 0, 4), .{ .kind = .point, .range = 30, .cast_shadows = true });
+    const crate = try addMesh(&world, "sphere", Transform.ident.translate(math.vec3(0, 1, 2)));
+    const still = try rig.take(&world, camera, .shadows);
+    defer still.deinit();
+    try expectEqual(@as(f64, 0), still.seen.sum);
+    try expect(still.seen.shadows_kept);
+
+    // One moves: its own triangles count, and a part of what is drawn again
+    // under it, which is less than all of the lamp's maps.
+    rig.renderer.views.shown = .shadows;
+    defer rig.renderer.views.shown = .none;
+    for (0..3) |step| {
+        world.getComponentMut(crate, Transform).?.position[0] = @as(f32, @floatFromInt(step)) * 0.1;
+        try rig.renderer.render(&world, camera.camera(), &rig.target, clock);
+    }
+    const numbers = try headless.readbackTexture(allocator, rig.device.instance, rig.device.device, rig.device.queue, rig.renderer.views.numbers().?, size, size, frame_views.numbers_pixel_bytes);
+    defer allocator.free(numbers);
+    var most: f16 = 0;
+    var least: f16 = std.math.inf(f16);
+    for (std.mem.bytesAsSlice([4]f16, numbers)) |pixel| if (pixel[3] > 0) {
+        most = @max(most, pixel[0]);
+        least = @min(least, pixel[0]);
+    };
+    // The wall's cube has 12 triangles, and every map whole would be 0.072.
+    try expect(least > 0 and least < 0.05);
+    try expect(most > least);
 }
 
 fn plainPicture(side: u32) ![]u8 {

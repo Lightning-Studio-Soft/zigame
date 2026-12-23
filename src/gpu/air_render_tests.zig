@@ -200,6 +200,34 @@ test "light through a slit hangs in the air, and the roof's shadow stays dark" {
     try std.testing.expect(lit > shaded * 5);
 }
 
+test "walking on, light hangs in the air under its slit while the sun's kept map goes round" {
+    var stages = [_]Stage{ try .init(black_air), undefined };
+    defer stages[0].deinit();
+    stages[1] = try .init(black_air);
+    defer stages[1].deinit();
+    // The other one draws the sun's maps anew, fitted to each frame's camera.
+    stages[1].renderer.keep_shadow_maps = false;
+    var pictures: [2][]u8 = undefined;
+    for (&stages, &pictures) |*stage, *picture| {
+        try stage.slitRoom();
+        for (0..40) |step| {
+            const along = @as(f32, @floatFromInt(@min(step, 30))) * 0.15;
+            stage.view = .lookingAt(math.vec3(along - 3, 2, 8), math.vec3(along - 3, 2, 0));
+            stage.view.far = 200;
+            try stage.frames(1);
+        }
+        picture.* = try stage.shown();
+    }
+    defer for (pictures) |picture| allocator.free(picture);
+    // Its window has moved: the first corner is no longer the layer's.
+    const window = stages[0].renderer.shadow_maps.windows[0];
+    try std.testing.expect(window.x0 != 0 or window.y0 != 0);
+    const apart = difference(pictures[0], pictures[1]);
+    std.debug.print("air under a kept map: {d:.2} from maps drawn anew, the air itself {d:.1}\n", .{ apart, whole(pictures[1]) });
+    try std.testing.expect(whole(pictures[1]) > 2);
+    try std.testing.expect(apart < 0.5);
+}
+
 test "a lamp makes a cone in the air, and its own shadow in it" {
     var stage = try Stage.init(black_air);
     defer stage.deinit();
@@ -217,6 +245,32 @@ test "a lamp makes a cone in the air, and its own shadow in it" {
     try std.testing.expect(cone > 15);
     try std.testing.expect(beside < cone * 0.1);
     try std.testing.expect(under < cone * 0.15);
+}
+
+test "lamps whose maps lie in one atlas shade the air as those with maps of their own do" {
+    var stage = try Stage.init(black_air);
+    defer stage.deinit();
+    // Each over a plate that hides all of its light below.
+    var lamps: [3]Entity = undefined;
+    for ([_]components.LightKind{ .point, .spot, .point }, &lamps, 0..) |kind, *lamp, index| {
+        const x = @as(f32, @floatFromInt(index)) * 4 - 4;
+        lamp.* = try stage.light(.{ x, 4, 0 }, .{ .kind = kind, .intensity = 40, .range = 7, .inner_cone = 25, .outer_cone = 35 });
+        _ = try stage.block(.{ x, 3, 0 }, .{ 1.7, 0.1, 1.7 }, "#000000");
+    }
+    const own = try stage.picture();
+    defer allocator.free(own);
+    stage.settings().shadow_lights = 64;
+    const shared = try stage.picture();
+    defer allocator.free(shared);
+    try std.testing.expect(stage.renderer.shadow_maps.atlas_active);
+    for (lamps) |lamp| stage.world.getComponentMut(lamp, components.LightComponent).?.cast_shadows = false;
+    const open = try stage.picture();
+    defer allocator.free(open);
+    const taken = difference(open, own);
+    const apart = difference(own, shared);
+    std.debug.print("air under lamps: their shadows take {d:.2}, by the atlas {d:.2} apart\n", .{ taken, apart });
+    try std.testing.expect(taken > 1);
+    try std.testing.expect(apart < taken * 0.15);
 }
 
 test "without air a renderer holds nothing for it, and turned off it gives everything back" {

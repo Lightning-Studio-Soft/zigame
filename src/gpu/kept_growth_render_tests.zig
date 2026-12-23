@@ -370,6 +370,7 @@ test "kept growth: a flight over a land that changes is the same film" {
 
 test "kept growth: and so with what is hidden left out" {
     try fly(.hiding, null, null, null, 40, 0x7ee5);
+    try fly(.shadows, null, null, null, 16, 0x7ee5);
 }
 
 test "kept growth: motion vectors and the eye's history see the same" {

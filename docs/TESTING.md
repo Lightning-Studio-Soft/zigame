@@ -1001,6 +1001,10 @@ of the budget or more, its next step is there too, for a slower computer than th
   is left is told as "the rest of the picture", its models and its lights, and which of them was not measured.
 - **The GPU:** every pass's own time ("GPU time, pass by pass"). A light's shadow passes carry the
   light (`gpu/passes.zig`, `setLights`), so a lamp's shadows are the lamp's and not the models'.
+  Shadow maps are kept from frame to frame (docs/RENDERING.md → "Kept shadow maps"): a light whose map
+  nothing changed in has no pass and costs nothing, and of any other the report says how many pictures
+  were drawn again. Finding their casters (`shadow_cull`) is shared among the lights by those pictures.
+  With `Environment.shadow_lights` many lamps' shadows are one pass, `lamp_shadows`, told by itself.
   What is drawn and is no model has a row too (`gpu/frame_others.zig`): the ground of a `Planet` or a
   `Terrain`, a `Water`, a `Cloth`, a `Crowd`, and what grows without being an entity.
 - **How many pixels the scene has.** With a `rendering.resolution` it has a size of its own (docs/RENDERING.md →
@@ -1330,6 +1334,7 @@ every machine.
 | `scenes/scale.json` | `--scale <project> [--static N] [--scripted N] [--asset-mb N]` | 10,000 cubes that stand still, 500 balls moved by a script each, pictures by the megabyte | what an entity costs, and a project's loading |
 | `scenes/dense.json`, `scenes/dense_high.json` | `--dense <project>` | a town in a forest: a few thousand placed models, 36 of them distinct, seen from a street and from a hill | a full picture: the order of a mesh's triangles, detail levels, what is hidden |
 | `scenes/street.json` | `--street <project> [--objects N]` | 100,000 still objects in a town of small houses, and a camera that walks down the street | what stands still, and what a wall hides |
+| `scenes/town.json`, `scenes/town_still.json` | `--town <project> [--objects N]` | that street under a sun with four cascades that turns, forty lamps and a crowd of 200; the camera walks, or stands | the shadow maps (`ZIGAME_TEST_SHADOWS=whole` draws every one whole, every frame, to compare) |
 | `scenes/land.json` | `--land <project> [--side N]` | hills eight kilometres across with a forest, rocks and bushes, and a camera that flies low between them | height maps and what grows on them |
 | `scenes/night_street.json`, `scenes/valley.json`, `scenes/church.json`, `scenes/cave.json` | `--air <project>` | a street at night with a hundred lamps in haze, a wide valley with far hills, a church with tall windows, a cave with a torch | the air that light shines through, and the sky |
 | `scenes/crowd.json` | `--crowd <project>` | 100,000 units on their way to a fort | docs/SCALE.md |

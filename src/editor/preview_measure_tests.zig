@@ -55,8 +55,10 @@ test "get_perf with the panel closed has the graphics card's side, and the pane 
     } else false;
     try testing.expect(script);
     try testing.expect((found.gpu_ms orelse return error.NotTimed) > 0);
+    // The one that every picture has: a shadow's map is kept while the lamp and
+    // the crate stand still.
     const passes = for (found.passes) |*row| {
-        if (std.mem.indexOf(u8, row.name, "shadow") != null) break true;
+        if (std.mem.eql(u8, row.name, "main")) break true;
     } else false;
     try testing.expect(passes);
 

@@ -203,6 +203,22 @@ pub const Gather = struct {
         };
     }
 
+    /// Bring `rows` up to `instances` in `encoder`, `stale` being those that
+    /// changed since: for who reads the rows themselves (`gpu/shadow_cull.zig`).
+    pub fn bringRows(self: *Gather, allocator: std.mem.Allocator, encoder: wgpu.WGPUCommandEncoder, instances: []const InstanceData, stale: []const u32) void {
+        if (self.current and stale.len == 0) return;
+        const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label("kept_rows"), .timestampWrites = null });
+        const group = self.bringUp(allocator, instances, stale, pass) catch whole: {
+            // No memory to say which: all of them.
+            self.rows.write(self.queue, std.mem.sliceAsBytes(instances));
+            self.current = true;
+            break :whole null;
+        };
+        wgpu.wgpuComputePassEncoderEnd(pass);
+        wgpu.wgpuComputePassEncoderRelease(pass);
+        if (group != null) wgpu.wgpuBindGroupRelease(group);
+    }
+
     /// Write the changed rows: all of them at once when they are most, else
     /// through the scatter pass, whose bind group this returns.
     fn bringUp(self: *Gather, allocator: std.mem.Allocator, rows: []const InstanceData, stale: []const u32, pass: wgpu.WGPUComputePassEncoder) !wgpu.WGPUBindGroup {

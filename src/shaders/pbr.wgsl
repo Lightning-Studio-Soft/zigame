@@ -100,9 +100,13 @@ fn tent_axis(coordinate: f32, map_size: f32, radius: i32) -> TentAxis {
     return TentAxis((taps + 0.5) / map_size, vec3<f32>(first, 5.0, last) / 9.0);
 }
 
-/// One hardware-filtered comparison in the sun's map: 1 is lit.
+/// One hardware-filtered comparison in the sun's map: 1 is lit. `at` is in the
+/// cascade's own window; past its edge the edge goes on, as with a sampler that
+/// clamps, and where the window lies in the layer, the layer goes round.
 fn sun_lit(at: vec2<f32>, layer: i32, compare_depth: f32) -> f32 {
-    return textureSampleCompareLevel(sun_shadow_map, shadow_sampler, at, layer, compare_depth);
+    let half_texel = 0.5 / f32(textureDimensions(sun_shadow_map).x);
+    let inside = clamp(at, vec2<f32>(half_texel), vec2<f32>(1.0 - half_texel));
+    return textureSampleCompareLevel(sun_shadow_map, shadow_wrap_sampler, inside + shadow_data.cascade_offsets[layer].xy, layer, compare_depth);
 }
 
 /// The tent filter over the sun's map, `radius` texels either side of `uv`:
@@ -236,7 +240,7 @@ fn sample_cascade(index: u32, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: 
     // hardware-filtered comparison instead of the tent. 0 without an
     // Environment, so every older scene keeps the tent below.
     if (env.lighting.w > 0.5) {
-        return textureSampleCompareLevel(sun_shadow_map, shadow_sampler, shadow_uv, layer, compare_depth);
+        return sun_lit(shadow_uv, layer, compare_depth);
     }
     // Separable tent PCF: the centre carries more weight than the edges,
     // smoothing the shadow map's steps.
@@ -280,6 +284,7 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
     let map_size = f32(textureDimensions(sun_shadow_map).x);
     let texel_uv = 1.0 / map_size;
     let per_metre = shadow_data.sun_penumbra;
+    let corner = vec2<i32>(round(shadow_data.cascade_offsets[layer].xy * map_size));
     // The widest penumbra anything between the light and here could throw.
     let search_uv = clamp(compare_depth * params.y * per_metre / params.z, texel_uv, PCSS_MAX_TEXELS * texel_uv);
     let filter_taps = pcss_filter_taps();
@@ -289,7 +294,7 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
     for (var i: u32 = 0u; i < blocker_taps; i = i + 1u) {
         let tap = uv + vogel_disk(i, blocker_taps, phi) * search_uv;
         let coords = clamp(vec2<i32>(tap * map_size), vec2<i32>(0), vec2<i32>(i32(map_size) - 1));
-        let depth = textureLoad(sun_shadow_map, coords, layer, 0);
+        let depth = textureLoad(sun_shadow_map, (coords + corner) % i32(map_size), layer, 0);
         if (depth < compare_depth) {
             blocker_sum = blocker_sum + depth;
             blockers = blockers + 1.0;
@@ -303,7 +308,7 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
     var lit: f32 = 0.0;
     for (var i: u32 = 0u; i < filter_taps; i = i + 1u) {
         let tap = uv + vogel_disk(i, filter_taps, phi) * filter_uv;
-        lit = lit + textureSampleCompareLevel(sun_shadow_map, shadow_sampler, tap, layer, compare_depth);
+        lit = lit + sun_lit(tap, layer, compare_depth);
     }
     return lit / f32(filter_taps);
 }
@@ -438,6 +443,92 @@ fn get_spot_shadow_index(light_idx: u32) -> i32 {
 /// Check if a light index has a shadow map assigned. Returns shadow_index or -1.
 fn get_shadow_index_for_light(light_idx: u32) -> i32 {
     return owned_map(shadow_data.light_indices, shadow_data.local_shadow_count, light_idx);
+}
+
+/// `spot_pcss` in the map at `place`.
+fn shadow_atlas_soft(uv: vec2<f32>, place: vec3<f32>, page: i32, compare_depth: f32, receiver: f32, lens: vec4<f32>, phi: f32) -> f32 {
+    let map_size = place.z * f32(textureDimensions(spot_shadow_maps).x);
+    let corner = vec2<i32>(round(place.xy * f32(textureDimensions(spot_shadow_maps).x)));
+    let texel_uv = 1.0 / map_size;
+    let width_per_metre = 2.0 * lens.z;
+    let widest = max(min(PCSS_MAX_TEXELS * texel_uv, 0.25), texel_uv);
+    let search_uv = clamp(lens.w * (receiver - lens.x) / (receiver * width_per_metre * lens.x), texel_uv, widest);
+    let filter_taps = pcss_filter_taps();
+    let blocker_taps = filter_taps / 2u;
+    var blocker_sum: f32 = 0.0;
+    var blockers: f32 = 0.0;
+    for (var i: u32 = 0u; i < blocker_taps; i = i + 1u) {
+        let tap = uv + vogel_disk(i, blocker_taps, phi) * search_uv;
+        let coords = clamp(vec2<i32>(tap * map_size), vec2<i32>(0), vec2<i32>(i32(map_size) - 1));
+        let depth = textureLoad(spot_shadow_maps, corner + coords, page, 0);
+        if (depth < compare_depth) {
+            blocker_sum = blocker_sum + lens.x * lens.y / (lens.y - depth * (lens.y - lens.x));
+            blockers = blockers + 1.0;
+        }
+    }
+    if (blockers < 0.5) {
+        return 1.0;
+    }
+    let blocker = max(blocker_sum / blockers, lens.x);
+    let penumbra = lens.w * max(receiver - blocker, 0.0) / blocker;
+    let filter_uv = clamp(penumbra / (receiver * width_per_metre), texel_uv, widest);
+    var lit: f32 = 0.0;
+    for (var i: u32 = 0u; i < filter_taps; i = i + 1u) {
+        lit = lit + shadow_atlas_tap(uv + vogel_disk(i, filter_taps, phi) * filter_uv, place, page, compare_depth);
+    }
+    return lit / f32(filter_taps);
+}
+
+/// How much of the light of `entry` reaches `world_pos`, by its maps of now or
+/// those before.
+fn shadow_atlas_map(entry: i32, latest: bool, spot: bool, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, tent: i32) -> f32 {
+    let lens = shadow_atlas.lights[entry].lens;
+    let light_pos = shadow_atlas.lights[entry].position_blend.xyz;
+    // All of a light's maps are as large as its first.
+    let first = select(shadow_atlas.lights[entry].before[0].x, shadow_atlas.lights[entry].now[0].x, latest);
+    let map_size = f32(first >> 24u) * 64.0;
+    if (map_size == 0.0) {
+        return 1.0;
+    }
+    let texel_world = 2.0 * length(world_pos - light_pos) * lens.z / map_size;
+    let at = shadow_atlas_at(entry, latest, spot, world_pos + normal * (texel_world * SPOT_NORMAL_OFFSET_TEXELS));
+    if (at.distance == 0.0) {
+        return 1.0;
+    }
+    let uv = at.uv;
+    let place = at.place;
+    let page = at.page;
+    let distance = at.distance;
+    let depth = lens.y * (distance - lens.x) / (distance * (lens.y - lens.x));
+    let world_bias = SPOT_DEPTH_BIAS + texel_world * SPOT_SLOPE_BIAS_TEXELS * (1.0 - clamp(n_dot_l, 0.0, 1.0));
+    let compare_depth = depth - world_bias * lens.y * lens.x / (distance * distance * (lens.y - lens.x));
+    if (lens.w > 0.0) {
+        return shadow_atlas_soft(uv, place, page, compare_depth, distance, lens, shadow_noise(world_pos));
+    }
+    let u = tent_axis(uv.x, map_size, tent);
+    let v = tent_axis(uv.y, map_size, tent);
+    var lit = u.weights.x * v.weights.x * shadow_atlas_tap(vec2<f32>(u.taps.x, v.taps.x), place, page, compare_depth);
+    lit = lit + u.weights.y * v.weights.x * shadow_atlas_tap(vec2<f32>(u.taps.y, v.taps.x), place, page, compare_depth);
+    lit = lit + u.weights.x * v.weights.y * shadow_atlas_tap(vec2<f32>(u.taps.x, v.taps.y), place, page, compare_depth);
+    lit = lit + u.weights.y * v.weights.y * shadow_atlas_tap(vec2<f32>(u.taps.y, v.taps.y), place, page, compare_depth);
+    if (tent > 1) {
+        lit = lit + u.weights.z * v.weights.x * shadow_atlas_tap(vec2<f32>(u.taps.z, v.taps.x), place, page, compare_depth);
+        lit = lit + u.weights.z * v.weights.y * shadow_atlas_tap(vec2<f32>(u.taps.z, v.taps.y), place, page, compare_depth);
+        lit = lit + u.weights.x * v.weights.z * shadow_atlas_tap(vec2<f32>(u.taps.x, v.taps.z), place, page, compare_depth);
+        lit = lit + u.weights.y * v.weights.z * shadow_atlas_tap(vec2<f32>(u.taps.y, v.taps.z), place, page, compare_depth);
+        lit = lit + u.weights.z * v.weights.z * shadow_atlas_tap(vec2<f32>(u.taps.z, v.taps.z), place, page, compare_depth);
+    }
+    return lit;
+}
+
+/// The same from one size of its maps to the next.
+fn shadow_atlas_lit(entry: i32, spot: bool, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, tent: i32) -> f32 {
+    let blend = shadow_atlas.lights[entry].position_blend.w;
+    let lit = shadow_atlas_map(entry, true, spot, world_pos, normal, n_dot_l, tent);
+    if (blend >= 1.0) {
+        return lit;
+    }
+    return mix(shadow_atlas_map(entry, false, spot, world_pos, normal, n_dot_l, tent), lit, blend);
 }
 
 // ─── PBR BRDF Functions ─────────────────────────────────────────────────────
@@ -606,6 +697,11 @@ fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, norm
         let n_dot_l = dot(normal, light_direction(light, world_pos));
         if (kind == 0u) {
             shadow_factor = sample_sun_shadow_tent(world_pos, normal, n_dot_l, tent);
+        } else if (shadow_atlas.head.x != 0u) {
+            let entry = shadow_atlas_entry(light_idx);
+            if (entry >= 0) {
+                shadow_factor = shadow_atlas_lit(entry, kind == 2u, world_pos, normal, n_dot_l, tent);
+            }
         } else if (kind == 1u) {
             // Point light — only if the budget gave it a cubemap this frame.
             let shadow_idx = get_shadow_index_for_light(light_idx);
@@ -988,6 +1084,11 @@ fn light_shadow_texel(light: GpuLight, light_idx: u32, world_pos: vec3<f32>) -> 
             }
         }
         return shadow_data.cascade_params[index].x;
+    }
+    let entry = shadow_atlas_entry(light_idx);
+    if (entry >= 0) {
+        let map_size = f32(shadow_atlas.lights[entry].now[0].x >> 24u) * 64.0;
+        return 2.0 * length(world_pos - light.position_range.xyz) * shadow_atlas.lights[entry].lens.z / max(map_size, 1.0);
     }
     if (kind == 2u) {
         let spot_idx = get_spot_shadow_index(light_idx);

@@ -51,6 +51,19 @@ const cases = [_]Case{
     .{ .rendering = "{\"resolution\":null}", .turns = &.{.window}, .half = false, .has = &.{"how fast each pixel moves"}, .has_not = &.{ rebuilt_rows[0], rebuilt_rows[1], rebuilt_rows[2] } },
 };
 
+fn expectAll(before: headless.Census, after: headless.Census, list: anytype) !void {
+    const textures = after.textures - before.textures;
+    const buffers = after.buffers - before.buffers;
+    if (textures != list.textures or buffers != list.buffers) {
+        std.debug.print(
+            "the renderer has {d} textures and {d} buffers, and the list has {d} and {d}: a part that keeps one is not named in gpu/held_memory.zig (`parts`, or `grounds` for what is made for an entity)\n",
+            .{ textures, buffers, list.textures, list.buffers },
+        );
+        for (list.held.items) |*held| std.debug.print("  {t} \"{s}\" {d} bytes\n", .{ held.kind, held.name, held.room.card });
+        return error.NotInTheList;
+    }
+}
+
 test "every texture and every buffer the renderer made is in the list, once" {
     const device = try headless.sharedDevice();
     // What a window shows its frames on is not the renderer's.
@@ -61,7 +74,10 @@ test "every texture and every buffer the renderer made is in the list, once" {
     defer scene.deinit();
     const renderer = scene.session.renderer.?;
     scene.renderer.world.views.shown = .hidden;
-    for (0..3) |_| {
+    // The crowd walks through the lights: their maps have what stands still a
+    // second time, however little that is.
+    scene.renderer.world.shadow_maps.worth_a_back = 1;
+    for (0..6) |_| {
         try scene.session.ops().step(1);
         _ = try renderer.renderFrame(scene.session, width, height);
     }
@@ -81,19 +97,9 @@ test "every texture and every buffer the renderer made is in the list, once" {
         };
         try testing.expect(scene.renderer.world.views.made.?.box_buffer != null);
         const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
-        const after = headless.census(device.instance);
-        const textures = after.textures - before.textures;
-        const buffers = after.buffers - before.buffers;
-        if (textures != list.textures or buffers != list.buffers) {
-            std.debug.print(
-                "the renderer has {d} textures and {d} buffers, and the list has {d} and {d}: a part that keeps one is not named in gpu/held_memory.zig (`parts`, or `grounds` for what is made for an entity)\n",
-                .{ textures, buffers, list.textures, list.buffers },
-            );
-            for (list.held.items) |*held| std.debug.print("  {t} \"{s}\" {d} bytes\n", .{ held.kind, held.name, held.room.card });
-            return error.NotInTheList;
-        }
+        try expectAll(before, headless.census(device.instance), &list);
         for ([_][]const u8{ "the ground of Hills", "the water of Lake", "the cloth of Flag", "the chunks of Moon", "the particles of Sparks", "the crowd of Swarm" }) |name| _ = try find(list.held.items, .models, name);
-        for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
+        for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "the shadows of what stands still, a second time", "what the kept shadows are drawn from", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
         _ = try find(list.held.items, .textures, "assets/warm.cube");
         for (case.has) |name| _ = try find(list.held.items, .picture, name);
         for (case.has_not) |name| for (list.held.items) |*held| {
@@ -111,6 +117,25 @@ test "every texture and every buffer the renderer made is in the list, once" {
         // pictures so far, and more for every drawn pixel.
         if (case.turns.len == 2) try testing.expect((try find(list.held.items, .picture, "what the window goes on from")).room.card > width * height * 8 * 2);
     }
+}
+
+test "the maps of many lamps and the contact shadows are in the list too" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    _ = try scene.spawn("Crate", "{\"Transform\":{\"position\":[0,1,0]},\"MeshRenderer\":{\"mesh\":\"cube\"}}");
+    _ = try scene.spawn("Lamp", "{\"Transform\":{\"position\":[0,3,0]},\"Light\":{\"kind\":\"point\",\"cast_shadows\":true}}");
+    _ = try scene.spawn("Air", "{\"Environment\":{\"shadow_lights\":16,\"contact_shadows\":0.3}}");
+    const renderer = scene.session.renderer.?;
+    for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+    try testing.expect(scene.renderer.world.shadow_maps.atlas_active);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+    try expectAll(before, headless.census(device.instance), &list);
+    _ = try find(list.held.items, .picture, "the numbers of the contact shadows");
+    _ = try find(list.held.items, .picture, "the picture before its contact shadows");
 }
 
 test "a texture and a model are told by their file, with what the renderer counts for them" {

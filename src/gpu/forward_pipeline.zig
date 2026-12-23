@@ -55,7 +55,10 @@ const math = @import("../math/vec.zig");
 const scene_mod = @import("../scene/scene.zig");
 const cluster_mod = @import("cluster.zig");
 const constants = @import("constants.zig");
+const culling = @import("culling.zig");
 const custom_module = @import("custom_module.zig");
+const shadow_cull = @import("shadow_cull.zig");
+const shadow_atlas = @import("shadow_atlas.zig");
 const shadow_system = @import("shadow_system.zig");
 const gltf = @import("../assets/gltf.zig");
 const outline_normals = @import("outline_normals.zig");
@@ -169,6 +172,9 @@ pub const DrawCommand = struct {
     /// (docs/RENDERING.md → "Culling"): the shadow passes draw it, the main
     /// pass skips it.
     shadow_only: bool = false,
+    /// Where in the world all of it is, for the shadow maps that are kept
+    /// (`gpu/world_shadows.zig`); null: it may be anywhere.
+    shadow_box: ?culling.Box = null,
     /// An outline draw's hull normals (`MeshBuffer.outline_normal_buffer`);
     /// set on every draw `renderOutlines` is handed, unused by the main pass.
     outline_normal_buffer: ?wgpu.WGPUBuffer = null,
@@ -529,6 +535,10 @@ pub const ForwardPipeline = struct {
     /// Layers of the sun's map right now: one per cascade the sun asks for
     /// (`Light.shadow_cascades`, docs/RENDERING.md → "Cascades").
     sun_shadow_layers: u32 = CSM_CASCADE_COUNT,
+    /// How many textures there have been for the sun's maps: a new one may have the address of the last.
+    sun_shadow_made: u32 = 0,
+    /// Whether a game's own shader looks into the sun's map itself.
+    sun_map_read: bool = false,
 
     // Bind groups
     scene_bind_group_layout: wgpu.WGPUBindGroupLayout,
@@ -555,6 +565,7 @@ pub const ForwardPipeline = struct {
     cluster_indices_capacity: u32,
     cluster_offsets_buffer: wgpu.WGPUBuffer,
     shadow_data_buffer: wgpu.WGPUBuffer, // GpuShadowData uniform
+    shadow_atlas_buffer: wgpu.WGPUBuffer, // GpuAtlas uniform
     shadow_pass_uniform_buffer: wgpu.WGPUBuffer, // one light VP per 256-byte slot, per pass (`ShadowPassSlots`)
 
     // Skinned animation: the shared joint storage buffer (docs/RENDERING.md →
@@ -607,11 +618,15 @@ pub const ForwardPipeline = struct {
     /// one-layer placeholder, so a scene without a casting spot pays nothing.
     spot_shadow_texture: wgpu.WGPUTexture,
     spot_shadow_view: wgpu.WGPUTextureView,
-    /// Whether `spot_shadow_texture` is the real array yet.
-    spot_shadow_maps_ready: bool = false,
+    /// This frame's shadow passes when the maps are kept from frame to frame
+    /// (`gpu/world_shadows.zig`); `renderWithSky` takes it.
+    shadow_work: ?shadow_cull.Work = null,
+    /// How many layers `spot_shadow_texture` has; 0 while it is no real array.
+    spot_shadow_layers: u32 = 0,
 
     // Shadow sampler (comparison)
     shadow_sampler: wgpu.WGPUSampler,
+    shadow_wrap_sampler: wgpu.WGPUSampler,
 
     config: ForwardConfig,
     /// The HDR pipeline variants' own clear colour (docs/RENDERING.md →
@@ -650,6 +665,8 @@ pub const ForwardPipeline = struct {
         const cluster_offsets_buffer = createBuffer(device, "cluster_offsets", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset));
 
         const shadow_data_buffer = createBuffer(device, "shadow_data", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(GpuShadowData));
+        // A new buffer holds zeros: no atlas.
+        const shadow_atlas_buffer = createBuffer(device, "shadow_atlas", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(shadow_atlas.GpuAtlas));
         // One 256-byte slot per shadow pass of a frame, bound by dynamic offset
         // (see `shadow_pass_slot_stride`).
         const shadow_pass_uniform_buffer = createBuffer(device, "shadow_pass_uniform", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @as(u64, max_shadow_passes) * shadow_pass_slot_stride);
@@ -684,6 +701,12 @@ pub const ForwardPipeline = struct {
             .maxAnisotropy = 1,
         };
         const shadow_sampler = wgpu.wgpuDeviceCreateSampler(device, &sampler_desc);
+        // The same for the sun's map, which goes round at its edges while it is kept.
+        var wrap_desc = sampler_desc;
+        wrap_desc.label = wgpu.WGPUStringView{ .data = "shadow_wrap", .length = 11 };
+        wrap_desc.addressModeU = wgpu.WGPUAddressMode_Repeat;
+        wrap_desc.addressModeV = wgpu.WGPUAddressMode_Repeat;
+        const shadow_wrap_sampler = wgpu.wgpuDeviceCreateSampler(device, &wrap_desc);
 
         // Depth texture for main pass
         const depth_texture = createDepthTexture(device, width, height, "depth");
@@ -715,7 +738,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuQueueWriteBuffer(queue, style_buffer, 0, std.mem.asBytes(&gpu_types.StyleParams.none), @sizeOf(gpu_types.StyleParams));
 
         // --- Scene bind group layout (group 0) ---
-        // Matches WGSL: bindings 0-14
+        // Matches WGSL: bindings 0-15
         const scene_bgl_entries = [_]wgpu.WGPUBindGroupLayoutEntry{
             // binding 0: SceneUniforms (uniform)
             bindGroupLayoutEntry(0, wgpu.WGPUShaderStage_Vertex | wgpu.WGPUShaderStage_Fragment, .{ .uniform = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_Uniform, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(SceneUniforms) } }),
@@ -743,6 +766,10 @@ pub const ForwardPipeline = struct {
             bindGroupLayoutEntry(13, wgpu.WGPUShaderStage_Fragment, .{ .texture = .{ .nextInChain = null, .sampleType = wgpu.WGPUTextureSampleType_Depth, .viewDimension = wgpu.WGPUTextureViewDimension_2DArray, .multisampled = @intFromBool(false) } }),
             // binding 14: the style buffer (toon / face shading; storage)
             bindGroupLayoutEntry(14, wgpu.WGPUShaderStage_Fragment, .{ .storage = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_ReadOnlyStorage, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(gpu_types.StyleParams) } }),
+            // binding 16: the lamps' maps in the spots' array (`gpu/shadow_atlas.zig`)
+            bindGroupLayoutEntry(16, wgpu.WGPUShaderStage_Fragment, .{ .uniform = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_Uniform, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(shadow_atlas.GpuAtlas) } }),
+            // binding 15: the sun map's own comparison sampler
+            bindGroupLayoutEntry(15, wgpu.WGPUShaderStage_Fragment, .{ .sampler = .{ .nextInChain = null, .type = wgpu.WGPUSamplerBindingType_Comparison } }),
         };
         const scene_bgl_desc = wgpu.WGPUBindGroupLayoutDescriptor{
             .nextInChain = null,
@@ -762,6 +789,8 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(5, .{ .textureView = csm_view }),
             bindGroupEntry(6, .{ .textureView = point_shadow_view }),
             bindGroupEntry(7, .{ .sampler = shadow_sampler }),
+            bindGroupEntry(15, .{ .sampler = shadow_wrap_sampler }),
+            bindGroupEntry(16, .{ .buffer = .{ .buffer = shadow_atlas_buffer, .offset = 0, .size = @sizeOf(shadow_atlas.GpuAtlas) } }),
             bindGroupEntry(8, .{ .buffer = .{ .buffer = env_uniform_buffer, .offset = 0, .size = @sizeOf(env_uniforms.EnvUniforms) } }),
             bindGroupEntry(9, .{ .textureView = env_views[0] }),
             bindGroupEntry(10, .{ .textureView = env_views[1] }),
@@ -900,6 +929,7 @@ pub const ForwardPipeline = struct {
             .cluster_indices_capacity = initial_indices_capacity,
             .cluster_offsets_buffer = cluster_offsets_buffer,
             .shadow_data_buffer = shadow_data_buffer,
+            .shadow_atlas_buffer = shadow_atlas_buffer,
             .shadow_pass_uniform_buffer = shadow_pass_uniform_buffer,
             .joint_bind_group_layout = joint_bind_group_layout,
             .joint_buffer = joint_buffer,
@@ -914,6 +944,7 @@ pub const ForwardPipeline = struct {
             .spot_shadow_texture = spot_shadow_texture,
             .spot_shadow_view = spot_shadow_view,
             .shadow_sampler = shadow_sampler,
+            .shadow_wrap_sampler = shadow_wrap_sampler,
             .config = config,
             // The default look (`aces`, exposure 0); `setHdrClearColor` keeps
             // it in step with whatever the active camera actually asks for.
@@ -970,6 +1001,13 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuQueueWriteBuffer(self.queue, self.shadow_data_buffer, 0, bytes, @sizeOf(GpuShadowData));
     }
 
+    /// Where the lamps' maps are; null when each has a map of its own again.
+    pub fn uploadShadowAtlas(self: *ForwardPipeline, table: ?*const shadow_atlas.GpuAtlas) void {
+        const none: [4]u32 = @splat(0);
+        const bytes: []const u8 = if (table) |held| std.mem.asBytes(held) else std.mem.asBytes(&none);
+        wgpu.wgpuQueueWriteBuffer(self.queue, self.shadow_atlas_buffer, 0, bytes.ptr, bytes.len);
+    }
+
     /// Write this frame's `EnvUniforms` (`environment/uniforms.zig`): the
     /// packed `Environment`, or `env_uniforms.disabled` for a scene without one.
     pub fn uploadEnvironment(self: *ForwardPipeline, uniforms: *const env_uniforms.EnvUniforms) void {
@@ -1019,6 +1057,7 @@ pub const ForwardPipeline = struct {
         self.csm_texture = createDepthTextureArray(self.device, size, size, wanted_layers, "csm_depth");
         self.csm_view = createLayeredView(self.csm_texture, wgpu.WGPUTextureViewDimension_2DArray, wanted_layers, "csm_view");
         self.sun_shadow_size = size;
+        self.sun_shadow_made +%= 1;
         self.sun_shadow_layers = wanted_layers;
         self.rebuildSceneBindGroup();
     }
@@ -1167,7 +1206,13 @@ pub const ForwardPipeline = struct {
     /// `SPOT_SHADOW_SIZE`²) the first time a spot casts, replacing binding 13's
     /// placeholder and rebuilding the scene bind group; a no-op afterwards.
     pub fn ensureSpotShadowMaps(self: *ForwardPipeline) void {
-        if (self.spot_shadow_maps_ready) return;
+        _ = self.ensureSpotShadowPages(MAX_SPOT_SHADOWS);
+    }
+
+    /// The same with at least `layers` of them. True when it is another texture
+    /// now, with nothing in it.
+    pub fn ensureSpotShadowPages(self: *ForwardPipeline, layers: u32) bool {
+        if (self.spot_shadow_layers >= layers) return false;
         wgpu.wgpuBindGroupRelease(self.scene_bind_group);
         wgpu.wgpuTextureViewRelease(self.spot_shadow_view);
         // Released, never destroyed: this runs inside the frame's render,
@@ -1175,10 +1220,11 @@ pub const ForwardPipeline = struct {
         // placeholder, and the draws inside a probe still name it. The last
         // of those groups frees it (`environment_land_tests.zig`).
         wgpu.wgpuTextureRelease(self.spot_shadow_texture);
-        self.spot_shadow_texture = createDepthTextureArray(self.device, SPOT_SHADOW_SIZE, SPOT_SHADOW_SIZE, MAX_SPOT_SHADOWS, "spot_shadow_depth");
-        self.spot_shadow_view = createLayeredView(self.spot_shadow_texture, wgpu.WGPUTextureViewDimension_2DArray, MAX_SPOT_SHADOWS, "spot_shadow_view");
-        self.spot_shadow_maps_ready = true;
+        self.spot_shadow_texture = createDepthTextureArray(self.device, SPOT_SHADOW_SIZE, SPOT_SHADOW_SIZE, layers, "spot_shadow_depth");
+        self.spot_shadow_view = createLayeredView(self.spot_shadow_texture, wgpu.WGPUTextureViewDimension_2DArray, layers, "spot_shadow_view");
+        self.spot_shadow_layers = layers;
         self.rebuildSceneBindGroup();
+        return true;
     }
 
     /// Point the HDR path's clear at `tonemap`/`exposure`: the background of
@@ -1293,6 +1339,8 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(5, .{ .textureView = self.csm_view }),
             bindGroupEntry(6, .{ .textureView = self.point_shadow_view }),
             bindGroupEntry(7, .{ .sampler = self.shadow_sampler }),
+            bindGroupEntry(15, .{ .sampler = self.shadow_wrap_sampler }),
+            bindGroupEntry(16, .{ .buffer = .{ .buffer = self.shadow_atlas_buffer, .offset = 0, .size = @sizeOf(shadow_atlas.GpuAtlas) } }),
             bindGroupEntry(8, .{ .buffer = .{ .buffer = self.env_uniform_buffer, .offset = 0, .size = @sizeOf(env_uniforms.EnvUniforms) } }),
             bindGroupEntry(9, .{ .textureView = self.env_views[0] }),
             bindGroupEntry(10, .{ .textureView = self.env_views[1] }),
@@ -1354,6 +1402,8 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(5, .{ .textureView = self.csm_view }),
             bindGroupEntry(6, .{ .textureView = self.point_shadow_view }),
             bindGroupEntry(7, .{ .sampler = self.shadow_sampler }),
+            bindGroupEntry(15, .{ .sampler = self.shadow_wrap_sampler }),
+            bindGroupEntry(16, .{ .buffer = .{ .buffer = self.shadow_atlas_buffer, .offset = 0, .size = @sizeOf(shadow_atlas.GpuAtlas) } }),
             bindGroupEntry(8, .{ .buffer = .{ .buffer = env_buffer, .offset = 0, .size = @sizeOf(env_uniforms.EnvUniforms) } }),
             bindGroupEntry(9, .{ .textureView = specular }),
             bindGroupEntry(10, .{ .textureView = self.env_views[1] }),
@@ -1421,7 +1471,12 @@ pub const ForwardPipeline = struct {
         self.begun = null;
 
         // --- Shadow passes ---
-        if (shadow_frame) |frame| {
+        // Those of maps that are kept are planned already, and most often none.
+        const kept_work = self.shadow_work;
+        self.shadow_work = null;
+        if (kept_work) |work| {
+            work.drawer.encode(encoder, &work, self);
+        } else if (shadow_frame) |frame| {
             // ⚠ Every pass of the frame gets its OWN uniform slot, written once
             // before any pass is recorded and bound by dynamic offset. They used
             // to share one 64-byte buffer rewritten per pass — and every
@@ -1829,6 +1884,7 @@ pub const ForwardPipeline = struct {
         instance: ?wgpu.WGPUInstance,
         message: []u8,
     ) error{OutOfMemory}!CustomBuild {
+        if (std.mem.indexOf(u8, source, "sun_shadow_map") != null) self.sun_map_read = true;
         const module_source = try custom_module.compose(allocator, source, skinned);
         defer allocator.free(module_source);
         var scope = ShaderScope.push(self.device, instance);
@@ -1886,64 +1942,68 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.shadow_bind_group, 1, &dynamic_offset);
         var current = self.shadow_pipeline;
 
-        for (draws) |draw| {
-            if (!draw.cast_shadows) continue;
-            if (draw.indirect) |indirect| {
-                // A GPU-driven draw: its own depth-only pipeline (group 0 is
-                // the same light layout, so the bind group above stays), the
-                // list the cull pass filled for this pass as group 1.
-                const pipeline = indirect.shadow orelse continue;
-                if (current != pipeline) {
-                    wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
-                    current = pipeline;
-                }
-                wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, indirect.shadow_groups[indirect_list], 0, null);
-                if (!indirect.indexed) {
-                    // A card's shadow: vertex-pulled, no buffers.
-                    wgpu.wgpuRenderPassEncoderDrawIndirect(pass, indirect.args, indirect.shadow_offsets[indirect_list]);
-                    continue;
-                }
-                wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
-                wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, draw.index_buffer.?, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-                wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, indirect.args, indirect.shadow_offsets[indirect_list]);
-                continue;
-            }
-            const skinned = draw.skin_vertex_buffer != null;
-            const cutout = draw.alpha_cutoff > 0;
-            // Group 0 (the light VP) stays valid across this switch — every
-            // shadow pipeline starts its layout with `shadow_bind_group_layout`.
-            const pipeline = if (skinned)
-                (if (cutout) self.skin_cutout_shadow_pipeline else self.skin_shadow_pipeline)
-            else
-                (if (cutout) self.cutout_shadow_pipeline else self.shadow_pipeline);
-            if (current != pipeline) {
-                wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
-                current = pipeline;
-            }
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(InstanceData), @as(u64, draw.instance_count) * @sizeOf(InstanceData));
-            if (skinned) {
-                wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.skin_vertex_buffer.?, 0, @as(u64, draw.vertex_count) * @sizeOf(gltf.SkinVertex));
-                var joint_offset: u32 = draw.joint_offset;
-                // Group 1 in the shadow pass (see `createSkinShadowPipeline`'s doc comment).
-                wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, self.joint_bind_group, 1, &joint_offset);
-            }
-            // The alpha-tested variants read the base colour, so they need the
-            // very same group-1 layout the main pass uses — group 2 when the
-            // joints already took group 1.
-            if (cutout) {
-                const material = draw.material_bind_group orelse self.default_material_bind_group;
-                wgpu.wgpuRenderPassEncoderSetBindGroup(pass, if (skinned) 2 else 1, material, 0, null);
-            }
-            if (draw.index_buffer) |index_buffer| {
-                wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, index_buffer, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-                wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
-            } else {
-                wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
-            }
-        }
+        for (draws) |*draw| self.encodeShadowDraw(pass, draw, indirect_list, &current);
 
         passes.endRender(pass);
+    }
+
+    /// One draw into a shadow pass whose light is bound as group 0. `indirect_list`
+    /// names the casters of a GPU-driven draw, `current` the pipeline that is set.
+    pub fn encodeShadowDraw(self: *const ForwardPipeline, pass: wgpu.WGPURenderPassEncoder, draw: *const DrawCommand, indirect_list: u32, current: *wgpu.WGPURenderPipeline) void {
+        if (!draw.cast_shadows) return;
+        if (draw.indirect) |indirect| {
+            // A GPU-driven draw: its own depth-only pipeline (group 0 is
+            // the same light layout, so the bind group above stays), the
+            // list the cull pass filled for this pass as group 1.
+            const pipeline = indirect.shadow orelse return;
+            if (current.* != pipeline) {
+                wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+                current.* = pipeline;
+            }
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, indirect.shadow_groups[indirect_list], 0, null);
+            if (!indirect.indexed) {
+                // A card's shadow: vertex-pulled, no buffers.
+                wgpu.wgpuRenderPassEncoderDrawIndirect(pass, indirect.args, indirect.shadow_offsets[indirect_list]);
+                return;
+            }
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
+            wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, draw.index_buffer.?, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
+            wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, indirect.args, indirect.shadow_offsets[indirect_list]);
+            return;
+        }
+        const skinned = draw.skin_vertex_buffer != null;
+        const cutout = draw.alpha_cutoff > 0;
+        // Group 0 (the light VP) stays valid across this switch — every
+        // shadow pipeline starts its layout with `shadow_bind_group_layout`.
+        const pipeline = if (skinned)
+            (if (cutout) self.skin_cutout_shadow_pipeline else self.skin_shadow_pipeline)
+        else
+            (if (cutout) self.cutout_shadow_pipeline else self.shadow_pipeline);
+        if (current.* != pipeline) {
+            wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+            current.* = pipeline;
+        }
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(InstanceData), @as(u64, draw.instance_count) * @sizeOf(InstanceData));
+        if (skinned) {
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.skin_vertex_buffer.?, 0, @as(u64, draw.vertex_count) * @sizeOf(gltf.SkinVertex));
+            var joint_offset: u32 = draw.joint_offset;
+            // Group 1 in the shadow pass (see `createSkinShadowPipeline`'s doc comment).
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, self.joint_bind_group, 1, &joint_offset);
+        }
+        // The alpha-tested variants read the base colour, so they need the
+        // very same group-1 layout the main pass uses — group 2 when the
+        // joints already took group 1.
+        if (cutout) {
+            const material = draw.material_bind_group orelse self.default_material_bind_group;
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, if (skinned) 2 else 1, material, 0, null);
+        }
+        if (draw.index_buffer) |index_buffer| {
+            wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, index_buffer, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
+            wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
+        } else {
+            wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
+        }
     }
 
     /// Resize depth texture on window resize.
@@ -1993,6 +2053,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuBufferRelease(self.cluster_indices_buffer);
         wgpu.wgpuBufferRelease(self.cluster_offsets_buffer);
         wgpu.wgpuBufferRelease(self.shadow_data_buffer);
+        wgpu.wgpuBufferRelease(self.shadow_atlas_buffer);
         wgpu.wgpuBufferRelease(self.shadow_pass_uniform_buffer);
         wgpu.wgpuBufferRelease(self.env_uniform_buffer);
         wgpu.wgpuSamplerRelease(self.env_sampler);
@@ -2022,6 +2083,7 @@ pub const ForwardPipeline = struct {
         wgpu.wgpuTextureDestroy(self.spot_shadow_texture);
         wgpu.wgpuTextureRelease(self.spot_shadow_texture);
         wgpu.wgpuSamplerRelease(self.shadow_sampler);
+        wgpu.wgpuSamplerRelease(self.shadow_wrap_sampler);
     }
 };
 
@@ -2551,7 +2613,7 @@ fn createBufferWithData(device: wgpu.WGPUDevice, label: []const u8, usage: u32, 
     return handle;
 }
 
-fn createDepthTexture(device: wgpu.WGPUDevice, width: u32, height: u32, label: []const u8) wgpu.WGPUTexture {
+pub fn createDepthTexture(device: wgpu.WGPUDevice, width: u32, height: u32, label: []const u8) wgpu.WGPUTexture {
     const desc = wgpu.WGPUTextureDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
@@ -2615,7 +2677,7 @@ fn createLayeredView(texture: wgpu.WGPUTexture, dimension: wgpu.WGPUTextureViewD
     return wgpu.wgpuTextureCreateView(texture, &desc);
 }
 
-fn createArrayLayerView(texture: wgpu.WGPUTexture, layer: u32, label: []const u8) wgpu.WGPUTextureView {
+pub fn createArrayLayerView(texture: wgpu.WGPUTexture, layer: u32, label: []const u8) wgpu.WGPUTextureView {
     const desc = wgpu.WGPUTextureViewDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
