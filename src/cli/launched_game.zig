@@ -162,8 +162,8 @@ const UpdateCheckWorker = struct {
     fn init(job: package.update.LaunchCheck) UpdateCheckWorker {
         return .{
             .job = job,
-            // A real (not `init_single_threaded`) Io: `HttpFetcher`'s 3 s
-            // budget races the request against a timer over `Io.Select`,
+            // A real (not `init_single_threaded`) Io: `HttpFetcher` races the
+            // request against a timer over `Io.Select`,
             // which needs a spare unit of concurrency to actually race —
             // without one it silently falls back to an unbounded fetch.
             .threaded_io = .init(std.heap.page_allocator, .{}),
@@ -182,7 +182,7 @@ const UpdateCheckWorker = struct {
             std.heap.page_allocator.destroy(self);
         }
         const io = self.threaded_io.io();
-        var fetcher = package.update.HttpFetcher{ .allocator = std.heap.page_allocator, .io = io };
+        var fetcher: package.update.HttpFetcher = .forGame(std.heap.page_allocator, io);
         _ = self.job.run(std.heap.page_allocator, io, fetcher.fetcher());
     }
 };
@@ -212,7 +212,7 @@ pub fn runUpdateCheck(init: std.process.Init, invocation: Invocation, out: *Writ
     try out.writeAll("\n");
     try out.flush();
 
-    var fetcher = package.update.HttpFetcher{ .allocator = init.gpa, .io = init.io };
+    var fetcher: package.update.HttpFetcher = .forGame(init.gpa, init.io);
     const outcome = package.update.runForLaunch(init.gpa, init.io, fetcher.fetcher(), dir, config);
     try out.print("{s}\n", .{outcome.describe()});
     return exit_ok;

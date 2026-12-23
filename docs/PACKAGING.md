@@ -1420,23 +1420,28 @@ can fail a launch, and both are silent unless something is worth a log line:
    *can* rename one, which is the whole trick (Chrome and VS Code do the same): the running
    image is renamed to `<Name>.old`, the staged build moves into its place, and the next
    start — by which point the old image is no longer running — deletes `<Name>.old`. A
-   folder bundle's swap also replaces `zigame-launch.json` and `game/`, each staged aside
-   until its own move lands, so a failure half-way still leaves a complete bundle, and then
-   puts what `beside/` holds beside the launcher. The
+   folder bundle's swap goes in this order: `game/`, which Windows refuses while a file in it
+   is open (a second copy that still plays, a virus scanner), and then nothing has changed;
+   the launcher; `zigame-launch.json`, which says the version; and what `beside/` holds. The
+   old `game/` waits in `.update/` and goes back when the launcher is refused. A start that is
+   stopped anywhere in it leaves the marker, and the next one does the rest. The
    re-verification matters because `.update/` sat on disk between the two runs: the marker
    records the `size` and `sha256` of *the file that will be renamed over the running
    executable* (the artefact for a single-file build, the launcher inside the folder for a
    bundle), and a mismatch — or a marker too old to carry a `size` at all — drops the
    marker and the staging folder instead of running what is there. Any failure
    (`error.FileBusy` and friends) is logged and changes nothing — the installed game keeps
-   playing exactly as it was;
+   playing exactly as it was, and the next start tries again;
 2. **check** — started on its own thread right beside the window opening, never before it,
    so a slow or unreachable server can never delay a frame: fetch `latest.json` (3 s
    budget) → verify the signature → compare versions (`update.isNewer`: dotted numbers
    left to right, missing components read as 0, a `-pre` release sorts below the same
    numbers, `+build` metadata is ignored, and anything unparseable sorts low so a malformed
    manifest can never look newer than what is installed) → download the artefact for this
-   os/arch into `<exe dir>/.update/<version>/` → verify `size` **and** `sha256` → write
+   os/arch into `<exe dir>/.update/<version>/`, for as long as its bytes keep coming and given
+   up after 30 s without any (`update.download_stall_ms`; up to 1.0.1 all of it had the 3 s of
+   `latest.json`, so those copies only take a version that downloads within them) → verify
+   `size` **and** `sha256` → write
    `<exe dir>/.update/pending.json`, the marker step 1 reads on the *next* start. Staging
    takes `<exe dir>/.update/stage.lock` first (created exclusively, taken over after 30
    minutes so one crashed run cannot stop updates for good): two copies of the game started

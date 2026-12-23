@@ -25,8 +25,11 @@ commits; the next release lists the commits since that tag.
 
 ### Fixed
 
-- **"Delete unused" keeps every file the game uses:** `/assets` → Delete unused, and `zigame asset rm`, called a file unused when only a screen, a theme, a moveset, a state graph, a table in `data/`, a package or native code named it, or when a script puts its name together from parts, and deleted it. They count as users now. What was deleted this way is still in the project's history: go back to a version from before it.
-- **A game that is a folder takes its updates:** one built with `--update` and without `--single-file` refused every new version, because of the licences beside it. The next version you publish reaches the copies players already have.
+- **"Delete unused" keeps the files your game uses:** `/assets` → Delete unused, and `zigame asset rm`, called a file unused when only a screen, a theme, a moveset, a state graph, a table in `data/`, a package or native code named it, or when a script puts its name together from parts, and deleted it. A file stays now when its name is anywhere in the project's files, when a script can put its name together, and when it is the licence of files that are there. A name that is made in a way zigame can't follow is still called unused, so look through the list before you delete.
+- **"Delete unused" saves a version first:** it saved one only afterwards, so a file that was in no version yet was gone for good. Undo brings the files back now. What 1.0.0 or 1.0.1 deleted is in the project's history when a version was saved while the file was there.
+- **A game that is a folder takes its updates:** one built with `--update` and without `--single-file` refused every new version, because of the licences beside it.
+- **An update may take as long as it needs to download:** a game gave up after three seconds, however large the file was. It gives up now when nothing comes for 30 seconds. Copies of a game that you built with 1.0.0 or 1.0.1 still have the three seconds, for their next version too.
+- **An update that is stopped half-way is finished at the next start:** on Windows, a game that is a folder and was started a second time during its update got the new launcher and kept the old game.
 - **`zigame.require` takes the longest name it allows:** a module's name of 117 to 120 letters wrote past the end of a buffer.
 - **A model reads only files in its own folder:** a file name encoded twice (`%252e%252e/x`) passed the check and opened a file one folder up.
 
