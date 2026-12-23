@@ -149,10 +149,18 @@ test "two controllers in Afterimage: each drives its own fighter, and the record
     try fixture.frames(30);
     try expectEqual(full - 30, fixture.fighterHealth("Rei"));
 
-    // Pulled out in the middle of a fight, and put back: still Kai's.
+    // Pulled out in the middle of a fight: the fight waits for it. Put back,
+    // it is still Kai's, and whoever is ready goes on.
     fixture.pads.names = &.{"Test Pad A"};
     try fixture.frames(10);
+    try expect(session.screens.isShown("lost_controller"));
     fixture.pads.names = &.{ "Test Pad A", "Test Pad B" };
+    try fixture.frames(30);
+    fixture.held[0].add("south");
+    try fixture.frames(1);
+    fixture.held[0].clear();
+    try fixture.frames(1);
+    try expect(!session.screens.isShown("lost_controller"));
     fixture.held[1].add("west");
     try fixture.frames(2);
     fixture.held[1].clear();

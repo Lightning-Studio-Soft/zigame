@@ -402,7 +402,7 @@ pub fn stylizeMaterial(
     skinned: bool,
 ) void {
     if (flash) |hit| {
-        material.params.emissive = material.params.emissive + hit.radiance();
+        material.params.emissive = material.params.emissive + hit.radiance() * math.splat(self.viewer.flash);
     }
     if (overrides) |authored| {
         if (authored.getShader().len > 0) {

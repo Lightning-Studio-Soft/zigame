@@ -88,6 +88,19 @@ pub const Kind = enum {
     /// agent's run, `allow_game_network`) or refused, and why
     /// (docs/NETWORKING.md → "When the agent's run asks").
     net_request,
+    /// What a player's controller was told besides a rumble
+    /// (docs/PROJECT_FORMAT.md → "Triggers", "The light"): how its triggers
+    /// feel, each time that changes, or a colour that was asked for. Written
+    /// whether or not a controller is there.
+    pad,
+    /// A line somebody said (docs/AUDIO.md → "Subtitles"): the detail has the
+    /// words as a player reads them and who says them. Written whether or not
+    /// the player has subtitles on.
+    subtitle,
+    /// What was said to a player who has the menus read aloud
+    /// (docs/CONTROLS.md → "Read aloud"): the row is about the screen, and the
+    /// detail has the words. Written whether or not there is a voice.
+    read_aloud,
 
     /// The name used in filters, JSON and the CLI.
     pub fn name(self: Kind) []const u8 {

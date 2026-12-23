@@ -8,8 +8,9 @@ const std = @import("std");
 pub const max_name_len: usize = 31;
 /// Keys tracked at once; unknown keys past this are ignored (`error.TooManyKeys`).
 pub const max_keys: usize = 96;
-/// Named axes tracked at once.
-pub const max_axes: usize = 16;
+/// Named axes tracked at once: the most a host has of its own
+/// (`runtime/input_map.zig`), and an ordinary game's four.
+pub const max_axes: usize = 18;
 /// Named ACTIONS held in the snapshot's own table (the project's input map,
 /// applied by the session once per stepped frame). A map of more lends the
 /// snapshot rows for the rest (`lend`): a project declares as many actions as
@@ -46,6 +47,9 @@ pub const AxisState = struct {
     name: [max_name_len + 1]u8 = @splat(0),
     len: u8 = 0,
     value: f32 = 0,
+    /// What was set, also while `value` is something laid over it
+    /// (`InputSnapshot.coverAxis`).
+    own: f32 = 0,
 
     pub fn slice(self: *const AxisState) []const u8 {
         return self.name[0..self.len];
@@ -108,7 +112,30 @@ pub const InputSnapshot = struct {
     /// Set whether a named ACTION is down. The session calls it once per
     /// stepped frame from the project's input map.
     pub fn setAction(self: *InputSnapshot, name: []const u8, down: bool) Error!void {
-        const state = try self.ensureAction(name);
+        press(try self.ensureAction(name), down);
+    }
+
+    /// **`setAction` for whoever writes a whole map's actions, always in one
+    /// order**: `place` begins at 0 and is left behind this one's row, where
+    /// the next one's is, so each is found at once however many there are. A
+    /// name has one row, so where the search begins changes nothing else.
+    pub fn setNextAction(self: *InputSnapshot, place: *usize, name: []const u8, down: bool) Error!void {
+        const total = self.action_count + self.more_actions;
+        var at = place.*;
+        for (0..total) |_| {
+            if (at >= total) at = 0;
+            const state = if (at < self.action_count) &self.actions[at] else &self.more.actions[at - self.action_count];
+            at += 1;
+            if (!std.ascii.eqlIgnoreCase(state.slice(), name)) continue;
+            place.* = at;
+            return press(state, down);
+        }
+        // Its first frame: a row at the end.
+        try self.setAction(name, down);
+        place.* = total + 1;
+    }
+
+    fn press(state: *KeyState, down: bool) void {
         if (state.latched) {
             // Still held from the press a menu took: up until it is let go.
             if (!down) state.latched = false;
@@ -135,6 +162,13 @@ pub const InputSnapshot = struct {
         return state.down;
     }
 
+    /// Whether the input behind the named action is down: also true while a
+    /// menu has it (`latchAction`).
+    pub fn actionHeld(self: *const InputSnapshot, name: []const u8) bool {
+        const state = self.findAction(name) orelse return false;
+        return state.down or state.latched;
+    }
+
     /// Whether the named action went down this frame.
     pub fn actionPressed(self: *const InputSnapshot, name: []const u8) bool {
         const state = self.findAction(name) orelse return false;
@@ -158,6 +192,7 @@ pub const InputSnapshot = struct {
         if (name.len > max_name_len) return error.NameTooLong;
         if (self.findAxis(name)) |entry| {
             entry.value = value;
+            entry.own = value;
             return;
         }
         const entry = if (self.axis_count < max_axes) taken: {
@@ -171,6 +206,20 @@ pub const InputSnapshot = struct {
         entry.name[name.len] = 0;
         entry.len = @intCast(name.len);
         entry.value = value;
+        entry.own = value;
+    }
+
+    /// **Lay `value` over an axis action for this frame**: `axis` reads it, and
+    /// `ownAxis` still what the action's own buttons and sticks give. A menu
+    /// lays a 0, a hand of a split keyboard what it lends.
+    pub fn coverAxis(self: *InputSnapshot, name: []const u8, value: f32) void {
+        if (self.findAxis(name)) |entry| entry.value = value;
+    }
+
+    /// What an axis was set to, whatever lies over it.
+    pub fn ownAxis(self: *const InputSnapshot, name: []const u8) f32 {
+        const entry = @constCast(self).findAxis(name) orelse return 0;
+        return entry.own;
     }
 
     fn findAxis(self: *InputSnapshot, name: []const u8) ?*AxisState {

@@ -3,6 +3,10 @@ const game_host = @import("game_host.zig");
 const keys = @import("keys.zig");
 const pads = @import("pads.zig");
 const ops_mod = @import("../ops/ops.zig");
+const device_ops = @import("../ops/device_ops.zig");
+const player_ops = @import("../ops/player_ops.zig");
+const prompt_ops = @import("../ops/prompt_ops.zig");
+const button_run = @import("../ui/button_run.zig");
 const components = @import("../components/mod.zig");
 const audio = @import("../audio/audio.zig");
 
@@ -141,6 +145,28 @@ test "a key tapped and released between two frames still reaches one step" {
     _ = host.frame(frame_ms);
 }
 
+test "a prompt shows what is printed on the player's own keys, and the key keeps its place" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    _ = host.frame(frame_ms);
+    var line: [256]u8 = undefined;
+    var plain: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("[W][A][S][D]", button_run.plain(prompt_ops.value(host.session, "action:Horizontal,Vertical", &line).?, .{}, &plain));
+    // A French keyboard, as the page tells it; a key past the table and what
+    // is no character are ignored.
+    host.keyPrint(keyIndex("W"), 'Z');
+    host.keyPrint(keyIndex("A"), 'Q');
+    host.keyPrint(keys.count + 3, 'X');
+    host.keyPrint(keyIndex("S"), 0xffff_ffff);
+    try std.testing.expectEqualStrings("[Z][Q][S][D]", button_run.plain(prompt_ops.value(host.session, "action:Horizontal,Vertical", &line).?, .{}, &plain));
+    // The same key walks: its place is what the map means.
+    host.key(keyIndex("W"), true);
+    _ = host.frame(frame_ms);
+    try std.testing.expect(host.session.scriptInput().?.axis("Vertical") > 0.9);
+}
+
 test "the pointer reports its position and buttons, and a click shorter than a frame counts" {
     var project = try TempProject.create("empty");
     defer project.deinit();
@@ -220,6 +246,53 @@ test "with two players, each of the page's pads drives its own and the touch con
     _ = host.frame(frame_ms);
     try std.testing.expect(first.isDown("south"));
     try std.testing.expect(!second.isDown("south"));
+}
+
+test "a rumble the game asks for waits for the page, on the controller of the player it is for" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    host.session.controllers.setPlayers(2);
+    // The second player's shakes; the first one's is a kind the browser cannot reach.
+    host.gamepadAbout(0, 2, 0);
+    host.gamepadAbout(1, 1, 3);
+    host.gamepad(0, .{});
+    host.gamepad(1, .{});
+    _ = host.frame(frame_ms);
+    try std.testing.expectEqualStrings("PlayStation Controller 1", host.session.controllers.slice()[0].name());
+    try std.testing.expectEqualStrings("Xbox Controller 2", host.session.controllers.slice()[1].name());
+
+    try std.testing.expectEqual(@as(u8, 0), host.session.requestRumble(.{ .low = 1, .high = 0.5, .seconds = 0.2 }, null, .op).delivered);
+    try std.testing.expect(host.takeRumble(0) == null);
+    try std.testing.expectEqual(@as(u8, 1), host.session.requestRumble(.{ .low = 1, .high = 0.5, .seconds = 0.2, .player = 2 }, null, .op).delivered);
+    const shake = host.takeRumble(1).?;
+    try std.testing.expectEqual(@as(f32, 1), shake.low);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), shake.high, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), shake.seconds, 0.001);
+    try std.testing.expect(host.takeRumble(1) == null);
+}
+
+test "a menu that is read aloud waits for the page, what cuts the last line short first" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    const session = host.session;
+    try session.ops().showScreen(.{ .name = "controls" });
+    for (0..3) |_| _ = host.frame(frame_ms);
+    try std.testing.expect(host.takeSpoken() == null);
+
+    player_ops.setOption(session, 1, .read_aloud, 1);
+    for (0..3) |_| _ = host.frame(frame_ms);
+    const line = host.takeSpoken() orelse return error.NothingSaid;
+    try std.testing.expectStringStartsWith(line.slice(), "!Controls. Keyboard. ");
+    try std.testing.expect(host.takeSpoken() == null);
+    // The menu is gone: quiet is a line too.
+    try session.ops().hideScreen(.{ .name = "controls" });
+    for (0..2) |_| _ = host.frame(frame_ms);
+    try std.testing.expectEqualStrings("!", (host.takeSpoken() orelse return error.NotQuiet).slice());
+    try std.testing.expect(host.takeSpoken() == null);
 }
 
 test "a resize lays the screens out for the new canvas" {
@@ -469,6 +542,71 @@ test "the page gets the project's touch layout: from its input map, or none when
     var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
     defer host.deinit();
     try std.testing.expectEqualStrings("{\"enabled\":false}", host.touchJson());
+}
+
+test "the touch controls send what the player's own map has, as they want them, and say so when that changed" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    try project.write("project.json",
+        \\{"name":"p","default_scene":"scenes/main.json","input":{"jump":{"keys":["Space"],"buttons":["south"]}},
+        \\ "web":{"touch":{"stick":"none","buttons":[{"action":"jump","label":"Hop"}],"top":[]}}}
+    );
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    const session = host.session;
+    _ = host.frame(frame_ms);
+    try std.testing.expect(std.mem.indexOf(u8, host.touchJson(), "{\"action\":\"jump\",\"label\":\"Hop\",\"pad\":0}") != null);
+    const before = host.touchRevision();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    _ = try session.ops().playerSettings(arena.allocator(), .{ .control = "jump", .input = "west" });
+    try std.testing.expect(host.touchRevision() != before);
+    player_ops.setOption(session, 1, .touch_mirrored, 1);
+    const json = host.touchJson();
+    try std.testing.expect(std.mem.indexOf(u8, json, "{\"action\":\"jump\",\"label\":\"Hop\",\"pad\":2}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"mirrored\":true") != null);
+}
+
+test "a finger is told from a controller and from the mouse, for one step at least" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    const session = host.session;
+    _ = host.touchJson();
+    _ = host.frame(frame_ms);
+    try std.testing.expectEqual(.keyboard, device_ops.familyOf(session, 1));
+    // The controls are up: nobody pressed anything, and they are what there is.
+    host.finger(1, false);
+    try std.testing.expectEqual(.touch, device_ops.familyOf(session, 1));
+    host.key(keyIndex("D"), true);
+    host.key(keyIndex("D"), false);
+    _ = host.frame(frame_ms);
+    try std.testing.expectEqual(.keyboard, device_ops.familyOf(session, 1));
+    // A tap on the game's picture, over before the frame: the mouse's button
+    // for the game, a finger for whoever asks.
+    host.pointerAt(100, 100, 1);
+    host.finger(0, true);
+    host.pointerAt(100, 100, 0);
+    host.finger(0, false);
+    _ = host.frame(frame_ms);
+    try std.testing.expect(session.scriptInput().?.isDown("Mouse1"));
+    try std.testing.expectEqual(.touch, device_ops.familyOf(session, 1));
+    _ = host.frame(frame_ms);
+    // The jump drawn on the glass is a controller's button for the game.
+    host.gamepad(pads.touch_pad, .{ .buttons = 1 });
+    _ = host.frame(frame_ms);
+    try std.testing.expect(session.scriptInput().?.actionDown("jump"));
+    try std.testing.expectEqual(.touch, device_ops.familyOf(session, 1));
+    var line: [256]u8 = undefined;
+    var plain: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("[Jump]", button_run.plain(prompt_ops.value(session, "action:jump", &line).?, .{}, &plain));
+    try std.testing.expectEqualStrings("[Stick]", button_run.plain(prompt_ops.value(session, "action:Horizontal,Vertical", &line).?, .{}, &plain));
+    // A controller is one again.
+    _ = host.frame(frame_ms);
+    host.gamepad(0, .{ .buttons = 1 });
+    _ = host.frame(frame_ms);
+    try std.testing.expectEqual(.xbox, device_ops.familyOf(session, 1));
 }
 
 /// The page's virtual pad at `frame` of a touch-played run: a tap on the

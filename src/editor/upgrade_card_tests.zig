@@ -46,6 +46,7 @@ const Bench = struct {
         errdefer self.harness.deinit();
         self.harness.scale = scale;
         self.harness.fixed_clock = true;
+        self.harness.drawn = true;
         self.fixture = try Fixture.init(&self.harness);
         errdefer self.fixture.deinit();
         self.folder = try self.releases.sandbox.join(&.{"upgrades"});
@@ -232,8 +233,7 @@ fn click(fixture: *Fixture, tag: []const u8) !void {
 
 /// For a person to look at (`.zig-cache/ui-review/`).
 fn writePicture(harness: *Harness, name: []const u8) !void {
-    const headless = @import("../gpu/headless.zig");
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path_buffer: [128]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/upgrade-card-{s}-{d:.2}.png", .{ name, harness.scale });

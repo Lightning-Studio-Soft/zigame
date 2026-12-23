@@ -32,9 +32,13 @@ const audio = @import("../audio/audio.zig");
 const components = @import("../components/mod.zig");
 const keys = @import("keys.zig");
 const pads = @import("pads.zig");
+const spoken = @import("spoken.zig");
 const ui_frame = @import("ui_frame.zig");
 const touch = @import("touch.zig");
 const touch_layout = @import("../project/touch_layout.zig");
+const input_ops = @import("../ops/input_ops.zig");
+const player_ops = @import("../ops/player_ops.zig");
+const last_device = @import("../runtime/last_device.zig");
 const harness = @import("../harness/harness.zig");
 const engine_version = @import("../version.zig").engine;
 
@@ -119,9 +123,15 @@ pub const Host = struct {
     buttons: u32 = 0,
     /// Buttons that went down since the last stepped frame.
     tapped_buttons: u32 = 0,
+    /// Whether a finger is on the game's picture and on its touch controls,
+    /// and whether one was since the last stepped frame.
+    fingers: [finger_places]bool = @splat(false),
+    tapped_finger: bool = false,
     /// Each pad as the page reported it THIS frame; a pad not reported again
     /// is released, exactly as an unplugged SDL controller is.
-    pads: pads.Reports = @splat(null),
+    pads: pads.Desk = .{},
+    /// What waits for the page's voice.
+    spoken: spoken.Spoken = .{},
     /// What everyone but player 1 at this machine holds, and their feeds.
     others: local_players.OtherPlayers = .{},
     /// A `quit_game` row ran: the page closes the game (or shows its own end).
@@ -223,6 +233,14 @@ pub const Host = struct {
         if (down) self.tapped_keys.set(code);
     }
 
+    /// What this person's keyboard has printed on a key, one character: what a
+    /// prompt shows for it (docs/CONTROLS.md → "Button prompts"). The key
+    /// keeps its name in the input map.
+    pub fn keyPrint(self: *Host, code: u32, character: u32) void {
+        const pressed = keys.at(code) orelse return;
+        self.session.players.prints.set(pressed.name, std.math.cast(u21, character) orelse return);
+    }
+
     /// The pointer is at (`x`, `y`) canvas pixels with `buttons` held (bit 0
     /// left, 1 right, 2 middle — `MouseEvent.buttons`). A negative or
     /// non-finite coordinate means it left the canvas.
@@ -234,11 +252,46 @@ pub const Host = struct {
         self.tapped_buttons |= pressed & 0b111;
     }
 
+    /// Where a finger can be: on the game's picture, on its touch controls.
+    pub const finger_places = 2;
+
+    /// **A finger is on the glass** (`down`) at `place`, or not any more: what
+    /// the next press is, a touch and no mouse and no controller, for whoever
+    /// is told what a player holds (`runtime/last_device.zig`). The first word
+    /// of it, up or down, says this screen can be touched at all.
+    pub fn finger(self: *Host, place: u32, down: bool) void {
+        self.session.settings_page.touch = true;
+        if (place >= finger_places) return;
+        self.fingers[place] = down;
+        self.tapped_finger = self.tapped_finger or down;
+    }
+
+    fn touched(self: *const Host) bool {
+        return self.tapped_finger or self.pads.reports[pads.touch_pad] != null or std.mem.indexOfScalar(bool, &self.fingers, true) != null;
+    }
+
     /// Pad `pad`'s state for this frame; `pads.touch_pad` is the touch controls,
     /// and anything past it is ignored.
     pub fn gamepad(self: *Host, pad: u32, report: pads.Report) void {
-        if (pad >= self.pads.len) return;
-        self.pads[pad] = report;
+        self.pads.report(pad, report);
+    }
+
+    /// What the page knows of pad `pad`: who made it (`pads.Maker`) and which
+    /// motors the browser can reach (1 in the hands, 2 in the triggers). Told
+    /// before its first report, and again when it changes.
+    pub fn gamepadAbout(self: *Host, pad: u32, maker: u32, motors: u32) void {
+        if (pad < pads.max_pads) self.pads.about[pad] = .of(maker, motors);
+    }
+
+    /// The rumble the game asked of pad `pad` since the page last looked, or
+    /// null. Asked once per animation frame, for each controller it reports.
+    pub fn takeRumble(self: *Host, pad: u32) ?pads.Rumble {
+        return self.pads.takeRumble(pad);
+    }
+
+    /// The next thing to say aloud, or null (`spoken.Spoken.take`).
+    pub fn takeSpoken(self: *Host) ?spoken.Spoken.Line {
+        return self.spoken.take();
     }
 
     /// The canvas changed size (physical pixels): the screens lay out for it.
@@ -261,6 +314,13 @@ pub const Host = struct {
     pub fn frame(self: *Host, dt_ms: f64) ?u32 {
         if (self.quit) return null;
         self.frames += 1;
+        // Here and not in `start`, which answers this Host before it has the
+        // address it keeps.
+        const motors = pads.device(&self.pads);
+        if (self.session.haptics == null or self.session.haptics.?.ctx != motors.ctx) self.session.setHaptics(motors);
+        const voice = self.spoken.voice();
+        if (self.session.voice == null or self.session.voice.?.ctx != voice.ctx) self.session.setVoice(voice);
+        self.pads.begin();
         var held = input_map.HostInput{};
         self.collect(&held);
         if (self.session.scriptInput()) |snapshot| self.feed.apply(snapshot, &held);
@@ -276,8 +336,9 @@ pub const Host = struct {
         if (steps > 0) {
             self.tapped_keys = .empty;
             self.tapped_buttons = 0;
+            self.tapped_finger = false;
         }
-        self.pads = @splat(null);
+        self.pads.end();
         self.last_pointer = self.pointer;
 
         _ = self.session.pump();
@@ -315,20 +376,28 @@ pub const Host = struct {
             .match = self.session.matchPlayer() != null,
         };
         players.controllers.sync(pads.device(&self.pads));
-        for (self.pads[0..pads.max_pads], 0..) |report, index| {
+        for (self.pads.reports[0..pads.max_pads], 0..) |report, index| {
             var one = input_map.HostInput{};
             if (report) |pad| pad.collect(&one) else continue;
             players.deliver(pads.handleOf(index), &one);
         }
-        if (self.pads[pads.touch_pad]) |touched| touched.collect(held);
+        if (self.pads.reports[pads.touch_pad]) |controls| controls.collect(held);
+        if (self.touched()) held.add(last_device.touch_key);
         // The keys and the touch controls to the keyboard's seat (the join
         // screen, D50: a touch takes seat 1); the pointer stays player 1's.
         players.finish();
     }
 
+    /// Moves when the touch controls may have to be drawn again: the player
+    /// changed their own controls or options.
+    pub fn touchRevision(self: *const Host) u32 {
+        return self.session.players.revision;
+    }
+
     /// **The touch controls the page draws** (docs/WEB.md -> "Touch
-    /// controls"): `project.json` -> `web.touch` over the session's input map,
-    /// in the page's numbers (`touch.zig`), coloured by the game's theme.
+    /// controls"): `project.json` -> `web.touch` over the map player 1 plays
+    /// with, in the page's numbers (`touch.zig`), as large and as clear as they
+    /// want them and coloured by the game's theme.
     /// Valid until the next call; empty on out-of-memory (logged).
     pub fn touchJson(self: *Host) []const u8 {
         const allocator = self.session.host_allocator;
@@ -337,11 +406,20 @@ pub const Host = struct {
             break :blk &self.touch_json.?;
         };
         json.clearRetainingCapacity();
-        const layout = touch_layout.fromManifestJson(allocator, self.session.project.manifest_text, &self.session.input_map, null) catch {
+        // A change since the last step is not in the player's map yet.
+        if (!self.session.input_rows.known) input_ops.lendRows(self.session);
+        const layout = touch_layout.fromManifestJson(allocator, self.session.project.manifest_text, player_ops.mapOf(self.session, 1), null) catch {
             log.err("the touch controls were not written: out of memory", .{});
             return "";
         };
-        touch.write(&layout, &self.session.theme, &json.writer) catch {
+        // What a prompt calls a button is what is written on it.
+        self.session.players.glass = layout;
+        const look: touch.Look = .{
+            .size = player_ops.optionOf(self.session, 1, .touch_size),
+            .opacity = player_ops.optionOf(self.session, 1, .touch_opacity),
+            .mirrored = player_ops.optionOf(self.session, 1, .touch_mirrored) != 0,
+        };
+        touch.write(&layout, look, &self.session.theme, &json.writer) catch {
             log.err("the touch controls were not written: out of memory", .{});
             json.clearRetainingCapacity();
         };
@@ -375,6 +453,7 @@ pub const Host = struct {
             .seed = self.session.seed,
             .step = Session.fixed_dt,
             .engine = engine_version,
+            .actions = true,
         });
         errdefer recording.deinit();
         var names: [harness.replay.max_initial_screens][]const u8 = @splat("");

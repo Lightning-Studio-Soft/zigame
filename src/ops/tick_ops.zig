@@ -32,7 +32,12 @@ const spawner_ops = @import("spawner_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const controller_ops = @import("controller_ops.zig");
+const device_ops = @import("device_ops.zig");
+const pad_ops = @import("pad_ops.zig");
+const player_ops = @import("player_ops.zig");
 const join_ops = @import("join_ops.zig");
+const lost_pad_ops = @import("lost_pad_ops.zig");
+const subtitle_ops = @import("subtitle_ops.zig");
 const save_ops = @import("save_ops.zig");
 const screen_ops = @import("screen_ops.zig");
 const transform_ops = @import("transform_ops.zig");
@@ -112,11 +117,12 @@ pub fn advance(self: *Session, real_seconds: f64) u32 {
 /// the game plays, and 1 stopped, paused — or behind a screen that pauses
 /// the world: nothing the scale slows is moving then, and the menu answers
 /// at the person's speed (docs/TESTING.md -> "Time controls"). The scale
-/// itself is kept, and is back the frame the screen goes. What `advance`
+/// itself is kept, and is back the frame the screen goes. A player's own game
+/// speed (docs/CONTROLS.md -> "The options") is a share of it. What `advance`
 /// folds a host's frame by and a window host's pacing line expects.
 pub fn stepScale(self: *const Session) f32 {
     if (self.play_state != .playing or self.screens.pausesWorld()) return 1;
-    return self.time_scale;
+    return self.time_scale * self.players.speed;
 }
 
 /// **How a window host's frame draws the world** (docs/RENDERING.md ->
@@ -205,37 +211,16 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     input_ops.lendRows(self);
     if (self.input_source == .network) {
         input_ops.applyNetworkInputs(self);
-    } else if (self.scriptInput()) |snapshot| {
-        self.injected.apply(snapshot);
-        // …then the project's map turns raw keys, buttons and sticks into
-        // the game's own actions, under their own names, in the SAME
-        // snapshot: a host, a test and a replay all take this one path
-        // (docs/PROJECT_FORMAT.md -> "Input map").
-        self.input_map.apply(snapshot);
-        // A hand of a split keyboard in this seat lends its actions their
-        // plain names (`p2_light` is `light` too; runtime/join.zig).
-        self.input_map.applyHand(snapshot, self.controllers.handAt(1), self.screens.capturesInput());
-        // …and a screen with the input takes the game's own actions away,
-        // so a script reading `zigame.input.action_down("fire")` sees what
-        // a `Shooter` sees: nothing (docs/UI.md -> "Screens"). The raw keys
-        // are left alone; it is the game's VOCABULARY that is muted.
-        //   A digital action the menu took is LATCHED, not just muted for
-        //   the frame: it reads as up until it is let go, so the A that
-        //   pressed Resume is not a jump the frame the menu goes away
-        //   (docs/UI.md -> "Pausing and capturing").
-        if (self.screens.capturesInput()) input_ops.latchGameActions(self, snapshot);
+    } else {
+        // Every player slot takes the same steps on its own snapshot
+        // (docs/NETWORKING.md -> "Players"); slot 1's is the scripts' own.
+        var slot: u8 = 1;
+        while (slot <= harness.input.max_players) : (slot += 1) input_ops.applyLocalInput(self, slot);
     }
-    // The other player slots take the same three steps on their own
-    // snapshots (docs/NETWORKING.md -> "Players").
-    if (self.input_source == .local) {
-        for (&self.player_injected, 2..) |*injector, slot| {
-            const snapshot = self.playerInput(@intCast(slot)) orelse continue;
-            injector.apply(snapshot);
-            self.input_map.apply(snapshot);
-            self.input_map.applyHand(snapshot, self.controllers.handAt(@intCast(slot)), self.screens.capturesInput());
-            if (self.screens.capturesInput()) input_ops.latchGameActions(self, snapshot);
-        }
-    }
+    device_ops.tick(self);
+    player_ops.showAs(self);
+    pad_ops.tick(self);
+    lost_pad_ops.tick(self);
     controller_ops.tick(self);
     join_ops.tick(self);
     self.timings.beginFrame(self.frame, &frame_clock);
@@ -255,7 +240,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     screen_ops.tickScreens(self);
     lapSystem(self, .ui, &clock);
     // …so whether the world is frozen is decided after it, not before.
-    const world_frozen = self.screens.pausesWorld();
+    const world_frozen = screen_ops.stopsWorld(self);
     // The movers that move things go before physics, so the step carries
     // what stands on a lift to where the lift is drawn this frame
     // (docs/PHYSICS.md -> "Moving platforms"); the rest of the behaviour
@@ -356,6 +341,8 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     if (!world_frozen) environment_atmosphere.advanceDay(&self.world, dt);
     lapSystem(self, .particles, &clock);
     if (!world_frozen) components.spinner_mod.tick(&self.world, dt);
+    // The mixer's side of it is next: what starts there has its words here.
+    if (!world_frozen) subtitle_ops.tick(self);
     if (self.audio) |sound| {
         // Handed over every frame, so a mixer or a simulation replaced
         // mid-session (audio settings, the physics switch, the browser
@@ -383,6 +370,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     if (!self.resimulating) {
         self.injected.endFrame();
         for (&self.player_injected) |*injector| injector.endFrame();
+        pad_ops.settle(self);
     }
     self.frame += 1;
     self.event_log.nextFrame();

@@ -168,6 +168,7 @@ const Landing = enum {
 fn agentScript(landing: Landing) !void {
     var harness = try harness_mod.openShared(allocator, 1280, 800);
     defer harness.deinit();
+    harness.drawn = true;
     var gate: Gate = .{};
     if (landing == .free) gate.opened.store(true, .release);
     var rig = try Rig.init(&harness, &gate);
@@ -247,6 +248,7 @@ test "an agent's HDRI sky and its lighting edits, on the editor's own timing, ne
 test "a GPU error the preview survives is a note in its status strip" {
     var harness = try harness_mod.openShared(allocator, 1280, 800);
     defer harness.deinit();
+    harness.drawn = true;
     var gate: Gate = .{};
     gate.opened.store(true, .release);
     var rig = try Rig.init(&harness, &gate);

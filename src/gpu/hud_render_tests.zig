@@ -418,6 +418,41 @@ test "two Images show their own pictures, and a still screen reads each file onc
     try std.testing.expect(right[2] > 200 and right[0] < 60);
 }
 
+test "a text with half a letter in it is drawn, on a label and on a screen" {
+    // What a script writes when it cuts a line by bytes (`line:sub(2)`): the
+    // rest of a letter whose beginning is gone.
+    const device = try headless.sharedDevice();
+    const overlay = try styleOverlay(device);
+    defer overlay.destroy();
+    project_fonts.reset();
+
+    var empty_world = World.init(allocator);
+    defer empty_world.deinit();
+    const empty = try renderHud(device, overlay, &empty_world);
+    defer allocator.free(empty);
+    for ([_][]const u8{ "\x9Fривет", "При\xD0 128", "Score \xF0\x9F\x8E 128", "\xFF\xFE", "128 \xE0\xB8" }) |broken| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        var label = components.Label{ .size = 96, .anchor = .top_left };
+        label.setText(broken);
+        try world.setComponent(try world.createNamedEntity("Readout"), components.Label, label);
+        const pixels = try renderHud(device, overlay, &world);
+        defer allocator.free(pixels);
+        try std.testing.expect(inkedPixels(pixels, empty) > 50);
+
+        const nodes = [_]ui_layout.Node{.{
+            .kind = .text,
+            .rect = .{ .x = 8, .y = 8, .w = width - 16, .h = 48 },
+            .text = broken,
+            .text_size = 32,
+            .text_color = .{ 1, 1, 1, 1 },
+        }};
+        var target = try world_renderer.ColorTarget.create(device.device, width, height);
+        defer target.deinit();
+        for (0..2) |_| overlay.drawScreens(&nodes, target.view, width, height);
+    }
+}
+
 test "a bold Label inks more of the frame than a regular one" {
     const device = try headless.sharedDevice();
     const overlay = try styleOverlay(device);

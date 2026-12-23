@@ -61,7 +61,6 @@ const keyboard_focus = @import("keyboard_focus.zig");
 const title_bar = @import("title_bar.zig");
 const host_look = @import("host_look.zig");
 const ops_mod = @import("../ops/ops.zig");
-const headless = @import("../gpu/headless.zig");
 const png = @import("../image/png.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
@@ -1203,15 +1202,13 @@ pub const Run = struct {
     /// The crop comes from the same capture the dump does, so the picture and
     /// the numbers are the same frame.
     pub fn shot(self: *Run, allocator: std.mem.Allocator) !Shot {
+        const drawn = self.harness.drawn;
+        defer self.harness.drawn = drawn;
+        const live = self.body();
+        try self.harness.drawPicture(live);
         var dump = try self.capture(allocator);
         defer dump.deinit();
-        const full = try headless.readback(
-            allocator,
-            self.harness.device.instance,
-            self.harness.device.device,
-            self.harness.device.queue,
-            &self.harness.target,
-        );
+        const full = try self.harness.readback(allocator);
         errdefer allocator.free(full);
         // The whole window for the shell, and NOT its root widget's rect: dvui
         // registers the window root inside `Window.begin`, before the harness

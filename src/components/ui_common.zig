@@ -18,6 +18,7 @@
 //! rounded to a whole physical pixel.
 const component_meta = @import("../ecs/component_meta.zig");
 const math = @import("../math/vec.zig");
+const letters = @import("../util/letters.zig");
 const label_mod = @import("label.zig");
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
@@ -168,13 +169,12 @@ pub const Role = enum {
 };
 
 /// Copy a fixed-size string field, NUL-terminating it (the one spelling every
-/// widget's setter uses).
+/// widget's setter uses). A text too long for it ends with a whole letter.
 pub fn setString(buffer: []u8, len: *u8, text: []const u8) void {
-    const room = buffer.len - 1;
-    const copy_len = @min(text.len, room);
-    @memcpy(buffer[0..copy_len], text[0..copy_len]);
-    buffer[copy_len] = 0;
-    len.* = @intCast(copy_len);
+    const kept = letters.whole(text, buffer.len - 1);
+    @memcpy(buffer[0..kept.len], kept);
+    buffer[kept.len] = 0;
+    len.* = @intCast(kept.len);
 }
 
 /// A vec2 field as two floats (the layout never wants the other two lanes).

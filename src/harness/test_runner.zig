@@ -846,7 +846,9 @@ fn luaJoinScreen(lua: *Lua) i32 {
 
 /// `t.join_press(device[, button])` — device 0 (the keyboard) or controller
 /// `device` presses `button` on the join screen: left out, it takes the next
-/// free seat; `start` or `Return` plays; `east` or `Escape` gives it back.
+/// free seat; `start` or `Return` plays; `east` or `Escape` gives it back. With
+/// no screen up, in a game people join as it runs (`input.drop_in`), it takes a
+/// place: the first device ever pressed is player 1's.
 fn luaJoinPress(lua: *Lua) i32 {
     const runner = FileRunner.fromState(lua);
     const device = lua.checkInteger(1);
@@ -858,7 +860,7 @@ fn luaJoinPress(lua: *Lua) i32 {
         .value = @floatFromInt(device),
         .player = 0,
     }) catch |err| switch (err) {
-        error.UnknownInput => fail(runner, lua, "t.join_press: nothing took the press: the join screen is not up (t.join_screen() puts it up), or there is no controller {d} (t.plug_in plugs one in)", .{device}),
+        error.UnknownInput => fail(runner, lua, "t.join_press: nothing took the press: the join screen is not up (t.join_screen() puts it up), or there is no controller {d} (t.plug_in plugs one in); in a game people join as it runs (\"drop_in\": true) every place is taken, or that device plays already", .{device}),
         else => fail(runner, lua, "t.join_press failed: {s}", .{@errorName(err)}),
     };
     return 0;
@@ -1073,9 +1075,11 @@ fn luaEvents(lua: *Lua) i32 {
 }
 
 /// `t.rumbles{ since = 10 }` → every `rumble` row as a table of NUMBERS:
-/// `{ frame, low, high, seconds, pad, player, from, muted, entity, name }`, oldest
-/// first. `player` is whose controllers (1 unless it says), `pad` the one
-/// controller named, or nil. A rumble is output nobody can see, so this
+/// `{ frame, low, high, seconds, pad, player, from, muted, entity, name, pattern,
+/// strength, left, right }`, oldest first. `player` is whose controllers (1 unless
+/// it says), `pad` the one controller named, or nil, `pattern` the one it played,
+/// or nil (`low` and `high` are then the most it gets, `seconds` the whole of
+/// it). A rumble is output nobody can see, so this
 /// is how a test says "the hit shook the pad this hard, on this frame" without
 /// picking a JSON string apart (docs/TESTING.md -> "Rumble").
 fn luaRumbles(lua: *Lua) i32 {
@@ -1112,6 +1116,12 @@ fn luaRumbles(lua: *Lua) i32 {
         lua.setField(-2, "entity");
         _ = lua.pushString(record.entityName());
         lua.setField(-2, "name");
+        if (detail.pattern.len != 0) _ = lua.pushString(detail.pattern.slice()) else lua.pushNil();
+        lua.setField(-2, "pattern");
+        inline for (.{ "strength", "left", "right" }) |name| {
+            lua.pushNumber(@field(detail, name));
+            lua.setField(-2, name);
+        }
         lua.setIndex(-2, @intCast(index));
     }
     return 1;

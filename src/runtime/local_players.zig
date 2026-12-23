@@ -23,6 +23,10 @@
 //! and keeps the pointer player 1's. The deal above is what a game that turns
 //! the screen off, a play test and a headless run get.
 //!
+//! **Or people join as the game runs** (`input.drop_in`, `join.zig`): it begins
+//! with player 1 alone, on whatever is touched first, and every other device
+//! takes a free place with a press.
+//!
 //! Pure (no SDL, core tier): a host says which devices it has (`sync`, over the
 //! same `haptics.Device` rumble goes to) and what each is doing (`deliver`);
 //! this file says whose that is. What the game may ask — the rows — is input
@@ -62,6 +66,10 @@ pub const Controller = struct {
     /// until everything on it has been let go, so the A that chose "Two
     /// players" is not also the second player's first press.
     waiting: bool = false,
+    /// **The one its player used last**, of all that drive them: the one they
+    /// miss when it goes (`ops/lost_pad_ops.zig`). A host knows it from what
+    /// each reports, a replay from the row of the one that left.
+    in_use: bool = false,
     /// The host's handle on it; nothing the game reads.
     id: haptics.DeviceId = .{},
     /// What it held on the join screen's last frame (`join.zig`).
@@ -109,6 +117,9 @@ pub const Controllers = struct {
     /// puts the join screen up on its own. Recorded, so a replay of the run
     /// does the same on the same step.
     people: bool = false,
+    /// **A recording is being played**: the controllers are the ones its rows
+    /// name, and what is plugged in here has no say in it (`sync`).
+    recorded: bool = false,
     /// The keyboard changed hands with something held (`Controller.waiting`).
     keyboard_waiting: bool = false,
     /// What the keyboard held on the join screen's last frame.
@@ -121,6 +132,10 @@ pub const Controllers = struct {
     hands: [action_map.max_hands]u8 = @splat(0),
     /// What each hand held on the join screen's last frame.
     hand_held: [action_map.max_hands]join.Held = @splat(.{}),
+    /// A hand took a place as the game runs, with that key still down.
+    hand_waiting: [action_map.max_hands]bool = @splat(false),
+    /// The last deal left the places to a press (`join.dropsIn`).
+    by_press: bool = false,
     /// The join screen went with nobody seated (Back): the session tells the
     /// game (`join_cancelled`) and clears it.
     cancelled: bool = false,
@@ -138,6 +153,8 @@ pub const Controllers = struct {
     pub const taken = join.taken;
     pub const pressJoin = join.press;
     pub const finish = join.finish;
+    pub const dropsIn = join.dropsIn;
+    pub const vacate = join.vacate;
 
     /// Whether the keyboard's keys go straight into player 1's set, as they
     /// always did: no join screen, no seat elsewhere, nothing held over.
@@ -168,8 +185,9 @@ pub const Controllers = struct {
     }
 
     /// **The host's devices, as they are now**: one that has gone is kept as a
-    /// row that left, a new one is seated.
+    /// row that left, a new one is seated. Nothing while a recording plays.
     pub fn sync(self: *Controllers, device: haptics.Device) void {
+        if (self.recorded) return;
         const total = @min(device.count(), max_controllers);
         for (self.rows[0..self.count]) |*row| {
             // Handle 0 is a play test's or a replay's: no host has it to lose.
@@ -234,7 +252,7 @@ pub const Controllers = struct {
     /// The run ended: seats picked on a join screen (or one still up) are not
     /// the next run's, which starts dealt or on a join screen of its own.
     pub fn forgetJoin(self: *Controllers) void {
-        if (self.joining or self.keyboard != 1 or self.keyboard_waiting or self.split) self.deal();
+        if (self.joining or self.keyboard != 1 or self.keyboard_waiting or self.split or self.dropsIn()) self.deal();
     }
 
     pub fn forgetPretend(self: *Controllers) void {
@@ -268,11 +286,28 @@ pub const Controllers = struct {
             if (!at_rest) return;
             row.waiting = false;
         }
-        if (!at_rest) self.used = true;
+        if (row.player == 0) {
+            join.pressOutside(self, number, pad, at_rest);
+            // The press that took a place is not the game's.
+            if (row.waiting) return;
+        }
+        if (!at_rest) {
+            self.used = true;
+            self.takeUp(row);
+        }
         // Player 1's set is the keyboard's too; when the keys go elsewhere,
         // `finish` sorts them apart.
         if (row.player == 1) return merge(if (self.keyboardHoldsFirst()) first else &others.first_pads, pad);
         if (others.heldBy(row.player)) |held| merge(held, pad);
+    }
+
+    /// `row` is the controller its player has in their hands now.
+    pub fn takeUp(self: *Controllers, row: *Controller) void {
+        if (row.in_use or row.player == 0) return;
+        for (self.rows[0..self.count]) |*other| {
+            if (other.player == row.player) other.in_use = false;
+        }
+        row.in_use = true;
     }
 
     /// **Send a rumble to the controllers it names** (`haptics.Rumble`): a
@@ -280,6 +315,17 @@ pub const Controllers = struct {
     /// is player 1's, and numbered by its place. `local` is the network match's
     /// player here, whose every controller is; null outside a match.
     pub fn rumble(self: *const Controllers, device: haptics.Device, request: haptics.Rumble, local: ?u8) haptics.Delivery {
+        return self.shake(device, request, local, &full);
+    }
+
+    /// How much of a rumble each player wants, 0 to 1, by their number; the
+    /// first is for a controller nobody holds.
+    pub const Shares = [max_players + 1]f32;
+    pub const full: Shares = @splat(1);
+
+    /// `rumble`, at each player's own share of it. A controller of somebody who
+    /// wants none is left alone.
+    pub fn shake(self: *const Controllers, device: haptics.Device, request: haptics.Rumble, local: ?u8, shares: *const Shares) haptics.Delivery {
         const connected = device.count();
         var out = haptics.Delivery{ .connected = @intCast(@min(connected, std.math.maxInt(u8))) };
         const motors = request.motors();
@@ -288,7 +334,11 @@ pub const Controllers = struct {
             const row = self.numberOf(device.id(index).handle);
             const drives_player = local orelse if (row) |number| self.rows[number - 1].player else 1;
             const meant = if (request.pad) |pad| pad == row orelse index + 1 else player == drives_player;
-            if (meant and device.rumbleAt(index, motors)) out.delivered += 1;
+            if (!meant) continue;
+            // In a match the only settings here are the first row's.
+            const share = if (local != null) shares[1] else if (drives_player < shares.len) shares[drives_player] else 1;
+            if (share <= 0 and !request.isStop()) continue;
+            if (device.rumbleAt(index, motors.scaled(share))) out.delivered += 1;
         }
         return out;
     }
@@ -307,10 +357,11 @@ pub const Controllers = struct {
         var connected: usize = 0;
         for (self.slice()) |*row| connected += @intFromBool(row.connected);
         var next: usize = if (self.players > 1 and connected < self.players) 2 else 1;
+        const by_press = self.dropsIn();
         for (self.rows[0..self.count]) |*row| {
             if (self.players == 1) {
                 give(row, 1);
-            } else if (!row.connected or next > self.players) {
+            } else if (by_press or !row.connected or next > self.players) {
                 give(row, 0);
             } else {
                 give(row, @intCast(next));
@@ -323,6 +374,14 @@ pub const Controllers = struct {
         self.keyboard_waiting = false;
         self.split = false;
         self.hands = @splat(0);
+        self.hand_waiting = @splat(false);
+        self.by_press = by_press;
+    }
+
+    /// The project's settings were read again: a game that people now join as
+    /// it runs, or no longer do, deals its places anew.
+    pub fn dealIfChanged(self: *Controllers) void {
+        if (self.by_press != self.dropsIn()) self.deal();
     }
 
     /// Give the controller that just arrived in `row` a player.
@@ -332,6 +391,9 @@ pub const Controllers = struct {
             row.player = 0;
         } else if (self.players == 1) {
             row.player = 1;
+        } else if (self.dropsIn()) {
+            // It takes over from one that left; any other place is a press's.
+            give(row, self.placeLeft() orelse 0);
         } else if (!self.used) {
             self.deal();
         } else {
@@ -339,9 +401,9 @@ pub const Controllers = struct {
         }
     }
 
-    /// The player a newcomer drives, 0 when everybody has a controller. Taking
-    /// the place of one that left, it keeps it.
-    fn freePlayer(self: *Controllers) u8 {
+    /// The player whose controller left and who has no other, the lowest first;
+    /// whoever asks takes their place, so the one that left is nobody's now.
+    pub fn placeLeft(self: *Controllers) ?u8 {
         for (1..@as(usize, self.players) + 1) |index| {
             const player: u8 = @intCast(index);
             if (self.drives(player)) continue;
@@ -351,6 +413,13 @@ pub const Controllers = struct {
                 return player;
             }
         }
+        return null;
+    }
+
+    /// The player a newcomer drives, 0 when everybody has a controller. Taking
+    /// the place of one that left, it keeps it.
+    fn freePlayer(self: *Controllers) u8 {
+        if (self.placeLeft()) |player| return player;
         for (2..@as(usize, self.players) + 1) |index| {
             if (!self.drives(@intCast(index)) and self.keyboard != index) return @intCast(index);
         }
@@ -374,10 +443,13 @@ pub const Controllers = struct {
     }
 };
 
-fn give(row: *Controller, player: u8) void {
+/// `row` drives `player` from now on (0: nobody), once what is held on it has
+/// been let go.
+pub fn give(row: *Controller, player: u8) void {
     if (row.player == player) return;
     row.player = player;
     row.waiting = true;
+    row.in_use = false;
 }
 
 /// What tells a controller that is only a name (a play test's) apart.
@@ -497,6 +569,8 @@ pub const Recorded = struct {
                 .phase = if (row.connected) .hold else .release,
                 .value = @floatFromInt(number),
                 .player = row.player,
+                // Only a game that waits for it asks which one was in hand.
+                .in_use = row.in_use and !row.connected and controllers.bindings.pads.lost == .pause,
             });
             before.* = row.*;
             self.controllers.count = @max(self.controllers.count, number);

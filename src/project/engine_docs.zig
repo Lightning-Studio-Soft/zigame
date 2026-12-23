@@ -43,6 +43,7 @@ pub const shipped = [_][]const u8{
     "GAME_QUALITY.md", // the bar its game is judged by; a recipe and a tool cite it
     "UI.md", // a game's screens, theme, strings
     "HUD.md",
+    "CONTROLS.md", // the player's own keys, prompts, controllers, options for everybody
     "ASSETS.md", // import, kits, the Blender pipeline
     "RENDERING.md",
     "PHYSICS.md",

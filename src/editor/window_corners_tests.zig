@@ -18,7 +18,6 @@ const title_bar = @import("title_bar.zig");
 const window_corners = @import("../gpu/window_corners.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const harness_mod = @import("pane_test_harness.zig");
-const headless = @import("../gpu/headless.zig");
 const submit = @import("../gpu/submit.zig");
 
 const allocator = std.testing.allocator;
@@ -65,10 +64,11 @@ const Picture = struct {
 fn render(edge: title_bar.Edge, transparent: bool) !Picture {
     var harness = try harness_mod.openShared(allocator, width, height);
     defer harness.deinit();
+    harness.drawn = true;
     harness.scale = 1.75;
     harness.clear = title_bar.pageColor(transparent);
     try harness.settle(Root{ .edge = edge }, 3);
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     return .{ .pixels = pixels };
 }
 
@@ -163,6 +163,7 @@ const Filled = struct {
 test "content in the frame's corners is cut to the window's arcs, inside one unbroken outer ring" {
     var harness = try harness_mod.openShared(allocator, width, height);
     defer harness.deinit();
+    harness.drawn = true;
     const scale: f32 = 1.75;
     harness.scale = scale;
     harness.clear = title_bar.pageColor(true);
@@ -179,7 +180,7 @@ test "content in the frame's corners is cut to the window's arcs, inside one unb
     corners.encode(encoder, harness.target.view, shape);
     submit.submitEncoder(harness.device.queue, encoder, "corners");
 
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     const picture: Picture = .{ .pixels = pixels };
     const content = Pixel.of(ds.tokens.current.surface_1);

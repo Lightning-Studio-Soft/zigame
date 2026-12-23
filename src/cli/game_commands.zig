@@ -13,6 +13,8 @@ const net_live = @import("../net/live.zig");
 const net_server = @import("../net/server.zig");
 const sdl_keys = @import("../runtime/sdl_keys.zig");
 const standalone = @import("../runtime/standalone.zig");
+const haptics = @import("../runtime/haptics.zig");
+const pad_ops = @import("../ops/pad_ops.zig");
 const Session = @import("../ops/ops.zig").Session;
 
 const Invocation = args_mod.Invocation;
@@ -674,7 +676,14 @@ pub fn runRumble(init: std.process.Init, invocation: Invocation, out: *Writer) !
         .seconds = if (invocation.seconds) |seconds| @floatCast(@min(seconds, 10)) else defaults.seconds,
         .pad = invocation.pad,
         .player = invocation.player,
+        .left = invocation.left orelse defaults.left,
+        .right = invocation.right orelse defaults.right,
+        .pattern = invocation.pattern orelse "",
+        .strength = invocation.strength orelse defaults.strength,
     };
+    var asked = haptics.Rumble{ .low = request.low, .high = request.high, .seconds = request.seconds, .strength = request.strength, .pattern = haptics.patternNamed(request.pattern) orelse .{} };
+    // A name nobody has is the op's to refuse, below.
+    _ = pad_ops.beatsOf(session, &asked);
     _ = sdl_keys.discoverGamepads(init.io, 400);
     session.setHaptics(sdl_keys.hapticsDevice());
     defer {
@@ -683,9 +692,11 @@ pub fn runRumble(init: std.process.Init, invocation: Invocation, out: *Writer) !
     }
     const result = session.ops().rumble(request) catch |err| return describeOpsError(err, out);
     if (invocation.json) {
-        try out.print("{{\"connected\":{d},\"delivered\":{d},\"muted\":{},\"low\":{d},\"high\":{d},\"seconds\":{d}}}\n", .{
-            result.connected, result.delivered, result.muted, request.low, request.high, request.seconds,
+        try out.print("{{\"connected\":{d},\"delivered\":{d},\"muted\":{},\"low\":{d},\"high\":{d},\"seconds\":{d}", .{
+            result.connected, result.delivered, result.muted, asked.low, asked.high, asked.seconds,
         });
+        if (asked.pattern.len != 0) try out.print(",\"pattern\":\"{s}\"", .{asked.pattern.slice()});
+        try out.writeAll("}\n");
     } else if (result.muted) {
         try out.print("rumble is off for this project (project.json input.haptics); the request was recorded and nothing moved\n", .{});
     } else if (result.connected == 0) {
@@ -693,13 +704,18 @@ pub fn runRumble(init: std.process.Init, invocation: Invocation, out: *Writer) !
     } else {
         var name_buffer: [64]u8 = undefined;
         const first = sdl_keys.hapticsDevice().name(if (request.pad) |pad| pad - 1 else 0, &name_buffer);
-        try out.print("rumbled {d} of {d} controller(s) ({s}): low {d}, high {d} for {d} s\n", .{
-            result.delivered, result.connected, first, request.low, request.high, request.seconds,
+        try out.print("rumbled {d} of {d} controller(s) ({s}): {s}{s}low {d}, high {d} for {d} s\n", .{
+            result.delivered, result.connected, first, asked.pattern.slice(), if (asked.pattern.len == 0) "" else ", ", asked.low, asked.high, asked.seconds,
         });
     }
     if (result.delivered == 0) return if (result.muted) exit_ok else exit_failure;
     try out.flush();
-    std.Io.sleep(init.io, .fromMilliseconds(@intFromFloat(@round(request.seconds * 1000))), .awake) catch {};
+    // No game runs here, so a pattern's beats follow each other by this clock.
+    var left = asked.seconds;
+    while (left > 0) : (left -= Session.fixed_dt) {
+        std.Io.sleep(init.io, .fromMicroseconds(@intFromFloat(Session.fixed_dt * 1e6)), .awake) catch {};
+        pad_ops.tick(session);
+    }
     return exit_ok;
 }
 

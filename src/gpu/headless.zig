@@ -272,7 +272,7 @@ pub const CensusGuard = struct {
     /// work that just ran, because whoever reads the failure did not write it.
     ///
     /// A PASS prints its numbers too (`"… 4 textures, 6 views, 12 buffers,
-    /// flat"`), the way `chrome_tests`' fifty-cycle test does: "flat" with the
+    /// flat"`), the way `chrome_tests`' cycles of the harness do: "flat" with the
     /// counts beside it is evidence, "flat" on its own is a claim.
     pub fn expectFlat(self: CensusGuard, what: []const u8) !void {
         const after = census(self.instance);
@@ -604,7 +604,7 @@ fn renderWithScreens(
     // Before the readback, so the PNG carries the HUD.
     if (overlay) |live| {
         if (session) |active| {
-            @import("screen_overlay.zig").draw(active, live, target.view, width, height);
+            @import("screen_overlay.zig").drawKept(active, live, target.view, width, height);
         } else live.drawWorld(world, target.view, width, height);
     }
     return readback(allocator, instance, renderer.device, renderer.queue, &target);

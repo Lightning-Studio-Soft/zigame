@@ -69,11 +69,12 @@ pub fn scaleFor(height: u32) f32 {
 /// labels"). Null when the entity is behind the camera, the scene has no
 /// camera, or the label draws nothing.
 pub fn worldItemFor(world: *const World, entity: Entity, label: *const Label, width: u32, height: u32) ?Item {
-    var item = itemFor(label, width, height) orelse return null;
+    const larger = @max(world.viewer.text, 1);
+    var item = itemAt(label, width, height, larger) orelse return null;
     const placed = world_label.place(world, entity, width, height) orelse return null;
     if (label.hide_offscreen and !placed.on_screen) return null;
     if (label.max_distance > 0 and placed.distance > label.max_distance) return null;
-    const scale = scaleFor(height);
+    const scale = scaleFor(height) * larger;
     item.x = placed.x + label.offset[0] * scale;
     item.y = placed.y + label.offset[1] * scale;
     // A tag sits ABOVE the point it names and centred on it, whatever the
@@ -87,11 +88,51 @@ pub fn worldItemFor(world: *const World, entity: Entity, label: *const Label, wi
 /// Turn one label into an item for a `width × height` target. Returns null when
 /// the label draws nothing (hidden, empty, or scaled away).
 pub fn itemFor(label: *const Label, width: u32, height: u32) ?Item {
+    return itemAt(label, width, height, 1);
+}
+
+/// The same for somebody who wants every word `wanted` times as large
+/// (`Viewer.text`): the letters and the room to the edge, as far as the label
+/// stays in the picture.
+pub fn itemLarger(label: *const Label, width: u32, height: u32, wanted: f32) ?Item {
+    return itemAt(label, width, height, largest(label, width, height, wanted));
+}
+
+/// How wide a letter is at most in its size, where nobody has the font.
+const letter_width: f32 = 0.6;
+
+fn largest(label: *const Label, width: u32, height: u32, wanted: f32) f32 {
+    if (!(wanted > 1)) return 1;
+    const scale = scaleFor(height);
+    var letters: usize = 0;
+    var lines: usize = 0;
+    var each = std.mem.splitScalar(u8, label.getText(), '\n');
+    while (each.next()) |line| : (lines += 1) letters = @max(letters, std.unicode.utf8CountCodepoints(line) catch line.len);
+    const size = label.size * scale;
+    const wide = @as(f32, @floatFromInt(letters)) * letter_width * size;
+    const tall = @as(f32, @floatFromInt(lines)) * size * 1.2;
+    const across = roomFor(@floatFromInt(width), label.anchor.fractionX(), label.offset[0] * scale, wide);
+    const down = roomFor(@floatFromInt(height), label.anchor.fractionY(), label.offset[1] * scale, tall);
+    return @max(1, @min(wanted, @min(across, down)));
+}
+
+/// How many times as large something `long` can be, `offset` from the point
+/// `fraction` of the way along a side of `whole` that it is pinned to, before
+/// it leaves that side. It is pinned at the same share of itself.
+fn roomFor(whole: f32, fraction: f32, offset: f32, long: f32) f32 {
+    const before = long * fraction - offset;
+    const after = long * (1 - fraction) + offset;
+    const low = if (before > 0) whole * fraction / before else std.math.floatMax(f32);
+    const high = if (after > 0) whole * (1 - fraction) / after else std.math.floatMax(f32);
+    return @min(low, high);
+}
+
+fn itemAt(label: *const Label, width: u32, height: u32, larger: f32) ?Item {
     if (!label.visible) return null;
     const text = label.getText();
     if (text.len == 0) return null;
 
-    const scale = scaleFor(height);
+    const scale = scaleFor(height) * larger;
     const scaled = @round(label.size * scale);
     if (!std.math.isFinite(scaled) or scaled < @as(f32, @floatFromInt(min_size_px))) return null;
 
@@ -134,7 +175,7 @@ pub fn collect(
         const item = if (label.world)
             worldItemFor(world, entity, label, width, height) orelse continue
         else
-            itemFor(label, width, height) orelse continue;
+            itemLarger(label, width, height, world.viewer.text) orelse continue;
         try out.append(allocator, item);
     }
 }

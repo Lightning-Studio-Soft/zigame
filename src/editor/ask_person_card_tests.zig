@@ -18,7 +18,6 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 const mcp = struct {
     const Server = @import("../mcp/server.zig").Server;
@@ -174,7 +173,7 @@ fn typeWords(harness: *harness_mod.Harness, fixture: *Fixture, words: []const u8
 
 /// The last frame the harness drew, as `.zig-cache/ui-review/<name>`.
 fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
     try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}", .{name}));
@@ -184,6 +183,7 @@ test "a Codex session's ask_person is the question card, and the person's clicks
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1400);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         var fixture = try Fixture.init();
         defer fixture.deinit();

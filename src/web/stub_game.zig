@@ -393,6 +393,21 @@ export fn zigame_web_key(code: u32, down: u32) void {
     if (down != 0) pending.held[word] |= bit else pending.held[word] &= ~bit;
 }
 
+/// Nothing here says what a key is called.
+export fn zigame_web_key_print(_: u32, _: u32) void {}
+export fn zigame_web_gamepad_about(_: u32, _: u32, _: u32) void {}
+export fn zigame_web_rumble(_: u32) ?*const [5]f32 {
+    return null;
+}
+
+export fn zigame_web_spoken() ?[*]const u8 {
+    return null;
+}
+
+export fn zigame_web_spoken_len() u32 {
+    return 0;
+}
+
 export fn zigame_web_key_count() u32 {
     return @intCast(keys.len);
 }

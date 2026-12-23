@@ -10,7 +10,6 @@ const theme_dvui = @import("theme_dvui.zig");
 const settings_sheet = @import("settings_sheet.zig");
 const preview_sheets = @import("preview_sheets.zig");
 const harness_mod = @import("pane_test_harness.zig");
-const headless = @import("../gpu/headless.zig");
 const ui_dump = @import("ui_dump.zig");
 const Fixture = @import("settings_scroll_tests.zig").Fixture;
 
@@ -71,7 +70,7 @@ fn drawnPixels(harness: *harness_mod.Harness, fixture: *Fixture) ![]u8 {
     try harness.open();
     fixture.draw();
     try harness.close();
-    return headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    return harness.readback(allocator);
 }
 
 /// How light the pixel at `point` is: its three channels summed, 0-765.
@@ -90,6 +89,7 @@ test "behind a frosted scrim the edges are softened; behind the solid one (reduc
         for ([_]bool{ true, false }, 0..) |frosted, arm| {
             var harness = try harness_mod.openShared(allocator, width, height);
             defer harness.deinit();
+            harness.drawn = true;
             harness.scale = scale;
             var body: Bars = .{ .frosted = frosted };
             // More frames than a capture's first probes (`BlurBackdrop`'s
@@ -97,7 +97,7 @@ test "behind a frosted scrim the edges are softened; behind the solid one (reduc
             // thrown away, and this backend's readback can run before the
             // frame that drew the capture is submitted.
             try harness.settle(&body, 16);
-            const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+            const pixels = try harness.readback(allocator);
             defer allocator.free(pixels);
             const found = edgeSharpness(pixels, width, height / 2, 0, width);
             results[arm] = .{ .sharpness = found.sharpness, .range = found.range };
@@ -124,6 +124,7 @@ test "the Settings sheet sits on a scrim over the picture it covers, which fades
         theme_dvui.setBackdropCapture(frosted);
         var harness = try harness_mod.openShared(allocator, 1400, 900);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = 1.75;
         // Frames 1/60 s apart, so the fade is counted in frames, not in how
         // fast this machine draws them.

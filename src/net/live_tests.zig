@@ -16,6 +16,7 @@ const Session = ops_mod.Session;
 const Transform = components.Transform;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const allocator = std.testing.allocator;
 
 const Pair = struct {
@@ -33,7 +34,31 @@ const Pair = struct {
 
     /// Each side with its own options (a person on each machine).
     fn initWith(conditions: sim_network.Conditions, host_options: live_mod.Options, client_options: live_mod.Options) !Pair {
-        var project = try test_project.create();
+        return initIn(try test_project.create(), conditions, host_options, client_options);
+    }
+
+    /// Two machines whose game has the `empty` template's pause menu, on its
+    /// key. State sync is a match of the physics game's.
+    fn withMenus(model: live_mod.Model, conditions: sim_network.Conditions) !Pair {
+        var made: test_project.Created = if (model == .state_sync) game: {
+            const physics = try sync_project.create();
+            break :game .{ .tmp = physics.tmp, .root = physics.root };
+        } else try test_project.create();
+        {
+            errdefer made.deinit();
+            const session = try Session.open(allocator, std.testing.io, made.root);
+            defer session.deinit();
+            try session.loadDefaultScene();
+            _ = try session.ops().spawn(.{ .name = "Menus", .components_json = "{\"Screens\":{\"pause_screen\":\"pause\",\"pause_action\":\"pause\",\"screens\":[{\"name\":\"pause\",\"path\":\"ui/pause.json\",\"show_on_start\":false}]}}" });
+            try session.ops().saveScene(session.project.defaultScenePath());
+        }
+        const options = live_mod.Options{ .model = model, .expected_players = 2, .digest_interval = 30 };
+        return initIn(made, conditions, options, options);
+    }
+
+    /// The project is the pair's from here on.
+    fn initIn(made: test_project.Created, conditions: sim_network.Conditions, host_options: live_mod.Options, client_options: live_mod.Options) !Pair {
+        var project = made;
         errdefer project.deinit();
         const network = try sim_network.SimNetwork.create(allocator, 2, conditions, 4);
         errdefer network.destroy();
@@ -72,6 +97,16 @@ const Pair = struct {
         while (left > 0) : (left -= 1) self.frame();
     }
 
+    /// Frames in which the host goes the other way every third one.
+    fn turnAbout(self: *Pair, count: u32) !void {
+        for (0..count) |_| {
+            const turn = self.host_session.frame / 3 % 2 == 0;
+            try self.host_session.ops().injectInput(.{ .kind = .action, .name = "right", .phase = if (turn) .hold else .release });
+            try self.host_session.ops().injectInput(.{ .kind = .action, .name = "left", .phase = if (turn) .release else .hold });
+            self.frame();
+        }
+    }
+
     /// Bring both machines to the same frame with every frame in flight
     /// taken: the one behind runs alone until it catches up, then both pump
     /// the wire (and any rollback it brings) without running a tick.
@@ -97,6 +132,21 @@ const Pair = struct {
     fn entityX(session: *Session, name: []const u8) f32 {
         const entity = session.findEntityByName(name).?;
         return session.world.getComponent(entity, Transform).?.position[0];
+    }
+
+    fn entityY(session: *Session, name: []const u8) f32 {
+        const entity = session.findEntityByName(name).?;
+        return session.world.getComponent(entity, Transform).?.position[1];
+    }
+
+    /// How high `name` comes on the host in `count` frames.
+    fn highest(self: *Pair, name: []const u8, count: u32) f32 {
+        var most = entityY(self.host_session, name);
+        for (0..count) |_| {
+            self.frame();
+            most = @max(most, entityY(self.host_session, name));
+        }
+        return most;
     }
 };
 
@@ -153,6 +203,136 @@ test "a host and a client over the simulated network start together, tick from t
     try expect(after.stopped);
     try expect(after.bytes_sent > 0);
     try expectEqual(@as(usize, 0), after.peers.len);
+}
+
+test "a menu on one machine is no part of the match: everybody plays on, and what is pressed in it stays there" {
+    for ([_]live_mod.Model{ .lockstep, .rollback, .state_sync }) |model| {
+        errdefer std.debug.print("{s}\n", .{@tagName(model)});
+        var pair = try Pair.withMenus(model, .{ .latency_ms = 20 });
+        defer pair.deinit();
+        pair.frames(60);
+        try expect(pair.host.isRunning() and pair.client.isRunning());
+        // The physics game walks whoever has pressed nothing yet.
+        const both = [_]*Session{ pair.host_session, pair.client_session };
+        for (both) |session| try session.ops().injectInput(.{ .kind = .action, .name = "jump", .frames = 3 });
+        pair.frames(90);
+        const one, const two = .{ Pair.entityX(pair.host_session, "One"), Pair.entityX(pair.host_session, "Two") };
+        const floor = Pair.entityY(pair.host_session, "Two");
+
+        // Player two pauses and looks at the controls: two screens that stop a
+        // game of one.
+        const player_two = pair.client_session.ops();
+        try player_two.injectInput(.{ .kind = .action, .name = "pause", .frames = 3 });
+        pair.frames(20);
+        try expect(pair.client_session.screens.isShown("pause") and !pair.host_session.screens.isShown("pause"));
+        try player_two.showScreen(.{ .name = "controls" });
+        try pair.host_session.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
+        try player_two.injectInput(.{ .kind = .action, .name = "left", .phase = .hold });
+        try player_two.injectInput(.{ .kind = .action, .name = "jump", .phase = .hold });
+        try expectApproxEqAbs(floor, pair.highest("Two", 90), 0.02);
+        try expectApproxEqAbs(two, Pair.entityX(pair.host_session, "Two"), 0.02);
+        for (both) |session| try expect(Pair.entityX(session, "One") > one + 2);
+
+        // The menus go. The key still held from before is no jump of the
+        // game's until it is let go.
+        try player_two.injectInput(.{ .kind = .action, .name = "left", .phase = .release });
+        pair.frames(10);
+        for ([_][]const u8{ "controls", "pause" }) |name| try player_two.hideScreen(.{ .name = name });
+        try expectApproxEqAbs(floor, pair.highest("Two", 60), 0.02);
+        try player_two.injectInput(.{ .kind = .action, .name = "jump", .phase = .release });
+        pair.frames(10);
+        try player_two.injectInput(.{ .kind = .action, .name = "jump", .frames = 3 });
+        try expect(pair.highest("Two", 60) > floor + 0.5);
+        try expectApproxEqAbs(two, Pair.entityX(pair.host_session, "Two"), 0.02);
+
+        if (model == .state_sync) continue;
+        try pair.settle();
+        try expect(pair.host.driver.?.desync() == null and pair.client.driver.?.desync() == null);
+        try expectEqual(pair.host_session.stateDigest(), pair.client_session.stateDigest());
+    }
+}
+
+test "a screen the game shows stops everybody in the same tick, in a match as in a game of one" {
+    var pair = try Pair.withMenus(.lockstep, .{ .latency_ms = 20 });
+    defer pair.deinit();
+    pair.frames(60);
+    try pair.settle();
+    try pair.host_session.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
+    // What `zigame.ui.show("pause")` in a script does, on both.
+    for ([_]*Session{ pair.host_session, pair.client_session }) |session| try session.showScreenNamed("pause", false);
+    const one = Pair.entityX(pair.host_session, "One");
+    pair.frames(60);
+    for ([_]*Session{ pair.host_session, pair.client_session }) |session| try expectEqual(one, Pair.entityX(session, "One"));
+    try pair.settle();
+    try expect(pair.host.driver.?.desync() == null and pair.client.driver.?.desync() == null);
+    try expectEqual(pair.host_session.stateDigest(), pair.client_session.stateDigest());
+}
+
+test "a menu one person has open is everybody's from the tick the game shows it in" {
+    for ([_]live_mod.Model{ .lockstep, .rollback }) |model| {
+        // `zigame.ui.show`, and `zigame.ui.toggle`: for the game it was not up.
+        for ([_]bool{ false, true }) |toggle| {
+            var pair = try Pair.withMenus(model, .{ .latency_ms = 20 });
+            defer pair.deinit();
+            pair.frames(60);
+            const both = [_]*Session{ pair.host_session, pair.client_session };
+            try pair.client_session.ops().injectInput(.{ .kind = .action, .name = "pause", .frames = 3 });
+            pair.frames(20);
+            try expect(pair.client_session.screens.isShown("pause") and !pair.host_session.screens.isShown("pause"));
+            try pair.settle();
+            for (both) |session| try session.showScreenNamed("pause", toggle);
+            const before = Pair.entityX(pair.host_session, "One");
+            try pair.host_session.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
+            pair.frames(90);
+            for (both) |session| {
+                try expect(session.screens.isShown("pause"));
+                try expectEqual(before, Pair.entityX(session, "One"));
+            }
+            try pair.settle();
+        }
+    }
+}
+
+test "what is pressed in a menu counts once, however often a rollback plays its tick again" {
+    var pair = try Pair.withMenus(.rollback, .{ .latency_ms = 70, .jitter_ms = 20 });
+    defer pair.deinit();
+    pair.frames(60);
+    try expect(pair.host.isRunning() and pair.client.isRunning());
+    const session = pair.client_session;
+    // Player two pauses and goes on, four times; the host turns about all the
+    // time, and every turn is a wrong guess on this side.
+    for (0..8) |round| {
+        errdefer std.debug.print("round {d}, {d} ticks played again\n", .{ round, pair.client.driver.?.stats().resimulated });
+        try session.ops().injectInput(.{ .kind = .action, .name = "pause", .phase = .press, .frames = 5 });
+        try pair.turnAbout(30);
+        try expectEqual(round % 2 == 0, session.screens.isShown("pause"));
+        try expect(!pair.host_session.screens.isShown("pause"));
+    }
+    try expect(pair.client.driver.?.stats().resimulated > 60);
+
+    // A click on a control waits for its new key, and the same click is not
+    // that key; the key is held for a moment as well.
+    try session.ops().showScreen(.{ .name = "controls" });
+    try pair.turnAbout(5);
+    const mouse = session.playerInput(1).?;
+    const layout = try session.ops().screenLayout(allocator, .{ .width = session.ui_width, .height = session.ui_height });
+    defer Session.freeScreenLayout(allocator, layout);
+    const row = for (layout.widgets) |widget| {
+        if (std.mem.eql(u8, widget.name, "Settings.row1.first")) break widget;
+    } else return error.TestUnexpectedResult;
+    try mouse.setAxis("MouseX", row.x + row.w / 2);
+    try mouse.setAxis("MouseY", row.y + row.h / 2);
+    try mouse.setAxis("MouseInside", 1);
+    for ([_]struct { key: []const u8, waits: bool }{ .{ .key = "Mouse1", .waits = true }, .{ .key = "K", .waits = false } }) |press| {
+        errdefer std.debug.print("{s}\n", .{press.key});
+        // A window says what is down every frame.
+        for (0..12) |frame| {
+            try mouse.setKey(press.key, frame < 7);
+            try pair.turnAbout(1);
+        }
+        try expectEqual(press.waits, session.settings_page.talk == .listening);
+    }
+    try expect(session.settings_page.talk == .none);
 }
 
 test "lockstep live: the game waits at frame 0 until the second player is in, then runs" {

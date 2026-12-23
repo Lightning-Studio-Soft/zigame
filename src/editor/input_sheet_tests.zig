@@ -583,7 +583,6 @@ test "reset puts every default action back" {
 // other two Phase 10 test files import this one for it.
 
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 
 const reference_picture = @import("../gpu/reference_picture.zig");
 
@@ -614,6 +613,10 @@ pub fn blessTagged(
         std.debug.print("[pictures] {s}: the harness's clock is real; a picture needs `harness.fixed_clock = true`\n", .{key});
         return error.PictureOnRealClock;
     }
+    // The frame it measures is the picture, whatever the test draws besides.
+    const drawn = harness.drawn;
+    defer harness.drawn = drawn;
+    try harness.drawPicture(body);
     var result = try harness.lintUi(body, allocator);
     defer result.dump.deinit();
     defer result.findings.deinit();
@@ -652,13 +655,7 @@ pub fn blessTagged(
         cut_words += 1;
     }
     if (cut_words != 0) return error.WordsCut;
-    const full = try headless.readback(
-        allocator,
-        harness.device.instance,
-        harness.device.device,
-        harness.device.queue,
-        &harness.target,
-    );
+    const full = try harness.readback(allocator);
     defer allocator.free(full);
     const pad = margin * harness.scale;
     var image = try cropShot(full, harness.width, harness.height, .{

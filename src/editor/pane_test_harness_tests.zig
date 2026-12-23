@@ -17,6 +17,10 @@ const std = @import("std");
 const dvui = @import("dvui");
 const harness_mod = @import("pane_test_harness.zig");
 const headless = @import("../gpu/headless.zig");
+const reference_picture = @import("../gpu/reference_picture.zig");
+const ds = @import("dvui_ds");
+const glass_capture = @import("glass_capture.zig");
+const theme_dvui = @import("theme_dvui.zig");
 const sdl3 = @import("sdl3");
 
 const expectEqual = std.testing.expectEqual;
@@ -127,10 +131,90 @@ test "a frame that is only measured lays out and answers a click as a drawn one 
         try expectEqual(dvui.Rect.Physical{ .x = 40, .y = 40, .w = 180, .h = 40 }, button);
         try harness.clickAt(&body, button.x + 20, button.y + 20);
         try expectEqual(@as(usize, 1), body.clicks);
-        const pixels = try headless.readback(std.testing.allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const pixels = try targetPixels(&harness);
         defer std.testing.allocator.free(pixels);
         try expectEqual(drawn, !std.mem.allEqual(u8, pixels, 0));
     }
+}
+
+/// What the harness's target holds, whether or not the last frame was drawn:
+/// only this file looks past `Harness.readback`.
+fn targetPixels(harness: *const harness_mod.Harness) ![]u8 {
+    return headless.readback(std.testing.allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+}
+
+test "the pixels of a frame that was not drawn are never handed over, not even an older frame's" {
+    var harness = try harness_mod.openShared(std.testing.allocator, 400, 300);
+    defer harness.deinit();
+    harness.refusal_expected = true;
+    // Nothing was drawn yet at all.
+    try std.testing.expectError(error.FrameNotDrawn, harness.readback(std.testing.allocator));
+    var body: Overlapping = .{ .floating = true };
+    harness.drawn = true;
+    try harness.settle(&body, 3);
+    const pixels = try harness.readback(std.testing.allocator);
+    std.testing.allocator.free(pixels);
+    // The target still holds that picture after a frame that is only measured.
+    harness.drawn = false;
+    try harness.settle(&body, 1);
+    try std.testing.expectError(error.FrameNotDrawn, harness.readback(std.testing.allocator));
+}
+
+/// White bars and a line of text under a pane of glass that blurs them.
+const Frosted = struct {
+    pub fn draw(_: *Frosted) void {
+        const area: dvui.Rect = .{ .w = 480, .h = 240 };
+        const scene = glass_capture.begin(ds.glassScene(@src()).witness(1).rect(area));
+        {
+            var page = dvui.box(@src(), .{}, .{ .rect = area, .background = true, .color_fill = .{ .color = .black } });
+            defer page.deinit();
+            for (0..8) |index| {
+                var bar = dvui.box(@src(), .{}, .{
+                    .id_extra = index,
+                    .rect = .{ .x = @floatFromInt(index * 60), .w = 30, .h = 240 },
+                    .background = true,
+                    .color_fill = .{ .color = .white },
+                });
+                bar.deinit();
+            }
+            dvui.labelNoFmt(@src(), "over the bars", .{}, .{ .rect = .{ .x = 10, .y = 10, .w = 200, .h = 30 } });
+        }
+        var panel = ds.glass(@src()).rect(.{ .x = 100, .y = 60, .w = 280, .h = 120 }).scene(scene.handle).draw();
+        panel.deinit();
+        scene.end();
+    }
+};
+
+test "the second drawn frame after measured ones is whole, its blur and its text too; the first has no blur yet and is refused" {
+    theme_dvui.setBackdropCapture(true);
+    defer theme_dvui.setBackdropCapture(null);
+    var pictures: [2][]u8 = undefined;
+    var taken: usize = 0;
+    defer for (pictures[0..taken]) |picture| std.testing.allocator.free(picture);
+    for ([_]bool{ true, false }) |always_drawn| {
+        var harness = try harness_mod.openShared(std.testing.allocator, 480, 240);
+        defer harness.deinit();
+        harness.fixed_clock = true;
+        harness.drawn = always_drawn;
+        harness.refusal_expected = !always_drawn;
+        var body: Frosted = .{};
+        try harness.settle(&body, 13);
+        harness.drawn = true;
+        try harness.settle(&body, 1);
+        if (!always_drawn) {
+            try std.testing.expectError(error.FrameNotDrawn, harness.readback(std.testing.allocator));
+            const first = try targetPixels(&harness);
+            defer std.testing.allocator.free(first);
+            try reference_picture.expectNotSame(pictures[0], first);
+        }
+        try harness.settle(&body, 1);
+        pictures[taken] = try harness.readback(std.testing.allocator);
+        taken += 1;
+    }
+    // The bars show through the glass softened: neither black nor white there.
+    const under_glass = pictures[0][(120 * 480 + 240) * 4];
+    try std.testing.expect(under_glass > 5 and under_glass < 250);
+    try reference_picture.expectSame(pictures[0], pictures[1]);
 }
 
 // ─── The gestures, and the tape ─────────────────────────────────────────────

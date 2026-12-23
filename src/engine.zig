@@ -376,6 +376,13 @@ test {
     // `zigame upgrade` opens a Session, so its tests ride here, not on the
     // parser's core-tier block (which must not reach `commands.zig`).
     _ = @import("cli/upgrade_commands.zig");
+    // The commands of the input map, a player's own settings and the words of
+    // sounds, for the same reason.
+    _ = @import("cli/input_commands.zig");
+    _ = @import("cli/player_commands.zig");
+    _ = @import("cli/subtitle_commands.zig");
+    _ = @import("cli/color_commands.zig");
+    _ = @import("platform/system_voice.zig");
     // `refAllDecls` references a module's decls but does not pull in its `test`
     // blocks; the HUD's tests need naming here to run.
     _ = @import("gpu/hud.zig");
@@ -438,6 +445,7 @@ test {
     _ = @import("editor/turn_summary.zig");
     _ = @import("editor/update_notice.zig");
     _ = @import("editor/upgrade_card.zig");
+    _ = @import("gpu/color_pass.zig");
     _ = @import("gpu/environment_maps.zig");
     _ = @import("gpu/overlay_surface.zig");
     _ = @import("gpu/particle_pipeline.zig");
@@ -445,6 +453,7 @@ test {
     _ = @import("gpu/post_effects.zig");
     _ = @import("gpu/post_pipeline.zig");
     _ = @import("gpu/sprite_pipeline.zig");
+    _ = @import("gpu/world_camera.zig");
     _ = @import("gpu/world_instances.zig");
     _ = @import("gpu/world_lighting.zig");
     _ = @import("lanes/person_door.zig");

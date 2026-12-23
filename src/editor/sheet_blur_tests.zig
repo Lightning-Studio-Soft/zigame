@@ -18,7 +18,6 @@ const preview_pane_mod = @import("preview_pane.zig");
 const preview_sheets = @import("preview_sheets.zig");
 const settings = @import("settings.zig");
 const harness_mod = @import("pane_test_harness.zig");
-const headless = @import("../gpu/headless.zig");
 const ui_dump = @import("ui_dump.zig");
 const lane_views_demo = @import("lane_views_demo.zig");
 const ops_mod = @import("../ops/ops.zig");
@@ -112,6 +111,25 @@ pub const Editor = struct {
         for (0..count) |_| try self.frameWith(NoInput{});
     }
 
+    /// `count` frames of which only the last two are drawn: a picture of what has
+    /// come to rest.
+    pub fn framesToPicture(self: *Editor, count: usize) !void {
+        try self.frames(count - 2);
+        self.harness.drawn = true;
+        defer self.harness.drawn = false;
+        try self.frames(2);
+    }
+
+    /// `count` frames after something changed: drawn while it changes and once it
+    /// has come to rest, measured between.
+    fn framesAfterChange(self: *Editor, count: usize) !void {
+        const changing = 4;
+        self.harness.drawn = true;
+        try self.frames(changing);
+        self.harness.drawn = false;
+        try self.framesToPicture(count - changing);
+    }
+
     /// A click on what is tagged `name`.
     pub fn click(self: *Editor, name: []const u8) !void {
         const target = self.harness.window().tags.get(name) orelse return error.TagNotFound;
@@ -169,7 +187,7 @@ const NoInput = struct {
 
 /// The frame just drawn, as a PNG for a person to look at.
 pub fn saveShot(harness: *harness_mod.Harness, comptime format: []const u8, args: anytype) !void {
-    const image = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const image = try harness.readback(allocator);
     defer allocator.free(image);
     var name: [200]u8 = undefined;
     try ui_dump.writeShot(allocator, .{ .pixels = image, .width = harness.width, .height = harness.height }, try std.fmt.bufPrint(&name, ".zig-cache/ui-review/" ++ format, args));
@@ -177,7 +195,7 @@ pub fn saveShot(harness: *harness_mod.Harness, comptime format: []const u8, args
 
 /// The frame just drawn, four bytes a pixel. The caller frees it.
 fn pixels(harness: *harness_mod.Harness) ![]u8 {
-    return headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    return harness.readback(allocator);
 }
 
 /// How far a pixel of `area` is from its right and lower neighbours, on
@@ -278,7 +296,7 @@ test "sheet_blur: one sheet at a time: the shortcuts give way to any other, and 
 fn cornerColors(editor: *Editor) ![4][3]u8 {
     const picture = editor.scene.preview.content_rect orelse return error.NoPicture;
     const harness = &editor.harness;
-    const image = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const image = try harness.readback(allocator);
     defer allocator.free(image);
     const left: usize = @intFromFloat(@round(picture.x) + 1);
     const top: usize = @intFromFloat(@round(picture.y) + 1);
@@ -298,6 +316,7 @@ test "sheet_blur: the picture keeps its rounded corners under a sheet" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         const editor = try Editor.create("platformer_game", 1280, 720, scale);
         defer editor.destroy();
+        editor.harness.drawn = true;
         try editor.frames(settled);
         const bare = try cornerColors(editor);
         editor.scene.preview.openSettings();
@@ -325,11 +344,11 @@ test "sheet_blur: every sheet over the picture blurs it, at 1.0 and 1.75" {
         defer editor.destroy();
         const preview = &editor.scene.preview;
         try editor.hangBars();
-        try editor.frames(30);
+        try editor.framesToPicture(30);
         const bare = try editor.bareDetail();
         for (std.enums.values(Sheet)) |sheet| {
             openSheet(preview, sheet);
-            try editor.frames(settled);
+            try editor.framesToPicture(settled);
             try expect(sheet.isOpen(preview));
             try editor.save("sheets/{s}@{d}.png", .{ @tagName(sheet), scale });
             expectBlurred(@tagName(sheet), scale, bare, try editor.detailBeside()) catch {
@@ -338,7 +357,7 @@ test "sheet_blur: every sheet over the picture blurs it, at 1.0 and 1.75" {
         }
         // And gone with it.
         preview.closeSheets();
-        try editor.frames(settled);
+        try editor.framesToPicture(settled);
         try expect(try editor.detailBeside() > bare * 0.9);
     }
     try std.testing.expectEqual(@as(usize, 0), failed);
@@ -356,7 +375,7 @@ test "sheet_blur: the blur stays while the view under it changes: an edit, the d
         try editor.frames(30);
         for ([_]Sheet{ .settings, .scenes }) |sheet| {
             preview.closeSheets();
-            try editor.frames(settled);
+            try editor.framesToPicture(settled);
             const bare = try editor.bareDetail();
             const Step = enum { opened, edited, drawer, drawer_closed, playing, stopped, larger, reopened };
             for (std.enums.values(Step)) |step| {
@@ -378,7 +397,7 @@ test "sheet_blur: the blur stays while the view under it changes: an edit, the d
                         openSheet(preview, sheet);
                     },
                 }
-                try editor.frames(settled);
+                try editor.framesAfterChange(settled);
                 var what: [64]u8 = undefined;
                 const name = try std.fmt.bufPrint(&what, "{s}, {s}", .{ @tagName(sheet), @tagName(step) });
                 expectBlurred(name, scale, bare, try editor.detailBeside()) catch {
@@ -396,6 +415,7 @@ test "sheet_blur: a project with no scene open yet has its sheets on glass too" 
     for ([_]f32{ 1, 1.75 }) |scale| {
         const editor = try Editor.createEmpty("platformer_game", 1500, 900, scale);
         defer editor.destroy();
+        editor.harness.drawn = true;
         const preview = &editor.scene.preview;
         try editor.hangBars();
         try editor.frames(30);
@@ -414,6 +434,7 @@ test "sheet_blur: under reduced transparency a sheet has the dim alone" {
     defer theme_dvui.setBackdropCapture(null);
     const editor = try Editor.create("platformer_game", 1500, 900, 1);
     defer editor.destroy();
+    editor.harness.drawn = true;
     try editor.hangBars();
     try editor.frames(30);
     const bare = try editor.bareDetail();
@@ -429,6 +450,7 @@ test "sheet_blur: over the lanes, the merge sheet and a sheet over one lane's vi
     for ([_]f32{ 1, 1.75 }) |scale| {
         const editor = try Editor.create("platformer_game", 1500, 900, scale);
         defer editor.destroy();
+        editor.harness.drawn = true;
         const preview = &editor.scene.preview;
         preview.lane_views = try lane_views_demo.uiDumpViews(allocator, editor.session.io, editor.session.project.root);
         try editor.frames(30);
@@ -464,6 +486,7 @@ test "sheet_blur: a dialog is blurred behind from its second frame, each time it
     defer ds.motion.setReduced(false);
     const editor = try Editor.create("platformer_game", 1500, 900, 1);
     defer editor.destroy();
+    editor.harness.drawn = true;
     try editor.hangBars();
     try editor.frames(30);
     const bare = try editor.bareDetail();
@@ -487,6 +510,7 @@ test "sheet_blur: what comes into view a few frames after a scene opens is in it
     defer ds.motion.setReduced(false);
     var harness = try harness_mod.openShared(allocator, 480, 240);
     defer harness.deinit();
+    harness.drawn = true;
     harness.fixed_clock = true;
     var late: Late = .{};
     try late.frames(&harness, 3);
@@ -508,6 +532,7 @@ test "sheet_blur: a change nobody counts is in the blur within a quarter of a se
     defer ds.motion.setReduced(false);
     var harness = try harness_mod.openShared(allocator, 480, 240);
     defer harness.deinit();
+    harness.drawn = true;
     harness.fixed_clock = true;
     var late: Late = .{};
     try late.frames(&harness, 40);
@@ -525,6 +550,7 @@ test "sheet_blur: what a change brings into view a frame late is in the blur onc
     defer ds.motion.setReduced(false);
     var harness = try harness_mod.openShared(allocator, 480, 240);
     defer harness.deinit();
+    harness.drawn = true;
     harness.fixed_clock = true;
     var late: Late = .{};
     try late.frames(&harness, 40);
@@ -545,6 +571,7 @@ test "sheet_blur: a game playing on a fast screen is blurred once for each chang
     defer ds.motion.setReduced(false);
     var harness = try harness_mod.openShared(allocator, 480, 240);
     defer harness.deinit();
+    harness.drawn = true;
     harness.fixed_clock = true;
     harness.step_ns = std.time.ns_per_s / (2 * 144);
     var late: Late = .{};
@@ -611,6 +638,7 @@ test "sheet_blur: what stands still is blurred again four times a second, and no
     defer theme_dvui.setBackdropCapture(null);
     const editor = try Editor.create("platformer_game", 1500, 900, 1);
     defer editor.destroy();
+    editor.harness.drawn = true;
     const preview = &editor.scene.preview;
     const Showing = enum { nothing, settings, @"the closing dialog" };
     for (std.enums.values(Showing)) |showing| {

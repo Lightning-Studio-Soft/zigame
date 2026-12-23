@@ -1158,7 +1158,11 @@ test "rumble takes the motors, a duration and a pad, all checked on the way in" 
     try expect(bare.low == null and bare.high == null and bare.seconds == null and bare.pad == null);
 
     try expectError(error.MissingArgument, parse(&.{"rumble"}));
-    try expectError(error.TooManyArguments, parse(&.{ "rumble", "demo", "hard" }));
+    const named = try parse(&.{ "rumble", "demo", "hit", "--strength", "0.5", "--left", "0.2", "--right=1" });
+    try expectEqualStrings("hit", named.pattern.?);
+    try expectEqual([3]?f32{ 0.5, 0.2, 1 }, .{ named.strength, named.left, named.right });
+    try expectError(error.TooManyArguments, parse(&.{ "rumble", "demo", "hit", "hard" }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "rumble", "demo", "--right", "2" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "rumble", "demo", "--low", "1.5" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "rumble", "demo", "--high", "-0.1" }));
     // Pads are counted from 1, like players.

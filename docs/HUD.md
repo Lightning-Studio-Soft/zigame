@@ -118,6 +118,10 @@ what the hosts draw, so nothing in the HUD path knows the difference.
 `strings.json`, and the line it finds may itself hold `{name}` bindings (docs/UI.md → "The
 strings table").
 
+`{action:jump}` is the button a player presses for that action, drawn in the line as it is on the
+device in their hands: `"{action:jump} jumps"` (docs/CONTROLS.md → "Button prompts"). The outline, the
+shadow and the colour of the text go round it as round a letter.
+
 - `{{` is a literal `{`, and an unclosed `{` is left alone.
 - A number prints without a decimal point when it is whole (`10`, not `10.0`), a
   word prints as itself, a flag as `true`/`false`.
@@ -142,6 +146,11 @@ below 6 px is skipped rather than drawn as noise.
 
 Widths are **not** scaled — a label is laid out at its measured width in the target's
 pixels, so text never stretches.
+
+**A player's own `text.size`** (docs/CONTROLS.md → "Larger words, less shaking, more time") makes
+labels larger, up to 2 times, each as far as it stays in the picture. `offset` grows with the
+letters, so lines pinned to one anchor keep their distance. A label does not look at what is
+pinned to another anchor: leave a long line in the middle room for twice its size.
 
 ## Anchors
 
@@ -222,7 +231,8 @@ Deliberate, and the price of that route:
 - **one line per label** — no wrapping, no `\n`. Several lines are several entities; a
   paragraph is a screen's `Text` (docs/UI.md).
 - **two weights** — regular and bold. No italic.
-- **255 bytes** of UTF-8 per label.
+- **255 bytes** of UTF-8 per label. A translation or a script's line that is longer ends with the last
+  whole letter there is room for.
 - **no background or border** behind the text; an outline or a shadow is what makes it
   read over a bright scene, and a panel behind it is a screen (docs/UI.md).
 - **one label per entity** — several tags over one thing are several entities.

@@ -160,6 +160,31 @@ test "videos are made one at a time, the way the picture was, and are ready when
     try expectEqual(@as(usize, 2), fake.started);
 }
 
+test "a video is as wide as the picture was, however much its players had changed" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var fake: FakeMaker = .{};
+    fixture.shelf.maker = fake.maker();
+    // The first line holds what the players had changed for themselves too:
+    // here as much as eight people who each gave everything another key.
+    const changed: [60_000]u8 = @splat('k');
+    var recording = try harness.Replay.init(allocator, .{
+        .scene = "scenes/main.json",
+        .step = Session.fixed_dt,
+        .viewport = .{ 877, 630 },
+        .player_settings = "{\"zigame_player_settings\":1,\"note\":\"" ++ changed ++ "\"}",
+    });
+    defer recording.deinit();
+    try recording.addDigest(120, 1);
+    const text = try recording.toOwnedText(allocator);
+    defer allocator.free(text);
+    try fixture.session.project.writeFile("replays/changed.replay", text);
+    _ = try fixture.shelf.add(fixture.session, "replays/changed.replay", 121);
+    fixture.shelf.step(fixture.session);
+    try expectEqual(@as(u32, 1002), fake.width);
+    try expectEqual(@as(u32, 720), fake.height);
+}
+
 test "a video that could not be made says why, and can be asked for again" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

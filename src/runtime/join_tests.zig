@@ -231,12 +231,12 @@ test "a play test's press takes a seat as a person's does" {
 
 /// A recording that keeps the rows it is given.
 const Tape = struct {
-    const Row = struct { kind: []const u8, phase: []const u8, value: f32, player: u8, name: [16]u8 = @splat(0) };
+    const Row = struct { kind: []const u8, phase: []const u8, value: f32, player: u8, in_use: bool, name: [16]u8 = @splat(0) };
     rows: [32]Row = undefined,
     count: usize = 0,
 
     pub fn addInput(self: *Tape, _: u64, request: @import("../harness/input.zig").Request) error{OutOfMemory}!void {
-        var row = Row{ .kind = @tagName(request.kind), .phase = @tagName(request.phase), .value = request.value, .player = request.player };
+        var row = Row{ .kind = @tagName(request.kind), .phase = @tagName(request.phase), .value = request.value, .player = request.player, .in_use = request.in_use };
         @memcpy(row.name[0..@min(request.name.len, 16)], request.name[0..@min(request.name.len, 16)]);
         self.rows[self.count] = row;
         self.count += 1;
@@ -321,6 +321,24 @@ test "a game names what takes a seat (input.join_actions): only Start, and A is 
     host.tap(0, "start");
     try expectEqual(@as(u8, 1), host.controllers.rows[0].player);
     host.tapKey("Return");
+    try expectEqual(@as(u8, 2), host.controllers.keyboard);
+}
+
+test "a join action on a chord takes a seat with all of it held, and not with its last key alone" {
+    var map = try action_map.fromManifestJson(std.testing.allocator, "{\"name\":\"X\",\"input\":{\"join_actions\":[\"enter\"],\"enter\":{\"keys\":[\"Left Shift+J\"],\"buttons\":[\"leftshoulder+south\"]}}}");
+    defer map.deinit();
+    var host = Host.init(2, &.{"Pad A"});
+    host.controllers.bindings = &map;
+    host.controllers.openJoin(1);
+    host.frame();
+    host.tap(0, "south");
+    host.tapKey("J");
+    try expectEqual(@as(u8, 0), host.taken());
+    host.pads[0].add("leftshoulder");
+    host.tap(0, "south");
+    try expectEqual(@as(u8, 1), host.controllers.rows[0].player);
+    host.keys.add("Left Shift");
+    host.tapKey("J");
     try expectEqual(@as(u8, 2), host.controllers.keyboard);
 }
 
@@ -485,4 +503,205 @@ test "a recording carries each hand's seat by its prefix" {
         }
     }
     try expectEqual(@as(usize, 2), found);
+}
+
+// ─── As the game runs (`input.drop_in`, `input.lost_controller`) ────────────
+
+/// A host of a game whose map says `input`, for `players`, already dealt.
+fn hostOf(map: *const action_map.ActionMap, players: u8, names: []const []const u8) Host {
+    var host = Host.init(players, names);
+    host.controllers.bindings = map;
+    host.controllers.dealIfChanged();
+    return host;
+}
+
+test "people join as the game runs: the first touch of all is player 1's, and every other device takes a place with a join button" {
+    var map = try action_map.fromManifestJson(std.testing.allocator, "{\"name\":\"X\",\"input\":{\"drop_in\":true}}");
+    defer map.deinit();
+    var host = hostOf(&map, 3, &.{ "Pad A", "Pad B" });
+    host.frame();
+    try expectEqual(@as(u8, 0), host.controllers.rows[0].player);
+    try expectEqual(@as(u8, 1), host.controllers.keyboard);
+
+    // Pad B's stick is the first thing anybody touches: it is player 1's, and
+    // the push itself is the game's already.
+    host.pads[1].setAxis("leftx", 1);
+    host.frame();
+    try expectEqual(@as(u8, 1), host.controllers.rows[1].player);
+    try expectEqual(@as(u8, 0), host.controllers.keyboard);
+    try expectEqual(@as(f32, 1), host.first.axis("leftx"));
+
+    // Pad A: only a join button takes a place, and that press is nobody's.
+    host.tap(0, "east");
+    try expectEqual(@as(u8, 0), host.controllers.rows[0].player);
+    host.pads[1].clear();
+    host.pads[0].add("south");
+    host.frame();
+    try expectEqual(@as(u8, 2), host.controllers.rows[0].player);
+    try expect(host.reachedNobody());
+    host.frame();
+    try expect(host.reachedNobody());
+    host.pads[0].clear();
+    host.frame();
+    host.pads[0].add("south");
+    host.frame();
+    try expect(host.others.held[0].contains("south"));
+    host.pads[0].clear();
+
+    // The keyboard: a click joins nobody, the pointer being player 1's; Space
+    // does, and then its keys are player 3's.
+    host.tapKey("D");
+    try expect(host.reachedNobody());
+    host.keys.add("Mouse1");
+    host.frame();
+    try expectEqual(@as(u8, 0), host.controllers.keyboard);
+    try expect(host.first.contains("Mouse1"));
+    host.keys.clear();
+    host.keys.add("Space");
+    host.frame();
+    try expectEqual(@as(u8, 3), host.controllers.keyboard);
+    try expect(host.reachedNobody());
+    host.keys.clear();
+    host.frame();
+    host.keys.add("D");
+    host.frame();
+    try expect(host.others.held[1].contains("D"));
+    try expect(!host.first.contains("D"));
+}
+
+test "people join as the game runs: who began on the keyboard stays player 1, and a third controller finds every place taken" {
+    var map = try action_map.fromManifestJson(std.testing.allocator, "{\"name\":\"X\",\"input\":{\"drop_in\":true}}");
+    defer map.deinit();
+    var host = hostOf(&map, 2, &.{ "Pad A", "Pad B" });
+    host.tapKey("D");
+    host.tap(0, "start");
+    try expectEqual(@as(u8, 1), host.controllers.keyboard);
+    try expectEqual(@as(u8, 2), host.controllers.rows[0].player);
+    host.tap(1, "south");
+    try expectEqual(@as(u8, 0), host.controllers.rows[1].player);
+    // The next run begins with player 1 alone again.
+    host.controllers.forgetJoin();
+    try expectEqual(@as(u8, 0), host.controllers.rows[0].player);
+    // …and a game for one has no place to take.
+    host.controllers.setPlayers(1);
+    try expect(!host.controllers.dropsIn());
+    try expectEqual(@as(u8, 1), host.controllers.rows[1].player);
+}
+
+test "a player leaves as the game runs, and comes back with a press once theirs was let go" {
+    var map = try action_map.fromManifestJson(std.testing.allocator, "{\"name\":\"X\",\"input\":{\"drop_in\":true}}");
+    defer map.deinit();
+    var host = hostOf(&map, 2, &.{"Pad A"});
+    host.tapKey("D");
+    host.tap(0, "south");
+    // The A that pressed "Leave" in a menu is still down.
+    host.pads[0].add("south");
+    host.frame();
+    try expect(host.controllers.vacate(2));
+    try expect(!host.controllers.vacate(2));
+    host.frame();
+    host.frame();
+    try expectEqual(@as(u8, 0), host.controllers.rows[0].player);
+    host.pads[0].clear();
+    host.frame();
+    host.tap(0, "south");
+    try expectEqual(@as(u8, 2), host.controllers.rows[0].player);
+    // The keyboard gives its place up too.
+    try expect(host.controllers.vacate(1));
+    try expectEqual(@as(u8, 0), host.controllers.keyboard);
+    host.frame();
+    host.tapKey("Space");
+    try expectEqual(@as(u8, 1), host.controllers.keyboard);
+    try expect(!host.controllers.vacate(0));
+    try expect(!host.controllers.vacate(3));
+}
+
+test "a hand of a split keyboard joins as the game runs, and its key counts once it was let go" {
+    var map = try action_map.fromManifestJson(std.testing.allocator, hands_map_json);
+    defer map.deinit();
+    map.pads.drop_in = true;
+    var host = hostOf(&map, 3, &.{});
+    host.controllers.openJoin(1);
+    host.frame();
+    host.tapKey("F");
+    host.controllers.endJoin();
+    host.frame();
+    host.keys.add("D");
+    host.keys.add("J");
+    host.frame();
+    try expectEqual(@as(?usize, 1), host.controllers.handAt(2));
+    // The other hand plays on meanwhile.
+    try expect(host.first.contains("D"));
+    try expect(!host.others.held[0].contains("J"));
+    host.frame();
+    try expect(!host.others.held[0].contains("J"));
+    host.keys.clear();
+    host.frame();
+    host.keys.add("J");
+    host.frame();
+    try expect(host.others.held[0].contains("J"));
+}
+
+test "a play test's press joins as the game runs, and says when it joined nobody" {
+    var map = try action_map.fromManifestJson(std.testing.allocator, "{\"name\":\"X\",\"input\":{\"drop_in\":true}}");
+    defer map.deinit();
+    var host = hostOf(&map, 2, &.{ "Pad A", "Pad B" });
+    try expect(host.controllers.pressJoin(0, ""));
+    try expectEqual(@as(u8, 1), host.controllers.keyboard);
+    try expect(!host.controllers.pressJoin(1, "east"));
+    try expect(host.controllers.pressJoin(1, ""));
+    try expectEqual(@as(u8, 2), host.controllers.rows[0].player);
+    try expect(!host.controllers.pressJoin(1, ""));
+    try expect(!host.controllers.pressJoin(2, ""));
+    try expect(!host.controllers.pressJoin(7, ""));
+    // The place it left is the next one's.
+    try expect(host.controllers.unplug(1));
+    try expect(host.controllers.pressJoin(2, ""));
+    try expectEqual(@as(u8, 2), host.controllers.rows[1].player);
+}
+
+test "in a game that waits for a lost controller a spare one takes its place with a press, and no other place" {
+    var map = try action_map.fromManifestJson(std.testing.allocator, "{\"name\":\"X\",\"input\":{\"lost_controller\":\"pause\"}}");
+    defer map.deinit();
+    for ([_]bool{ false, true }) |waits| {
+        var host = Host.init(2, &.{ "Pad A", "Pad B", "Pad C" });
+        if (waits) host.controllers.bindings = &map;
+        host.tap(1, "west");
+        host.tap(2, "south");
+        try expectEqual(@as(u8, 0), host.controllers.rows[2].player);
+        // Pad B is gone; the key its device knows it by stays.
+        try expect(host.controllers.unplug(2));
+        host.device.names = &.{ "Pad A", "Pad C" };
+        host.controllers.rows[2].id = host.device.device().id(1);
+        host.tap(1, "west");
+        try expectEqual(@as(u8, 0), host.controllers.rows[2].player);
+        host.tap(1, "south");
+        try expectEqual(@as(u8, if (waits) 2 else 0), host.controllers.rows[2].player);
+        try expectEqual(@as(u8, if (waits) 0 else 2), host.controllers.rows[1].player);
+    }
+}
+
+test "the controller a player used last is the one they miss, and a recording says so only in a game that waits for it" {
+    var map = try action_map.fromManifestJson(std.testing.allocator, "{\"name\":\"X\",\"input\":{\"lost_controller\":\"pause\"}}");
+    defer map.deinit();
+    for ([_]bool{ false, true }) |waits| {
+        var host = Host.init(1, &.{ "Pad A", "Pad B" });
+        if (waits) host.controllers.bindings = &map;
+        host.frame();
+        try expect(!host.controllers.rows[0].in_use and !host.controllers.rows[1].in_use);
+        host.tap(0, "south");
+        host.tap(1, "south");
+        try expect(!host.controllers.rows[0].in_use and host.controllers.rows[1].in_use);
+        var tape = Tape{};
+        var recorded = local_players.Recorded{};
+        try recorded.note(&tape, 0, &host.first, &host.others, &host.controllers);
+        const before = tape.count;
+        for (tape.rows[0..before]) |row| try expect(!row.in_use);
+        try expect(host.controllers.unplug(1));
+        try expect(host.controllers.unplug(2));
+        try recorded.note(&tape, 1, &host.first, &host.others, &host.controllers);
+        try expectEqual(before + 2, tape.count);
+        try expect(!tape.rows[before].in_use);
+        try expectEqual(waits, tape.rows[before + 1].in_use);
+    }
 }

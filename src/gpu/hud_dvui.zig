@@ -34,6 +34,9 @@ const platform = @import("../platform/window_sdl3.zig");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const hud = @import("hud.zig");
+const button_pictures = @import("button_pictures.zig");
+const ColorPass = @import("color_pass.zig").ColorPass;
+const color_vision = @import("../runtime/color_vision.zig");
 const ui_layout = @import("../ui/layout.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const components = @import("../components/mod.zig");
@@ -95,6 +98,8 @@ pub const HudOverlay = struct {
     /// How many times an `Image` file was read from disk (the test seam: a
     /// still screen reads each file once, not once a frame).
     image_reads: u64 = 0,
+    /// A player's own change of the colours, made when one is first asked for.
+    colors: ?ColorPass = null,
 
     /// Create the overlay on `device`. `target_format` must be the format of
     /// every view later passed to `draw`. `init_design_system` asks for
@@ -174,6 +179,7 @@ pub const HudOverlay = struct {
             self.allocator.free(entry.key_ptr.*);
         }
         self.images.deinit(self.allocator);
+        if (self.colors) |*pass| pass.deinit();
         self.nodes.deinit(self.allocator);
         self.items.deinit(self.allocator);
         self.win.deinit();
@@ -214,6 +220,15 @@ pub const HudOverlay = struct {
     ) void {
         if (nodes.len == 0) return;
         self.drawWorldAndScreens(null, nodes, view, width, height);
+    }
+
+    /// **The finished frame in `view` through a player's change of its colours**
+    /// (docs/CONTROLS.md → "Colours"), after everything else is in it.
+    pub fn changeColors(self: *HudOverlay, view: wgpu.WGPUTextureView, width: u32, height: u32, matrix: *const color_vision.Matrix) void {
+        if (self.colors == null) self.colors = ColorPass.init(self.device, self.queue) catch |err| {
+            return log.err("the player's colours are not shown: {s}", .{@errorName(err)});
+        };
+        self.colors.?.apply(view, width, height, matrix);
     }
 
     /// Paint the game's Labels and its screens in one frame. Labels belong
@@ -380,6 +395,7 @@ pub const HudOverlay = struct {
         self.syncProjectFonts();
         self.beginFrame(width, height);
         outline_pictures_left = outline_picture_budget;
+        for (self.nodes.items) |*node| node.text = drawable(node.text);
         drawItems(width, height, items);
         drawNodes(self, width, height, self.nodes.items);
         _ = try self.win.end(.{ .manage_backend = false });
@@ -411,6 +427,13 @@ pub const HudOverlay = struct {
     }
 };
 
+/// `text` as a font can take it. A script may have cut a line by bytes
+/// (`line:sub(2)`), and dvui measures nothing but whole letters: what is none
+/// is a mark in its place.
+fn drawable(text: []const u8) []const u8 {
+    return dvui.toUtf8(dvui.currentWindow().arena(), text) catch "";
+}
+
 /// The widgets. A single overlay with an explicit rect (never `.expand`, which
 /// would ask the window how big it is) holding one label per item, each placed
 /// by hand so `Label.anchor`/`offset` mean exactly what they say.
@@ -425,9 +448,10 @@ fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
 
     for (items, 0..) |item, index| {
         const font = styledFont(item.font, item.size_px, item.bold);
+        const text = drawable(item.text);
         // Measure, then place: the item's alignment says which corner of the
         // text box sits on its anchor point.
-        const measured = font.textSize(item.text);
+        const measured = button_pictures.textSize(font, text);
         // A pixel of slack: `ellipsize` is off, but a rect a hair under the
         // measured width would still clip the last glyph.
         const box: dvui.Rect = .{
@@ -455,7 +479,7 @@ fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
             .border = .{},
         });
         defer group.deinit();
-        paintLine(0, item.text, font, .{ .x = margin, .y = margin, .w = box.w, .h = box.h }, style);
+        paintLine(0, text, font, .{ .x = margin, .y = margin, .w = box.w, .h = box.h }, style);
     }
 }
 
@@ -470,6 +494,9 @@ pub const TextStyle = struct {
     /// Offset in the target's pixels, down and to the right; 0 is none.
     shadow: f32 = 0,
     shadow_color: [4]f32 = .{ 0, 0, 0, 0 },
+    /// A button in the line is painted as its outline filled in, with nothing
+    /// on it: what a glow lights.
+    filled: bool = false,
 
     /// How far outside the text box this style paints: the outline with its
     /// soft edge (`outlineMargin`), then the shadow.
@@ -493,12 +520,12 @@ pub const line_ids: usize = 10;
 /// draws apart from the next line's.
 fn paintLine(id_base: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, style: TextStyle) void {
     if (style.shadow > 0 and style.shadow_color[3] > 0) {
-        paintText(id_base, text, font, rect, style.shadow_color, style.shadow, style.shadow);
+        paintText(id_base, text, font, rect, style.shadow_color, style.shadow, style.shadow, .outside);
     }
     if (style.outline > 0 and style.outline_color[3] > 0) {
         paintOutline(id_base + 1, text, font, rect, style.outline_color, style.outline);
     }
-    paintText(id_base + line_ids - 1, text, font, rect, style.color, 0, 0);
+    paintText(id_base + line_ids - 1, text, font, rect, style.color, 0, 0, if (style.filled) .outside else .whole);
 }
 
 // ---------------------------------------------------------------------------
@@ -586,7 +613,7 @@ fn paintOutline(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, c
         } else null;
         const texture = made orelse {
             for (outline_directions, 0..) |direction, stamp| {
-                paintText(id + stamp, text, font, rect, color, direction[0] * thickness, direction[1] * thickness);
+                paintText(id + stamp, text, font, rect, color, direction[0] * thickness, direction[1] * thickness, .outside);
             }
             return;
         };
@@ -609,7 +636,7 @@ fn growOutline(text: []const u8, font: dvui.Font, line: dvui.Rect.Physical, area
         const clip = dvui.clipGet();
         dvui.clipSet(area);
         defer dvui.clipSet(clip);
-        const size = font.textSize(text);
+        const size = button_pictures.textSize(font, text);
         const shown: dvui.Size.Physical = .{ .w = @min(line.w, size.w * scale), .h = @min(line.h, size.h * scale) };
         for (stamps.items()) |offset| stampLetters(text, font, line, shown, scale, offset);
     }
@@ -628,6 +655,7 @@ fn stampLetters(text: []const u8, font: dvui.Font, line: dvui.Rect.Physical, sho
     const box: dvui.Rect.Physical = .{ .x = left, .y = top, .w = shown.w, .h = shown.h };
     const clip = dvui.clip(box);
     defer dvui.clipSet(clip);
+    if (button_pictures.has(text)) return button_pictures.paint(font, text, .{ .x = left, .y = top }, scale, dvui.Color.white, .outside);
     var row_top = top;
     var rows = std.mem.splitScalar(u8, text, '\n');
     while (rows.next()) |row| {
@@ -733,7 +761,7 @@ fn drawNodes(
             // line), which a filled-in list leaves empty. The level select,
             // a setting and the credits are the same: widgets the Session
             // makes when the screen is shown.
-            .save_slots, .level_select, .setting, .credits => {
+            .save_slots, .level_select, .setting, .credits, .settings_page => {
                 if (node.border > 0 and node.border_color[3] > 0) {
                     strokeBox(index, box, node.border_color, node.border, node.radius);
                 }
@@ -818,7 +846,7 @@ fn placeLine(font: dvui.Font, lines: *const TextLines, number: usize, box: dvui.
     const line_height = font.textHeight();
     const total_height = line_height * @as(f32, @floatFromInt(lines.len));
     const top = @max(0, (box.h - total_height) / 2);
-    const measured = font.textSize(lines.items[number]);
+    const measured = button_pictures.textSize(font, lines.items[number]);
     const placed: dvui.Rect = .{ .x = align_x * @max(0, box.w - measured.w), .y = top + @as(f32, @floatFromInt(number)) * line_height, .w = measured.w + 1, .h = line_height + 1 };
     if (placed.y >= box.h) return null;
     return placed;
@@ -1012,7 +1040,7 @@ const GlowWords = struct {
     }
 
     fn paint(self: GlowWords, grown: dvui.Rect) void {
-        const lit: TextStyle = .{ .color = self.node.glow_color, .outline = self.node.outline, .outline_color = self.node.glow_color };
+        const lit: TextStyle = .{ .color = self.node.glow_color, .outline = self.node.outline, .outline_color = self.node.glow_color, .filled = true };
         // The words' own clip (`drawLabel`), so only ink that shows is lit.
         const reach = lit.margin();
         const shown: dvui.Rect = .{ .x = self.box.x - reach, .y = self.box.y - reach, .w = self.box.w + reach * 2, .h = self.box.h + reach * 2 };
@@ -1115,8 +1143,9 @@ fn textLines(font: dvui.Font, text: []const u8, width: f32) TextLines {
         var end = start;
         var space: ?usize = null;
         while (end < text.len and text[end] != '\n') {
-            const next = @min(text.len, end + (std.unicode.utf8ByteSequenceLength(text[end]) catch 1));
-            if (end > start and font.textSize(text[start..next]).w > width) {
+            // Past a whole button, when one is drawn there.
+            const next = button_pictures.next(text, end);
+            if (end > start and button_pictures.textSize(font, text[start..next]).w > width) {
                 if (space) |word_end| {
                     if (word_end > start) end = word_end;
                 }
@@ -1137,10 +1166,16 @@ fn textLines(font: dvui.Font, text: []const u8, width: f32) TextLines {
     return result;
 }
 
-fn paintText(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, color: [4]f32, dx: f32, dy: f32) void {
+/// `text` in one colour, `dx` and `dy` off its place; of a button drawn in it
+/// (`button_pictures.zig`) only `part`.
+fn paintText(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, color: [4]f32, dx: f32, dy: f32, part: button_pictures.Part) void {
     var placed = rect;
     placed.x += dx;
     placed.y += dy;
+    if (button_pictures.has(text)) {
+        const scale = dvui.parentGet().data().contentRectScale();
+        return button_pictures.paint(font, text, scale.rectToPhysical(placed).topLeft(), scale.s, colorOf(color), part);
+    }
     dvui.labelNoFmt(@src(), text, .{ .ellipsize = false }, .{ .id_extra = id, .rect = placed, .font = font, .color_text = .{ .color = colorOf(color) }, .padding = .{}, .margin = .{}, .border = .{}, .background = false });
 }
 
@@ -1297,6 +1332,7 @@ test "a colour survives the trip to dvui's 8-bit channels" {
 }
 
 test {
+    _ = button_pictures;
     _ = @import("hud_render_tests.zig");
     // Phase 11's one clause that needs a picture: a fixture per screen, drawn
     // through this very window (`ui/render_tests.zig`, "gate 11 step 9"). It is

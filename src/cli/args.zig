@@ -7,6 +7,7 @@ const api = @import("../ops/api.zig");
 const agent_api = @import("../agent/api.zig");
 const runtimes = @import("../package/runtimes.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
+const rumble_patterns = @import("../runtime/rumble_patterns.zig");
 
 pub const Command = enum {
     editor,
@@ -136,6 +137,10 @@ pub const Command = enum {
     /// (`progress.json` beside the saves; docs/PROJECT_FORMAT.md -> "Levels
     /// and progression").
     progress,
+    /// `zigame player <dir> ls | set | bind | clear | once | reset` — a
+    /// player's own controls and options, kept beside the saves
+    /// (docs/CONTROLS.md -> "The player's own settings").
+    player,
     metadata,
     /// `zigame snap <dir> ls|set <json-object>` — the gizmo's snapping steps
     /// in project.json `editor.snap` (docs/PROJECT_FORMAT.md → "editor").
@@ -156,6 +161,12 @@ pub const Command = enum {
     /// `zigame strings <dir> ls|set <key> <value>|rm <key>` — the table a game
     /// is translated by (docs/UI.md → "The strings table").
     strings,
+    /// `zigame subtitles <dir> ls|set|rm|speaker|place` — the words of the
+    /// game's sounds (docs/AUDIO.md → "Subtitles").
+    subtitles,
+    /// `zigame colorblind <dir> <picture.png>` — which colours of a picture look
+    /// alike to somebody (docs/CONTROLS.md → "Colours").
+    colorblind,
     /// `zigame docs components` — print the generated built-in component table
     /// (the one `docs/PROJECT_FORMAT.md` carries), or write it back into a file
     /// between the generated markers with `--out <file>`.
@@ -315,10 +326,11 @@ pub const UiPane = enum { shell, chat, preview, drawer, welcome, tour, views, gr
 pub const VarsAction = enum { ls, set, add };
 
 /// `zigame input <dir> <action>`. `set` rebinds one action and `rm` deletes
-/// it; `haptics on|off` flips the project's rumble switch and `players N` says how
-/// many people play at this machine; `join`, `hands` and `join_actions` set
-/// the join screen up. Each rewrites `project.json`.
-pub const InputAction = enum { ls, set, rm, haptics, players, controllers, join, hands, join_actions };
+/// it; `context` writes one of the map's contexts; `haptics on|off` flips the
+/// project's rumble switch and `players N` says how many people play at this
+/// machine; `join`, `hands` and `join_actions` set the join screen up, and
+/// `controls` says which actions a player has. Each rewrites `project.json`.
+pub const InputAction = enum { ls, set, rm, context, haptics, rumble, lights, lost_controller, drop_in, players, controllers, join, hands, join_actions, controls };
 
 /// `zigame screen <dir> <action>`.
 pub const ScreenAction = enum { ls, layout };
@@ -349,6 +361,8 @@ pub const ClothAction = enum { stats };
 pub const AnimationAction = enum { states, graph };
 /// `zigame progress <dir> <action>`: read the player's progress, or forget it.
 pub const ProgressAction = enum { ls, reset };
+/// `zigame player <dir> <action>`: a player's own controls and options.
+pub const PlayerAction = enum { ls, set, bind, clear, once, reset };
 /// Read, patch or test this machine's signing setup (`signing`).
 pub const SigningAction = enum { ls, set, @"test" };
 /// The trusted folders: list them, trust one, forget one (`trust`).
@@ -391,6 +405,8 @@ pub const RuntimesAction = enum { ls, fetch, pin, bundle };
 
 /// `zigame strings <dir> <action>`.
 pub const StringsAction = enum { ls, set, rm };
+/// `zigame subtitles <dir> <action>`: the words of the game's sounds.
+pub const SubtitlesAction = enum { ls, set, rm, speaker, place };
 /// `zigame fighter <dir> frames <moveset>`.
 pub const FighterAction = enum { frames };
 /// `zigame tripo key <action>`: the person's own key, never a tool.
@@ -517,6 +533,7 @@ pub const Invocation = struct {
     cloth_action: ?ClothAction = null,
     animation_action: ?AnimationAction = null,
     progress_action: ?ProgressAction = null,
+    player_action: ?PlayerAction = null,
     metadata_action: ?MetadataAction = null,
     snap_action: ?SnapAction = null,
     environment_action: ?EnvironmentAction = null,
@@ -526,6 +543,7 @@ pub const Invocation = struct {
     /// `zigame permissions <dir> <action>`.
     permissions_action: ?PermissionsAction = null,
     strings_action: ?StringsAction = null,
+    subtitles_action: ?SubtitlesAction = null,
     fighter_action: ?FighterAction = null,
     /// `vat --clips A,B`: the clips to bake (all when absent).
     clips: ?[]const u8 = null,
@@ -711,6 +729,11 @@ pub const Invocation = struct {
     radius: ?f32 = null,
     /// `rumble --high H`: the light motor, 0 … 1 (null keeps the op's 0.5).
     high: ?f32 = null,
+    /// `rumble <dir> <pattern>`: a pattern by its name, `--strength S` of it.
+    pattern: ?[]const u8 = null,
+    /// `rumble --left L --right R`: the triggers' motors, 0 … 1.
+    left: ?f32 = null,
+    right: ?f32 = null,
     /// `rumble --pad N`: one controller, counted from 1 (null is player 1).
     pad: ?u8 = null,
     /// `rumble --player N`: that player's controllers (null is player 1's).
@@ -996,6 +1019,7 @@ pub const ParseError = error{
     UnknownClothAction,
     UnknownAnimationAction,
     UnknownProgressAction,
+    UnknownPlayerAction,
     UnknownMetadataAction,
     UnknownSnapAction,
     UnknownEnvironmentAction,
@@ -1004,6 +1028,7 @@ pub const ParseError = error{
     UnknownTagsAction,
     UnknownPermissionsAction,
     UnknownStringsAction,
+    UnknownSubtitlesAction,
     UnknownFighterAction,
     UnknownTripoAction,
     UnknownDocsWhat,
@@ -1338,7 +1363,14 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.dir = found[1];
             invocation.rest_start = 2;
         },
-        .new, .run, .build, .check, .screenshot, .capture, .mcp, .undo, .redo, .update_check, .bench, .events, .trail, .rumble, .publish_workflow, .agent_files, .native => {
+        .rumble => {
+            // `zigame rumble <dir> [pattern]`.
+            if (found.len < 2) return error.MissingArgument;
+            if (found.len > 3) return error.TooManyArguments;
+            invocation.dir = found[1];
+            if (found.len == 3) invocation.pattern = found[2];
+        },
+        .new, .run, .build, .check, .screenshot, .capture, .mcp, .undo, .redo, .update_check, .bench, .events, .trail, .publish_workflow, .agent_files, .native => {
             if (found.len < 2) return error.MissingArgument;
             if (found.len > 2) return error.TooManyArguments;
             invocation.dir = found[1];
@@ -1503,14 +1535,24 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = 3;
             try checkArity(found.len - 3, switch (action) {
                 .ls => .{ .min = 0, .max = 0 },
-                .set, .rm => .{ .min = 1, .max = 1 },
+                // `set <action> ['{"trigger":"hold"}']`: the rest of its row.
+                .set => .{ .min = 1, .max = 2 },
+                .rm => .{ .min = 1, .max = 1 },
+                // `context <name> [priority=N] [on] [alone] [menus] | rm`.
+                .context => .{ .min = 1, .max = 5 },
                 // `haptics on|off`: the one word is checked by the runner.
-                .haptics => .{ .min = 1, .max = 1 },
+                .haptics, .lost_controller, .drop_in => .{ .min = 1, .max = 1 },
+                // `rumble <name> <low,high,seconds[,left,right]>… | rm`.
+                .rumble => .{ .min = 2, .max = 1 + rumble_patterns.max_beats },
+                // `lights off | 2b7bff ff4030 …`, a colour a player.
+                .lights => .{ .min = 1, .max = 8 },
                 .players => .{ .min = 1, .max = 1 },
                 .join => .{ .min = 1, .max = 1 },
                 // `hands off | p1_ p2_[=Name] …`, `join_actions default | a b …`.
                 .hands => .{ .min = 1, .max = 4 },
                 .join_actions => .{ .min = 1, .max = 8 },
+                // `controls all | Horizontal jump …`, commas or spaces between.
+                .controls => .{ .min = 1, .max = max_positionals },
                 .controllers => .{ .min = 0, .max = 0 },
             });
         },
@@ -1641,6 +1683,25 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.progress_action = action;
             invocation.rest_start = 3;
             try checkArity(found.len - 3, .{ .min = 0, .max = 0 });
+        },
+        // `zigame player <dir> <action> …`; each also takes `player=N`.
+        .player => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action = std.meta.stringToEnum(PlayerAction, found[2]) orelse return error.UnknownPlayerAction;
+            invocation.player_action = action;
+            invocation.rest_start = 3;
+            try checkArity(found.len - 3, switch (action) {
+                .ls => .{ .min = 0, .max = 1 },
+                // `set look.mouse 1.5`, `once Sprint on`.
+                .set, .once => .{ .min = 2, .max = 3 },
+                // `bind Jump J [swap|take|both] [slot=2]`.
+                .bind => .{ .min = 2, .max = 5 },
+                // `clear Jump keyboard|pad [slot=2]`.
+                .clear => .{ .min = 2, .max = 4 },
+                // `reset [controls|options|<control>]`.
+                .reset => .{ .min = 0, .max = 2 },
+            });
         },
         .metadata => {
             if (found.len < 3) return error.MissingArgument;
@@ -1829,6 +1890,30 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .ls => .{ .min = 0, .max = 0 },
                 .set => .{ .min = 2, .max = 2 },
                 .rm => .{ .min = 1, .max = 1 },
+            });
+        },
+        // `zigame colorblind <dir> <picture.png> [see=deutan] [helped] [out=seen.png]`.
+        .colorblind => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            invocation.rest_start = 2;
+            try checkArity(found.len - 2, .{ .min = 1, .max = 4 });
+        },
+        .subtitles => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action = std.meta.stringToEnum(SubtitlesAction, found[2]) orelse return error.UnknownSubtitlesAction;
+            invocation.subtitles_action = action;
+            invocation.rest_start = 3;
+            try checkArity(found.len - 3, switch (action) {
+                .ls => .{ .min = 0, .max = 0 },
+                // `set <sound> <words> [speaker=Mira] [at=2.4] [seconds=3]`.
+                .set => .{ .min = 2, .max = 5 },
+                // `rm <sound> [at=2.4]`, `rm speaker=Mira`.
+                .rm => .{ .min = 1, .max = 2 },
+                // `speaker <name> [#ffd37a] [name="The guard"]`.
+                .speaker => .{ .min = 1, .max = 3 },
+                .place => .{ .min = 1, .max = 1 },
             });
         },
         // `zigame sfx <dir> [preset]` and `zigame music <dir> [mood]`: the
@@ -2198,6 +2283,10 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.bus = value;
     } else if (std.mem.eql(u8, key, "radius")) {
         invocation.radius = try metresValue(value);
+    } else if (std.mem.eql(u8, key, "left")) {
+        invocation.left = try unitValue(value);
+    } else if (std.mem.eql(u8, key, "right")) {
+        invocation.right = try unitValue(value);
     } else if (std.mem.eql(u8, key, "low")) {
         invocation.low = try unitValue(value);
     } else if (std.mem.eql(u8, key, "high")) {
@@ -2540,7 +2629,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame net host <dir> [--port N] [--ws-port N] [--model lockstep|rollback|state_sync] [--players N] [--delay N] [--headless] [--seconds N]", .text = "Host a match of this project over UDP on this machine (docs/NETWORKING.md): the window (or --headless) waits until --players (2) have joined, then the game runs in lockstep, or what --model names (rollback; or state sync: the host simulates, the clients draw its snapshots and predict their own players); a joiner plays the host's model, so a join line or link names none. --port picks the port (4242; 0 for any free one; the address is printed). --ws-port N also takes WebSocket joiners on TCP port N in the same match (a browser page opened with ?join=ws://<host>:N, or zigame net join ws://<host>:N; 0 for any free one; the ws:// address is printed); plain ws:// only, so an https page needs a proxy that ends the TLS in front (wss://). --seconds N ends it after N seconds. Sends datagrams to the peers that joined and to nobody else (docs/PRIVACY.md)." },
     .{ .syntax = "zigame net join <dir> <host:port|ws://host:port> [--model lockstep|rollback|state_sync] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]", .text = "Join a match hosted at host:port over UDP, or at a ws://host:port URL over WebSocket (a host started with --ws-port), with the same project, with a window or --headless; it plays the host's model, which the host names as it lets it in (--model names one, and a host playing another refuses the join). --bot presses a seeded random walk over the input map instead of the keys (the one net simulate presses; --seed picks it, 1 by default): one machine can fill a server with players. A state-sync client prints its corrections and any desync when it ends. Sends datagrams to that host and to nobody else." },
     .{ .syntax = "zigame serve <dir> [--port N] [--ws-port N] [--bind ADDR] [--max-players N] [--seconds N]", .text = "Run a dedicated server for this project (docs/NETWORKING.md -> \"A dedicated server\"): state sync with no player of its own, no window, no GPU and no sound. Players join at any time, up to --max-players (16; 1 to 16), and leave; a leaver's slot goes to the next, and it runs on with nobody there. It listens on UDP --port (4242; 0 for any free one) on --bind (every interface, 0.0.0.0, unless told; 127.0.0.1 for this machine only), and with --ws-port N on that TCP port of the same interface too, for browser pages (?join=ws://<server>:N) and ws:// bots (0 for any free one); it prints the addresses to join, a status line every 10 s (players, bytes a second each way, tick p50/p99) and one at the end. --seconds N stops it after N seconds. Sends datagrams only to the players who joined (docs/PRIVACY.md)." },
-    .{ .syntax = "zigame rumble <dir> [--low L] [--high H] [--seconds N] [--pad N] [--player N] [--json]", .tool = "rumble" },
+    .{ .syntax = "zigame rumble <dir> [pattern] [--strength S] [--low L] [--high H] [--left L] [--right R] [--seconds N] [--pad N] [--player N] [--json]", .tool = "rumble" },
     .{ .syntax = "zigame fighter <dir> frames <moveset> [--move NAME] [--json]", .tool = "fighter_frames" },
     .{ .syntax = "zigame vat <dir> <model> [--clips A,B] [--fps N] [--json]", .tool = "bake_vat" },
     .{ .syntax = "zigame sfx <dir> [preset] [--seed N] [--params <json-object>] [--out assets/sounds/x.wav] [--from assets/sounds/x.wav] [--json]", .tool = "make_sound" },
@@ -2574,6 +2663,12 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame limbs <dir> [--seconds N] [--json]", .tool = "limb_stats" },
     .{ .syntax = "zigame progress <dir> ls [--json]", .tool = "get_progress" },
     .{ .syntax = "zigame progress <dir> reset", .tool = "reset_progress" },
+    .{ .syntax = "zigame player <dir> ls [player=N] [--json]", .tool = "player_settings" },
+    .{ .syntax = "zigame player <dir> set <option> <value> [player=N]", .text = "One of a player's own options: text.size 1.5, shake 0, look.invert_y on (`ls` lists them all)" },
+    .{ .syntax = "zigame player <dir> bind <control> <input> [swap|take|both] [slot=2] [player=N]", .text = "Give a control another key or button (J, Mouse2, west, righttrigger). An input another control has is refused until you say what becomes of that one: swap, take or both" },
+    .{ .syntax = "zigame player <dir> clear <control> keyboard|pad [slot=2] [player=N]", .text = "Take an input away from a control" },
+    .{ .syntax = "zigame player <dir> once <control> on|off [player=N]", .text = "Press a control once instead of holding it" },
+    .{ .syntax = "zigame player <dir> reset [controls|options|<control>] [player=N]", .text = "Back to how the game is: everything, or only the part you name" },
     .{ .syntax = "zigame scene <dir> reparent <id> <parent|none> [--index N] [--local]", .tool = "reparent" },
     .{ .syntax = "zigame scene <dir> duplicate <id> [id ...]", .tool = "duplicate" },
     .{ .syntax = "zigame scene <dir> ragdoll [--at x,y,z] [--parent <id>] [--name N]", .tool = "make_ragdoll" },
@@ -2623,12 +2718,18 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame vars <dir> ls [--json]", .tool = "get_variables" },
     .{ .syntax = "zigame vars <dir> set <name> <value> | add <name> <number>", .tool = "set_variable" },
     .{ .syntax = "zigame input <dir> ls [--json]", .tool = "get_input_map" },
-    .{ .syntax = "zigame input <dir> set <action> [--keys A,B] [--negative-keys A,B] [--mouse left] [--buttons south,dpright] [--negative-buttons dpleft] [--axes leftx,-lefty] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F] | rm <action>", .tool = "set_input_map" },
+    .{ .syntax = "zigame input <dir> set <action> [--keys A,B] [--negative-keys A,B] [--mouse left] [--buttons south,dpright] [--negative-buttons dpleft] [--axes leftx,-lefty] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F] ['{\"trigger\":\"hold\",\"seconds\":0.4}'] | rm <action>", .tool = "set_input_map" },
+    .{ .syntax = "zigame input <dir> context <name> [priority=N] [on] [alone] [menus] | <name> rm", .text = "A context of the input map (project.json input.contexts): the actions that name it (set jump '{\"contexts\":[\"on_foot\"]}') answer only while it is on. on: from the start; else an InputContext component, an enter_context row or zigame.input.enter_context turns it on. A key two contexts bind goes to the higher priority; alone turns every lower one off; menus is on by itself while a screen has the input. on=off undoes a word." },
     .{ .syntax = "zigame input <dir> players <1-8>", .text = "How many people play at this machine (project.json input.local_players). With more than one, each controller drives its own player." },
     .{ .syntax = "zigame input <dir> controllers [--json]", .tool = "controllers" },
     .{ .syntax = "zigame input <dir> join on|off|<1-8>", .text = "The join screen (project.json input.join_screen, D50): with two or more local players each person presses a button on their own controller, or a key, to take a seat before play. off deals the controllers instead; a number is how many seats it waits for before Start plays (input.join_minimum) and turns it on." },
     .{ .syntax = "zigame input <dir> hands off|<prefix>[=<label>]...", .text = "One keyboard for two people (project.json input.keyboard_hands): each hand is named by its actions' prefix (hands p1_ p2_), owns the keys those actions bind, and takes its own seat on the join screen, labelled Left hand and Right hand unless given one (p2_=Arrows). off keeps the keyboard whole." },
     .{ .syntax = "zigame input <dir> join_actions default|<action>...", .text = "What takes a seat on the join screen (project.json input.join_actions): by default ui_accept and ui_join_start (A, Start, Enter, Space, a click), never B or Esc. A hand presses one with its own key (join_actions ui_accept ui_join_start light: F for p1_light, J for p2_light)." },
+    .{ .syntax = "zigame input <dir> controls all|<action>...", .text = "Which actions a player of this game has (project.json input.controls): the controls page lists these alone, a touch screen has a button for these alone, and options that only the others hear of are left out. The others still work. A game that plays with the engine's own actions names the ones it reads (controls Horizontal jump), or its page offers Fire and Interact that do nothing. all is every action again." },
+    .{ .syntax = "zigame input <dir> rumble <name> <low,high,seconds[,left,right]>... | <name> rm", .text = "A rumble pattern of the project's own (project.json input.rumbles): up to 12 beats one after the other, each two motor strengths from 0 to 1, its seconds, and the triggers' motors where they are to shake (rumble cannon 1,0.6,0.15 0,0,0.05 0.4,0.1,0.3). A rumble row, zigame.input.rumble and `zigame rumble` then take its name, as they take the engine's (hit, explosion, ...); one of the same name takes the engine's place." },
+    .{ .syntax = "zigame input <dir> lights off|<rrggbb>...", .text = "The colour of each player's controller, in their order (project.json input.lights): lights 2b7bff ff4030, with a # before each or without. off leaves the controllers the light they came with. A pad_light row and zigame.input.light change one for a moment or for good." },
+    .{ .syntax = "zigame input <dir> lost_controller pause|go_on", .text = "What happens when the controller of somebody who plays is gone (project.json input.lost_controller): pause holds the game and says whose is missing until it is back; go_on, the default, plays on." },
+    .{ .syntax = "zigame input <dir> drop_in on|off", .text = "Whether a controller nobody holds takes a free seat while the game plays, by the press that takes one on the join screen (project.json input.drop_in; off by default)." },
     .{ .syntax = "zigame input <dir> haptics on|off", .text = "The project's rumble switch (project.json input.haptics). Off turns every rumble into a recorded no-op: reaction rows, zigame.input.rumble and the rumble tool still write their trace rows, and no controller moves." },
     .{ .syntax = "zigame screen <dir> ls [--json]", .text = "Every screen this game has: its name, its file, whether it comes up when the game starts, and whether it pauses the world and captures input while it is up (docs/UI.md)." },
     .{ .syntax = "zigame screen <dir> layout [name] [--size WxH] [--json]", .text = "Measure a screen for a window: every widget with the rectangle it lands on and the text it shows, then the layout findings over it (a widget outside its panel, two overlapping, a line that does not fit, a button under the hit target). This is how a screen is checked at 800x600 without looking at a picture." },
@@ -2666,6 +2767,11 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame theme <dir> fonts add <name>...", .text = "Copy fonts zigame bundles into the project (assets/fonts/<folder>/ with its OFL.txt, a fonts entry and a credit) for a Text or Label that names one itself; a theme or style naming one brings it in on its own." },
     .{ .syntax = "zigame strings <dir> ls [--json]", .text = "Every line of strings.json: the keys a Text, a Label or a Button names with @key. The table is optional; an empty list means the project has none." },
     .{ .syntax = "zigame strings <dir> set <key> <value> | rm <key>", .text = "Write or delete one line. The file is written back sorted, so two edits of the same table are the same bytes." },
+    .{ .syntax = "zigame subtitles <dir> ls [--json]", .tool = "subtitles" },
+    .{ .syntax = "zigame subtitles <dir> set <sound> <words> [speaker=<who>] [at=<seconds>] [seconds=<seconds>] | rm <sound> [at=<seconds>]", .text = "What a sound says, or that it says nothing. at= is one line of a longer recording, that many seconds after it starts; seconds= how long the words stay (0: as long as they take to read)" },
+    .{ .syntax = "zigame subtitles <dir> speaker <who> [#rrggbb] [name=<what the player reads>] | rm speaker=<who>", .text = "Somebody who speaks: the colour of their name, and the name as it is read (@key looks it up in strings.json)" },
+    .{ .syntax = "zigame subtitles <dir> place bottom|top", .text = "Where on the window the words are" },
+    .{ .syntax = "zigame colorblind <dir> <picture.png> [see=protan|deutan|tritan] [helped] [out=<seen.png>] [--json]", .tool = "check_colorblind" },
     .{ .syntax = "zigame docs components [--out <file>]", .text = "Print the built-in component table: every component with its description and every field with its type, default and range, generated from the component metadata itself. --out <file> writes it back into that file between the generated markers (docs/PROJECT_FORMAT.md carries one, and a test fails when it has drifted)." },
     .{ .syntax = "zigame runtimes pin <tag|runtimes.json-url> [--out <file>]", .text = "Maintainers: read a release's runtimes.json (the release workflow attaches it; a tag means the engine's own GitHub release), download every runtime it names, check each one's size, sha256 and executable format, and print the pin -- or write it to --out, which is src/package/runtimes/<engine version>.json in the engine's tree (docs/PACKAGING.md)." },
     .{ .syntax = "zigame runtimes bundle [--out <dir>]", .text = "Maintainers: wrap this zigame in the download a person installs on this platform, into --out (default downloads): zigame.app on macOS (tools/mac/make_dmg.sh puts it in the .dmg), zigame-windows-x86_64.zip on Windows, zigame-linux-x86_64.tar.gz and zigame.AppDir (appimagetool makes the AppImage) on Linux -- each with LICENSE and THIRD_PARTY_NOTICES.md, each opening the editor (docs/RELEASING.md step 7)." },
@@ -2779,7 +2885,9 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",
         error.UnknownAnimationAction => "animation action must be states or graph (`zigame animation . states 3`, `zigame animation . graph 3`)",
         error.UnknownProgressAction => "progress action must be ls or reset (`zigame progress . ls`)",
+        error.UnknownPlayerAction => "player action must be ls, set, bind, clear, once or reset (`zigame player . ls`)",
         error.UnknownStringsAction => "strings action must be ls, set or rm (`zigame strings . set play Play`)",
+        error.UnknownSubtitlesAction => "subtitles action must be ls, set, rm, speaker or place (`zigame subtitles . set assets/voice/gate.wav \"The gate is open.\" speaker=Mira`)",
         error.UnknownFighterAction => "fighter action must be frames (`zigame fighter . frames assets/fighters/rei.moves.json`)",
         error.UnknownTripoAction => "tripo takes key set|clear|status, or a project and check, generate, poll, download, clean, import, jobs or budget (`zigame tripo . check prop art/refs/crate.png`)",
         error.UnknownDocsWhat => "docs takes one subject: components (`zigame docs components`)",
@@ -2791,7 +2899,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownLanesAction => "lanes action must be ls, new [name], stop <name>, rm <name>, merge <name> or keep (`zigame lanes . new sky --label \"a red sky\"`)",
         error.UnknownSigningAction => "signing action must be ls, set or test (`zigame signing set '{\"windows\":{\"thumbprint\":\"<40 hex digits>\"}}'`)",
         error.UnknownVarsAction => "vars action must be ls, set or add (`zigame vars . ls`)",
-        error.UnknownInputAction => "input action must be ls, set, rm, haptics, players, controllers or join (`zigame input . ls`)",
+        error.UnknownInputAction => "input action must be ls, set, rm, context, controls, haptics, players, controllers or join (`zigame input . ls`)",
         error.UnknownInputKind => "--kind must be digital or axis",
         error.UnknownPublishAction => "publish action must be ls, set, plan, upload or connect (`zigame publish . plan`); with none it builds a release",
         error.UnknownBlenderAction => "blender action must be status, setup, run, render, export or check mesh|rig|animation (`zigame blender . status`)",

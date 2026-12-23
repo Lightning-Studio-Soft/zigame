@@ -2,6 +2,7 @@
 //! its length cap, and its structural JSON edits keep a document parseable.
 const std = @import("std");
 const mutator = @import("mutator.zig");
+const json_depth = @import("../util/json_depth.zig");
 
 const allocator = std.testing.allocator;
 
@@ -72,6 +73,39 @@ test "a structural edit of something that is not JSON answers null" {
     var prng = std.Random.DefaultPrng.init(3);
     var edits = mutator.Mutator{ .random = prng.random(), .seeds = &.{} };
     try std.testing.expect((try edits.mutateJson(allocator, "not { json")) == null);
+}
+
+test "a document that nests without end is edited as bytes, never written again as a tree" {
+    // A recording in the corpus nests like this: `std.json.Stringify` panics at
+    // level 257, inside the harness instead of the reader it is there to try.
+    const open: [300]u8 = @splat('[');
+    const close: [300]u8 = @splat(']');
+    const nested = "{\"a\":" ++ open ++ close ++ "}";
+    var prng = std.Random.DefaultPrng.init(5);
+    var edits = mutator.Mutator{ .random = prng.random(), .seeds = &.{} };
+    try std.testing.expect((try edits.mutateJson(allocator, nested)) == null);
+    for (0..50) |_| {
+        for ([_]mutator.Format{ .json, .json_lines }) |format| {
+            const variant = try edits.mutate(allocator, nested, format, 4096);
+            allocator.free(variant);
+        }
+    }
+}
+
+test "a document made to nest deeper still parses, so it reaches whoever walks it" {
+    var prng = std.Random.DefaultPrng.init(17);
+    var edits = mutator.Mutator{ .random = prng.random(), .seeds = &.{scene} };
+    var deep: usize = 0;
+    for (0..2000) |_| {
+        const variant = try edits.mutateBytes(allocator, scene, .json, 1 << 16);
+        defer allocator.free(variant);
+        if (!json_depth.exceeds(variant, json_depth.max_depth)) continue;
+        const document = std.json.parseFromSlice(std.json.Value, allocator, variant, .{}) catch continue;
+        document.deinit();
+        deep += 1;
+    }
+    errdefer std.debug.print("{d} of 2000 variants nest deep and parse\n", .{deep});
+    try std.testing.expect(deep > 20);
 }
 
 test "byte edits of an empty input still produce something to try" {

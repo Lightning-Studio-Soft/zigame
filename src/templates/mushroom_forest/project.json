@@ -1,5 +1,9 @@
 {
   "name": "mushroom_forest",
   "engine": "0.1.0",
-  "default_scene": "scenes/main.json"
+  "default_scene": "scenes/main.json",
+  "input": {
+    "lost_controller": "pause",
+    "controls": ["Horizontal", "Vertical"]
+  }
 }

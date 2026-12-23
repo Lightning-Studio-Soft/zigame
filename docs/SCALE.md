@@ -652,7 +652,8 @@ was made for: a valley, two walls with a gap, a base, two gates sending ten grow
 team's credits and fire into the swarm, in **lockstep** co-op. Everything the swarm does is
 the engine's — the `Crowd`'s field and attacks, the `CrowdWaves` gates; the scripts keep
 score, fly the builders and fire the turrets (`zigame.crowd.nearest` + `zigame.crowd.damage`).
-Nothing on screen pauses or captures input, so a lockstep match never freezes on one machine.
+The screens the game shows neither pause nor capture input, so a lockstep match never stands still; the
+menu on Esc is open on one machine, and the others play on (docs/NETWORKING.md → "A menu in a match").
 
 The crowd ticks at 30 Hz (its `tick_rate`), and since 2026-10-02 so does the lockstep that
 carries it (`project.json` → `"net": { "tick_rate": 30 }`, docs/NETWORKING.md → "The lockstep

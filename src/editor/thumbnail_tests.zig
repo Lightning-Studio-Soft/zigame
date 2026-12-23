@@ -6,7 +6,6 @@ const dvui = @import("dvui");
 const thumbnail = @import("thumbnail.zig");
 const png = @import("../image/png.zig");
 const harness_mod = @import("pane_test_harness.zig");
-const headless = @import("../gpu/headless.zig");
 
 const allocator = std.testing.allocator;
 
@@ -38,7 +37,7 @@ const Body = struct {
 };
 
 fn readWindow(harness: *harness_mod.Harness) ![]u8 {
-    return headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    return harness.readback(allocator);
 }
 
 test "a thumbnail of hairlines keeps every line's ink at 175 %: shrunk once, drawn one texel per pixel" {
@@ -50,6 +49,7 @@ test "a thumbnail of hairlines keeps every line's ink at 175 %: shrunk once, dra
     defer allocator.free(bytes);
     var harness = try harness_mod.openShared(allocator, 160, 120);
     defer harness.deinit();
+    harness.drawn = true;
     harness.scale = 1.75;
     var body: Body = .{ .bytes = bytes, .slot = .{ .w = 48, .h = 36 }, .origin = .{ .x = 8, .y = 8 } };
     try harness.settle(&body, 2);
@@ -89,6 +89,7 @@ test "a thumbnail covers exactly its slot's physical pixels at every scale" {
     for ([_]f32{ 1.0, 1.5, 1.75, 2.0 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 160, 120);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         var body: Body = .{ .bytes = bytes, .slot = .{ .w = 48, .h = 36 }, .origin = .{ .x = 8, .y = 8 } };
         try harness.settle(&body, 2);

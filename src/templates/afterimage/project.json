@@ -4,6 +4,7 @@
   "default_scene": "scenes/main.json",
   "input": {
     "local_players": 2,
+    "lost_controller": "pause",
     "left": {
       "keys": [
         "A"

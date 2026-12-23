@@ -19,6 +19,7 @@ const component_meta = @import("component_meta.zig");
 const erased_store = @import("erased_store.zig");
 const entity_table_mod = @import("entity_table.zig");
 const change_stamps = @import("change_stamps.zig");
+const viewer_mod = @import("viewer.zig");
 
 pub const Entity = sparse_set_mod.Entity;
 pub const null_entity = sparse_set_mod.null_entity;
@@ -195,6 +196,9 @@ pub const World = struct {
     /// public for the readers that sweep them (the world-matrix pass), and a
     /// write straight into one bypasses the revision — use the methods.
     write_revision: u64,
+    /// What whoever looks at this world has asked of its picture
+    /// (`viewer.zig`): only the hosts' renderers read it.
+    viewer: viewer_mod.Viewer = .{},
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.
