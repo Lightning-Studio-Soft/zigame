@@ -121,7 +121,7 @@ test "a row says where its file is named, and says maybe where a name is only pu
     defer run.deinit();
     run.scene.preview.openAssets("");
     try run.settle(ui_dump.Run.settle_frames);
-    var dump = try ui_dump.captureUi(allocator, &run.harness, &run.scene, .{ .pane = .shell, .scale = 1 });
+    var dump = try ui_dump.captureUi(allocator, &run.harness, run.scene, .{ .pane = .shell, .scale = 1 });
     defer dump.deinit();
     for ([_][]const u8{
         "levels \u{b7} 1 B \u{b7} may be used \u{b7} scripts/a.lua:2",

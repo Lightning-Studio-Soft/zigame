@@ -794,20 +794,33 @@ pub const Scene = struct {
 
     /// Build both panes over `session` (which the caller owns and keeps alive).
     pub fn init(allocator: std.mem.Allocator, harness: *Harness, session: *Session) !Scene {
-        var chat = try ChatPane.initDemo(allocator, session);
-        errdefer chat.deinit();
-        return .{
+        var scene: Scene = undefined;
+        try scene.initInPlace(allocator, harness, session);
+        return scene;
+    }
+
+    /// `init` on the heap, where the panes are made and stay: `destroy` ends it.
+    pub fn create(allocator: std.mem.Allocator, harness: *Harness, session: *Session) !*Scene {
+        const self = try allocator.create(Scene);
+        errdefer allocator.destroy(self);
+        try self.initInPlace(allocator, harness, session);
+        return self;
+    }
+
+    pub fn destroy(self: *Scene) void {
+        const allocator = self.allocator;
+        self.deinit();
+        allocator.destroy(self);
+    }
+
+    /// `init`, written straight to where the scene stays
+    /// (`PreviewPane.initInPlace` says why).
+    pub fn initInPlace(self: *Scene, allocator: std.mem.Allocator, harness: *Harness, session: *Session) !void {
+        self.* = .{
             .allocator = allocator,
             .session = session,
-            .preview = PreviewPane.init(
-                allocator,
-                harness.device.device,
-                harness.device.queue,
-                harness.device.instance,
-                &harness.overlay.renderer,
-                session,
-            ),
-            .chat = chat,
+            .preview = undefined,
+            .chat = try ChatPane.initDemo(allocator, session),
             .ctx = .{
                 // Never dereferenced here: the two calls that would are camera
                 // gestures, and a dump makes none (`gate7_tests.zig` says the
@@ -821,6 +834,14 @@ pub const Scene = struct {
                 .frame_ms = 16,
             },
         };
+        self.preview.initInPlace(
+            allocator,
+            harness.device.device,
+            harness.device.queue,
+            harness.device.instance,
+            &harness.overlay.renderer,
+            session,
+        );
     }
 
     pub fn deinit(self: *Scene) void {
@@ -1014,7 +1035,9 @@ pub const WelcomeScene = struct {
 /// session and a settled scene. The caller owns the session.
 pub const Run = struct {
     harness: Harness,
-    scene: Scene,
+    /// On the heap: a run is handed on by value, and its two panes are half a
+    /// megabyte.
+    scene: *Scene,
     /// The body drawn instead of `scene` when the pane is a sheet
     /// (`Pane.isSheet`). Null for the four shell panes.
     welcome: ?WelcomeScene = null,
@@ -1106,8 +1129,8 @@ pub const Run = struct {
         // pixels, possibly a different width, from something that has nothing
         // to do with this pane. Start from an empty ring.
         log_buffer.clear();
-        var scene = try Scene.init(allocator, &harness, session);
-        errdefer scene.deinit();
+        const scene = try Scene.create(allocator, &harness, session);
+        errdefer scene.destroy();
         scene.live_preview = options.live_preview;
         if (pane == .drawer) scene.openDrawer();
         if (pane == .tour) scene.tour.start();
@@ -1142,7 +1165,7 @@ pub const Run = struct {
     /// disagree about which of them it is.
     fn body(self: *Run) Body {
         if (self.welcome) |*sheet| return .{ .welcome = sheet };
-        return .{ .shell = &self.scene };
+        return .{ .shell = self.scene };
     }
 
     /// A pointer to whichever body is being measured.
@@ -1172,7 +1195,7 @@ pub const Run = struct {
     pub fn deinit(self: *Run) void {
         const allocator = self.scene.allocator;
         if (self.welcome) |*sheet| sheet.deinit();
-        self.scene.deinit();
+        self.scene.destroy();
         // After the scene: its sheet points into the demo until then.
         if (self.graph_demo) |shown| shown.destroy(allocator);
         // The design system's tokens are a process global: a high-contrast run

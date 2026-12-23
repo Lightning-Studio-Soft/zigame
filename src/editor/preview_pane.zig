@@ -1029,7 +1029,16 @@ pub const PreviewPane = struct {
 
     /// Create the scene over the session; the target is created on the first frame with a size.
     pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, instance: wgpu.WGPUInstance, renderer: *dvui.render_backend, session: *Session) PreviewPane {
-        return .{
+        var pane: PreviewPane = undefined;
+        pane.initInPlace(allocator, device, queue, instance, renderer, session);
+        return pane;
+    }
+
+    /// `init`, written straight to where the pane stays. The pane is half a
+    /// megabyte, and a Debug build puts one on the stack for every function
+    /// that hands it on (docs/TESTING.md → "The stack a call takes").
+    pub fn initInPlace(self: *PreviewPane, allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, instance: wgpu.WGPUInstance, renderer: *dvui.render_backend, session: *Session) void {
+        self.* = .{
             .allocator = allocator,
             .scene = PreviewScene.init(allocator, device, queue, instance, session),
             .renderer = renderer,

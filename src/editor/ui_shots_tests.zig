@@ -182,7 +182,7 @@ test "the assets sheet, the import-settings card and the drop target" {
 /// look right and measure right, and both questions are asked of the frame that
 /// is on screen right now.
 fn blessAndLint(run: *ui_dump.Run, key: []const u8) !void {
-    var result = try run.harness.lintUi(&run.scene, allocator);
+    var result = try run.harness.lintUi(run.scene, allocator);
     defer result.dump.deinit();
     defer result.findings.deinit();
     var ours: usize = 0;
