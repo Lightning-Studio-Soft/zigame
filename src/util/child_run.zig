@@ -179,12 +179,13 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) 
         .stdout = .pipe,
         .stderr = .pipe,
     });
-    defer started.kill(io);
-
     var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var reader: std.Io.File.MultiReader = undefined;
     reader.init(gpa, io, buffer.toStreams(), &.{ started.child.stdout.?, started.child.stderr.? });
     defer reader.deinit();
+    // Before the reader goes: on Windows it waits until each read has ended, and
+    // those of a program that says nothing end with the program.
+    defer started.kill(io);
     const stdout_reader = reader.reader(0);
     const stderr_reader = reader.reader(1);
     while (reader.fill(options.reserve_amount, options.timeout)) |_| {

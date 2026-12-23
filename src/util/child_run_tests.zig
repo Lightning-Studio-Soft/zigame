@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const child_run = @import("child_run.zig");
+const stand_in_testing = @import("stand_in_testing.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
@@ -87,6 +88,25 @@ test "closing the editor ends a program it asked something, with what that progr
     try std.Io.sleep(io, .fromMilliseconds(300), .awake);
     try expect(!stand_in.has("survived"));
     try testing.expectError(error.Canceled, stand_in.run());
+}
+
+test "a program that says nothing more is ended when its time is up, and nobody waits for it any longer" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const program = try stand_in_testing.path(arena_state.allocator(), io);
+    defer child_run.reset();
+    for ([_]bool{ true, false }) |in_the_editor| {
+        if (in_the_editor) child_run.open() else child_run.reset();
+        const began = std.Io.Timestamp.now(io, .awake);
+        // It says one word and holds its output for 20 s.
+        try testing.expectError(error.Timeout, child_run.run(testing.allocator, io, .{
+            .argv = &.{ program, "hold" },
+            .timeout = .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } },
+        }));
+        const took_s = began.durationTo(std.Io.Timestamp.now(io, .awake)).toSeconds();
+        errdefer std.debug.print("ended after {d} s\n", .{took_s});
+        try expect(took_s < 15);
+    }
 }
 
 test "outside the editor a program is run as the standard library runs it" {
