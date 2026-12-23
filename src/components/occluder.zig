@@ -8,6 +8,10 @@
 //! glTF model, a see-through or cut-out material — the marker is ignored
 //! (and `zigame check` says so). Occlusion never changes the picture: a
 //! thing is dropped only where the depth test would have hidden all of it.
+//!
+//! Most scenes need none: whatever stands before a mesh hides it, with nothing
+//! marked (docs/RENDERING.md → "What hides what"). A marker is for what the CPU
+//! still does for the sprites, particles, decals and characters behind a wall.
 const component_meta = @import("../ecs/component_meta.zig");
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;

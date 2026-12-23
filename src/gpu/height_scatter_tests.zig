@@ -110,8 +110,7 @@ test "height_scatter: a cell nobody has looked at for a while is let go" {
     defer cache.deinit(allocator);
     const placed = try allocator.alloc(scatter.Placed, 10);
     @memset(placed, std.mem.zeroes(scatter.Placed));
-    try cache.cells.put(allocator, .{ .entity = 1, .rule = 0, .x = 0, .z = 0 }, .{ .placed = placed, .low = 0, .high = 0, .signature = 1, .seen = 0 });
-    cache.held = placed.len;
+    _ = try cache.hold(allocator, .{ .entity = 1, .rule = 0, .x = 0, .z = 0 }, .{ .placed = placed, .low = 0, .high = 0, .signature = 1, .seen = 0 });
     for (0..500) |_| cache.begin(allocator);
     try std.testing.expectEqual(@as(usize, 1), cache.cells.count());
     for (0..200) |_| cache.begin(allocator);

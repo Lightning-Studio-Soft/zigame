@@ -46,6 +46,18 @@ function readTexture(device, texture) {
   });
 }
 
+/** The first `count` words of a buffer the GPU wrote. */
+async function readWords(device, source, count) {
+  const buffer = device.createBuffer({ size: count * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const encoder = device.createCommandEncoder();
+  encoder.copyBufferToBuffer(source, 0, buffer, 0, count * 4);
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const words = new Uint32Array(buffer.getMappedRange()).slice();
+  buffer.destroy();
+  return words;
+}
+
 const pixelAt = (image, x, y) => Array.from(image.pixels.subarray((y * image.width + x) * 4, (y * image.width + x) * 4 + 4));
 const near = (actual, expected, tolerance = 1) => actual.every((value, index) => Math.abs(value - expected[index]) <= tolerance);
 const describe = (actual, expected) => `got [${actual}] want [${expected}]`;
@@ -146,6 +158,48 @@ async function smoke(gpu, config) {
   check("smoke: no uncaptured WebGPU error and no WGSL error", bridge.errors.length === 0, bridge.errors.join(" | "));
 }
 
+/** Hand the engine the scene at `url`. Answers how many entities it made of it. */
+async function load(exports, url) {
+  const scene = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const address = exports.render_check_alloc(scene.length);
+  new Uint8Array(exports.memory.buffer, address, scene.length).set(scene);
+  return exports.render_check_load(address, scene.length);
+}
+
+/**
+ * What stands behind a wall is left out by the GPU before the frame is drawn, from draws that are
+ * kept there (docs/RENDERING.md → "What hides what"): three compute shaders, a pyramid of depths
+ * and draws whose instances the GPU counts. The picture is the one with all of it drawn.
+ */
+async function hidingCheck(gpu, config, bridge, exports) {
+  const entities = await load(exports, "/out/wall.json");
+  const draw = async () => {
+    const handle = exports.render_check_render(config.width, config.height);
+    if (handle === 0) throw new Error("the scene behind the wall did not render");
+    const image = await readTexture(gpu.device, bridge.lookup(handle));
+    exports.render_check_release(handle);
+    return image;
+  };
+  exports.render_check_hide(0);
+  const whole = await draw();
+  exports.render_check_hide(1);
+  await draw(); // everything is new to it: the next frame draws what this one kept
+  const hidden = await draw();
+  keep("web-wall", hidden);
+  const instances = exports.render_check_instances();
+  const written = exports.render_check_seen();
+  let seen = 0;
+  if (written !== 0) {
+    const words = await readWords(gpu.device, bridge.lookup(written), exports.render_check_seen_draws() * 5);
+    for (let at = 1; at < words.length; at += 5) seen += words[at];
+  }
+  let differing = 0;
+  for (let at = 0; at < whole.pixels.length; at++) if (whole.pixels[at] !== hidden.pixels[at]) differing++;
+  check("render: the GPU leaves out what a wall hides, and the picture is the one with all of it drawn",
+    entities === config.wallEntities && differing === 0 && seen > 0 && seen * 2 < instances,
+    `${seen} of ${instances} instances drawn, ${differing} bytes of the picture differ`);
+}
+
 async function renderCheck(gpu, config) {
   // The surface offers BGRA8 alone, Chrome's preferred canvas format on Windows and macOS, so
   // render_check_present takes the engine's present pass everywhere. Chrome on Linux prefers
@@ -156,10 +210,7 @@ async function renderCheck(gpu, config) {
   check("render: the engine's WorldRenderer imports no wgpu function the bridge lacks", bridge.missing.length === 0, bridge.missing.join(", "));
   check("render: the engine initialises on the page's adapter and device", exports.render_check_init() === 1);
 
-  const scene = new Uint8Array(await (await fetch("/out/scene.json")).arrayBuffer());
-  const address = exports.render_check_alloc(scene.length);
-  new Uint8Array(exports.memory.buffer, address, scene.length).set(scene);
-  const entities = exports.render_check_load(address, scene.length);
+  const entities = await load(exports, "/out/scene.json");
   check("render: the top-down scene loads from its JSON", entities === config.entities, `${entities} entities, want ${config.entities}`);
 
   const started = performance.now();
@@ -195,6 +246,9 @@ async function renderCheck(gpu, config) {
   const surfaceRead = surfaceHandle ? readTexture(gpu.device, bridge.lookup(surfaceHandle)) : null; // same task
   check("render: the same frame drawn straight into the canvas (RGBA8Unorm surface)", surfaceHandle !== 0);
   if (surfaceRead) keep("web-surface", await surfaceRead);
+
+  await hidingCheck(gpu, config, bridge, exports);
+
 
   await gpu.device.queue.onSubmittedWorkDone();
   await new Promise((resolve) => setTimeout(resolve, 50)); // let WGSL compilation messages arrive

@@ -10,6 +10,8 @@ const compute = @import("compute.zig");
 const headless = @import("headless.zig");
 const height_terrain = @import("height_terrain.zig");
 const submit = @import("submit.zig");
+const gpu_errors = @import("gpu_errors.zig");
+const reference_picture = @import("reference_picture.zig");
 const support = @import("render_test_support.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
@@ -223,6 +225,33 @@ test "height_terrain: a still camera writes nothing again and draws the same byt
     }
     for (0..3) |_| allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null));
     try expectEqual(@as(usize, 0), renderer.height_terrains.stats.tiles);
+}
+
+test "height_terrain: tiles whose vertices a GPU error drops are written for the next frame" {
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    const device = try headless.sharedDevice();
+    var map = try groundOf(257);
+    defer map.deinit();
+    var world = try worldOf(&map, Scale.of(256, 60), true);
+    defer world.deinit();
+    var camera = lookFrom(.{ 0, 60, 120 }, .{ 0, 20, 0 });
+    var pictures: [2][]u8 = undefined;
+    for (&pictures, [_]bool{ false, true }) |*picture, lost| {
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        if (lost) {
+            // They are the first thing a frame submits.
+            gpu_errors.report("validation", "one a test makes");
+            allocator.free(try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null));
+            try expectEqual(@as(u32, 1), gpu_errors.droppedSubmits());
+            try expectEqual(@as(u64, 0), renderer.height_terrains.stats.written);
+        }
+        picture.* = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+    }
+    defer for (pictures) |picture| allocator.free(picture);
+    try reference_picture.expectSame(pictures[0], pictures[1]);
 }
 
 /// Samples squared of the map under the drawn quadrants.

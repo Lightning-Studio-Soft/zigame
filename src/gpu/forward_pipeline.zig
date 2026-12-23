@@ -93,6 +93,18 @@ pub const DrawCommand = struct {
     instance_buffer: wgpu.WGPUBuffer,
     instance_offset: u32,
     instance_count: u32,
+    /// Where each instance was drawn last, at the same index, for a draw whose
+    /// instances are not in the frame's own buffer (`gpu/kept_gather.zig`).
+    previous_buffer: ?wgpu.WGPUBuffer = null,
+    /// The roughness of the least rough of its lit instances, infinite with
+    /// none, where only the GPU has them; null: read them (`isGlossy`).
+    smoothest: ?f32 = null,
+    /// How many of its instances the camera sees, counted from the first, where
+    /// only the GPU knows (`gpu/kept_hide.zig`): the arguments of the camera's
+    /// own calls, `seen_at` bytes into this buffer. Null: all of them. The
+    /// shadow passes draw `instance_count` either way.
+    seen_args: ?wgpu.WGPUBuffer = null,
+    seen_at: u64 = 0,
     /// Group 1 (the four maps + the sampler) for the main pass; null binds the
     /// pipeline's all-fallback group (untextured).
     material_bind_group: wgpu.WGPUBindGroup = null,
@@ -178,6 +190,19 @@ pub const DrawCommand = struct {
         return self.layers.contains(.transmission);
     }
 };
+
+/// The instanced call of a pass that draws what the camera sees: its buffers
+/// are set, but for the indices.
+pub fn encodeSeen(pass: wgpu.WGPURenderPassEncoder, draw: *const DrawCommand) void {
+    if (draw.index_buffer) |indices| wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, indices, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
+    if (draw.seen_args) |arguments| {
+        if (draw.index_buffer != null) {
+            wgpu.wgpuRenderPassEncoderDrawIndexedIndirect(pass, arguments, draw.seen_at);
+        } else wgpu.wgpuRenderPassEncoderDrawIndirect(pass, arguments, draw.seen_at);
+    } else if (draw.index_buffer != null) {
+        wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
+    } else wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
+}
 
 /// The shadow passes a GPU-driven draw has a list for: one per sun cascade,
 /// then one shared by every point-light face and spot (docs/SCALE.md →
@@ -498,6 +523,16 @@ pub const ForwardPipeline = struct {
     /// `depth_view` can tell the view is new even when the new one landed at
     /// the old one's address (`overlay_surface.OverlaySurface.ensure`).
     depth_generation: u64 = 0,
+    /// The depth texture already holds the depth of some of the draws the next
+    /// main pass draws, a step further back than it draws them: the pass starts
+    /// from it (`world_hiding.layOutOnGpu`), and not from the far plane.
+    depth_begun: bool = false,
+    /// What the GPU does ahead of the next frame's passes, recorded already
+    /// (`world_hiding.layOutOnGpu`). They follow in it, so a GPU error drops
+    /// both or neither, and it is null again.
+    begun: ?wgpu.WGPUCommandEncoder = null,
+    /// Whether the last frame was submitted (docs/RENDERING.md → "GPU errors").
+    arrived: bool = true,
 
     // The sun's shadow map: a depth array, one layer per cascade (the passes
     // make a view of their layer per frame, like the cube faces).
@@ -1278,7 +1313,7 @@ pub const ForwardPipeline = struct {
 
     /// Create an instance buffer for the given capacity.
     pub fn createInstanceBuffer(self: *ForwardPipeline, max_instances: u32) wgpu.WGPUBuffer {
-        return createBuffer(self.device, "instances", wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_CopyDst, @as(u64, max_instances) * @sizeOf(InstanceData));
+        return createBuffer(self.device, "instances", wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, @as(u64, max_instances) * @sizeOf(InstanceData));
     }
 
     /// Render a frame: the shadow passes, then the main pass.
@@ -1308,7 +1343,8 @@ pub const ForwardPipeline = struct {
     /// uploaded this frame's `EnvUniforms` (`uploadEnvironment`).
     pub fn renderWithSky(self: *ForwardPipeline, target_view: wgpu.WGPUTextureView, draws: []const DrawCommand, shadow_frame: ?*const shadow_system.ShadowFrameData, hdr: bool, sky: bool) void {
         self.ensureVariantsFor(draws, hdr);
-        const encoder = createEncoder(self.device);
+        const encoder = self.begun orelse createEncoder(self.device);
+        self.begun = null;
 
         // --- Shadow passes ---
         if (shadow_frame) |frame| {
@@ -1385,7 +1421,7 @@ pub const ForwardPipeline = struct {
             };
             const depth_attachment = wgpu.WGPURenderPassDepthStencilAttachment{
                 .view = self.depth_view,
-                .depthLoadOp = wgpu.WGPULoadOp_Clear,
+                .depthLoadOp = if (self.depth_begun) wgpu.WGPULoadOp_Load else wgpu.WGPULoadOp_Clear,
                 .depthStoreOp = wgpu.WGPUStoreOp_Store,
                 .depthClearValue = 1.0,
                 .depthReadOnly = @intFromBool(false),
@@ -1394,6 +1430,7 @@ pub const ForwardPipeline = struct {
                 .stencilClearValue = 0,
                 .stencilReadOnly = @intFromBool(true),
             };
+            self.depth_begun = false;
             const main_desc = wgpu.WGPURenderPassDescriptor{
                 .nextInChain = null,
                 .label = wgpu.WGPUStringView{ .data = "main", .length = 4 },
@@ -1436,7 +1473,7 @@ pub const ForwardPipeline = struct {
         // Submit, and give both handles back: this runs every frame the
         // preview draws, and it leaked an encoder and a command buffer each
         // time (`submit_tests.zig`).
-        submit.submitEncoder(self.queue, encoder, "frame");
+        self.arrived = submit.submitEncoderChecked(self.queue, encoder, "frame");
     }
 
     /// The `Environment`'s sky, where nothing has been drawn yet. Its layout is
@@ -1514,12 +1551,7 @@ pub const ForwardPipeline = struct {
         if (draw.custom == null) if (draw.uv_pair_buffer) |uvs| {
             wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, uvPairSlot(skinned), uvs, 0, @as(u64, draw.vertex_count) * uv_pair_stride);
         };
-        if (draw.index_buffer) |ib| {
-            wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, ib, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-            wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
-        } else {
-            wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
-        }
+        encodeSeen(pass, &draw);
     }
 
     /// A GPU-driven draw in the main pass (docs/SCALE.md → "Drawing"): its

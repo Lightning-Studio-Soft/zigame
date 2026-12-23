@@ -1,9 +1,8 @@
-// The crowd's occlusion pyramid (docs/SCALE.md -> "Occlusion"): the depth of
-// this frame's opaque non-crowd draws, as the main pass will write it, reduced
-// to the FARTHEST depth of every 2x2 block, level after level, down to one
-// texel. A unit whose nearest point is farther than the farthest occluder
-// over every pixel it could cover is hidden behind them: the cull pass leaves
-// it out of the camera's lists (`crowd_occlusion.wgsl`).
+// The pyramid (docs/RENDERING.md -> "What hides what"): the depth of this
+// frame's occluders (`depth_occluder.wgsl`), reduced to the FARTHEST depth of
+// every 2x2 block, level after level, down to one texel. What has its nearest
+// point farther than the farthest occluder over every pixel it could cover is
+// hidden behind them (`depth_hidden.wgsl`).
 //
 // The levels live in one storage buffer, one after the other: texel (x, y) of
 // a level is float `offset + y * width + x`. Texel (x, y) of level L covers
@@ -27,6 +26,8 @@ struct HizLevel {
 @group(0) @binding(0) var scene_depth: texture_depth_2d;
 @group(0) @binding(1) var<storage, read_write> pyramid: array<f32>;
 @group(0) @binding(2) var<uniform> level: HizLevel;
+// The same occluders seen from less than a pixel beside.
+@group(0) @binding(3) var beside_depth: texture_depth_2d;
 
 // Level 0: the farthest of each 2x2 block of the depth texture (an edge block
 // of an odd-sized screen reads its last row or column twice).
@@ -42,6 +43,24 @@ fn cs_hiz_first(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var column = 0; column < 2; column = column + 1) {
             let texel = min(base + vec2<i32>(column, row), last);
             farthest = max(farthest, textureLoad(scene_depth, texel, 0));
+        }
+    }
+    pyramid[level.target_offset + id.y * level.target_width + id.x] = farthest;
+}
+
+// The same, the farther of both looks.
+@compute @workgroup_size(8, 8)
+fn cs_hiz_first_of_both(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= level.target_width || id.y >= level.target_height) {
+        return;
+    }
+    let last = vec2<i32>(i32(level.source_width) - 1, i32(level.source_height) - 1);
+    let base = vec2<i32>(id.xy) * 2;
+    var farthest = 0.0;
+    for (var row = 0; row < 2; row = row + 1) {
+        for (var column = 0; column < 2; column = column + 1) {
+            let texel = min(base + vec2<i32>(column, row), last);
+            farthest = max(farthest, max(textureLoad(scene_depth, texel, 0), textureLoad(beside_depth, texel, 0)));
         }
     }
     pyramid[level.target_offset + id.y * level.target_width + id.x] = farthest;

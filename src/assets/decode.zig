@@ -28,6 +28,7 @@ const material_file = @import("material_file.zig");
 const layer_maps = @import("layer_maps.zig");
 const LayerMaps = layer_maps.LayerMaps;
 const mesh_levels = @import("mesh_levels.zig");
+const pose_bounds = @import("pose_bounds.zig");
 const mesh_prepare = @import("mesh_prepare.zig");
 const mip_chain = @import("mip_chain.zig");
 const surface_layers = @import("surface_layers.zig");
@@ -349,6 +350,7 @@ fn finishModel(source: Source, key: []const u8, absolute: []const u8, settings: 
     try model.applyImport(settings.modelImport());
     if (source.prepare.arrange) _ = try mesh_prepare.arrange(allocator, &model);
     if (source.prepare.levels and settings.detail_levels) try mesh_levels.attach(allocator, &model, cooked.Store.of(source, key, absolute));
+    try pose_bounds.attach(allocator, &model);
     const images = try allocator.alloc(?mip_chain.Chain, model.images.len);
     @memset(images, null);
     errdefer freeChains(allocator, images);

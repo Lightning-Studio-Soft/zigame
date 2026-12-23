@@ -8,16 +8,21 @@
 1500000000000	editor.sheet_blur_tests
 1300000000000	editor.chrome_tests
 974814614400	editor.keyboard_nav_tests
+822000000000	gpu.kept_draws_render_tests
 671425278591	editor.type_scale_tests
+652000000000	gpu.kept_growth_render_tests
+650000000000	gpu.world_occlusion_render_tests
 601563886061	editor.gate7_tests
 540000000000	editor.gate16_tests
 509176511500	gpu.height_terrain_flight_tests
 478016467600	editor.welcome_settings_tests
 440937457578	gpu.gate22_tests
 347562055842	editor.ui_lint_gate_tests
+327000000000	gpu.unseen_render_tests
 319072464000	editor.chat_scroll_cases_tests
 309337285000	editor.game_screen_picture_tests
 298327888000	editor.settings_buses_tests
+293000000000	gpu.kept_draws_random_tests
 243889727900	editor.appearance_tests
 223619486900	ops.climb_gate_tests
 217755054610	editor.gizmo_follow_tests
@@ -32,6 +37,7 @@
 176013421600	animation.climb_tests
 170000000000	editor.perf_overlay_idle_tests
 163941129603	editor.gate20_native_tests
+161000000000	gpu.culling_render_tests
 157987492829	editor.chat_top_row_tests
 135534719000	gpu.climb_render_tests
 131772531800	editor.settings_scrim_tests
@@ -146,6 +152,7 @@
 20149607993	gpu.detail_render_tests
 20041413800	ops.checkpoint_pictures_tests
 19931062100	ops.merge_lane_ops_tests
+19700000000	assets.async_render_tests
 19309432300	editor.settings_meters_tests
 19084360600	editor.preview_2d_tests
 19007814200	editor.settings_button_tests
@@ -254,7 +261,6 @@
 6630223819	sound_design.golden_tests
 6618843900	editor.agent_session_lane_tools_tests
 6615830800	ops.bench_scale_tests
-6606557307	assets.async_render_tests
 6596066000	animation.limb_ik_clear_tests
 6579088978	ops.asset_render_gpu_tests
 6477594500	ops.asset_ops_tests
@@ -387,7 +393,6 @@
 2285778500	editor.chat_glyph_tests
 2271302700	blender.bridge_tests
 2263809600	gpu.play_look_render_tests
-2227207418	gpu.culling_render_tests
 2226204900	physics.vehicle_layout_tests
 2199355400	editor.asset_thumbs_tests
 2199151841	net.sim_harness_tests
@@ -536,6 +541,7 @@
 621712293	blender.install_tests
 619666100	util.crash_report_tests
 609932146	cli.lua_command_tests
+600000000	gpu.kept_draws_tests
 593754300	gpu.foot_ik_render_tests
 593093058	package.icon_formats_tests
 583948100	editor.popover_over_preview_tests

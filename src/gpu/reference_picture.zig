@@ -81,6 +81,19 @@ pub fn expectSame(one: []const u8, other: []const u8) !void {
     return error.PicturesDiffer;
 }
 
+/// Fail unless two ways of coming to the same draws make the same picture:
+/// what is kept against what is collected anew, what is hidden against all of
+/// it. Byte for byte on a GPU that repeats itself (`HeadlessDevice.repeats`),
+/// where one draw a hair away shows; on an Apple GPU as near as it comes to
+/// itself in a small picture (`compare.Redraw.near`).
+pub fn expectExact(repeats: bool, one: []const u8, other: []const u8) !void {
+    try std.testing.expectEqual(one.len, other.len);
+    const redraw = compare.compareRedraw(one, other);
+    if (redraw.differing == 0 or (!repeats and redraw.near())) return;
+    std.debug.print("\n[pictures] {f}\n", .{redraw});
+    return error.PicturesDiffer;
+}
+
 /// Fail unless two pictures one test drew are the same at the recorded
 /// pictures' tolerance: for two WAYS of drawing one thing, where a GPU may
 /// round every edge differently (a model's triangles in another order).

@@ -15,12 +15,16 @@
 149599943614	animation.climb_tests
 146202487856	package.notices_icons_tests
 140386549458	net.gate28_tests
+129100000000	gpu.kept_draws_render_tests
 111499358740	editor.publish_sheet_tests
 110000000000	editor.chrome_tests
 108460949105	ops.climb_gate_tests
 104319685142	editor.closing_question_tests
+102400000000	gpu.kept_growth_render_tests
+102000000000	gpu.world_occlusion_render_tests
 99626172680	net.gate26_tests
 86000000000	editor.gate16_tests
+81400000000	gpu.kept_draws_random_tests
 77802868526	editor.chat_pictures_tests
 74689855129	editor.gate12_tests
 72822875573	gpu.gate25b_tests
@@ -106,8 +110,10 @@
 16270954225	ops.gate10_tests
 16136942682	fuzz.properties_tests
 16038411854	editor.welcome_tests
+16000000000	gpu.culling_render_tests
 15892724990	editor.status_strip_tests
 15440046611	procgen.gate27a_tests
+15200000000	gpu.unseen_render_tests
 14973894934	editor.reauth_tests
 14904616640	editor.permissions_settings_tests
 14785377539	editor.settings_scroll_tests
@@ -150,6 +156,7 @@
 9769372708	ops.procgen_ops_tests
 9627814749	ops.tripo_background_tests
 9612511969	lanes.workers_e2e_tests
+9200000000	assets.async_render_tests
 9152772197	assets.compressed.ktx2_tests
 8831189602	editor.hdri_drop_tests
 8814213490	gpu.reference_picture_tests
@@ -281,7 +288,6 @@
 3285527388	ops.gameflow_gate_tests
 3245023132	ops.swarmling_art_tests
 3228844431	editor.chat_log_tests
-3216485270	assets.async_render_tests
 3155931642	lanes.lane_tests
 3150566135	editor.recorder_tests
 3124098605	gpu.toon_render_tests
@@ -571,7 +577,7 @@
 404424716	assets.fbx_vector_tests
 402701733	blender.made_art_tests
 401508993	mcp.physics_tools_tests
-397300365	gpu.culling_render_tests
+400000000	gpu.kept_draws_tests
 388935428	nav.review_play_tests
 387479572	physics.joints_tests
 385614665	editor.play_quit_tests

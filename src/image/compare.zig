@@ -305,6 +305,15 @@ pub const Redraw = struct {
         return self.worst <= channel and self.differing <= @min(most, self.total / Redraw.pixels_per_stray);
     }
 
+    /// As near as an Apple GPU comes to itself where dense meshes are a few
+    /// pixels large: in 4,900 frames of 160x120 drawn both ways up to 58 values
+    /// differed, by up to 24, and never one surface from another. For pictures
+    /// that are the same bytes on every other GPU tried
+    /// (`reference_picture.expectExact`).
+    pub fn near(self: Redraw) bool {
+        return self.worst <= 32 and self.differing <= 96;
+    }
+
     pub fn format(self: Redraw, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         try writer.print("{d} of {d} pixels differ (worst channel {d}, pixel {d})", .{ self.differing, self.total, self.worst, self.worst_at });
     }

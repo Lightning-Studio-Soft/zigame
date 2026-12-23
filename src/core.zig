@@ -349,6 +349,7 @@ test {
     // The deterministic job system (docs/SCALE.md): the crowd ticks on it, and
     // its own tests run on real threads.
     _ = @import("util/jobs.zig");
+    _ = @import("util/row_ranges.zig");
     // The headless run's real-time pacing: pure, on a fake clock, and only
     // `zigame run` (not in this tier) calls it.
     _ = @import("runtime/frame_pacer.zig");

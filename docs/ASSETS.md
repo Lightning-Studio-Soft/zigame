@@ -886,9 +886,10 @@ behind its frames are **the same picture**
 (`src/assets/sync_identity_tests.zig` draws three scenes both ways on one device,
 and compares each with its recorded picture). And **a readback is always synchronous**: `gpu/headless.zig`
 switches the renderer to it for that one render, so the agent's `screenshot`
-through the editor's live preview renderer claims every pending load (runs it
-right there if the worker has not started it, waits if it has) and never
-captures a placeholder.
+through the editor's live preview renderer first claims every pending load, in
+view or not (runs it right there if the worker has not started it, waits if it
+has). It never captures a placeholder, nor the old look of a file that was just
+edited; one that is broken or gone looks as it does in every frame after.
 
 **Assets are not world state.** A load never writes the world; the one place
 asset data reaches a `World` is the editor's hidden `MeshBounds` (hit tests),
