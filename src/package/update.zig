@@ -1593,9 +1593,9 @@ fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: [
 }
 
 /// What a staged bundle would replace beside a game of one file. That game has
-/// nothing beside it, so it is somebody else's: the game may lie in a downloads
-/// folder. Null when nothing is there. What a start that was stopped has put
-/// in place already is not staged any more, and not looked at.
+/// nothing beside it but its licences, so it is somebody else's: the game may lie
+/// in a downloads folder. Null when nothing is there. What a start that was stopped
+/// has put in place already is not staged any more, and not looked at.
 fn inTheWay(arena: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8) !?[]const u8 {
     if (!isOneFile(arena, io, try std.fs.path.join(arena, &.{ exe_dir, exe_name }))) return null;
     const beside = try std.fs.path.join(arena, &.{ staged_root, beside_dir });
@@ -1603,9 +1603,21 @@ fn inTheWay(arena: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const
         if (try taken(arena, io, staged_root, exe_dir, name)) |path| return path;
     }
     for (beside_files) |name| {
-        if (try taken(arena, io, beside, exe_dir, name)) |path| return path;
+        const path = try taken(arena, io, beside, exe_dir, name) orelse continue;
+        if (!isLicence(io, path)) return path;
     }
     return null;
+}
+
+/// Whether it is one of the two files `zigame build --single-file` puts beside a
+/// game. Another program's notices can have the same name: zigame's name zigame.
+fn isLicence(io: std.Io, path: []const u8) bool {
+    const name = std.fs.path.basename(path);
+    if (std.mem.eql(u8, name, notices.license_name)) return true;
+    if (!std.mem.eql(u8, name, notices.notices_name)) return false;
+    var buffer: [128]u8 = undefined;
+    const start = Dir.cwd().readFile(io, path, &buffer) catch return false;
+    return std.mem.indexOf(u8, start, "zigame") != null;
 }
 
 /// `<to>/<name>` when it is there, and `<from>` has one to put in its place.
