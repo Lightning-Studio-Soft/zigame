@@ -603,8 +603,9 @@ A development build (one built without `-Drelease=true`) opens every project its
   in the zigame you started. Nothing is remembered: the next command follows `project.json` again.
 - **Never by itself:** nothing changes `"engine"` for you, no version is downloaded without your
   word, and a fix on the same line (1.0.3 for 1.0.2) is named and not taken. To use one, write its
-  version in `project.json`. The one exception is 1.0.0 on Linux, whose program doesn't start on
-  every PC: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side by side").
+  version in `project.json`. The one exception is 1.0.0 on Linux and on a Mac, whose program doesn't
+  start on every one of them: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side
+  by side").
 - **A `project.json` without `"engine"`** counts as made with the zigame that opens it, so the game
   behaves as in that version. `zigame check` says so. If an older zigame made it, write its version.
 - **Moving to a newer version:** `zigame upgrade <dir>` (the editor's `/upgrade`) tries it on a copy
