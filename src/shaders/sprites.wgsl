@@ -189,6 +189,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if (fog > 0.0) {
         rgb = mix(rgb, aces_filmic(env.fog_color.rgb), fog);
     }
+    rgb = air_over_shown(rgb, in.world_position);
     return vec4<f32>(pow(saturate(rgb), vec3<f32>(1.0 / 2.2)), rgba.a);
 }
 
@@ -202,8 +203,9 @@ fn fs_main_hdr(in: VertexOut) -> @location(0) vec4<f32> {
     let normal_texel = textureSampleBias(sprite_normal, sprite_sampler, in.uv, scene.mip_bias);
     let rgba = apply_lights_2d(in, in.color * sampled, normal_texel);
     let fog = fog_factor(in.world_position);
+    var rgb = rgba.rgb;
     if (fog > 0.0) {
-        return vec4<f32>(mix(rgba.rgb, env.fog_color.rgb, fog), rgba.a);
+        rgb = mix(rgb, env.fog_color.rgb, fog);
     }
-    return rgba;
+    return vec4<f32>(air_over(rgb, in.world_position), rgba.a);
 }

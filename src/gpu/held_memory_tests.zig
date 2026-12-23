@@ -5,6 +5,8 @@ const std = @import("std");
 const headless = @import("headless.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const report = @import("../harness/memory_report.zig");
+const components = @import("../components/mod.zig");
+const held_memory = @import("held_memory.zig");
 const world_renderer = @import("world_renderer.zig");
 const measured_scene = @import("measured_scene_fixture.zig");
 const Scene = measured_scene.Scene;
@@ -150,4 +152,48 @@ test "a texture and a model are told by their file, with what the renderer count
     // from: 12 bytes for each corner of the box and of the plane.
     const outlines = (24 + 4) * @sizeOf([3]f32);
     try testing.expectEqual(counted.meshes + outlines, models + (try find(held, .picture, "the built-in shapes")).room.card);
+}
+
+test "the air and the full sky are in the list at every quality, and gone from it when they are off" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const weather = try scene.weather();
+    _ = try scene.spawn("Mirror", "{\"Transform\":{\"position\":[0,1,0]},\"ReflectionProbe\":{\"resolution\":32}}");
+    const renderer = scene.session.renderer.?;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var fog_bytes: [3]u64 = undefined;
+    const steps = [_]struct { bool, bool, usize }{ .{ true, true, 0 }, .{ true, true, 1 }, .{ true, true, 2 }, .{ true, false, 2 }, .{ false, true, 2 }, .{ false, false, 2 } };
+    for (steps) |step| {
+        const quality = ([_][]const u8{ "low", "medium", "high" })[step[2]];
+        const environment = scene.session.world.getComponentMut(weather, components.Environment).?;
+        environment.sky = .atmosphere;
+        environment.air = step[0];
+        environment.atmosphere_model = if (step[1]) .full else .simple;
+        try scene.session.ops().setRenderingSettings(try std.fmt.allocPrint(arena.allocator(), "{{\"air_quality\":\"{s}\"}}", .{quality}));
+        for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+        // The window's alone, where what was turned off is gone from the last
+        // screenshot's and the mirror's as well; then with a new screenshot,
+        // which has air of its own.
+        for ([_]bool{ false, true }) |pictured| {
+            if (pictured) allocator.free(try renderer.vtable.renderSession.?(renderer.ctx, allocator, scene.session, .game, width, height));
+            const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+            const after = headless.census(device.instance);
+            try testing.expectEqual(after.textures - before.textures, list.textures);
+            try testing.expectEqual(after.buffers - before.buffers, list.buffers);
+            var fog: u64 = 0;
+            var sky: u64 = 0;
+            for (list.held.items) |*held| {
+                if (std.mem.eql(u8, held.name, held_memory.air_row)) fog = held.room.card;
+                if (std.mem.eql(u8, held.name, held_memory.full_sky_row)) sky = held.room.card;
+            }
+            std.debug.print("memory of the air at {s}, fog {}, full sky {}, a screenshot {}: {d} and {d} bytes\n", .{ quality, step[0], step[1], pictured, fog, sky });
+            try testing.expectEqual(step[0], fog != 0);
+            try testing.expectEqual(step[1], sky != 0);
+            if (step[0] and step[1]) fog_bytes[step[2]] = fog;
+        }
+    }
+    try testing.expect(fog_bytes[0] < fog_bytes[1] and fog_bytes[1] < fog_bytes[2]);
 }

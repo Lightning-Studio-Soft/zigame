@@ -12,6 +12,8 @@ const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const hdr = @import("../image/hdr.zig");
+const air = @import("../environment/air.zig");
+const world_matrices = @import("../scene/world_matrices.zig");
 const project_mod = @import("project.zig");
 const Severity = @import("../ops/api.zig").Severity;
 
@@ -70,7 +72,55 @@ pub fn check(
             try collector.add(.warn, rel, null, "{s}: Environment.fog is exponential with fog_density 0, so there is no fog", .{label});
         }
     }
+    // A scene with volumes and no Environment is a level one streams into a
+    // world that has its own.
+    const volumes = world.entitiesWith(components.FogVolume);
+    const drawn = world.getComponent(owner, Environment) orelse return;
+    if (volumes.len > 0 and !drawn.air) {
+        try collector.add(.warn, rel, null, "{s}: FogVolume shows nothing while Environment.air is off; turn air on (air_density 0 keeps the rest of the scene clear)", .{labelOf(world, volumes[0], &label_buffer)});
+    }
+    if (drawn.atmosphere_model == .full and drawn.sky != .atmosphere) {
+        try collector.add(.warn, rel, null, "{s}: Environment.atmosphere_model full changes nothing while sky is {s}; set sky to atmosphere", .{ labelOf(world, owner, &label_buffer), @tagName(drawn.sky) });
+    }
+    try checkVolumes(collector, world, rel, volumes, drawn);
 }
+
+/// A `FogVolume` that has no size, and more of them in one place than a frame
+/// draws.
+fn checkVolumes(collector: anytype, world: *const World, rel: []const u8, volumes: []const Entity, drawn: *const Environment) error{OutOfMemory}!void {
+    var label_buffer: [96]u8 = undefined;
+    for (volumes) |entity| {
+        var volume = (world.getComponent(entity, components.FogVolume) orelse continue).*;
+        // Whatever its density, which 0 leaves out of a frame as well.
+        volume.density = 1;
+        if (air.packVolume(&volume, world_matrices.worldOf(world, entity)) != null) continue;
+        try collector.add(.warn, rel, null, "{s}: FogVolume shows nothing: its size or its Transform's scale (or a parent's) is 0 along an axis", .{labelOf(world, entity, &label_buffer)});
+    }
+    if (volumes.len <= air.max_volumes) return;
+    // From where one of them stands, how many are as near as the air reaches.
+    const reach = @max(drawn.air_distance, 1);
+    var most: usize = 0;
+    var at: Entity = volumes[0];
+    for (volumes[0..@min(volumes.len, max_places)]) |entity| {
+        const here: [4]f32 = world_matrices.positionOf(world, entity);
+        var near: usize = 0;
+        for (volumes) |other| {
+            const there: [4]f32 = world_matrices.positionOf(world, other);
+            var squared: f32 = 0;
+            for (here[0..3], there[0..3]) |a, b| squared += (a - b) * (a - b);
+            near += @intFromBool(squared <= reach * reach);
+        }
+        if (near > most) {
+            most = near;
+            at = entity;
+        }
+    }
+    if (most <= air.max_volumes) return;
+    try collector.add(.warn, rel, null, "{s}: {d} FogVolumes lie within air_distance ({d} m) of this one; a frame draws the {d} nearest the camera, so some can come and go in view", .{ labelOf(world, at, &label_buffer), most, reach, air.max_volumes });
+}
+
+/// Volumes a crowded place is looked for around.
+const max_places = 512;
 
 /// The HDRI must stay in the project, exist, and decode.
 fn checkHdri(

@@ -228,6 +228,7 @@ pub fn partTitle(kind: parts.Kind) []const u8 {
         .drawn_crowds => "drawing the crowds",
         .decals => "the decals",
         .probes => "the reflection probes",
+        .air => "the air and the full sky",
     };
 }
 
@@ -257,6 +258,7 @@ fn partNouns(kind: parts.Kind) ?[2][]const u8 {
         .drawn_crowds => .{ "unit", "units" },
         .decals => .{ "Decal", "Decals" },
         .probes => .{ "`realtime` ReflectionProbe", "`realtime` ReflectionProbes" },
+        .air => .{ "Environment", "Environments" },
         .native, .ground, .drawn_ground, .texts, .saving => null,
     };
 }
@@ -278,7 +280,7 @@ pub fn partNote(arena: Allocator, part: *const report.Part) Text {
 pub fn partWhat(arena: Allocator, part: *const report.Part) Text {
     const name = try partName(arena, part.kind, part.name);
     const takes = switch (part.kind) {
-        .fights, .movers, .spinners, .waves, .sprites, .decals, .probes => "take",
+        .fights, .movers, .spinners, .waves, .sprites, .decals, .probes, .air => "take",
         .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds => "takes",
     };
     // The graphics card may have a time for the same thing.
@@ -352,6 +354,10 @@ pub fn partNext(arena: Allocator, part: *const report.Part) Text {
             "Take out the Decals that are old or far away: each one is sorted and sent for every picture."
         else
             print(arena, "Take out the Decals of {s} that are old or far away: each one is sorted and sent for every picture.", .{who}),
+        .air => if (who.len == 0)
+            "Have fewer FogVolumes, and leave `atmosphere_density` and `atmosphere_height` alone while the game runs: a new number makes the sky's tables again."
+        else
+            print(arena, "Have fewer FogVolumes, and leave `atmosphere_density` and `atmosphere_height` on the Environment of {s} alone while the game runs: a new number makes the sky's tables again.", .{who}),
         .probes => if (who.len == 0)
             "Turn `realtime` off on the ReflectionProbes: with it, each takes six pictures of the scene for every one you see."
         else
@@ -758,7 +764,10 @@ pub fn passName(arena: Allocator, pass: []const u8) Text {
         .motion => "how each pixel moves (for `taa`, `motion_blur` and `resolution`)",
         .changes => "where glass and particles changed (for `taa` and `resolution`)",
     };
-    for (&effects) |*effect| if (effect.owns(pass)) return if (effect.of_post_process) print(arena, "`{s}`", .{effect.name}) else print(arena, "the picture at its full size (`{s}`)", .{effect.name});
+    if (std.mem.eql(u8, pass, "air_light")) return "the light in the air (`air`)";
+    if (std.mem.eql(u8, pass, "air_sum")) return "the air between the eye and the scene (`air`)";
+    if (std.mem.eql(u8, pass, "sky_tables")) return "the full sky (`atmosphere_model`)";
+    for (&effects) |*effect| if (effect.owns(pass)) return if (effect.kept.len == 0) print(arena, "`{s}`", .{effect.name}) else print(arena, "the picture at its full size (`{s}`)", .{effect.name});
     return print(arena, "`{s}`", .{pass});
 }
 
@@ -777,7 +786,7 @@ fn sharedWork(pass: []const u8) ?Shared {
 
 /// Passes that go by the size of the window, whatever size the scene is drawn
 /// at (docs/RENDERING.md → "Render scale").
-const window_passes = [_][]const u8{ "hud", "postprocess", "bloom", "upscale", "temporal_gather", "temporal_sharpen", "particles_small", "overlay", "view" };
+const window_passes = [_][]const u8{ "hud", "postprocess", "bloom", "upscale", "temporal_gather", "temporal_sharpen", "particles_small", "overlay", "view", "air_", "sky_" };
 
 pub fn goesByWindow(pass: []const u8, passes: []const report.Pass) bool {
     for (window_passes) |start| if (std.mem.startsWith(u8, pass, start)) return true;
@@ -805,7 +814,8 @@ pub const Effect = struct {
     takes: []const u8 = "takes",
     /// Its passes start with one of these.
     passes: []const []const u8,
-    /// A PostProcess field, against a setting that is `kept` elsewhere.
+    /// A PostProcess field, against one of the Environment or a setting that
+    /// is `kept` elsewhere.
     of_post_process: bool = true,
     kept: []const u8 = "",
     /// It needs to know how each pixel moved.
@@ -813,6 +823,11 @@ pub const Effect = struct {
     /// It goes on from the frame before: it needs to know what changed too.
     keeps_past: bool = false,
     next: []const u8,
+
+    /// Where the setting is.
+    pub fn component(self: *const Effect) []const u8 {
+        return if (self.of_post_process) "PostProcess" else "Environment";
+    }
 
     pub fn owns(self: *const Effect, pass: []const u8) bool {
         for (self.passes) |start| if (std.mem.startsWith(u8, pass, start)) return true;
@@ -852,18 +867,21 @@ pub const effects = [_]Effect{
     .{ .name = "god_rays", .title = "The god rays", .takes = "take", .passes = &.{"god_rays"}, .next = "Set `god_rays` to 0" },
     .{ .name = "resolution", .title = "Rebuilding the picture from the frames before it", .passes = &.{"temporal_"}, .of_post_process = false, .kept = project_rendering, .needs_motion = true, .keeps_past = true, .next = "Set `upscaler` to `spatial` in the project's `rendering.resolution`: each frame is enlarged alone, which is quicker and less sharp" },
     .{ .name = "resolution", .title = "Making the picture as large as the window", .passes = &.{"upscale"}, .of_post_process = false, .kept = project_rendering, .next = "It goes by the size of the window, whatever is in the picture" },
+    .{ .name = "air", .title = "The air that light shines through", .passes = &.{"air_"}, .of_post_process = false, .next = "Lower `air_quality` in the project's rendering settings, have fewer lights that shine into it or give them a shorter `range`, or turn `air` off" },
+    .{ .name = "atmosphere_model", .title = "The full sky", .passes = &.{"sky_"}, .of_post_process = false, .next = "Set `atmosphere_model` to `simple`" },
 };
 
 const project_rendering = " in the project's `rendering`";
 
-pub fn effectWhat(arena: Allocator, effect: *const Effect, cost_ms: f64, post_process: *const report.Named) Text {
-    const where = if (!effect.of_post_process) effect.kept else if (post_process.name.len == 0) "" else try print(arena, " on {s}'s PostProcess", .{post_process.name});
+/// `on`: whose PostProcess or Environment the setting is of.
+pub fn effectWhat(arena: Allocator, effect: *const Effect, cost_ms: f64, on: *const report.Named) Text {
+    const where = if (effect.kept.len != 0) effect.kept else if (on.name.len == 0) "" else try print(arena, " on {s}'s {s}", .{ on.name, effect.component() });
     return print(arena, "{s} {s} {f} ms of the GPU a frame (`{s}`{s}).", .{ effect.title, effect.takes, ms(cost_ms), effect.name, where });
 }
 
-pub fn effectNext(arena: Allocator, effect: *const Effect, post_process: *const report.Named) Text {
-    if (!effect.of_post_process or post_process.name.len == 0) return print(arena, "{s}.", .{effect.next});
-    return print(arena, "{s} on the PostProcess of {s}.", .{ effect.next, post_process.name });
+pub fn effectNext(arena: Allocator, effect: *const Effect, on: *const report.Named) Text {
+    if (effect.kept.len != 0 or on.name.len == 0) return print(arena, "{s}.", .{effect.next});
+    return print(arena, "{s} on the {s} of {s}.", .{ effect.next, effect.component(), on.name });
 }
 
 // ------------------------------------------------------- how many pixels

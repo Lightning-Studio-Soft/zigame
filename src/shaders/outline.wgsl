@@ -18,7 +18,8 @@
 // alpha, `flags.w` the share of its pixels the occluder fade removes (its
 // mesh's, docs/RENDERING.md -> "Fading what is in the way").
 //
-// Concatenated after `scene_uniforms.wgsl` (the camera and the screen size).
+// Concatenated after `scene_uniforms.wgsl` (the camera and the screen size),
+// `environment.wgsl` and `tonemap.wgsl` (the air).
 
 struct OutlineIn {
     @location(0) position: vec3<f32>,
@@ -53,6 +54,8 @@ struct OutlineOut {
     @location(0) color: vec4<f32>,
     // The occluder fade: the hull drops the pixels its mesh drops.
     @location(1) @interpolate(flat) fade: f32,
+    // Where the hull stands, for the air in front of it.
+    @location(2) world_position: vec3<f32>,
 };
 
 // Group 1 (the skinned pipeline only): the shared joint storage buffer, bound
@@ -100,6 +103,7 @@ fn vs_outline(in: OutlineIn) -> OutlineOut {
     out.clip_position = push_outline(scene.view_proj * world_pos, world_normal, outline_width(in.flags, in.vertex_color));
     out.color = in.color;
     out.fade = in.flags.w;
+    out.world_position = world_pos.xyz;
     return out;
 }
 
@@ -115,6 +119,7 @@ fn vs_outline_skin(in: OutlineSkinIn) -> OutlineOut {
     out.clip_position = push_outline(scene.view_proj * world_pos, world_normal, outline_width(in.flags, in.vertex_color));
     out.color = in.color;
     out.fade = in.flags.w;
+    out.world_position = world_pos.xyz;
     return out;
 }
 
@@ -131,12 +136,12 @@ fn outline_fade(in: OutlineOut) {
 @fragment
 fn fs_outline(in: OutlineOut) -> @location(0) vec4<f32> {
     outline_fade(in);
-    return vec4<f32>(pow(saturate(in.color.rgb), vec3<f32>(1.0 / 2.2)), 1.0);
+    return vec4<f32>(pow(saturate(air_over_shown(in.color.rgb, in.world_position)), vec3<f32>(1.0 / 2.2)), 1.0);
 }
 
 /// The HDR intermediate: the colour as linear radiance for the composite.
 @fragment
 fn fs_outline_hdr(in: OutlineOut) -> @location(0) vec4<f32> {
     outline_fade(in);
-    return vec4<f32>(saturate(in.color.rgb), 1.0);
+    return vec4<f32>(air_over(saturate(in.color.rgb), in.world_position), 1.0);
 }

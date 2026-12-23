@@ -396,9 +396,21 @@ fn effects(list: *List, renderer: *WorldRenderer) Error!void {
     try list.use("lines over the picture", .{ overlay.uniform_buffer, overlay.vertex_buffer, overlay.surface.multisampled, overlay.surface.resolved });
 }
 
+/// The rows of `gpu/air.zig`: a picture of the scene, a screenshot and a
+/// probe's capture each have their own air.
+pub const air_row = "the air that light shines through";
+pub const full_sky_row = "the full sky";
+
 fn sky(list: *List, renderer: *WorldRenderer) Error!void {
     const maps = &renderer.environment_maps;
     try list.use("the sky and its light", .{ maps.specular, maps.background, maps.brdf_lut, &maps.retired });
+    if (renderer.air) |*state| {
+        const air = state.air.held();
+        const before = list.held.items.len;
+        try list.use(air_row, .{ &air.fog, &air.numbers });
+        if (list.held.items.len != before) list.held.items[before].about = .{ .setting = "`air_quality` in the project's rendering settings" };
+        try list.use(full_sky_row, &air.sky);
+    }
     var captures = renderer.probes.valueIterator();
     var bytes: u64 = 0;
     while (captures.next()) |capture| bytes += try list.bytesOf(.{ capture.cube, capture.panorama, capture.rotation_buffer, capture.env_buffer });

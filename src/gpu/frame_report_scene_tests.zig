@@ -148,3 +148,29 @@ test "a real run names a texture nobody shrank first" {
     try testing.expectEqualStrings("assets/noise.png", dearest.name);
     try testing.expectEqual(@as(?u32, floor), dearest.entity);
 }
+
+test "a real run names the air that light shines through first" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    try scene.session.ops().destroy(bindings.findByName(&scene.session.world, "Sun").?);
+    // The finest grid, and lamps all through it. The picture is small: the
+    // grid is as fine as ever, and nothing else takes long.
+    try scene.session.ops().setRenderingSettings("{\"air_quality\":\"high\"}");
+    for (0..48) |index| {
+        var components: [200]u8 = undefined;
+        const across: i32 = @intCast(index % 8);
+        const away: i32 = @intCast(index / 8);
+        _ = try scene.spawn("Lamp", try std.fmt.bufPrint(&components, "{{\"Transform\":{{\"position\":[{d},3,{d}]}},\"Light\":{{\"kind\":\"point\",\"intensity\":4,\"range\":60,\"cast_shadows\":false}}}}", .{ across * 4 - 14, -4 * away }));
+    }
+    const fields = "{\"air\":true,\"air_density\":0.03}";
+    const owner = @import("../components/mod.zig").environment_mod.owner(&scene.session.world);
+    const weather = owner orelse try scene.spawn("Weather", "{\"Environment\":{}}");
+    try scene.session.ops().setComponent(.{ .entity = weather, .component = "Environment", .fields_json = fields });
+    const answer = try ask(&scene, 8, 320, 180);
+    defer answer.deinit();
+    const first = try dearestOnTheCard(&answer.report);
+    try testing.expectEqual(harness.frame_report.Kind.effect, first.kind);
+    try testing.expectEqualStrings("air", first.name);
+    try testing.expectEqual(@as(?u32, weather), first.entity);
+    try testing.expect(std.mem.indexOf(u8, first.next, "`air_quality`") != null);
+}

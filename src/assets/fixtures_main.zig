@@ -26,6 +26,9 @@
 //! `zig build fixtures -- --land <project> [--side N]`: write a landscape eight
 //! kilometres across with what grows on it (`harness/land_scene.zig`) as
 //! `scenes/land.json`; its map is 134 MB, or two bytes for each of N x N samples.
+//!
+//! `zig build fixtures -- --air <project>`: write the four scenes made of air and
+//! sky (`harness/air_scenes.zig`): a street at night, a valley, a church, a cave.
 const std = @import("std");
 const core = @import("zigame_core");
 const fixtures = core.assets.fixtures;
@@ -33,6 +36,7 @@ const scale_scene = core.harness.scale_scene;
 const dense_scene = core.harness.dense_scene;
 const street_scene = core.harness.street_scene;
 const land_scene = core.harness.land_scene;
+const air_scenes = core.harness.air_scenes;
 const crowd_demo = core.crowd.demo;
 
 const usage =
@@ -42,6 +46,7 @@ const usage =
     \\       fixtures --dense <project>   (writes the town and forest drawing is measured on: scenes/dense.json and scenes/dense_high.json)
     \\       fixtures --street <project> [--objects N]   (writes a street of 100,000 still objects behind walls: scenes/street.json)
     \\       fixtures --land <project> [--side N]   (writes an 8 km landscape with trees, rocks and bushes: scenes/land.json)
+    \\       fixtures --air <project>   (writes a night street, a valley, a church and a cave made of air and sky)
     \\
 ;
 
@@ -57,6 +62,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, raw[1], "--dense")) return writeDense(init, raw[2..]);
     if (std.mem.eql(u8, raw[1], "--street")) return writeStreet(init, raw[2..]);
     if (std.mem.eql(u8, raw[1], "--land")) return writeLand(init, raw[2..]);
+    if (std.mem.eql(u8, raw[1], "--air")) return writeAir(init, raw[2..]);
     const dir = raw[1];
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(init.io, dir);
@@ -187,5 +193,20 @@ fn writeScale(init: std.process.Init, args: []const [:0]const u8) !u8 {
         written.textures,
         @as(f64, @floatFromInt(written.bytes)) / 1_000_000.0,
     });
+    return 0;
+}
+
+fn writeAir(init: std.process.Init, args: []const [:0]const u8) !u8 {
+    if (args.len != 1) {
+        std.debug.print(usage, .{});
+        return 2;
+    }
+    const root = args[0];
+    if (!try isProject(init, root)) return 2;
+    const bytes = try air_scenes.writeProject(init.io, init.gpa, root);
+    for ([_][]const u8{ air_scenes.street_path, air_scenes.valley_path, air_scenes.church_path, air_scenes.cave_path }) |path| {
+        std.debug.print("{s}/{s}\n", .{ root, path });
+    }
+    std.debug.print("{d:.1} MB written\n", .{@as(f64, @floatFromInt(bytes)) / 1_000_000.0});
     return 0;
 }

@@ -141,3 +141,17 @@ test "rendering_settings: a render scale is a block of its own, in range, and nu
     try std.testing.expectEqual([2]f32{ 0.4, 1.5 }, (settings_mod.Resolution{ .scale = 1.5, .min_scale = 0.4 }).limits());
     try std.testing.expectError(error.InvalidRenderingSettings, (settings_mod.Resolution{ .min_scale = 0.8, .max_scale = 0.6 }).validate());
 }
+
+test "air_quality is saved beside the post-processing, and only by a name it knows" {
+    const patch = try @import("rendering_settings.zig").manifestPatch(allocator, "{\"air_quality\":\"medium\"}");
+    defer allocator.free(patch);
+    const document = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",{s}}}", .{patch[1 .. patch.len - 1]});
+    defer allocator.free(document);
+    const parsed = try manifest.parse(allocator, document);
+    defer parsed.deinit();
+    try std.testing.expectEqual(.medium, parsed.value.rendering.?.air_quality.?);
+    if (manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"air_quality\":\"best\"}}")) |unexpected| {
+        unexpected.deinit();
+        return error.InvalidSettingsAccepted;
+    } else |_| {}
+}

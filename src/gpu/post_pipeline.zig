@@ -97,6 +97,9 @@ pub const Params = struct {
     /// rather than advanced by a system.
     grain_time: f32 = 0.0,
     fxaa: bool = false,
+    /// Half a level of still noise at the end, against bands in a dark sky and
+    /// in fog: the renderer's, while either is drawn.
+    smooth_bands: bool = false,
     /// Screen-space ambient occlusion strength, 0 = off (`gpu/post_effects.zig`).
     ssao: f32 = 0.0,
     /// SSAO's search radius in metres.
@@ -704,7 +707,7 @@ pub const PostPipeline = struct {
         const uniforms = PostUniforms{
             .params0 = .{ params.exposure, params.bloom, params.bloom_threshold, params.vignette },
             .params1 = .{ params.saturation, params.contrast, params.chromatic_aberration, params.film_grain },
-            .params2 = .{ params.grain_time, @floatFromInt(@backingInt(params.tonemap)), if (params.fxaa) 1.0 else 0.0, 0 },
+            .params2 = .{ params.grain_time, @floatFromInt(@backingInt(params.tonemap)), if (params.fxaa) 1.0 else 0.0, if (params.smooth_bands) 1.0 else 0.0 },
             .color_tint = .{ params.color_tint[0], params.color_tint[1], params.color_tint[2], 1 },
             .texel_size = .{ 1.0 / width_f, 1.0 / height_f, width_f, height_f },
             .stylize0 = .{ params.pixelate * scale, params.posterize, params.dither, params.halftone },

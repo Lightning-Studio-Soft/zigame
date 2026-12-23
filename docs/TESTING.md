@@ -1010,6 +1010,10 @@ of the budget or more, its next step is there too, for a slower computer than th
   of its frame or more goes by the scene's pixels, a lower `scale` is a step right behind what takes the longest
   (`harness/frame_report_pixels.zig`): with no `resolution`, or one at 1 or above. Not in a flat game, whose
   pixels are its look, nor where a `frame_rate` chooses the scale.
+- **The air and the sky** have rows of their own: "The air that light shines through" is the passes `air_light`
+  and `air_sum`, and its next step begins with a lower `air_quality`; "The full sky" is `sky_tables`. What the
+  processor does for the two, the `FogVolume`s it sorts and the sky's tables it works out, is a part with a time
+  of its own.
 - **A frame that stood out is not what a frame takes.** A new picture is drawn cold: its shaders are
   made and its files read. So the first pictures are in no mean, and nor is one that took 1.75 times
   as long as the middle one and 4 ms longer (`harness/steady.zig`): it is told as a stutter ("The
@@ -1209,7 +1213,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); and "the full sky" |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -1327,6 +1331,7 @@ every machine.
 | `scenes/dense.json`, `scenes/dense_high.json` | `--dense <project>` | a town in a forest: a few thousand placed models, 36 of them distinct, seen from a street and from a hill | a full picture: the order of a mesh's triangles, detail levels, what is hidden |
 | `scenes/street.json` | `--street <project> [--objects N]` | 100,000 still objects in a town of small houses, and a camera that walks down the street | what stands still, and what a wall hides |
 | `scenes/land.json` | `--land <project> [--side N]` | hills eight kilometres across with a forest, rocks and bushes, and a camera that flies low between them | height maps and what grows on them |
+| `scenes/night_street.json`, `scenes/valley.json`, `scenes/church.json`, `scenes/cave.json` | `--air <project>` | a street at night with a hundred lamps in haze, a wide valley with far hills, a church with tall windows, a cave with a torch | the air that light shines through, and the sky |
 | `scenes/crowd.json` | `--crowd <project>` | 100,000 units on their way to a fort | docs/SCALE.md |
 
 | at 1080p | draw calls | triangles | the GPU | drawing, on the processor | with everything collected anew |

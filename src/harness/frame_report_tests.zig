@@ -748,6 +748,7 @@ test "frame report: each thing made for a picture says what to do about it, with
         .{ .drawn_crowds, "Drawing the crowds takes 9.0 ms of the CPU a frame: 12,000 units, all of Home.", "`capacity`" },
         .{ .decals, "The decals take 9.0 ms of the CPU a frame: 12,000 Decals, all of Home.", "Take out the Decals" },
         .{ .probes, "The reflection probes take 9.0 ms of the CPU a frame: 12,000 `realtime` ReflectionProbes, all of Home.", "Turn `realtime` off" },
+        .{ .air, "The air and the full sky take 9.0 ms of the CPU a frame: 12,000 Environments, all of Home.", "Have fewer FogVolumes" },
     };
     var told: std.EnumSet(parts.Kind) = .empty;
     for (expected) |one| {
@@ -992,4 +993,28 @@ test "frame report: the ground, a crowd and what is nobody's are told by their n
     const rows = found.passes[0].rows;
     try testing.expectEqualStrings("90,000 triangles of ground", rows[0].note);
     try testing.expectEqualStrings(words.undrawn_row, rows[2].name);
+}
+
+test "frame report: the air and the full sky are told by their settings, with a step to take" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const passes = [_]report.Pass{ .{ .name = "main", .ms = 2 }, .{ .name = "air_light", .ms = 9 }, .{ .name = "air_sum", .ms = 3 }, .{ .name = "sky_tables", .ms = 4 } };
+    const found = try report.judge(arena, &.{ .budget_ms = 16.6, .gpu_ms = 18, .passes = &passes, .environment = .{ .entity = 4, .name = "Weather" } });
+    const air = found.culprit().?;
+    try testing.expectEqual(report.Kind.effect, air.kind);
+    try testing.expectEqualStrings("air", air.name);
+    try testing.expectEqual(@as(?u32, 4), air.entity);
+    try testing.expectEqualStrings("The air that light shines through takes 12.0 ms of the GPU a frame (`air` on Weather's Environment).", air.what);
+    try testing.expectEqualStrings("Lower `air_quality` in the project's rendering settings, have fewer lights that shine into it or give them a shorter `range`, or turn `air` off on the Environment of Weather.", air.next);
+    try testing.expectEqualStrings("atmosphere_model", found.findings[1].name);
+    try testing.expectEqualStrings("Set `atmosphere_model` to `simple` on the Environment of Weather.", found.findings[1].next);
+    // The settings are there under these names, and each pass has one of its own.
+    try testing.expect(@hasField(@import("../project/rendering_settings.zig").Settings, "air_quality"));
+    const components = @import("../components/mod.zig");
+    try testing.expect(@hasField(components.Environment, "air") and @hasField(components.Environment, "atmosphere_model"));
+    try testing.expect(@hasField(components.LightComponent, "range"));
+    for (passes[1..], [_][]const u8{ "the light in the air (`air`)", "the air between the eye and the scene (`air`)", "the full sky (`atmosphere_model`)" }) |pass, name| {
+        try testing.expectEqualStrings(name, try words.passName(arena, pass.name));
+    }
 }

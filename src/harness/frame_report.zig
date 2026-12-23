@@ -393,6 +393,8 @@ pub const Facts = struct {
     emitters: []const Emitter = &.{},
     /// The entity whose PostProcess the picture has.
     post_process: Named = .{},
+    /// Whose Environment the scene is drawn in.
+    environment: Named = .{},
     hitches: Hitches = .{},
 
     /// The pixels the scene is drawn with for each of the picture's: 0.25 at
@@ -744,6 +746,7 @@ fn addCpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
             .drawn_crowds => .crowd,
             .decals => .decals,
             .probes => .probe,
+            .air => .effect,
         },
         .side = .cpu,
         .ms = part.ms,
@@ -924,14 +927,15 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
             ms += pass.ms;
         };
         if (ms == 0) continue;
+        const on = if (effect.of_post_process) &facts.post_process else &facts.environment;
         try findings.append(arena, .{
             .kind = .effect,
             .side = .gpu,
             .ms = ms,
-            .entity = if (effect.of_post_process) facts.post_process.entity else null,
+            .entity = on.entity,
             .name = effect.name,
-            .what = try words.effectWhat(arena, effect, ms, &facts.post_process),
-            .next = try words.effectNext(arena, effect, &facts.post_process),
+            .what = try words.effectWhat(arena, effect, ms, on),
+            .next = try words.effectNext(arena, effect, on),
         });
     }
     for (facts.passes) |*pass| {

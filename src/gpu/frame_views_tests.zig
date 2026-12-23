@@ -637,3 +637,39 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
         }
     }
 }
+
+test "frame views: thick air and the full sky lie over the game, not over a view of it" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    var world: World = .init(allocator);
+    defer world.deinit();
+    _ = try addSun(&world);
+    _ = try addWall(&world, -5, .{});
+    _ = try addMesh(&world, "sphere", .ident);
+    _ = try addLight(&world, math.vec3(2, 2, 3), .{ .kind = .point, .intensity = 9, .range = 9 });
+    const weather = try world.createEntity();
+    try world.setComponent(weather, components.Environment, .{ .sky = .atmosphere });
+    const clear = try rig.picture(&world, camera);
+    defer allocator.free(clear);
+    for (View.all) |view| {
+        errdefer std.debug.print("the view {t}\n", .{view});
+        const environment = world.getComponentMut(weather, components.Environment).?;
+        environment.air = false;
+        environment.atmosphere_model = .simple;
+        const without = try rig.take(&world, camera, view);
+        defer without.deinit();
+        const again = world.getComponentMut(weather, components.Environment).?;
+        again.air = true;
+        again.air_density = 0.5;
+        again.atmosphere_model = .full;
+        const with = try rig.take(&world, camera, view);
+        defer with.deinit();
+        try std.testing.expectEqualSlices(u8, without.numbers, with.numbers);
+        try std.testing.expectEqualSlices(u8, without.pixels, with.pixels);
+        try expectEqual(without.seen, with.seen);
+    }
+    // And the game's own picture has it.
+    const foggy = try rig.picture(&world, camera);
+    defer allocator.free(foggy);
+    try expect(!std.mem.eql(u8, clear, foggy));
+}

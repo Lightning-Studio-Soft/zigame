@@ -60,7 +60,7 @@ fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let n_dot_v = max(dot(normal, view_dir), 0.0);
     let fresnel = fresnel_schlick_roughness(n_dot_v, f0, roughness);
-    var share = maps.occlusion * (1.0 - fog_factor(in.world_position));
+    var share = maps.occlusion * (1.0 - fog_factor(in.world_position)) * air_through(in.world_position);
     if (translucent) {
         share = share * saturate(alpha);
     }

@@ -25,6 +25,7 @@ const hdr = @import("../image/hdr.zig");
 const sky = @import("../environment/sky.zig");
 const ibl = @import("../environment/ibl.zig");
 const uniforms = @import("../environment/uniforms.zig");
+const sky_model = @import("../environment/sky_model.zig");
 const components = @import("../components/mod.zig");
 const decode = @import("decode.zig");
 const loader_mod = @import("loader.zig");
@@ -48,8 +49,22 @@ pub const Key = struct {
     hdri_path_len: usize,
     /// Bumped when the HDRI file changes on disk, or the project does.
     hdri_revision: u32,
+    /// The full sky's moment (docs/RENDERING.md → "The full sky"), rounded.
+    moment: ?sky_model.Moment = null,
 
-    pub const Kind = enum { gradient, hdri };
+    pub const Kind = enum { gradient, hdri, full_sky };
+
+    /// The key of the full sky at `moment`.
+    pub fn fullSky(moment: sky_model.Moment) Key {
+        return .{
+            .kind = .full_sky,
+            .gradient = sky.Gradient.uniform(.{ 0, 0, 0 }),
+            .hdri_path = @splat(0),
+            .hdri_path_len = 0,
+            .hdri_revision = 0,
+            .moment = moment,
+        };
+    }
 
     /// The key of the maps `value` asks for, at HDRI revision `revision`.
     pub fn of(value: *const Environment, revision: u32) Key {
@@ -101,6 +116,8 @@ pub const Key = struct {
 /// to build now: `value`'s own gradient, the sky an HDRI that cannot load
 /// draws too. A gradient is a few hundred samples, never a file read.
 pub fn whileLoading(current: ?Key, wanted: Key, value: *const Environment) ?Key {
+    // A sun that moved on lights the scene as it did a moment ago until then.
+    if (wanted.kind == .full_sky and current != null) return null;
     const fallback = Key.gradientOf(value);
     const shown = current orelse return fallback;
     if (shown.sameFile(wanted)) return null;
@@ -121,6 +138,8 @@ pub const Request = struct {
     hdri_key: []const u8 = "",
     /// Widest the decoded panorama is kept (box-filtered while it decodes).
     max_background_width: u32,
+    /// The full sky's moment, in place of both.
+    moment: ?sky_model.Moment = null,
 };
 
 /// What one build made. Free with `deinit`.
@@ -131,6 +150,9 @@ pub const Built = struct {
     /// gradient sky, or an HDRI that could not load (logged; the gradient
     /// draws instead).
     image: ?hdr.Image,
+    /// The full sky's `Sky.level` when it was built: a frame scales the maps
+    /// by how much the sky has brightened since.
+    level: ?[3]f32 = null,
 
     pub fn deinit(self: *Built, allocator: Allocator) void {
         self.maps.deinit(allocator);
@@ -145,6 +167,7 @@ pub const Built = struct {
 /// the gradient's maps.
 pub fn build(source: decode.Source, request: Request) error{OutOfMemory}!Built {
     const allocator = source.allocator;
+    if (request.moment) |*moment| return buildFullSky(allocator, moment);
     var image: ?hdr.Image = null;
     if (request.hdri_absolute) |absolute| image = readHdri(source, absolute, request.hdri_key, request.max_background_width);
     errdefer if (image) |*decoded| decoded.deinit(allocator);
@@ -155,6 +178,32 @@ pub fn build(source: decode.Source, request: Request) error{OutOfMemory}!Built {
     } else .{ .gradient = request.gradient };
     const maps = try ibl.build(allocator, lighting, .{});
     return .{ .maps = maps, .image = image };
+}
+
+/// Side by side texels of the picture the full sky is lit from: it has no
+/// edges but the horizon, and its sun is the scene's own light.
+const full_sky_width = 64;
+
+/// The full sky as a small panorama, and the lighting from it. The tables are
+/// made here: this runs on the worker, beside the render thread's own.
+fn buildFullSky(allocator: Allocator, moment: *const sky_model.Moment) error{OutOfMemory}!Built {
+    const tables = try allocator.create(sky_model.Tables);
+    defer allocator.destroy(tables);
+    tables.build(.of(&moment.frame));
+    const now = moment.sky(tables);
+    var rgb: [full_sky_width * full_sky_width / 2 * 3]f32 = undefined;
+    const height = full_sky_width / 2;
+    for (0..height) |row| for (0..full_sky_width) |column| {
+        const u = (@as(f32, @floatFromInt(column)) + 0.5) / full_sky_width;
+        const v = (@as(f32, @floatFromInt(row)) + 0.5) / height;
+        rgb[(row * full_sky_width + column) * 3 ..][0..3].* = now.lit(sky.directionOfUv(u, v));
+    };
+    const panorama = sky.Panorama{ .width = full_sky_width, .height = height, .rgb = &rgb };
+    return .{
+        .maps = try ibl.build(allocator, .{ .panorama = &panorama }, .{ .base_width = full_sky_width * 2, .samples = 32 }),
+        .image = null,
+        .level = now.level(),
+    };
 }
 
 /// The decoded panorama at `absolute`, or null (logged as `key`).
@@ -311,6 +360,7 @@ const Job = struct {
     /// Owned: the name in the log.
     display: []u8 = &.{},
     max_background_width: u32,
+    moment: ?sky_model.Moment,
     reader: decode.Reader,
     /// Set on the render thread when a newer request replaced this one.
     superseded: bool = false,
@@ -319,7 +369,7 @@ const Job = struct {
 
     fn create(allocator: Allocator, key: Key, request: Request, reader: decode.Reader) error{OutOfMemory}!*Job {
         const job = try allocator.create(Job);
-        job.* = .{ .allocator = allocator, .key = key, .gradient = request.gradient, .max_background_width = request.max_background_width, .reader = reader };
+        job.* = .{ .allocator = allocator, .key = key, .gradient = request.gradient, .max_background_width = request.max_background_width, .moment = request.moment, .reader = reader };
         errdefer job.destroy();
         if (request.hdri_absolute) |absolute| job.absolute = try allocator.dupe(u8, absolute);
         job.display = try allocator.dupe(u8, request.hdri_key);
@@ -339,6 +389,7 @@ const Job = struct {
             .hdri_absolute = if (self.absolute.len > 0) self.absolute else null,
             .hdri_key = self.display,
             .max_background_width = self.max_background_width,
+            .moment = self.moment,
         }) catch null;
         const elapsed = started.durationTo(.now(io, .awake)).toNanoseconds();
         self.cpu_ms = @as(f64, @floatFromInt(elapsed)) / 1e6;

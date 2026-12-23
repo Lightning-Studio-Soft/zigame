@@ -121,6 +121,7 @@ const reflection_probes = @import("reflection_probes.zig");
 const environment_maps_mod = @import("environment_maps.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
 const atmosphere = @import("../environment/atmosphere.zig");
+const sky_model = @import("../environment/sky_model.zig");
 const culling = @import("culling.zig");
 const occlusion_mod = @import("occlusion.zig");
 const occluder_fade = @import("occluder_fade.zig");
@@ -142,6 +143,7 @@ const InstanceData = gpu_types.InstanceData;
 const Texture = asset_cache.Texture;
 const log = @import("../util/log.zig").scoped(.render);
 const world_camera = @import("world_camera.zig");
+const world_air = @import("world_air.zig");
 const world_materials = @import("world_materials.zig");
 const world_visibility = @import("world_visibility.zig");
 const world_lighting = @import("world_lighting.zig");
@@ -543,6 +545,9 @@ pub const WorldRenderer = struct {
     /// docs/RENDERING.md → "Screen-space effects"), made the first frame one
     /// is asked for — a renderer that never uses them compiles none of it.
     effects: ?post_effects_mod.PostEffects = null,
+    /// Air that light shines through (`gpu/world_air.zig`), made the first
+    /// frame an `Environment` asks for it.
+    air: ?world_air.State = null,
     /// Screen-space reflections (docs/RENDERING.md → "Screen-space
     /// reflections"), made the first frame that has any.
     reflections: ?post_reflections_mod.Reflections = null,
@@ -704,6 +709,18 @@ pub const WorldRenderer = struct {
     /// or null when the scene's sky is not `atmosphere`. Worked out from the
     /// world at the top of every render, never kept between them.
     atmosphere_frame: ?atmosphere.Frame = null,
+    /// The full sky of this render, when `Environment.atmosphere_model` asks
+    /// for it, and the tables it walks (docs/RENDERING.md → "The full sky").
+    full_sky: ?sky_model.Sky = null,
+    /// Where the full sky's sun stood in the frame before, and whether it is
+    /// somewhere else altogether in this one (`world_air.noteSun`).
+    sun_before: ?[3]f32 = null,
+    sun_jumped: bool = false,
+    /// Which of the host's views the next render draws, for the air's history:
+    /// a host that draws two through one renderer names the second. Never told
+    /// by the texture, which a window's swapchain hands out anew each frame.
+    air_view: u32 = 0,
+    sky_tables: ?*sky_model.Tables = null,
     water_meshes: std.AutoHashMapUnmanaged(Entity, WaterMesh) = .empty,
     cloth_meshes: std.AutoHashMapUnmanaged(Entity, ClothMesh) = .empty,
     /// Reusable scratch buffer for `smooth_motion` sub-frame cloth interpolation.
@@ -962,6 +979,7 @@ pub const WorldRenderer = struct {
         self.decal_pipeline.deinit();
         self.post.deinit();
         if (self.effects) |*effects| effects.deinit();
+        if (self.air) |*air| air.deinit();
         if (self.reflections) |*reflections| reflections.deinit();
         if (self.velocity) |*pass| pass.deinit();
         if (self.mesh_velocity) |*pass| pass.deinit();
@@ -982,6 +1000,7 @@ pub const WorldRenderer = struct {
         self.sprite_motion.deinit(self.allocator);
         self.overlay.deinit();
         self.environment_maps.deinit();
+        if (self.sky_tables) |tables| self.allocator.destroy(tables);
         self.styles.deinit(self.allocator);
         self.style_lookup.deinit(self.allocator);
         self.layer_params.deinit(self.allocator);
@@ -1172,6 +1191,7 @@ pub const WorldRenderer = struct {
         if (alone and !self.capturing) frame_past.startAfresh(self);
         // Reflection probes that need a capture take it first, each by six
         // renders of this same world (docs/RENDERING.md → "Reflection probes").
+        if (!self.capturing) world_air.noteSun(self, world);
         if (!self.capturing) try self.captureProbes(world, time, settings);
         // The scene and its effects are drawn at `size.width` by `height`, the
         // rest at the target's own size (docs/RENDERING.md → "Render scale").
@@ -1237,6 +1257,9 @@ pub const WorldRenderer = struct {
         // The atmosphere sky's camera and sun, before the lights: the scene's
         // first directional light is re-aimed at that sun.
         self.atmosphere_frame = atmosphereFrame(world, &self.world_matrices, camera.position());
+        const looking_up = self.work.begin(self.atmosphere_frame != null);
+        self.full_sky = world_air.skyOf(self, world);
+        self.work.end(.air, if (self.full_sky != null) looking_up else null);
 
         // Lights.
         self.builder.reset();
@@ -1288,21 +1311,48 @@ pub const WorldRenderer = struct {
             // the camera (`atmosphere.Frame.gradientAt`), rounded so the
             // lighting is rebuilt as the sun moves, not every frame.
             var lit_as = component.*;
-            if (self.atmosphere_frame) |*sky_frame| lit_as = litAsGradient(component, sky_frame);
+            const full_sky = if (self.full_sky) |*held| held else null;
+            if (self.atmosphere_frame) |*sky_frame| if (full_sky == null) {
+                lit_as = litAsGradient(component, sky_frame);
+            };
             const value = &lit_as;
             // The HDRI loads the way every asset does: in the background on
             // the editor's preview and `zigame run`'s window, resolved before
             // the frame everywhere else and in every readback.
-            const maps = try self.environment_maps.prepare(value, .{
+            var maps = try self.environment_maps.prepare(value, .{
                 .root = self.assets.root,
                 .reader = self.assets.reader,
                 .background = self.assets.loading == .background,
+                .moment = if (full_sky != null) .of(component, &self.atmosphere_frame.?) else null,
+                .jumped = self.sun_jumped,
             });
-            self.pipeline.bindEnvironmentMaps(maps.specular, maps.background, maps.brdf_lut, maps.generation);
+            const brighter = if (full_sky) |now| world_air.follow(now, &maps) else 1;
+            const airing = self.work.begin(component.air or full_sky != null);
+            const air = world_air.begin(self, .{
+                .world = world,
+                .environment = component,
+                .maps = &maps,
+                .camera = camera,
+                .view_proj = view_proj,
+                .target = target,
+                .time = time,
+                .settings = settings,
+                .lights = data.gpu_lights[0..data.light_count],
+                // A probe's capture is drawn without the camera's post effects.
+                .hdr = early_post != null and !self.capturing,
+            });
+            self.work.end(.air, airing);
+            if (air == null) self.pipeline.bindEnvironmentMaps(maps.specular, maps.background, maps.brdf_lut, maps.generation);
             environment_uniforms = env_uniforms.pack(value, &maps.sh, environment_maps_mod.max_lod, maps.hdri_ready);
             if (self.atmosphere_frame) |*sky_frame| env_uniforms.packAtmosphere(&environment_uniforms, sky_frame);
-            environment_uniforms.inv_view_proj = math.matToColMajor(zm.inverse(view_proj));
-        }
+            // A picture rebuilt over time takes every sample for one of its shifted camera's, the sky's too.
+            environment_uniforms.inv_view_proj = math.matToColMajor(zm.inverse(if (rebuilds) zm.mul(view, scene_camera.projectionMatrix(aspect)) else view_proj));
+            environment_uniforms.lighting[2] *= brighter;
+            if (air) |lookup| {
+                environment_uniforms.air = lookup.air;
+                environment_uniforms.full_sky = lookup.sky;
+            }
+        } else world_air.off(self);
         self.pipeline.uploadEnvironment(&environment_uniforms);
         // The draws kept from the last frame, brought up to this one
         // (docs/RENDERING.md → "Kept draws").
@@ -1324,7 +1374,8 @@ pub const WorldRenderer = struct {
         // pass (after particles, below) writes the graded result into
         // `target.view` for the HUD/screenshot path to pick up unchanged.
         // A probe's capture is the scene itself, not the camera's look.
-        const post_params = if (self.capturing) null else early_post;
+        var post_params = if (self.capturing) null else early_post;
+        if (post_params) |*params| params.smooth_bands = environment_uniforms.air.grid[0] > 0.5 or self.full_sky != null;
         const hdr = post_params != null;
         var color_view = if (post_params) |params| blk: {
             // The HDR clear has to survive THIS frame's tone map and
@@ -2061,6 +2112,7 @@ pub const WorldRenderer = struct {
 };
 
 test {
+    _ = @import("world_air.zig");
     _ = @import("post_params_tests.zig");
     // Crowds drawn GPU-driven (docs/SCALE.md → "Drawing"), and the Phase 25
     // part 2 gate: a million drawn at 1080p.

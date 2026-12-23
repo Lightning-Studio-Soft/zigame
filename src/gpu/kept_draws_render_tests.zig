@@ -847,6 +847,149 @@ test "kept draws: probes, culling and occluders say where a draw goes, kept or n
     for (Way.all) |way| try expectEach(&view_changes, way);
 }
 
+/// Fog and the full sky are looked up by every surface as it is drawn, through
+/// the group they are bound in, and a kept draw knows only its own.
+const air_changes = [_]Change{
+    .{ .name = "fog in the air", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.sun, components.Environment, .{ .air = true, .air_density = 0.12, .air_ambient = 0.5 });
+        }
+    }.make },
+    .{ .name = "a mesh moved in the fog", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.at(stage.crate).position = .{ -2, 0.6, 7, 0 };
+        }
+    }.make },
+    .{ .name = "fog on glass, and glass gone solid", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.wear(stage.pane, .{ .alpha = 1 });
+        }
+    }.make },
+    .{ .name = "a cloud of it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const cloud = try pair.world.createNamedEntity("Cloud");
+            try pair.world.setComponent(cloud, Transform, Transform.ident.translate(.{ 0, 1, 4, 0 }));
+            try pair.world.setComponent(cloud, components.FogVolume, .{ .size = .{ 6, 4, 6, 0 }, .density = 0.6 });
+            stage.hand = cloud;
+        }
+    }.make },
+    .{ .name = "the cloud moved", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.at(stage.hand).position = .{ 4, 1, 2, 0 };
+        }
+    }.make },
+    .{ .name = "a lamp that joins the grid", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const lamp = try pair.world.createNamedEntity("Second lamp");
+            try pair.world.setComponent(lamp, Transform, Transform.ident.translate(.{ -4, 2, 5, 0 }));
+            try pair.world.setComponent(lamp, components.LightComponent, .{ .kind = .spot, .intensity = 60, .range = 12 });
+            stage.arm = lamp;
+        }
+    }.make },
+    .{ .name = "the lamp out", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.destroyEntity(stage.arm);
+        }
+    }.make },
+    .{ .name = "a probe in the fog", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const probe = try pair.world.createNamedEntity("Probe");
+            try pair.world.setComponent(probe, Transform, Transform.ident.translate(.{ 0, 2, 4, 0 }));
+            try pair.world.setComponent(probe, components.ReflectionProbe, .{ .size = .{ 14, 8, 14, 0 }, .resolution = 16 });
+            stage.arm = probe;
+        }
+    }.make },
+    .{ .name = "the full sky over it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const sky = pair.world.getComponentMut(stage.sun, components.Environment).?;
+            sky.sky = .atmosphere;
+            sky.atmosphere_model = .full;
+            sky.time_of_day = 9;
+        }
+    }.make },
+    .{ .name = "an hour later", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Environment).?.time_of_day = 10;
+        }
+    }.make },
+    .{ .name = "night", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Environment).?.time_of_day = 23;
+        }
+    }.make },
+    .{ .name = "the fog gone, the sky still full", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Environment).?.air = false;
+        }
+    }.make },
+    .{ .name = "the simple sky", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Environment).?.atmosphere_model = .simple;
+        }
+    }.make },
+    .{ .name = "the full sky and the fog at once", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const sky = pair.world.getComponentMut(stage.sun, components.Environment).?;
+            sky.atmosphere_model = .full;
+            sky.time_of_day = 17;
+            sky.air = true;
+        }
+    }.make },
+    .{ .name = "the probe gone", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.destroyEntity(stage.arm);
+        }
+    }.make },
+    .{ .name = "the cloud gone", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.destroyEntity(stage.hand);
+        }
+    }.make },
+    .{ .name = "neither sky nor fog", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.sun, components.Environment);
+        }
+    }.make },
+};
+
+test "kept draws: fog and the full sky come and go, and the picture is the one collected anew" {
+    try expectEach(&air_changes, .here);
+}
+
+test "kept draws: and so they do over draws the GPU lays out" {
+    try expectEach(&air_changes, .gpu);
+}
+
+test "kept draws: and over what others hide" {
+    try expectEach(&air_changes, .hiding);
+}
+
+test "kept draws: a frame that is measured is the same picture, and keeps as much" {
+    for (Way.all) |way| {
+        const pair = try Pair.create(way);
+        defer pair.destroy();
+        const stage = try Stage.build(pair);
+        try pair.world.setComponent(stage.sun, components.Environment, .{ .sky = .atmosphere, .atmosphere_model = .full, .time_of_day = 9, .air = true, .air_density = 0.1 });
+        try pair.settle();
+        const kept = pair.kept();
+        const made = kept.kept.made;
+        const moved = kept.kept.moved;
+        // The other one is not measured, and `frame` holds the two together.
+        for (0..4) |_| {
+            kept.frame_clock.begin(allocator, pair.device.device, pair.device.queue);
+            kept.work = .{ .clock = .{ .real = std.testing.io } };
+            _ = try pair.frame("a measured frame");
+            kept.frame_clock.end();
+            kept.frame_clock.finish();
+            if (kept.frame_clock.timers != null) try expect(kept.work.times.get(.air) > 0);
+            kept.work = .{};
+        }
+        try expectEqual(made, kept.kept.made);
+        try expectEqual(moved, kept.kept.moved);
+        try pair.settle();
+    }
+}
+
 test "kept draws: a shape that morphs out from behind a wall is not hidden by it" {
     const pair = try Pair.create(.hiding);
     defer pair.destroy();

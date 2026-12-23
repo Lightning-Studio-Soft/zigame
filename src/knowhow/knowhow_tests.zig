@@ -184,6 +184,21 @@ test "how_to: a question agents took to the guides has its answer in the first t
     try testing.expectEqual(@as(usize, 0), missed);
 }
 
+test "how_to: a sunset, light shafts and fog in a valley name the air and the full sky" {
+    var found = try Found.init();
+    defer found.deinit();
+    var missed: usize = 0;
+    for ([_][]const u8{ "sunset", "sky at dusk", "god rays", "light shafts", "fog in a valley" }) |ask| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = ask });
+        for ([_][]const u8{ "air that light shines through", "atmosphere_model full" }) |field| {
+            if (std.mem.indexOf(u8, text, field) != null) continue;
+            missed += 1;
+            std.debug.print("\"{s}\" does not name {s}:\n{s}\n", .{ ask, field, text });
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), missed);
+}
+
 test "how_to: answers stay under the ceiling" {
     var found = try Found.init();
     defer found.deinit();

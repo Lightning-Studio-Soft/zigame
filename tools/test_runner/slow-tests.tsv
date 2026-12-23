@@ -182,6 +182,7 @@
 8065506100	editor.scenes_sheet_tests
 8042603600	editor.blender_card_tests
 8000000000	gpu.layer_change_render_tests
+7900000000	gpu.air_render_tests
 7686620600	ops.asset_ops_tests
 7609925600	project.fight_check_tests
 7563641900	editor.lanes_settings_page_tests
@@ -213,6 +214,7 @@
 6120253000	harness.scale_scene_tests
 6065864000	editor.command_enter_tests
 6006367300	editor.perf_overlay_idle_tests
+6000000000	gpu.sky_render_tests
 5967752300	editor.ask_person_card_tests
 5844274400	ops.asset_render_gpu_tests
 5802804700	editor.console_tests
@@ -229,9 +231,9 @@
 5452046300	ops.follow_camera_pull_in_tests
 5417207800	editor.gate20_native_tests
 5400000000	assets.async_render_tests
-5400000000	gpu.render_scale_render_tests
 5400000000	gpu.frame_rate_render_tests
 5400000000	gpu.older_look_render_tests
+5400000000	gpu.render_scale_render_tests
 5351964500	gpu.environment_async_render_tests
 5317568800	editor.transcript_window_tests
 5317546700	editor.selection_sync_tests

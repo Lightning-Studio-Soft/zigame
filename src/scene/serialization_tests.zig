@@ -233,6 +233,7 @@ fn populate(world: *World) !void {
     pines.setMaterial("#2e5a2a");
     pines.setMask("assets/forest.png");
     try world.setComponent(level, components.TerrainScatter, growth);
+    try world.setComponent(level, components.FogVolume, .{ .shape = .sphere, .size = math.vec3(6, 3, 6), .density = 0.4, .color = .{ 0.8, 0.9, 1, 1 }, .softness = 0.25 });
     try world.setComponent(level, components.ReflectionProbe, .{ .size = math.vec3(8, 4, 6), .intensity = 0.7, .resolution = 64, .realtime = true });
     try world.setComponent(level, components.Occluder, .{ .enabled = false });
     try world.setComponent(hero, components.PlayerSlot, .{ .slot = 2 });

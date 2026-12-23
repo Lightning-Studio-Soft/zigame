@@ -446,6 +446,20 @@ pub const LitPipelines = struct {
     }
 };
 
+/// Work recorded after a frame's shadow passes and before its main pass, in
+/// the same submit.
+pub const AfterShadows = struct {
+    context: *anyopaque,
+    record: *const fn (*anyopaque, wgpu.WGPUCommandEncoder, *const ForwardPipeline) void,
+};
+
+/// A sky drawn in place of the plain one: its pipeline, for the frame's own
+/// target format, and its group 1.
+pub const SkyInstead = struct {
+    pipeline: wgpu.WGPURenderPipeline,
+    group: wgpu.WGPUBindGroup,
+};
+
 /// Forward rendering pipeline with instancing, clustered lighting, and multi-shadow.
 pub const ForwardPipeline = struct {
     device: wgpu.WGPUDevice,
@@ -472,6 +486,11 @@ pub const ForwardPipeline = struct {
     /// an `Environment` draws it.
     sky_pipeline: wgpu.WGPURenderPipeline,
     sky_pipeline_hdr: ?wgpu.WGPURenderPipeline = null,
+    /// What this frame puts between its shadow passes and its main pass, and
+    /// the sky it draws in place of the plain one (`gpu/world_air.zig`): set
+    /// before `renderWithSky`, which takes them.
+    after_shadows: ?AfterShadows = null,
+    sky_instead: ?SkyInstead = null,
     /// The outline pass's pipelines (docs/RENDERING.md → "Outlines"),
     /// `[skinned][hdr]`, each built the first frame an outline of that kind is
     /// drawn (`ensureOutlinePipeline`).
@@ -846,7 +865,7 @@ pub const ForwardPipeline = struct {
         const skin_shadow_pipeline = createSkinShadowPipeline(device, shadow_bind_group_layout, joint_bind_group_layout, null, skin_shadow_shader_src);
         const skin_cutout_shadow_pipeline = createSkinShadowPipeline(device, shadow_bind_group_layout, joint_bind_group_layout, material_bind_group_layout, skin_shadow_shader_src);
 
-        const sky_pipeline = createSkyPipeline(device, scene_bind_group_layout, sky_shader_src, surface_format, "fs_sky");
+        const sky_pipeline = createSkyPipeline(device, scene_bind_group_layout, null, sky_shader_src, surface_format, "fs_sky");
 
         var self: ForwardPipeline = .{
             .device = device,
@@ -1068,7 +1087,7 @@ pub const ForwardPipeline = struct {
             }
         }
         if (hdr and self.sky_pipeline_hdr == null) {
-            self.sky_pipeline_hdr = createSkyPipeline(self.device, self.scene_bind_group_layout, sky_shader_src, self.hdr_format, "fs_sky_hdr");
+            self.sky_pipeline_hdr = createSkyPipeline(self.device, self.scene_bind_group_layout, null, sky_shader_src, self.hdr_format, "fs_sky_hdr");
         }
     }
 
@@ -1459,6 +1478,9 @@ pub const ForwardPipeline = struct {
             passes.ofNobody();
         }
 
+        if (self.after_shadows) |step| step.record(step.context, encoder, self);
+        self.after_shadows = null;
+
         // --- Main pass ---
         {
             // `hdr_clear_color` (not `config.clear_color`) for the HDR path —
@@ -1543,6 +1565,13 @@ pub const ForwardPipeline = struct {
         if (bound_scene.* != self.scene_bind_group) {
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.scene_bind_group, 0, null);
             bound_scene.* = self.scene_bind_group;
+        }
+        if (self.sky_instead) |instead| {
+            wgpu.wgpuRenderPassEncoderSetPipeline(pass, instead.pipeline);
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, instead.group, 0, null);
+            wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+            current.* = instead.pipeline;
+            return;
         }
         const sky_pipeline = if (hdr) self.sky_pipeline_hdr.? else self.sky_pipeline;
         wgpu.wgpuRenderPassEncoderSetPipeline(pass, sky_pipeline);
@@ -2002,8 +2031,10 @@ pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @emb
 pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 /// The sky pass.
 const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
+/// The sky behind the air (docs/RENDERING.md → "Air that light shines through").
+pub const sky_air_shader_src = sky_shader_src ++ @embedFile("../shaders/sky_air.wgsl");
 /// The outline pass (docs/RENDERING.md → "Outlines").
-const outline_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/outline.wgsl");
+const outline_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/outline.wgsl");
 /// A validation error scope around a shader build: what `compute.ErrorScope`
 /// does, keeping the first message instead of printing it.
 const ShaderScope = struct {
@@ -2919,20 +2950,22 @@ fn createSkinMainPipeline(
 /// buffers (`vs_sky` makes a full-screen triangle from the vertex index), no
 /// culling, depth compare Always with the write off — it is drawn first and
 /// every mesh lands on top — against the main pass's depth format.
-fn createSkyPipeline(
+pub fn createSkyPipeline(
     device: wgpu.WGPUDevice,
     scene_bgl: wgpu.WGPUBindGroupLayout,
+    /// Group 1, for a sky with pictures of its own.
+    own_bgl: wgpu.WGPUBindGroupLayout,
     shader_src: []const u8,
     color_format: wgpu.WGPUTextureFormat,
     fragment_entry: []const u8,
 ) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "sky_shader", shader_src);
     defer pipeline_share.releaseShaderModule(shader);
-    const bind_group_layouts = [_]wgpu.WGPUBindGroupLayout{scene_bgl};
+    const bind_group_layouts = [_]wgpu.WGPUBindGroupLayout{ scene_bgl, own_bgl };
     const pl_desc = wgpu.WGPUPipelineLayoutDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "sky_pl", .length = 6 },
-        .bindGroupLayoutCount = bind_group_layouts.len,
+        .bindGroupLayoutCount = if (own_bgl == null) 1 else 2,
         .bindGroupLayouts = &bind_group_layouts,
     };
     const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);

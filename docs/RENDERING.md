@@ -2974,6 +2974,99 @@ Measured through the renderer: white cubes at 5, 20 and 60 m in red exponential 
 sprite and a white particle cloud 90 % into blue linear fog both read 124,124,230 — the
 same number, which is the "consistently" in the roadmap.
 
+### The full sky
+
+`atmosphere_model: full` works the `atmosphere` sky out with light that scattered many times
+(after S. Hillaire, *A Scalable and Production Ready Sky and Atmosphere Rendering Technique*,
+2020). `simple` is the default and what a scene had before.
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `atmosphere_model` | `simple` | `full` turns all of this on |
+| `aerial_perspective` | 1 | how strong the haze in front of far things is; 0 none |
+| `sun_size` | 0.53 | degrees across the sun and the moon |
+| `moon_phase` | 0.5 | how much of a day the moon stands behind the sun: 0 new, 0.25 half, 0.5 full, 0.75 half |
+| `moon_intensity` | 1 | the moonlight and the moon's face |
+| `stars` | 1 | how bright the stars are |
+
+The sun's height alone makes the day: dawn, noon, dusk and night follow from `time_of_day` and
+`sun_tilt`. The sun's disc goes dim and red as it sets. The exposure does
+not follow the eye, so a sun just under the horizon is made up to eight times as bright: a dusk
+with colours in it and not a black one. The first directional light is the sun
+while it is up and the moon after, through the same air, so shadows, `air` and the ground agree
+with the sky. Far ground goes blue by the light between it and the camera. Over a `Planet` the
+same sky goes from the ground to space, where the planet has its lit rim.
+
+**How it is drawn.** `environment/sky_model.zig` builds two tables on the processor when the
+air's shape changes: how much light a way through the air lets pass (128 × 32) and what light
+that bounced again adds (32 × 32). Each frame two small compute passes (`shaders/sky_tables.wgsl`)
+fill a picture of the sky around the camera, finer near the horizon (160 × 90), and the haze in
+the view (32 × 32 × 32). They lie under the air's slices in the one atlas that every shader has
+bound, so the sky, the haze and the fog cost one texture between them. What cannot have the
+tables draws the simple sky. A dark sky has fewer than a level of the screen between one pixel
+and the next, so with the full sky or `air` on, half a level of still noise at the last step to
+8 bits keeps bands out of it.
+
+**The light follows it.** The light from all around and the reflections are built from the same
+model when the sun has moved a step, on the worker in a window and at once in a screenshot, and
+each frame scales what is there by how bright the sky is now, so an evening dims without a
+step. A sun that jumps more than two degrees between two frames is waited for, in a window too. A reflection probe that sees the sky is taken again for each degree of sun, one face a
+frame in a window.
+
+### Air that light shines through
+
+`Environment.air` fills the scene with fog that is lit: the sun comes through a church window
+in shafts, a street lamp stands in a cone, a torch lights the haze of a cave. Off is the
+default, and then there is no pass, no pipeline and no texture (`gpu/air_render_tests.zig`).
+
+| Field | What it does |
+| --- | --- |
+| `air_density` | fog per metre at and below `air_height`: 0.02 hides things about 150 m away |
+| `air_height`, `air_height_falloff` | above this height the fog thins, by this much a metre (0: never) |
+| `air_color` | what the fog scatters; white keeps the colour of the light |
+| `air_anisotropy` | how much brighter the fog is when one looks toward the light, 0 even to 0.9 |
+| `air_light`, `air_ambient` | how much of the lights, and of the light from all around, it catches |
+| `air_noise`, `air_noise_size`, `air_wind` | how uneven it is, in lumps this wide, which the wind carries |
+| `air_distance` | how far lights and shadows are worked out in it; past it the same fog goes on, lit by the sky and the first directional light (a second one lights only the fog before it) |
+
+**A `FogVolume`** is a box or a ball of fog of its own: haze under one lamp, mist over a pond.
+Its `Transform` places, turns and scales it; `density` below 0 takes the scene's fog away (the
+clear inside of a house). `softness` is how far in from the edge it fades. The 128 nearest are
+drawn. It needs `air` on; with `air_density` 0 only the volumes hold fog.
+
+**How it is drawn** (`gpu/air.zig`, `shaders/air.wgsl`, `shaders/air_sum.wgsl`). The view is cut
+into cells, thin near the camera and thick far away. Between the shadow passes and the main pass,
+`air_light` works out for every cell how much fog is in it and what light reaches it (the sun
+through its cascades, every clustered light through its shadow map, the sky's ambient), and
+`air_sum` adds the cells up from the camera outward into an atlas: for each slice, the light the
+air sends and the share of what is behind that shows. Every shader that draws into the scene
+looks its own point up there (`air_over` in `environment.wgsl`), so glass, particles, sprites,
+decals, outlines and the sky stand in the same fog as the walls. The atlas takes the place of
+the HDRI background in the scene's group (binding 10), because the lit shader is at WebGPU's 16
+textures; the sky pass finds the panorama in a group of its own meanwhile.
+
+**Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
+they are, and its own as if it went on like the one before: what lights that slice may stand
+behind the surface. Of the first slice only the nearest part is looked at. A long wall seen at
+a flat angle still shares cells with what is outside, a line of a few pixels at its far end.
+
+**Steady without trails.** Each frame looks at two other points of every cell, each cell in an
+order of its own, and keeps what the frames before found at the same place in the world: the
+last ten or so while the camera moves, up to 48 the longer it rests. That is held to what the
+cells around it, and those in front, say now: a lamp that goes out leaves nothing behind. The
+history belongs to a view the host names (`WorldRenderer.air_view`; three are kept), never to
+the texture it is drawn into, which a window's swapchain changes every frame. A screenshot has a
+place of its own, with no history (it never reads one), and so have the captures of reflection
+probes, so neither changes anything in the window. A scene that turns `air` or its full sky off gives what it held for them back in the next
+frame, of every view. After a cut (another world, a camera that jumps, a clock that runs back) and in a
+picture taken by itself, a cell takes several samples at once instead.
+
+**`rendering.air_quality`** in `project.json` (`zigame rendering <dir> set
+'{"air_quality":"high"}'`): `low` 80 × 45 cells in 32 slices, `medium` 128 × 72 in 48, `high`
+160 × 90 in 64, `auto` (the default) high on a graphics card of its own and low on one inside
+the processor and in the browser. When the card refuses a texture the air turns itself off with
+one line in the log, and the scene draws without it.
+
 ### Shadow quality
 
 `shadow_quality` is the sun's map and filter: `low` a 1024² map read with **one**
@@ -3032,8 +3125,8 @@ placed by the hour.
   rebuilt as the sun moves by a noticeable step, not every frame. The night keeps a starlight
   floor (0.0015, 0.002, 0.005) so nothing is pitch black.
 - **Where it runs**: `Frame.of` on the CPU at the top of every render (the camera over the
-  planet, the sun), `uniforms.packAtmosphere` into four more `vec4`s of `EnvUniforms` (now
-  400 bytes; sky kind 3), and `environment.wgsl`'s `atmosphere_radiance`, the CPU's
+  planet, the sun), `uniforms.packAtmosphere` into four more `vec4`s of `EnvUniforms` (sky
+  kind 3), and `environment.wgsl`'s `atmosphere_radiance`, the CPU's
   `Frame.radiance` line for line. Every other sky packs the same bytes as before and never
   reaches the new branch.
 
@@ -3049,10 +3142,9 @@ failed.
 A glossy surface mirrors the sky, or the probe holding it ("Reflection probes", next), and
 what is on screen where the camera asks for it ("Screen-space reflections"). With neither, a
 metal crate indoors mirrors the sky: the sky's reflection is not occluded by what stands
-between (no specular occlusion; `ssao` darkens it along with every other light). Only the atmosphere sky has a sun disc; no sky has clouds, weather
-or aerial perspective on the ground itself (fog is the stand-in), and the atmosphere is
-single scattering only (no multiple-scattering term: the twilight after sunset is darker
-than earth's). HDRIs are Radiance `.hdr` only (no `.exr`); one is a
+between (no specular occlusion; `ssao` darkens it along with every other light). Only the atmosphere sky has a sun disc; no sky has clouds or weather,
+only the full sky hazes the ground itself, and the atmosphere is
+single scattering only in the `simple` model. HDRIs are Radiance `.hdr` only (no `.exr`); one is a
 first-class asset — kind `hdri`, `assets/skies/` — and dropping it on the picture (or
 `zigame asset <dir> add sky.hdr --at 0,0,0`, `import_asset` with `at`) makes it the
 scene's sky in one checkpoint (docs/ASSETS.md). `tools/zig build fixtures -- <dir>`
@@ -3815,7 +3907,8 @@ reflections, SSAO, depth of field, the edges, the painterly pass and the god ray
 motion blur (with `spatial` at the drawn size), small particles (below), bloom, exposure and the
 grade, FXAA, vignette, grain, the pixel and CRT stages, the HUD, a game's screens and text, debug
 lines and the editor's gizmos and outlines. `taa` does nothing under `temporal`, which takes its
-place. Shadow maps and a reflection probe's capture have sizes of their own and ignore it. A
+place. The air's grid goes by the screen's size too. Shadow maps and a reflection probe's capture have
+sizes of their own and ignore it. A
 screenshot, `probe_pixels` and a replay filmed draw the project's scale like any other frame and
 answer in the size they were asked; a photo (`capture`) has every pixel.
 
@@ -4470,7 +4563,8 @@ file, nothing of the game and no digest.
 Then its draw lists are drawn once more, through the frame's own vertex stages, into a picture of
 numbers (`rgba16float`, with a depth buffer of its own), and `frame_view_colors.wgsl` puts a colour in
 the place of each number. So a view is of what the frame drew: what was culled is not in it, and a crowd
-is what its passes on the graphics card left. `debug_draw/views.zig` has every name, colour and word.
+is what its passes on the graphics card left. The light in the air, the fog and the sky are in no view, so
+thick fog hides nothing in one. `debug_draw/views.zig` has every name, colour and word.
 It has the window's size at any `scale` ("Render scale"), and none of the shift by a part of a pixel that
 tells the frames of a rebuilt picture (or TAA's) apart: in the editor a view of a still scene stands still.
 ⚠ A new vertex stage in the frame needs its line in `frame_views.Stage`, or what it draws is missing

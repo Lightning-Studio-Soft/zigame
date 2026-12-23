@@ -22,6 +22,7 @@ const environment_maps_mod = @import("environment_maps.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
 const passes = @import("passes.zig");
 const gpu_errors = @import("gpu_errors.zig");
+const sky_model = @import("../environment/sky_model.zig");
 const culling = @import("culling.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
@@ -118,7 +119,10 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
     // The panorama is laid out in the sky's frame: the scene HDRI's yaw.
     var yaw_cos: f32 = 1;
     var yaw_sin: f32 = 0;
+    // Under the full sky a probe is taken again each degree the sun moves.
+    var sky_step: u32 = 0;
     if (components.environment_mod.active(world)) |environment| {
+        if (environment.sky == .atmosphere and environment.atmosphere_model == .full) sky_step = sky_model.probeStep(environment);
         const sh: [9][3]f32 = @splat(.{ 0, 0, 0 });
         const packed_env = env_uniforms.pack(environment, &sh, environment_maps_mod.max_lod, self.environment_maps.hdri_ready);
         yaw_cos = packed_env.rotation[0];
@@ -140,17 +144,32 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
         capture.inverse_box = zm.inverse(box);
         capture.volume = @abs(zm.determinant(box)[0]);
         capture.intensity = std.math.clamp(finite(probe.intensity, 1), 0, 100);
-        var key: [17]u32 = undefined;
+        var key: [18]u32 = undefined;
         for (0..4) |row| {
             const lanes: [4]f32 = model[row];
             for (0..4) |column| key[row * 4 + column] = @bitCast(lanes[column]);
         }
         key[16] = @bitCast(yaw_cos);
+        key[17] = sky_step;
         const stale = if (capture.captured_key) |last| !std.mem.eql(u32, &last, &key) else true;
-        if (!stale and !probe.realtime) continue;
+        if (!stale and !probe.realtime) {
+            // The sun came back while a capture was on its way: its faces are
+            // of another moment, and the next capture begins with its first.
+            capture.next_face = 0;
+            continue;
+        }
         const eye = math.vec3(model[3][0], model[3][1], model[3][2]);
         const lost = gpu_errors.droppedSubmits();
-        for (reflection_probes.faces, capture.face_views) |face, view| {
+        // A sky that moved on is no reason to wait for: a window takes one
+        // face a frame, and shows the old capture until the last is there.
+        // Not when the sun jumped: that light is of another time of day.
+        const only_sky = if (capture.captured_key) |last| std.mem.eql(u32, last[0..17], key[0..17]) else false;
+        const one_face = only_sky and !self.sun_jumped and !probe.realtime and !self.readback and self.assets.loading == .background;
+        const first = if (one_face) capture.next_face else 0;
+        const last_face = if (one_face) first else reflection_probes.faces.len - 1;
+        if (first == 0) capture.coming_key = key;
+        for (first..last_face + 1) |index| {
+            const face = reflection_probes.faces[index];
             const face_camera = EntityCamera{
                 .pos = eye,
                 .forward = math.vec3(face.forward[0], face.forward[1], face.forward[2]),
@@ -159,7 +178,7 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
                 .near = 0.05,
                 .far = 1000,
             };
-            const face_target = ColorTarget{ .texture = capture.cube, .view = view, .width = resolution, .height = resolution };
+            const face_target = ColorTarget{ .texture = capture.cube, .view = capture.face_views[index], .width = resolution, .height = resolution };
             self.capturing = true;
             defer self.capturing = false;
             self.renderWithSettings(world, face_camera.camera(), &face_target, time, settings) catch |err| {
@@ -167,9 +186,16 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
                 break;
             };
         } else {
+            // A face on its own that an error dropped: the six begin again.
+            if (last_face == first and gpu_errors.droppedSubmits() != lost) {
+                capture.next_face = 0;
+                continue;
+            }
+            capture.next_face = (last_face + 1) % reflection_probes.faces.len;
+            if (capture.next_face != 0) continue;
             self.probe_prefilter.run(capture, yaw_cos, yaw_sin);
             // Not when a GPU error dropped one of its pictures: it is taken again.
-            if (gpu_errors.droppedSubmits() == lost) capture.captured_key = key;
+            if (gpu_errors.droppedSubmits() == lost) capture.captured_key = capture.coming_key;
             capture.captures +|= 1;
             self.probe_captures_total +|= 1;
         }
@@ -357,7 +383,12 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                 // shines from where `time_of_day` puts the sun, in the
                 // colour the air lets through to the camera.
                 if (!sun_found) {
-                    if (self.atmosphere_frame) |*frame| {
+                    if (self.full_sky) |*sky| {
+                        // Once the sun has set it is the moon.
+                        const lamp = sky.directLight();
+                        sun.direction = math.vec3(-lamp.toward[0], -lamp.toward[1], -lamp.toward[2]);
+                        sun.color = math.vec3(color[0] * lamp.light[0], color[1] * lamp.light[1], color[2] * lamp.light[2]);
+                    } else if (self.atmosphere_frame) |*frame| {
                         const through = frame.sunlight();
                         sun.direction = math.vec3(-frame.sun[0], -frame.sun[1], -frame.sun[2]);
                         sun.color = math.vec3(color[0] * through[0], color[1] * through[1], color[2] * through[2]);

@@ -82,6 +82,7 @@ pub const sprite_lighting_mod = @import("sprite_lighting.zig");
 pub const terrain_mod = @import("terrain.zig");
 pub const water_mod = @import("water.zig");
 pub const reflection_probe_mod = @import("reflection_probe.zig");
+pub const fog_volume_mod = @import("fog_volume.zig");
 pub const occluder_mod = @import("occluder.zig");
 pub const planet_mod = @import("planet.zig");
 pub const terrain_volume_mod = @import("terrain_volume.zig");
@@ -254,6 +255,7 @@ pub const Terrain = terrain_mod.Terrain;
 pub const Water = water_mod.Water;
 /// A local reflection captured at the entity (docs/RENDERING.md -> "Reflection probes").
 pub const ReflectionProbe = reflection_probe_mod.ReflectionProbe;
+pub const FogVolume = fog_volume_mod.FogVolume;
 /// A wall or floor that hides what is behind it from the draw lists (docs/RENDERING.md -> "Occlusion culling").
 pub const Occluder = occluder_mod.Occluder;
 /// A round world from a seed, streamed in chunks (docs/PROCGEN.md).
@@ -405,6 +407,7 @@ pub const sprite_lighting_meta = sprite_lighting_mod.meta;
 pub const terrain_meta = terrain_mod.meta;
 pub const water_meta = water_mod.meta;
 pub const reflection_probe_meta = reflection_probe_mod.meta;
+pub const fog_volume_meta = fog_volume_mod.meta;
 pub const occluder_meta = occluder_mod.meta;
 pub const planet_meta = planet_mod.meta;
 pub const terrain_volume_meta = terrain_volume_mod.meta;
@@ -545,6 +548,7 @@ pub const builtin_metas = [_]ComponentMeta{
     limb_ik_meta,
     input_context_meta,
     settings_page_meta,
+    fog_volume_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -635,6 +639,7 @@ test {
     _ = @import("crowd_waves.zig");
     _ = @import("replicated.zig");
     _ = @import("replicated_tests.zig");
+    _ = @import("fog_volume_tests.zig");
     _ = @import("levels.zig");
     _ = @import("level_select.zig");
     _ = @import("setting.zig");

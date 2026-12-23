@@ -170,6 +170,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if (fog > 0.0) {
         rgb = mix(rgb, aces_filmic(env.fog_color.rgb), fog);
     }
+    rgb = air_over_shown(rgb, in.world_position);
     return vec4<f32>(pow(saturate(rgb), vec3<f32>(1.0 / 2.2)), rgba.a);
 }
 
@@ -179,7 +180,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 fn fs_additive(in: VertexOut) -> @location(0) vec4<f32> {
     let sampled = textureSampleBias(particle_texture, particle_sampler, in.uv, scene.mip_bias);
     let rgba = in.color * sampled;
-    let fade = 1.0 - fog_factor(in.world_position);
+    let fade = (1.0 - fog_factor(in.world_position)) * air_through(in.world_position);
     return vec4<f32>(pow(saturate(rgba.rgb), vec3<f32>(1.0 / 2.2)), rgba.a * fade);
 }
 
@@ -187,7 +188,7 @@ fn fs_additive(in: VertexOut) -> @location(0) vec4<f32> {
 fn fs_additive_hdr(in: VertexOut) -> @location(0) vec4<f32> {
     let sampled = textureSampleBias(particle_texture, particle_sampler, in.uv, scene.mip_bias);
     let rgba = in.color * sampled;
-    let fade = 1.0 - fog_factor(in.world_position);
+    let fade = (1.0 - fog_factor(in.world_position)) * air_through(in.world_position);
     return vec4<f32>(rgba.rgb, rgba.a * fade);
 }
 
@@ -201,8 +202,9 @@ fn fs_main_hdr(in: VertexOut) -> @location(0) vec4<f32> {
     let sampled = textureSampleBias(particle_texture, particle_sampler, in.uv, scene.mip_bias);
     let rgba = in.color * sampled;
     let fog = fog_factor(in.world_position);
+    var rgb = rgba.rgb;
     if (fog > 0.0) {
-        return vec4<f32>(mix(rgba.rgb, env.fog_color.rgb, fog), rgba.a);
+        rgb = mix(rgb, env.fog_color.rgb, fog);
     }
-    return rgba;
+    return vec4<f32>(air_over(rgb, in.world_position), rgba.a);
 }
