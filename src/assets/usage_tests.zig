@@ -339,13 +339,30 @@ test "a file that only a scene of more than eight megabytes names is used" {
     try std.testing.expectEqual(0, uses[1].times);
 }
 
+test "a Blender file is kept: a model may be made from it, and nothing says so" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var host = try Sandbox.init();
+    defer host.deinit();
+    const paths = [_][]const u8{ "assets/models/hero.blend", "assets/Tree.BLEND", "assets/models/hero.blend1", "assets/models/blend.png" };
+    for (paths) |path| try host.project.writeFile(path, "x");
+    const uses = try usage.usesOf(arena, &host.project, &paths);
+    for (uses[0..2]) |use| {
+        try std.testing.expectEqual(1, use.times);
+        try std.testing.expectEqualStrings("is a Blender file, which a model can be made from", try use.says(arena));
+    }
+    // Blender's own copy of the one before, and a picture.
+    for (uses[2..]) |use| try std.testing.expectEqual(0, use.times);
+}
+
 test "a licence is kept as long as a file is there that it can be about" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var host = try Sandbox.init();
     defer host.deinit();
-    const licences = [_][]const u8{ "assets/fonts/Monoton/OFL.txt", "assets/kit/License.txt", "assets/kit/LICENSE-CC0.md", "assets/voice/COPYING" };
+    const licences = [_][]const u8{ "assets/fonts/Monoton/OFL.txt", "assets/kit/License.txt", "assets/kit/README.md", "assets/voice/COPYING" };
     for (licences) |licence| try host.project.writeFile(licence, "x");
     // Alone, with another of its kind, or as a word in a name.
     for (try usage.usesOf(arena, &host.project, &licences)) |use| try std.testing.expectEqual(0, use.times);
@@ -355,10 +372,10 @@ test "a licence is kept as long as a file is there that it can be about" {
     try host.project.writeFile("assets/voice/licensed.wav", "x");
     try host.project.writeFile("assets/voice/notice.wav", "x");
     const uses = try usage.usesOf(arena, &host.project, &(licences ++ .{ "assets/kit/a.png", "assets/voice/notice.wav" }));
-    try std.testing.expectEqualStrings("goes with assets/fonts/Monoton/Monoton-Regular.ttf, as its licence", try uses[0].says(arena));
-    try std.testing.expectEqualStrings("goes with assets/kit/a.png, as its licence", try uses[1].says(arena));
-    try std.testing.expectEqualStrings("goes with assets/kit/a.png, as its licence", try uses[2].says(arena));
-    try std.testing.expectEqualStrings("goes with assets/voice/licensed.wav, as its licence", try uses[3].says(arena));
+    try std.testing.expectEqualStrings("goes with assets/fonts/Monoton/Monoton-Regular.ttf", try uses[0].says(arena));
+    try std.testing.expectEqualStrings("goes with assets/kit/a.png", try uses[1].says(arena));
+    try std.testing.expectEqualStrings("goes with assets/kit/a.png", try uses[2].says(arena));
+    try std.testing.expectEqualStrings("goes with assets/voice/licensed.wav", try uses[3].says(arena));
     for (uses[0..4]) |*use| try std.testing.expect(use.times == 1 and !use.mayBe());
     for (uses[4..]) |use| try std.testing.expectEqual(0, use.times);
 }

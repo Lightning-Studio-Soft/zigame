@@ -80,13 +80,15 @@ pub const Use = struct {
         mentioned,
         /// That file could not be read, and may name it.
         unread,
-        /// It is a licence, and that file is there with it.
+        /// It is a licence or a note, and that file is there with it.
         beside,
+        /// It is what a model is made from, and no file says so.
+        source,
     };
 
     pub fn mayBe(self: *const Use) bool {
         return switch (self.how) {
-            .nobody, .named, .beside => false,
+            .nobody, .named, .beside, .source => false,
             .fits, .mentioned, .unread => true,
         };
     }
@@ -104,7 +106,8 @@ pub const Use = struct {
             .fits => print(arena, "may be used: {f} puts a name together that fits it", .{self.place}),
             .mentioned => print(arena, "may be used: {f} has its name", .{self.place}),
             .unread => print(arena, "may be used: {f} could not be read", .{self.place}),
-            .beside => print(arena, "goes with {f}, as its licence", .{self.place}),
+            .beside => print(arena, "goes with {f}", .{self.place}),
+            .source => "is a Blender file, which a model can be made from",
         };
     }
 };
@@ -135,7 +138,9 @@ pub fn usesOf(arena: Allocator, project: *const project_mod.Project, paths: []co
         };
     }
     for (paths, uses) |path, *use| {
-        if (use.times != 0 or !isLicence(path)) continue;
+        if (use.times != 0) continue;
+        if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".blend")) use.* = .{ .times = 1, .how = .source };
+        if (!isLicence(path)) continue;
         const beside = try fileBeside(arena, project, path) orelse continue;
         use.* = .{ .times = 1, .how = .beside, .place = .{ .file = beside } };
     }
@@ -153,6 +158,7 @@ fn isLicence(path: []const u8) bool {
         for ([_][]const u8{
             "license", "licence", "licenses", "licences", "ofl",         "ufl",
             "copying", "notice",  "notices",  "credits",  "attribution", "copyright",
+            "readme",
         }) |known| if (std.ascii.eqlIgnoreCase(word, known)) return true;
     }
     return false;

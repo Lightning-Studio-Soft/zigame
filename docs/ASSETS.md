@@ -1203,8 +1203,9 @@ file with `_n.png` in its name.
 (`project/mentions.zig`): the keys of a table, `data/*.csv`, a list in a text file, a name in
 other capitals (the same file, on a disk that ignores them). A file whose whole name stands
 there is used, unless another folder is written before it. So is all that is left when a file
-or folder of the project cannot be read, and a licence as long as a file is there that it can
-be about, in its folder or below.
+or folder of the project cannot be read. A licence or a README is kept as long as a file is
+there that it can be about, in its folder or below, and a `.blend` always: no model says which
+one it was made from.
 
 **A model's own files count too**: every `.gltf` and `.glb`
 under `assets/` is read for the buffers and images it names (a GLB's JSON chunk
