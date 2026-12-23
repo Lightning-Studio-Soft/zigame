@@ -34,6 +34,7 @@ const Label = struct {
     outline_color: [4]f32,
     shadow: f32,
     shadow_color: [4]f32,
+    keep_inside: bool,
 };
 
 /// One widget, in the target's physical pixels (`ui_layout.Node`, minus the
@@ -226,6 +227,7 @@ pub fn write(
         .outline_color = lanes(item.outline_color),
         .shadow = finite(item.shadow),
         .shadow_color = lanes(item.shadow_color),
+        .keep_inside = item.keep_inside,
     };
     const widgets = try scratch.alloc(Widget, nodes.items.len);
     defer scratch.free(widgets);

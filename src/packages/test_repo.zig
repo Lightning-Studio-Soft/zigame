@@ -6,6 +6,7 @@
 //! The two empty repositories are made once per test binary and laid down
 //! again for every later test (`util/repo_template.zig`).
 const std = @import("std");
+const child_run = @import("../util/child_run.zig");
 const repo_template = @import("../util/repo_template.zig");
 
 const Allocator = std.mem.Allocator;
@@ -109,7 +110,7 @@ pub const Repo = struct {
             "-c",  "core.autocrlf=false", "-c",                    "init.defaultBranch=main",
         });
         try argv.appendSlice(self.allocator, args);
-        const result = try std.process.run(self.allocator, self.io, .{ .argv = argv.items, .cwd = .{ .path = cwd } });
+        const result = try child_run.runUnheld(self.allocator, self.io, .{ .argv = argv.items, .cwd = .{ .path = cwd } });
         defer self.allocator.free(result.stderr);
         if (!result.term.success()) {
             std.debug.print("test git {s} failed: {s}\n", .{ args[0], result.stderr });

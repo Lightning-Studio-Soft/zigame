@@ -6,16 +6,16 @@
 #
 # params:
 #   name: string = "Bush" -- the object's name in the file
-#   radius: number = 0.6 -- the half-width (m)
-#   height: number -- the bush's height (m); default 1.15 times the radius
-#   puffs: integer = 6 -- leaf puffs in the cushion
+#   radius: number(>0) = 0.6 -- the half-width (m)
+#   height: number(>0) -- the bush's height (m); default 1.15 times the radius
+#   puffs: integer(0..200) = 6 -- leaf puffs in the cushion
 #   seed: integer = 4 -- another seed, another bush
-#   berries: integer = 7 -- berries on the surface (0 for a plain bush)
-#   berry_size: number -- a berry's radius (m); default 8.5 % of the radius
-#   palette: object{leaves, leaves_light, leaves_dark, berry} = {"leaves": "#4f9e4a", "leaves_light": "#84cc62", "leaves_dark": "#2f6b40", "berry": "#e0455a"} -- colours
+#   berries: integer(0..1000) = 7 -- berries on the surface (0 for a plain bush)
+#   berry_size: number(>0) -- a berry's radius (m); default 8.5 % of the radius
+#   palette: object{leaves, leaves_light, leaves_dark, berry} of colour = {"leaves": "#4f9e4a", "leaves_light": "#84cc62", "leaves_dark": "#2f6b40", "berry": "#e0455a"} -- colours
 #       (#rrggbb) laid over these, region by region
-#   triangle_budget: integer = 3000 -- the most triangles to keep
-#   voxel: number -- the remesh voxel size (m); default 1/28 of the radius
+#   triangle_budget: integer(0..) = 3000 -- the most triangles to keep; 0 keeps every one
+#   voxel: number(>0) -- the remesh voxel size (m); default 1/28 of the radius
 #
 import math
 
@@ -57,7 +57,7 @@ parts.append(lib.Ellipsoid("crown", (rng.uniform(-0.1, 0.1) * radius, rng.unifor
 ground = lib.Cut("base", (0.0, 0.0, height * 0.3), (radius * 0.85, radius * 0.8, height * 0.32), [((0.0, 0.0, -1.0), height * 0.3)], bevel=voxel * 2.0)
 parts.append(ground)
 parts = [lib.Noisy(part, radius * 0.012, radius * 0.4, 2, seed) for part in parts]
-body, field = lib.fuse(name, parts, voxel, budget=int(budget * 0.62), symmetric=False, blend=voxel * 2.0,
+body, field = lib.fuse(name, parts, voxel, budget=lib.share_of(budget, 0.62), symmetric=False, blend=voxel * 2.0,
                        reach=radius * 0.03 + voxel * 3.0)
 regions = lib.Regions(parts, surface=field)
 rules = [

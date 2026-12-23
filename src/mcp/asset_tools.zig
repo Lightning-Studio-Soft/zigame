@@ -234,6 +234,16 @@ pub fn makeMusic(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeMadeAudio(ctx, out, &result, .music);
 }
 
+/// `remove_file`: one file nothing uses, out of the project.
+pub fn removeFile(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    var removed = ctx.ops.removeFile(ctx.arena, .{ .path = try args.requiredString("path") }) catch |err| return writeOpsError(out, err);
+    defer removed.deinit();
+    var text: std.Io.Writer.Allocating = .init(ctx.arena);
+    removed.say(&text.writer) catch return error.OutOfMemory;
+    if (removed.refused.len > 0) return tool_args.writeErrorText(out, text.written());
+    try tool_args.writeTextResult(out, text.written());
+}
+
 fn optionalSeed(args: Args) CallError!?u32 {
     if (args.get("seed") == null) return null;
     return try args.optionalU32("seed", 0);

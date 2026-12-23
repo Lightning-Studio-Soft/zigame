@@ -30,12 +30,17 @@
 # when kept).
 #
 # params:
-#   view: object{distance, fov, height} = {"distance": 2.0, "fov": 60, "height": 1080} -- the closest the
-#       camera comes (m), its vertical field of view (degrees) and the picture's height (pixels)
-#   levels: array = [2, 8] -- LOD1 and LOD2: how far each may move from the detailed surface (pixels at the view)
-#   tolerance: number = 1 -- the change a player may see as a level swaps in (pixels); sets the distances
-#   camera: object{fov, height} -- the game's camera for the distances; default the view's fov and height
-#   objects: array -- the meshes to reduce; empty takes every shown mesh
+#   view: object -- the closest look at it
+#   view.distance: number(>0) = 2.0 -- how close the camera comes (m)
+#   view.fov: number(>0..<180) = 60 -- its vertical field of view (degrees)
+#   view.height: number(>0) = 1080 -- the picture's height (pixels)
+#   levels: array of number(>0) = [2, 8] -- LOD1 and LOD2: one or two, the second larger: how far each may move from
+#       the detailed surface (pixels at the view)
+#   tolerance: number(>0) = 1 -- the change a player may see as a level swaps in (pixels); sets the distances
+#   camera: object -- the game's camera, for the distances
+#   camera.fov: number(>0..<180) -- its vertical field of view (degrees); default the view's
+#   camera.height: number(>0) -- the picture's height (pixels); default the view's
+#   objects: array of string -- the meshes to reduce; empty takes every shown mesh
 #   to: string -- the .glb path; default assets/models/<file name>_lods.glb
 #
 import math
@@ -63,9 +68,9 @@ def number(value, name, low=0.0, high=None):
     try:
         value = float(value)
     except (TypeError, ValueError):
-        raise ValueError("lods: %s must be a number" % name)
+        raise lib.Refused("lods: %s must be a number" % name)
     if not value > low or (high is not None and not value < high):
-        raise ValueError("lods: %s must be above %g%s" % (name, low, "" if high is None else " and below %g" % high))
+        raise lib.Refused("lods: %s must be above %g%s" % (name, low, "" if high is None else " and below %g" % high))
     return value
 
 
@@ -75,9 +80,9 @@ view_fov = number(view.get("fov", 60.0), "view.fov", 0.0, 180.0)
 view_height = number(view.get("height", 1080), "view.height")
 level_pixels = [number(value, "levels[%d]" % index) for index, value in enumerate(p.get("levels", [2.0, 8.0]))]
 if not 1 <= len(level_pixels) <= 2:
-    raise ValueError("lods: give one or two levels (a Lod swaps in two)")
+    raise lib.Refused("lods: give one or two levels (a Lod swaps in two)")
 if any(later <= earlier for earlier, later in zip(level_pixels, level_pixels[1:])):
-    raise ValueError("lods: the levels must grow (LOD2 may move further than LOD1)")
+    raise lib.Refused("lods: the levels must grow (LOD2 may move further than LOD1)")
 tolerance = number(p.get("tolerance", 1.0), "tolerance")
 camera = p.get("camera") or {}
 camera_fov = number(camera.get("fov", view_fov), "camera.fov", 0.0, 180.0)
@@ -85,7 +90,7 @@ camera_height = number(camera.get("height", view_height), "camera.height")
 stem = os.path.splitext(os.path.basename(zigame.file or "model.blend"))[0]
 to = (p.get("to") or "assets/models/%s_lods.glb" % stem).replace("\\", "/")
 if not to.startswith("assets/") or not to.lower().endswith(".glb") or ".." in to.split("/"):
-    raise ValueError("lods: `to` must be a .glb under assets/ (the name a Lod reads), not %r" % to)
+    raise lib.Refused("lods: `to` must be a .glb under assets/ (the name a Lod reads), not %r" % to)
 
 
 def metres_per_pixel(distance, fov, height):
@@ -496,17 +501,14 @@ names = p.get("objects") or []
 if names:
     parts = []
     for name in names:
-        obj = bpy.data.objects.get(name)
-        if obj is None or obj.type != "MESH":
-            raise ValueError("lods: no mesh object named %r" % name)
-        parts.append(obj)
+        parts.append(lib.named_object(name, "MESH", "mesh"))
 else:
     parts = [obj for obj in scene.objects if obj.type == "MESH" and not obj.hide_render and obj.visible_get()]
 if not parts:
-    raise ValueError("lods: the file has no shown mesh")
+    raise lib.Refused("lods: the file has no shown mesh")
 for obj in parts:
     if rigged(obj):
-        raise ValueError("lods: %s is rigged; levels for a skinned mesh are not made yet" % obj.name)
+        raise lib.Refused("lods: %s is rigged; levels for a skinned mesh are not made yet" % obj.name)
 
 # Everything made here is temporary and goes before the answer: the file
 # keeps only what it had.

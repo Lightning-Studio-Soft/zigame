@@ -100,6 +100,9 @@ pub const Command = enum {
     /// `zigame texture <dir> <shape> [size]` — a small PNG drawn by the engine,
     /// credited as made (the `make_texture` op, docs/ASSETS.md → "Made assets").
     texture,
+    /// `zigame remove-file <dir> <path>` — one file nothing uses, out of the
+    /// project (the `remove_file` op, docs/PROJECT_FORMAT.md → "Removing a file").
+    remove_file,
     /// `zigame screen <dir> ls|layout` — the game's screens: what it has, and
     /// one of them measured for a window size (docs/UI.md).
     screen,
@@ -615,6 +618,8 @@ pub const Invocation = struct {
     stage: ?[]const u8 = null,
     /// `blender run --params <json-object>`: the script's `zigame.params`.
     params: ?[]const u8 = null,
+    /// `blender stage --spawn <json>`: where the stage's model stands in the scene.
+    spawn: ?[]const u8 = null,
     /// `blender run --file art/<name>.blend`: the file the script runs against.
     file: ?[]const u8 = null,
     /// `blender render --views front,three_quarter,turntable`.
@@ -2022,8 +2027,8 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = 2;
             try checkArity(found.len - 2, .{ .min = 1, .max = 2 });
         },
-        // `zigame vat <dir> <model> [--clips A,B] [--fps N]`.
-        .vat => {
+        // `zigame vat <dir> <model> [--clips A,B] [--fps N]`, `zigame remove-file <dir> <path>`.
+        .vat, .remove_file => {
             if (found.len < 3) return error.MissingArgument;
             invocation.dir = found[1];
             invocation.rest_start = 2;
@@ -2291,6 +2296,8 @@ pub fn commandFromName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "agent_model")) return null;
     if (std.mem.eql(u8, name, "how-to")) return .how_to;
     if (std.mem.eql(u8, name, "how_to")) return null;
+    if (std.mem.eql(u8, name, "remove-file")) return .remove_file;
+    if (std.mem.eql(u8, name, "remove_file")) return null;
     if (std.mem.eql(u8, name, "agent_files")) return null;
     if (std.mem.eql(u8, name, "play_look")) return null;
     // `zigame serve <dir>` is `zigame net serve <dir>`.
@@ -2473,6 +2480,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.stage = value;
     } else if (std.mem.eql(u8, key, "params")) {
         invocation.params = value;
+    } else if (std.mem.eql(u8, key, "spawn")) {
+        invocation.spawn = value;
     } else if (std.mem.eql(u8, key, "file")) {
         if (value.len == 0) return error.InvalidOptionValue;
         invocation.file = value;
@@ -2738,7 +2747,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame blender <dir> status [--json]", .tool = "blender_status" },
     .{ .syntax = "zigame blender <dir> setup [--force] [--json]", .text = "Set up Blender for you (D36): find one on this machine (PATH, Program Files, Steam, zigame's own tools folder), or download the pinned LTS from blender.org, check its SHA-256 against the one blender.org publishes and this engine pins, unpack it into zigame's per-user tools folder (never onto PATH, no administrator rights), then write and enable zigame's add-on in Blender's user scripts. --force installs even when one is found. The person's command: there is no MCP tool for it, and the chat's /blender card is the same thing." },
     .{ .syntax = "zigame blender <dir> run [script.py] --file art/<name>.blend [--stage <name>] [--params <json-object>] [--background] [--json]", .tool = "blender_run" },
-    .{ .syntax = "zigame blender <dir> stage <stage> art/<name>.blend [--params <json-object>] [--json]", .tool = "blender_stage" },
+    .{ .syntax = "zigame blender <dir> stage <stage> art/<name>.blend [--params <json-object>] [--spawn <json>] [--json]", .tool = "blender_stage" },
     .{ .syntax = "zigame blender <dir> stages [stage] [--json]", .tool = "blender_stages" },
     .{ .syntax = "zigame blender <dir> render art/<name>.blend [--views front,three_quarter,turntable] [--size WxH] [--object <name>] [--json]", .tool = "blender_render" },
     .{ .syntax = "zigame blender <dir> export art/<name>.blend [--to assets/<path>.glb] [--object <name>] [--json]", .tool = "blender_export" },
@@ -2821,7 +2830,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame asset <dir> credit <path> [--license L] [--author A] [--source S] [--title T] [--attribution TEXT] | --remove | --refresh", .tool = "credit_asset" },
     .{ .syntax = "zigame asset <dir> ls [--json]", .tool = "list_assets" },
     .{ .syntax = "zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--frames N] [--size WxH] [--out .zigame/<folder>] [--json]", .tool = "render_asset" },
-    .{ .syntax = "zigame asset <dir> rm <path> [--force]", .text = "Delete a file from assets/ (and its .import.json sidecar). Refuses while any scene, material file or script names it — --force deletes it anyway. There is no MCP tool for this: throwing away a person's file is theirs to decide, and `list_assets` already tells the agent what is unused." },
+    .{ .syntax = "zigame remove-file <dir> <path> [--json]", .tool = "remove_file" },
+    .{ .syntax = "zigame asset <dir> rm <path> [--force]", .text = "Delete a file from assets/ (and its .import.json sidecar). Refuses while any scene, material file or script names it — --force deletes it anyway. That is the person's alone: the agent's `remove_file` takes only what nothing uses, and Undo brings it back." },
     .{ .syntax = "zigame prefab <dir> ls [--json]", .tool = "list_prefabs" },
     .{ .syntax = "zigame prefab <dir> make <id> [--out prefabs/<name>.json]", .tool = "make_prefab" },
     .{ .syntax = "zigame prefab <dir> instantiate <prefabs/x.json> [--at x,y,z] [--standing] [--parent <id>] [--name N]", .tool = "instantiate" },

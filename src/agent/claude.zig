@@ -20,6 +20,7 @@
 //! in `takeAnswer` until the frame loop answers with `answerPermission` /
 //! `answerQuestion`. `PendingAnswers` is that hand-off.
 const std = @import("std");
+const child_run = @import("../util/child_run.zig");
 const program_path = @import("../util/program_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const builtin = @import("builtin");
@@ -931,7 +932,7 @@ pub const ClaudeHost = struct {
         // and the window the editor asks for.
         var child_environ = try self.startEnviron();
         defer if (child_environ) |*map| map.deinit();
-        var child = std.process.spawn(self.io, .{
+        var child = child_run.start(self.io, .{
             .argv = argv,
             .environ_map = if (child_environ) |*map| map else null,
             .cwd = .{ .path = config.cwd },

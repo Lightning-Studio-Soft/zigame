@@ -178,3 +178,32 @@ test "adversarial-b3: untrusted import_assets refuses a symlink inside the proje
     const answer = try reply(ctx, "import_assets", args);
     try expect(answer.failed and contains(answer.text, "without trusting"));
 }
+
+test "remove_file: the agent reads who uses a file, or that it went and Undo brings it back" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &buffer);
+    const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
+    defer allocator.free(root);
+    var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "Fox Hop", .{ .git = true });
+    defer project.deinit();
+    if (!project.exists(".git/refs/heads")) return error.SkipZigTest;
+    try project.writeFile("assets/fox.png", "png");
+    try project.writeFile("scripts/game.lua", "local fox = \"assets/fox.png\"\n");
+    const session = try ops_mod.Session.open(allocator, std.testing.io, root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const ctx: tools.Context = .{ .arena = arena_state.allocator(), .io = std.testing.io, .ops = session.ops(), .project_dir = root };
+
+    const used = try reply(ctx, "remove_file", "{\"path\": \"assets/fox.png\"}");
+    try expect(used.failed);
+    try std.testing.expectEqualStrings("Nothing was removed: assets/fox.png is used by scripts/game.lua:1. Change that first.", used.text);
+    const gone = try reply(ctx, "remove_file", "{\"path\": \"scripts/game.lua\"}");
+    try expect(!gone.failed);
+    try std.testing.expectEqualStrings("Removed scripts/game.lua (29 bytes). Nothing used it. Undo brings it back.", gone.text);
+    // With the script gone, nothing uses the picture.
+    try expect(!(try reply(ctx, "remove_file", "{\"path\": \"assets/fox.png\"}")).failed);
+}

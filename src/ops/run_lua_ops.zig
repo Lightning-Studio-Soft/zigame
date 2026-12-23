@@ -24,13 +24,16 @@
 //! - **Playing, the person's door** (`/lua` typed in the chat, `ops()`) is
 //!   the console's rule: play-mode edits the Keep card offers back at Stop.
 //!
-//! A chunk that fails part-way keeps what it changed before the error (there
-//! is no transaction, as there is none for a script); the answer lists it.
+//! **A chunk that fails changes nothing** at the agent's door
+//! (`lua_take_back.zig`): sent again, corrected, it makes each thing once.
+//! `keep_changes` keeps what it did before the error, as a person's door
+//! always does, and the answer lists it.
 const std = @import("std");
 const api = @import("api.zig");
 const scripting = @import("../scripting/scripting.zig");
 const world_changes = @import("world_changes.zig");
 const eval_ops = @import("eval_ops.zig");
+const lua_take_back = @import("lua_take_back.zig");
 const serialization = @import("../scene/serialization.zig");
 const World = @import("../ecs/world.zig").World;
 const Session = @import("ops.zig").Session;
@@ -79,24 +82,56 @@ pub fn run(session: *Session, allocator: Allocator, request: api.RunLuaRequest, 
 
     var before = try world_changes.Snapshot.take(session.allocator, &session.world, &session.registry);
     defer before.deinit();
-    switch (try scripting.run_lua.run(scripts, request.source, scratch)) {
-        .ok => |json| result.value_json = json,
-        .failed => |text| result.err = text,
+    var way_back: ?lua_take_back.Before = if (door == .agent and !request.keep_changes) try .take(session) else null;
+    defer if (way_back) |*whole| whole.deinit();
+    var calls: scripting.WritingCalls = .{};
+    {
+        // Set, it also has a save the chunk asks for wait (`loadAskedSave`).
+        scripts.writing_calls = if (door == .agent) &calls else null;
+        defer scripts.writing_calls = null;
+        const outcome = scripting.run_lua.run(scripts, request.source, scratch) catch |err| {
+            if (way_back) |*whole| _ = isTakenBack(session, whole, &calls);
+            return err;
+        };
+        switch (outcome) {
+            .ok => |json| result.value_json = json,
+            .failed => |text| result.err = text,
+        }
     }
-    var changes = try before.diff(session.allocator, &session.world, &session.registry);
+    const playing = session.play_state != .stopped;
+    const goes_back = way_back != null and result.err.len > 0;
+    if (!goes_back) {
+        if (way_back) |*whole| whole.keep(session);
+        // What a save puts back changes a stopped scene like anything else.
+        if (!playing) _ = loadAskedSave(session);
+    }
+    var changes = before.diff(session.allocator, &session.world, &session.registry) catch |err| {
+        if (goes_back) _ = isTakenBack(session, &way_back.?, &calls);
+        return err;
+    };
     defer changes.deinit();
+    if (goes_back) {
+        if (isTakenBack(session, &way_back.?, &calls)) {
+            result.taken_back = @intCast(@min(changes.items.len, std.math.maxInt(u32)));
+            result.not_taken_back = try whatStays(scratch, session, &way_back.?, &calls);
+            log.info("run_lua: failed, {d} change(s) taken back", .{changes.items.len});
+            return result;
+        }
+        result.err = std.fmt.allocPrint(scratch, "{s}\nThe memory to take back what the chunk had done was not there: it stays, as with keep_changes.", .{result.err}) catch result.err;
+    }
     result.changes = try describe(scratch, session, &before, changes.items);
     log.info("run_lua: {s}, {d} change(s)", .{ if (result.err.len > 0) "failed" else "answered", changes.items.len });
-    if (changes.items.len == 0) return result;
 
-    if (session.play_state != .stopped) {
-        try keepPlaying(session, &result, request, changes.items, door);
+    if (playing) {
+        if (changes.items.len > 0) try keepPlaying(session, &result, request, changes.items, door);
+        if (loadAskedSave(session)) try addLoaded(session, &result, &before);
         return result;
     }
+    if (changes.items.len == 0) return result;
     session.lua_notes.add(request.source, changes.items.len);
     const kind = request.checkpoint orelse return result;
-    // A chunk that failed is not committed by its own door: what it did
-    // before the error stays in the world, and the answer says what.
+    // A chunk that failed and kept what it did is not committed by its own
+    // door: the answer says what it did.
     if (result.err.len > 0) return result;
     var caption_buffer: [caption_max_len + 16]u8 = undefined;
     const quote = firstLine(request.source, caption_max_len);
@@ -108,6 +143,53 @@ pub fn run(session: *Session, allocator: Allocator, request: api.RunLuaRequest, 
     result.commit = done.commit;
     result.files_changed = done.files_changed;
     return result;
+}
+
+/// Put the session back as it was before the chunk. False when there is no
+/// memory for it: then the session is as the chunk left it, without the save
+/// the chunk may have asked for.
+fn isTakenBack(session: *Session, whole: *lua_take_back.Before, calls: *const scripting.WritingCalls) bool {
+    whole.restore(session, calls) catch |err| {
+        log.err("run_lua: what the chunk did stays, for it could not be taken back ({s})", .{@errorName(err)});
+        session.pending_save_load_len = 0;
+        return false;
+    };
+    return true;
+}
+
+/// Load the save a chunk of the agent's asked for (`zigame.save.read`), now
+/// that the chunk has finished: one that fails has loaded none. Whether there
+/// was one.
+fn loadAskedSave(session: *Session) bool {
+    const length = session.pending_save_load_len;
+    if (length == 0) return false;
+    const slot = session.pending_save_load;
+    session.pending_save_load_len = 0;
+    session.ops().loadGame(slot[0..length]) catch |err| log.warn("run_lua: the save \"{s}\" was not loaded ({s})", .{ slot[0..length], @errorName(err) });
+    return true;
+}
+
+/// Have the answer list what a save changed in a playing game as well. That is
+/// the running game's alone: loaded after `keepPlaying`, it never reaches the
+/// scene Stop restores.
+fn addLoaded(session: *Session, result: *api.RunLuaResult, before: *const world_changes.Snapshot) api.Error!void {
+    var changes = try before.diff(session.allocator, &session.world, &session.registry);
+    defer changes.deinit();
+    if (changes.items.len == 0) return;
+    result.changes = try describe(result.arena.allocator(), session, before, changes.items);
+    result.running_only = @intCast(@min(changes.items.len -| result.kept, std.math.maxInt(u32)));
+    if (result.kept_as == .none) result.kept_as = .running_only;
+}
+
+/// The names in `calls` of what outlives a take-back, and what this one did
+/// not get back, in the result's arena.
+fn whatStays(scratch: Allocator, session: *const Session, whole: *const lua_take_back.Before, calls: *const scripting.WritingCalls) error{OutOfMemory}![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    for (calls.slice()) |name| {
+        if (lua_take_back.isLasting(session, name)) try names.append(scratch, name);
+    }
+    try names.appendSlice(scratch, whole.lost[0..whole.lost_count]);
+    return names.items;
 }
 
 /// Longest part of a chunk a caption or a note line quotes.
@@ -315,4 +397,5 @@ pub const Notes = struct {
 
 test {
     _ = @import("run_lua_ops_tests.zig");
+    _ = @import("lua_take_back.zig");
 }

@@ -13,6 +13,7 @@ const device_mod = @import("device.zig");
 const sdl3 = @import("sdl3");
 const platform = @import("../platform/window_sdl3.zig");
 const World = @import("../ecs/world.zig").World;
+const gltf = @import("../assets/gltf.zig");
 const world_renderer = @import("world_renderer.zig");
 const hud_dvui = @import("hud_dvui.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
@@ -743,7 +744,7 @@ pub const SessionRenderer = struct {
         return .{ .ctx = self, .vtable = &vtable };
     }
 
-    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .renderPose = renderPose, .renderFrame = renderFrame, .describeFrame = describeFrame, .describeMemory = describeMemory };
+    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .expectAsset = expectAsset, .renderPose = renderPose, .renderFrame = renderFrame, .describeFrame = describeFrame, .describeMemory = describeMemory };
 
     /// `bench --render` (docs/TESTING.md → "Targets"): the session from its
     /// game camera, with its screens, into the kept offscreen target — then
@@ -829,6 +830,11 @@ pub const SessionRenderer = struct {
     fn invalidateAsset(ctx: *anyopaque, path: []const u8) void {
         const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
         self.world.invalidateAsset(path);
+    }
+
+    fn expectAsset(ctx: *anyopaque, path: []const u8, box: gltf.Bounds) void {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        self.world.expectAsset(path, box);
     }
 };
 

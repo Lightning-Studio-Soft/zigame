@@ -26,6 +26,7 @@ const version_mod = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.engine);
+const child_run = @import("../util/child_run.zig");
 
 /// Set for a program `startEngine` starts: the id of the process that must
 /// not start another.
@@ -278,7 +279,7 @@ pub const Tied = struct {
 pub fn spawnTied(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Tied {
     var suspended = options;
     suspended.start_suspended = process_tree.start_suspended;
-    const child = try std.process.spawn(io, suspended);
+    const child = try child_run.start(io, suspended);
     return .{ .child = child, .tree = .adoptAlone(&child, "the older zigame") };
 }
 

@@ -1,7 +1,7 @@
 //! The `run_lua` tool on a real session (the rule as amended
 //! 2026-09-27): the agent's chunk writes the world and answers its value and
 //! what it touched as one JSON block; a Lua error is the tool's error, its
-//! words first, with what the chunk changed before it; a read-only turn's
+//! words first, and what the chunk had done is taken back; a read-only turn's
 //! gate (the one `AgentSession.toolGate` is) refuses it and nothing runs; the
 //! budget stops a loop and `io` is not there; and it is a mutating tool the
 //! hosted CLI asks about rather than one its allowlist takes silently.
@@ -110,15 +110,31 @@ test "the run_lua tool writes the world and answers the chunk's value and every 
     try expect(fixture.session.findEntityByName("Marker 2") != null);
 }
 
-test "a Lua error is the tool's error, its words first, with what the chunk changed before it" {
+test "a Lua error is the tool's error, its words first, and what the chunk had done is taken back" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
-    const reply = try fixture.call(null, "{\"code\":\"zigame.world.spawn('Half')\\nzigame.world.find('Nobody'):set('Transform', {})\"}");
+    const arena = fixture.arena_state.allocator();
+    const code = "zigame.world.spawn('Half')\\nzigame.save.write('slot')\\nzigame.world.find('Nobody'):set('Transform', {})";
+    const reply = try fixture.call(null, "{\"code\":\"" ++ code ++ "\"}");
     try expect(isError(reply));
-    try expect(std.mem.startsWith(u8, block(reply, 0), "run_lua:2:"));
-    const answer = try std.json.parseFromSliceLeaky(std.json.Value, fixture.arena_state.allocator(), block(reply, 1), .{});
-    try expect(std.mem.startsWith(u8, answer.object.get("error").?.string, "run_lua:2:"));
-    try expectEqualStrings("Half", answer.object.get("touched").?.array.items[0].object.get("name").?.string);
+    const words = block(reply, 0);
+    try expect(std.mem.startsWith(u8, words, "run_lua:3:"));
+    try expect(std.mem.endsWith(u8, words, "\nThe game is as it was before the chunk (1 change taken back): correct it and send all of it again. Not taken back: zigame.save.write."));
+    const answer = (try std.json.parseFromSliceLeaky(std.json.Value, arena, block(reply, 1), .{})).object;
+    try expect(std.mem.startsWith(u8, answer.get("error").?.string, "run_lua:3:"));
+    try expectEqual(@as(usize, 0), answer.get("touched").?.array.items.len);
+    try expectEqual(@as(i64, 1), answer.get("taken_back").?.integer);
+    try expectEqualStrings("zigame.save.write", answer.get("not_taken_back").?.array.items[0].string);
+    try expect(fixture.session.findEntityByName("Half") == null);
+
+    // Asked to, it keeps what the chunk did and lists it.
+    const kept = try fixture.call(null, "{\"keep_changes\":true,\"code\":\"" ++ code ++ "\"}");
+    try expect(isError(kept));
+    try expect(std.mem.indexOf(u8, block(kept, 0), "taken back") == null);
+    const listed = (try std.json.parseFromSliceLeaky(std.json.Value, arena, block(kept, 1), .{})).object;
+    try expectEqualStrings("Half", listed.get("touched").?.array.items[0].object.get("name").?.string);
+    try expect(listed.get("taken_back") == null);
+    try expect(fixture.session.findEntityByName("Half") != null);
 }
 
 test "a read-only turn's gate refuses run_lua and nothing runs" {

@@ -419,6 +419,8 @@ pub const World = struct {
     /// entity would otherwise pass to the new one. A world put back from a
     /// snapshot keeps the births of its entities, but for one whose id
     /// another had since: that one is born then (`world_snapshot.zig`).
+    /// Whoever goes on as if nothing had happened since gives the older ones
+    /// back (`EntityTable.putBirthsBack`, `ops/lua_take_back.zig`).
     pub fn bornAfter(self: *const World, entity: Entity, revision: u64) bool {
         return self.entity_table.birth(entity) > revision;
     }

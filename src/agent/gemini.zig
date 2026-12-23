@@ -32,6 +32,7 @@
 //! is cmd.exe running node, and a kill of cmd.exe alone left node holding
 //! the pipes, and the editor waiting).
 const std = @import("std");
+const child_run = @import("../util/child_run.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const program_path = @import("../util/program_path.zig");
 const api = @import("api.zig");
@@ -591,7 +592,7 @@ pub const GeminiHost = struct {
     }
 
     fn startChild(self: *GeminiHost, argv: []const []const u8, environ: *const std.process.Environ.Map, folder: []const u8) api.Error!void {
-        var child = std.process.spawn(self.io, .{
+        var child = child_run.start(self.io, .{
             .argv = argv,
             .environ_map = environ,
             .cwd = .{ .path = folder },

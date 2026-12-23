@@ -198,6 +198,38 @@ Values are range-checked against the component's metadata (the same limits the i
 uses), and a rejected `set` writes **nothing** — a bad field cannot leave a half-applied
 component.
 
+### Rows
+
+Some components hold a **list of rows**: `Screens.screens`, `Trigger.reactions`,
+`Variables.vars`, a `Mover`'s `points`. In Lua it is an array of tables, one per row, with the
+names the scene file uses (docs/PROJECT_FORMAT.md → "Row tables"):
+
+```lua
+local menus = zigame.world.spawn("Menus")
+menus:add("Screens", { pause_screen = "pause", screens = {
+  { name = "title", show_on_start = true },
+  { name = "pause" },
+} })
+
+local list = menus:get("Screens").screens   -- one row more: read, change, write back
+list[#list + 1] = { name = "win" }
+menus:set("Screens", { screens = list })
+
+self:add("Trigger", { reactions = {
+  { on = "enter", ["do"] = "add_to_variable", target = "coins", value = "1" },
+} })
+```
+
+A written list **replaces every row**: a field a row leaves out takes its default, and `{}`
+clears the list. It is checked as the scene file's is and refused in the same words, rows
+counted from 1: `Variables.vars[2].number must be a number`. (`do` is a word of Lua's own, so
+that key needs its brackets.) To change **one** thing in a row there are better calls:
+`zigame.vars.set` for a variable (reactions `on` `variable` hear it, and never hear a written
+list), `zigame.animation.set_layer` and `set_limb` for a layer or a limb, which leave the
+others' fades running.
+
+### Native components
+
 A project's own **native** components (Zig in `src/`, docs/PROJECT_FORMAT.md → "Native code")
 are registered components like any other: `self:get("Wobble").amplitude`, `self:set("Wobble",
 { amplitude = 2 })`, and `Buoy.Wobble.amplitude` in the console, with their own descriptors'
@@ -316,7 +348,7 @@ end
 ```
 
 What plays *over* that is `AnimationLayers` (docs/RENDERING.md → "Animation" → "Layers"). Its
-layers are a row table, so a script changes one with `zigame.animation.set_layer`. Give the
+layers are rows, and a script changes one of them with `zigame.animation.set_layer`. Give the
 character a layer called `Arms` with `bones` `Spine, -Head`, an empty `clip` and `loop` off; the
 legs keep walking under the swing:
 
@@ -1354,11 +1386,12 @@ several entities, which is also how each gets its own anchor. `visible = false` 
 label without removing it. The full reference is `docs/HUD.md`.
 
 `world = true` makes it a **name tag** instead: the label is placed over the entity's own
-position (plus `world_offset`, a metre up by default) and follows it, clamped to the edge
-of the frame rather than drawn outside it.
+position (plus `world_offset`, a metre up by default) and follows it. When the entity
+leaves the picture its tag waits at the edge, half of it cut; `keep_inside = true` keeps
+the whole line in the picture, and `hide_offscreen = true` draws nothing.
 
 ```lua
-self:set("Label", { text = "Boss", world = true, world_offset = { 0, 2.2, 0 } })
+self:set("Label", { text = "Boss", world = true, world_offset = { 0, 2.2, 0 }, keep_inside = true })
 ```
 
 ## Screens
@@ -1756,10 +1789,27 @@ The tool answers one JSON object:
   is its id (the conversions of "Project tools"). An answer past 256 KiB is refused with the
   reason: return a count or a few fields, not the world. A chunk up to 64 KiB is compiled; a
   lone expression is returned without `return`, as in the console.
-- **An error** is the tool's error — `run_lua:3: attempt to index a nil value` — followed by
-  the same JSON, because **what the chunk changed before the error stays changed** (there is
-  no transaction, as there is none for a script). `touched` says what. The command line does
-  not commit a failed chunk, and its process ends with the change unsaved.
+- **A chunk that fails changes nothing.** The answer is the tool's error, `run_lua:3: attempt to
+  index a nil value`, and everything the chunk did before that line is **taken back**, so the
+  chunk, corrected and sent whole, makes each thing once. That is every entity it spawned,
+  destroyed, reparented or changed, the bodies it pushed, what it broke with `break_now` (whole
+  again, its joints on it: docs/PHYSICS.md → "A trial"), a crowd's units, a planet's digs, the
+  screens, the events and scene changes still waiting, the time scale and `math.random`: the
+  world goes back as bytes, a rollback's way (`ops/lua_take_back.zig`), so a running game goes on
+  as if the chunk had never been sent, and a match with other machines stays in step. The JSON
+  says how many changes went (`"taken_back": 3`) and names the calls whose effect had left the
+  game and stays (`"not_taken_back": ["zigame.save.write"]`): saves, sounds, the network,
+  rumble, a push on a cloth, and a dig in a match whose host orders the digs. What could not be
+  put back is named there in words, as `the bodies' speeds` after a chunk that dug up more ground
+  than there are places for bodies. A table a `zigame.require` module keeps is not taken back
+  either.
+- `zigame.save.read` loads its save when the chunk has finished, as it waits for the end of the
+  script phase in a game's own script: a chunk that fails has loaded nothing. While the game
+  plays, what the save puts back is the running game's: it never reaches the scene Stop restores.
+- `"keep_changes": true` keeps what the chunk did before the error, and `touched` says what. A
+  person's own door, `/lua` and `zigame lua`, always keeps it; the command line does not commit
+  a failed chunk, and its process ends with the change unsaved. A machine without the memory to
+  take a chunk back keeps it too, whole, and the error says so.
 - **A read-only turn refuses it** (Explain; `AgentSession.toolGate`), like every mutating tool.
 - **Stopped**, the world is the scene: the change is made and the **next checkpoint carries
   it** — the turn's own at the end of the agent's reply, a `/lua` row's `edit:` one, or the

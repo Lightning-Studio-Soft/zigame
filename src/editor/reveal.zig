@@ -2,6 +2,7 @@
 //! file selected, and on Linux its folder (`xdg-open` cannot select).
 const std = @import("std");
 const builtin = @import("builtin");
+const child_run = @import("../util/child_run.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const program_path = @import("../util/program_path.zig");
 const log = @import("../util/log.zig").scoped(.preview);
@@ -44,7 +45,7 @@ pub fn show(path: []const u8, recorder: ?*Recorder) void {
     const resolved = resolved_buffer[0..argv.len];
     @memcpy(resolved, argv);
     resolved[0] = program;
-    const finished = std.process.run(std.heap.page_allocator, blocking_io.io(), .{ .argv = resolved }) catch |err| {
+    const finished = child_run.runUnheld(std.heap.page_allocator, blocking_io.io(), .{ .argv = resolved }) catch |err| {
         log.warn("reveal {s}: {s}", .{ path, @errorName(err) });
         return;
     };

@@ -114,6 +114,7 @@ pub const Option = enum {
     sign,
     stage,
     params,
+    spawn,
     file,
     views,
     to,
@@ -219,6 +220,7 @@ pub const Option = enum {
             .sign => "--sign",
             .stage => "--stage",
             .params => "--params",
+            .spawn => "--spawn",
             .file => "--file",
             .views => "--views",
             .to => "--to",
@@ -327,6 +329,7 @@ pub const Option = enum {
             .sign => invocation.sign,
             .stage => invocation.stage != null,
             .params => invocation.params != null,
+            .spawn => invocation.spawn != null,
             .file => invocation.file != null,
             .views => invocation.views != null,
             .to => invocation.to != null,
@@ -603,6 +606,7 @@ pub const commands = [_]Command{
     .{ .name = "set_bus_volume", .tool = "set_bus_volume", .usage = "/set_bus_volume <bus> <volume>", .positionals = &.{ "bus", "volume" }, .required = 2, .checkpoint = .never },
 
     // ─── Assets ────────────────────────────────────────────────────────────
+    .{ .name = "remove_file", .tool = "remove_file", .usage = "/remove_file <path>", .positionals = &.{"path"}, .required = 1, .rest = true, .confirm = true },
     .{ .name = "import_asset", .tool = "import_asset", .usage = "/import_asset <file> [--kind texture|model|sound|font|hdri] [--at x,y,z] [--onto <entity>] [--fit-height M] [--license L] [--author A] [--source S]", .positionals = &.{"path"}, .required = 1, .options = &([_]OptionMap{ opt(.kind, "kind"), opt(.at_position, "at"), opt(.onto, "onto"), opt(.fit_height, "fit_height") } ++ credit_options) },
     .{ .name = "list_assets", .tool = "list_assets", .usage = "/list_assets" },
     // A kit in one call, the web, and where things came from (docs/ASSETS.md).
@@ -756,7 +760,7 @@ pub const commands = [_]Command{
     // blender_run saves a .blend under art/, the same.
     .{ .name = "blender_status", .tool = "blender_status", .usage = "/blender_status", .help = "What this machine has for the art pipeline: Blender, its version, the add-on, every art/*.blend (blender_status)." },
     .{ .name = "blender_run", .tool = "blender_run", .usage = "/blender_run <art/name.blend> --stage <stage> [--params {json}] [--background]", .help = "Run a shipped pipeline stage (base_mesh, retopo, uvs, materials, rig, poses, export, character; made to a bar: creature, rock, island, tree, bush, crystal, lantern; levels of detail: lods) in Blender against a .blend under art/ (blender_run).", .positionals = &.{"file"}, .required = 1, .options = &.{ opt(.stage, "stage"), opt(.params, "params"), opt(.background, "background") } },
-    .{ .name = "blender_stage", .tool = "blender_stage", .usage = "/blender_stage <stage> <art/name.blend> [--params {json}]", .help = "Run one of the engine's shipped stages headless on a .blend under art/; no approval, only the engine's own script runs (blender_stage; /blender_stages lists them).", .positionals = &.{ "stage", "file" }, .required = 2, .options = &.{opt(.params, "params")} },
+    .{ .name = "blender_stage", .tool = "blender_stage", .usage = "/blender_stage <stage> <art/name.blend> [--params {json}] [--spawn {json}]", .help = "Run one of the engine's shipped stages headless on a .blend under art/; no approval, only the engine's own script runs (blender_stage; /blender_stages lists them).", .positionals = &.{ "stage", "file" }, .required = 2, .options = &.{ opt(.params, "params"), opt(.spawn, "spawn") } },
     .{ .name = "blender_stages", .tool = "blender_stages", .usage = "/blender_stages [stage]", .help = "The shipped Blender stages, or one stage's parameters with their types, defaults and what each does (blender_stages).", .positionals = &.{"stage"}, .required = 0, .checkpoint = .never },
     .{ .name = "blender_render", .tool = "blender_render", .usage = "/blender_render <art/name.blend> [--views front,three_quarter,turntable] [--size WxH] [--object <name>]", .positionals = &.{"file"}, .required = 1, .options = &.{ opt(.views, "views"), opt(.size, "size"), opt(.object, "object") }, .checkpoint = .never },
     .{ .name = "blender_export", .tool = "blender_export", .usage = "/blender_export <art/name.blend> [--to assets/….glb] [--object <name>]", .positionals = &.{"file"}, .required = 1, .options = &.{ opt(.to, "to"), opt(.object, "object") } },
@@ -1276,6 +1280,7 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         .stage => .{ .string = invocation.stage.? },
         // `--params {…}`: the object itself, so the tool sees an object.
         .params => std.json.parseFromSliceLeaky(Value, arena, invocation.params.?, .{}) catch return error.InvalidJson,
+        .spawn => std.json.parseFromSliceLeaky(Value, arena, invocation.spawn.?, .{}) catch return error.InvalidJson,
         .file => .{ .string = invocation.file.? },
         .views => try commaList(arena, invocation.views.?),
         .merge_plan => .{ .bool = true },

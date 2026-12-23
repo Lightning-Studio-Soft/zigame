@@ -58,8 +58,9 @@ fn spawnsWithoutEnviron(source: []const u8) bool {
         if (std.mem.startsWith(u8, code, "//")) continue;
         if (std.mem.indexOf(u8, code, ".init_single_threaded") != null or
             std.mem.indexOf(u8, code, "Threaded.init(") != null) makes_threaded = true;
-        if (std.mem.indexOf(u8, code, "std.process.spawn(") != null or
-            std.mem.indexOf(u8, code, "std.process.run(") != null) spawns = true;
+        for ([_][]const u8{ "std.process.spawn(", "std.process.run(", "child_run.start(", "child_run.spawn", "child_run.run" }) |starts| {
+            if (std.mem.indexOf(u8, code, starts) != null) spawns = true;
+        }
         if (std.mem.indexOf(u8, code, "inheritProcessEnviron(") != null) inherits = true;
     }
     return makes_threaded and spawns and !inherits;
@@ -77,6 +78,12 @@ test "the environment rule can say no: a synthetic private Io that spawns is cau
         \\const result = try std.process.run(gpa, threaded.io(), .{ .argv = argv });
     ;
     try std.testing.expect(!spawnsWithoutEnviron(given));
+    // The way src/ starts a program (`child_run.start`).
+    const ours =
+        \\var threaded = std.Io.Threaded.init(gpa, .{});
+        \\var child = try child_run.start(threaded.io(), .{ .argv = argv });
+    ;
+    try std.testing.expect(spawnsWithoutEnviron(ours));
     // A comment that names the pattern is not the pattern.
     const commented =
         \\// A real (not `init_single_threaded`) Io: ...

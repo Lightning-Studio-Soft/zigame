@@ -5,14 +5,14 @@
 #
 # params:
 #   name: string = "Hero" -- the object's name in the file
-#   height: number = 1.75 -- the whole figure (m)
-#   head_size: number = 0.26 -- the head's height (m)
-#   shoulder_width: number = 0.44 -- across the shoulders (m)
-#   hip_width: number = 0.34 -- across the hips (m)
-#   arm_length: number = 0.62 -- shoulder to hand (m)
-#   leg_length: number = 0.85 -- hip to foot (m)
-#   limb_thickness: number = 0.07 -- the limbs' radius (m)
-#   subdivisions: integer = 2 -- subdivision levels of the smoothed body
+#   height: number(>0) = 1.75 -- the whole figure (m)
+#   head_size: number(>0) = 0.26 -- the head's height (m)
+#   shoulder_width: number(>0) = 0.44 -- across the shoulders (m)
+#   hip_width: number(>0) = 0.34 -- across the hips (m)
+#   arm_length: number(>0) = 0.62 -- shoulder to hand (m)
+#   leg_length: number(>0) = 0.85 -- hip to foot (m)
+#   limb_thickness: number(>0) = 0.07 -- the limbs' radius (m)
+#   subdivisions: integer(1..6) = 2 -- subdivision levels of the smoothed body
 #
 import math
 

@@ -70,6 +70,7 @@ const trust_card = @import("trust_card.zig");
 const blender_card_mod = @import("blender_card.zig");
 const tripo_card_mod = @import("tripo_card.zig");
 const blender_jobs_card_mod = @import("blender_jobs_card.zig");
+const TurnEnd = @import("chat_turn_end.zig").TurnEnd;
 const settings_mod = @import("settings.zig");
 /// What every adapter calls a turn the person stopped (`stream.interrupted_text`,
 /// and the same word in the Codex and Gemini adapters).
@@ -709,6 +710,8 @@ pub const ChatPane = struct {
     newest_thinking: ?usize = null,
     /// A user turn is in flight (send → result).
     busy: bool = false,
+    /// Keeps the turn's result until Blender is done with what it asked for.
+    turn_end: TurnEnd = .{},
     /// The editor is closing (`keepLast`): checkpoints commit what is on disk.
     closing: bool = false,
     /// Turns completed in this pane.
@@ -792,7 +795,7 @@ pub const ChatPane = struct {
     /// per Tripo job, whose network steps run in the background; `pumpAgent`
     /// steps them once a frame.
     tripo_card: tripo_card_mod.TripoCard = .{},
-    /// The Blender card (`blender_jobs_card.zig`): one per Blender step the
+    /// The Blender card (`blender_jobs_card.zig`): one for every Blender step the
     /// agent has under way off the frame; `pumpAgent` answers the finished.
     blender_jobs_card: blender_jobs_card_mod.BlenderJobsCard = .{},
     /// What each provider's own status command last said
@@ -1141,10 +1144,13 @@ pub const ChatPane = struct {
         };
         agent.closing = true;
         self.closing = true;
-        if (agent.poll(self.allocator)) |events| {
-            defer agent.freeEvents(self.allocator, events);
+        defer self.turn_end.free(agent, self.allocator);
+        while (true) {
+            const kept = self.turn_end.waits();
+            const events = self.turn_end.take(agent, self.allocator, false) catch |err| break log.warn("the agent's last words were not read: {s}", .{@errorName(err)});
             for (events) |event| self.fold(agent, event) catch |err| log.err("agent event not applied: {s}", .{@errorName(err)});
-        } else |err| log.warn("the agent's last words were not read: {s}", .{@errorName(err)});
+            if (!kept) break;
+        }
         self.saveChat();
     }
 
@@ -1191,7 +1197,7 @@ pub const ChatPane = struct {
         self.saveChat();
         switch (self.mode) {
             .demo => |*script| script.deinit(self.allocator),
-            .live => {},
+            .live => |agent| self.turn_end.free(agent, self.allocator),
         }
         self.clearMentionEntities();
         self.closeScriptSheet();
@@ -1232,8 +1238,6 @@ pub const ChatPane = struct {
         self.pumpScriptErrors();
         // Tripo's jobs: the last click on their card, then one step each.
         self.tripo_card.pump(self.session);
-        // The Blender steps run off the frame: answer every finished one.
-        self.blender_jobs_card.pump(self.session);
         // `/test` too: its card, when the suite is done.
         self.pumpTests();
         // A recording another zigame made and plays: its verdict.
@@ -1253,11 +1257,10 @@ pub const ChatPane = struct {
         // A CLI that just started (any of the doors above, or the shell's
         // own spawn): is it signed in? Asked off the frame, once per start.
         self.checkSignInAtStart(agent);
-        const events = agent.poll(self.allocator) catch |err| {
+        const events = self.turn_end.take(agent, self.allocator, self.session.blender_jobs.agentCount() > 0) catch |err| {
             log.err("agent poll failed: {s}", .{@errorName(err)});
             return;
         };
-        defer agent.freeEvents(self.allocator, events);
         // Before the events: a tool answered from the store is answered before
         // its result arrives, and the line belongs above that result.
         self.pumpAlwaysAllowed(agent);

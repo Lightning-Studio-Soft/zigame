@@ -57,7 +57,23 @@ pub const Item = struct {
     /// none), and its colour.
     shadow: f32 = 0,
     shadow_color: [4]f32 = .{ 0, 0, 0, 0 },
+    /// The whole line stays inside the picture (`corner`).
+    keep_inside: bool = false,
 };
+
+/// Where the top left corner of a line goes, for words `size` pixels wide and
+/// high: its alignment puts it on the item's point. A label that keeps itself
+/// inside is then moved in by what a `width × height` picture would cut of it,
+/// `stroke` counted (how far its outline and shadow reach). Words wider than
+/// the picture show their start. `web/zigame-ui.js` places a page's lines by
+/// the same rule.
+pub fn corner(item: Item, size: [2]f32, stroke: f32, width: u32, height: u32) [2]f32 {
+    var at: [2]f32 = .{ item.x - item.align_x * size[0], item.y - item.align_y * size[1] };
+    if (!item.keep_inside) return at;
+    const picture: [2]f32 = .{ @floatFromInt(width), @floatFromInt(height) };
+    for (&at, size, picture) |*edge, length, limit| edge.* = @max(stroke, @min(edge.*, limit - stroke - length));
+    return at;
+}
 
 /// Pixels per authored pixel for a target this tall.
 pub fn scaleFor(height: u32) f32 {
@@ -155,6 +171,7 @@ fn itemAt(label: *const Label, width: u32, height: u32, larger: f32) ?Item {
         .outline_color = .{ label.outline_color[0], label.outline_color[1], label.outline_color[2], label.outline_color[3] },
         .shadow = ui_layout.strokePixels(label.shadow, scale),
         .shadow_color = .{ label.shadow_color[0], label.shadow_color[1], label.shadow_color[2], label.shadow_color[3] },
+        .keep_inside = label.keep_inside,
     };
 }
 

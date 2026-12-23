@@ -24,6 +24,7 @@ const engine = @import("update_engine.zig");
 const update = @import("update.zig");
 const window = @import("update_engine_window.zig");
 const engine_release = @import("engine_release.zig");
+const child_run = @import("../util/child_run.zig");
 const copy_file = @import("../util/copy_file.zig");
 const swap_locks = @import("update_engine_swap.zig");
 const version_mod = @import("../version.zig");
@@ -61,7 +62,7 @@ pub const Runner = struct {
 
 fn runSystem(_: ?*anyopaque, allocator: Allocator, io: std.Io, argv: []const []const u8) anyerror!u32 {
     if (builtin.os.tag != .windows) return error.NotWindows;
-    const result = try std.process.run(allocator, io, .{
+    const result = try child_run.runUnheld(allocator, io, .{
         .argv = argv,
         .stdout_limit = .limited(64 * 1024),
         .stderr_limit = .limited(64 * 1024),

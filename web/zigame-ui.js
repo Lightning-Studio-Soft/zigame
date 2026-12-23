@@ -252,6 +252,19 @@ function paintLine(context, text, x, y, style) {
 }
 
 /**
+ * The top left corner of a HUD label whose words are `width` by `height`
+ * (gpu/hud.zig `corner`): aligned on its point, and moved in by what the
+ * picture would cut of it, outline and shadow counted, when it keeps itself
+ * inside.
+ */
+export function labelCorner(label, width, height, picture) {
+  const at = [label.x - label.align_x * width, label.y - label.align_y * height];
+  if (!label.keep_inside) return at;
+  const stroke = (label.outline > 0 ? Math.max(1, Math.round(label.outline)) + 2 : 0) + Math.ceil(Math.max(0, label.shadow));
+  return at.map((edge, axis) => Math.max(stroke, Math.min(edge, [picture.width, picture.height][axis] - stroke - [width, height][axis])));
+}
+
+/**
  * hud_dvui's `drawGlow` (docs/UI.md -> "Styles and glow"): `paint()` draws the lit
  * shape in the glow's colour with the canvas's own blur under it, `glow_strength`
  * times over (the last at the fraction left), before the widget draws on top. The
@@ -399,8 +412,7 @@ export function paintUi(context, frame, images = new Map(), { labels = true, wid
     context.font = fontFor(label.font, label.size, label.bold);
     const width = measureLine(context, label.text, label.size, frame.pictures);
     const { height, baseline } = metrics(context);
-    const x = label.x - label.align_x * width;
-    const y = label.y - label.align_y * height;
+    const [x, y] = labelCorner(label, width, height, context.canvas);
     paintLine(context, label.text, x, y + baseline, {
       color: label.color, outline: label.outline, outlineColor: label.outline_color, shadow: label.shadow, shadowColor: label.shadow_color,
       pictures: frame.pictures, size: label.size, face: label.font,

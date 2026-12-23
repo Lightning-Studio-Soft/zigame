@@ -42,6 +42,7 @@ const lane_hooks_mod = @import("../lanes/hooks.zig");
 const codex_lanes_mod = @import("../lanes/codex_lanes.zig");
 const ops_mod = @import("../ops/ops.zig");
 const checkpoint_pictures = @import("../ops/checkpoint_pictures.zig");
+const blender_background = @import("../ops/blender_background.zig");
 const recent = @import("recent.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const sdl_keys = @import("../runtime/sdl_keys.zig");
@@ -237,6 +238,8 @@ pub const ProjectRuntime = struct {
             // What the person changes in this copy, told on the agent's next
             // answer (docs/HISTORY.md → "The edit trail").
             .edit_trail = &session.edit_trail,
+            // What Blender made meanwhile, the same (docs/ASSETS.md → "Side by side").
+            .job_note = .{ .ctx = &session.blender_jobs.news, .take = blender_background.takeNews },
         };
         const launched: ?project_port.Launched = project_port.launch(allocator, &session.project, server_options, session.threadSafeOps(), .editor) catch |err| blk: {
             log.err("MCP server not started: {s}", .{@errorName(err)});

@@ -137,6 +137,7 @@ pub const Mailbox = struct {
         import_asset: struct { allocator: Allocator, request: api.ImportAssetRequest, result: api.Error!api.ImportResult = undefined },
         list_assets: struct { allocator: Allocator, result: api.Error![]api.AssetSummary = undefined },
         remove_asset: struct { request: api.RemoveAssetRequest, result: api.Error!void = undefined },
+        remove_file: struct { allocator: Allocator, request: api.RemoveFileRequest, result: api.Error!api.RemovedFile = undefined },
         import_assets: struct { allocator: Allocator, request: api.ImportAssetsRequest, result: api.Error!api.ImportAssetsResult = undefined },
         fetch_asset: struct { allocator: Allocator, request: api.FetchAssetRequest, result: api.Error!api.ImportAssetsResult = undefined },
         credit_asset: struct { request: api.CreditAssetRequest, result: api.Error!void = undefined },
@@ -178,7 +179,7 @@ pub const Mailbox = struct {
         write_publish_workflow: struct { allocator: Allocator, request: api.PublishWorkflowRequest, result: api.Error!api.PublishWorkflowResult = undefined },
         write_agent_files: struct { result: api.Error!api.AgentFilesResult = undefined },
         build_native: struct { allocator: Allocator, request: api.NativeBuildRequest, result: api.Error!api.NativeBuildResult = undefined },
-        blender_status: struct { allocator: Allocator, result: api.Error!api.BlenderStatus = undefined },
+        blender_status: struct { allocator: Allocator, request: api.BlenderStatusRequest, result: api.Error!api.BlenderStatus = undefined },
         setup_blender: struct { allocator: Allocator, request: api.BlenderSetupRequest, result: api.Error!api.BlenderSetupResult = undefined },
         blender_run: struct { allocator: Allocator, request: api.BlenderRunRequest, result: api.Error!api.BlenderRunResult = undefined },
         blender_render: struct { allocator: Allocator, request: api.BlenderRenderRequest, result: api.Error!api.BlenderRenderResult = undefined },
@@ -549,6 +550,7 @@ pub const Mailbox = struct {
             .import_asset => |*call| call.result = self.direct.importAsset(call.allocator, call.request),
             .list_assets => |*call| call.result = self.direct.listAssets(call.allocator),
             .remove_asset => |*call| call.result = self.direct.removeAsset(call.request),
+            .remove_file => |*call| call.result = self.direct.removeFile(call.allocator, call.request),
             .import_assets => |*call| call.result = self.direct.importAssets(call.allocator, call.request),
             .fetch_asset => |*call| call.result = self.direct.fetchAsset(call.allocator, call.request),
             .credit_asset => |*call| call.result = self.direct.creditAsset(call.request),
@@ -587,7 +589,7 @@ pub const Mailbox = struct {
             .write_publish_workflow => |*call| call.result = self.direct.writePublishWorkflow(call.allocator, call.request),
             .write_agent_files => |*call| call.result = self.direct.writeAgentFiles(),
             .build_native => |*call| call.result = self.direct.buildNative(call.allocator, call.request),
-            .blender_status => |*call| call.result = self.direct.blenderStatus(call.allocator),
+            .blender_status => |*call| call.result = self.direct.blenderStatusWith(call.allocator, call.request),
             .setup_blender => |*call| call.result = self.direct.setupBlender(call.allocator, call.request),
             .blender_run => |*call| call.result = self.direct.blenderRun(call.allocator, call.request),
             .blender_render => |*call| call.result = self.direct.blenderRender(call.allocator, call.request),
@@ -770,6 +772,7 @@ pub const Mailbox = struct {
         .importAsset = proxyImportAsset,
         .listAssets = proxyListAssets,
         .removeAsset = proxyRemoveAsset,
+        .removeFile = proxyRemoveFile,
         .importAssets = proxyImportAssets,
         .fetchAsset = proxyFetchAsset,
         .creditAsset = proxyCreditAsset,
@@ -1349,6 +1352,12 @@ pub const Mailbox = struct {
         return request.call.remove_asset.result;
     }
 
+    fn proxyRemoveFile(ctx: *anyopaque, allocator: Allocator, remove: api.RemoveFileRequest) api.Error!api.RemovedFile {
+        var request = Request{ .call = .{ .remove_file = .{ .allocator = allocator, .request = remove } } };
+        from(ctx).submit(&request);
+        return request.call.remove_file.result;
+    }
+
     fn proxyImportAssets(ctx: *anyopaque, allocator: Allocator, bring: api.ImportAssetsRequest) api.Error!api.ImportAssetsResult {
         var request = Request{ .call = .{ .import_assets = .{ .allocator = allocator, .request = bring } } };
         from(ctx).submit(&request);
@@ -1565,8 +1574,8 @@ pub const Mailbox = struct {
         return message.call.build_native.result;
     }
 
-    fn proxyBlenderStatus(ctx: *anyopaque, allocator: Allocator) api.Error!api.BlenderStatus {
-        var message = Request{ .call = .{ .blender_status = .{ .allocator = allocator } } };
+    fn proxyBlenderStatus(ctx: *anyopaque, allocator: Allocator, request: api.BlenderStatusRequest) api.Error!api.BlenderStatus {
+        var message = Request{ .call = .{ .blender_status = .{ .allocator = allocator, .request = request } } };
         from(ctx).submit(&message);
         return message.call.blender_status.result;
     }

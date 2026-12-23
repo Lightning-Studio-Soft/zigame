@@ -26,6 +26,7 @@ const ops_mod = @import("ops.zig");
 const png = @import("../image/png.zig");
 const harness = @import("../harness/harness.zig");
 const editor_settings = @import("../project/editor_settings.zig");
+const child_run = @import("../util/child_run.zig");
 const program_path = @import("../util/program_path.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
@@ -379,7 +380,7 @@ fn joinVideo(session: *Session, allocator: Allocator, result: *api.CaptureResult
     const argv = [_][]const u8{ ffmpeg, "-y", "-loglevel", "error", "-framerate", rate, "-i", pattern, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", video_path };
     var environ = program_path.childEnviron(allocator) catch null;
     defer if (environ) |*map| map.deinit();
-    const run = std.process.run(allocator, session.io, .{
+    const run = child_run.runUnheld(allocator, session.io, .{
         .argv = &argv,
         .environ_map = if (environ) |*map| map else null,
         .create_no_window = true,

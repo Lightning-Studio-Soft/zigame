@@ -843,6 +843,28 @@ test "a Finder launch's process serial number is not an argument: the bare app o
     try expectEqual(@as(usize, 0), launched.positional_count);
 }
 
+test "every command the help names is one the parser knows" {
+    // A name with a hyphen is mapped by hand (`commandFromName`): one left out
+    // stands in the help and answers "unknown command".
+    var help: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer help.deinit();
+    try args.usage(&help.writer);
+    var lines = std.mem.splitScalar(u8, help.written(), '\n');
+    var named: usize = 0;
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "  zigame ")) continue;
+        var words = std.mem.tokenizeAny(u8, line["  zigame ".len..], " |");
+        const name = words.next() orelse continue;
+        if (name[0] == '[' or name[0] == '<' or name[0] == '-') continue;
+        named += 1;
+        _ = parse(&.{name}) catch |err| if (err == error.UnknownCommand) {
+            std.debug.print("the help names \"zigame {s}\", an unknown command\n", .{name});
+            return err;
+        };
+    }
+    try expect(named > 50);
+}
+
 test "publish-workflow takes a directory, checked --targets and --force" {
     const bare = try parse(&.{ "publish-workflow", "games/demo" });
     try expectEqual(args.Command.publish_workflow, bare.command);

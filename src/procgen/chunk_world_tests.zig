@@ -176,6 +176,41 @@ test "an edit reaches only the chunks near it, and a world given the log builds 
     try std.testing.expectError(error.InvalidEdit, world.edit(.{ .radius = 0 }));
 }
 
+test "a world put back to its mark has the ground, the edits and the builds it had" {
+    var graph = try Graph.parse(allocator, hills_json);
+    defer graph.deinit();
+    var world = try ChunkWorld.init(allocator, &graph, small, .{});
+    defer world.deinit();
+    try world.update(.{ 0, 42, 0 });
+    try world.flush();
+    const surface = world.surfacePoint(.{ 0, 1, 0 });
+    _ = try world.edit(.{ .op = .dig, .center = surface, .radius = 1.5 });
+    const ground = world.digest();
+    const depth = world.density(surface);
+    const builds = try buildsOf(&world);
+    defer allocator.free(builds);
+
+    var marked = try world.mark(allocator);
+    defer marked.deinit(allocator);
+    _ = try world.edit(.{ .op = .fill, .center = surface, .radius = 4 });
+    _ = try world.edit(.{ .op = .dig, .shape = .box, .center = surface, .half_extents = .{ 1, 6, 1 } });
+    try expect(world.digest() != ground);
+    world.putBack(&marked);
+    try expectEqual(ground, world.digest());
+    try expectEqual(depth, world.density(surface));
+    try expectEqual(@as(u32, 1), world.stats().edits);
+    const again = try buildsOf(&world);
+    defer allocator.free(again);
+    try std.testing.expectEqualSlices(u32, builds, again);
+}
+
+/// Which build of each wanted chunk stands, in key order.
+fn buildsOf(world: *const ChunkWorld) ![]u32 {
+    const builds = try allocator.alloc(u32, world.wantedChunks().len);
+    for (builds, world.wantedChunks()) |*build, key| build.* = world.chunkAt(key).?.version;
+    return builds;
+}
+
 test "a volume streams and is ground below and air above" {
     var graph = try Graph.parse(allocator, hills_json);
     defer graph.deinit();

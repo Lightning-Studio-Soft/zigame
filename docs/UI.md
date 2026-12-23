@@ -793,9 +793,10 @@ follows the thing it names — a name tag, a damage number, a "press E" prompt.
 
 Two rules make it usable rather than clever:
 
-- **clamped, not clipped**: a tag whose entity has walked off the side is pulled back to
-  the edge of the frame and reported as off-screen, so a host can fade it, draw an arrow
-  or skip it — nothing is ever drawn where nobody can see it;
+- **held at the edge**: when its entity has walked off the side, the point the tag sits on
+  is pulled back to the edge of the picture and reported as off-screen
+  (`hide_offscreen` then draws nothing). The line is centred on that point, so half of a
+  name is cut there; `keep_inside` moves the whole line in;
 - **behind the camera is nothing**, not "far to the left": a point behind the eye projects
   to a mirrored position, which is the classic tag-on-the-wrong-side bug.
 

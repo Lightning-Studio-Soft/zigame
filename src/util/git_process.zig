@@ -4,6 +4,7 @@
 //! bare program name in the child's working directory first).
 const std = @import("std");
 const builtin = @import("builtin");
+const child_run = @import("child_run.zig");
 const program_path = @import("program_path.zig");
 
 /// Every `git` process `run` has started in this process, ever. The seam the
@@ -114,7 +115,7 @@ pub fn runWith(allocator: std.mem.Allocator, io: std.Io, root: []const u8, argv:
         try environ.?.put("GCM_INTERACTIVE", "never");
     }
     _ = spawned.fetchAdd(1, .monotonic);
-    return std.process.run(allocator, io, .{
+    return child_run.runUnheld(allocator, io, .{
         .argv = scoped.items,
         .cwd = .{ .path = root },
         .environ_map = if (environ) |*map| map else null,

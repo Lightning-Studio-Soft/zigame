@@ -5,10 +5,11 @@
 //! projected from the entity's own position through the scene's camera, so it
 //! follows the thing it names. Two rules make it usable rather than clever:
 //!
-//!  - **clamped, not clipped**: a tag whose entity has walked off the side is
-//!    pulled back to the edge of the frame and reported as `on_screen = false`,
-//!    so a host can fade it, draw an arrow, or skip it — nothing is ever drawn
-//!    at a coordinate nobody can see;
+//!  - **held at the edge**: when its entity has walked off the side, the point
+//!    the tag sits on is pulled back to the edge of the frame and reported as
+//!    `on_screen = false`, so a host can fade it, draw an arrow, or skip it.
+//!    The words are centred on that point, so the frame cuts half of them;
+//!    `Label.keep_inside` moves the whole line in (`gpu/hud.zig` `corner`);
 //!  - **behind the camera is not "far to the left"**: a point behind the eye
 //!    projects to a mirrored position, which is the classic tag-on-the-wrong-
 //!    side bug. `place` answers null for it.

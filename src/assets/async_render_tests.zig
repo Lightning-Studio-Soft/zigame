@@ -282,6 +282,48 @@ test "a placeholder has the model's measured bounds when they are known, a unit 
     disk.open();
 }
 
+test "a model something is making draws a plain box of its size and is no missing file, then the model once it is there" {
+    const device = try headless.sharedDevice();
+    var project = try Project.init();
+    defer project.deinit();
+    var world = try sunWorld();
+    defer world.deinit();
+    _ = try addModel(&world, "assets/post.glb", "red");
+    // Both ways of loading: the editor's, and a picture's.
+    for ([_]bool{ true, false }) |in_background| {
+        project.tmp.dir.deleteFile(std.testing.io, "assets/post.glb") catch {};
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        defer renderer.deinit();
+        renderer.setAssetRoot(project.root());
+        if (in_background) renderer.setAssetLoading(.background);
+        var target = try world_renderer.ColorTarget.create(device.device, size, size);
+        defer target.deinit();
+
+        // Nothing is on disk. (The suite fails on an error logged about it.)
+        renderer.expectAsset("assets/post.glb", .{ .min = .{ -0.15, -1, -0.15 }, .max = .{ 0.15, 1, 0.15 } });
+        const early = try frame(device, &renderer, &world, &target);
+        defer allocator.free(early);
+        try std.testing.expect(renderer.assets.isPending("assets/post.glb"));
+        const box = silhouetteOf(early);
+        try std.testing.expect(box.drawn > 0);
+        try std.testing.expect(isGrey(box.mean));
+        try std.testing.expect(box.height > box.width * 2);
+
+        // Made: the file is there and the renderer is told.
+        const cube = try fixtures.cubeGlb(allocator);
+        defer allocator.free(cube);
+        try project.write("assets/post.glb", cube);
+        renderer.invalidateAsset("assets/post.glb");
+        try renderer.render(&world, camera.camera(), &target, 0);
+        try renderUntilLoaded(&renderer, &world, &target);
+        const late = try frame(device, &renderer, &world, &target);
+        defer allocator.free(late);
+        const model = silhouetteOf(late);
+        try std.testing.expect(model.mean[0] > model.mean[1] + 40);
+        try std.testing.expect(model.height < model.width * 2);
+    }
+}
+
 test "no frame waits on a slow file: models, textures, a tile map and a material file all load behind the frames" {
     const device = try headless.sharedDevice();
     var project = try Project.init();

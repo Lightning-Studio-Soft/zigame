@@ -47,6 +47,7 @@ const Dir = std.Io.Dir;
 const Environ = std.process.Environ;
 const log = @import("../util/log.zig").scoped(.build);
 const runtimes = @import("runtimes.zig");
+const child_run = @import("../util/child_run.zig");
 
 const is_windows = builtin.os.tag == .windows;
 const is_macos = builtin.os.tag.isDarwin();
@@ -868,7 +869,7 @@ pub const Signer = struct {
 
     /// Run a tool and answer its stdout + stderr (caller frees).
     fn runToolOutputSecret(self: *Signer, name: []const u8, argv: []const []const u8, target: []const u8, secret: []const u8) ![]u8 {
-        const result = std.process.run(self.allocator, self.io, .{
+        const result = child_run.runUnheld(self.allocator, self.io, .{
             .argv = argv,
             .stdout_limit = .limited(max_output),
             .stderr_limit = .limited(max_output),

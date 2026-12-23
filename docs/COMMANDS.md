@@ -341,13 +341,18 @@ zig-out/bin/zigame blender <dir> run [script.py] --file art/hero.blend [--stage 
                                                # your own Python (asks in the editor; kept as art/scripts/hero-<n>.py,
                                                # the answer names it), or a shipped stage, headless with autoexec off
                                                # or in the connected window
-zig-out/bin/zigame blender <dir> stage rock art/rock.blend [--params '{"seed":3}']   # a shipped pipeline stage (base_mesh, retopo,
+zig-out/bin/zigame blender <dir> stage rock art/rock.blend [--params '{"seed":3}'] [--spawn '{"position":[2,0,0]}']   # a shipped pipeline stage (base_mesh, retopo,
                                                # uvs, materials, rig, poses, export, character, report; made to a bar:
                                                # creature, rock, island, tree, bush, crystal, lantern; lods: levels of
                                                # detail by on-screen error), always headless: the blender_stage tool,
-                                               # which needs no approval. A key the stage does not take is refused
-zig-out/bin/zigame blender <dir> stages [rock]  # the stages, one line each; or one stage's parameters: type, default,
-                                               # what each does (the blender_stages tool, /blender_stages)
+                                               # which needs no approval. A key the stage does not take, or a value it
+                                               # cannot use, is refused in words before Blender starts. --spawn stands the
+                                               # model in the open scene: a row of `place`'s, or a list of rows for copies.
+                                               # The command waits for Blender and makes the .glb with it; the tool answers
+                                               # at once and several run side by side (docs/ASSETS.md -> "Side by side")
+zig-out/bin/zigame blender <dir> stages [rock]  # the stages, one line each; or one stage's parameters: type and range,
+                                               # default, what each does, and a table's keys one by one, by preset
+                                               # (the blender_stages tool, /blender_stages)
 zig-out/bin/zigame blender <dir> render art/hero.blend [--views front,three_quarter,turntable] [--size WxH]   # PNGs under .zigame/blender/renders/
 zig-out/bin/zigame blender <dir> export art/hero.blend [--to assets/models/hero.glb]   # glTF into assets/, read back: primitives, skins, clips, morph targets
 zig-out/bin/zigame blender <dir> check mesh|rig|animation art/hero.blend [--params <json>]   # the stage checks: numbers and findings (the rig's worst bent poses rendered; --params sets thresholds)
@@ -382,12 +387,18 @@ zig-out/bin/zigame asset <dir> credit <path> [--license L --author A --source S 
                                                # credits.json -> CREDITS.md (shipped beside a packaged game's exe);
                                                # `check` warns about a CC-BY asset with no attribution
 zig-out/bin/zigame asset <dir> ls [--json]     # every asset: kind, size, sidecar, how often the project names it and
-                                               # where first ("may be used": a name put together fits it)
-zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one; refuses while something uses it, or may (no MCP tool: a
-                                               # person's file is the person's to throw away)
+                                               # where first ("may be used": a name put together fits it, or a
+                                               # note has its name)
+zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one; refuses while something uses it, or may (no MCP tool: --force
+                                               # is the person's; the agent has remove_file, below)
                                                # In the editor the same three ops are a DROP on the picture, the
                                                # drawer's "Import settings" card and the `/assets` sheet
                                                # (docs/ASSETS.md -> "The editor's half")
+zig-out/bin/zigame remove-file <dir> <path> [--json]  # any one file nothing uses out of the project (remove_file; the chat's
+                                               # /remove_file): one `edit:` checkpoint Undo reverts, or exit 1 and who uses
+                                               # it, scenes/main.json (Fox), scripts/game.lua:12. A file no checkpoint has
+                                               # as it is gets a commit of its own first, no step of Undo's
+                                               # (docs/PROJECT_FORMAT.md -> "Removing a file")
 zig-out/bin/zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--frames N] [--size WxH] [--out .zigame/<folder>] [--json]
                                                # the ENGINE's own views of one model file (render_asset): PNGs and a
                                                # labelled sheet under .zigame/captures/views/<name>/, framed to its

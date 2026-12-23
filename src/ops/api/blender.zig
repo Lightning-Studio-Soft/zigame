@@ -7,6 +7,7 @@ const std = @import("std");
 const api = @import("../api.zig");
 
 const Diagnostic = api.Diagnostic;
+const Entity = api.Entity;
 const freeArena = api.freeArena;
 
 // ─── Blender (Phase 23, docs/ASSETS.md → "The art pipeline") ──
@@ -53,6 +54,49 @@ pub const ArtFile = struct {
     render_only: bool = false,
 };
 
+/// Where a Blender job is.
+pub const BlenderJobState = enum {
+    /// Its turn has not come: the machine takes no more at once, or a job
+    /// before it works on the same file.
+    waiting,
+    working,
+    done,
+    failed,
+    /// Ended before it was done: the turn that asked for it was stopped.
+    stopped,
+};
+
+/// **One Blender job** (`BlenderStatus.jobs`): those that wait or work, and the
+/// last ones that ended after their call had been answered.
+pub const BlenderJob = struct {
+    id: u32,
+    /// The stage's name, "script", "render", "export" or "check".
+    what: []const u8,
+    /// The `.blend`, project-relative.
+    file: []const u8,
+    /// The `.glb` it makes ("" for none).
+    asset_path: []const u8 = "",
+    /// The `.glb` a stage writes itself besides that one: `lods`' levels ("" for none).
+    to: []const u8 = "",
+    state: BlenderJobState,
+    /// How long it has worked, or worked.
+    milliseconds: u64 = 0,
+    /// What the script answered, as JSON ("" while it works, or for nothing).
+    result_json: []const u8 = "",
+    /// Why it failed: Blender's last words ("" otherwise).
+    problem: []const u8 = "",
+};
+
+/// `blender_status`'s request.
+pub const BlenderStatusRequest = struct {
+    /// Answer once no job of the agent's waits or works; with `job`, once that
+    /// one is done.
+    wait: bool = false,
+    /// One job alone, by its id: `jobs` has it (nothing when it is not
+    /// known) and nothing else is looked up. 0 answers everything.
+    job: u32 = 0,
+};
+
 /// `blender_status`'s answer: what this machine has and what the tools need.
 pub const BlenderStatus = struct {
     arena: *std.heap.ArenaAllocator,
@@ -78,6 +122,8 @@ pub const BlenderStatus = struct {
     install_dir: []const u8 = "",
     /// Every `.blend` under `art/`.
     art: []const ArtFile = &.{},
+    /// Blender's jobs in this session, oldest first.
+    jobs: []const BlenderJob = &.{},
     /// Why the Blender tools cannot run right now ("" when they can): the
     /// sentence they answer, naming the person's door (`/blender`).
     problem: []const u8 = "",
@@ -137,6 +183,16 @@ pub const BlenderRunRequest = struct {
     save: bool = true,
     /// Run headless even when a Blender window is connected.
     background: bool = false,
+    /// Answer when it is done. False answers as soon as it is started (or has
+    /// its place in the queue), and it goes on beside whatever comes next: what
+    /// it came to is in `BlenderStatus.jobs`. Only a host that runs Blender
+    /// beside its frame can (the editor, `zigame mcp`, a lane); any other
+    /// answers when it is done.
+    wait: bool = true,
+    /// Where a stage's model stands in the open scene, as JSON: a row of
+    /// `place`'s (`PlaceRequest.entities_json`), or an array of them for copies.
+    /// The entities are there at once (`stage_spawn.zig`). "" for nowhere.
+    spawn_json: []const u8 = "",
 };
 
 /// How a Blender job ran.
@@ -151,7 +207,8 @@ pub const BlenderMode = enum {
 pub const BlenderRunResult = struct {
     arena: *std.heap.ArenaAllocator,
     ok: bool = false,
-    /// Why it did not run ("" when it ran).
+    /// Why it did not run, or did not come to an end of its own ("" when it
+    /// did, however that went).
     refused: []const u8 = "",
     exit_code: i32 = 0,
     /// What the script answered through `zigame.result(...)`, as JSON ("" for nothing).
@@ -165,9 +222,29 @@ pub const BlenderRunResult = struct {
     file: []const u8 = "",
     /// The stage it ran ("" for a script).
     stage: []const u8 = "",
+    /// It works, or waits its turn (`wait` false): `ok` says it was taken, and
+    /// every number of what it makes comes later.
+    started: bool = false,
+    /// Which job it is in `BlenderStatus.jobs` (0: none, it ran in line).
+    job: u32 = 0,
+    /// The `.glb` the file is exported to when it is saved, made by the same
+    /// Blender ("" when the file has none, or the export did not work).
+    asset_path: []const u8 = "",
+    asset_bytes: u64 = 0,
+    /// Why there is no `.glb` though the file has one ("" otherwise).
+    asset_problem: []const u8 = "",
+    /// The `.glb` the stage writes itself, which is not the file's own: `lods`'
+    /// levels ("" for a stage that writes none, or did not get to it).
+    to: []const u8 = "",
     /// Where the script was kept, project-relative (`art/scripts/<blend>-<n>.py`;
     /// "" for a stage, or a refused run): the person can read and run it again.
     script_path: []const u8 = "",
+    /// The entities `spawn_json` made, a row each.
+    spawned: []const Entity = &.{},
+    /// Why it made none: something in the scene draws the model already, or
+    /// (in line, where the model comes first) a row it could not take. Of a
+    /// stage that made no model: who stands in the scene without it.
+    spawn_note: []const u8 = "",
 
     /// Free the answer (its arena).
     pub fn deinit(self: *BlenderRunResult) void {
@@ -304,12 +381,15 @@ pub const BlenderStagesRequest = struct {
 /// (`blender/stage_params.zig`).
 pub const BlenderStageParam = struct {
     name: []const u8,
-    /// `string`, `number`, `integer`, `boolean`, `number[3]`, `"a" | "b"`,
-    /// `object{a, b}`, `object`, `array`.
+    /// `string`, `number(>0)`, `integer(1..240)`, `boolean`, `colour`,
+    /// `number[3]`, `"a" | "b"`, `object{a, b} of colour`, `object`, `array`.
     kind: []const u8,
-    /// As the header writes it ("" for none, or worked out from others).
+    /// As the header writes it ("" for none, or worked out from others); by
+    /// preset where it differs ("fox 0.19, kit 0.2").
     default: []const u8 = "",
     about: []const u8,
+    /// The keys an object takes, when each is described (`creature`'s `shape`).
+    keys: []const BlenderStageParam = &.{},
 };
 
 /// A stage: its line, and (when one was asked for) its parameters.

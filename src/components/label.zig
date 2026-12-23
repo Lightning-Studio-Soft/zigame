@@ -100,9 +100,9 @@ pub const Label = struct {
     visible: bool = true,
     /// **A name tag, not a HUD line.** On, the label is placed over the
     /// entity's own position in the world instead of being pinned to a corner
-    /// of the screen: it follows what it names, is clamped to the frame rather
-    /// than drawn outside it, and is skipped when it is behind the camera
-    /// (`src/ui/world_label.zig`). `anchor` is then ignored and `offset` still
+    /// of the screen: it follows what it names, the point it sits on is held
+    /// to the frame (`keep_inside` holds the whole line), and it is skipped
+    /// when it is behind the camera (`src/ui/world_label.zig`). `anchor` is then ignored and `offset` still
     /// nudges it in pixels.
     world: bool = false,
     /// Where the tag sits relative to the entity, in metres: the default is a
@@ -112,6 +112,9 @@ pub const Label = struct {
     max_distance: f32 = 0,
     /// When true, a world label outside the viewport is hidden instead of clamped to the edge.
     hide_offscreen: bool = false,
+    /// On, the whole line stays inside the picture: near an edge it slides in,
+    /// with its outline and shadow, instead of being cut (`hud.corner`).
+    keep_inside: bool = false,
     /// `sans` (the default, and what an empty name means), `mono`, or the name
     /// of a project font from `project.json`'s `fonts` map. A name the project
     /// does not have falls back to the sans face and says so once.
@@ -210,6 +213,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "world_offset", .display_name = "World offset", .field_type = .vec3, .speed = 0.1, .tooltip = "Where a world-space label sits relative to the entity, in metres." },
     .{ .name = "max_distance", .display_name = "Max distance", .field_type = .float, .min = 0, .max = 10000, .speed = 0.5, .tooltip = "Hide a world label beyond this distance in metres (0 = always shown)." },
     .{ .name = "hide_offscreen", .display_name = "Hide offscreen", .field_type = .bool, .tooltip = "Hide a world label when offscreen instead of clamping it to the screen edge." },
+    .{ .name = "keep_inside", .display_name = "Keep inside", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Keep the whole line inside the picture: near an edge the label slides in, its outline and shadow too, instead of being cut." },
     .{ .name = "font", .display_name = "Font", .field_type = .string, .len_field = "font_len", .tooltip = "sans (the UI face), mono (steady digits for counters and timers), or a project font's name from project.json." },
     .{ .name = "weight", .display_name = "Weight", .field_type = .enum_field, .tooltip = "regular or bold." },
     .{ .name = "outline", .display_name = "Outline", .field_type = .float, .min = 0, .max = 16, .speed = 0.25, .tooltip = "Outline thickness in pixels at 1080p: what makes text readable over a bright scene. 0 is none." },

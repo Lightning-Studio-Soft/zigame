@@ -607,6 +607,49 @@ pub const ChunkWorld = struct {
         return @intCast(touched.items.len);
     }
 
+    /// **A world as it was**, for whoever may have to take back what comes
+    /// next (`ops/lua_take_back.zig`): how long its edit log was, and which
+    /// build of each chunk stood.
+    pub const Mark = struct {
+        edits: usize,
+        builds: []const Build,
+        next_version: u32,
+
+        const Build = struct { chunk: u64, version: u32 };
+
+        pub fn deinit(self: *Mark, allocator: std.mem.Allocator) void {
+            allocator.free(self.builds);
+        }
+    };
+
+    /// Remember this world as it is. Free it with `Mark.deinit`.
+    pub fn mark(self: *const ChunkWorld, allocator: std.mem.Allocator) error{OutOfMemory}!Mark {
+        const builds = try allocator.alloc(Mark.Build, self.chunks.count());
+        var chunks = self.chunks.iterator();
+        for (builds) |*build| {
+            const entry = chunks.next().?;
+            build.* = .{ .chunk = entry.key_ptr.*, .version = entry.value_ptr.version };
+        }
+        return .{ .edits = self.edits.count(), .builds = builds, .next_version = self.next_version };
+    }
+
+    /// Back to `marked`: the edits made since are forgotten. A chunk that is
+    /// again what it was has the version it had, so neither the renderer nor
+    /// the physics world takes it for a new one.
+    pub fn putBack(self: *ChunkWorld, marked: *const Mark) void {
+        _ = self.truncateEdits(marked.edits) catch {
+            // Without the memory to build them again now, the next update does.
+            self.edits.items.shrinkRetainingCapacity(@min(marked.edits, self.edits.count()));
+            self.totals.edits = @intCast(self.edits.count());
+            self.dropAll();
+        };
+        for (marked.builds) |build| {
+            const chunk = self.chunks.getPtr(build.chunk) orelse continue;
+            chunk.version = build.version;
+        }
+        self.next_version = @max(self.next_version, marked.next_version);
+    }
+
     /// Replace the log (a file read on open) and forget every built chunk,
     /// so the next update builds with it.
     pub fn resetEdits(self: *ChunkWorld, json: ?[]const u8) (edits_mod.ParseError)!void {

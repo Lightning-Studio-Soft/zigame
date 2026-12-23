@@ -70,6 +70,7 @@ const tripo_background = @import("tripo_background.zig");
 const sound_design_ops = @import("sound_design_ops.zig");
 const aim_ops = @import("aim_ops.zig");
 const place_ops = @import("place_ops.zig");
+const remove_file_ops = @import("remove_file_ops.zig");
 const entity_batch_ops = @import("entity_batch_ops.zig");
 const spawner_ops = @import("spawner_ops.zig");
 const texture_ops = @import("texture_ops.zig");
@@ -206,6 +207,10 @@ pub const Renderer = struct {
         /// Drop the cached import of a project-relative asset path so the next
         /// render reloads it (hot reload); null for backends without a cache.
         invalidateAsset: ?*const fn (ctx: *anyopaque, path: []const u8) void = null,
+        /// A model file is being made: until `invalidateAsset` names it, what
+        /// draws it draws a plain box of this size (`AssetCache.expect`). Null
+        /// for backends without a cache.
+        expectAsset: ?*const fn (ctx: *anyopaque, path: []const u8, box: gltf.Bounds) void = null,
         /// Render a session from an explicit pose — a saved camera view
         /// (`ScreenshotRequest.bookmark`). Null: the backend cannot, and a
         /// bookmark screenshot answers `NotSupported`.
@@ -241,6 +246,10 @@ pub const Renderer = struct {
 
     pub fn invalidateAsset(self: Renderer, path: []const u8) void {
         if (self.vtable.invalidateAsset) |invalidate| invalidate(self.ctx, path);
+    }
+
+    pub fn expectAsset(self: Renderer, path: []const u8, box: gltf.Bounds) void {
+        if (self.vtable.expectAsset) |expect| expect(self.ctx, path, box);
     }
 
     /// Render `session` from `pose`, or `error.NotSupported` when this backend
@@ -516,6 +525,10 @@ pub const Session = struct {
     /// git call). Without one, checkpoints and undo commit as the engine —
     /// exactly as the project's first commit does — instead of failing.
     git_identity: GitIdentity = .unknown,
+    /// `remove_file` committed a file's copy since the last checkpoint. The next
+    /// one is made even if nothing else changed (the file is back as it was), so
+    /// that Undo has a step to take the copy back with.
+    kept_since_checkpoint: bool = false,
     /// **The machine a publish runs on** (`publish_ops.Host`): where
     /// butler and its login are looked for, the launcher each target ships,
     /// whether the Windows launcher is stamped. The defaults are this machine;
@@ -564,12 +577,9 @@ pub const Session = struct {
     /// the editor's chat pane steps them once a frame and draws their card;
     /// closed on `deinit`, a send under way recorded first.
     tripo_jobs: tripo_background.Jobs = .{},
-    /// The worker that exports a `.blend` saved under `art/` to its `assets/`
-    /// twin (`art_ops.Exporter`); joined on `deinit`.
-    art_exporter: art_ops.Exporter = .{},
-    /// The agent's Blender jobs off the frame (`blender_background.Jobs`):
-    /// the mailbox hands them over once the chat pane steps them; closing
-    /// fails a call still waiting and lets its Blender finish on its own.
+    /// **Blender's jobs, side by side and off the frame**
+    /// (`blender_background.Jobs`): the agent's calls and the exports of the
+    /// `.blend` files saved under `art/`. Closing ends them all.
     blender_jobs: blender_background.Jobs = .{},
     /// Why the last `publish` could not sign, in the signing tool's own words:
     /// what the `/publish` sheet shows beside `error.SigningFailed`.
@@ -1168,8 +1178,9 @@ pub const Session = struct {
         // Its replay (of another version's recording), merge_lane, run_tests, lane_new and Blender
         // calls run off the frame once a host steps them (replay_background.zig hands on to
         // merge_background.zig, it to tests_background.zig, then lane_background.zig and
-        // blender_background.zig).
-        self.mailbox.deferrer = replay_background.deferrer(self);
+        // blender_background.zig, which also stands first: a call waits there for the file
+        // Blender is writing).
+        self.mailbox.deferrer = blender_background.waitingDeferrer(self);
         log.info("project opened: {s} ({s})", .{ self.project.manifest().name, self.project.root });
         var engine_note: [192]u8 = undefined;
         if (scene_guard.newerEngineNote(self.project.manifest().engine, &engine_note)) |note| log.warn("this project was {s}", .{note});
@@ -1380,9 +1391,6 @@ pub const Session = struct {
     pub fn deinit(self: *Session) void {
         const allocator = self.allocator;
         self.keepEditTrail();
-        // A Blender call still waiting is failed (a host that never closed
-        // the mailbox), its Blender left to finish on its own (the editor
-        // has ended it: `util/child_run.zig`).
         // A lane being made: its call fails, git finishes on its own.
         // A merge being written is waited for; one waiting fails.
         self.merges.deinit(self);
@@ -1392,9 +1400,9 @@ pub const Session = struct {
         self.lanes.jobs.deinit(self);
         self.pictures.deinit(allocator);
         replay_watch.end(self);
+        // Every Blender is ended, a call still waiting for one fails (a host
+        // that never closed the mailbox).
         self.blender_jobs.deinit(self);
-        // An export still running finishes first: it reads the project root.
-        self.art_exporter.deinit();
         // An engine still downloading is stopped; nothing half written stays.
         self.engine_versions_host.deinit();
         // A try still playing is stopped at its next command; its copy stays.
@@ -1478,7 +1486,8 @@ pub const Session = struct {
     /// an entity that was there at Play (`set_component`, `remove_component`,
     /// `rename`) made while the game plays also reaches the world Stop
     /// restores (`editSnapshot`): what the agent was asked for is a change to
-    /// the scene, shown on the running game at once. The person's own edits
+    /// the scene, shown on the running game at once. And `remove_file` tells
+    /// the agent's own work from the person's. The person's own edits
     /// (the drawer, the gizmo, the console, a typed `/` command) go through
     /// `ops()` and stay the running game's, offered back by the Keep card.
     /// Owner thread only, like `ops()`; other threads use `threadSafeOps`.
@@ -1489,11 +1498,12 @@ pub const Session = struct {
     /// Owner thread, once per frame: run the queued thread-safe calls, then
     /// apply what changed on disk (hot reload).
     pub fn pump(self: *Session) usize {
-        // A host that pumps once a frame: lane_new's and merge_lane's git run off it.
+        // A host that pumps once a frame: git's work, Blender's and another version's run off it.
         replay_background.step(self, true);
         merge_background.step(self, true);
         tests_background.step(self, true);
         lane_background.step(self, true);
+        blender_background.step(self, true);
         // The watcher's changes from earlier frames first: by now the agent's
         // lines of the frame each was seen in are folded (docs/HISTORY.md →
         // "The edit trail").
@@ -1516,6 +1526,7 @@ pub const Session = struct {
         merge_background.step(self, false);
         tests_background.step(self, false);
         lane_background.step(self, false);
+        blender_background.step(self, false);
         edit_trail_ops.settle(self);
         self.applyFileChanges();
         edit_trail_ops.saveIfDue(self);
@@ -1811,7 +1822,7 @@ pub const Session = struct {
 
     // ─── The vtable ─────────────────────────────────────────────────────
 
-    /// `vtable` with the agent's edits and its Lua (`agentOps`).
+    /// `vtable` with the agent's edits, its Lua and its `remove_file` (`agentOps`).
     const agent_vtable: api.Ops.VTable = blk: {
         var table = vtable;
         table.setComponent = entity_ops.opAgentSetComponent;
@@ -1820,6 +1831,7 @@ pub const Session = struct {
         table.setEnvironment = entity_ops.opAgentSetEnvironment;
         table.editEntities = entity_batch_ops.opAgentEditEntities;
         table.runLua = run_lua_ops.opAgentRun;
+        table.removeFile = remove_file_ops.opAgentRemoveFile;
         break :blk table;
     };
 
@@ -1892,6 +1904,7 @@ pub const Session = struct {
         .importAsset = asset_ops.opImportAsset,
         .listAssets = asset_ops.opListAssets,
         .removeAsset = asset_ops.opRemoveAsset,
+        .removeFile = remove_file_ops.opRemoveFile,
         // A kit in one call, the web, credits (docs/ASSETS.md): `asset_ops.zig`.
         .importAssets = asset_ops.opImportAssets,
         .fetchAsset = asset_ops.opFetchAsset,
@@ -2526,6 +2539,7 @@ test {
     _ = @import("edit_trail_ops_tests.zig");
     _ = @import("asset_ops_tests.zig");
     _ = @import("asset_ops.zig");
+    _ = @import("remove_file_ops.zig");
     // Tripo on the person's own account: `tripo_ops.zig` and `tripo/`.
     _ = @import("tripo_ops.zig");
     // The editor's version check, the agent's door to it.

@@ -287,6 +287,28 @@ fn runAssetRemove(init: std.process.Init, invocation: Invocation, out: *Writer) 
     return exit_ok;
 }
 
+/// `zigame remove-file <dir> <path>` (docs/PROJECT_FORMAT.md → "Removing a
+/// file"): exit 1 with its users when something names it, one `edit:` checkpoint
+/// when it is gone.
+pub fn runRemoveFile(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
+    defer session.deinit();
+    const arena = init.arena.allocator();
+    var removed = session.ops().removeFile(arena, .{ .path = invocation.rest()[0] }) catch |err| return describeOpsError(err, out);
+    defer removed.deinit();
+    const gone = removed.refused.len == 0;
+    const commit = if (!gone) "" else if (session.ops().checkpoint(arena, .{
+        .summary = try std.fmt.allocPrint(arena, "Removed {s}", .{removed.path}),
+        .kind = .direct_edit,
+    })) |done| done.commit else |err| return describeOpsError(err, out);
+    if (invocation.json) {
+        var json: std.json.Stringify = .{ .writer = out };
+        try json.write(.{ .removed = gone, .path = removed.path, .refused = removed.refused, .users = removed.users, .with = removed.with, .bytes = removed.bytes, .commit = commit });
+    } else try removed.say(out);
+    try out.writeByte('\n');
+    return if (gone) exit_ok else exit_failure;
+}
+
 /// `zigame asset <dir> render assets/x.glb[#Node]` (docs/ASSETS.md → "The
 /// engine's own views"): the `render_asset` op with a headless renderer, the
 /// one `zigame screenshot` uses. With no GPU the op still answers the file's

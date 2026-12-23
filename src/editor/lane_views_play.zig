@@ -14,6 +14,7 @@ const lane_views = @import("lane_views.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
 
 const log = @import("../util/log.zig").scoped(.lanes);
+const child_run = @import("../util/child_run.zig");
 
 pub const Launcher = struct {
     ctx: *anyopaque,
@@ -68,7 +69,7 @@ pub const ProcessLauncher = struct {
         // This zigame has the project open, so the window beside it is its too.
         const with_trust = [_][]const u8{ self.exe_path, "run", folder, engine_store_start.this_engine_flag, "--trust" };
         const argv: []const []const u8 = if (trusted) &with_trust else with_trust[0..4];
-        var child = std.process.spawn(self.io, .{
+        var child = child_run.start(self.io, .{
             .argv = argv,
             .cwd = .{ .path = folder },
             .stdin = .ignore,

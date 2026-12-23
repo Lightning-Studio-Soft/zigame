@@ -624,7 +624,7 @@ session reproducible.
 | `step` | advance N fixed frames |
 | `get_state` | the digest, the frame, the play state, the entity count, optionally the entities |
 | `eval` | one Lua expression against the live world, read-only: `Enemy.Transform.position.y`, `vars.coins` (docs/SCRIPTING.md → "The console") |
-| `run_lua` | a Lua chunk that CHANGES the world, with the scripts' API and budget: its value plus every entity it touched; `running_only` keeps a test's set-up out of the scene Stop restores (docs/SCRIPTING.md → "The agent's Lua") |
+| `run_lua` | a Lua chunk that CHANGES the world, with the scripts' API and budget: its value plus every entity it touched; one that fails changes nothing; `running_only` keeps a test's set-up out of the scene Stop restores (docs/SCRIPTING.md → "The agent's Lua") |
 | `events` | what happened, filtered |
 | `probe_pixels` | mean/min/max luma and per-channel means over a rectangle of a rendered frame |
 | `run_tests` | the play tests, with the failing assertion and its event tail |

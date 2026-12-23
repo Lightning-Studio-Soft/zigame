@@ -38,6 +38,9 @@ code.
 | `visible` | bool | `true` | off hides it and costs nothing to draw |
 | `world` | bool | `false` | draw it over the entity in the WORLD instead of pinning it to the screen (below) |
 | `world_offset` | vec3, metres | `(0, 1, 0)` | where a world label sits relative to the entity |
+| `max_distance` | float, metres | `0` | hide a world label farther from the camera than this; 0 is never |
+| `hide_offscreen` | bool | `false` | hide a world label whose point is outside the picture |
+| `keep_inside` | bool | `false` | keep the whole line inside the picture (below) |
 | `font` | a name | `sans` (empty) | `sans` or `mono` (the design system's two faces), or a **project font** from `project.json` `fonts` — docs/ASSETS.md |
 | `weight` | `regular` / `bold` | `regular` | the face's weight (below) |
 | `outline` | float, px at 1080p, 0…16 | `0` | outline thickness; 0 is none |
@@ -58,12 +61,17 @@ With `world` on, the label is projected from the entity's own position (plus
 what it names. `anchor` is then ignored — the tag sits centred **above** the point — and
 `offset` still nudges it in screen pixels.
 
-- **Clamped, not clipped**: a tag whose entity has walked off the side is pulled back to
-  the edge of the frame rather than drawn where nobody can see it.
+- **Held at the edge**: when its entity has walked off the side, the point the tag sits on
+  is pulled back to the edge of the picture. The line is centred on that point, so the
+  picture still cuts half of it. `keep_inside` moves the whole line in, with its outline and
+  its shadow, on every side; it works on a label pinned to the screen too. With
+  `hide_offscreen` the tag goes away once its entity is out of the picture.
 - **Behind the camera is nothing at all**, not "far to the left": a point behind the eye
   projects to a mirrored position, which is the classic tag-on-the-wrong-side bug.
 
-The maths is `src/ui/world_label.zig` (pure, no device); `gpu/hud.zig` calls it.
+The maths is `src/ui/world_label.zig` (pure, no device); `gpu/hud.zig` calls it, and its
+`corner` keeps a line inside. Only a `Label` sits over a thing in the world: a screen's
+widgets are placed in the window ([UI.md](UI.md)).
 
 ### Weight, outline and shadow
 

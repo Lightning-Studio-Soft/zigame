@@ -755,7 +755,7 @@ fn rows(comptime keys: Keys) []const Feature {
             .also = "import importing add own my character already file files drag drop upload load bring put fbx glb gltf obj blend png jpg jpeg svg psd photoshop format formats texture mp3 wav ogg music song font hdr content browser project folder voice acting narrator asset assets imported find small",
             .doc = .{ .file = "ASSETS.md", .heading = "Dropping a file on the picture" },
             .more_docs = &.{ .{ .file = "ASSETS.md", .heading = "What an import does" }, .{ .file = "ASSETS.md", .heading = "FBX and OBJ" } },
-            .commands = &.{ "assets", "import_asset", "list_assets", "render_asset" },
+            .commands = &.{ "assets", "import_asset", "list_assets", "remove_file", "render_asset" },
             .sheets = &.{"assets"},
         },
         .{

@@ -95,6 +95,11 @@ Each one cost a bug; the doc in brackets has the story and the detail.
   executable is renamed through `package/rename_running.zig`, never `Dir.rename`
   [docs/PACKAGING.md → "Renaming a running executable"]. The Session's `Io` is single-caller:
   a worker gets its own.
+- ⚠ **A program is started through `util/child_run.zig`** (`run`, `runUnheld`, `spawn`, `start`),
+  never `std.process.spawn` or `run`: it starts one at a time, for on Windows two started at the
+  same moment hold each other's output open, so the end of one is seen only when the other ends
+  too; and its time limit is for the whole run, where the standard library's starts anew at every
+  read (`child_run_tests.zig` scans src/ for it).
 - ⚠ **A file copy goes through `util/copy_file.zig`**, never the pinned std's `Dir.copyFile`:
   its sendfile path keeps a failed write's error where `copyFile` does not look, so a copy onto
   a full disk panics ("attempt to use null value") instead of failing (`copy_file_tests.zig`

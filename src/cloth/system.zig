@@ -192,6 +192,24 @@ pub const Cloths = struct {
         return self.instances.get(entity);
     }
 
+    /// Point every hidden `Handle` of a world put back from its bytes
+    /// (`ecs/world_snapshot.zig`) at the instance its entity has now: the one
+    /// the bytes name may be gone. A sync next.
+    pub fn rebind(self: *Cloths, world: *World) void {
+        const holders = world.entitiesWith(Handle);
+        // Backwards: a handle removed shortens the list from its end.
+        var index = holders.len;
+        while (index > 0) {
+            index -= 1;
+            const entity = holders[index];
+            const instance = self.instances.get(entity) orelse {
+                world.removeComponent(entity, Handle);
+                continue;
+            };
+            if (world.getComponentMut(entity, Handle)) |handle| handle.instance = instance;
+        }
+    }
+
     /// Synchronise all `Cloth` components while the scene is stopped (builds
     /// preview garments and keeps them snapped to their entity's transform).
     pub fn syncStopped(self: *Cloths, world: *World, library: ?*animation.Library) !void {

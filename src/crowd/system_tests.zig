@@ -5,6 +5,7 @@ const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
+const WorldSnapshot = @import("../ecs/world_snapshot.zig").WorldSnapshot;
 
 const World = world_mod.World;
 const Crowds = system.Crowds;
@@ -39,6 +40,14 @@ const Fixture = struct {
         try self.world.setComponent(wall, components.Collider, .{ .shape = .box, .size = half });
         try self.world.setComponent(wall, components.RigidBody, .{ .motion = .static });
         return wall;
+    }
+
+    /// One more crowd, of ten.
+    fn addCrowd(self: *Fixture, x: f32) !world_mod.Entity {
+        const crowd = try self.world.createNamedEntity("Herd");
+        try self.world.setComponent(crowd, Transform, .{ .position = math.vec3(x, 0, 0) });
+        try self.world.setComponent(crowd, components.Crowd, settings(10));
+        return crowd;
     }
 
     fn addTarget(self: *Fixture, position: math.Vec) !world_mod.Entity {
@@ -359,6 +368,61 @@ test "serialize and restore carry every crowd's rows and clock across a fresh ta
     try expectEqual(digest_later, other.digest());
 
     try std.testing.expectError(error.WrongFormat, other.restore("ZGCR"));
+}
+
+test "after a trial the crowds are the ones there were, in their order, each with its units, its target and the walls it had" {
+    var fixture = try Fixture.init(settings(20));
+    defer fixture.deinit();
+    const world = &fixture.world;
+    const crowds = &fixture.crowds;
+    const first = fixture.crowd;
+    const second = try fixture.addCrowd(60);
+    const third = try fixture.addCrowd(120);
+    for (0..20) |_| try crowds.tick(world, 1.0 / 60.0);
+    // No step has seen yet that one came and one went.
+    const fourth = try fixture.addCrowd(180);
+    world.destroyEntity(second);
+    const digest = crowds.digest();
+    const cost = try allocator.dupe(u8, crowds.instanceOf(third).?.sim.field.cost);
+    defer allocator.free(cost);
+
+    var before = try WorldSnapshot.capture(allocator, world);
+    defer before.deinit(allocator);
+    try crowds.beginTrial();
+    {
+        const herd = crowds.instanceOf(third).?;
+        try expectEqual(@as(u32, 5), herd.sim.spawn(5, .{ 120, 0, 0 }, 1));
+        herd.manual_target = .{ 110, 3 };
+        _ = try fixture.addWall(math.vec3(125, 1, 0), math.vec3(0.5, 1, 4));
+        world.removeComponent(first, components.Crowd);
+        try crowds.sync(world);
+        try expect(!std.mem.eql(u8, cost, herd.sim.field.cost));
+        // Made anew, it is the last one.
+        try world.setComponent(first, components.Crowd, settings(20));
+        try crowds.sync(world);
+        try std.testing.expectEqualSlices(world_mod.Entity, &.{ third, fourth, first }, crowds.instances.keys());
+    }
+    try before.restore(world);
+    try expect(try crowds.undoTrial());
+    try crowds.layAgain(world);
+    try std.testing.expectEqualSlices(world_mod.Entity, &.{ first, second, third }, crowds.instances.keys());
+    try expectEqual(digest, crowds.digest());
+    try expect(world.getComponent(first, system.Handle).?.instance == crowds.instanceOf(first).?);
+    try expect(crowds.instanceOf(third).?.manual_target == null);
+    try std.testing.expectEqualSlices(u8, cost, crowds.instanceOf(third).?.sim.field.cost);
+    // The next step sees what it would have seen.
+    try crowds.tick(world, 1.0 / 60.0);
+    try std.testing.expectEqualSlices(world_mod.Entity, &.{ first, third, fourth }, crowds.instances.keys());
+    try expectEqual(@as(u32, 10), crowds.instanceOf(fourth).?.sim.aliveCount());
+
+    // Kept, one that went is gone for good.
+    try crowds.beginTrial();
+    world.removeComponent(first, components.Crowd);
+    try crowds.sync(world);
+    crowds.keepTrial();
+    try expect(crowds.instanceOf(first) == null);
+    try crowds.tick(world, 1.0 / 60.0);
+    try expectEqual(@as(usize, 2), crowds.count());
 }
 
 test "a terrain gives the field its ground and slopes" {

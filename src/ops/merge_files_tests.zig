@@ -170,7 +170,7 @@ test "merge_lane: a .blend whose model came with it is not exported again; one w
     defer merged.deinit();
     try expectEqualStrings("", merged.refused);
     settle(session);
-    session.art_exporter.join();
+    session.blender_jobs.finishAll(session);
     try expectEqual(@as(usize, 0), try blenderCalls(bin, "pine.blend"));
     try expectEqual(@as(usize, 1), try blenderCalls(bin, "rock.blend"));
     const pine = try std.fs.path.join(fixture.arena(), &.{ fixture.root, "assets", "models", "pine.glb" });
@@ -179,7 +179,7 @@ test "merge_lane: a .blend whose model came with it is not exported again; one w
     // Saved by hand afterwards, it is exported like any other.
     try write(&fixture, fixture.root, "art/pine.blend", "BLENDER-v502 (a taller pine, saved by the person)");
     settle(session);
-    session.art_exporter.join();
+    session.blender_jobs.finishAll(session);
     try expectEqual(@as(usize, 1), try blenderCalls(bin, "pine.blend"));
 }
 

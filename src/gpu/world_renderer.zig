@@ -1103,6 +1103,11 @@ pub const WorldRenderer = struct {
         self.assets.setLoading(loading);
     }
 
+    /// A model file is being made: draw a plain box in its place until `invalidateAsset`.
+    pub fn expectAsset(self: *WorldRenderer, path: []const u8, box: gltf.Bounds) void {
+        self.assets.expect(path, box);
+    }
+
     /// A file under `assets/` changed on disk: forget it so the next frame reloads it.
     pub fn invalidateAsset(self: *WorldRenderer, path: []const u8) void {
         self.assets.invalidate(path);

@@ -22,7 +22,9 @@ import json
 import math
 import os
 import sys
+import threading
 import time
+import traceback
 import types
 
 try:
@@ -70,6 +72,15 @@ def emit_result(value):
 class Finished(Exception):
     """Raised by `zigame.finish(value)`: the script's answer is given and the
     rest of it does not run (a check that has nothing to check)."""
+
+
+class Refused(ValueError):
+    """What was asked cannot be made from what is there (a mesh the file does
+    not have, sizes nothing is left of), said in words for whoever asked. One
+    of the engine's own scripts then answers the words: nothing is saved, and
+    nobody reads a traceback for a wrong argument. What a parameter may be is
+    checked before Blender starts (`src/blender/stage_params.zig`); this is for
+    what only the file or the finished shape can tell."""
 
 
 _ACTIVE_PROJECT_ROOT = ""
@@ -159,6 +170,10 @@ def _run_job_body(job_dir, args, lib_module, started):
         exec(code, scope)
     except Finished:
         pass
+    except Refused as words:
+        if zigame.kind == "run":
+            raise  # The caller's own script: which line it was is worth more.
+        return {REFUSED: str(words)}
     if args.get("save", "0") == "1" and zigame.file:
         save_file(zigame.file)
     answer = holder["result"] if holder["set"] else {"ok": True}
@@ -166,6 +181,57 @@ def _run_job_body(job_dir, args, lib_module, started):
         answer = dict(answer)
         answer["milliseconds"] = int((time.time() - started) * 1000)
     return answer
+
+
+REFUSED = "zigame_refused"
+
+
+def was_refused(answer):
+    """Whether `run_job`'s answer is words of refusal (`Refused`)."""
+    return isinstance(answer, dict) and REFUSED in answer
+
+
+def end_with_parent(every=0.5):
+    """End this Blender when the program that started it is gone. The engine
+    ends its jobs itself when it closes or is told to stop; after a crash
+    nobody would. (On Windows its job object ends them.)"""
+    if os.name != "posix":
+        return
+    parent = os.getppid()
+
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(every)
+        os._exit(3)
+
+    threading.Thread(target=watch, name="zigame-parent", daemon=True).start()
+
+
+def make_twin(job_dir, args):
+    """The saved file's `.glb`, when the job folder asks for it (`twin.json`):
+    the file is read back first, so the exporter sees what a Blender started for
+    the export alone would, and it is written into the job's folder for the
+    engine to move into place. Never fails the job, whose file is saved: what
+    went wrong is in `twin-problem.txt`."""
+    global _ACTIVE_PROJECT_ROOT
+    order = os.path.join(job_dir, "twin.json")
+    path = args.get("file", "")
+    if not os.path.isfile(order) or not path:
+        return
+    _ACTIVE_PROJECT_ROOT = args.get("project", "") or ""
+    try:
+        with open(order, "r", encoding="utf-8") as handle:
+            wanted = json.load(handle)
+        seen = os.stat(path)
+        bpy.ops.wm.open_mainfile(filepath=path, load_ui=False, use_scripts=False)
+        only = find_mesh(wanted["object"]) if wanted.get("object") else None
+        export_gltf(os.path.join(job_dir, "twin.glb"), only_object=only)
+        with open(os.path.join(job_dir, "twin-from.json"), "w", encoding="utf-8") as handle:
+            json.dump({"size": seen.st_size, "mtime_ns": seen.st_mtime_ns}, handle)
+    except Exception as error:  # noqa: BLE001 - said, never raised: the job is done
+        traceback.print_exc()
+        with open(os.path.join(job_dir, "twin-problem.txt"), "w", encoding="utf-8") as handle:
+            handle.write("%s: %s" % (type(error).__name__, error))
 
 
 def save_file(path):
@@ -202,28 +268,35 @@ def objects_of(kind):
     return [obj for obj in bpy.data.objects if obj.type == kind]
 
 
+def named_object(name, kind, word):
+    """The object `name` of `kind`, or words that say what the file has."""
+    obj = bpy.data.objects.get(name)
+    if obj is not None and obj.type == kind:
+        return obj
+    there = [other.name for other in objects_of(kind)]
+    has = "it has no %s at all" % word
+    if there:
+        has = "it has %s" % ", ".join(there[:12]) + (" and %d more" % (len(there) - 12) if len(there) > 12 else "")
+    raise Refused("the file has no %s named %s: %s" % (word, name, has))
+
+
 def find_mesh(name=""):
     """The mesh object named, else the largest mesh (a character, not a prop)."""
     if name:
-        obj = bpy.data.objects.get(name)
-        if obj is not None and obj.type == "MESH":
-            return obj
-        raise ValueError("no mesh object named %r" % name)
+        return named_object(name, "MESH", "mesh")
     meshes = objects_of("MESH")
     if not meshes:
-        raise ValueError("the file has no mesh")
+        raise Refused("the file has no mesh to work on: make one first (a stage such as base_mesh, creature or rock, or a script)")
     return max(meshes, key=lambda obj: len(obj.data.vertices))
 
 
 def find_armature(name=""):
+    """The armature named, else the file's first."""
     if name:
-        obj = bpy.data.objects.get(name)
-        if obj is not None and obj.type == "ARMATURE":
-            return obj
-        raise ValueError("no armature object named %r" % name)
+        return named_object(name, "ARMATURE", "armature")
     armatures = objects_of("ARMATURE")
     if not armatures:
-        raise ValueError("the file has no armature")
+        raise Refused("the file has no armature: the rig stage makes one for a figure of base_mesh, and creature comes with its own")
     return armatures[0]
 
 
@@ -367,22 +440,31 @@ def ensure_camera():
     return camera
 
 
-def frame_camera(camera, low, high, azimuth_degrees, elevation_degrees, margin=1.15):
-    """Point `camera` at the centre of the box from a direction, far enough to
-    see the whole of it (a perspective camera with a 40 degree lens)."""
+LENS_DEGREES = 40
+
+
+def view_of(low, high, azimuth_degrees, elevation_degrees, margin=1.15):
+    """(where a camera stands, how it is turned, its distance, the box's
+    radius) to see the whole box from a direction through the one lens."""
     centre = (low + high) * 0.5
     radius = max((high - low).length * 0.5, 0.05)
-    camera.data.lens_unit = "FOV"
-    camera.data.angle = math.radians(40)
-    distance = radius * margin / math.sin(camera.data.angle * 0.5)
+    distance = radius * margin / math.sin(math.radians(LENS_DEGREES) * 0.5)
     azimuth = math.radians(azimuth_degrees)
     elevation = math.radians(elevation_degrees)
     direction = Vector((math.sin(azimuth) * math.cos(elevation),
                         -math.cos(azimuth) * math.cos(elevation),
                         math.sin(elevation)))
-    camera.location = centre + direction * distance
-    look = (centre - camera.location).normalized()
-    camera.rotation_euler = look.to_track_quat("-Z", "Y").to_euler()
+    location = centre + direction * distance
+    return location, (centre - location).normalized().to_track_quat("-Z", "Y"), distance, radius
+
+
+def frame_camera(camera, low, high, azimuth_degrees, elevation_degrees, margin=1.15):
+    """Point `camera` at the centre of the box from a direction, far enough to
+    see the whole of it (a perspective camera with a 40 degree lens)."""
+    camera.data.lens_unit = "FOV"
+    camera.data.angle = math.radians(LENS_DEGREES)
+    camera.location, turn, distance, radius = view_of(low, high, azimuth_degrees, elevation_degrees, margin)
+    camera.rotation_euler = turn.to_euler()
     camera.data.clip_start = max(distance * 0.01, 0.001)
     camera.data.clip_end = distance * 4 + radius * 4
 
@@ -563,6 +645,53 @@ def rotation_matrix(rotate):
     return Euler([math.radians(value) for value in rotate], "XYZ").to_matrix()
 
 
+def columns_of(points):
+    """The x, the y and the z of every row of `points`, each in its own run of
+    memory: numpy goes through three such runs several times faster than
+    through rows of three, and a fuse asks for some millions of distances."""
+    return tuple(np.ascontiguousarray(points[:, axis]) for axis in range(3))
+
+
+def moved_columns(columns, step):
+    """`columns` moved by `step` along x, back along x, along y, back along y,
+    along z and back along z: where a gradient by differences looks."""
+    for axis in range(3):
+        for shift in (step, -step):
+            moved = list(columns)
+            moved[axis] = columns[axis] + shift
+            yield moved
+
+
+def look_around(part, columns, step):
+    """(the part's distance at every point, a function of `beyond` answering
+    its distances at the six `moved_columns`). A point whose distance is over
+    its `beyond` may keep the one it has: it no longer counts there. A part
+    may have its own way (a tube's); a stage's own kind of part needs `sdf`
+    alone."""
+    if hasattr(part, "look_around"):
+        return part.look_around(columns, step)
+    at = part.sdf_at if hasattr(part, "sdf_at") else lambda some: part.sdf(np.stack(some, axis=1))
+    return at(columns), lambda beyond: [at(moved) for moved in moved_columns(columns, step)]
+
+
+_SPHERES = {}
+
+
+def _unit_sphere(segments, rings):
+    """(corners, faces) of Blender's own sphere of radius one. Its operator
+    goes over the whole mesh it adds to, several times: once here, and every
+    ellipsoid after that is a copy."""
+    made = _SPHERES.get((segments, rings))
+    if made is None:
+        bm = bmesh.new()
+        bmesh.ops.create_uvsphere(bm, u_segments=segments, v_segments=rings, radius=1.0)
+        bm.verts.index_update()
+        made = ([vert.co.copy() for vert in bm.verts], [[vert.index for vert in face.verts] for face in bm.faces])
+        bm.free()
+        _SPHERES[(segments, rings)] = made
+    return made
+
+
 class Ellipsoid:
     """An ellipsoid part: `centre`, `radii`, a `rotate` (degrees or a Matrix)."""
 
@@ -578,24 +707,44 @@ class Ellipsoid:
         self.bone = bone
 
     def build(self, bm):
-        made = bmesh.ops.create_uvsphere(bm, u_segments=self.segments, v_segments=self.rings, radius=1.0)
+        corners, faces = _unit_sphere(self.segments, self.rings)
+        verts = [bm.verts.new(corner) for corner in corners]
+        for face in faces:
+            bm.faces.new([verts[index] for index in face])
         matrix = Matrix.Translation(self.centre) @ self.rotation.to_4x4() @ Matrix.Diagonal((self.radii.x, self.radii.y, self.radii.z, 1.0))
-        bmesh.ops.transform(bm, matrix=matrix, verts=made["verts"])
+        bmesh.ops.transform(bm, matrix=matrix, verts=verts)
 
-    def _local(self, points):
-        return (points - np.array(self.centre)) @ np.array(self.rotation)
+    def _local(self, columns, axis):
+        x, y, z = columns
+        turn = self.rotation
+        along = (x - self.centre.x) * turn[0][axis]
+        along += (y - self.centre.y) * turn[1][axis]
+        along += (z - self.centre.z) * turn[2][axis]
+        return along
 
     def sdf(self, points):
         """An approximate signed distance for every row of `points` (N x 3)."""
-        local = self._local(points)
+        return self.sdf_at(columns_of(points))
+
+    def sdf_at(self, columns):
+        k0 = np.zeros(len(columns[0]))
+        k1 = np.zeros(len(columns[0]))
         radii = np.array(self.radii)
-        k0 = np.linalg.norm(local / radii, axis=1)
-        k1 = np.linalg.norm(local / (radii * radii), axis=1)
+        for axis, (radius, square) in enumerate(zip(radii.tolist(), (radii * radii).tolist())):
+            along = self._local(columns, axis)
+            share = along / radius
+            share *= share
+            k0 += share
+            along /= square
+            along *= along
+            k1 += along
+        np.sqrt(k0, out=k0)
+        np.sqrt(k1, out=k1)
         return k0 * (k0 - 1.0) / np.maximum(k1, 1e-9)
 
     def param(self, points):
         """0 at the bottom of its local Z, 1 at the top."""
-        return np.clip(self._local(points)[:, 2] / (2.0 * self.radii.z) + 0.5, 0.0, 1.0)
+        return np.clip(self._local(columns_of(points), 2) / (2.0 * self.radii.z) + 0.5, 0.0, 1.0)
 
 
 def _catmull(p0, p1, p2, p3, t):
@@ -665,6 +814,7 @@ class Tube:
         self.params = params
         self.tangents = tangents
         self.normals = normals
+        self._pieces = self._measure_pieces()
 
     def ring(self, index):
         position = self.positions[index]
@@ -691,31 +841,109 @@ class Tube:
             bm.faces.new((start, rings[0][after], rings[0][side]))
             bm.faces.new((end, rings[-1][side], rings[-1][after]))
 
+    def _measure_pieces(self):
+        """The tube between each ring and the next, a column each: where it
+        starts, its span, its thin axis, its radius there and how much that
+        grows, and `slack`: how far apart two pieces' distances can be at a
+        point when either may be the nearest one a metre away from it."""
+        positions = np.array([tuple(point) for point in self.positions])
+        thin = np.array([tuple(normal) for normal in self.normals])[:-1]
+        sizes = np.array(self.sizes)
+        spans = positions[1:] - positions[:-1]
+        length2 = np.maximum((spans * spans).sum(axis=1), 1e-12)
+        grows = sizes[1:] - sizes[:-1]
+        stretch = 1.0 / max(self.flatten, 1e-3) - 1.0
+        # A metre's step moves the offset by a metre at most (the thin axis
+        # stretches it) and the place along the piece by 1 / its length.
+        steepest = max(1.0, abs(1.0 + stretch)) + np.abs(grows) * np.sqrt((spans * spans).sum(axis=1)) / length2
+        slack = steepest + steepest.max()
+        return (positions[:-1].T, spans.T, length2, thin.T, sizes[:-1], grows, stretch), slack
+
+    @staticmethod
+    def _from_piece(columns, piece):
+        """(distance, place along the piece 0..1) at every point: from one
+        piece (its numbers), or each point from its own (columns of them)."""
+        (start_x, start_y, start_z), (span_x, span_y, span_z), length2, (thin_x, thin_y, thin_z), size, grow, stretch = piece
+        x, y, z = columns[0] - start_x, columns[1] - start_y, columns[2] - start_z
+        t = x * span_x
+        t += y * span_y
+        t += z * span_z
+        t /= length2
+        np.maximum(t, 0.0, out=t)
+        np.minimum(t, 1.0, out=t)
+        x -= t * span_x
+        y -= t * span_y
+        z -= t * span_z
+        if stretch != 0.0:
+            along = x * thin_x
+            along += y * thin_y
+            along += z * thin_z
+            along *= stretch
+            x += along * thin_x
+            y += along * thin_y
+            z += along * thin_z
+        x *= x
+        y *= y
+        z *= z
+        x += y
+        x += z
+        np.sqrt(x, out=x)
+        x -= t * grow
+        x -= size
+        return x, t
+
+    def _each_piece(self, columns, places=None):
+        """Every piece's distance at every point (pieces x points); their
+        places along it into `places` when given."""
+        (starts, spans, length2, thin, sizes, grows, stretch), slack = self._pieces
+        table = np.empty((len(length2), len(columns[0])))
+        for index in range(len(length2)):
+            piece = (starts[:, index], spans[:, index], length2[index], thin[:, index], sizes[index], grows[index], stretch)
+            table[index], place = self._from_piece(columns, piece)
+            if places is not None:
+                places[index] = place
+        return table
+
     def closest(self, points):
         """(signed distance, param along the tube) for every row of `points`."""
-        positions = np.array([tuple(point) for point in self.positions])
-        normals = np.array([tuple(normal) for normal in self.normals])
-        sizes = np.array(self.sizes)
+        columns = columns_of(points)
+        places = np.empty((len(self.params) - 1, len(points)))
+        table = self._each_piece(columns, places)
+        nearest = table.argmin(axis=0)
+        every = np.arange(len(points))
         params = np.array(self.params)
-        best = np.full(len(points), 1e9)
-        best_param = np.zeros(len(points))
-        stretch = 1.0 / max(self.flatten, 1e-3) - 1.0
-        for index in range(len(positions) - 1):
-            start = positions[index]
-            span = positions[index + 1] - start
-            length2 = max(float(span @ span), 1e-12)
-            t = np.clip(((points - start) @ span) / length2, 0.0, 1.0)
-            offset = points - (start + t[:, None] * span)
-            along = offset @ normals[index]
-            offset = offset + normals[index][None, :] * (along * stretch)[:, None]
-            distance = np.linalg.norm(offset, axis=1) - (sizes[index] + (sizes[index + 1] - sizes[index]) * t)
-            better = distance < best
-            best = np.where(better, distance, best)
-            best_param = np.where(better, params[index] + (params[index + 1] - params[index]) * t, best_param)
-        return best, best_param
+        return table[nearest, every], params[nearest] + (params[nearest + 1] - params[nearest]) * places[nearest, every]
 
     def sdf(self, points):
-        return self.closest(points)[0]
+        return self.sdf_at(columns_of(points))
+
+    def sdf_at(self, columns):
+        return self._each_piece(columns).min(axis=0)
+
+    def look_around(self, columns, step):
+        """See `look_around` above. Only the pieces that can be the nearest
+        within `step` of a point are measured again there (two or three of
+        some twenty): the six are the numbers all the pieces would give."""
+        table = self._each_piece(columns)
+        here = table.min(axis=0)
+        (starts, spans, length2, thin, sizes, grows, stretch), slack = self._pieces
+
+        def moved(beyond):
+            within = np.flatnonzero(here <= beyond + slack.max() * step)
+            rows = [here.copy() for _ in range(6)]
+            if len(within) == 0:
+                return rows
+            near = table.take(within, 1) <= here.take(within) + (slack * (step * 1.000001) + 1e-12)[:, None]
+            point, piece = np.nonzero(near.T)
+            first = np.flatnonzero(np.diff(point, prepend=-1))
+            own = (starts.take(piece, 1), spans.take(piece, 1), length2.take(piece), thin.take(piece, 1), sizes.take(piece),
+                   grows.take(piece), stretch)
+            point = within.take(point)
+            spots = [column.take(point) for column in columns]
+            for row, some in zip(rows, moved_columns(spots, step)):
+                row[within] = np.minimum.reduceat(self._from_piece(some, own)[0], first)
+            return rows
+        return here, moved
 
     def param(self, points):
         return self.closest(points)[1]
@@ -753,50 +981,102 @@ class Field:
     ear meets the head), every part marked `hard` (a scarf, a belt) joined to
     that by one a quarter as wide -- a crisp edge, never a crease."""
 
+    BLOCK = 8192
+
     def __init__(self, parts, blend):
         self.soft = [part for part in parts if not getattr(part, "hard", False)]
         self.hard = [part for part in parts if getattr(part, "hard", False)]
         self.blend = float(blend)
 
     @staticmethod
-    def _smooth_min(table, blend):
+    def _smooth_min(rows, blend):
+        table = np.stack(rows, axis=0)
         low = table.min(axis=0)
         if blend <= 0.0:
             return low
-        return low - blend * np.log(np.exp(-(table - low[None, :]) / blend).sum(axis=0))
+        table -= low
+        table /= -blend
+        np.exp(table, out=table)
+        return low - blend * np.log(table.sum(axis=0))
+
+    def _join(self, soft, hard):
+        rows = [self._smooth_min(soft, self.blend)] if soft else []
+        rows += hard
+        return rows[0] if len(rows) == 1 else self._smooth_min(rows, self.blend * 0.25)
 
     def __call__(self, points):
-        rows = []
-        if self.soft:
-            rows.append(self._smooth_min(np.stack([part.sdf(points) for part in self.soft], axis=0), self.blend))
-        rows += [part.sdf(points) for part in self.hard]
-        if len(rows) == 1:
-            return rows[0]
-        return self._smooth_min(np.stack(rows, axis=0), self.blend * 0.25)
+        return self._join([part.sdf(points) for part in self.soft], [part.sdf(points) for part in self.hard])
+
+    def around(self, points, step):
+        """(value, gradient) at every row of `points`: the gradient by the
+        differences between a `step` ahead and one behind along each axis."""
+        value = np.empty(len(points))
+        gradient = np.empty((len(points), 3))
+        # Some thousands of points at a time: what is worked out for them
+        # stays in the processor's cache.
+        for start in range(0, len(points), self.BLOCK):
+            block = slice(start, start + self.BLOCK)
+            value[block], rows = self._around(columns_of(points[block]), step)
+            for axis in range(3):
+                gradient[block, axis] = (rows[axis * 2] - rows[axis * 2 + 1]) / (2.0 * step)
+        return value, gradient
+
+    def _around(self, columns, step):
+        """(the value at every point, the values at its six `moved_columns`).
+        A part 30 blends behind the nearest adds exp(-30) to a sum of one or
+        more: a step more or less in its distance there is lost in the last
+        digit of a double, so it keeps the one it has."""
+        soft = [look_around(part, columns, step) for part in self.soft]
+        hard = [look_around(part, columns, step) for part in self.hard]
+        value = self._join([here for here, _moved in soft], [here for here, _moved in hard])
+        soft_beyond = np.min([here for here, _moved in soft], axis=0) + 30.0 * self.blend + 10.0 * step if soft else None
+        hard_beyond = value + 30.0 * self.blend * 0.25 + 10.0 * step
+        soft = [moved(soft_beyond) for _here, moved in soft]
+        hard = [moved(hard_beyond) for _here, moved in hard]
+        return value, [self._join([rows[index] for rows in soft], [rows[index] for rows in hard]) for index in range(6)]
 
     def gradient(self, points, step):
-        out = np.zeros_like(points)
-        for axis in range(3):
-            shift = np.zeros(3)
-            shift[axis] = step
-            out[:, axis] = (self(points + shift) - self(points - shift)) / (2.0 * step)
-        return out
+        return self.around(points, step)[1]
 
 
-def project(bm, field, iterations=3, step=0.001, reach=0.02):
+def one_side(points):
+    """(the points with their x made positive, each once; where each row's own
+    is among them; each row's side): a mesh just mirrored in X is half that
+    many places to work out."""
+    folded = points.copy()
+    folded[:, 0] = np.abs(folded[:, 0])
+    order = np.lexsort(folded.T)
+    first = np.ones(len(order), dtype=bool)
+    first[1:] = (np.diff(folded[order], axis=0) != 0.0).any(axis=1)
+    place = np.empty(len(order), dtype=np.int64)
+    place[order] = np.cumsum(first) - 1
+    return folded[order[first]], place, np.where(points[:, 0] < 0.0, -1.0, 1.0)
+
+
+def project(bm, field, iterations=3, step=0.001, reach=0.02, mirrored=False):
     """Move every vertex of `bm` onto the field's zero surface (Newton steps
     along the gradient, each at most `reach`): the voxels' staircase and the
-    decimation's flats become the smooth surface the parts describe."""
+    decimation's flats become the smooth surface the parts describe. With
+    `mirrored` (a mesh just mirrored in X) one side is worked out and the
+    other copied from it, when the parts are mirrored as well."""
     verts = bm.verts[:]
     points = np.array([tuple(vert.co) for vert in verts])
+    place = None
+    if mirrored:
+        half, where, side = one_side(points)
+        some = half[::max(len(half) // 500, 1)]
+        if np.abs(field(some) - field(some * (-1.0, 1.0, 1.0))).max() < 1e-12:
+            points, place = half, where
     for _ in range(int(iterations)):
-        value = field(points)
-        gradient = field.gradient(points, step)
+        value, gradient = field.around(points, step)
         length2 = np.maximum((gradient * gradient).sum(axis=1), 1e-12)
         move = -gradient * (value / length2)[:, None]
         size = np.linalg.norm(move, axis=1)
         move = move * np.minimum(1.0, reach / np.maximum(size, 1e-12))[:, None]
         points = points + move
+    if place is not None:
+        points = points[place]
+        points[:, 0] *= side
     for vert, point in zip(verts, points):
         vert.co = Vector(tuple(point))
 
@@ -807,6 +1087,17 @@ def relax(bm, field, iterations=2, factor=0.5, step=0.001, reach=0.02):
     for _ in range(int(iterations)):
         bmesh.ops.smooth_vert(bm, verts=bm.verts[:], factor=float(factor), use_axis_x=True, use_axis_y=True, use_axis_z=True)
         project(bm, field, 2, step, reach)
+
+
+# The most voxels along a shape's longest side: twice that is eight times the
+# grid, and all the machine's memory.
+MOST_STEPS = 1000
+
+
+def share_of(budget, share):
+    """A part of a triangle budget. Never rounded down to 0, which is no budget
+    at all (every triangle is kept)."""
+    return max(int(budget * share), 1) if budget > 0 else 0
 
 
 def fuse(name, parts, voxel, budget=0, symmetric=False, blend=None, smooth=None, reach=None):
@@ -823,6 +1114,10 @@ def fuse(name, parts, voxel, budget=0, symmetric=False, blend=None, smooth=None,
     field = Field(parts, blend)
     obj = mesh_object(name, build_parts(parts))
     set_active(obj)
+    low, high = world_bounds(obj)
+    longest = max(high - low)
+    if longest > float(voxel) * MOST_STEPS:
+        raise Refused("voxel %.3g m is too fine for %s, %.3g m across: give %.2g or more" % (float(voxel), name, longest, longest / MOST_STEPS * 1.1))
     # The voxel lattice is laid half a voxel off the mirror plane: a lattice
     # line ON x = 0 puts flat faces in the plane, and symmetrize folds those
     # (edges with three faces, which the decimate then multiplies).
@@ -833,6 +1128,8 @@ def fuse(name, parts, voxel, budget=0, symmetric=False, blend=None, smooth=None,
     remesh.voxel_size = float(voxel)
     remesh.adaptivity = 0.0
     bpy.ops.object.modifier_apply(modifier=remesh.name)
+    if len(obj.data.polygons) == 0:
+        raise Refused("nothing is left of %s: these sizes make it thinner than a voxel (%.3g m), or cut all of it away" % (name, float(voxel)))
     obj.data.transform(Matrix.Translation(-shift))
     step = float(voxel) * 0.25
     reach = max(float(voxel) * 3.0, float(reach or 0.0))
@@ -840,7 +1137,7 @@ def fuse(name, parts, voxel, budget=0, symmetric=False, blend=None, smooth=None,
     bm.from_mesh(obj.data)
     if symmetric:
         bmesh.ops.symmetrize(bm, input=bm.verts[:] + bm.edges[:] + bm.faces[:], direction="X", dist=float(voxel) * 0.02)
-    project(bm, field, 3, step, reach)
+    project(bm, field, 3, step, reach, mirrored=symmetric)
     bm.to_mesh(obj.data)
     bm.free()
     if budget and triangles_of(obj) > budget:
@@ -927,7 +1224,7 @@ def mirror_positions(bm, reach):
 
 
 def triangles_of(obj):
-    return sum(len(polygon.vertices) - 2 for polygon in obj.data.polygons)
+    return len(obj.data.loops) - 2 * len(obj.data.polygons)
 
 
 def decimate_to(obj, budget, symmetric=False):
@@ -976,6 +1273,7 @@ class Regions:
         self.parts = list(parts)
         self.mirror = bool(mirror)
         self.surface = surface
+        self._kept = {}
 
     def _points(self, points):
         if not self.mirror:
@@ -985,8 +1283,24 @@ class Regions:
         return mirrored
 
     def distances(self, points):
-        points = self._points(points)
-        return np.stack([part.sdf(points) for part in self.parts], axis=0)
+        """Every part's distance at every point (parts x points)."""
+        def measure(some):
+            some = self._points(some)
+            return np.stack([part.sdf(some) for part in self.parts], axis=0)
+        return self._measured("distances", points, measure)
+
+    def _measured(self, what, points, measure):
+        """`measure(points)` (its last axis the points), asked only for the
+        points that are new since the last time: one rule's cut after another
+        adds vertices at the end and moves none."""
+        known, values = self._kept.get(what, (points[:0], None))
+        count = len(known)
+        if values is None or count > len(points) or not np.array_equal(known, points[:count]):
+            values = measure(points)
+        elif count < len(points):
+            values = np.concatenate([values, measure(points[count:])], axis=-1)
+        self._kept[what] = (points, values)
+        return values
 
     def field(self, rule, points, normals=None):
         """The rule's signed field at `points` (inside where < 0)."""
@@ -997,7 +1311,7 @@ class Regions:
             chosen = [index for index, part in enumerate(self.parts) if any(_matches(part.name, pattern) for pattern in names)]
             if not chosen:
                 return np.full(len(points), 1.0)
-            table = np.stack([part.sdf(mirrored) for part in self.parts], axis=0)
+            table = self.distances(points)
             mine = table[chosen].min(axis=0)
             others = [index for index in range(len(self.parts)) if index not in chosen]
             rest = table[others].min(axis=0) if others else np.full(len(points), 1e9)
@@ -1022,7 +1336,7 @@ class Regions:
             shape = rule["ellipsoid"]
             terms.append(Ellipsoid("rule", shape["centre"], shape["radii"], shape.get("rotate", (0, 0, 0))).sdf(mirrored))
         if "facing" in rule and self.surface is not None:
-            gradient = self.surface.gradient(points, 0.001)
+            gradient = self._measured("gradient", points, lambda some: self.surface.gradient(some, 0.001).T).T
             normals = gradient / np.maximum(np.linalg.norm(gradient, axis=1), 1e-9)[:, None]
         if "facing" in rule and normals is not None:
             facing = np.array(rule["facing"], dtype=float)
@@ -1063,7 +1377,17 @@ def _vertex_arrays(mesh):
 def material_for(name, rgb, emission=None, strength=1.0, roughness=0.85, metallic=0.0):
     """A flat base-colour material (what a toon look bands): Principled with
     the colour, rough and dielectric; a glow when `emission` is given. The
-    Workbench preview reads `diffuse_color`."""
+    Workbench preview reads `diffuse_color`. A palette may give a whole
+    material for a colour (`palette_of`): what that says wins."""
+    if isinstance(rgb, dict):
+        spec = rgb
+        rgb = spec["color"]
+        emission = spec.get("emission", emission)
+        strength = spec.get("strength", strength)
+        roughness = spec.get("roughness", roughness)
+        metallic = spec.get("metallic", metallic)
+    if isinstance(emission, dict):
+        emission = emission["color"]
     material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     material.use_nodes = True
     rgb = list(rgb)[:3]
@@ -1098,13 +1422,7 @@ def paint(obj, regions, rules, palette, base, relax=None):
             order.append(name)
     obj.data.materials.clear()
     for name in order:
-        spec = palette[name]
-        if isinstance(spec, dict):
-            material = material_for(obj.name + "_" + name, spec["color"], spec.get("emission"), spec.get("strength", 1.0),
-                                    spec.get("roughness", 0.85), spec.get("metallic", 0.0))
-        else:
-            material = material_for(obj.name + "_" + name, spec)
-        mesh.materials.append(material)
+        mesh.materials.append(material_for(obj.name + "_" + name, palette[name]))
     bm = bmesh.new()
     bm.from_mesh(mesh)
     for rule in rules:
@@ -1121,12 +1439,17 @@ def paint(obj, regions, rules, palette, base, relax=None):
     bm.normal_update()
     points = np.array([tuple(vert.co) for vert in bm.verts])
     normals = np.array([tuple(vert.normal) for vert in bm.verts])
-    corners = [[vert.index for vert in face.verts] for face in bm.faces]
-    chosen = np.zeros(len(corners), dtype=int)
+    by_size = {}
+    for index, face in enumerate(bm.faces):
+        faces, corners = by_size.setdefault(len(face.verts), ([], []))
+        faces.append(index)
+        corners.append([vert.index for vert in face.verts])
+    by_size = [(np.array(faces), np.array(corners)) for faces, corners in by_size.values()]
+    chosen = np.zeros(len(bm.faces), dtype=int)
     for rule in rules:
         values = regions.field(rule, points, normals)
-        inside = np.array([values[indices].mean() < 0.0 for indices in corners])
-        chosen[inside] = order.index(rule["color"])
+        for faces, corners in by_size:
+            chosen[faces[values[corners].mean(axis=1) < 0.0]] = order.index(rule["color"])
     for face, slot in zip(bm.faces, chosen):
         face.material_index = int(slot)
     bm.to_mesh(mesh)
@@ -1141,34 +1464,38 @@ def _cut_along(bm, regions, rule, snap=0.15):
     an edge's end is taken at that vertex, any other gets a new vertex, and
     every face with two such points not already joined is split between
     them."""
-    bm.verts.ensure_lookup_table()
     bm.normal_update()
+    bm.verts.index_update()
     verts = bm.verts[:]
     points = np.array([tuple(vert.co) for vert in verts])
     normals = np.array([tuple(vert.normal) for vert in verts])
     values = regions.field(rule, points, normals)
-    index_of = {vert: index for index, vert in enumerate(verts)}
-    for edge in bm.edges:
-        first, second = index_of[edge.verts[0]], index_of[edge.verts[1]]
+    # Only the edges that cross the border as it is now can be cut (a snap
+    # takes edges away, never adds one), and only the faces round a point on
+    # it: a few hundred of a body's tens of thousands, in the mesh's order.
+    ends = np.fromiter((vert.index for edge in bm.edges for vert in edge.verts), dtype=np.int64).reshape(-1, 2)
+    sides = values[ends]
+    crosses = (sides != 0.0).all(axis=1) & ((sides[:, 0] < 0.0) != (sides[:, 1] < 0.0))
+    bm.edges.ensure_lookup_table()
+    crossing = [(bm.edges[index], *ends[index]) for index in np.flatnonzero(crosses).tolist()]
+    for _edge, first, second in crossing:
         a, b = values[first], values[second]
-        if a == 0.0 or b == 0.0 or (a < 0.0) == (b < 0.0):
+        if a == 0.0 or b == 0.0:
             continue
         t = a / (a - b)
         if t < snap:
             values[first] = 0.0
         elif t > 1.0 - snap:
             values[second] = 0.0
-    on_border = {vert for vert, value in zip(verts, values) if value == 0.0}
-    crossing = []
-    for edge in bm.edges:
-        first, second = index_of[edge.verts[0]], index_of[edge.verts[1]]
-        a, b = values[first], values[second]
-        if a != 0.0 and b != 0.0 and (a < 0.0) != (b < 0.0):
-            crossing.append((edge, edge.verts[0], a / (a - b)))
-    for edge, start, t in crossing:
+    on_border = {verts[index] for index in np.flatnonzero(values == 0.0).tolist()}
+    splits = [(edge, edge.verts[0], values[first] / (values[first] - values[second]))
+              for edge, first, second in crossing if values[first] != 0.0 and values[second] != 0.0]
+    for edge, start, t in splits:
         _new_edge, new_vert = bmesh.utils.edge_split(edge, start, float(t))
         on_border.add(new_vert)
-    for face in bm.faces[:]:
+    bm.faces.index_update()
+    touched = {face.index: face for vert in on_border for face in vert.link_faces}
+    for _index, face in sorted(touched.items()):
         loop_verts = [loop.vert for loop in face.loops]
         marks = [index for index, vert in enumerate(loop_verts) if vert in on_border]
         if len(marks) != 2:
@@ -1192,14 +1519,17 @@ def write_colors(obj, alpha=None):
     layer = mesh.color_attributes.get("Col") or mesh.color_attributes.new(name="Col", type="BYTE_COLOR", domain="CORNER")
     mesh.color_attributes.active_color = layer
     colours = [tuple(slot.material.diffuse_color)[:3] if slot.material else (1.0, 1.0, 1.0) for slot in obj.material_slots]
-    weights = [1.0] * len(mesh.vertices)
+    slots, corners = np.zeros((2, len(mesh.polygons)), dtype=np.int64)
+    mesh.polygons.foreach_get("material_index", slots)
+    mesh.polygons.foreach_get("loop_total", corners)
+    table = np.array(colours + [(1.0, 1.0, 1.0)])
+    values = np.ones((len(mesh.loops), 4))
+    values[:, :3] = table[np.repeat(np.minimum(slots, len(colours)), corners)]
     if alpha is not None:
-        weights = [float(alpha(vertex.co)) for vertex in mesh.vertices]
-    for polygon in mesh.polygons:
-        rgb = colours[polygon.material_index] if polygon.material_index < len(colours) else (1.0, 1.0, 1.0)
-        for loop_index in polygon.loop_indices:
-            vertex = mesh.loops[loop_index].vertex_index
-            layer.data[loop_index].color = (rgb[0], rgb[1], rgb[2], weights[vertex])
+        vertices = np.zeros(len(mesh.loops), dtype=np.int64)
+        mesh.loops.foreach_get("vertex_index", vertices)
+        values[:, 3] = np.array([float(alpha(vertex.co)) for vertex in mesh.vertices])[vertices]
+    layer.data.foreach_set("color", values.ravel())
     mesh.update()
 
 
@@ -1311,32 +1641,64 @@ def smoothness(obj):
     }
 
 
-def silhouette(objects, folder, view="three_quarter", size=192):
-    """The objects' silhouette from a named view, rendered flat to a mask:
-    how much of the picture it covers (`fill`), how much of its bounding box
-    (`box_fill`), and its SOLIDITY -- its area over its convex hull's. A blob
-    is near 1; ears, a tail and legs bring it down."""
-    scene = bpy.context.scene
-    keep = (scene.render.film_transparent, scene.display.shading.light, scene.display.shading.color_type)
-    setup_workbench(size, size, transparent=True)
-    scene.display.shading.light = "FLAT"
-    scene.display.shading.color_type = "SINGLE"
-    scene.display.shading.show_object_outline = False
-    camera = ensure_camera()
-    low, high = scene_bounds(objects)
-    azimuth, elevation = VIEW_ANGLES[view]
-    frame_camera(camera, low, high, azimuth, elevation)
-    hidden = [obj for obj in bpy.data.objects if obj.type == "MESH" and obj not in objects and not obj.hide_render]
-    for obj in hidden:
-        obj.hide_render = True
-    path = render_to(os.path.join(folder, "silhouette_%s.png" % view))
-    for obj in hidden:
-        obj.hide_render = False
-    scene.render.film_transparent, scene.display.shading.light, scene.display.shading.color_type = keep
-    image = bpy.data.images.load(path, check_existing=False)
-    pixels = np.array(image.pixels[:]).reshape(image.size[1], image.size[0], 4)
-    bpy.data.images.remove(image)
-    mask = pixels[:, :, 3] > 0.5
+def outline_mask(objects, view, size):
+    """Which pixels of a `size` square picture the objects cover, seen from a
+    named view the way `frame_camera` frames it. Worked out here, a triangle's
+    span of pixels a row: a render for this alone starts the graphics card,
+    which took longer than making a small prop did."""
+    location, turn, _distance, _radius = view_of(*scene_bounds(objects), *VIEW_ANGLES[view])
+    away = turn.to_matrix().transposed()
+    scale = size * 0.5 / math.tan(math.radians(LENS_DEGREES) * 0.5)
+    graph = bpy.context.evaluated_depsgraph_get()
+    corners = []
+    for obj in objects:
+        shown = obj.evaluated_get(graph)
+        mesh = shown.to_mesh()
+        mesh.calc_loop_triangles()
+        points = np.zeros(len(mesh.vertices) * 3)
+        mesh.vertices.foreach_get("co", points)
+        triangles = np.zeros(len(mesh.loop_triangles) * 3, dtype=np.int64)
+        mesh.loop_triangles.foreach_get("vertices", triangles)
+        shown.to_mesh_clear()
+        placed = away @ obj.matrix_world.to_3x3()
+        points = points.reshape(-1, 3) @ np.array(placed.transposed(), dtype=float)
+        points += np.array(away @ (obj.matrix_world.translation - location), dtype=float)
+        flat = points[:, :2] * (scale / -points[:, 2:3]) + size * 0.5
+        corners.append(flat[triangles.reshape(-1, 3)])
+    corners = np.concatenate(corners) if corners else np.zeros((0, 3, 2))
+    # Each triangle's rows (those whose middle it crosses), then where its
+    # edges meet the middle of the row.
+    first = np.clip(np.ceil(corners[:, :, 1].min(axis=1) - 0.5), 0, size).astype(np.int64)
+    last = np.clip(np.floor(corners[:, :, 1].max(axis=1) - 0.5), -1, size - 1).astype(np.int64)
+    rows = np.maximum(last - first + 1, 0)
+    which = np.repeat(np.arange(len(corners)), rows)
+    row = first[which] + np.arange(len(which)) - np.repeat(np.cumsum(rows) - rows, rows)
+    middle = row + 0.5
+    left, right = np.full(len(which), np.inf), np.full(len(which), -np.inf)
+    for corner in range(3):
+        start, end = corners[which, corner], corners[which, (corner + 1) % 3]
+        meets = (start[:, 1] <= middle) != (end[:, 1] <= middle)
+        rise = np.where(meets, end[:, 1] - start[:, 1], 1.0)
+        at = start[:, 0] + (middle - start[:, 1]) * (end[:, 0] - start[:, 0]) / rise
+        left = np.where(meets, np.minimum(left, at), left)
+        right = np.where(meets, np.maximum(right, at), right)
+    crossed = right >= left
+    row, left, right = row[crossed], left[crossed], right[crossed]
+    # A span opens at its first pixel and closes after its last: the running
+    # count along the row says which pixels any triangle covers.
+    spans = np.zeros((size, size + 1), dtype=np.int64)
+    np.add.at(spans, (row, np.clip(np.ceil(left - 0.5), 0, size).astype(np.int64)), 1)
+    np.add.at(spans, (row, np.clip(np.floor(right - 0.5) + 1, 0, size).astype(np.int64)), -1)
+    return np.cumsum(spans, axis=1)[:, :size] > 0
+
+
+def silhouette(objects, folder=None, view="three_quarter", size=192):
+    """The objects' silhouette from a named view, as a mask: how much of the
+    picture it covers (`fill`), how much of its bounding box (`box_fill`), and
+    its SOLIDITY -- its area over its convex hull's. A blob is near 1; ears, a
+    tail and legs bring it down. `folder` is accepted for older callers and
+    ignored (no picture is rendered for it)."""
+    mask = outline_mask(objects, view, size)
     area = int(mask.sum())
     if area == 0:
         return {"fill": 0.0, "box_fill": 0.0, "solidity": 0.0, "view": view}
@@ -1685,60 +2047,108 @@ def clear_pose(rig):
 
 _PERMUTATIONS = {}
 
+# The sixteen directions of improved Perlin noise: two of the three axes, each
+# forwards or back.
+_DIRECTIONS = ((1, 1, 0), (-1, 1, 0), (1, -1, 0), (-1, -1, 0), (1, 0, 1), (-1, 0, 1), (1, 0, -1), (-1, 0, -1),
+               (0, 1, 1), (0, -1, 1), (0, 1, -1), (0, -1, -1), (1, 1, 0), (0, -1, 1), (-1, 1, 0), (0, -1, -1))
+
 
 def _permutation(seed):
-    table = _PERMUTATIONS.get(seed)
-    if table is None:
+    """(the seed's permutation of 0..255, twice over; the direction each of
+    its places stands for, one column an axis)."""
+    made = _PERMUTATIONS.get(seed)
+    if made is None:
         order = np.random.RandomState(int(seed) & 0x7FFFFFFF).permutation(256)
         table = np.concatenate([order, order]).astype(np.int64)
-        _PERMUTATIONS[seed] = table
-    return table
-
-
-def _gradient_dot(hashes, x, y, z):
-    low = hashes & 15
-    first = np.where(low < 8, x, y)
-    second = np.where(low < 4, y, np.where((low == 12) | (low == 14), x, z))
-    return np.where(low & 1, -first, first) + np.where(low & 2, -second, second)
+        directions = np.array(_DIRECTIONS, dtype=float)[table & 15]
+        made = _PERMUTATIONS[seed] = (table, tuple(directions[:, axis].copy() for axis in range(3)))
+    return made
 
 
 def noise3(points, seed=0):
     """Gradient noise (improved Perlin) at every row of `points` (N x 3),
     about -1..1, one lattice cell per unit. Deterministic for a seed."""
-    table = _permutation(seed)
-    cell = np.floor(points).astype(np.int64)
-    local = points - cell
-    cell = cell & 255
-    fade = local * local * local * (local * (local * 6.0 - 15.0) + 10.0)
-    x0, y0, z0 = cell[:, 0], cell[:, 1], cell[:, 2]
-    fx, fy, fz = local[:, 0], local[:, 1], local[:, 2]
+    return _noise_at(columns_of(points), seed)
 
-    def corner(dx, dy, dz):
-        hashed = table[table[table[x0 + dx] + y0 + dy] + z0 + dz]
-        return _gradient_dot(hashed, fx - dx, fy - dy, fz - dz)
+
+def _noise_at(columns, seed):
+    table, (toward_x, toward_y, toward_z) = _permutation(seed)
+    cells, locals_, fades = [], [], []
+    for column in columns:
+        floor = np.floor(column)
+        local = column - floor
+        cells.append(floor.astype(np.int64) & 255)
+        locals_.append((local, local - 1.0))
+        fades.append(local * local * local * (local * (local * 6.0 - 15.0) + 10.0))
+    x0, y0, z0 = cells
+    u, v, w = fades
 
     def mix(low, high, amount):
-        return low + (high - low) * amount
+        high -= low
+        high *= amount
+        high += low
+        return high
 
-    u, v, w = fade[:, 0], fade[:, 1], fade[:, 2]
-    lower = mix(mix(corner(0, 0, 0), corner(1, 0, 0), u), mix(corner(0, 1, 0), corner(1, 1, 0), u), v)
-    upper = mix(mix(corner(0, 0, 1), corner(1, 0, 1), u), mix(corner(0, 1, 1), corner(1, 1, 1), u), v)
+    # The lattice cell's eight corners, two at a time along z.
+    edges = []
+    for dx in (0, 1):
+        across = table[x0 + dx]
+        across += y0
+        for dy in (0, 1):
+            along = table[across + dy]
+            along += z0
+            ends = []
+            for dz in (0, 1):
+                index = along + dz
+                corner = toward_x[index]
+                corner *= locals_[0][dx]
+                part = toward_y[index]
+                part *= locals_[1][dy]
+                corner += part
+                part = toward_z[index]
+                part *= locals_[2][dz]
+                corner += part
+                ends.append(corner)
+            edges.append(ends)
+    (a0, a1), (b0, b1), (c0, c1), (d0, d1) = edges  # by x then y: 00, 01, 10, 11
+    lower = mix(mix(a0, c0, u), mix(b0, d0, u), v)
+    upper = mix(mix(a1, c1, u), mix(b1, d1, u), v)
     return mix(lower, upper, w)
 
 
 def fbm(points, scale, octaves=3, seed=0):
     """Fractal noise: `octaves` of noise3, each twice as fine and half as
     strong, the first `scale` metres to a cell; about -1..1."""
-    total = np.zeros(len(points))
+    return _fbm_at(columns_of(points), scale, octaves, seed)
+
+
+def _fbm_at(columns, scale, octaves, seed):
+    total = np.zeros(len(columns[0]))
     weight = 1.0
     norm = 0.0
     frequency = 1.0 / max(float(scale), 1e-6)
     for octave in range(int(octaves)):
-        total += weight * noise3(points * frequency, seed + octave * 31)
+        total += weight * _noise_at([column * frequency for column in columns], seed + octave * 31)
         norm += weight
         weight *= 0.5
         frequency *= 2.0
     return total / max(norm, 1e-9)
+
+
+_NOISE_AROUND = [None, None, {}]
+
+
+def _fbm_around(columns, step, scale, octaves, seed):
+    """fbm at `columns`, then at the six `moved_columns`. The parts of one
+    form mostly wear one noise (an island's stack of rocks), so what the last
+    points gave is kept until other points are asked about."""
+    if _NOISE_AROUND[0] is not columns or _NOISE_AROUND[1] != step:
+        _NOISE_AROUND[:] = [columns, step, {}]
+    made = _NOISE_AROUND[2]
+    key = (scale, octaves, seed)
+    if key not in made:
+        made[key] = [_fbm_at(some, *key) for some in (columns, *moved_columns(columns, step))]
+    return made[key]
 
 
 def _smooth_max(values, blend):
@@ -1783,10 +2193,17 @@ class Cut:
         piece.free()
 
     def sdf(self, points):
-        rows = [self.base.sdf(points)]
-        centre = np.array(self.centre)
+        return self.sdf_at(columns_of(points))
+
+    def sdf_at(self, columns):
+        rows = [self.base.sdf_at(columns)]
+        x, y, z = (column - centre for column, centre in zip(columns, self.centre))
         for normal, offset in self.planes:
-            rows.append((points - centre) @ np.array(normal) - offset)
+            row = x * normal.x
+            row += y * normal.y
+            row += z * normal.z
+            row -= offset
+            rows.append(row)
         return _smooth_max(np.stack(rows, axis=0), self.bevel * 0.5)
 
     def param(self, points):
@@ -1835,6 +2252,11 @@ class Noisy:
 
     def sdf(self, points):
         return self.part.sdf(points) - self.amplitude * fbm(points, self.scale, self.octaves, self.seed)
+
+    def look_around(self, columns, step):
+        here, moved = look_around(self.part, columns, step)
+        noise = [self.amplitude * bump for bump in _fbm_around(columns, step, self.scale, self.octaves, self.seed)]
+        return here - noise[0], lambda beyond: [row - bump for row, bump in zip(moved(beyond + self.amplitude * 2.0), noise[1:])]
 
     def param(self, points):
         return self.part.param(points)
@@ -1977,13 +2399,10 @@ def palette_of(defaults, given):
 
 def prop_result(obj, folder, extra, rig=None, budget=0, view="three_quarter"):
     """What a prop stage answers: its size, triangles against the budget,
-    smoothness, the silhouette from a view (rendered under `folder`), the
-    materials -- plus `extra`."""
+    smoothness, the silhouette from a view, the materials -- plus `extra`.
+    `folder` is accepted for older callers and ignored."""
     low, high = world_bounds(obj)
-    shape = silhouette([obj], os.path.join(folder, "silhouette"), view)
-    camera = bpy.data.objects.get("zigame_camera")
-    if camera is not None:
-        bpy.data.objects.remove(camera, do_unlink=True)
+    shape = silhouette([obj], None, view)
     answer = {
         "ok": True,
         "object": obj.name,

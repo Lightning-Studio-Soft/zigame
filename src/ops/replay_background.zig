@@ -311,7 +311,7 @@ pub fn step(session: *Session, frame: bool) void {
     jobs.fold(session);
 }
 
-/// The first of the Session's; the next is `merge_background.zig`'s.
+/// `blender_background.zig` hands on to it; the next is `merge_background.zig`'s.
 pub fn deferrer(session: *Session) Mailbox.Deferrer {
     return .{ .ctx = session, .take = takeCall, .close = closeCalls };
 }

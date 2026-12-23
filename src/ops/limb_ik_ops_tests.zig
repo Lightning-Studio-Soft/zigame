@@ -207,5 +207,5 @@ test "limb IK: a wrong limb, field or bone is an error that names the right one"
     try expectError("function on_start(self) zigame.animation.set_limb(self, 1, { fingers = 'LeftIndex1, LeftMidle1' }) end", "no bone called \"LeftMidle1\" (did you mean \"LeftMiddle1\"?)");
     try expectError("function on_start(self) zigame.animation.plant(self, 'LeftHand') end", "touches nothing yet; give a point");
     try expectError("function on_start(self) zigame.animation.reach(self, 'LeftHand', 0.5) end", "expected a point");
-    try expectError("function on_start(self) self:set('LimbIk', { limbs = {} }) end", "zigame.animation.set_limb(entity, limb, fields)");
+    try expectError("function on_start(self) self:set('LimbIk', { limbs = { { name = 'LeftHand' }, { faed = 1 } } }) end", "LimbIk.limbs[2] has no field \"faed\"");
 }
