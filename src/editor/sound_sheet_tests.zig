@@ -12,6 +12,7 @@ const harness_mod = @import("pane_test_harness.zig");
 const window_keys_tests = @import("window_keys_tests.zig");
 const sound_sheet = @import("sound_sheet.zig");
 const sound_design = @import("../sound_design/sound_design.zig");
+const blur = @import("sheet_blur_tests.zig");
 
 const Fixture = window_keys_tests.Fixture;
 const Harness = harness_mod.Harness;
@@ -96,6 +97,44 @@ fn click(fixture: *Fixture, tag: []const u8) !void {
     fixture.draw();
     try harness.close();
     try fixture.settle(3);
+}
+
+test "/sounds in the smallest window: the list has room and both buttons are whole, at 1.0 and 1.75" {
+    var wrong: usize = 0;
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try blur.Editor.create("platformer_game", 642, 360, scale);
+        defer editor.destroy();
+        editor.harness.drawn = false;
+        const sheet = &editor.scene.preview.sound_sheet;
+        try editor.frames(8);
+        editor.scene.preview.openSounds();
+        for (std.enums.values(sound_sheet.Mode)) |mode| {
+            sheet.mode = mode;
+            // With nothing said yet, and with an answer that is long.
+            for ([_][]const u8{ "", "Saved assets/sounds/coin.wav and assets/sounds/coin.wav.recipe.json" }) |answer| {
+                @memcpy(sheet.status[0..answer.len], answer);
+                sheet.status_len = answer.len;
+                try editor.frames(8);
+                editor.scene.pass = .only;
+                var lint = try editor.harness.lintUi(&editor.scene, allocator);
+                defer lint.dump.deinit();
+                defer lint.findings.deinit();
+                for (lint.findings.items) |finding| {
+                    if (!std.mem.endsWith(u8, finding.src_file, "sound_sheet.zig")) continue;
+                    std.debug.print("sounds {s} @{d}: {s}:{d}: {s}: {s}\n", .{ @tagName(mode), scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
+                    wrong += 1;
+                }
+                for ([_][]const u8{ sound_sheet.play_tag, sound_sheet.save_tag, sound_sheet.list_tag }, [_]f32{ 28, 28, 80 }) |tag, least| {
+                    const found = editor.harness.window().tags.get(tag) orelse return error.NotDrawn;
+                    const tall = found.rect.h / scale;
+                    if (tall > least - 0.6) continue;
+                    std.debug.print("sounds {s} @{d}: \"{s}\" is {d:.1} px tall\n", .{ @tagName(mode), scale, tag, tall });
+                    wrong += 1;
+                }
+            }
+        }
+    }
+    try expectEqual(@as(usize, 0), wrong);
 }
 
 test "/sounds: a preset, Play heard through the mixer, Save into assets, a track, at 1.0 and 1.75" {

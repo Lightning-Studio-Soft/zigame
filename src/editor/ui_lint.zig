@@ -951,6 +951,24 @@ pub fn wordsCut(widgets: []const Widget, widget: *const Widget) f32 {
     return cut;
 }
 
+/// How many times the size of its letters a column has to be for dvui to break
+/// its lines between words (`TextLayoutWidget`): ten letters M of the editor's
+/// font.
+const between_words = 8.7;
+
+/// **Whether a paragraph is left to break inside its words** ("net/work"): it
+/// wraps in a column too narrow for dvui to look for a space. `theme_dvui.words`
+/// makes the lines of such a column itself, so they are in the text. As
+/// `wordsCut` it is no rule of the lint: the tests of the narrow places hold it
+/// to none.
+pub fn wordsBroken(widget: *const Widget) bool {
+    if (!std.mem.eql(u8, widget.name, "TextLayout") or widget.text.len == 0 or widget.text_sizes.len == 0) return false;
+    const wanted = widget.min_size orelse return false;
+    const given = widget.margin orelse return false;
+    if (wanted.w <= given.w + tolerance or widget.content.w > between_words * widget.text_sizes[0]) return false;
+    return std.mem.indexOfScalar(u8, widget.text, '\n') == null;
+}
+
 /// Words that end a sentence: more than one word, and a full stop, a question
 /// or an exclamation at the end. An explanation is written so; a name, a path,
 /// a key or a meta line is not.

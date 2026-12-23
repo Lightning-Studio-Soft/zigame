@@ -147,7 +147,7 @@ pub fn frames(harness: *harness_mod.Harness, fixture: *Fixture, count: usize) !v
 }
 
 /// The physical rect of the visible widget showing exactly `text`.
-fn rectOf(harness: *harness_mod.Harness, fixture: *Fixture, text: []const u8) !ui_lint.Rect {
+pub fn rectOf(harness: *harness_mod.Harness, fixture: *Fixture, text: []const u8) !ui_lint.Rect {
     var lint = try harness.lintUi(fixture, allocator);
     defer lint.findings.deinit();
     defer lint.dump.deinit();

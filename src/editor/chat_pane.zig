@@ -101,6 +101,8 @@ const chat_attach = @import("chat_attach.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const update_notice = @import("update_notice.zig");
+const tip_line = @import("tip_line.zig");
+const whats_new = @import("whats_new.zig");
 const engine_release = @import("../package/engine_release.zig");
 const chat_commands = @import("chat_commands.zig");
 const chat_mentions = @import("chat_mentions.zig");
@@ -109,6 +111,7 @@ const chat_subagents = @import("chat_subagents.zig");
 const chat_motion = @import("chat_motion.zig");
 const chat_pictures = @import("chat_pictures.zig");
 const chat_runs = @import("chat_runs.zig");
+const tour_steps = @import("tour_steps.zig");
 
 /// Every file the chat pane's code lives in: this one and the siblings its methods
 /// moved to. What a test means by "drawn by this pane" when it filters widgets or
@@ -133,6 +136,8 @@ pub const source_files = [_][]const u8{
     "chat_motion.zig",
     "chat_runs.zig",
     "chat_pictures.zig",
+    "tip_line.zig",
+    "whats_new.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -143,6 +148,9 @@ pub fn ownsSourceFile(src_file: []const u8) bool {
     return false;
 }
 
+/// What an agent still needs before somebody can talk to it (`ChatPane.agentNeed`).
+pub const AgentNeed = enum { nothing, install, sign_in, restart };
+
 /// The composer's text entry (`ds.chat.composer(...).tag`): what `Ctrl+K`
 /// focuses from anywhere in the window (`openCommandLine`), and what a test
 /// clicks to type a message.
@@ -151,6 +159,9 @@ pub const composer_tag = "chat-composer";
 pub const attach_tag = "chat.attach";
 pub const send_tag = "chat.send";
 pub const model_pill_tag = "chat.model-pill";
+/// The row in the place of the composer while the agent there is does not run
+/// (`ChatPane.agentIsDown`).
+pub const agent_row_tag = "chat.agent-row";
 /// **The chat column's one top row** (`chat_top_row.zig`) and what is in it,
 /// by tag: Undo, Redo, the history button and its timeline popover.
 pub const top_row_tag = "chat.top-row";
@@ -167,8 +178,8 @@ pub const history_row_tags = [_][]const u8{ "chat.history.row.0", "chat.history.
 /// (`chat_fold.noteTurnStart`; docs/HISTORY.md -> "Your changes before a turn").
 pub const your_changes_caption = chat_fold.your_changes_caption;
 
-/// Undo, Redo and the history button in the top row — what the first-launch tour
-/// points at for "every turn can be undone" (`tour.zig`).
+/// Undo, Redo and the history button in the top row — what the first tour points
+/// at for "everything can be undone" (`tour_steps.zig`).
 pub const checkpoint_strip_tag = "chat-checkpoint-strip";
 
 /// A recording card's **Replay** button — `ops.replay` in a second session.
@@ -335,11 +346,10 @@ pub const NamingKind = enum {
 /// What `/assets` asked for, on its way from the chat to the preview pane.
 /// Fixed storage: it lives in the pane and is taken exactly once.
 pub const AssetsRequest = struct {
-    filter: [48]u8 = @splat(0),
-    filter_len: usize = 0,
+    filter: [64]u8 = @splat(0),
 
     pub fn filterText(self: *const AssetsRequest) []const u8 {
-        return self.filter[0..self.filter_len];
+        return std.mem.sliceTo(&self.filter, 0);
     }
 };
 
@@ -347,12 +357,11 @@ pub const AssetsRequest = struct {
 /// pane. `/assets` has carried its own request since Phase 9; `/input` and
 /// `/settings` are the same handoff, one field wider.
 pub const SheetRequest = struct {
-    which: enum { input, settings, permissions, theme, style, screens, camera, prefabs, scenes, publish, sounds, upgrade, graph },
-    filter: [48]u8 = @splat(0),
-    filter_len: usize = 0,
+    which: enum { input, settings, permissions, theme, style, screens, camera, prefabs, scenes, publish, sounds, upgrade, graph, features, news },
+    filter: [64]u8 = @splat(0),
 
     pub fn filterText(self: *const SheetRequest) []const u8 {
-        return self.filter[0..self.filter_len];
+        return std.mem.sliceTo(&self.filter, 0);
     }
 };
 
@@ -667,6 +676,8 @@ pub const ChatPane = struct {
     convo: Conversation,
     mode: Mode,
     composer_buffer: [composer_bytes]u8 = @splat(0),
+    /// Words were put into it between two frames, and the keyboard follows them.
+    caret_wanted: chat_composer.CaretWanted = .no,
     /// The paperclip's file picker (`chat_attach`): SDL's, or a test's.
     attach_opener: chat_attach.Opener = chat_attach.system_opener,
     /// The paperclip was clicked this frame; `draw` opens the picker.
@@ -767,6 +778,9 @@ pub const ChatPane = struct {
     /// the moment the CLI existed, and the note under it named a Sign in and
     /// a Check again that were nowhere.
     setup_open: bool = false,
+    /// The setup card stood in the last frame: when it comes up it is shown from
+    /// its title (`chat_setup.drawFirstRun`).
+    setup_drawn: bool = false,
     /// **The Set up Blender card**:
     /// `/blender`, the Settings sheet, or a Blender tool the agent
     /// called while Blender was missing open it; its Close closes it.
@@ -827,8 +841,9 @@ pub const ChatPane = struct {
     /// The editor's own settings (the shell's store, its pointer copied every
     /// frame like the three above), so `pumpAgent` hands the agent the
     /// person's compaction window each frame:
-    /// a change reaches an idle CLI at once.
-    settings_store: ?*const settings_mod.Store = null,
+    /// a change reaches an idle CLI at once; and so that "New in 1.1" can keep
+    /// that it was seen (`whats_new.zig`).
+    settings_store: ?*settings_mod.Store = null,
     /// The newest `/test` card, so a later PASSING run of the same suite turns
     /// that card green where the reader last saw it instead of appending a
     /// second one (`harness_cards.flipsInPlace`).
@@ -996,9 +1011,9 @@ pub const ChatPane = struct {
     example_prompts: prompts_mod.Prompts = .{},
     /// When the chat was last written (`saveChat`), on the awake clock.
     chat_saved_ms: i64 = 0,
-    /// `/tour` asked for the first-launch tour, waiting for the shell, which
-    /// owns it (`tour.zig`).
-    tour_requested: bool = false,
+    /// `/tour` asked for a walk of the tour, waiting for the shell, which owns
+    /// it (`tour.zig`).
+    tour_requested: ?tour_steps.Request = null,
     /// **The first-open trust card**, until the person answers it
     /// (`trust_card.zig`): the project
     /// runtime hands it over; the agent CLI starts only once it is answered.
@@ -1010,6 +1025,12 @@ pub const ChatPane = struct {
     /// The first launch's question is up for this run (it was marked asked
     /// the moment it showed).
     update_question: bool = false,
+    /// **The offers over the composer** (`tip_line.zig`): the moments seen so
+    /// far and the line on screen.
+    tip_watch: tip_line.Watch = .{},
+    /// "New in 1.1" is up for this run (`whats_new.zig`; it was kept as seen
+    /// the moment it showed).
+    news_card: whats_new.Card = .none,
 
     /// Build the pane over the agent host.
     pub fn initLive(allocator: std.mem.Allocator, session: *Session, agent: *AgentSession) ChatPane {
@@ -1074,7 +1095,41 @@ pub const ChatPane = struct {
         if (text.len >= self.composer_buffer.len) return;
         @memcpy(self.composer_buffer[0..text.len], text);
         @memset(self.composer_buffer[text.len..], 0);
-        chat_composer.focusComposerEnd();
+        chat_composer.focusComposerEnd(self);
+    }
+
+    /// Whether there is an agent to talk to, and whether Claude Code is one that
+    /// could be chosen: what the sheet "What zigame can do" says of them.
+    pub fn agentsHere(self: *const ChatPane) struct { any: bool, claude_code: bool } {
+        const agent = switch (self.mode) {
+            .live => |agent| agent,
+            .demo => return .{ .any = true, .claude_code = true },
+        };
+        return .{ .any = agent.available(), .claude_code = self.providerExecutable(agent, .claude) != null };
+    }
+
+    /// What the person still has to do before there is an agent to talk to: the
+    /// card in the chat is where they do it (`chat_setup.zig`).
+    pub fn agentNeed(self: *const ChatPane) AgentNeed {
+        if (!self.agentsHere().any) return .install;
+        if (self.setupCardShown()) return .sign_in;
+        return if (self.agentIsDown()) .restart else .nothing;
+    }
+
+    /// Whether there is an agent and it does not run: a row in the place of the
+    /// chat box says so, and starts it again (`chat_composer.drawFooter`).
+    pub fn agentIsDown(self: *const ChatPane) bool {
+        const agent = switch (self.mode) {
+            .live => |agent| agent,
+            .demo => return false,
+        };
+        return agent.available() and (agent.status == .exited or agent.status == .stopped);
+    }
+
+    /// **Words the tour offers, in the chat box**: as they are in an empty one,
+    /// else after what is typed there. Never sent: that is the person's Enter.
+    pub fn offerWords(self: *ChatPane, text: []const u8) void {
+        if (self.composerIsEmpty()) self.fillComposer(text) else self.insertIntoComposer(text);
     }
 
     /// **The editor is closing**: what the agent said since the last frame
@@ -1125,11 +1180,10 @@ pub const ChatPane = struct {
         chat_log.save(self.allocator, &self.session.project, &self.convo, self.turn);
     }
 
-    /// `/tour` was typed since the last call (the shell starts the tour).
-    pub fn takeTourRequest(self: *ChatPane) bool {
-        const asked = self.tour_requested;
-        self.tour_requested = false;
-        return asked;
+    /// What the tour was asked for since the last call (`Tour.follow`).
+    pub fn takeTourRequest(self: *ChatPane) ?tour_steps.Request {
+        defer self.tour_requested = null;
+        return self.tour_requested;
     }
 
     /// Release the conversation (and the demo's image).
@@ -1467,6 +1521,7 @@ pub const ChatPane = struct {
         self.convo.flushStaleTextures();
         self.refreshHistory();
         self.pollUiDump();
+        chat_composer.giveCaret(self, ctx);
         // The paperclip: its picker's answer, and a click last frame.
         chat_attach.poll(self);
         if (self.attach_clicked) {
@@ -1941,6 +1996,8 @@ test {
 test {
     _ = @import("provider_picker_tests.zig");
     _ = @import("chat_attach_tests.zig");
+    _ = @import("chat_commands.zig");
+    _ = @import("chat_help_tests.zig");
     _ = @import("chat_top_row_tests.zig");
     _ = @import("chat_model_picker_tests.zig");
     _ = @import("chat_composer_tests.zig");

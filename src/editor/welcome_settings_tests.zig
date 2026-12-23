@@ -7,6 +7,8 @@ const theme_dvui = @import("theme_dvui.zig");
 const title_bar = @import("title_bar.zig");
 const settings = @import("settings.zig");
 const settings_sheet = @import("settings_sheet.zig");
+const features_sheet = @import("features_sheet.zig");
+const welcome = @import("welcome.zig");
 const shortcuts = @import("shortcuts.zig");
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
@@ -112,6 +114,30 @@ test "welcome_settings: the gear and Ctrl+, open Settings over the first screen 
     // The keyboard is the first screen's again.
     try screen.press(.escape, .none);
     try expectEqual(.home, screen.scene.sheet.page);
+}
+
+test "welcome_settings: What zigame can do opens over the first screen, to read, and Settings takes its place" {
+    var screen = try Screen.init(1000, 900, 1);
+    defer screen.deinit();
+    try screen.frames(4);
+    try screen.click(welcome.tags.features);
+    const list = &screen.scene.sheet.settings.features;
+    try expect(list.open);
+    // A row opens and says how it is done; its buttons need a project.
+    try screen.click(features_sheet.first_row_tag);
+    try expect(list.opened != null);
+    for ([_][]const u8{ features_sheet.show_tag, features_sheet.try_tag, features_sheet.open_tag, features_sheet.around_tag }) |name| {
+        try expect(screen.harness.window().tags.get(name) == null);
+    }
+    try screen.click(title_bar.settings_tag);
+    try expect(screen.sheet().open and !list.open);
+    try screen.press(.escape, .none);
+    try screen.click(welcome.tags.features);
+    try screen.press(.escape, .none);
+    try expect(!screen.scene.sheet.settings.isOpen());
+    try screen.click(welcome.tags.features);
+    try screen.click(features_sheet.close_tag);
+    try expect(!list.open);
 }
 
 test "welcome_settings: it has the pages that need no project, and no other" {

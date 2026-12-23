@@ -208,7 +208,7 @@ const ProjectDir = struct {
 
 /// The sheets drawn over the picture, each opened the way its `/` command
 /// opens it, plus the two the tool bar opens and the chat's history sheet.
-const Sheet = enum { settings, input, assets, theme, camera, prefabs, sounds, graph, sounds_music, screens, scenes, publish, upgrade, style, shortcuts, snapshots, history };
+const Sheet = enum { settings, input, assets, theme, camera, prefabs, sounds, graph, sounds_music, screens, scenes, publish, upgrade, features, style, shortcuts, snapshots, history };
 
 fn openSheet(run: *ui_dump.Run, sheet: Sheet) void {
     const preview = &run.scene.preview;
@@ -230,6 +230,7 @@ fn openSheet(run: *ui_dump.Run, sheet: Sheet) void {
         .scenes => preview.openScenes(),
         .publish => preview.openPublish(),
         .upgrade => preview.openUpgrade(),
+        .features => preview.openFeatures(""),
         .style => preview.openStyle(),
         .shortcuts => preview.show_shortcuts = true,
         .snapshots => preview.show_snapshots = true,
@@ -251,6 +252,7 @@ fn closeSheets(run: *ui_dump.Run) void {
     preview.scenes_sheet.open = false;
     preview.publish_sheet.open = false;
     preview.upgrade_card.open = false;
+    preview.features_sheet.open = false;
     preview.style_sheet.open = false;
     preview.show_shortcuts = false;
     preview.show_snapshots = false;

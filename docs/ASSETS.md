@@ -499,18 +499,24 @@ card is listed under "What is left".
 
 ## Tripo (on the person's own account)
 
-**Tripo is opt-in, one approved step at a time.** Blender stays the default path;
- the agent offers Tripo only when the person asks for it or agrees to it, and
-every call is on the person's own Tripo account and key — zigame holds no account
-and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe in
-`project/agent_recipes.zig` says the same to the agent).
+**Tripo is opt-in, one approved step at a time.** Blender stays the default path. The
+agent offers Tripo once, in one sentence with what it costs, where it would do the job
+better: a model of a picture of yours, a realistic or organic figure, or a result from
+Blender that isn't good enough. It goes on without Tripo until you say yes, and keeps your
+answer under "Decisions" in the project's `DESIGN.md` (`- Tripo: no`), so it is never
+offered again there; change the line and it counts. A `yes` there may have come with
+somebody else's project, so the agent is told to ask you before it spends. Every call is on your own Tripo
+account and key — zigame holds no account and proxies nothing (`src/tripo/`,
+`src/ops/tripo_ops.zig`; the `tripo` recipe in `project/agent_recipes.zig` says the same
+to the agent).
 
 - **Linking** is the person's API key, set in Settings → Art tools
   (a field that shows a dot per character) or with `zigame tripo
   key set` (read from the terminal, not echoed) into `tripo.json` beside `signing.json` in zigame's
   per-user config folder, mode 0600 on POSIX (`tripo/key.zig`). Never in a
   project, never printed or logged, never a tool: `status` says set or not set,
-  `clear` deletes it.
+  `clear` deletes it. The key and the credits it spends belong to Tripo's developer
+  platform; the credits of a plan on Tripo's website are others and do not count.
 - **Workflows are presets written as data** (`tripo/presets.zig`); a call may
   override any option (`model`, `quad`, `face_limit`, `texture`, `pbr`,
   `texture_quality`):
@@ -565,7 +571,7 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
      the sheet; the MCP tool also carries the sheet as an image, so the agent
      sees it and the chat shows it as a picture card. With no GPU the clean
      still succeeds, and `views.refused` says why nothing was drawn.
-  6. `tripo_import` — the GLB `tripo_clean` made, else the downloaded GLB,
+  6. `tripo_import` — the GLB `tripo_clean` made, else the download (GLB or FBX),
      through `import_assets` into `assets/models/tripo/` (or
      `into`), credited "generated with Tripo", licence `custom`, with the terms
      `job.json` records as the attribution: the person writes there what their
@@ -608,9 +614,10 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
   2010); a rate or concurrency limit (429); a picture Tripo will not take (code
   2008); a failed, cancelled or expired task; no answer in time; an answer its
   docs do not describe.
-- **A quad model comes back as FBX** (Tripo's docs: `quad` forces FBX).
-  `tripo_import` refuses one not yet cleaned and names `tripo_clean`, which welds
-  its seams, stands it on its feet and makes the GLB.
+- **A quad model comes back as FBX** (Tripo's docs: `quad` forces FBX), and
+  `tripo_import` takes it: it becomes a `.glb` like any other ("FBX and OBJ", above),
+  skeleton and clips included, with no Blender. `tripo_clean` is for the rest: it welds
+  the seams, stands the model on its feet and keeps the quads in a `.blend`.
 - **Tests never reach Tripo.** `src/tripo/fake_tripo.zig` is a fake server behind
   `Session.asset_host.fetcher`, the seam `fetch_asset` uses, extended for a
   POST with JSON or a multipart upload and a bearer header (`update.Fetcher.send`).
@@ -620,6 +627,7 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
   (`hold`) so a test sees a background step under way. The tests:
   `src/tripo/*_tests.zig`, `src/ops/tripo_ops_tests.zig`,
   `src/ops/tripo_background_tests.zig`, `src/editor/tripo_card_tests.zig`,
+  `src/ops/tripo_fbx_tests.zig` (a character's FBX, with the reader the engine tier has),
   `src/ops/tripo_clean_tests.zig` (the fake Blender end to end, and real
   Blender on a centimetre FBX and a seamed GLB when one is installed),
   `src/mcp/tripo_tools_tests.zig`, `src/cli/tripo_command_tests.zig`; the

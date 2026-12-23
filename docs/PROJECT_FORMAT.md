@@ -62,7 +62,7 @@ MyGame/
   .zigame/agent-system.md   the standing instructions the editor appends to the agent's system prompt (rewritten per spawn)
   .zigame/thumbs/     each checkpoint's picture, for the editor's History list (docs/HISTORY.md → "Pictures")
   .zigame/videos/     the videos of the editor's Record, and their stills (docs/EDITOR.md → "Record a video")
-  .zigame/docs/       the engine's docs its agent needs (21 of docs/*.md), which the guide, the recipes and the tools cite — "The agent guide"
+  .zigame/docs/       the engine's docs its agent needs (most of docs/*.md, the editor's guide too), which the guide, the recipes and the tools cite — "The agent guide"
   .claude/CLAUDE.md   the agent guide: a stamped block the engine generates, plus anything the person
   AGENTS.md           writes above or below it (the two files are the same block) — see "The agent guide"
   .mcp.json           {"mcpServers":{"zigame":{"type":"http","url":"http://127.0.0.1:<port>/mcp"}}} — the PROJECT's
@@ -2955,8 +2955,8 @@ were cut from a sheet (`front.png`, `left.png`, `back.png`, `right.png`), the do
   any project path: through `Project.resolve`, so a file naming a path outside the project
   is refused. A stranger's `job.json` is hostile: its `task_id` is checked before it goes
   into a URL.
-- `tripo_import` takes `cleaned` when it is set, else `model`; an FBX `model` needs
-  `tripo_clean` first.
+- `tripo_import` takes `cleaned` when it is set, else `model`; an FBX `model` becomes a
+  `.glb` on its way in.
 - `terms` starts as a note; the person writes there what their Tripo plan allows, and
   `tripo_import` carries it into `credits.json` as the asset's attribution.
 
@@ -3305,9 +3305,25 @@ when a step needs it. The components are described in **`.zigame/components/<cat
 one file per drawer category (`agent_files.component_paths`, `writeComponentsFile`); the
 guide lists each category's file and its components and describes none. The MCP tools are
 not listed: the server's tool list carries each with its description and schema.
-**The guide's first instruction is to ask `how_to` before reading**:
- it answers a question in a few lines
-and names the lines of the files that say more, so a guide is opened only there.
+**The guide's first instruction is to ask `how_to` before reading**: it answers a question in a
+few lines and names the lines of the files that say more, so a guide is opened only there.
+**A person's question about zigame itself is answered there too** ("can I sell my game", "photo to
+3d", "where are the settings"), from one list of what zigame can do (`src/project/features.zig`)
+and the facts beside it (`facts.zig`): what it is, where to click, what it needs, and whether this
+computer has that (git, Blender, a Tripo key, a certificate; never the key). "What can it do" answers
+with the areas and the best of each, "it does not work" with how to find out what is wrong, and what to
+do when it is zigame itself. A test asks hundreds of questions in people's own words and wants
+the right row among the first three answers (`src/knowhow/asked.zig`). `/help <words>` in the chat and
+`zigame features <words>` in a terminal give a person the same answers without an agent
+(`src/knowhow/help.zig`), and docs/FEATURES.md is the whole list as a page (`zigame docs features`
+writes it; a test holds it to the list). **In the editor an answer comes with links** for the
+agent's reply, `[Connect Tripo](zigame:show/tripo)`: a click shows the person the place, with the
+control marked. Only the list's own names open anything (`features.show_link`, `Session.links_open`).
+**A connection the person lacks is offered once** (Tripo, Blender, itch.io, a certificate): when it
+would do the job better, in one sentence with what it costs, and the work goes on without it. The
+answer is a line under "Decisions" in the project's `DESIGN.md`, `- Tripo: no` (or `offered`, or
+`yes`; `src/project/offers.zig`). It is the person's to read and to change, it goes with the
+project, and `how_to` repeats it beside whatever needs the connection, so a later session knows it.
 The recipes themselves are files, **`.zigame/recipes/<key>.md`** — one per recipe, written
 beside the guide (like `.zigame/SCRIPTING.md`). The guide names each file with its title and
 one line on when to read it (`Recipe.when`) and tells the agent to read the one recipe a step

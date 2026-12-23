@@ -639,10 +639,7 @@ pub fn foldDownload(session: *Session, arena: Allocator, record: *job_mod.Job, o
     result.finished = true;
     result.files = files.items;
     result.warnings = warnings.items;
-    result.next = if (std.mem.eql(u8, downloaded.model_kind, "fbx"))
-        try std.fmt.allocPrint(arena, "{s} is FBX (Tripo sends a quad model as FBX), which zigame does not import: tripo_clean job={s} makes a GLB of it in Blender (free, on this machine), then tripo_import", .{ model_path, record.name })
-    else
-        try std.fmt.allocPrint(arena, "tripo_import job={s} brings it into assets/{s}/ (tripo_clean job={s} first puts its feet at the origin and welds its seams, free, in Blender); look at it in zigame's own views before it is used", .{ record.name, default_into, record.name });
+    result.next = try std.fmt.allocPrint(arena, "tripo_import job={s} brings it into assets/{s}/ (tripo_clean job={s} first puts its feet at the origin and welds its seams, free, if Blender is on this machine); look at it in zigame's own views before it is used", .{ record.name, default_into, record.name });
 }
 
 /// `tripo_import` (the vtable entry).
@@ -659,12 +656,9 @@ pub fn opTripoImport(ctx: *anyopaque, allocator: Allocator, request: api.TripoIm
             try std.fmt.allocPrint(arena, "job {s} has no model here yet: tripo_download it first", .{record.name});
         return result;
     }
-    // The clean-up's GLB when there is one, else the download as it came.
+    // The clean-up's GLB when there is one, else the download as it came: a quad
+    // model's FBX becomes a GLB on its way in, like any other (docs/ASSETS.md → "FBX and OBJ").
     const model = if (record.cleaned.len > 0) record.cleaned else record.model;
-    if (std.ascii.eqlIgnoreCase(std.fs.path.extension(model), ".fbx")) {
-        result.refused = try std.fmt.allocPrint(arena, "{s} is FBX, which zigame does not import: tripo_clean job={s} makes a GLB of it in Blender (free, on this machine), then import", .{ model, record.name });
-        return result;
-    }
     const absolute = session.project.resolve(arena, model) catch {
         result.refused = try std.fmt.allocPrint(arena, "{s}/{s}/job.json names a model outside the project: nothing was imported", .{ job_mod.root_dir, record.name });
         return result;
@@ -783,8 +777,6 @@ pub fn answeredFromFile(arena: Allocator, record: job_mod.Job, result: *api.Trip
         "this job ended without a model (job.json says why); nothing more to do with it"
     else if (record.imported.len > 0)
         try std.fmt.allocPrint(arena, "already imported as {s}", .{record.imported})
-    else if (record.cleaned.len == 0 and std.ascii.eqlIgnoreCase(std.fs.path.extension(record.model), ".fbx"))
-        try std.fmt.allocPrint(arena, "already downloaded as FBX: tripo_clean job={s} makes a GLB of it in Blender, then tripo_import", .{record.name})
     else
         try std.fmt.allocPrint(arena, "already downloaded: tripo_import job={s} brings it into assets/", .{record.name});
     return true;

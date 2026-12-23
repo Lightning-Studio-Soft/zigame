@@ -52,18 +52,22 @@ scripts, assets) that you can read, diff and keep in git.
 | Platform | Download | Then |
 | --- | --- | --- |
 | macOS, Apple silicon | [`zigame-macos-aarch64.dmg`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-macos-aarch64.dmg) | Drag **zigame** onto **Applications**. |
-| Windows x86-64 | [`zigame-windows-x86_64.zip`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-windows-x86_64.zip) | Extract, run `zigame\zigame.exe` (unsigned: More info → Run anyway). |
+| Windows x86-64 | [`zigame-windows-x86_64.zip`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-windows-x86_64.zip) | Extract, run `zigame\zigame.exe` (unsigned: More info → Run anyway; a PC with Smart App Control on refuses it). |
 | Linux x86-64 | [`zigame-linux-x86_64.AppImage`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-linux-x86_64.AppImage) or [`.tar.gz`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-linux-x86_64.tar.gz) | `chmod +x` and run ([Linux](#on-linux)). |
 
-The chat needs Claude Code or Codex on your own account; the first screen offers to install one.
-Gemini CLI is offered too, but it is untested: no turn has run on a real Google account yet.
+The chat needs a coding agent on your own account. If you have none, open or create a project: the
+chat offers to install one. Codex works with a ChatGPT account, a free one too, with small limits;
+Claude Code needs a paid Claude plan or an Anthropic API key. Gemini CLI is offered too, but it is
+untested, and Google closed it to personal accounts in June 2026: it needs a paid Gemini API key or a
+company's licence.
 zigame sends nothing over the network unless you ask ([privacy](docs/PRIVACY.md)). More:
-[installing zigame](docs/PACKAGING.md#the-editors-downloads).
+[installing zigame](docs/PACKAGING.md#the-editors-downloads),
+[removing it](docs/PACKAGING.md#removing-zigame).
 
 ### On Linux
 
-The downloads run on any x86-64 distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
-Fedora 36 and later), a Vulkan graphics driver, and Wayland or X11. A desktop install has all of it;
+The downloads run on any x86-64 distribution with glibc 2.35 or newer (Ubuntu 22.04, Linux Mint 21,
+Debian 12, Fedora 36 and later), a Vulkan graphics driver, and Wayland or X11. A desktop install has all of it;
 on a minimal one, install these first. Each list was tried in a fresh container of that system,
 drawing with Mesa's software Vulkan:
 
@@ -177,8 +181,9 @@ controls are not yet tried on a real phone.
 
 ## Documentation
 
-- **Start here:** [the editor] · [commands](docs/COMMANDS.md) ·
-  [templates](docs/TEMPLATES.md) · [what makes a finished game](docs/GAME_QUALITY.md)
+- **Start here:** [what zigame can do](docs/FEATURES.md) · [the editor](docs/EDITOR.md) ·
+  [commands](docs/COMMANDS.md) · [templates](docs/TEMPLATES.md) ·
+  [what makes a finished game](docs/GAME_QUALITY.md)
 - **Making games:** [project format](docs/PROJECT_FORMAT.md) · [scripting](docs/SCRIPTING.md) ·
   [rendering](docs/RENDERING.md) · [physics](docs/PHYSICS.md) · [audio](docs/AUDIO.md) ·
   [screens](docs/UI.md) · [assets](docs/ASSETS.md) · [networking](docs/NETWORKING.md) ·

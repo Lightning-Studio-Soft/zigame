@@ -96,3 +96,109 @@ test "the update channel survives a restart, and a word a later zigame writes re
     try std.testing.expectEqual(engine_release.Choice.on, later.update_check.choice);
     try expect(later.split_ratio == 0.5);
 }
+
+/// Two windows of the editor that were both open before anything was set, over one
+/// file.
+const TwoWindows = struct {
+    tmp: std.testing.TmpDir,
+    file: []u8,
+    here: settings.Store,
+    there: settings.Store,
+
+    fn open() !TwoWindows {
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const length = try tmp.dir.realPath(std.testing.io, &buffer);
+        const file = try std.fs.path.join(std.testing.allocator, &.{ buffer[0..length], settings.file_name });
+        errdefer std.testing.allocator.free(file);
+        // Somebody who had the last version.
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = settings.file_name, .data = "{\"news_seen\": \"1.0\"}" });
+        return .{ .tmp = tmp, .file = file, .here = .loadPath(std.testing.allocator, file), .there = .loadPath(std.testing.allocator, file) };
+    }
+
+    fn close(self: *TwoWindows) void {
+        // Both save as they go: nothing is written after the folder is gone.
+        self.here.deinit();
+        self.there.deinit();
+        std.testing.allocator.free(self.file);
+        self.tmp.cleanup();
+    }
+
+    /// What the next start reads.
+    fn next(self: *const TwoWindows) !settings.Settings {
+        var store: settings.Store = .loadPath(std.testing.allocator, self.file);
+        defer store.deinit();
+        return store.current;
+    }
+};
+
+test "what is said once to a person stays said, whatever another window saves" {
+    var windows = try TwoWindows.open();
+    defer windows.close();
+    windows.here.current.tips.on = false;
+    windows.here.current.tips.seen.add("tripo");
+    windows.here.current.news_seen = .of("1.1");
+    windows.here.current.tour_done = true;
+    windows.here.save();
+    // The line between the panes, dragged in the other window.
+    windows.there.current.split_ratio = 0.5;
+    windows.there.save();
+    const after = try windows.next();
+    try std.testing.expectEqual(@as(f32, 0.5), after.split_ratio);
+    try expect(!after.tips.on);
+    try expect(after.tips.seen.has("tripo"));
+    try std.testing.expectEqualStrings("1.1", after.news_seen.slice());
+    try expect(after.tour_done);
+    // And that window knows it now.
+    try expect(!windows.there.current.tips.on and windows.there.current.tour_done);
+
+    // Another tip there: both are had.
+    windows.there.current.tips.seen.add("record");
+    windows.there.save();
+    windows.here.current.split_ratio = 0.6;
+    windows.here.save();
+    const last = try windows.next();
+    try expect(last.tips.seen.has("tripo") and last.tips.seen.has("record"));
+}
+
+test "the switch of the tips set in this window holds against what another one wrote before" {
+    var windows = try TwoWindows.open();
+    defer windows.close();
+    // Off there, which this window hears as it saves, and on again here.
+    windows.there.current.tips.on = false;
+    windows.there.save();
+    windows.here.current.split_ratio = 0.5;
+    windows.here.save();
+    try expect(!windows.here.current.tips.on);
+    windows.here.current.tips.on = true;
+    windows.here.save();
+    try expect((try windows.next()).tips.on);
+    windows.there.current.split_ratio = 0.45;
+    windows.there.save();
+    try expect(windows.there.current.tips.on);
+    // Off here, while the other one has it on and saves something else.
+    windows.here.current.tips.on = false;
+    windows.here.save();
+    windows.there.current.split_ratio = 0.4;
+    windows.there.save();
+    try expect(!(try windows.next()).tips.on);
+}
+
+test "a file an older zigame wrote, which knows nothing of the tips, changes nothing about them here" {
+    var windows = try TwoWindows.open();
+    defer windows.close();
+    windows.here.current.tips.on = false;
+    windows.here.current.tips.seen.add("tripo");
+    windows.here.current.news_seen = .of("1.1");
+    windows.here.current.tour_done = true;
+    windows.here.save();
+    try windows.tmp.dir.writeFile(std.testing.io, .{ .sub_path = settings.file_name, .data = "{\"split_ratio\": 0.4}" });
+    windows.here.current.split_ratio = 0.5;
+    windows.here.save();
+    const after = try windows.next();
+    try expect(!after.tips.on);
+    try expect(after.tips.seen.has("tripo"));
+    try std.testing.expectEqualStrings("1.1", after.news_seen.slice());
+    try expect(after.tour_done);
+}

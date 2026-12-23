@@ -251,6 +251,7 @@ pub fn openSheet(preview: *PreviewPane, sheet: Sheet) void {
         .scenes => preview.openScenes(),
         .publish => preview.openPublish(),
         .upgrade => preview.openUpgrade(),
+        .features => preview.openFeatures(""),
     }
 }
 

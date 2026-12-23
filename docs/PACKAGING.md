@@ -1219,8 +1219,10 @@ information"); a Mach-O or PE has none inside. Each carries the editor's icon (b
   Launchpad. The app is signed and notarized by Apple. The command line is
   `/Applications/zigame.app/Contents/MacOS/zigame`.
 - **Windows:** right-click the zip → Extract All, run `zigame\zigame.exe`. It is not
-  code-signed in 1.0, so the first run shows SmartScreen's "Windows protected your PC": More
-  info → Run anyway.
+  code-signed, so the first run shows SmartScreen's "Windows protected your PC": More
+  info → Run anyway. A PC with **Smart App Control** on (some with Windows 11) refuses it
+  outright, with no Run anyway: it runs there only with Smart App Control off (Windows
+  Security → App & browser control), which is a choice for the whole computer.
 - **Linux:** `chmod +x` the AppImage and run it; if it says FUSE is missing, run it with
   `--appimage-extract-and-run`, or use the tarball (`tar -xzf`, then `zigame/zigame`).
 - **One program:** the editor, the command line and the launcher inside every game it
@@ -1404,7 +1406,7 @@ update rollback` stay text only.
 **zigame** to the Start menu and to Settings → Apps (uninstall it there). A newer MSI replaces an
 older one in place (a major upgrade on one UpgradeCode), as does the same version again or an
 older one (Go back). It is not signed: SmartScreen warns on the first run (More info → Run
-anyway), as for the zip.
+anyway), and Smart App Control refuses it, as for the zip.
 
 It is built on Linux with wixl (msitools) from the release's Windows zip:
 `tools/release/make_msi.sh zigame-windows-x86_64.zip <version> <out-dir>` (`tools/release/zigame.wxs`),
@@ -1425,7 +1427,40 @@ names, not `%SystemRoot%`), keeps the installed `.msi` for Go back, records the 
 `msi_result.json`, and starts zigame again on the project that was open. A start hands the update
 over at most twice: when another zigame stayed open both times (another window, or `zigame mcp`
 serving an agent), the update is dropped and the editor opens with a line saying why. An
-uninstall leaves `%LOCALAPPDATA%\zigame\update\` (the kept `.msi`s); delete it by hand.
+uninstall leaves `%LOCALAPPDATA%\zigame\update\` (the kept `.msi`s), as it leaves the rest of
+zigame's own folders ("Removing zigame", next).
+
+### Removing zigame
+
+| It came as | Remove it so |
+| --- | --- |
+| the Windows zip | delete the folder you unpacked |
+| the MSI | Settings → Apps → **zigame** → Uninstall |
+| the macOS app | drag **zigame** from Applications to the Trash |
+| the AppImage or the tarball | delete the file, or the folder you unpacked |
+
+A copy that updated itself keeps the version before it for **Go back**, in a folder called
+`.zigame-update`: inside an unpacked folder, and beside the app of a Mac or an AppImage, where it
+is deleted by hand.
+
+**What stays.** Your projects, wherever they are (a new one begins in the folder `zigame` in your
+home folder), and zigame's own folders. Delete those for a clean end; nothing but zigame and the
+games made with it reads them:
+
+| What | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Settings, trusted folders, what you always allow, the Tripo key, the signing setup, crash reports | `%APPDATA%\zigame` | `~/.config/zigame`, `~/Library/Application Support/zigame` | `~/.config/zigame`, `~/.local/share/zigame` |
+| For the players of games made with zigame: their saved games, and what a game in one file unpacked | `%APPDATA%\zigame\saves`, `%LOCALAPPDATA%\zigame\games` | `~/.local/share/zigame` | `~/.local/share/zigame` |
+| Blender and butler, if zigame installed them | `%LOCALAPPDATA%\zigame\tools` | `~/Library/Application Support/zigame/tools` | `~/.local/share/zigame/tools` |
+| Other versions of zigame, and what it builds for other systems with | `%LOCALAPPDATA%\zigame` | `~/Library/Caches/zigame` | `~/.cache/zigame` |
+| Downloaded updates, the logs of `/turbo` | `%LOCALAPPDATA%\zigame` | `~/Library/Application Support/zigame`, `~/.local/state/zigame` | `~/.local/state/zigame` |
+
+Where `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_STATE_HOME` or `$XDG_CACHE_HOME` is set, it stands
+for `~/.config`, `~/.local/share`, `~/.local/state` or `~/.cache`. `zigame tripo key clear` removes
+the Tripo key alone.
+
+Two things lie outside, if you used them: the login of itch.io, a file of butler's own ("Uploading to
+itch.io" names it), and zigame's add-on in Blender's user scripts (docs/ASSETS.md → "Setting up").
 
 ### Signing a release's list
 
@@ -2303,13 +2338,21 @@ would not sign, Gatekeeper for macOS, then what signing costs — and "signed wi
 **Windows: SmartScreen.** The first time someone runs a downloaded program that
 Windows has not seen before, SmartScreen shows "Windows protected your PC". The
 player clicks **More info**, then **Run anyway**. An unsigned program names an
-unknown publisher; a signed one names you, and the warning stops once enough
+unknown publisher, and each new version of it starts from nothing; a signed one
+names you, and the warning stops once enough
 players have run programs signed with your certificate — SmartScreen calls this
 reputation, and it belongs to the certificate, so keep using the same one. Since
 2024 no kind of certificate skips that wait, extended validation (EV) included:
 EV still costs more and still proves more about who you are, but it no longer
 buys a clean first run. A timestamped signature stays valid after the
-certificate expires; an untimestamped one does not.
+certificate expires; an untimestamped one does not
+([Microsoft on reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)).
+
+**Windows: Smart App Control.** Some Windows 11 PCs have it on. It refuses an unsigned
+program that Microsoft does not know, with no Run anyway and no exception for one
+program: the player can only turn it off for the whole computer. A program with a valid
+signature runs there, so on these PCs a certificate helps from the first day
+([Microsoft's answers](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)).
 
 **macOS: Gatekeeper.** A downloaded app that is not signed with a Developer ID
 **and** notarised by Apple does not open; macOS says it cannot check it for

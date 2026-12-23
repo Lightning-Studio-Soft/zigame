@@ -59,6 +59,9 @@ const Line = struct {
     name: ?[]const u8 = null,
     /// A tool's summary, a picture's few words.
     summary: ?[]const u8 = null,
+    /// A note that is an answer (`conversation.System.answer`), and to what.
+    answer: ?bool = null,
+    question: ?[]const u8 = null,
     path: ?[]const u8 = null,
     status: ?conversation.ToolStatus = null,
     items: ?[]const conversation.TodoItem = null,
@@ -154,7 +157,12 @@ fn lineOf(entry: *const conversation.Entry) ?Line {
     return switch (entry.*) {
         .user => |user| .{ .is = .user, .text = head(user.text, max_text_bytes) },
         .assistant => |*assistant| if (assistant.text.len == 0) null else .{ .is = .reply, .text = head(assistant.text, max_text_bytes) },
-        .system => |system| .{ .is = .note, .text = head(system.text, max_text_bytes) },
+        .system => |system| .{
+            .is = .note,
+            .text = head(system.text, max_text_bytes),
+            .answer = if (system.answer) true else null,
+            .question = if (system.question.len > 0) head(system.question, max_text_bytes) else null,
+        },
         .tool => |tool| .{
             .is = .tool,
             .name = tool.name,
@@ -227,7 +235,7 @@ fn entryOf(line: Line) conversation.Entry {
         .user => .{ .user = .{ .text = text } },
         .reply => .{ .assistant = .{ .text = text, .visible = text.len, .streaming = false } },
         // A picture whose file is gone is still named.
-        .note, .picture => .{ .system = .{ .text = text } },
+        .note, .picture => .{ .system = .{ .text = text, .answer = line.answer orelse false, .question = line.question orelse "" } },
         .tool => .{
             .tool = .{
                 .name = line.name orelse "",

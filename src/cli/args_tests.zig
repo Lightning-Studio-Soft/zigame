@@ -193,6 +193,10 @@ test "net simulate, host and join take the action first, then the project, and t
     try expectEqual(api.NetModel.lockstep, join.net_model.?);
 
     try expectError(error.MissingArgument, parse(&.{ "net", "join", "demo" }));
+    // An address without its port reaches nobody: refused before anything opens, and told how.
+    try expectError(error.MissingPort, parse(&.{ "net", "join", "demo", "192.168.0.20" }));
+    try expectError(error.MissingPort, parse(&.{ "net", "join", "demo", "localhost", "--headless" }));
+    try std.testing.expect(std.mem.indexOf(u8, args.describeError(error.MissingPort), "`zigame net join . 192.168.0.20:4242`") != null);
     try expectError(error.TooManyArguments, parse(&.{ "net", "host", "demo", "extra" }));
     try expectError(error.UnknownNetAction, parse(&.{ "net", "relay", "demo" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--peers", "1" }));
@@ -1127,6 +1131,7 @@ test "vars reads and writes the game's variables, and docs prints the component 
     try expect(docs.dir == null);
     const written_docs = try parse(&.{ "docs", "components", "--out", "docs/PROJECT_FORMAT.md" });
     try expectEqualStrings("docs/PROJECT_FORMAT.md", written_docs.out.?);
+    try expectEqual(args.DocsWhat.features, (try parse(&.{ "docs", "features" })).docs_what.?);
     try expectError(error.UnknownDocsWhat, parse(&.{ "docs", "everything" }));
     try expectError(error.MissingArgument, parse(&.{"docs"}));
 }
@@ -1609,4 +1614,35 @@ test "update channel prints the channel, or takes stable or pre-release" {
     defer out.deinit();
     try args.usage(&out.writer);
     try expect(std.mem.indexOf(u8, out.written(), "zigame update channel [stable|pre-release]") != null);
+}
+
+test "a line nobody can read is answered with what is wrong, how its command is written, and no more" {
+    const Typed = struct { words: []const []const u8, says: []const []const u8, never: []const u8 };
+    for ([_]Typed{
+        .{ .words = &.{ "net", "join", "demo", "192.168.0.20" }, .says = &.{ "zigame: net join needs the host's port", "\n  zigame net join <dir> <host:port" }, .never = "  zigame net host" },
+        .{ .words = &.{ "prefab", "demo", "apply" }, .says = &.{ "zigame: missing argument\n", "\n  zigame prefab <dir> apply <id>\n" }, .never = "zigame prefab <dir> ls" },
+        // Not one of its words: all of them.
+        .{ .words = &.{ "net", "relay", "demo" }, .says = &.{ "zigame: net action must be", "\n  zigame net host <dir>", "\n  zigame net join <dir>" }, .never = "zigame scene" },
+        .{ .words = &.{ "--agnet", "claude" }, .says = &.{ "zigame: unknown option\n", "\n  zigame [editor] [dir]" }, .never = "zigame new" },
+        .{ .words = &.{"publsih"}, .says = &.{"zigame: unknown command\n"}, .never = "\n  zigame " },
+    }) |typed| {
+        var said: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer said.deinit();
+        if (parse(typed.words)) |_| return error.TestUnexpectedResult else |err| try args.writeMistake(&said.writer, typed.words, err);
+        errdefer std.debug.print("{s}\n", .{said.written()});
+        try expect(std.mem.startsWith(u8, said.written(), typed.says[0]));
+        for (typed.says) |part| try expect(std.mem.indexOf(u8, said.written(), part) != null);
+        try expect(std.mem.indexOf(u8, said.written(), typed.never) == null);
+        try expect(std.mem.endsWith(u8, said.written(), "`zigame --help` lists every command.\n"));
+    }
+    // Whichever command it is, what is wrong stays in a window of 24 lines.
+    for (args.usage_lines) |line| {
+        var words = std.mem.tokenizeAny(u8, line.syntax["zigame ".len..], " []");
+        var said: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer said.deinit();
+        try args.writeMistake(&said.writer, &.{words.next().?}, error.UnknownOption);
+        errdefer std.debug.print("{s}\n", .{said.written()});
+        try expect(std.mem.indexOf(u8, said.written(), "\n  zigame ") != null);
+        try expect(std.mem.count(u8, said.written(), "\n") < 24);
+    }
 }

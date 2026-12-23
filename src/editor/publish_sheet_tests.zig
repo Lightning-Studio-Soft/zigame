@@ -12,6 +12,9 @@ const ui_dump = @import("ui_dump.zig");
 const chat_pane = @import("chat_pane.zig");
 const publish_sheet = @import("publish_sheet.zig");
 const input_sheet_tests = @import("input_sheet_tests.zig");
+const tour_pane_tests = @import("tour_pane_tests.zig");
+const layout = @import("layout.zig");
+const publish_settings = @import("../project/publish_settings.zig");
 const ops_mod = @import("../ops/ops.zig");
 const api = @import("../ops/api.zig");
 const publish_ops = @import("../ops/publish_ops.zig");
@@ -245,10 +248,17 @@ const Sheet = struct {
     }
 };
 
-fn openAt(scale: f32) !struct { harness: *Harness, sheet: *Sheet } {
+const Opened = struct { harness: *Harness, sheet: *Sheet };
+
+fn openAt(scale: f32) !Opened {
+    return openIn(2560, 1440, scale);
+}
+
+/// In a window of `width` x `height` physical pixels.
+fn openIn(width: u32, height: u32, scale: f32) !Opened {
     const harness = try allocator.create(Harness);
     errdefer allocator.destroy(harness);
-    harness.* = try harness_mod.openShared(allocator, 2560, 1440);
+    harness.* = try harness_mod.openShared(allocator, width, height);
     errdefer harness.deinit();
     harness.scale = scale;
     harness.fixed_clock = true;
@@ -299,6 +309,111 @@ test "/publish: the itch.io field saves the page as one direct edit, and a page 
         try expectEqual(edits + 1, sheet.scene.preview.direct_edits.count());
         try expectEqual(@as(usize, 0), try sheet.lintFindings("itch field"));
     }
+}
+
+fn tagged(widgets: []const ui_lint.Widget, tag: []const u8) ?usize {
+    for (widgets, 0..) |*widget, index| {
+        if (std.mem.eql(u8, widget.tag, tag)) return index;
+    }
+    return null;
+}
+
+fn isInside(widgets: []const ui_lint.Widget, index: usize, holder: usize) bool {
+    var at = widgets[index].parent;
+    while (at) |up| : (at = widgets[up].parent) {
+        if (up == holder) return true;
+    }
+    return false;
+}
+
+/// What has no room in the sheet as it is drawn: the form, a button that is
+/// not whole (one that only has to be scrolled to is), words cut or squashed;
+/// and what the layout lint says of it.
+fn faultsOf(sheet: *Sheet) !usize {
+    const harness = sheet.harness;
+    var dump = try ui_dump.captureUi(allocator, harness, sheet, .{ .pane = .shell, .scale = harness.scale });
+    defer dump.deinit();
+    const widgets = dump.frame.widgets;
+    const panel = tagged(widgets, publish_sheet.sheet_tag) orelse return error.SheetNotOpen;
+    const form = tagged(widgets, publish_sheet.form_tag) orelse return error.NoSuchTag;
+    var count: usize = 0;
+    const room = widgets[form].content.h;
+    if (room < 80) {
+        std.debug.print("{d} x {d} @{d}: the form has {d:.0} px\n", .{ harness.width, harness.height, harness.scale, room });
+        count += 1;
+    }
+    var buttons: std.ArrayList([]const u8) = .empty;
+    defer buttons.deinit(allocator);
+    for (std.enums.values(api.PublishBump)) |bump| try buttons.append(allocator, publish_sheet.bumpTag(bump));
+    try buttons.appendSlice(allocator, &.{ publish_sheet.itch_save_tag, publish_sheet.github_tag, publish_sheet.build_tag, publish_sheet.connect_tag });
+    const pressed = buttons.items.len;
+    for (publish_settings.all_targets) |target| try buttons.append(allocator, publish_sheet.targetTag(target));
+    for (buttons.items, 0..) |tag, position| {
+        const index = tagged(widgets, tag) orelse {
+            std.debug.print("{d} x {d} @{d}: \"{s}\" is not drawn\n", .{ harness.width, harness.height, harness.scale, tag });
+            count += 1;
+            continue;
+        };
+        const button = widgets[index].border;
+        const holder = widgets[if (isInside(widgets, index, form)) form else panel].content;
+        const past = button.right() - holder.right();
+        if (past <= 0.6 and (position >= pressed or button.h > layout.control_height - 0.6)) continue;
+        std.debug.print("{d} x {d} @{d}: \"{s}\" is {d:.0} px tall and ends {d:.0} px past its room\n", .{ harness.width, harness.height, harness.scale, tag, button.h, @max(past, 0) });
+        count += 1;
+    }
+    for (widgets, 0..) |*widget, index| {
+        if (!isInside(widgets, index, panel)) continue;
+        const cut = ui_lint.wordsCut(widgets, widget);
+        const own = std.mem.eql(u8, widget.src_file, "publish_sheet.zig") and std.mem.eql(u8, widget.name, "TextLayout") and widget.text.len > 0;
+        if (cut == 0 and !(own and (widget.content.w < 60 or ui_lint.wordsBroken(widget)))) continue;
+        std.debug.print("{d} x {d} @{d}: \"{s}\" is cut by {d:.0} px, in a column of {d:.0}\n", .{ harness.width, harness.height, harness.scale, widget.text[0..@min(widget.text.len, 48)], cut, widget.content.w });
+        count += 1;
+    }
+    var findings = try dump.lint(allocator, .{});
+    defer findings.deinit();
+    for (findings.items) |finding| {
+        if (!std.mem.eql(u8, finding.src_file, "publish_sheet.zig")) continue;
+        std.debug.print("{d} x {d} @{d}: {s}:{d} {s}: {s}\n", .{ harness.width, harness.height, harness.scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
+        count += 1;
+    }
+    return count;
+}
+
+/// Whether some text of the sheet holds `words`.
+fn says(sheet: *Sheet, words: []const u8) !bool {
+    var dump = try ui_dump.captureUi(allocator, sheet.harness, sheet, .{ .pane = .shell, .scale = sheet.harness.scale });
+    defer dump.deinit();
+    for (dump.frame.widgets) |*widget| {
+        if (std.mem.eql(u8, widget.src_file, "publish_sheet.zig") and std.mem.indexOf(u8, widget.text, words) != null) return true;
+    }
+    std.debug.print("{d} x {d} @{d}: nothing says \"{s}\"\n", .{ sheet.harness.width, sheet.harness.height, sheet.harness.scale, words });
+    return false;
+}
+
+test "/publish in a small window: the form has room, every button is whole and no words are cut or squashed" {
+    var wrong: usize = 0;
+    for ([_]struct { width: u32, height: u32, scale: f32 }{
+        .{ .width = 642, .height = 360, .scale = 1 },
+        .{ .width = 1280, .height = 720, .scale = 1.75 },
+    }) |size| {
+        const opened = try openIn(size.width, size.height, size.scale);
+        defer closeAll(opened);
+        const sheet = opened.sheet;
+        sheet.harness.drawn = tour_pane_tests.wantsPictures();
+        sheet.scene.preview.openPublish();
+        try sheet.settle(8);
+        wrong += try faultsOf(sheet);
+        // The file GitHub gets is one long word: whole, or without its middle folder.
+        if (!try says(sheet, if (size.width == 642) "Writes .github/…/zigame-publish.yml: " else "/zigame-publish.yml: ")) wrong += 1;
+        try tour_pane_tests.savePicture(sheet.harness, "publish-form");
+        for ([_][]const u8{ publish_sheet.targetTag(.web), publish_sheet.itch_save_tag, publish_sheet.connect_tag, publish_sheet.github_tag, publish_sheet.signing_tag }, 1..) |tag, screen| {
+            if (!tour_pane_tests.wantsPictures()) break;
+            sheet.harness.wheelIntoView(sheet, publish_sheet.form_tag, tag, 8) catch {};
+            var name: [32]u8 = undefined;
+            try tour_pane_tests.savePicture(sheet.harness, try std.fmt.bufPrint(&name, "publish-form-{d}", .{screen}));
+        }
+    }
+    try expectEqual(@as(usize, 0), wrong);
 }
 
 test "/publish: a target this machine cannot build says why, and the last target cannot be turned off" {

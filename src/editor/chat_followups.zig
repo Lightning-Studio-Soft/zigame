@@ -16,6 +16,7 @@ const Session = @import("../ops/ops.zig").Session;
 const AgentSession = agent_session.AgentSession;
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
+const tip_line = @import("tip_line.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
 const ChatPane = chat_pane.ChatPane;
@@ -168,6 +169,7 @@ pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !voi
                 return;
             };
             defer Session.freeUndoResult(self.allocator, result);
+            tip_line.noteUndo(self);
             const subject = if (std.mem.startsWith(u8, result.subject, Session.checkpoint_prefix)) result.subject[Session.checkpoint_prefix.len..] else result.subject;
             self.convo.replaceWithSystem(index, try self.convo.ownFmt("Undone — \"{s}\" ({d} file{s} reverted, scene reloaded)", .{
                 subject,

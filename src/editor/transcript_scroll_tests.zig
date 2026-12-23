@@ -64,6 +64,18 @@ const Sim = struct {
         self.heights.note(index, height);
     }
 
+    /// A command answers: rows `tall` high that come at once, not measured on
+    /// their first pass, and a pane that follows. Returns the first of them.
+    fn answer(self: *Sim, tall: []const f32) !usize {
+        const first = self.heights.slice().len;
+        try expect(self.heights.sync(allocator, first + tall.len, self.width, 1));
+        self.following = true;
+        self.scroll.readFrom(first, first + tall.len);
+        self.pass();
+        for (tall, first..) |height, index| self.set(index, height);
+        return first;
+    }
+
     fn content(self: *const Sim) f32 {
         var total: f32 = 0;
         for (self.heights.slice()) |height| total += height + gap;
@@ -88,6 +100,7 @@ const Sim = struct {
             .max = self.max(),
             .viewport = self.viewport,
             .heights = &self.heights,
+            .gap = gap,
             .returning = self.returning,
             .reduced = self.reduced,
         };
@@ -391,6 +404,81 @@ test "a cleared chat starts over at its end" {
     for (0..60) |_| sim.pass();
     try expect(sim.following);
     try expectEqual(sim.max(), sim.offset);
+    // Cleared with an answer on its way: no row of the next chat is stopped at for it.
+    _ = try sim.answer(&.{900});
+    try expect(sim.heights.sync(allocator, 0, sim.width, 1));
+    sim.pass();
+    for (0..60) |_| try sim.add(40);
+    for (0..60) |_| sim.pass();
+    try expectEqual(sim.max(), sim.offset);
+}
+
+test "an answer longer than the view is read from its first row: never past it, and what comes after moves nothing" {
+    for ([_]bool{ false, true }) |reduced| for ([_]usize{ 0, 1, 20 }) |rows| {
+        var sim = try Sim.init(rows, 50);
+        defer sim.deinit();
+        sim.reduced = reduced;
+        // A result, and the checkpoint under it.
+        const first = try sim.answer(&.{ 900, 60 });
+        // The chat's first row has nothing over it: its view is the chat's top.
+        const place: f32 = if (first == 0) 0 else gap;
+        var before = sim.offset;
+        for (0..30) |pass| {
+            sim.pass();
+            try expect(sim.offset >= before);
+            try expect(sim.screenTop(first) >= place - 0.01);
+            before = sim.offset;
+            // The thumb leaves the end of its track with it, not after it.
+            if (pass == 8) try expect(sim.scroll.bar.fraction < 0.9);
+        }
+        try expectApprox(place, sim.screenTop(first), 0.01);
+        try expectEqual(.held, sim.scroll.state(sim.following));
+        // The thumb is where that is in the whole of it.
+        try expectApprox(sim.offset / sim.max(), sim.scroll.bar.fraction, 0.01);
+        // News waits below it.
+        for (0..5) |_| {
+            try sim.add(120);
+            sim.pass();
+            try expectApprox(place, sim.screenTop(first), 0.01);
+        }
+        // A person who goes on to the end follows it again.
+        sim.offset = sim.max();
+        sim.pass();
+        try expect(sim.following);
+        try sim.add(120);
+        for (0..30) |_| sim.pass();
+        try expectApprox(sim.max(), sim.offset, 0.01);
+    };
+}
+
+test "an answer the view has room for is followed to the end, and so is what comes after it" {
+    for ([_]bool{ false, true }) |reduced| {
+        var sim = try Sim.init(20, 50);
+        defer sim.deinit();
+        sim.reduced = reduced;
+        _ = try sim.answer(&.{ 200, 60 });
+        // News that comes while the chat still glides there is no part of the answer.
+        for (0..2) |_| sim.pass();
+        for (0..3) |_| try sim.add(300);
+        for (0..30) |_| sim.pass();
+        try expectApprox(sim.max(), sim.offset, 0.01);
+        try expect(sim.following);
+    }
+}
+
+test "a hand that moves the chat on its way to an answer leaves it where the hand put it" {
+    for ([_]f32{ -60, 60 }) |by| {
+        var sim = try Sim.init(20, 50);
+        defer sim.deinit();
+        _ = try sim.answer(&.{900});
+        for (0..3) |_| sim.pass();
+        sim.offset += by;
+        sim.pass();
+        const rest = sim.offset;
+        for (0..40) |_| sim.pass();
+        try expectEqual(rest, sim.offset);
+        try expect(!sim.following);
+    }
 }
 
 const property_seeds = 60;
@@ -414,7 +502,7 @@ test "property: over random news, hands and windows, a follow never turns back a
             var hand = false;
             var window = false;
             var shrank = false;
-            switch (random.uintLessThan(u8, 12)) {
+            switch (random.uintLessThan(u8, 13)) {
                 0, 1, 2 => try sim.add(@floatFromInt(random.intRangeAtMost(u16, 10, 300))),
                 3 => {
                     const index = random.uintLessThan(usize, count);
@@ -443,6 +531,11 @@ test "property: over random news, hands and windows, a follow never turns back a
                     window = true;
                     sim.viewport = @floatFromInt(random.intRangeAtMost(u16, 150, 600));
                 },
+                9 => if (!sim.held) {
+                    // A command, typed: its answer is gone to from wherever the chat was.
+                    hand = true;
+                    _ = try sim.answer(&.{@floatFromInt(random.intRangeAtMost(u16, 10, 1200))});
+                },
                 else => {},
             }
             sim.pass();
@@ -452,7 +545,8 @@ test "property: over random news, hands and windows, a follow never turns back a
             const clamped = sim.offset >= sim.max() - 1;
             if (hand) {
                 // Wherever the hand took it.
-            } else if (state_before == .following and state == .following) {
+            } else if (state_before == .following) {
+                // Still following, or at the first row of a long answer.
                 // What is on screen only ever moves up (toward the end), unless
                 // the end itself came up under it.
                 if (!shrank and !window) try expect(sim.screenTop(row) <= top_before + 1.01);

@@ -9,6 +9,7 @@ const recipes = @import("agent_recipes.zig");
 const art_styles = @import("art_styles.zig");
 const agent_files = @import("agent_files.zig");
 const manifest_mod = @import("manifest.zig");
+const offers = @import("offers.zig");
 const ops_api = @import("../ops/api.zig");
 const cli_args = @import("../cli/args.zig");
 const components = @import("../components/mod.zig");
@@ -773,6 +774,55 @@ test "each recipe file stays inside its own budget, and no budget is past the ce
         try expect(std.mem.indexOf(u8, guide, recipe.intro) == null);
         try expect(std.mem.indexOf(u8, guide, recipe.when) != null);
     }
+}
+
+test "the Tripo recipe is offered once where it does the job better: the index leads to it from what a person wants, a no is kept, and every paid step still asks" {
+    // "Never offer it unasked": nobody who did not know Tripo heard of it.
+    const recipe = recipes.find("tripo") orelse return error.TripoRecipeMissing;
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try recipes.writeIndex(&out.writer);
+    var lines = std.mem.splitScalar(u8, out.written(), '\n');
+    const line = while (lines.next()) |each| {
+        if (std.mem.startsWith(u8, each, "- **tripo**: ")) break each;
+    } else return error.RecipeNotIndexed;
+    try expect(line.len <= 120);
+    for ([_][]const u8{ "picture", "Blender", "offer it once", "after a no" }) |words| {
+        if (std.mem.indexOf(u8, line, words) == null) {
+            std.debug.print("the index does not say \"{s}\" of the tripo recipe: {s}\n", .{ words, line });
+            return error.NotLedTo;
+        }
+    }
+
+    const text = try render(recipe);
+    defer allocator.free(text);
+    for ([_][]const u8{
+        "Blender comes first", // the first way stays the first
+        "a picture of theirs", "organic", "good enough", // when it fits
+        "once, in one sentence", "what it costs", // how
+        "`" ++ offers.path ++ "`", "`" ++ offers.line ++ "`", "After a no", // and what is heard is kept
+        "ask before you spend", // a yes in a file is nobody's leave
+        "the person is asked", "never ask for the key in chat", // the money and the key are theirs
+    }) |needle| {
+        if (std.mem.indexOf(u8, text, needle) == null) {
+            std.debug.print("the tripo recipe does not say \"{s}\":\n{s}\n", .{ needle, recipe.intro });
+            return error.OfferRuleMissing;
+        }
+    }
+    // The tools that spend are the person's to approve, whatever they said before.
+    try expect(!raisesNoCard("tripo_generate"));
+}
+
+test "the publish recipe says what a certificate does on each system, not that it takes the warning off" {
+    const text = try render(recipes.find("publish") orelse return error.PublishRecipeMissing);
+    defer allocator.free(text);
+    for ([_][]const u8{ "paid by the year", "puts their name on a download", "on Windows only with time", "Smart App Control" }) |words| {
+        if (std.mem.indexOf(u8, text, words) == null) {
+            std.debug.print("the publish recipe does not say \"{s}\"\n", .{words});
+            return error.OfferRuleMissing;
+        }
+    }
+    try expect(std.mem.indexOf(u8, text, "takes the warning off") == null);
 }
 
 test "the fighting recipe: the index leads to it from a person's own words, it raises no card, it points at the moves file's format and says what to do where the engine will surprise" {

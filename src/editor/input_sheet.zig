@@ -462,9 +462,7 @@ pub const InputSheet = struct {
         // The card's fields start from the map: nothing half typed survives
         // a close.
         self.local_play = .{};
-        @memset(&self.filter, 0);
-        const taken = @min(filter.len, filter_bytes - 1);
-        @memcpy(self.filter[0..taken], filter[0..taken]);
+        theme_dvui.fillField(&self.filter, filter);
         self.refresh(session, allocator);
     }
 
@@ -856,6 +854,7 @@ pub const InputSheet = struct {
             .padding = ds.paddingEach(0, if (hosted) right else layout.snap(theme.space_sm), layout.snap(theme.space_sm), 0),
         });
         defer list.deinit();
+        if (hosted) settings_rows.lead();
 
         // The host's controllers first: a sheet that answers "is my
         // controller arriving" should say which controllers there are. A

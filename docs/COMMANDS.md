@@ -3,7 +3,8 @@
 Every build step and every `zigame` subcommand, one line each with what it does. This was the
 command reference. `zigame --help` is generated from the same op
 contract (`cli/args.zig`'s usage lines, the tool rows in `api.tools`), so it is the authority on
-a command's flags; the doc named at the end of a line explains the behaviour. Every command is
+a command's flags; the doc named at the end of a line explains the behaviour. A line it cannot read
+is answered with what is wrong and how that command is written, and ends with exit code 2. Every command is
 one op with an MCP tool and a `/` row in the editor's chat beside it (AGENTS.md → "Adding a
 capability"). Run every `zig` through `tools/zig`, which runs whatever `.zigversion` names.
 
@@ -155,7 +156,8 @@ zig-out/bin/zigame mcp <dir> [--port N]        # headless MCP host on the port .
 zig-out/bin/zigame how-to <dir> "<question>" [--detail]   # how the engine does something ("make a door open when the player is near"), or a name
                                                # ("Door", "zigame.ui", "t."): the component and its fields, the Lua function, the tool or the recipe, the
                                                # smallest real example in a bundled game, and the lines to read for more; says so when the engine has no such
-                                               # feature. The same text as the `how_to` tool and /how_to
+                                               # feature. A question about zigame itself ("can I sell my game", "where are the settings") answers where
+                                               # to click, what it needs and whether this computer has it. The same text as the `how_to` tool and /how_to
 zig-out/bin/zigame schema <dir> [Component|ImportSettings]   # JSON Schema of one component, the import sidecar, or the scene
 zig-out/bin/zigame permissions <dir> ls [--json] | rm <tool> | reset   # what you ALWAYS ALLOW the agent in this project: kept per user in
                                                # %APPDATA%\zigame\permissions.json, never in the project; rm makes one tool ask again,
@@ -166,6 +168,10 @@ zig-out/bin/zigame permissions <dir> add|deny <tool> [--all-projects]   # your o
 zig-out/bin/zigame permissions <dir> bypass on|off   # skip EVERY permission prompt in this project (dangerous): trusted projects only,
                                                # kept per user (never in the project), says what will run unasked; off asks again
 zig-out/bin/zigame docs components [--out <file>]            # the component reference, generated from the registry
+zig-out/bin/zigame docs features [--out docs/FEATURES.md]    # what zigame can do, as a page; a test says when the list has moved on
+zig-out/bin/zigame features [words]                          # what zigame can do; with words (`zigame features photo to 3d`, no quotes needed)
+                                               # where that is, what it needs and whether this computer has it: the chat's `/help <words>`,
+                                               # with no project and no agent. Both read one list, src/project/features.zig
 zig-out/bin/zigame --version                                 # `zigame <engine version>` (src/version.zig; `zigame version` is the NAMED versions)
 zig-out/bin/zigame update check [--json]                     # is a newer zigame out? asks GitHub once, now (the editor's Check for updates):
                                                # this version, the newest and its release page; installs nothing; exit 1 when
@@ -352,10 +358,10 @@ zig-out/bin/zigame tripo <dir> generate <preset> <picture>... [--name JOB]   # t
                                                # each step printed as it starts ("uploading … (1 of 4)", "creating the task"; download: "downloading the model");
                                                # the terminal waits on each (in the editor they run in the background, on the chat's Tripo card)
 zig-out/bin/zigame tripo <dir> poll|download <job>     # one look at the task; bring a finished one into art/tripo/<job>/
-zig-out/bin/zigame tripo <dir> clean <job> [--fit-height M] [--turn DEGREES]   # free, headless Blender on this machine: the download (a quad
+zig-out/bin/zigame tripo <dir> clean <job> [--fit-height M] [--turn DEGREES]   # free, headless Blender on this machine: the download (GLB, or a quad
                                                # model's FBX) becomes art/tripo/<job>/clean/<job>.glb, feet at the origin, seams welded, and <job>.blend;
                                                # then drawn the engine's way (three_quarter, front, left, back) into .zigame/captures/views/tripo-<job>/, its sheet printed
-zig-out/bin/zigame tripo <dir> import <job> [--into F] [--fit-height M]   # into assets/models/tripo/ through import_assets, credited
+zig-out/bin/zigame tripo <dir> import <job> [--into F] [--fit-height M]   # into assets/models/tripo/ through import_assets, credited; cleaned or not
 zig-out/bin/zigame tripo <dir> jobs | budget [credits] # every job, the presets and what is spent; the project's cap (500 until you set one; yours alone)
 zig-out/bin/zigame asset <dir> add <file> [--kind texture|model|sound|font|hdri] [--at x,y,z] [--onto <id>] [--fit-height M] [--license L --author A --source S] [--json]
                                                # bring a picture/model/sound/font into assets/ (deduplicated by
@@ -577,10 +583,11 @@ zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [-
                                                # are the same op — how the agent verifies netcode with no second machine (docs/NETWORKING.md)
 zig-out/bin/zigame net host <dir> [--port N] [--ws-port N] [--model M] [--players N] [--delay N] [--headless] [--seconds N]   # host a match over UDP
                                                # (4242); --ws-port N also takes WebSocket joiners (a browser page, ?join=ws://<host>:N) into
-                                               # the same match, plain ws:// (wss:// through a TLS proxy); 0 picks a free port, both are printed.
+                                               # the same match, plain ws:// (wss:// through a TLS proxy); 0 picks a free port, both are printed,
+                                               # and under them what the others type: this machine's own address and the port.
                                                # The window (or --headless) waits for --players, then runs; a digest line every 5 s of ticks in the log
 zig-out/bin/zigame net join <dir> <host:port|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]   # join one over UDP, or
-                                               # over WebSocket by its ws:// URL (same project; it plays the host's model, which the
+                                               # over WebSocket by its ws:// URL (an address without its port is refused; same project; it plays the host's model, which the
                                                # host names as it lets it in, so a join line names none; --model names one, refused by a host on another). The
                                                # person's commands; no tool hosts or joins on its own (`allow_game_network` opens only what the
                                                # game asked in the agent's run, on the person's yes; docs/PRIVACY.md); `net_status` / `/net_status`

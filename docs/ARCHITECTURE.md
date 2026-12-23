@@ -171,7 +171,7 @@ src/
 │                       butler_install.zig, authenticode.zig, pe_subsystem.zig, rename_running.zig, web.zig + web_archive.zig (`build --web`),
 │                       notices.zig (THIRD_PARTY_NOTICES.md and zigame-LICENSE.txt beside every package)
 ├── platform/           window_sdl3.zig (Win32 / Wayland / X11 wgpu surfaces, and macOS's SDL CAMetalLayer — docs/RENDERING.md -> "The surface, per platform"), gamepad.zig (SDL3 controllers, hot-plugged), system_voice.zig (the machine's own voice, for menus read aloud), corner_radius.zig, wayland_frames.zig (the frame callbacks that keep a window on a hidden workspace from stopping the frame loop)
-└── editor/             the shell: chat | preview panes over the Session, theme tokens, settings; gizmo.zig (pure drag/hit maths), shortcuts.zig (the one key table the handler and the F1 sheet share), context.zig (the shared Selection, the direct-edit captions, the play-mode edit log); asset_drop.zig + assets_sheet.zig + import_card.zig + asset_thumbs.zig (the drop target, `/assets` and the sidecar card — docs/ASSETS.md); reactions_editor.zig + input_sheet.zig + settings_sheet.zig (the row editor in the property grid, `/input` and `/settings` —); prefab_card.zig + prefabs_sheet.zig (the prefab card in the drawer and `/prefabs` with its drag-out —); tour.zig + prompt_chips.zig (the first hour: the five-tooltip tour over both panes, remembered as `tour_done` in `editor.json`, `/tour` and the F1 sheet reopen it, `ZIGAME_TOUR=0|1`; the project's `prompts.json` as chips in the empty chat that FILL the composer and never send —); appearance.zig + contrast_audit.zig (the interface size and high-contrast theme, and the audit that measures every text a frame draws —); keyboard_focus.zig (F6 between panels, the keyboard handed back when a panel closes, the focus ring every stop gets)
+└── editor/             the shell: chat | preview panes over the Session, theme tokens, settings; gizmo.zig (pure drag/hit maths), shortcuts.zig (the one key table the handler and the F1 sheet share), context.zig (the shared Selection, the direct-edit captions, the play-mode edit log); asset_drop.zig + assets_sheet.zig + import_card.zig + asset_thumbs.zig (the drop target, `/assets` and the sidecar card — docs/ASSETS.md); reactions_editor.zig + input_sheet.zig + settings_sheet.zig (the row editor in the property grid, `/input` and `/settings` —); prefab_card.zig + prefabs_sheet.zig (the prefab card in the drawer and `/prefabs` with its drag-out —); features_sheet.zig + feature_door.zig + feature_find.zig + feature_needs.zig + help_menu.zig (`/features`, what zigame can do, from `project/features.zig`: its rows, the place each opens, the search, what this computer has for it, and the help button that leads there); tips.zig + tip_line.zig + whats_new.zig (one offer at the right moment, once, and what came with an update); tour.zig + tour_steps.zig + tour_place.zig + prompt_chips.zig (the first hour: the tour over both panes, its steps as rows of data and where a bubble goes, remembered as `tour_done` in `editor.json`, `/tour`, the help button and the F1 sheet open it, `ZIGAME_TOUR=0|1`; the project's `prompts.json` as chips in the empty chat that FILL the composer and never send —); appearance.zig + contrast_audit.zig (the interface size and high-contrast theme, and the audit that measures every text a frame draws —); keyboard_focus.zig (F6 between panels, the keyboard handed back when a panel closes, the focus ring every stop gets)
 game/game.zig           starter game template (override with -Dgame=<path>)
 web/                    the browser build's JS: zigame-webgpu.js (the engine's wgpu* calls over WebGPU) + wgpu-layout.js (generated); src/web/wgpu.zig is the wasm32 `wgpu` module it implements — docs/WEB.md -> "The WebGPU bridge";
                         index.html + zigame.js (the page runtime `zigame build --web` ships: GPU, game.tar or a project's files into memory over its own WASI, saves in localStorage, input, one frame per animation frame),
@@ -275,7 +275,8 @@ zigame                       one executable: `zigame <cmd>` CLI, `zigame editor`
 │                 (src/templates/); the engine-written agent files; file watcher   exists
 ├─ src/schema/    JSON Schema generated from the Component Registry                 exists
 ├─ src/surface/   The public surface, frozen at each release and compared         exists
-├─ src/knowhow/   the index `how_to` answers from: registry, tools, docs, shipped games  exists
+├─ src/knowhow/   the index `how_to` answers from: registry, tools, docs, shipped games,
+│                 and what zigame can do (project/features.zig, facts.zig)         exists
 ├─ src/ops/       api.zig (the contract) + Session: ONE function per operation;
 │                 mailbox proxy for worker threads                                  exists
 ├─ src/cli/       `zigame new|editor|run|check|screenshot|scene|mcp|schema` 1:1 onto ops  exists
@@ -554,7 +555,7 @@ settled: the prompt tool's fields are `tool_name` / `input` /
 `tool_use_id` (snake_case) and the interrupt is the in-band `control_request`; the
 `PreToolUse` hook fallback was not needed. Codex's protocol is verified there too. **Gemini's
 was read from the published 0.73.0 package and checked with it offline**, against a scripted
-model: no turn has run on a real Google account.
+model: no turn has run with a real key or licence.
 
 ### MCP server
 

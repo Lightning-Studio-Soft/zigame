@@ -24,6 +24,7 @@ const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const agent_files = @import("../project/agent_files.zig");
 const play_look_command = @import("play_look_command.zig");
+const features_command = @import("features_command.zig");
 const game = @import("../game.zig");
 const headless = @import("../gpu/headless.zig");
 const trusted_projects = @import("../editor/trusted_projects.zig");
@@ -135,8 +136,7 @@ pub fn run(init: std.process.Init) u8 {
         return exit_usage;
     };
     const invocation = parsed catch |err| {
-        out.print("zigame: {s}\n\n", .{args_mod.describeError(err)}) catch {};
-        args_mod.usage(out) catch {};
+        args_mod.writeMistake(out, argv, err) catch {};
         return exit_usage;
     };
     // The person's answer to the trust question, given ahead (`openSessionWith`).
@@ -300,6 +300,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .subtitles => return subtitle_commands.runSubtitles(init, invocation, out),
         .colorblind => return color_commands.runColorblind(init, invocation, out),
         .docs => return runDocs(init, invocation, out),
+        .features => return features_command.run(init, invocation, out),
         .ui => return ui_command.runUi(init, invocation, out),
         .update_check => return launched_game.runUpdateCheck(init, invocation, out),
         .update => return runUpdate(init, invocation, out),
@@ -329,7 +330,9 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
 /// `zigame docs components [--out <file>]` — the built-in component table, from
 /// the component metadata this binary carries (`components/docs.zig`). No
 /// project and no session: it is documentation of the ENGINE, not of a game.
+/// `zigame docs features` is the page on what zigame can do.
 fn runDocs(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    if (invocation.docs_what == .features) return features_command.writePage(init, invocation, out);
     const table = try component_docs.componentTable(init.gpa, &components.builtin_metas);
     defer init.gpa.free(table);
     const path = invocation.out orelse {

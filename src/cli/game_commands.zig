@@ -9,6 +9,7 @@ const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const host_mode = @import("../audio/host_mode.zig");
 const mcp_tools = @import("../mcp/tools.zig");
+const net_address = @import("net_address.zig");
 const net_live = @import("../net/live.zig");
 const net_server = @import("../net/server.zig");
 const sdl_keys = @import("../runtime/sdl_keys.zig");
@@ -861,6 +862,7 @@ pub fn runNet(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 
                 } else {
                     try out.print("hosting {s} on {s} ({s}); waiting for {d} players\n", .{ session.project.manifest().name, status.address, status.model, status.expected_players });
                 }
+                try net_address.writeHowOthersJoin(out, status.address, std.mem.cutPrefix(u8, status.ws_address, "ws://") orelse "");
             } else {
                 try out.print("joining {s} from {s} ({s})\n", .{ invocation.rest()[0], status.address, if (status.model.len == 0) "the host's model" else status.model });
             }

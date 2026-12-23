@@ -1,7 +1,7 @@
 //! The Google Gemini CLI adapter of the agent-host contract (`api.AgentHost`).
 //!
 //! **Read from and checked with the published `@google/gemini-cli` 0.73.0
-//! package; no turn has run on a real Google account**.
+//! package; no turn has run with a real key or licence**.
 //! The real CLI ran
 //! whole turns against a scripted model on this machine, with no network and
 //! no account (`tools/agent/gemini_fake_model.mjs`), and the fixtures are
@@ -78,9 +78,12 @@ pub const interrupted_text = "interrupted";
 /// waits for something only a terminal can give it.
 pub const open_timeout_ms: i64 = 120_000;
 
-/// What a CLI with no Google account or key says, in the editor's words. It
-/// names the fix and keeps the stem `AgentSession.isAuthError` looks for.
-pub const sign_in_text = "Gemini CLI is not signed in. Run `gemini` once in a terminal, choose how to sign in, then click Check again here.";
+/// What a CLI with no key and no licence says, in the editor's words. It names the
+/// fix and keeps the stem `AgentSession.isAuthError` looks for. The key reaches the
+/// CLI from the person's environment (`childEnviron`) or from its own `.env`.
+// Outside: https://developers.google.com/gemini-code-assist/resources/faqs, checked 2026-12-22
+// Outside: https://geminicli.com/docs/get-started/authentication, checked 2026-12-22
+pub const sign_in_text = "Gemini CLI is not signed in. Google closed it to personal accounts in June 2026: it needs a paid Gemini API key, or your company's Gemini Code Assist licence. To sign in with one, run `gemini` once in a terminal, or put GEMINI_API_KEY=<your key> in the file .gemini/.env in your home folder. Then click Check again here.";
 pub const untrusted_text = "Gemini CLI starts only in a project you trust: it has no way to leave the folder's own .gemini settings out. Reopen the project and choose Trust, or use another agent.";
 pub const system_policy_text = "Gemini CLI has policy files set by this machine's administrator, and it ignores the editor's while they are there, so nothing would ask you first. The editor does not start it.";
 pub const policy_rejected_text = "This Gemini CLI did not accept the editor's permission rules, so nothing would ask you first. The editor stopped it. The editor was checked with Gemini CLI " ++ acp.verified_version ++ ".";

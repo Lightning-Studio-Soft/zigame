@@ -20,12 +20,47 @@ const stop_words = std.StaticStringMap(void).initComptime(.{
     .{"to"},    .{"use"},   .{"used"},   .{"uses"},    .{"using"},   .{"want"},    .{"wants"},     .{"way"},       .{"we"},
     .{"what"},  .{"when"},  .{"where"},  .{"which"},   .{"while"},   .{"who"},     .{"will"},      .{"with"},      .{"would"},
     .{"you"},   .{"your"},  .{"zigame"}, .{"engine"},  .{"feature"}, .{"support"}, .{"supported"}, .{"possible"},  .{"every"},
-    .{"whole"}, .{"own"},   .{"via"},    .{"another"}, .{"between"}, .{"around"},  .{"once"},      .{"two"},       .{"three"},
-    .{"lots"},  .{"fast"},  .{"run"},    .{"runs"},    .{"over"},    .{"right"},   .{"just"},      .{"game"},      .{"games"},
+    .{"whole"}, .{"own"},   .{"via"},    .{"another"}, .{"between"}, .{"around"},  .{"once"},      .{"support"},   .{"supported"},
+    .{"two"},   .{"three"}, .{"lots"},   .{"fast"},    .{"run"},     .{"runs"},    .{"over"},      .{"right"},     .{"just"},
+    .{"game"},  .{"games"},
 });
 
 pub fn isStopWord(word: []const u8) bool {
     return stop_words.has(word);
+}
+
+/// Stop words of the API that say something in a question about zigame, once
+/// nothing else in it does: "how do I make a game" is about making a game.
+const weak_words = std.StaticStringMap(void).initComptime(.{
+    .{"make"}, .{"makes"}, .{"making"}, .{"game"}, .{"games"}, .{"run"}, .{"runs"}, .{"need"}, .{"needs"},
+});
+
+pub fn isWeak(word: []const u8) bool {
+    return weak_words.has(word);
+}
+
+/// And those that say something always: "all at once", "my own", "who made it".
+const telling_words = std.StaticStringMap(void).initComptime(.{ .{"once"}, .{"own"}, .{"whole"}, .{"two"}, .{"three"}, .{"fast"}, .{"zigame"}, .{"who"} });
+
+/// What people write around a question and nobody writes about a game.
+const chat_words = [_][]const u8{
+    "im",  "ive",   "id",     "cant",     "isnt", "wont", "whats", "wheres", "hows", "whos",   "lets", "t",    "s",   "m",   "re",  "ve",   "ll",       "isn",
+    "won", "still", "really", "actually", "even", "ever", "hi",    "hello",  "hey",  "thanks", "ok",   "okay", "pls", "plz", "u",   "ur",   "anything", "why",
+    "did", "was",   "were",   "not",      "too",  "very", "quite", "though", "us",   "our",    "he",   "she",  "him", "her", "his", "good", "other",    "instead",
+};
+
+/// Whether `word` only holds a question about zigame together.
+pub fn isGrammar(word: []const u8) bool {
+    if (stop_words.has(word)) return !weak_words.has(word) and !telling_words.has(word);
+    return for (chat_words) |chat| {
+        if (std.mem.eql(u8, chat, word)) break true;
+    } else false;
+}
+
+/// Every word that only holds a question together, for a misspelt one
+/// (`spelling.zig`).
+pub fn grammarWords() []const []const u8 {
+    return stop_words.keys();
 }
 
 /// Whether `word` only asks: "check if", "know whether", "see if".
@@ -101,8 +136,9 @@ pub fn stem(buffer: *[max_word]u8, word: []const u8) []const u8 {
 }
 
 /// Words whose `-er` is no ending: a `player` is not what plays a sound, a
-/// `platformer` not a platform.
-const kept_endings = std.StaticStringMap(void).initComptime(.{ .{"player"}, .{"platformer"} });
+/// `platformer` not a platform, a `trailer` no trail, a `harder` game is not
+/// hard to learn, and how to make a thing `bigger` is not how big it is.
+const kept_endings = std.StaticStringMap(void).initComptime(.{ .{"player"}, .{"platformer"}, .{"harder"}, .{"bigger"}, .{"trailer"} });
 
 /// `spinn` as `spin`: the consonant doubled before an ending.
 fn undoubled(word: []u8) []u8 {
@@ -473,7 +509,7 @@ test "an identifier splits into its words, and a word meets its other endings" {
         .{ "collectibles", "collectible" }, .{ "rotated", "rotate" },
     }) |pair| try std.testing.expectEqual(termOf(pair[1]), termOf(pair[0]));
     // Words that only look like an ending keep it.
-    for ([_][2][]const u8{ .{ "press", "pres" }, .{ "string", "str" }, .{ "speed", "spe" }, .{ "bus", "bu" } }) |pair| {
+    for ([_][2][]const u8{ .{ "press", "pres" }, .{ "string", "str" }, .{ "speed", "spe" }, .{ "bus", "bu" }, .{ "trailers", "trail" }, .{ "harder", "hard" }, .{ "bigger", "big" } }) |pair| {
         try std.testing.expect(termOf(pair[0]) != termOf(pair[1]));
     }
 }

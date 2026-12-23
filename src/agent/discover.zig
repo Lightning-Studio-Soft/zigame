@@ -182,7 +182,8 @@ pub fn signInCommand(provider: api.Provider) SignIn {
         .gemini => .{
             .args = null,
             .display = "gemini",
-            .explanation = "Gemini CLI signs in from a terminal: run `gemini` there once, choose how to sign in and finish, then click Check again here.",
+            // Outside: https://geminicli.com/docs/get-started/authentication, checked 2026-12-22
+            .explanation = "Gemini CLI signs in outside the editor: run `gemini` once in a terminal, or put GEMINI_API_KEY=<your key> in the file .gemini/.env in your home folder. Then click Check again here.",
         },
     };
 }

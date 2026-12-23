@@ -1,7 +1,7 @@
 //! **The free clean-up in Blender** (`tripo_clean`; D44 → 3, free steps run
-//! unasked; docs/ASSETS.md → "Tripo"): a downloaded job's model made into a
-//! GLB zigame imports. Tripo sends a quad model as FBX, which zigame does not
-//! import, so without this step a character preset stops at the download.
+//! unasked; docs/ASSETS.md → "Tripo"): a downloaded job's model, a GLB or a quad
+//! model's FBX, made into a GLB that stands on its feet with its seams welded.
+//! `tripo_import` takes a download that was never cleaned as well.
 //!
 //! One headless Blender job (`blender/bridge.zig`, `--disable-autoexec`, the
 //! engine's own script `tripo/clean.py`) on this machine, nothing sent

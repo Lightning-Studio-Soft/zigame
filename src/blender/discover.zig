@@ -18,7 +18,8 @@
 //!
 //! The version is what `blender --version` prints on its first line
 //! (`Blender 5.2.2`), parsed by `parseVersion`; a Blender that does not answer
-//! in `version_budget_ms` is found with no version.
+//! in `version_budget_ms` is found with no version. Where nothing may be started,
+//! `seriesOf` reads the first two numbers off its folders.
 const std = @import("std");
 const builtin = @import("builtin");
 const program_path = @import("../util/program_path.zig");
@@ -231,6 +232,42 @@ pub fn find(allocator: Allocator, io: std.Io, env: Env) error{OutOfMemory}!?Foun
         },
     }
     return null;
+}
+
+/// **The version of the Blender at `executable`, without starting it**
+/// (`readVersion` does, which takes seconds): every Blender keeps its scripts in a
+/// folder named by its series, "4.5", which is beside it, in its app's Resources on a
+/// Mac, or under share/blender where a Linux system installed it. The patch is 0.
+/// Null for one that hides the folder (a snap, a Flatpak).
+pub fn seriesOf(allocator: Allocator, io: std.Io, executable: []const u8) error{OutOfMemory}!?Version {
+    // A link on PATH leads to where it is.
+    const real: ?[:0]u8 = Dir.cwd().realPathFileAlloc(io, executable, allocator) catch null;
+    defer if (real) |path| allocator.free(path);
+    const folder = std.fs.path.dirname(real orelse executable) orelse return null;
+    for ([_][]const []const u8{ &.{folder}, &.{ folder, "..", "Resources" }, &.{ folder, "..", "share", "blender" } }) |parts| {
+        const place = try std.fs.path.join(allocator, parts);
+        defer allocator.free(place);
+        if (newestSeriesIn(io, place)) |version| return version;
+    }
+    return null;
+}
+
+/// The newest `<major>.<minor>` folder in `place` that has Blender's scripts in it.
+fn newestSeriesIn(io: std.Io, place: []const u8) ?Version {
+    var dir = Dir.cwd().openDir(io, place, .{ .iterate = true }) catch return null;
+    defer dir.close(io);
+    var best: ?Version = null;
+    var entries = dir.iterate();
+    while (entries.next(io) catch null) |entry| {
+        if (entry.name.len == 0 or !std.ascii.isDigit(entry.name[0]) or std.mem.count(u8, entry.name, ".") != 1) continue;
+        const version = parseVersion(entry.name) orelse continue;
+        if (best) |current| if (version.order(current) != .gt) continue;
+        var buffer: [64]u8 = undefined;
+        const scripts = std.fmt.bufPrint(&buffer, "{s}/scripts", .{entry.name}) catch continue;
+        dir.access(io, scripts, .{}) catch continue;
+        best = version;
+    }
+    return best;
 }
 
 /// `<tools>/blender`. Caller frees.

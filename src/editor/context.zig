@@ -37,7 +37,8 @@ pub const Context = struct {
     /// the picture, that is the preview's cue to take the keyboard: someone who
     /// typed nothing should not have to click the viewport before `W` switches
     /// the gizmo again. A composer with text in it
-    /// keeps focus — it is being written in.
+    /// keeps focus — it is being written in. So does the one the tour points at
+    /// with "Type it here" (`Tour.caret_lent`), which counts as not empty.
     composer_empty: bool = true,
     /// Smoothed frames per second, for the preview's captions.
     fps: f32,

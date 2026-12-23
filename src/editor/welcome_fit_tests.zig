@@ -252,6 +252,7 @@ test "the first screen fits: the actions and the first recent rows are on screen
         const open_folder = try onScreen(&fit.harness, &fit.scene, welcome.tags.open_folder);
         try testing.expectEqual(new_project.y, open_folder.y);
         _ = try onScreen(&fit.harness, &fit.scene, welcome.tags.examples);
+        _ = try onScreen(&fit.harness, &fit.scene, welcome.tags.features);
         _ = try onScreen(&fit.harness, &fit.scene, welcome.tags.docs);
         // The newest rows, and the one line the twenty that are gone fold into.
         for (0..2) |nth| _ = try onScreen(&fit.harness, &fit.scene, welcome_recent.row_tags[try foundRow(sheet, nth)]);

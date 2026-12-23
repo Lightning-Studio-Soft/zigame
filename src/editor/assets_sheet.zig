@@ -297,9 +297,7 @@ pub const AssetsSheet = struct {
         self.confirming = false;
         self.cursor = 0;
         self.notice_len = 0;
-        @memset(&self.filter, 0);
-        const length = @min(filter.len, filter_bytes - 1);
-        @memcpy(self.filter[0..length], filter[0..length]);
+        theme_dvui.fillField(&self.filter, filter);
         self.refresh(session, allocator);
     }
 

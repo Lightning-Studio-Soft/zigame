@@ -118,6 +118,7 @@ pub const Group = enum {
 /// listed still gets a page, under "More", so a new doc is never left out.
 const placement = [_]struct { path: []const u8, group: Group }{
     .{ .path = "README.md", .group = .start },
+    .{ .path = "docs/FEATURES.md", .group = .start },
     .{ .path = "AGENTS.md", .group = .start },
     .{ .path = "CHANGELOG.md", .group = .start },
     .{ .path = "docs/GAME_QUALITY.md", .group = .making_games },

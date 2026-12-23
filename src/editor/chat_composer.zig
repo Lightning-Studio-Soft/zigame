@@ -16,6 +16,7 @@ const history_cards = @import("history_cards.zig");
 const turn_summary = @import("turn_summary.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
+const tip_line = @import("tip_line.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
 const chat_activity = @import("chat_activity.zig");
@@ -23,6 +24,7 @@ const model_names = @import("../agent/model_names.zig");
 const permissions_skipped = @import("permissions_skipped.zig");
 const shortcuts = @import("shortcuts.zig");
 const ChatPane = chat_pane.ChatPane;
+const Context = @import("context.zig").Context;
 const composer_tag = chat_pane.composer_tag;
 const context_error_lines = chat_pane.context_error_lines;
 const Followup = chat_pane.Followup;
@@ -59,7 +61,7 @@ pub fn openCommandLine(self: *ChatPane) bool {
 
 /// The keyboard in the composer: its widget's id, or null when there is none
 /// (or no frame is being drawn).
-fn focusComposer() ?dvui.Id {
+pub fn focusComposer() ?dvui.Id {
     if (dvui.current_window == null) return null;
     const tagged = dvui.tagGet(composer_tag) orelse return null;
     // The chat column is in the base window, and another subwindow (the
@@ -71,11 +73,24 @@ fn focusComposer() ?dvui.Id {
     return tagged.id;
 }
 
+/// Whether the composer has the keyboard.
+pub fn hasKeyboard() bool {
+    const tagged = dvui.tagGet(composer_tag) orelse return false;
+    return dvui.focusedSubwindowId() == dvui.currentWindow().data().id and dvui.focusedWidgetId() == tagged.id;
+}
+
 /// **The keyboard in the composer, after the words already in it**: what is
 /// typed next follows them. A write into the buffer moves no caret (it stays
 /// where the entry last had it, 0 in one never clicked), so the entry is sent
 /// its own "end of the text" chord, whatever this platform's is.
-pub fn focusComposerEnd() void {
+///
+/// Between two frames, where the shell hands over what the preview asked for, no
+/// window is there to ask: `giveCaret` does it.
+pub fn focusComposerEnd(self: *ChatPane) void {
+    if (dvui.current_window == null) {
+        self.caret_wanted = .soon;
+        return;
+    }
     _ = focusComposer() orelse return;
     const window = dvui.currentWindow();
     const chord = window.keybinds.get("text_end") orelse return;
@@ -90,20 +105,58 @@ pub fn focusComposerEnd() void {
     _ = window.addEventKey(.{ .code = chord.key orelse return, .action = .down, .mod = @fromBackingInt(mod) }) catch return;
 }
 
+/// When the composer gets the keyboard that was asked for between two frames.
+pub const CaretWanted = enum {
+    no,
+    /// After one more draw: a sheet that comes up with the words takes the
+    /// keyboard as it first draws.
+    soon,
+    now,
+};
+
+/// The keyboard that is owed to the composer, at the top of the column's draw:
+/// before its entry reads the keys of this frame.
+pub fn giveCaret(self: *ChatPane, ctx: *const Context) void {
+    switch (self.caret_wanted) {
+        .no => {},
+        .soon => self.caret_wanted = .now,
+        .now => if (ctx.settle_pass) {
+            self.caret_wanted = .no;
+            focusComposerEnd(self);
+        },
+    }
+}
+
 /// Put `text` at the end of the composer (with a space) and the keyboard
 /// after it, the way "Attach to chat" hands a `.replay` path to the next
-/// message and a lane view's "Ask about this copy" its name.
+/// message and a lane view's "Ask about this copy" its name. What has no room
+/// there changes nothing, and the chat says so.
 pub fn insertIntoComposer(self: *ChatPane, text: []const u8) void {
-    const current = std.mem.sliceTo(&self.composer_buffer, 0);
-    var buffer: [2048]u8 = undefined;
-    const joined = if (current.len == 0)
-        std.fmt.bufPrint(&buffer, "{s} ", .{text}) catch return
-    else
-        std.fmt.bufPrint(&buffer, "{s} {s} ", .{ current, text }) catch return;
-    if (joined.len >= self.composer_buffer.len) return;
-    @memcpy(self.composer_buffer[0..joined.len], joined);
-    @memset(self.composer_buffer[joined.len..], 0);
-    focusComposerEnd();
+    const typed = std.mem.sliceTo(&self.composer_buffer, 0).len;
+    const space: []const u8 = if (typed > 0) " " else "";
+    // A zero ends the words in the buffer, and one follows them always.
+    if (typed + space.len + text.len + " ".len >= self.composer_buffer.len) {
+        sayOnce(self, no_room);
+        self.stick_to_bottom = true;
+        return;
+    }
+    const added = std.fmt.bufPrint(self.composer_buffer[typed..], "{s}{s} ", .{ space, text }) catch unreachable;
+    @memset(self.composer_buffer[typed + added.len ..], 0);
+    focusComposerEnd(self);
+}
+
+/// Said when something was to go into a chat box that is full.
+pub const no_room = "That did not fit into the chat box: send what is written there, or shorten it, and try again.";
+
+/// A line of the chat's own, unless it is the last thing there: Enter pressed a
+/// second time says nothing new.
+pub fn sayOnce(self: *ChatPane, text: []const u8) void {
+    const entries = self.convo.entries.items;
+    if (entries.len > 0) switch (entries[entries.len - 1]) {
+        .system => |last| if (std.mem.eql(u8, last.text, text)) return,
+        else => {},
+    };
+    self.convo.appendSystem(text) catch |err| log.err("could not show a note: {s}", .{@errorName(err)});
 }
 
 /// The composer, or the "Restart agent" row when the agent is gone.
@@ -131,8 +184,8 @@ pub fn drawFooter(self: *ChatPane) void {
 
     if (self.mode == .live) {
         const agent = self.mode.live;
-        if (agent.available() and (agent.status == .exited or agent.status == .stopped)) {
-            var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
+        if (self.agentIsDown()) {
+            var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal, .tag = chat_pane.agent_row_tag });
             defer row.deinit();
             var status_buffer: [64]u8 = undefined;
             // Held back by the trust card: nothing to restart yet.
@@ -181,6 +234,8 @@ pub fn drawFooter(self: *ChatPane) void {
     self.popup_anchor = footer.data().rectScale().r;
 
     self.drawSuggestions();
+    // Something zigame could do about it, once (`tips.zig`).
+    tip_line.draw(self);
     // Both outlive the `if` below: the composer reads them in `draw`.
     var pill_buffer: [pill_max_len]u8 = undefined;
     var tooltip_buffer: [512]u8 = undefined;
@@ -329,9 +384,16 @@ pub fn submit(self: *ChatPane) void {
             };
             script.reply(&self.convo) catch |err| log.err("could not reply: {s}", .{@errorName(err)});
         },
-        // "Plan first" makes what the person typed a plan turn.
-        .live => self.sendTurnAs(text, text, if (self.planFirstOn()) .plan else .normal),
+        // "Plan first" makes what the person typed a plan turn. What nobody got is
+        // still theirs: it stays in the box, under the line that says why.
+        .live => {
+            if (!trySend(self, text, text, if (self.planFirstOn()) .plan else .normal)) {
+                self.stick_to_bottom = true;
+                return;
+            }
+        },
     }
+    tip_line.noteWords(self, text);
     @memset(&self.composer_buffer, 0);
     self.stick_to_bottom = true;
 }
@@ -356,34 +418,46 @@ pub const TurnKind = enum {
 /// (`api.Turn.read_only`, `AgentSession.toolGate`); a `plan` turn runs the
 /// same way until its plan card is approved.
 pub fn sendTurnAs(self: *ChatPane, shown: []const u8, text: []const u8, kind: TurnKind) void {
+    _ = trySend(self, shown, text, kind);
+}
+
+/// Said to somebody who writes with no agent on the computer: where to get one,
+/// and that their words are still in the box.
+pub const no_agent_yet = "Not sent: there is no agent yet. Set one up on the card above.";
+/// …and with one that was there and ended.
+pub const agent_stopped = "Not sent: the agent stopped.";
+
+/// `sendTurnAs`, and whether the message went out. When it did not, the chat says
+/// why.
+fn trySend(self: *ChatPane, shown: []const u8, text: []const u8, kind: TurnKind) bool {
     const agent = switch (self.mode) {
         .live => |agent| agent,
-        .demo => return,
+        .demo => return false,
     };
-    if (text.len == 0) return;
+    if (text.len == 0) return false;
     if (self.trust_prompt != null) {
-        self.convo.appendSystem("Answer the trust card above first: the agent starts once you choose.") catch {};
-        return;
+        sayOnce(self, "Answer the trust card above first: the agent starts once you choose.");
+        return false;
     }
     if (!agent.isRunning()) {
-        self.convo.appendSystem("the agent is not running") catch {};
-        return;
+        sayOnce(self, if (agent.available()) agent_stopped else no_agent_yet);
+        return false;
     }
     // Turbo mode (`chat_turbo.zig`): its run begins with this message, and
     // with no one to approve a plan, a plan turn is an ordinary one.
-    if (!chat_turbo.beforeSend(self, agent)) return;
+    if (!chat_turbo.beforeSend(self, agent)) return false;
     const turn_kind: TurnKind = if (kind == .plan and agent.turboMode() != null) .normal else kind;
     // The person's own changes become their own checkpoint BEFORE the agent
     // can write anything (docs/HISTORY.md -> "Your changes before a turn").
     self.noteTurnStart();
     const message = self.withContext(text) catch |err| {
         log.err("could not build the message: {s}", .{@errorName(err)});
-        return;
+        return false;
     };
     defer self.allocator.free(message);
     agent.send(.{ .text = message, .read_only = turn_kind == .read_only, .plan = turn_kind == .plan }) catch |err| {
         self.convo.appendSystemFmt("the message did not reach the agent: {s}", .{@errorName(err)}) catch {};
-        return;
+        return false;
     };
     self.convo.appendUser(shown) catch |err| log.err("could not append message: {s}", .{@errorName(err)});
     if (turn_kind == .plan) {
@@ -395,9 +469,13 @@ pub fn sendTurnAs(self: *ChatPane, shown: []const u8, text: []const u8, kind: Tu
     self.turn_facts = .{ .log_errors_seen = log_buffer.errorCount() };
     self.turn_started_ms = std.Io.Timestamp.now(self.session.io, .awake).toMilliseconds();
     self.suggestions = .{};
+    tip_line.noteStart(self);
+    self.news_card = .none;
     self.busy = true;
     self.stick_to_bottom = true;
+    self.scroll.answer = null;
     self.saveChat();
+    return true;
 }
 
 /// What the script view's buttons can do right now.
