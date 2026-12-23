@@ -42,6 +42,9 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     defer host.world.work = .{};
     host.world.chunk_source = &session.procgen.registry;
     host.world.chunk_stream_on_render = true;
+    const measured = host.world.measured;
+    host.world.measured = true;
+    defer host.world.measured = measured;
     try host.world.renderWithSettings(&session.world, camera, target, session.elapsed, session.project.manifest().rendering orelse .{});
     if (host.overlay) |live| @import("screen_overlay.zig").draw(session, live, target.view, width, height);
     timers.end();
@@ -66,4 +69,8 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
         .crowd_culled = stats.crowd.culled(),
         .crowd_occluded = stats.crowd.occluded,
     };
+}
+
+test {
+    _ = @import("measured_frame_tests.zig");
 }

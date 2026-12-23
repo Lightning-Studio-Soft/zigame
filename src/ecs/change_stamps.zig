@@ -45,6 +45,18 @@ pub const Changes = union(enum) {
     /// These entities.
     some: Iterator,
 
+    /// Whether `entity` is, or may be, among them.
+    pub fn has(self: Changes, entity: Entity) bool {
+        const some = switch (self) {
+            .none => return false,
+            .all => return true,
+            .some => |some| some,
+        };
+        if (entity >> page_bits >= some.pages.len) return false;
+        const page = some.pages[entity >> page_bits] orelse return false;
+        return page.stamps[entity & (page_len - 1)] > some.since;
+    }
+
     /// The entities noted after `since`, each once, in ascending order. Valid
     /// until the next note.
     pub const Iterator = struct {

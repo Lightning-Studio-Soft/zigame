@@ -373,6 +373,11 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     defer graphics.deinit();
     graphics.renderer.setAssetLoading(window_asset_loading);
     graphics.renderer.setAssetUse(if (options.native == .build) .live else .packaged);
+    // A person watches this window: it may draw smaller to hold the frame rate
+    // the project or the player asks for, as far as its screen shows it
+    // (docs/RENDERING.md -> "Holding a frame rate").
+    graphics.renderer.frame_rate.on = true;
+    if (settings.vsync) graphics.renderer.frame_rate.screen = window.refreshRate();
     timeline.mark(.renderer, std.Io.Timestamp.now(options.io, .awake).nanoseconds);
 
     session.ui_width = gpu.width;
@@ -664,6 +669,10 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         session.endHostFrame(frame_ns, render_ns);
         if (now - last_report >= pacing_report_seconds) {
             log.info("{f}", .{pacing_window.summary()});
+            const hold = &graphics.renderer.frame_rate.hold;
+            if (hold.usual()) |milliseconds| log.info("holding {d:.0} frames a second: drawn at {d:.2} of the screen's side, {d:.1} ms of GPU work a frame of the {d:.1} it may take", .{ hold.asked.frame_rate, hold.scale, milliseconds, hold.budget() });
+            // The window may be on another screen by now.
+            if (settings.vsync) graphics.renderer.frame_rate.screen = window.refreshRate();
             pacing_window.reset();
             last_report = now;
         }
@@ -834,7 +843,7 @@ pub fn drawFrameAt(session: *Session, graphics: *Graphics, surface: world_render
     graphics.renderer.chunk_source = &session.procgen.registry;
     graphics.renderer.presentation = presentation;
     defer graphics.renderer.presentation = null;
-    graphics.renderer.renderWithSettings(&session.world, camera.camera(), &frame, session.shownElapsed(presentation), session.project.manifest().rendering orelse .{}) catch |err| {
+    graphics.renderer.renderWithSettings(&session.world, camera.camera(), &frame, session.shownElapsed(presentation), gameflow_ops.renderingSettings(session)) catch |err| {
         log.err("render failed: {s}", .{@errorName(err)});
         return false;
     };

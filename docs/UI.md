@@ -480,6 +480,8 @@ One of the player's options in a row: the `label` on the left and the value on t
 | --- | --- | --- |
 | `volume.<bus>` — `volume.master`, `volume.music`, `volume.sfx`, `volume.ui`, `volume.voice` or a bus `project.json` adds | a bar and `80%`: the player's share of the mix the project makes (100% is the project's own) | left and right on the focused row move it by `step`; a click on the bar sets it where the pointer is |
 | `fullscreen` | `On` / `Off` | accept, left, right or a click flips it |
+| `frame_rate` | `60` / `Off`: the frame rate the scene is drawn small enough to hold (docs/RENDERING.md → "Holding a frame rate"); the project's own until the player chooses | left and right go to the next lower or higher of Off, 30, 60, 90, 120 and 144; accept or a click goes on to the next, from the last to Off |
+| `render_scale` | a bar and `70%`: how large the scene is drawn against the screen, between `rendering.resolution`'s `min_scale` and `max_scale` (0.5 to 1 without them); the project's own `scale` until the player chooses | like a volume |
 
 ⚠ Left and right on a focused setting change it INSTEAD of walking the focus:
 `gameflow_ops.settingInput` takes `ui_left` / `ui_right` before the focus walk sees them. The
@@ -487,8 +489,11 @@ choice is the player's: written at once to `progress.json` beside the saves, the
 once, and every launch starts with it (`zigame run` and a packaged game switch their window to full
 screen and back — a window host keeps a `gameflow_ops.DisplayFollower` and calls it once a
 frame). What the row shows is a binding, so any `Text` can show it too: `{setting.volume.music}`
-reads `80%`, `{setting.fullscreen}` reads `On`; a `Bar` whose `source` is `{setting.volume.music}`
-reads 0.8. `zigame check` refuses a `setting` that is neither, or a bus the project does not have.
+reads `80%`, `{setting.fullscreen}` reads `On`, `{setting.render_scale}` reads `70%`,
+`{setting.frame_rate}` reads `60`; a `Bar` whose
+`source` is `{setting.volume.music}` reads 0.8. `zigame check` refuses a `setting` that is none of
+these, or a bus the project does not have. The scene's size is the player's in the game's window and
+the browser; a screenshot and a test keep the project's (docs/RENDERING.md -> "Render scale").
 
 The player's own controls and the other options every game has (looking speed, text size, colours,
 subtitles) are two screens the engine has ready, `controls` and `accessibility`. A game lists neither;
@@ -517,7 +522,7 @@ credits screen tomorrow, with nothing edited. `check` warns about a `Credits` in
 | `{level.time}` | its time so far, `m:ss` (a pause does not count; it stops at the completion) |
 | `{level.best_time}`, `{level.best_score}` | the player's best on it (`-` before there is one) |
 | `{level.next}` | the next level's name (empty after the last) |
-| `{setting.volume.<bus>}`, `{setting.fullscreen}` | the player's options, above |
+| `{setting.volume.<bus>}`, `{setting.fullscreen}`, `{setting.render_scale}`, `{setting.frame_rate}` | the player's options, above |
 
 The `level.` and `setting.` names are the engine's and are answered before the game's variables:
 the host hands them to the bindings as `ui.bindings.Extra`.

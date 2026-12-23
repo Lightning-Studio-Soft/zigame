@@ -141,7 +141,7 @@ pub const Input = struct {
 };
 
 /// A second look at the same picture, from less than a pixel beside: what is
-/// tested is then hidden in both. The motion vectors are drawn without the
+/// tested is then hidden in both. 1.0's motion vectors are drawn without the
 /// shift TAA gives the main pass, and through a crack thinner than a pixel one
 /// of the two can see what the other does not.
 pub const Beside = struct {

@@ -769,22 +769,23 @@ fn map_uv(in: VertexOut, map: u32) -> vec2<f32> {
 /// refuses the whole module when it is broken ("'textureSample' must only be
 /// called from uniform control flow", found by `node tools/web/check.mjs`).
 /// An unlit fragment reads texels it does not use. The 1×1 fallbacks (white,
-/// the flat normal) leave every factor alone.
+/// the flat normal) leave every factor alone. `scene.mip_bias` keeps a scene
+/// drawn smaller than it is shown as sharp as the screen.
 fn read_maps(in: VertexOut) -> Maps {
     var maps: Maps;
-    maps.base = textureSample(base_color_texture, material_sampler, in.uv.xy);
-    maps.emissive = textureSample(emissive_texture, material_sampler, map_uv(in, UV1_EMISSIVE)).rgb;
-    let surface = textureSample(metallic_roughness_texture, material_sampler, map_uv(in, UV1_SURFACE));
+    maps.base = textureSampleBias(base_color_texture, material_sampler, in.uv.xy, scene.mip_bias);
+    maps.emissive = textureSampleBias(emissive_texture, material_sampler, map_uv(in, UV1_EMISSIVE), scene.mip_bias).rgb;
+    let surface = textureSampleBias(metallic_roughness_texture, material_sampler, map_uv(in, UV1_SURFACE), scene.mip_bias);
     maps.surface = surface.rgb;
     // The occlusion is the red the metallic-roughness read brought along (an
     // ORM picture), or a texture of its own. A strength of 0 is no occlusion.
     var occlusion = surface.r;
     if (LIT_OCCLUSION_MAP) {
-        occlusion = textureSample(occlusion_texture, material_sampler, map_uv(in, UV1_OCCLUSION)).r;
+        occlusion = textureSampleBias(occlusion_texture, material_sampler, map_uv(in, UV1_OCCLUSION), scene.mip_bias).r;
     }
     maps.occlusion = 1.0 + in.pbr.z * (occlusion - 1.0);
     let normal_uv = map_uv(in, UV1_NORMAL);
-    maps.tangent_normal = texel_normal(textureSample(normal_map_texture, material_sampler, normal_uv).xyz);
+    maps.tangent_normal = texel_normal(textureSampleBias(normal_map_texture, material_sampler, normal_uv, scene.mip_bias).xyz);
     maps.dp_dx = dpdx(in.world_position);
     maps.dp_dy = dpdy(in.world_position);
     maps.duv_dx = dpdx(normal_uv);

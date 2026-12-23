@@ -468,6 +468,7 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
         .others_ms = window.othersMs(),
         .width = seen.width,
         .height = seen.height,
+        .scene = picture.scene,
         .draw_calls = session.render_stats.draw_calls,
         .memory_bytes = usage.total(),
         .memory = usage,
@@ -479,6 +480,9 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
         .drawn = picture.drawn,
         .textures = picture.textures,
     };
+    if (session.project.manifest().rendering) |settings| {
+        if (settings.resolution) |resolution| facts.scene.holds_rate = resolution.frame_rate > 0;
+    }
     facts.systems = try systemFacts(arena, session, window);
     facts.parts = try partFacts(arena, session, picture, window);
     try addScripts(arena, session, window, &facts);
@@ -609,7 +613,7 @@ pub fn shareModels(facts: *report.Facts, drawn: []report.Drawn) void {
         left_ms += pass.ms;
         shaded = @max(shaded, @as(f64, @floatFromInt(pass.fragments)));
     };
-    if (shaded == 0) shaded = @as(f64, @floatFromInt(facts.width)) * @as(f64, @floatFromInt(facts.height));
+    if (shaded == 0) shaded = @as(f64, @floatFromInt(@as(u64, facts.width) * facts.height)) * facts.fineness();
     var triangles: f64 = 0;
     var covered: f64 = 0;
     for (drawn) |*one| {

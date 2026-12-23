@@ -204,9 +204,20 @@ test "of a picture that took long is told what was measured, and no more" {
     hitch.on_gpu = true;
     const ask = "Ask for a run of it (`frames` or `replay`): it says what each system and each pass of the picture did.";
     try expectSaid("the graphics card took that long over the picture", ask, &hitch);
-    for ([_][]const u8{ "main", "translucent", "spot_shadow", "particles", "hud", "bloom_down", "copy_depth" }, [_][]const u8{
-        "the scene", "the see-through things", "the shadows", "the particles", "the game's screens", "`bloom`", "`copy_depth`",
-    }) |pass, name| {
+    for ([_][2][]const u8{
+        .{ "main", "the scene" },
+        .{ "translucent", "the see-through things" },
+        .{ "spot_shadow", "the shadows" },
+        .{ "particles", "the particles" },
+        .{ "hud", "the game's screens" },
+        .{ "bloom_down", "`bloom`" },
+        .{ "copy_depth", "`copy_depth`" },
+        .{ "velocity", "how each pixel moves (for `taa`, `motion_blur` and `resolution`)" },
+        .{ "layer_change", "where glass and particles changed (for `taa` and `resolution`)" },
+        .{ "temporal_gather", "the picture at its full size (`resolution`)" },
+        .{ "upscale", "the picture at its full size (`resolution`)" },
+    }) |named| {
+        const pass, const name = named;
         hitch.pass = .of(pass);
         hitch.pass_grew_ms = 41.3;
         const said = try std.fmt.allocPrint(testing.allocator, "the graphics card took 41.3 ms longer than usual to draw {s}", .{name});

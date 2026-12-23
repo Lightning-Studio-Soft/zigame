@@ -4,7 +4,8 @@
 //! anywhere, near and far. Before each frame some of what a game, the editor or
 //! an agent can do to it is done, picked by a fixed seed, and
 //! `kept_draws_render_tests.zig`'s two renderers draw it: one from what it kept,
-//! one collecting everything anew.
+//! one collecting everything anew. Now and then the scene is drawn at another
+//! size, or rebuilt over time, and somebody asks for a picture in between.
 //!
 //! A failure prints the seed, the frame, and what was done before it.
 const std = @import("std");
@@ -16,6 +17,7 @@ const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const fixtures = @import("../assets/fixtures.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 
 const allocator = std.testing.allocator;
 const Pair = kept_tests.Pair;
@@ -76,6 +78,10 @@ const starts_over = std.EnumSet(Edit).initMany(&.{ .edit_picture, .edit_material
 
 const meshes = [_][]const u8{ "cube", "cube", "cube", "sphere", "plane", "cone", "torus", "assets/two.gltf", "assets/two.gltf#Left", "assets/statue.glb", "assets/walker.glb", "assets/morph.glb", "assets/looks.glb", "", "assets/none.glb" };
 const materials = [_][]const u8{ "", "blue", "#8040c0", "metal", "gold", "assets/tiles.png", "assets/leaf.png", "assets/materials/clay.json", "assets/none.png" };
+
+/// What a project may ask of the size the scene is drawn at (docs/RENDERING.md →
+/// "Render scale"); the first is one that asks nothing, as in 1.0.
+const sizes = [_]?rendering_settings.Resolution{ null, .{ .scale = 0.5 }, .{ .scale = 0.8 }, .{}, .{ .scale = 0.5, .upscaler = .spatial } };
 
 /// What stands in a world.
 const Yard = struct {
@@ -351,6 +357,15 @@ const Run = struct {
             .post => try world.setComponent(yard.eye, components.PostProcess, .{ .taa = random.boolean(), .motion_blur = if (random.boolean()) 1 else 0, .ssr = if (random.boolean()) 1 else 0 }),
         }
     }
+
+    /// A picture somebody asks for between two of the window's frames.
+    fn ask(self: *Run) !void {
+        for (&self.pair.renderers) |*renderer| renderer.readback = true;
+        defer for (&self.pair.renderers) |*renderer| {
+            renderer.readback = false;
+        };
+        _ = try self.pair.frame("a picture asked for");
+    }
 };
 
 /// `patient`: as a program keeps them (`Keeping.patient`).
@@ -369,9 +384,17 @@ fn play(way: Way, seed: u64, patient: bool) !void {
     var done: std.ArrayList(u8) = .empty;
     defer done.deinit(allocator);
     var most_hidden: u64 = 0;
+    // Its own numbers: what is edited stays what the seeds were chosen for.
+    var drawing = std.Random.DefaultPrng.init(seed ^ 0x5ca1e);
+    const how = drawing.random();
     for (0..30) |step| {
         done.clearRetainingCapacity();
         run.walk(step);
+        if (how.uintLessThan(u8, 4) == 0) {
+            const size = how.uintLessThan(usize, sizes.len);
+            pair.settings.resolution = sizes[size];
+            try done.print(allocator, " size-{d}", .{size});
+        }
         // Many before the first frame: some of everything is there from the start.
         for (0..if (step == 0) 40 else random.uintLessThan(usize, 8)) |_| {
             const what = random.enumValue(Edit);
@@ -381,6 +404,7 @@ fn play(way: Way, seed: u64, patient: bool) !void {
         }
         pair.time += 1.0 / 60.0;
         errdefer std.debug.print("\n[kept draws] seed 0x{x}, frame {d}, after:{s}\n", .{ seed, step, done.items });
+        if (how.uintLessThan(u8, 5) == 0) try run.ask();
         _ = try pair.frame("something else is done");
         if (way == .hiding) most_hidden = @max(most_hidden, pair.hidden().instances);
         if (run.visit > 0) {

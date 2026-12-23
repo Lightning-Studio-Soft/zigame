@@ -46,7 +46,9 @@ pub fn writeText(writer: *Writer, found: *const report.Report) Writer.Error!void
         return writeRows(writer, found.passes, 1);
     };
     try writer.print("\nGPU {f} ms{s}", .{ words.ms(gpu_ms), each });
-    if (found.width != 0) try writer.print(" ({d} x {d})", .{ found.width, found.height });
+    if (found.width != 0) try writer.print(" ({d} x {d}", .{ found.width, found.height });
+    if (found.scene) |scene| try writer.print(", the scene at {d} x {d}", .{ scene[0], scene[1] });
+    if (found.width != 0) try writer.writeByte(')');
     try writer.writeByte('\n');
     try writeRows(writer, found.passes, 1);
     if (found.memory_bytes != 0) {
@@ -176,6 +178,10 @@ pub fn writeJson(out: *std.json.Stringify, arena: std.mem.Allocator, found: *con
     if (found.width != 0) {
         try out.objectField("picture");
         try out.write([2]u32{ found.width, found.height });
+    }
+    if (found.scene) |scene| {
+        try out.objectField("scene");
+        try out.write(scene);
     }
     if (found.memory_bytes != 0) {
         try out.objectField("memory_bytes");

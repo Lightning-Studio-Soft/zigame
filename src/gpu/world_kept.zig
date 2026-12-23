@@ -62,7 +62,6 @@ const log = @import("../util/log.zig").scoped(.render);
 const Allocator = std.mem.Allocator;
 const Mat = math.Mat;
 const Vec = math.Vec;
-const DrawCommand = forward.DrawCommand;
 const InstanceData = gpu_types.InstanceData;
 const PreviousModel = velocity_pass.PreviousModel;
 const Stores = world_instances.Stores;
@@ -119,8 +118,9 @@ pub const Keeping = struct {
     warned: bool = false,
     /// What the camera's fade was on in the last frame.
     faded: std.ArrayList(Entity) = .empty,
-    /// A test's: the last frame's `keptMovers`.
-    told: ?*std.ArrayList(Mover) = null,
+    /// What moved in the draws the GPU lays out this frame (`noteMovers`), in the
+    /// frame's arena.
+    movers: []const velocity_pass.Mover = &.{},
 
     pub fn deinit(self: *Keeping, allocator: Allocator) void {
         self.table.deinit(allocator);
@@ -194,6 +194,7 @@ pub fn syncKept(self: *WorldRenderer, arena: Allocator, world: *const World, eye
     const kept = &self.kept;
     kept.ready = false;
     kept.gathering = null;
+    kept.movers = &.{};
     if (!self.keep_draws) return self.forgetKept();
     const now = fromNow(self, world);
     kept.ready = bringUp(self, arena, world, eye, now) catch |err| failed: {
@@ -357,10 +358,11 @@ fn makeRows(self: *WorldRenderer, recorder: *Recorder, world: *const World, stor
     state.animated = isAnimated(world, stores, entity);
     state.flashing = isFlashing(stores, entity);
     recorder.begin(state.animated);
-    if (world.getComponent(entity, components.MeshRenderer) == null) {
+    const renderer = world.getComponent(entity, components.MeshRenderer) orelse {
         table.unwatch(entity);
         return table.release(self.allocator, &self.detail.choices, entity, .absent);
-    }
+    };
+    state.visible = renderer.visible;
     recorder.loose = state.flashing or changesByItself(stores, entity);
     if (!recorder.loose) {
         self.kept.recorder = recorder;
@@ -475,6 +477,8 @@ pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, 
             try pickPending(self);
             continue;
         }
+        // As `collectEntity` does: it may move in the next frame.
+        if (state.visible) self.noteShown(entity);
         var triangles: u64 = 0;
         var row = state.first;
         while (row != none) : (row = nexts[row]) {
@@ -541,6 +545,13 @@ fn pushBlended(self: *WorldRenderer, row: u32, camera_pos: Vec) !void {
     draw.scene_bind_group = groupOf(self, batch);
     draw.toon = rows.items(.flags)[row].toon;
     draw.holes = rows.items(.flags)[row].holes;
+    // As in `pushDrawWithin`.
+    if (self.velocity_frame and self.follows_all and rows.items(.flags)[row].moved) if (rows.items(.making)[row].bounds) |box| {
+        const now, const before = placesOf(self, row);
+        if (!std.mem.eql(u8, std.mem.asBytes(&now), std.mem.asBytes(&before))) {
+            try self.moved_panes.append(self.allocator, .{ .box = box, .now = now, .before = before });
+        }
+    };
     const origin = math.vec3(instance.model_c3[0], instance.model_c3[1], instance.model_c3[2]);
     try self.translucent.append(self.allocator, .{ .draw = draw, .instance = instance, .depth = math.length3(origin - camera_pos)[0] });
 }
@@ -592,56 +603,52 @@ fn pushFading(self: *WorldRenderer, row: u32, stats: *culling.Stats, triangles: 
 fn previousOf(self: *const WorldRenderer, row: u32) PreviousModel {
     const rows = self.kept.table.rows.slice();
     if (!rows.items(.flags)[row].moved) return ownModel(&rows.items(.instance)[row]);
+    return .of(placesOf(self, row)[1]);
+}
+
+/// A row's model on this frame, and on the last with motion vectors.
+fn placesOf(self: *const WorldRenderer, row: u32) [2]Mat {
+    const rows = self.kept.table.rows.slice();
     const entity = rows.items(.entity)[row];
-    const before = self.previousWorld(entity, self.world_matrices.worldOf(entity));
-    return .of(if (rows.items(.making)[row].local) |local| math.mul(local.*, before) else before);
+    const now = self.world_matrices.worldOf(entity);
+    const before = self.lastWorld(entity, now);
+    const local = rows.items(.making)[row].local orelse return .{ now, before };
+    return .{ math.mul(local.*, now), math.mul(local.*, before) };
 }
 
 fn ownModel(instance: *const InstanceData) PreviousModel {
     return .{ .columns = instance.model_c0 ++ instance.model_c1 ++ instance.model_c2 ++ instance.model_c3 };
 }
 
-/// One kept draw in the picture that moved by itself.
-pub const Mover = struct {
-    /// Its mesh's buffers and counts, and one instance of it.
-    draw: DrawCommand,
-    entity: Entity,
-    /// Its model now, and on the last frame.
-    now: PreviousModel,
-    before: PreviousModel,
-};
-
-/// **The kept draws in the picture that moved by themselves since the last
-/// frame**, each with where it was: all that a pass over what moved has to ask
-/// of what is kept. One that stood still is not among them, whatever else about
-/// it changed, and neither is one that came to rest: it moved on the frame
-/// before. A mesh between two detail levels is two draws, as in the picture.
-///
-/// For a frame with motion vectors, from when its draws are collected until it
-/// is drawn: at its end the last frame's matrices are this one's.
-pub fn keptMovers(self: *const WorldRenderer, arena: Allocator) Allocator.Error![]const Mover {
-    if (!self.kept.ready or !self.velocity_frame) return &.{};
+/// **What moved by itself in the draws the GPU is to lay out**, each with where it
+/// was, for the motion vectors (`velocity_pass.Frame.movers`): no list on the CPU
+/// has their instances. One that stood still is not among them, whatever else
+/// about it changed, unless its shape did. The picture's draws are the renderer's
+/// from `first` on; `picked.ids` are not the gather's yet (`leaveToGather`).
+fn noteMovers(self: *WorldRenderer, arena: Allocator, picked: kept_draws.Arranged, first: usize) Allocator.Error!void {
     const table = &self.kept.table;
-    const rows = table.rows.slice();
-    var movers: std.ArrayList(Mover) = .empty;
-    for (table.moved.items) |row| {
-        const what = rows.items(.flags)[row];
-        if (!what.used or what.blended or !rows.items(.seen)[row].drawn) continue;
-        // Drawn by the frame itself, with holes.
-        if (self.faded_count > 0 and self.fadeShareOf(rows.items(.entity)[row]) > 0) continue;
-        const now = ownModel(&rows.items(.instance)[row]);
-        const before = previousOf(self, row);
-        if (std.mem.eql(f32, &now.columns, &before.columns)) continue;
-        var mover = Mover{ .draw = table.batches.items[rows.items(.batch)[row]].draw, .entity = rows.items(.entity)[row], .now = now, .before = before };
-        mover.draw.instance_count = 1;
-        try movers.append(arena, mover);
-        if (!what.fading) continue;
-        const levels = table.levelsOf(row);
-        mover.draw = table.batches.items[levels.batches[levels.shown.leaving.?]].draw;
-        mover.draw.instance_count = 1;
-        try movers.append(arena, mover);
+    if (table.moved.items.len == 0 and self.opaque_pending.items.len == 0) return;
+    const flags = table.rows.items(.flags);
+    const instances = table.rows.items(.instance);
+    var movers: std.ArrayList(velocity_pass.Mover) = .empty;
+    var at: usize = 0;
+    for (picked.runs, first..) |run, draw| {
+        const ids = picked.ids[at..][0..run.count];
+        at += run.count;
+        const shown = &table.shown.items[run.shown].draw;
+        if (shown.shadow_only) continue;
+        const reshaped = shown.previous_vertex_buffer != null;
+        for (ids) |id| {
+            const own = id & ~kept_draws.fresh_bit;
+            const fresh = own != id;
+            if (!fresh and !flags[id].moved) continue;
+            const now = ownModel(if (fresh) &self.opaque_pending.items[own].instance else &instances[id]);
+            const before = if (fresh) self.pending_previous.items[own] else previousOf(self, id);
+            if (!reshaped and std.mem.eql(u8, std.mem.asBytes(&now), std.mem.asBytes(&before))) continue;
+            try movers.append(arena, .{ .draw = @intCast(draw), .now = now, .before = before });
+        }
     }
-    return movers.items;
+    self.kept.movers = movers.items;
 }
 
 // ─── Shadows ────────────────────────────────────────────────────────────────
@@ -681,8 +688,9 @@ pub fn flushKept(self: *WorldRenderer, arena: Allocator) !void {
     if (by_gpu and self.kept.gather == null) self.kept.gather = .init(self.device, self.queue);
     var draw_from: struct { buffer: wgpu.WGPUBuffer, before: ?wgpu.WGPUBuffer = null, at: u32 } = undefined;
     if (by_gpu) {
-        const target = self.kept.gather.?.target(count, self.velocity_frame);
+        const target = self.kept.gather.?.target(count, self.drawsAllMotion());
         draw_from = .{ .buffer = target.instances, .before = target.before, .at = 0 };
+        if (self.velocity_frame and self.follows_all) try noteMovers(self, arena, picked, self.draws.items.len);
         try leaveToGather(self, picked.ids);
     } else {
         draw_from = .{ .buffer = self.instance_buffer, .at = @intCast(self.instances.items.len) };
@@ -726,9 +734,9 @@ fn layOut(self: *WorldRenderer, ids: []const u32) !void {
     }
 }
 
-/// Only what the GPU does not have into `instances`: the frame's own, and on a
-/// frame with motion vectors every row that moved, with where it was. `ids`
-/// name them there from now on.
+/// Only what the GPU does not have into `instances`: the frame's own, and where
+/// every instance takes its last place along (`drawsAllMotion`) each row that
+/// moved, with where it was. `ids` name them there from now on.
 fn leaveToGather(self: *WorldRenderer, ids: []u32) !void {
     const pending = self.opaque_pending.items;
     const first: u32 = @intCast(self.instances.items.len);
@@ -736,7 +744,7 @@ fn leaveToGather(self: *WorldRenderer, ids: []u32) !void {
     for (pending) |*item| self.instances.appendAssumeCapacity(item.instance);
     if (self.velocity_frame) try self.instance_previous.appendSlice(self.allocator, self.pending_previous.items);
     const rows = self.kept.table.rows.slice();
-    const watched = self.velocity_frame and self.kept.table.moved.items.len > 0;
+    const watched = self.drawsAllMotion() and self.kept.table.moved.items.len > 0;
     if (watched or pending.len > 0) for (ids) |*id| {
         if (id.* & kept_draws.fresh_bit != 0) {
             id.* += first;
@@ -763,7 +771,7 @@ pub fn gatherKept(self: *WorldRenderer, encoder: wgpu.WGPUCommandEncoder, hide: 
         .picks = picks,
         .fresh = self.instance_buffer,
         .fresh_capacity = self.instance_capacity,
-        .fresh_before = if (self.velocity_frame) self.previous_buffer else null,
+        .fresh_before = if (self.drawsAllMotion()) self.mesh_velocity.?.previous else null,
     });
     table.forgetStale();
 }

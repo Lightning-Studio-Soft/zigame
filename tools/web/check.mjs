@@ -12,12 +12,14 @@
 //              gpu/headless.zig, the reference picture
 //  4. browser  headless Chrome with WebGPU runs tools/web/gpu-check/: test (a) clears, draws,
 //              uploads and samples, computes, maps, pops an error scope and draws into the canvas
-//              through the bridge; test (b) is the engine's WorldRenderer on the same scene;
-//              the page's pixels come back here and are compared with the native picture
+//              through the bridge; test (b) is the engine's WorldRenderer on the same scene, at
+//              the target's size and at half its side (`rendering.resolution`); the page's
+//              pixels come back here and are compared with the native pictures
 //
 // Captures land in --out (default .zig-cache/web-gpu-check/): smoke-*.png, web-render.png,
-// native.png, render-diff.png (|web - native| x 8), web-surface.png and page.png (the page as a
-// person sees it). The compilers are called directly (tools/web/zig.mjs), never the build runner.
+// native.png, render-diff.png (|web - native| x 8), the same three of the smaller scene
+// (*-scaled.png), web-surface.png and page.png (the page as a person sees it). The compilers are
+// called directly (tools/web/zig.mjs), never the build runner.
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -36,6 +38,8 @@ const option = (name, fallback) => {
 };
 const outDir = path.resolve(option("--out", path.join(repoRoot, ".zig-cache", "web-gpu-check")));
 const size = { width: 400, height: 300 };
+/** The side of the smaller scene's picture against the target's. */
+const scale = 0.5;
 // Native vs browser, same GPU, same shaders: different compilers (naga vs Tint) and drivers
 // paths may round a last bit differently, nothing more.
 const tolerance = { meanAbs: 1.0, over8Percent: 0.5 };
@@ -191,6 +195,13 @@ function prepareProject() {
   return { project, entities: scene.entities.length };
 }
 
+/** The project with its scene drawn at `scale`, as a person writes it into project.json. */
+function drawSmaller(project) {
+  const file = path.join(project, "project.json");
+  const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.writeFileSync(file, `${JSON.stringify({ ...manifest, rendering: { resolution: { scale } } }, null, 2)}\n`);
+}
+
 /**
  * A wall across the view, 2,400 boxes on the ground behind it and a row of them before it: most of
  * the scene is hidden, and nothing says so but the wall itself. Written beside the other scene.
@@ -218,13 +229,13 @@ function prepareWall() {
   return entities.length;
 }
 
-function nativeReference(project) {
+function nativeReference(project, name = "native") {
   const binary = zigameBinary();
   if (!fs.existsSync(binary)) {
     check("native: zigame screenshot of the same scene", false, `no ${binary} (build it, or pass --zigame)`);
     return null;
   }
-  const out = path.join(outDir, "native.png");
+  const out = path.join(outDir, `${name}.png`);
   fs.rmSync(out, { force: true });
   try {
     execFileSync(binary, ["screenshot", project, "--camera", "game", "--size", `${size.width}x${size.height}`, "--out", out], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -393,19 +404,26 @@ async function main() {
   const { project, entities } = prepareProject();
   const wallEntities = prepareWall();
   const native = nativeReference(project);
+  drawSmaller(project);
+  const nativeScaled = nativeReference(project, "native-scaled");
   const constants = { WGPUBackendType_WebGPU: all.WGPUBackendType_WebGPU, WGPUErrorType_Validation: all.WGPUErrorType_Validation };
   const formats = { rgba8unorm: all.WGPUTextureFormat_RGBA8Unorm, bgra8unorm: all.WGPUTextureFormat_BGRA8Unorm };
-  const page = await browser({ ...size, entities, wallEntities, constants, formats });
+  const page = await browser({ ...size, scale, entities, wallEntities, constants, formats });
   fs.writeFileSync(path.join(outDir, "page-result.json"), JSON.stringify({ ...page, images: Object.keys(page.images) }, null, 2));
   for (const item of page.checks) check(`browser ${item.name}`, item.ok, item.detail);
   for (const [name, entry] of Object.entries(page.images)) {
     fs.writeFileSync(path.join(outDir, `${name}.png`), encodePng(entry.width, entry.height, imageFrom(entry).pixels));
   }
-  if (page.images["web-render"] && native) {
-    const web = imageFrom(page.images["web-render"]);
-    const result = compare(web, native);
-    fs.writeFileSync(path.join(outDir, "render-diff.png"), encodePng(web.width, web.height, result.diff));
-    check(`compare: the browser's WorldRenderer frame matches the native headless render (mean |diff| <= ${tolerance.meanAbs}, <= ${tolerance.over8Percent}% of pixels off by more than 8)`,
+  const pairs = [
+    { drawn: "web-render", reference: native, diff: "render-diff", what: "the browser's WorldRenderer frame" },
+    { drawn: "web-scaled", reference: nativeScaled, diff: "render-diff-scaled", what: `the browser's third frame of a scene drawn at ${scale} of the side` },
+  ];
+  for (const { drawn, reference, diff, what } of pairs) {
+    if (!page.images[drawn] || !reference) continue;
+    const web = imageFrom(page.images[drawn]);
+    const result = compare(web, reference);
+    fs.writeFileSync(path.join(outDir, `${diff}.png`), encodePng(web.width, web.height, result.diff));
+    check(`compare: ${what} matches the native headless render (mean |diff| <= ${tolerance.meanAbs}, <= ${tolerance.over8Percent}% of pixels off by more than 8)`,
       result.meanAbs <= tolerance.meanAbs && result.over8Percent <= tolerance.over8Percent,
       `mean |diff| ${result.meanAbs.toFixed(3)}/255, max ${result.max}, ${result.over8Percent.toFixed(3)}% of pixels > 8`);
   }

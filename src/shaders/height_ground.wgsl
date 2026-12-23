@@ -184,15 +184,19 @@ fn shade_ground(in: VertexOut) -> Shaded {
     let size = ground.shape.x;
     let uv = in.uv.xy;
     let place = (uv - vec2<f32>(0.5)) * size;
-    let duv_x = dpdx(uv);
-    let duv_y = dpdy(uv);
-    let d_x = duv_x * size;
-    let d_y = duv_y * size;
+    let duv_dx = dpdx(uv);
+    let duv_dy = dpdy(uv);
     var maps: Maps;
     maps.dp_dx = dpdx(in.world_position);
     maps.dp_dy = dpdy(in.world_position);
-    maps.duv_dx = d_x;
-    maps.duv_dy = d_y;
+    maps.duv_dx = duv_dx * size;
+    maps.duv_dy = duv_dy * size;
+    // What the textures are read with: as sharp as the screen, however large
+    // the scene is drawn.
+    let duv_x = duv_dx * scene.gradient_scale;
+    let duv_y = duv_dy * scene.gradient_scale;
+    let d_x = duv_x * size;
+    let d_y = duv_y * size;
 
     let normal = normalize(in.world_normal);
     let slope = degrees(acos(clamp(normal.y, -1.0, 1.0)));

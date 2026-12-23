@@ -19,10 +19,10 @@ pub const target = Target{
     .format = .json,
     .run = runProgress,
     .dictionary = &.{
-        "zigame_progress", "levels",     "scene",    "completed",
-        "best_time",       "best_score", "settings", "volume",
-        "master",          "music",      "sfx",      "ui",
-        "fullscreen",
+        "zigame_progress", "levels",       "scene",      "completed",
+        "best_time",       "best_score",   "settings",   "volume",
+        "master",          "music",        "sfx",        "ui",
+        "fullscreen",      "render_scale", "frame_rate",
     },
 };
 

@@ -376,7 +376,7 @@ finished game's loop starts it the way the game does and reads where the game is
 | `t.start_game()` | what `zigame run` does at launch: the start screens come up, the player's options apply |
 | `t.screen(name)` | nil when that screen is not up, else `{ focus = "<widget name>" }` |
 | `t.level()` | `{ number, name, time, finished }` of the level being played, or nil |
-| `t.progress()` | the `get_progress` document as a table: `levels` (each `{ number, name, scene, unlocked, completed, best_time, best_score }`), `current`, `level_time`, `volume` (bus → share) and `fullscreen` |
+| `t.progress()` | the `get_progress` document as a table: `levels` (each `{ number, name, scene, unlocked, completed, best_time, best_score }`), `current`, `level_time`, `volume` (bus → share), `fullscreen`, `render_scale` and `frame_rate` (nil until the player chooses one) |
 
 ```lua
 test("the flag completes the level and opens the next", function(t)
@@ -1000,6 +1000,13 @@ of the budget or more, its next step is there too, for a slower computer than th
   light (`gpu/passes.zig`, `setLights`), so a lamp's shadows are the lamp's and not the models'.
   What is drawn and is no model has a row too (`gpu/frame_others.zig`): the ground of a `Planet` or a
   `Terrain`, a `Water`, a `Cloth`, a `Crowd`, and what grows without being an entity.
+- **How many pixels the scene has.** With a `rendering.resolution` it has a size of its own (docs/RENDERING.md →
+  "Render scale"): `GPU 3.5 ms a frame (2560 x 1440, the scene at 1280 x 720)`. What a model or a pass shades is held
+  against that one, what goes by the window against the window's, and the passes that make the whole picture out
+  of the small scene are told under the setting, `resolution`. Where the graphics card is what is slow and a third
+  of its frame or more goes by the scene's pixels, a lower `scale` is a step right behind what takes the longest
+  (`harness/frame_report_pixels.zig`): with no `resolution`, or one at 1 or above. Not in a flat game, whose
+  pixels are its look, nor where a `frame_rate` chooses the scale.
 - **A frame that stood out is not what a frame takes.** A new picture is drawn cold: its shaders are
   made and its files read. So the first pictures are in no mean, and nor is one that took 1.75 times
   as long as the middle one and 4 ms longer (`harness/steady.zig`): it is told as a stutter ("The
@@ -1059,7 +1066,8 @@ in both folders).
 
 **A new part of the engine has to be told apart**, or the report gives its time to a neighbour or to nobody.
 Something drawn that is no `MeshRenderer` gets its owner in `gpu/frame_others.zig` (`ownersOf`), a pass over the
-whole picture its row in `harness/frame_report_words.zig` (`effects`), work inside another system's slice of the
+whole picture its row in `harness/frame_report_words.zig` (`effects`, and `window_passes` where it goes by the
+window's size whatever the scene's is), work inside another system's slice of the
 step a kind in `harness/parts.zig` with a `timing.begin` and `end` round it, work of the processor for each picture
 such a kind with `WorldRenderer.work`'s `begin` and `end`, a texture or a buffer that is kept its name in
 `gpu/held_memory.zig` (a test says so when it has none), and a kind of file that names other files
@@ -1198,7 +1206,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -1279,7 +1287,7 @@ frame on its way has query sets of its own, and on Metal they are resolved only 
 done: sent with the frame, the resolve ran while the last pass was still being drawn and read the
 frame before's end (measured on an M5). Metal also writes no time between two passes, so there the
 HUD's is its first pass's, and `not measured` in a frame where dvui began others. A host that never asks makes no query set. Passes with one name add up
-(`point_shadow` is six faces), and past 40 names the rest are `other`. Not timed yet:
+(`point_shadow` is six faces), and past 64 names the rest are `other`. Not timed yet:
 the standalone window, procedural meshing's compute and the copy to the swapchain
 (`gpu/passes_tests.zig`, `harness/gpu_timings_tests.zig`).
 

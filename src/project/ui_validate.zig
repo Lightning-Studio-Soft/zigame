@@ -216,11 +216,11 @@ fn checkGameflow(
         const widget = screen.getComponent(entity, components.Setting).?;
         const who = screen.getName(entity) orelse "a Setting";
         const kind = setting_mod.kindOf(widget.getSetting()) orelse {
-            try add(allocator, list, .err, path, "{s} changes \"{s}\", which is not volume.<bus> or fullscreen", .{ who, widget.getSetting() });
+            try add(allocator, list, .err, path, "{s} changes \"{s}\", which is not volume.<bus>, fullscreen, render_scale or frame_rate", .{ who, widget.getSetting() });
             continue;
         };
         switch (kind) {
-            .fullscreen => {},
+            .fullscreen, .render_scale, .frame_rate => {},
             .volume => |bus| if (!buses.knows(bus)) {
                 try add(allocator, list, .err, path, "{s} changes the volume of \"{s}\", a bus this project does not have (master, sfx, music, ui, voice, or one in project.json audio.buses)", .{ who, bus });
             },

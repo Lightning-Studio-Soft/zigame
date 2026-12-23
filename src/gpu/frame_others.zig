@@ -186,7 +186,7 @@ fn pixelsOf(walk: *const Walk, whose: Whose, drawn: *const Drawn) u64 {
 }
 
 fn wholePicture(walk: *const Walk) u64 {
-    return @trunc(walk.width * walk.height);
+    return @trunc(walk.width * walk.height * walk.fineness);
 }
 
 /// The units in view, each as large as it stands there.
@@ -206,7 +206,7 @@ fn crowdArea(walk: *const Walk, entity: Entity) f32 {
         const scale = metre / clip[3];
         area += @min(tall * scale, walk.height) * @min(wide * scale, walk.width);
     }
-    return area * @as(f32, @floatFromInt(settings.followers + 1));
+    return area * walk.fineness * @as(f32, @floatFromInt(settings.followers + 1));
 }
 
 /// Things without an entity are what grows on a ground, most of the time.

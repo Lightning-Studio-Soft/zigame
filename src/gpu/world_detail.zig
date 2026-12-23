@@ -28,6 +28,9 @@ pub const Detail = struct {
     choices: detail_choice.Choices = .{},
     /// This frame's camera; null draws every mesh in full.
     view: ?detail_choice.View = null,
+    /// How many pixels tall the picture is seen, for a choice made apart from
+    /// `view` (a `Terrain` on a height map).
+    height: u32 = 0,
 };
 
 /// One or two meshes to draw in a primitive's place.
@@ -79,6 +82,7 @@ pub fn setAssetUse(self: *WorldRenderer, use: Use) void {
 
 pub fn beginDetail(self: *WorldRenderer, view_proj: math.Mat, eye: math.Vec, height: u32) void {
     self.detail.view = null;
+    self.detail.height = height;
     if (!self.detail.on or self.capturing or (self.readback and !self.views.needsLevels())) return;
     self.detail.choices.begin();
     self.detail.view = .of(.{ view_proj[0], view_proj[1], view_proj[2], view_proj[3] }, .{ eye[0], eye[1], eye[2] }, height);

@@ -376,6 +376,8 @@ test {
     _ = @import("gpu/fxaa_reference.zig");
     // TAA's camera jitter: pure maths over the camera interface.
     _ = @import("gpu/taa_jitter.zig");
+    // The render scale that holds a frame rate: numbers only.
+    _ = @import("gpu/scale_hold.zig");
     // Frustum culling's boxes and planes: pure, and only the world renderer
     // (not in this tier) calls it — docs/RENDERING.md -> "Culling".
     _ = @import("gpu/culling.zig");

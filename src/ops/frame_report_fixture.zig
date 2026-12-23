@@ -65,6 +65,9 @@ pub const Card = struct {
     /// What the first pictures it draws take longer, one each: their shaders
     /// are made, their textures are sent, and the card was asleep.
     cold_ns: []const u64 = &.{},
+    /// What the first picture takes less than the ones after it: it has no
+    /// frames before it to be rebuilt from.
+    no_past_ns: u64 = 0,
     /// Other programs on the processor: how long making each picture stands in
     /// line for it, and how many share it with the game's Lua (that takes so
     /// many times as long). What that was so far, but for the Lua.
@@ -89,6 +92,8 @@ pub const Card = struct {
     side: u32 = picture_side,
     drawn_px: u32 = 0,
     near: ?struct { from: u64, until: u64, px: u32 } = null,
+    /// How large it says it draws the scene.
+    scene: report.Scene = .{},
     /// The Material this entity last wore in a picture, when it wore one.
     watch: ?api.Entity = null,
     watched: ?components.MaterialComponent = null,
@@ -183,6 +188,7 @@ pub const Card = struct {
         main_ns *= slowed;
         if (self.others_ns.len != 0) main_ns += self.others_ns[self.pictures % self.others_ns.len];
         if (self.pictures <= self.cold_ns.len) main_ns += self.cold_ns[self.pictures - 1];
+        if (self.pictures == 1) main_ns -= self.no_past_ns;
         self.frame.add(.of("main"), main_ns, 0);
         total_ns += main_ns;
         for (0..self.small_passes) |index| {
@@ -233,7 +239,8 @@ pub const Card = struct {
     }
 
     /// Every model and every light by itself. The models fill the picture.
-    fn describeFrame(_: *anyopaque, arena: std.mem.Allocator, session: *Session, width: u32, height: u32) anyerror!report.Picture {
+    fn describeFrame(ctx: *anyopaque, arena: std.mem.Allocator, session: *Session, width: u32, height: u32) anyerror!report.Picture {
+        const self: *Card = @ptrCast(@alignCast(ctx));
         const world = &session.world;
         const models = world.entitiesWith(components.MeshRenderer);
         const drawn = try arena.alloc(report.Drawn, models.len);
@@ -261,7 +268,7 @@ pub const Card = struct {
             .ms = 0,
             .range = 10,
         };
-        return .{ .drawn = drawn, .lights = lights, .casting_triangles = 12 * models.len };
+        return .{ .scene = self.scene, .drawn = drawn, .lights = lights, .casting_triangles = 12 * models.len };
     }
 
     /// Each picture a Material wears, once.

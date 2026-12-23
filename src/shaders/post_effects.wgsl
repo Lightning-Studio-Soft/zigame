@@ -38,8 +38,8 @@ struct EffectsUniforms {
     // .x shutter (motion blur), .y TAA's current-frame weight, .zw the frame's
     // jitter in uv.
     motion: vec4<f32>,
-    // .x 1 when the TAA history is valid, .y 1 when object velocity is bound,
-    // .z the frame index.
+    // .x 1 when the TAA history is valid, .y 1 when motion vectors are bound,
+    // .z the frame index, .w 1 when the layers' change is bound.
     flags: vec4<f32>,
     // Edge lines: .x strength, .y thickness (pixels), .z the relative depth
     // step that is an edge, .w the normal cosine under which neighbours are one.
@@ -52,6 +52,9 @@ struct EffectsUniforms {
     sun: vec4<f32>,
     // .rgb the sun's colour x intensity, .w 1 when it is in front of the camera.
     sun_color: vec4<f32>,
+    // .xy the depth's pixels in one of the picture's (motion blur alone reads
+    // the depth and the motion under a larger picture).
+    under: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> fx: EffectsUniforms;
@@ -60,6 +63,8 @@ struct EffectsUniforms {
 @group(0) @binding(3) var fx_aux: texture_2d<f32>;
 @group(0) @binding(4) var fx_exact: texture_2d<f32>;
 @group(0) @binding(5) var fx_sampler: sampler;
+// Where a layer without a surface changed, in .g (`layer_change.wgsl`).
+@group(0) @binding(6) var fx_layers: texture_2d<f32>;
 
 fn fx_pixel(position: vec4<f32>) -> vec2<i32> {
     return vec2<i32>(position.xy);
@@ -300,18 +305,52 @@ fn fs_dof_apply(in: FxVsOut) -> @location(0) vec4<f32> {
 
 // ─── Motion ────────────────────────────────────────────────────────────────
 
+// This pipeline is for a project with a `rendering.resolution` block
+// (docs/RENDERING.md -> "Render scale"): its motion vectors are `velocity.wgsl`'s,
+// its picture may be larger than its depth, and TAA hears of the layers that
+// changed. Off, these passes are 1.0's to the last bit, and an older game's
+// picture with them. A constant, because the same sums beside a branch that is
+// never taken were rounded another way on some pixels.
+override FOLLOWS_ALL: bool = false;
+
+// What the motion vectors hold where nothing moved by itself is further than
+// any motion goes (`no_own_motion` in gpu/velocity_pass.zig).
+const OWN_MOTION_BELOW: f32 = 8.0;
+
+/// The depth's pixel under one of the picture's.
+fn fx_under(pixel: vec2<i32>) -> vec2<i32> {
+    if (!FOLLOWS_ALL) {
+        return pixel;
+    }
+    return vec2<i32>((vec2<f32>(pixel) + 0.5) * fx.under.xy);
+}
+
+/// Distance in front of the camera of what is under `pixel`.
+fn fx_distance_under(pixel: vec2<i32>) -> f32 {
+    if (!FOLLOWS_ALL) {
+        return fx_linear_depth(pixel);
+    }
+    let clip = vec4<f32>(0.0, 0.0, textureLoad(fx_depth, fx_under(pixel), 0), 1.0);
+    let view = fx.inv_proj * clip;
+    return -view.z / view.w;
+}
+
 /// How far (in uv) the surface at `pixel` moved on screen since the last
-/// frame: the velocity pass's motion vector where a mesh wrote one, else the
-/// camera's own motion, from this pixel's depth reprojected into the last
-/// frame's clip space (the sky, sprites, particles, translucent surfaces).
+/// frame: its motion vector where it moved by itself, else the camera's own
+/// motion, from this pixel's depth reprojected into the last frame's clip
+/// space.
 fn fx_motion(pixel: vec2<i32>) -> vec2<f32> {
+    let under = fx_under(pixel);
     if (fx.flags.y > 0.5) {
-        let stored = textureLoad(fx_exact, pixel, 0);
-        if (stored.a > 0.5) {
+        let stored = textureLoad(fx_exact, under, 0);
+        let moved_itself = stored.x < OWN_MOTION_BELOW;
+        // 1.0's say in .a where a mesh wrote.
+        let wrote = stored.a > 0.5;
+        if (select(wrote, moved_itself, FOLLOWS_ALL)) {
             return stored.xy;
         }
     }
-    let depth = textureLoad(fx_depth, pixel, 0);
+    let depth = textureLoad(fx_depth, under, 0);
     let uv = (vec2<f32>(pixel) + 0.5) * fx.texel.xy;
     let clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     let previous = fx.reproject * clip;
@@ -403,7 +442,7 @@ fn fs_motion_blur(in: FxVsOut) -> @location(0) vec4<f32> {
     }
     let taps = clamp(ceil(dominant_length), 4.0, MOTION_TAPS);
     let center_speed = length(center_streak);
-    let center_depth = fx_linear_depth(pixel);
+    let center_depth = fx_distance_under(pixel);
     // This pixel counts for as much against few taps as against all of them.
     var weight = taps / MOTION_TAPS / max(center_speed, 0.5);
     var total = center.rgb * weight;
@@ -414,7 +453,7 @@ fn fs_motion_blur(in: FxVsOut) -> @location(0) vec4<f32> {
         let distance = length(offset);
         let tap = fx_clamp_pixel(pixel + vec2<i32>(round(offset)));
         let tap_speed = length(fx_motion_pixels(tap));
-        let tap_depth = fx_linear_depth(tap);
+        let tap_depth = fx_distance_under(tap);
         let tap_in_front = fx_behind(center_depth, tap_depth);
         let tap_behind = fx_behind(tap_depth, center_depth);
         let alpha = tap_in_front * fx_cone(distance, tap_speed) + tap_behind * fx_cone(distance, center_speed) + fx_cylinder(distance, tap_speed) * fx_cylinder(distance, center_speed) * 2.0;
@@ -442,8 +481,9 @@ fn taa_expand(color: vec3<f32>) -> vec3<f32> {
 /// nearest-depth pixel of the 3x3, so an edge moves with the object in front),
 /// clamped to the colour range of this frame's 3x3 neighbourhood (what the
 /// history holds that this frame cannot — a ghost — is cut off), blended with
-/// this frame by `fx.motion.y`. No history, or a reprojection off screen:
-/// this frame as it is.
+/// this frame by `fx.motion.y`, or by as much as a layer without a surface (a
+/// spark, a sprite, glass) changed there. No history, or a reprojection off
+/// screen: this frame as it is.
 @fragment
 fn fs_taa(in: FxVsOut) -> @location(0) vec4<f32> {
     let pixel = fx_pixel(in.clip_position);
@@ -473,8 +513,27 @@ fn fs_taa(in: FxVsOut) -> @location(0) vec4<f32> {
     if (previous_uv.x < 0.0 || previous_uv.x > 1.0 || previous_uv.y < 0.0 || previous_uv.y > 1.0) {
         return current;
     }
+    if (FOLLOWS_ALL && fx.flags.y > 0.5) {
+        // A sprite shows another part of its picture (`as_kept` of `velocity.wgsl`).
+        if ((pack2x16float(textureLoad(fx_exact, fx_under(pixel), 0).xy) & 1u) == 1u) {
+            return current;
+        }
+    }
     let history = clamp(taa_compress(textureSampleLevel(fx_aux, fx_sampler, previous_uv, 0.0).rgb), low, high);
-    let blended = mix(history, taa_compress(current.rgb), fx.motion.y);
+    var share = fx.motion.y;
+    if (FOLLOWS_ALL && fx.flags.w > 0.5) {
+        share = max(share, min(textureSampleLevel(fx_layers, fx_sampler, uv, 0.0).g, 1.0));
+    }
+    if (FOLLOWS_ALL && fx.flags.y > 0.5 && textureLoad(fx_exact, fx_under(nearest), 0).x < OWN_MOTION_BELOW) {
+        // Behind the edge of what moves by itself the past is that of what was
+        // beside it before: a pale rim around a leg that crosses the ground's own
+        // shadow. A little of it is enough to smooth the edge. A sprite leaves no
+        // depth, and is in front of nothing here.
+        let apart = length((fx_motion(nearest) - fx_motion(pixel)) / fx.texel.xy);
+        let behind = step(fx_linear_depth(nearest), 0.98 * fx_linear_depth(pixel));
+        share = max(share, 0.7 * behind * smoothstep(0.25, 1.0, apart));
+    }
+    let blended = mix(history, taa_compress(current.rgb), share);
     return vec4<f32>(taa_expand(blended), current.a);
 }
 

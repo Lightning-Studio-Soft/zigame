@@ -4,9 +4,10 @@
 const std = @import("std");
 const headless = @import("headless.zig");
 const fixtures = @import("../assets/fixtures.zig");
-const png = @import("../image/png.zig");
 const report = @import("../harness/memory_report.zig");
-const Scene = @import("measured_scene_fixture.zig").Scene;
+const world_renderer = @import("world_renderer.zig");
+const measured_scene = @import("measured_scene_fixture.zig");
+const Scene = measured_scene.Scene;
 
 const testing = std.testing;
 const allocator = std.testing.allocator;
@@ -22,90 +23,98 @@ fn find(held: []const Held, kind: report.Kind, name: []const u8) !*const Held {
     return error.NoSuchRow;
 }
 
-fn checkered(side: u32) ![]u8 {
-    const pixels = try allocator.alloc(u8, @as(usize, side) * side * 4);
-    defer allocator.free(pixels);
-    for (0..side * side) |index| {
-        const light: u8 = if ((index % side / 8 + index / side / 8) % 2 == 0) 220 else 40;
-        pixels[index * 4 ..][0..4].* = .{ light, light, 255 - light, 255 };
-    }
-    return png.encodeRgbaOptions(allocator, side, side, pixels, .{ .filter = .none, .compression = .fastest });
-}
+/// How a game is drawn, and what is held for it.
+const Case = struct {
+    /// The project's settings from here on. Null: as they were.
+    rendering: ?[]const u8 = null,
+    /// Who is drawn for, in turn.
+    turns: []const enum { measured, window },
+    /// Whether its scene has half the picture's width and height.
+    half: bool = true,
+    /// Rows it has, and rows it has not.
+    has: []const []const u8,
+    has_not: []const []const u8 = &.{},
+};
+
+const rebuilt_rows = [_][]const u8{ "the scene at its own resolution", "the frames a picture is rebuilt from", "the picture at its full size", "where glass and particles changed the picture", "how fast each pixel moves", "where everything was a frame ago" };
+
+const cases = [_]Case{
+    .{ .turns = &.{.measured}, .half = false, .has = &.{"how fast each pixel moves"}, .has_not = &.{ rebuilt_rows[0], rebuilt_rows[1], rebuilt_rows[2], rebuilt_rows[3], "what the window goes on from" } },
+    .{ .rendering = "{\"resolution\":{\"scale\":0.5}}", .turns = &.{.measured}, .has = &rebuilt_rows },
+    // A run measured in the editor, between two of the pane's own frames.
+    .{ .turns = &.{ .window, .measured }, .has = &(rebuilt_rows ++ [_][]const u8{"what the window goes on from"}) },
+    .{ .turns = &.{.window}, .has = &rebuilt_rows, .has_not = &.{"what the window goes on from"} },
+    .{ .rendering = "{\"resolution\":{\"scale\":0.5,\"upscaler\":\"spatial\"}}", .turns = &.{.window}, .has = &.{ rebuilt_rows[0], rebuilt_rows[2], rebuilt_rows[4], rebuilt_rows[5] }, .has_not = &.{rebuilt_rows[1]} },
+    // Without the block again, and nothing as large as a picture is kept for it.
+    .{ .rendering = "{\"resolution\":null}", .turns = &.{.window}, .half = false, .has = &.{"how fast each pixel moves"}, .has_not = &.{ rebuilt_rows[0], rebuilt_rows[1], rebuilt_rows[2] } },
+};
 
 test "every texture and every buffer the renderer made is in the list, once" {
     const device = try headless.sharedDevice();
+    // What a window shows its frames on is not the renderer's.
+    var window: world_renderer.ColorTarget = try .create(device.device, width, height);
+    defer window.deinit();
     const before = headless.census(device.instance);
-    var scene = try Scene.init();
+    var scene: Scene = try .everything();
     defer scene.deinit();
-    const picture = try checkered(64);
-    defer allocator.free(picture);
-    try scene.write("assets/tile.png", picture);
-    const cube = try fixtures.cubeGlb(allocator);
-    defer allocator.free(cube);
-    try scene.write("assets/crate.glb", cube);
-    try scene.write("assets/warm.cube", "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
-
-    // One of everything that has a texture or a buffer of its own.
-    const parts = [_]struct { []const u8, []const u8 }{
-        .{ "Tiles", "{\"Transform\":{\"scale\":[9,1,9]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"},\"Material\":{\"base_color_texture\":\"assets/tile.png\",\"normal_texture\":\"assets/tile.png\",\"roughness\":0.1}}" },
-        .{ "Crate", "{\"Transform\":{\"position\":[1,1,0]},\"MeshRenderer\":{\"mesh\":\"assets/crate.glb\"}}" },
-        .{ "Window", "{\"Transform\":{\"position\":[0,1,1]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"white\"},\"Material\":{\"transmission\":1,\"thickness\":0.5}}" },
-        .{ "Badge", "{\"Transform\":{\"position\":[-1,1,0]},\"Sprite\":{\"texture\":\"assets/tile.png\"}}" },
-        .{ "Stain", "{\"Transform\":{},\"Decal\":{\"texture\":\"assets/tile.png\",\"size\":[2,2,2]}}" },
-        .{ "Smoke", "{\"Transform\":{\"position\":[0,1,0]},\"ParticleEmitter\":{\"rate\":60}}" },
-        .{ "Sparks", "{\"Transform\":{\"position\":[0,1,0]},\"ParticleEmitter\":{\"rate\":60,\"simulation\":\"gpu\"}}" },
-        .{ "Comet", "{\"Transform\":{\"position\":[0,1,0]},\"ParticleEmitter\":{\"rate\":60,\"render\":\"trail\"}}" },
-        .{ "Hills", "{\"Transform\":{\"position\":[0,-9,0]},\"Terrain\":{\"size\":32,\"resolution\":16}}" },
-        .{ "Lake", "{\"Transform\":{\"position\":[0,-1,0]},\"Water\":{\"resolution\":8}}" },
-        .{ "Flag", "{\"Transform\":{\"position\":[2,2,0]},\"Cloth\":{\"cols\":6,\"rows\":6}}" },
-        .{ "Moon", "{\"Transform\":{\"position\":[0,-60,-60]},\"Planet\":{\"radius\":30,\"max_height\":3,\"resolution\":8,\"detail\":2}}" },
-        .{ "Swarm", "{\"Transform\":{},\"Crowd\":{\"capacity\":64,\"spawn_at_start\":16,\"region_size\":32,\"cell_size\":2}}" },
-        .{ "Mirror", "{\"Transform\":{\"position\":[0,1,0]},\"ReflectionProbe\":{\"resolution\":32}}" },
-        .{ "Lamp", "{\"Transform\":{\"position\":[0,3,0]},\"Light\":{\"kind\":\"point\",\"cast_shadows\":true}}" },
-        .{ "Torch", "{\"Transform\":{\"position\":[1,3,0]},\"Light\":{\"kind\":\"spot\",\"cast_shadows\":true}}" },
-        .{ "Score", "{\"Label\":{\"text\":\"1,200\"}}" },
-        // Far behind all of that, something behind a wall, for a view's boxes.
-        .{ "Wall", "{\"Transform\":{\"position\":[0,-4,-30],\"scale\":[9,9,1]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Occluder\":{}}" },
-        .{ "Unseen", "{\"Transform\":{\"position\":[0,-4,-34]},\"MeshRenderer\":{\"mesh\":\"sphere\"}}" },
-    };
-    for (parts) |part| _ = scene.spawn(part[0], part[1]) catch |err| {
-        std.debug.print("{s} was not made: {s}\n", .{ part[0], @errorName(err) });
-        return err;
-    };
-    const camera = @import("../ui/bindings.zig").findByName(&scene.session.world, "Camera").?;
-    try scene.session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json = "{\"bloom\":0.5,\"ssao\":0.5,\"ssr\":0.5,\"depth_of_field\":0.5,\"motion_blur\":0.5,\"taa\":true,\"edges\":0.5,\"painterly\":0.5,\"god_rays\":0.5,\"fxaa\":true,\"lut\":\"assets/warm.cube\"}" });
-
-    try scene.session.ops().setPlayState(.playing);
     const renderer = scene.session.renderer.?;
     scene.renderer.world.views.shown = .hidden;
-    for (0..6) |_| {
+    for (0..3) |_| {
         try scene.session.ops().step(1);
         _ = try renderer.renderFrame(scene.session, width, height);
     }
-    try testing.expect(scene.renderer.world.views.made.?.box_buffer != null);
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
-    const after = headless.census(device.instance);
-    const textures = after.textures - before.textures;
-    const buffers = after.buffers - before.buffers;
-    if (textures != list.textures or buffers != list.buffers) {
-        std.debug.print(
-            "the renderer has {d} textures and {d} buffers, and the list has {d} and {d}: a part that keeps one is not named in gpu/held_memory.zig (`parts`, or `grounds` for what is made for an entity)\n",
-            .{ textures, buffers, list.textures, list.buffers },
-        );
-        for (list.held.items) |*held| std.debug.print("  {t} \"{s}\" {d} bytes\n", .{ held.kind, held.name, held.room.card });
-        return error.NotInTheList;
+    for (&cases, 0..) |*case, number| {
+        errdefer std.debug.print("in case {d}\n", .{number});
+        if (case.rendering) |settings| try scene.session.ops().setRenderingSettings(settings);
+        for (case.turns) |turn| for (0..3) |_| {
+            try scene.session.ops().step(1);
+            if (turn == .measured) {
+                _ = try renderer.renderFrame(scene.session, width, height);
+                continue;
+            }
+            const eye = world_renderer.gameCamera(&scene.session.world);
+            try scene.renderer.world.renderWithSettings(&scene.session.world, eye.camera(), &window, scene.session.elapsed, scene.session.project.manifest().rendering orelse .{});
+        };
+        try testing.expect(scene.renderer.world.views.made.?.box_buffer != null);
+        const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+        const after = headless.census(device.instance);
+        const textures = after.textures - before.textures;
+        const buffers = after.buffers - before.buffers;
+        if (textures != list.textures or buffers != list.buffers) {
+            std.debug.print(
+                "the renderer has {d} textures and {d} buffers, and the list has {d} and {d}: a part that keeps one is not named in gpu/held_memory.zig (`parts`, or `grounds` for what is made for an entity)\n",
+                .{ textures, buffers, list.textures, list.buffers },
+            );
+            for (list.held.items) |*held| std.debug.print("  {t} \"{s}\" {d} bytes\n", .{ held.kind, held.name, held.room.card });
+            return error.NotInTheList;
+        }
+        for ([_][]const u8{ "the ground of Hills", "the water of Lake", "the cloth of Flag", "the chunks of Moon", "the particles of Sparks", "the crowd of Swarm" }) |name| _ = try find(list.held.items, .models, name);
+        for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
+        _ = try find(list.held.items, .textures, "assets/warm.cube");
+        for (case.has) |name| _ = try find(list.held.items, .picture, name);
+        for (case.has_not) |name| for (list.held.items) |*held| {
+            errdefer std.debug.print("\"{s}\" has {d} bytes\n", .{ held.name, held.room.card });
+            try testing.expect(!std.mem.eql(u8, held.name, name));
+        };
+        if (!case.half) continue;
+        // A quarter of the pixels, in light and in depth, and one whole
+        // picture of light, whoever drew it last.
+        const scene_bytes = (try find(list.held.items, .picture, "the scene at its own resolution")).room.card;
+        try testing.expectEqual(width / 2 * height / 2 * (8 + 4), scene_bytes);
+        const whole_bytes = (try find(list.held.items, .picture, "the picture at its full size")).room.card;
+        try testing.expectEqual(width * height * 8, whole_bytes);
+        // The window's past is one row beside the measured picture's: two whole
+        // pictures so far, and more for every drawn pixel.
+        if (case.turns.len == 2) try testing.expect((try find(list.held.items, .picture, "what the window goes on from")).room.card > width * height * 8 * 2);
     }
-    for ([_][]const u8{ "the ground of Hills", "the water of Lake", "the cloth of Flag", "the chunks of Moon", "the particles of Sparks", "the crowd of Swarm" }) |name| _ = try find(list.held.items, .models, name);
-    for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
-    _ = try find(list.held.items, .textures, "assets/warm.cube");
 }
 
 test "a texture and a model are told by their file, with what the renderer counts for them" {
     var scene = try Scene.init();
     defer scene.deinit();
-    const large = try checkered(256);
+    const large = try measured_scene.checkered(256);
     defer allocator.free(large);
     try scene.write("assets/large.png", large);
     try scene.write("assets/large.png.import.json", "{\"mipmaps\": false, \"compress\": false}\n");

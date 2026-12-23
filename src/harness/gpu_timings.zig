@@ -13,7 +13,7 @@ const steady = @import("steady.zig");
 
 /// Passes a frame is split into, by name; a frame with more folds the rest
 /// into `other`.
-pub const max_passes = 40;
+pub const max_passes = 64;
 
 /// Entities a frame's passes are told apart by: the sun and every light that
 /// can have a shadow of its own, with room to spare.
@@ -141,6 +141,16 @@ pub const Frame = struct {
             return;
         }
         if (self.len == max_passes) self.passes[max_passes - 1].vertices += vertices;
+    }
+
+    /// How long the GPU worked on it, in milliseconds: its passes one after
+    /// another, or how long it was at any of them where they ran side by side.
+    /// Null when it gave no time for one of them.
+    pub fn workedMs(self: *const Frame) ?f32 {
+        const span = self.span_ns orelse return null;
+        var sum: u64 = 0;
+        for (self.passes[0..self.len]) |pass| sum += pass.ns;
+        return @floatCast(@as(f64, @floatFromInt(@min(sum, span))) / std.time.ns_per_ms);
     }
 
     /// The same pass again, under the entity behind it. One more entity than

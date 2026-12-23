@@ -275,6 +275,14 @@ pub const Window = struct {
         return self.content_scale;
     }
 
+    /// How many pictures a second the screen this window is on shows; 0 when
+    /// the system does not say.
+    pub fn refreshRate(self: *const Window) f32 {
+        const display = self.handle.getDisplayForWindow() catch return 0;
+        const mode = display.getCurrentMode() catch return 0;
+        return mode.refresh_rate orelse 0;
+    }
+
     pub fn getTime(_: *Window) f64 {
         const counter = sdl3.timer.getPerformanceCounter();
         const freq = sdl3.timer.getPerformanceFrequency();

@@ -18,6 +18,7 @@ const Vec = math.Vec;
 const InstanceData = gpu_types.InstanceData;
 const world_renderer = @import("world_renderer.zig");
 const world_instances = @import("world_instances.zig");
+const world_motion = @import("world_motion.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
 const meshTriangles = world_instances.meshTriangles;
 
@@ -69,6 +70,7 @@ pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         };
         if (self.isUnseen(bounds, identity, cloth_comp.cast_shadows and !material.isTranslucent() and !material.params.unlit)) {
             if (self.cloth_meshes.getPtr(entity)) |kept| kept.seen = self.frame_index;
+            self.motion.noteUnseen(self, .{ .shape = .cloth, .entity = entity });
             continue;
         }
 
@@ -88,6 +90,7 @@ pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec)
             slot.found_existing = false;
         }
         const target_alpha: f32 = if (use_interp) pres_alpha else 1.0;
+        const key = world_motion.ShapeKey{ .shape = .cloth, .entity = entity };
         if (!slot.found_existing) {
             const cpu = struct { vertices: []const mesh_mod.Vertex, indices: []const u32 }{
                 .vertices = upload_verts,
@@ -103,12 +106,17 @@ pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec)
                 .seen = self.frame_index,
             };
         } else if (slot.value_ptr.written_version != sim.version or slot.value_ptr.written_alpha != target_alpha) {
+            self.motion.rewrite(self, key, &slot.value_ptr.buffer.vertex_buffer, slot.value_ptr.buffer.vertex_count);
             const bytes = std.mem.sliceAsBytes(upload_verts);
             wgpu.wgpuQueueWriteBuffer(self.queue, slot.value_ptr.buffer.vertex_buffer, 0, bytes.ptr, bytes.len);
             slot.value_ptr.written_version = sim.version;
             slot.value_ptr.written_alpha = target_alpha;
         }
         slot.value_ptr.seen = self.frame_index;
+        // Its vertices are in the world: what they were on the last frame is all
+        // its motion.
+        slot.value_ptr.buffer.previous_vertex_buffer = self.motion.shapeBefore(self, key, slot.value_ptr.buffer.vertex_count);
+        self.noteShown(entity);
 
         const flags = InstanceData.Flags{ .receive_shadows = cloth_comp.receive_shadows };
         self.draw_scene_group = self.probeGroupFor(self.world_matrices.worldOf(entity));
@@ -141,9 +149,10 @@ pub fn pruneClothMeshes(self: *WorldRenderer) void {
     }
 }
 
-/// Release every cloth GPU buffer (renderer teardown).
-pub fn dropCloths(self: *WorldRenderer) void {
-    var iter = self.cloth_meshes.valueIterator();
+/// Release every cloth GPU buffer of a line of frames: the renderer's own, or a
+/// `frame_past.FramePast`.
+pub fn dropCloths(line: anytype) void {
+    var iter = line.cloth_meshes.valueIterator();
     while (iter.next()) |mesh| mesh.buffer.deinit();
-    self.cloth_meshes.clearRetainingCapacity();
+    line.cloth_meshes.clearRetainingCapacity();
 }

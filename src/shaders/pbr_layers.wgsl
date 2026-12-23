@@ -62,13 +62,13 @@ fn code_uv(in: VertexOut, code: u32) -> vec2<f32> {
 
 /// Map `code` of the numbers, white without one. In uniform control flow.
 fn number_map(in: VertexOut, code: u32) -> vec4<f32> {
-    let texel = textureSample(layer_numbers, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u));
+    let texel = textureSampleBias(layer_numbers, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u), scene.mip_bias);
     return select(vec4<f32>(1.0), texel, code != 0u);
 }
 
 /// Map `code` of the colours, white without one. In uniform control flow.
 fn color_map(in: VertexOut, code: u32) -> vec3<f32> {
-    let texel = textureSample(layer_colors, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u));
+    let texel = textureSampleBias(layer_colors, material_sampler, code_uv(in, code), i32((max(code, 1u) - 1u) >> 1u), scene.mip_bias);
     return select(vec3<f32>(1.0), texel.rgb, code != 0u);
 }
 

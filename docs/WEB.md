@@ -246,7 +246,7 @@ fails on any WGSL error.
 ### What the check does, and what it measured
 
 On a test machine (Chrome 154 headless, NVIDIA Lovelace adapter, not the fallback;
-preferred canvas format `bgra8unorm`), 37 checks, and one more since:
+preferred canvas format `bgra8unorm`), 37 checks, and since then the wall and the smaller scene:
 
 - **layout** — the generated files are current; the wasm32 layout tests pass (6/6).
 - **imports** — every implemented function's JS arity equals its wasm import's (all 228
@@ -271,14 +271,16 @@ preferred canvas format `bgra8unorm`), 37 checks, and one more since:
   Vulkan, that will not take RGBA), `surface_format.choose` puts the engine on its present
   pass (`gpu/surface_present.zig`, `present.wgsl` through Tint) and the BGRA canvas equals
   the offscreen frame channel for channel. A frame encodes and submits in ~0.2 ms (median
-  of 30, pipelines built).
+  of 30, pipelines built). Then the same scene at half the side (`rendering.resolution`): the
+  third frame in a row is the native screenshot too (mean 0.000, max 0), since a browser takes
+  nothing from the frames before.
 - **the wall** (the same program, `hidingCheck` in `page.js`) — 2,400 boxes behind a wall, drawn
   whole, then kept on the GPU with what the wall hides left out by it
   (docs/RENDERING.md → "What hides what"): 624 of the 1,911 instances in view are drawn, and no byte
   of the picture differs. Drawing with arguments the GPU wrote takes no feature a browser may lack:
   the first instance is always 0, and a draw's instances are bound where they begin.
 
-**On Linux and macOS too**: 38/38 on a Radeon 8060S (Chromium 154 headless on
+**On Linux and macOS too**: 38/38 with the wall on a Radeon 8060S (Chromium 154 headless on
 NixOS, adapter `amd rdna-3`) and, before the wall was one of them, 37/37 on an Apple M5
 (Chrome 155 headless, `apple metal-3`), the browser's frame equal to `zigame screenshot`
 (mean 0.000, max 0) on both. Chrome on Linux
@@ -290,9 +292,9 @@ the page offers the present-pass check `bgra8unorm` itself and that route is tes
 platform.
 
 Captures land in `.zig-cache/web-gpu-check/`: `native.png`, `web-render.png`,
-`render-diff.png` (|web − native| × 8), `web-surface.png`, `web-present.png`, `smoke-*.png`
-and `page.png` (the
-page as a person sees it, taken over the DevTools protocol).
+`render-diff.png` (|web − native| × 8), the same three of the smaller scene (`*-scaled.png`),
+`web-surface.png`, `web-present.png`, `smoke-*.png` and `page.png` (the page as a person sees it,
+taken over the DevTools protocol).
 
 ### Not implemented
 
@@ -346,6 +348,7 @@ compile exactly what they did before:
 | read-only project | `src/web/host.zig` -> `setSideFilesDefault(false)` | a shipped game never writes into its folder: no `.zigame/schema` export |
 | no files only the editor uses | `project/templates.zig`, `blender/scripts.zig`, `project/engine_docs.zig`, `web/page.zig` and the other lists `src/web/download_tests.zig` adds up | empty: the templates' models, the art pipeline's Python, the docs and the page itself are not in a player's download (4.5 MB less, 1.2 MB gzipped). A new file an op writes into a project joins that test |
 | no SDL | `src/web/` never imports it | the page owns the canvas, keys and pads; the renderer is the engine's `wgpu*` calls over the page's WebGPU (below) |
+| no picture rebuilt over time | `gpu/render_scale.zig` -> `rebuilt` | with `rendering.resolution` every frame is enlarged by itself (`spatial`), and no frame rate is held ([RENDERING.md](RENDERING.md) → "Render scale") |
 
 Everything else in the core tier compiles for WASI as it is — including the ops
 vtable's git and packaging paths, which fail at run time with an error if anything asked

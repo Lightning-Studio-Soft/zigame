@@ -176,10 +176,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // gamma encode at the end — the same "unlit" convention `pbr.wgsl` and
     // `particles.wgsl` already use, so a sprite composites correctly against
     // the already gamma-encoded pixels the opaque pass left behind.
-    let sampled = textureSample(sprite_texture, sprite_sampler, in.uv);
+    let sampled = textureSampleBias(sprite_texture, sprite_sampler, in.uv, scene.mip_bias);
     // Read in uniform control flow, before any branch (WGSL's rule; Tint
     // refuses the module otherwise), whether or not a light uses it.
-    let normal_texel = textureSample(sprite_normal, sprite_sampler, in.uv);
+    let normal_texel = textureSampleBias(sprite_normal, sprite_sampler, in.uv, scene.mip_bias);
     let rgba = apply_lights_2d(in, in.color * sampled, normal_texel);
     // Fog (docs/RENDERING.md → "Environment"): 0 without an Environment. A
     // sprite is not tone-mapped, so it fades toward the fog colour AS a lit
@@ -198,8 +198,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 /// `fs_main_hdr` for why.
 @fragment
 fn fs_main_hdr(in: VertexOut) -> @location(0) vec4<f32> {
-    let sampled = textureSample(sprite_texture, sprite_sampler, in.uv);
-    let normal_texel = textureSample(sprite_normal, sprite_sampler, in.uv);
+    let sampled = textureSampleBias(sprite_texture, sprite_sampler, in.uv, scene.mip_bias);
+    let normal_texel = textureSampleBias(sprite_normal, sprite_sampler, in.uv, scene.mip_bias);
     let rgba = apply_lights_2d(in, in.color * sampled, normal_texel);
     let fog = fog_factor(in.world_position);
     if (fog > 0.0) {

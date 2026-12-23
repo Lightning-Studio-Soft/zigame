@@ -102,8 +102,8 @@ pub const Hiding = struct {
     // ── This frame ──
     /// What the main pass draws through; null when nothing is hidden.
     view: ?occluder_choice.View = null,
-    /// What the motion vectors are drawn through where that is not the same:
-    /// without TAA's shift.
+    /// What 1.0's motion vectors are drawn through where that is not the same:
+    /// without TAA's shift. Those that follow everything use the main pass's own.
     steady: ?Mat = null,
     /// A crowd may be tested, and the kept draws may.
     crowds: bool = false,
@@ -136,8 +136,8 @@ pub const Hiding = struct {
 };
 
 /// Whether this frame hides anything, seen through `view_proj` (the main pass's
-/// own matrix) on `width` by `height` pixels, its motion vectors through
-/// `steady`.
+/// own matrix) on `width` by `height` pixels, the size of that pass's depth;
+/// `steady` is the camera without the frame's shift.
 pub fn beginHiding(self: *WorldRenderer, world: *const World, view_proj: Mat, steady: Mat, width: u32, height: u32) void {
     const hiding = &self.hiding;
     hiding.view = null;
@@ -160,7 +160,7 @@ pub fn beginHiding(self: *WorldRenderer, world: *const World, view_proj: Mat, st
     };
     if (!hiding.crowds and !hiding.draws) return;
     hiding.view = .{ .view_proj = view_proj, .width = @floatFromInt(width), .height = @floatFromInt(height) };
-    if (self.velocity_frame and !std.mem.eql(u8, std.mem.asBytes(&view_proj), std.mem.asBytes(&steady))) hiding.steady = steady;
+    if (self.drawsAllMotion() and !std.mem.eql(u8, std.mem.asBytes(&view_proj), std.mem.asBytes(&steady))) hiding.steady = steady;
 }
 
 /// Take in what the GPU has answered of the frames before; `wait` for it.
@@ -415,11 +415,10 @@ pub fn laidOut(self: *WorldRenderer, arrived: bool) void {
     if (self.height_scatter.growth.gather) |*gather| gather.sent(arrived);
 }
 
-/// The look the motion vectors have, into the depth they are drawn over after.
+/// The look 1.0's motion vectors have, into the depth they are drawn over after.
 pub fn lookBeside(self: *WorldRenderer) ?depth_pyramid.Beside {
     const steady = self.hiding.steady orelse return null;
-    if (self.velocity == null) self.velocity = .init(self.device, self.queue);
-    const velocity = &self.velocity.?;
+    const velocity = self.meshVelocity();
     velocity.ensureSize(self.pipeline.width, self.pipeline.height);
     return .{ .view_proj = steady, .depth_view = velocity.depth_view.?, .depth_generation = velocity.generation };
 }

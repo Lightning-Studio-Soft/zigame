@@ -412,8 +412,9 @@ pub const World = struct {
     /// keyed by entity remembers the revision of its last sync and drops what
     /// it holds for such an id before syncing: the free list hands a
     /// destroyed id straight back, so a body or a sound kept for the old
-    /// entity would otherwise pass to the new one. A world a snapshot
-    /// restored keeps the births of the ids it had.
+    /// entity would otherwise pass to the new one. A world put back from a
+    /// snapshot keeps the births of its entities, but for one whose id
+    /// another had since: that one is born then (`world_snapshot.zig`).
     pub fn bornAfter(self: *const World, entity: Entity, revision: u64) bool {
         return self.entity_table.birth(entity) > revision;
     }

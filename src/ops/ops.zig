@@ -470,6 +470,12 @@ pub const Session = struct {
     /// it for its one call and clears it, so `probe_pixels`, a golden and
     /// `bench` — which render the same way — never measure debug lines.
     render_debug_draw: api.DebugDraw = .{},
+    /// What the render IN PROGRESS is: a picture of this moment that stands
+    /// alone (a screenshot, `probe_pixels`, a golden), the next picture of a film,
+    /// which goes on from the one before it, or a photo, which is drawn with every
+    /// pixel whatever the project's render scale (docs/RENDERING.md → "Render
+    /// scale").
+    picture: enum { moment, film, photo } = .moment,
     /// **The view of what the picture costs that the editor's preview shows**
     /// (docs/RENDERING.md → "Views of what a picture costs"). For as long as
     /// somebody looks: no file has it, and closing the performance panel ends

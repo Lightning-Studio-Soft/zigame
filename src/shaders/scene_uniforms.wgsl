@@ -15,6 +15,13 @@ struct SceneUniforms {
     cluster_y: u32,
     cluster_z: u32,
     orthographic: u32, // 1 = the camera's depth is even, not a perspective's
+    // How many levels sharper a texture is read (docs/RENDERING.md -> "Render
+    // scale"): 0, or less when the scene is drawn smaller than it is shown.
+    mip_bias: f32,
+    // The same for a read with gradients of its own, which it multiplies: 1, or less.
+    gradient_scale: f32,
+    pad0: f32,
+    pad1: f32,
 };
 
 struct GpuLight {

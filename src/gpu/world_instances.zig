@@ -186,6 +186,7 @@ const Batch = struct {
 
 pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, camera_pos: Vec) !void {
     self.instances.clearRetainingCapacity();
+    self.moved_panes.clearRetainingCapacity();
     self.draws.clearRetainingCapacity();
     self.translucent.clearRetainingCapacity();
     self.opaque_pending.clearRetainingCapacity();
@@ -212,8 +213,9 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     if (self.kept.ready) {
         try self.collectKept(arena, world, &stores, camera_pos);
     } else for (world.entitiesWith(components.MeshRenderer)) |entity| try self.collectEntity(arena, world, &stores, entity, camera_pos);
-    // A morphed copy nobody drew this frame is released.
-    self.pruneMorphBuffers();
+    // A morphed copy nobody drew this frame is released. Not by a probe's capture:
+    // what it does not see, the frame after it may, coming from the copy's shape.
+    if (!self.capturing) self.pruneMorphBuffers();
     // Ground from noise and moving water (docs/RENDERING.md → "Terrain
     // and water"): meshes the renderer builds itself, drawn like any other.
     try self.collectTerrains(world, camera_pos);
@@ -455,6 +457,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                     // Its detail level is chosen all the same: it has none to
                     // fade from when it is seen again.
                     _ = try self.partsOf(entity, primitive_index, shared_buffer, if (detailed) box else null, placed, fade);
+                    if (morphs) self.motion.noteUnseen(self, .{ .shape = .morph, .entity = entity, .part = @intCast(primitive_index) });
                     continue;
                 }
             }
@@ -462,13 +465,15 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             // from this entity's own morphed copy; the rest from the
             // shared buffer, as they always did.
             var buffer: *const forward.MeshBuffer = shared_buffer;
-            if (morphs) if (try self.morphedBuffer(arena, entity, @intCast(primitive_index), primitive, shared_buffer, weights)) |morphed| {
-                buffer = morphed;
-            };
+            if (morphs) {
+                self.motion.same_mesh = world_skinning.hadSameMesh(self, world, entity);
+                if (try self.morphedBuffer(arena, entity, @intCast(primitive_index), primitive, shared_buffer, weights)) |morphed| buffer = morphed;
+            }
             const skinned_offset: ?u32 = if (animated) self.skinnedJointOffset(arena, ref.path, asset, primitive.skin.?, &plan.?, ik) else null;
             const skin_vertex_buffer = if (skinned_offset != null) buffer.skin_vertex_buffer else null;
             // It could not be posed after all: it stands as the file has it.
             if (animated and skinned_offset == null) bounds = self.withLine(animation.pose_reach.boxOf(&asset.model, primitive, box, null, null, weights), placed, line_width);
+            self.motion.notePose(self, entity, &asset.model, primitive.skin, skinned_offset);
             self.stylizeMaterial(&material, overrides, face, head_model, flash, skin_vertex_buffer != null);
             // A custom material's vertex colours ride the instance's
             // style lane (`custom_vs.wgsl`: 1 = the colour slot is real).
@@ -724,7 +729,8 @@ pub fn meshTriangles(mesh: forward.MeshBuffer) u64 {
 /// cull pass on the GPU, indirect draws — the CPU never walks them. Each
 /// unit is the crowd's primitive, `radius` wide, `unit_height` tall,
 /// standing on the row's y, facing its `hx/hz`, wearing `material`.
-/// Opaque, shadow-casting, no history in the motion vectors.
+/// Opaque, shadow-casting; the GPU keeps where each stood for the motion
+/// vectors (`gpu/crowd_motion.zig`).
 pub fn collectCrowds(self: *WorldRenderer, world: *const World) !void {
     const began = self.work.begin(world.entitiesWith(components.Crowd).len != 0);
     defer self.work.end(.drawn_crowds, began);
@@ -785,6 +791,7 @@ pub fn collectCrowds(self: *WorldRenderer, world: *const World) !void {
             .tall = @max(settings.unit_height, 0.01),
             .seed = settings.seed,
             .followers = settings.followers,
+            .crowd = handle.instance.serial,
             .closed = primitive != .plane,
             .impostor_distance = settings.impostor_distance,
             .vat = vat,
@@ -989,6 +996,14 @@ pub fn pushDrawWithin(
             return .culled;
         },
     }
+    // What reads them (`moved_panes.zig`) belongs to the vectors that follow
+    // everything: 1.0's have no list to pay for.
+    if (translucent and self.velocity_frame and self.follows_all) if (within orelse mesh_bounds) |box| {
+        const bends = skin_vertex_buffer != null;
+        if (bends or !std.mem.eql(u8, std.mem.asBytes(&model), std.mem.asBytes(&previous_model))) {
+            try self.moved_panes.append(self.allocator, .{ .box = box, .now = model, .before = previous_model, .bends = bends });
+        }
+    };
     var made = self.madeDraw(mesh, model, material, flags, cast_shadows);
     if (made.layers) |numbers| {
         if (visibility == .drawn and made.draw.seesThrough()) self.sees_through = true;
@@ -1010,6 +1025,8 @@ pub fn pushDrawWithin(
     command.instance_offset = index;
     command.skin_vertex_buffer = skin_vertex_buffer;
     command.joint_offset = joint_offset;
+    command.previous_vertex_buffer = mesh.previous_vertex_buffer;
+    command.previous_joint_offset = if (skin_vertex_buffer != null) self.motion.pose_before else null;
     command.shadow_only = visibility == .shadow_only;
     if (batched) {
         try self.opaque_pending.append(self.allocator, .{

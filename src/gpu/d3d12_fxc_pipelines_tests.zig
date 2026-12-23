@@ -25,6 +25,11 @@ const surface_layers = @import("../assets/surface_layers.zig");
 const post_effects = @import("post_effects.zig");
 const post_reflections = @import("post_reflections.zig");
 const velocity_pass = @import("velocity_pass.zig");
+const mesh_velocity = @import("mesh_velocity.zig");
+const small_particles = @import("small_particles.zig");
+const layer_change = @import("layer_change.zig");
+const upscaler = @import("upscaler.zig");
+const temporal_upscaler = @import("temporal_upscaler.zig");
 const window_corners = @import("window_corners.zig");
 const overlay_surface = @import("overlay_surface.zig");
 const surface_present = @import("surface_present.zig");
@@ -295,9 +300,12 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     checker.open();
     var effects = post_effects.PostEffects.init(gpu.device, gpu.queue);
     defer effects.deinit();
+    for ([_]bool{ false, true }) |follows_all| _ = effects.movingPasses(follows_all);
     var reflections = post_reflections.Reflections.init(gpu.device, gpu.queue);
     defer reflections.deinit();
-    var velocity = velocity_pass.VelocityPass.init(gpu.device, gpu.queue);
+    for ([_]bool{ false, true }) |small_things| _ = reflections.tracePipeline(small_things);
+    _ = reflections.settlingPipeline();
+    var velocity = velocity_pass.VelocityPass.init(std.testing.allocator, gpu.device, gpu.queue);
     defer velocity.deinit();
     var corners = window_corners.Corners.init(gpu.device, gpu.queue, surface_format.offscreen_format);
     defer corners.deinit();
@@ -337,6 +345,28 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     const pixels = try headless.renderToPixels(allocator, &renderer, gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
     allocator.free(pixels);
     checker.close("a frame with an outline, a crowd and GPU particles", .{});
+
+    // The motion vectors, whose pipelines a frame makes one by one as things
+    // move in new ways (the crowd's layout is the frame's above), and where
+    // what has no surface changed.
+    checker.open();
+    velocity.warmUp(renderer.pipeline.joint_bind_group_layout, renderer.crowd_draw.render_layout.?, renderer.pipeline.material_bind_group_layout);
+    var meshes = mesh_velocity.MeshVelocity.init(gpu.device, gpu.queue);
+    defer meshes.deinit();
+    var layers = layer_change.LayerChange.init(gpu.device, gpu.queue);
+    defer layers.deinit();
+    checker.close("the motion vectors and the layers' change", .{});
+
+    checker.open();
+    var scaler = upscaler.Upscaler.init(gpu.device, gpu.queue, surface_format.offscreen_format);
+    defer scaler.deinit();
+    scaler.warmUp();
+    var temporal = temporal_upscaler.TemporalUpscaler.init(gpu.device, gpu.queue, surface_format.offscreen_format);
+    defer temporal.deinit();
+    var small = small_particles.SmallParticles.init(gpu.device, gpu.queue);
+    defer small.deinit();
+    small.warmUp(&renderer.particle_pipeline);
+    checker.close("a scene of another size than the screen", .{});
 
     // What lays out the draws that are kept, and leaves out the hidden ones.
     checker.open();

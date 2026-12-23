@@ -5,6 +5,8 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const headless = @import("headless.zig");
+const fixtures = @import("../assets/fixtures.zig");
+const png = @import("../image/png.zig");
 
 const testing = std.testing;
 const allocator = std.testing.allocator;
@@ -41,6 +43,52 @@ pub const Scene = struct {
         return .{ .tmp = tmp, .root = root, .session = session, .renderer = renderer, .device = device };
     }
 
+    /// One of everything that has a texture, a buffer or a pass of its own, in
+    /// front of a camera with every effect on. Playing.
+    pub fn everything() !Scene {
+        var scene: Scene = try .init();
+        errdefer scene.deinit();
+        const picture = try checkered(64);
+        defer allocator.free(picture);
+        try scene.write("assets/tile.png", picture);
+        const cube = try fixtures.cubeGlb(allocator);
+        defer allocator.free(cube);
+        try scene.write("assets/crate.glb", cube);
+        try scene.write("assets/warm.cube", "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+
+        const parts = [_]struct { []const u8, []const u8 }{
+            .{ "Tiles", "{\"Transform\":{\"scale\":[9,1,9]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"},\"Material\":{\"base_color_texture\":\"assets/tile.png\",\"normal_texture\":\"assets/tile.png\",\"roughness\":0.1}}" },
+            .{ "Crate", "{\"Transform\":{\"position\":[1,1,0]},\"MeshRenderer\":{\"mesh\":\"assets/crate.glb\"}}" },
+            .{ "Window", "{\"Transform\":{\"position\":[0,1,1]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"white\"},\"Material\":{\"transmission\":1,\"thickness\":0.5}}" },
+            .{ "Badge", "{\"Transform\":{\"position\":[-1,1,0]},\"Sprite\":{\"texture\":\"assets/tile.png\"}}" },
+            .{ "Stain", "{\"Transform\":{},\"Decal\":{\"texture\":\"assets/tile.png\",\"size\":[2,2,2]}}" },
+            .{ "Smoke", "{\"Transform\":{\"position\":[0,1,0]},\"ParticleEmitter\":{\"rate\":60}}" },
+            .{ "Sparks", "{\"Transform\":{\"position\":[0,1,0]},\"ParticleEmitter\":{\"rate\":60,\"simulation\":\"gpu\"}}" },
+            .{ "Comet", "{\"Transform\":{\"position\":[0,1,0]},\"ParticleEmitter\":{\"rate\":60,\"render\":\"trail\"}}" },
+            .{ "Hills", "{\"Transform\":{\"position\":[0,-9,0]},\"Terrain\":{\"size\":32,\"resolution\":16}}" },
+            .{ "Lake", "{\"Transform\":{\"position\":[0,-1,0]},\"Water\":{\"resolution\":8}}" },
+            .{ "Flag", "{\"Transform\":{\"position\":[2,2,0]},\"Cloth\":{\"cols\":6,\"rows\":6}}" },
+            .{ "Moon", "{\"Transform\":{\"position\":[0,-60,-60]},\"Planet\":{\"radius\":30,\"max_height\":3,\"resolution\":8,\"detail\":2}}" },
+            .{ "Swarm", "{\"Transform\":{},\"Crowd\":{\"capacity\":64,\"spawn_at_start\":16,\"region_size\":32,\"cell_size\":2}}" },
+            .{ "Mirror", "{\"Transform\":{\"position\":[0,1,0]},\"ReflectionProbe\":{\"resolution\":32}}" },
+            .{ "Lamp", "{\"Transform\":{\"position\":[0,3,0]},\"Light\":{\"kind\":\"point\",\"cast_shadows\":true}}" },
+            .{ "Torch", "{\"Transform\":{\"position\":[1,3,0]},\"Light\":{\"kind\":\"spot\",\"cast_shadows\":true}}" },
+            .{ "Score", "{\"Label\":{\"text\":\"1,200\"}}" },
+            // Far behind all of that, something behind a wall, for a view's boxes.
+            .{ "Wall", "{\"Transform\":{\"position\":[0,-4,-30],\"scale\":[9,9,1]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Occluder\":{}}" },
+            .{ "Unseen", "{\"Transform\":{\"position\":[0,-4,-34]},\"MeshRenderer\":{\"mesh\":\"sphere\"}}" },
+        };
+        for (parts) |part| _ = scene.spawn(part[0], part[1]) catch |err| {
+            std.debug.print("{s} was not made: {s}\n", .{ part[0], @errorName(err) });
+            return err;
+        };
+        const camera = @import("../ui/bindings.zig").findByName(&scene.session.world, "Camera").?;
+        try scene.session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json = "{\"bloom\":0.5,\"ssao\":0.5,\"ssr\":0.5,\"depth_of_field\":0.5,\"motion_blur\":0.5,\"taa\":true,\"edges\":0.5,\"painterly\":0.5,\"god_rays\":0.5,\"fxaa\":true,\"lut\":\"assets/warm.cube\"}" });
+
+        try scene.session.ops().setPlayState(.playing);
+        return scene;
+    }
+
     pub fn deinit(self: *Scene) void {
         self.session.deinit();
         self.renderer.deinit();
@@ -60,3 +108,14 @@ pub const Scene = struct {
         return self.session.ops().spawn(.{ .name = name, .components_json = components_json });
     }
 };
+
+/// A picture of squares, as a file.
+pub fn checkered(side: u32) ![]u8 {
+    const pixels = try allocator.alloc(u8, @as(usize, side) * side * 4);
+    defer allocator.free(pixels);
+    for (0..side * side) |index| {
+        const light: u8 = if ((index % side / 8 + index / side / 8) % 2 == 0) 220 else 40;
+        pixels[index * 4 ..][0..4].* = .{ light, light, 255 - light, 255 };
+    }
+    return png.encodeRgbaOptions(allocator, side, side, pixels, .{ .filter = .none, .compression = .fastest });
+}

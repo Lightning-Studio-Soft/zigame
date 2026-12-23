@@ -1,7 +1,8 @@
 //! Temporal anti-aliasing on a device (docs/RENDERING.md → "Screen-space
 //! effects" → "TAA"): a white panel with a slightly slanted edge creeping
 //! right by a tenth of a pixel a frame, forty frames through one renderer,
-//! with and without `PostProcess.taa`. Without anti-aliasing every pixel the
+//! with and without `PostProcess.taa`, and rebuilt over time ("Render scale").
+//! Without anti-aliasing every pixel the
 //! edge crosses jumps from dark to light in one frame — a crawling staircase;
 //! with TAA the jittered frames accumulate into partial coverage that moves
 //! smoothly. Measured as flicker energy: the sum over frames and over the
@@ -14,6 +15,7 @@ const Entity = @import("../ecs/world.zig").Entity;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 
 const allocator = std.testing.allocator;
 
@@ -55,12 +57,13 @@ const Measure = struct {
     mean: f64,
 };
 
-fn measure(taa: bool) !Measure {
+fn measure(taa: bool, settings: rendering_settings.Settings) !Measure {
     const device = try headless.sharedDevice();
     var scene = try panelWorld(taa);
     defer scene.world.deinit();
     var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer renderer.deinit();
+    renderer.film = true;
     const view = camera();
     var previous: ?[]u8 = null;
     defer if (previous) |pixels| allocator.free(pixels);
@@ -73,7 +76,7 @@ fn measure(taa: bool) !Measure {
     for (0..40) |frame| {
         const x = @as(f32, @floatFromInt(frame)) * 0.1 * metres_per_pixel;
         scene.world.getComponentMut(scene.panel, Transform).?.position = math.vec3(x, 0, 0);
-        const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &scene.world, view.camera(), width, height, 0, null);
+        const pixels = try headless.renderToPixelsWithSettings(allocator, &renderer, device.instance, &scene.world, view.camera(), width, height, @as(f32, @floatFromInt(frame)) / 60.0, null, settings);
         if (previous) |before| {
             if (frame >= 16) {
                 for (20..height - 20) |row| {
@@ -102,12 +105,22 @@ fn measure(taa: bool) !Measure {
 }
 
 test "TAA turns a crawling edge's per-pixel jumps into a smooth creep" {
-    const without = try measure(false);
-    const with = try measure(true);
+    const without = try measure(false, .{});
+    const with = try measure(true, .{});
     std.debug.print("taa: edge flicker energy {d:.2} -> {d:.2}; band mean {d:.3} -> {d:.3}\n", .{ without.flicker, with.flicker, without.mean, with.mean });
     // Something really crawled without it.
     try std.testing.expect(without.flicker > 5);
     try std.testing.expect(with.flicker < without.flicker * 0.4);
     // And the picture is the same picture: the band holds as much panel.
     try std.testing.expectApproxEqAbs(without.mean, with.mean, 0.03);
+}
+
+test "a picture rebuilt over time lets a crawling edge creep, drawn at half the side too" {
+    const without = try measure(false, .{});
+    for ([_]f32{ 1, 0.5 }, [_]f64{ 0.25, 0.35 }) |scale, most| {
+        const rebuilt = try measure(false, .{ .resolution = .{ .scale = scale } });
+        std.debug.print("rebuilt at {d}: edge flicker energy {d:.2} -> {d:.2}; band mean {d:.3} -> {d:.3}\n", .{ scale, without.flicker, rebuilt.flicker, without.mean, rebuilt.mean });
+        try std.testing.expect(rebuilt.flicker < without.flicker * most);
+        try std.testing.expectApproxEqAbs(without.mean, rebuilt.mean, 0.03);
+    }
 }

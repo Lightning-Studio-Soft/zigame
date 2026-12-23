@@ -17,6 +17,7 @@ const World = @import("../ecs/world.zig").World;
 const animation = @import("../animation/animation.zig");
 const log = @import("../util/log.zig").scoped(.render);
 
+const world_motion = @import("world_motion.zig");
 const culling = @import("culling.zig");
 const pose_bounds = @import("../assets/pose_bounds.zig");
 const world_renderer = @import("world_renderer.zig");
@@ -31,6 +32,9 @@ pub const JointUpload = struct {
     /// Byte offset of this draw's `constants.JOINT_DRAW_STRIDE_BYTES` slot.
     offset: u32,
     joints: []const math.Mat,
+    /// What pose it is (`PoseCacheKey.digest`): two frames with the same one
+    /// are drawn in the same pose (`gpu/world_motion.zig`).
+    digest: u64,
 };
 
 /// What one evaluated skin pose is: which model, which of its skins, and
@@ -121,9 +125,15 @@ pub const MorphBuffer = struct {
     buffer: wgpu.WGPUBuffer,
     /// Vertices the buffer holds.
     capacity: u32,
+    /// What its vertices were last moved by, and whose they are.
+    weights: animation.morph.Weights,
+    source: *const gltf.Primitive,
     view: forward.MeshBuffer,
     /// The frame it was last written; older ones are released.
     frame: u64,
+    /// The frame it was made on (`Motion.frame`), when its entity had this mesh on
+    /// the one before, at rest then; 0 when it may have had another.
+    from_rest: u64 = 0,
 };
 
 /// `bounds` (a mesh's own, placed by `model`) with the line an `Outline` of
@@ -199,7 +209,7 @@ pub fn skinnedJointOffset(
     // before this draw (see `joint_uploads`). `render` sizes the buffer
     // once and flushes the whole batch.
     const offset: u32 = self.joint_draw_count * @as(u32, @intCast(constants.JOINT_DRAW_STRIDE_BYTES));
-    self.joint_uploads.append(self.allocator, .{ .offset = offset, .joints = joints }) catch {
+    self.joint_uploads.append(self.allocator, .{ .offset = offset, .joints = joints, .digest = digest }) catch {
         log.warn("out of memory staging a skinned pose; drawing at rest pose", .{});
         return null;
     };
@@ -289,15 +299,30 @@ pub fn morphedBuffer(
         slot.value_ptr.* = .{
             .buffer = wgpu.wgpuDeviceCreateBuffer(self.device, &desc),
             .capacity = count,
+            .weights = weights,
+            .source = primitive,
             .view = undefined,
             .frame = 0,
+            .from_rest = if (self.motion.same_mesh) self.motion.frame else 0,
         };
     }
+    // The motion vectors need the shape the last frame drew.
+    const key = world_motion.ShapeKey{ .shape = .morph, .entity = entity, .part = primitive_index };
+    const capacity = slot.value_ptr.capacity;
+    // Another model's shape is not where this one comes from.
+    const same = slot.value_ptr.source == primitive;
+    if (same and !std.mem.eql(f32, &slot.value_ptr.weights, &weights)) self.motion.rewrite(self, key, &slot.value_ptr.buffer, capacity);
+    slot.value_ptr.weights = weights;
+    slot.value_ptr.source = primitive;
     const vertices = try arena.alloc(mesh_mod.Vertex, count);
     animation.morph.apply(primitive.mesh.vertices, primitive.morph.?, weights, vertices);
     const bytes = std.mem.sliceAsBytes(vertices);
     wgpu.wgpuQueueWriteBuffer(self.queue, slot.value_ptr.buffer, 0, bytes.ptr, bytes.len);
     slot.value_ptr.frame = self.frame_index;
+    const before: ?wgpu.WGPUBuffer = if (slot.value_ptr.from_rest == self.motion.frame)
+        // Its first morphed frame comes from its rest shape, if that was seen.
+        (if (self.motion.sawShape(self, key)) shared.vertex_buffer else null)
+    else if (same) self.motion.shapeBefore(self, key, capacity) else null;
     slot.value_ptr.view = .{
         .vertex_buffer = slot.value_ptr.buffer,
         .vertex_count = count,
@@ -307,8 +332,19 @@ pub fn morphedBuffer(
         .levels = shared.levels,
         .level_count = shared.level_count,
         .uv_pair_buffer = shared.uv_pair_buffer,
+        .previous_vertex_buffer = before,
     };
     return &slot.value_ptr.view;
+}
+
+/// Whether `entity` had the mesh it has now on the last frame that kept its
+/// motion, from the same file: one just given another never had its shapes. No,
+/// too, for one whose `Lod` picks its mesh by distance: nobody knows which it was.
+pub fn hadSameMesh(self: *const WorldRenderer, world: *const World, entity: Entity) bool {
+    if (self.previous_assets != self.assets.generation) return false;
+    if (world.getComponent(entity, components.Lod) != null) return false;
+    return !world.changesSince(components.MeshRenderer, self.previous_revision).has(entity) and
+        !world.changesSince(components.Lod, self.previous_revision).has(entity);
 }
 
 /// Release every morphed copy not written this frame (its entity is gone,
@@ -332,8 +368,10 @@ pub fn pruneMorphBuffers(self: *WorldRenderer) void {
     }
 }
 
-pub fn dropMorphBuffers(self: *WorldRenderer) void {
-    var entries = self.morph_buffers.valueIterator();
+/// Release every morphed copy of a line of frames: the renderer's own, or a
+/// `frame_past.FramePast`.
+pub fn dropMorphBuffers(line: anytype) void {
+    var entries = line.morph_buffers.valueIterator();
     while (entries.next()) |entry| wgpu.wgpuBufferRelease(entry.buffer);
-    self.morph_buffers.clearRetainingCapacity();
+    line.morph_buffers.clearRetainingCapacity();
 }

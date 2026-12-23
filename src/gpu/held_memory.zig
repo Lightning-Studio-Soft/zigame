@@ -18,7 +18,9 @@ const frame_report = @import("../harness/frame_report.zig");
 const report = @import("../harness/memory_report.zig");
 const forward = @import("forward_pipeline.zig");
 const kept_gather = @import("kept_gather.zig");
+const screen_pass = @import("screen_pass.zig");
 const HudOverlay = @import("hud_dvui.zig").HudOverlay;
+const PostEffects = @import("post_effects.zig").PostEffects;
 const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
 
 const Allocator = std.mem.Allocator;
@@ -121,6 +123,7 @@ fn textureBytes(texture: *wgpu.struct_WGPUTextureImpl) u64 {
 fn blockOf(format: wgpu.WGPUTextureFormat) struct { side: u32, bytes: u32 } {
     return switch (format) {
         wgpu.WGPUTextureFormat_R8Unorm => .{ .side = 1, .bytes = 1 },
+        wgpu.WGPUTextureFormat_R16Float => .{ .side = 1, .bytes = 2 },
         wgpu.WGPUTextureFormat_RGBA16Float => .{ .side = 1, .bytes = 8 },
         wgpu.WGPUTextureFormat_RGBA32Float => .{ .side = 1, .bytes = 16 },
         wgpu.WGPUTextureFormat_BC7RGBAUnorm, wgpu.WGPUTextureFormat_BC7RGBAUnormSrgb, wgpu.WGPUTextureFormat_BC5RGUnorm => .{ .side = 4, .bytes = 16 },
@@ -255,11 +258,15 @@ fn grounds(list: *List, renderer: *WorldRenderer, world: *const World) Error!voi
     var chunks = renderer.chunk_buffers.iterator();
     while (chunks.next()) |entry| try made.add(entry.key_ptr.entity, &entry.value_ptr.buffer);
     try made.finish("the chunks", "the `detail` or the `resolution` of its Planet");
-    var waters = renderer.water_meshes.iterator();
-    while (waters.next()) |entry| try made.add(entry.key_ptr.*, &entry.value_ptr.buffer);
+    inline for (.{ renderer, &renderer.past_aside }) |line| {
+        var waters = line.water_meshes.iterator();
+        while (waters.next()) |entry| try made.add(entry.key_ptr.*, &entry.value_ptr.buffer);
+    }
     try made.finish("the water", "the `resolution` of its Water");
-    var cloths = renderer.cloth_meshes.iterator();
-    while (cloths.next()) |entry| try made.add(entry.key_ptr.*, &entry.value_ptr.buffer);
+    inline for (.{ renderer, &renderer.past_aside }) |line| {
+        var cloths = line.cloth_meshes.iterator();
+        while (cloths.next()) |entry| try made.add(entry.key_ptr.*, &entry.value_ptr.buffer);
+    }
     try made.finish("the cloth", "the `cols` and `rows` of its Cloth");
     var emitters = renderer.gpu_particles.states.iterator();
     while (emitters.next()) |entry| try made.add(entry.key_ptr.*, .{ entry.value_ptr.particles, entry.value_ptr.params });
@@ -268,6 +275,7 @@ fn grounds(list: *List, renderer: *WorldRenderer, world: *const World) Error!voi
     while (crowds.next()) |entry| {
         const state = entry.value_ptr.*;
         try made.add(entry.key_ptr.*, .{ state.rows, state.placed, state.params, state.lists, state.args, state.readbacks[0].buffer, state.readbacks[1].buffer });
+        for (&state.motion) |*slot| if (slot.*) |*places| try made.add(entry.key_ptr.*, .{ places.history, places.before });
         if (state.atlas) |*atlas| try made.add(entry.key_ptr.*, .{ atlas.texture, atlas.albedo_texture, atlas.glow_texture });
     }
     try made.finish("the crowd", "the `capacity` of its Crowd");
@@ -280,15 +288,20 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     const post = &renderer.post;
     try list.useTexture("the sun's shadows", pipeline.csm_texture);
     try list.use("the lamps' shadows", .{ pipeline.point_shadow_texture, pipeline.spot_shadow_texture });
-    try list.use("the picture before its effects", .{ post.hdr, post.ldr, pipeline.depth_texture });
+    const screen: ?screen_pass.Surface = if (renderer.upscaler) |*made| made.screen else null;
+    if (renderer.frame_size.resized()) try list.use("the scene at its own resolution", .{ post.hdr, pipeline.depth_texture, screen });
+    // What was not counted above.
+    try list.use("the picture before its effects", .{ post.hdr, post.ldr, pipeline.depth_texture, screen });
     try effects(list, renderer);
     try sky(list, renderer);
     try crowdParts(list, renderer);
     try list.use("the built-in shapes", &renderer.meshes);
-    try list.use("where each thing stands", .{ renderer.instance_buffer, renderer.previous_buffer, renderer.sprite_instance_buffer, renderer.particle_instance_buffer, renderer.strip_buffer, renderer.decal_pipeline.instance_buffer });
-    var morphs = renderer.morph_buffers.valueIterator();
+    try list.use("where each thing stands", .{ renderer.instance_buffer, renderer.sprite_instance_buffer, renderer.particle_instance_buffer, renderer.strip_buffer, renderer.decal_pipeline.instance_buffer });
     var bodies: u64 = try list.bytesOf(pipeline.joint_buffer);
-    while (morphs.next()) |morph| bodies += try list.bytesOf(morph.buffer);
+    inline for (.{ renderer, &renderer.past_aside }) |line| {
+        var morphs = line.morph_buffers.valueIterator();
+        while (morphs.next()) |morph| bodies += try list.bytesOf(morph.buffer);
+    }
     try list.usedBy("poses and faces", bodies);
     if (renderer.frame_clock.timers) |timers| {
         var bytes = try list.bytesOf(timers.resolve);
@@ -298,18 +311,82 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     try small(list, renderer);
 }
 
+/// What one line of frames is made with and measured from, by its use
+/// (`frame_past.zig`). `rebuilt` to `before` are what a `rendering.resolution`
+/// keeps (docs/RENDERING.md → "Render scale").
+const Line = struct {
+    rebuilt: u64 = 0,
+    changes: u64 = 0,
+    motion: u64 = 0,
+    before: u64 = 0,
+    effects: u64 = 0,
+    effect_numbers: u64 = 0,
+    reflections: u64 = 0,
+    reflection_numbers: u64 = 0,
+
+    /// `line` is a `FramePast`, or the renderer for the line it draws.
+    fn of(list: *List, line: anytype) Error!Line {
+        var self: Line = .{};
+        if (line.temporal) |*made| {
+            self.rebuilt = try list.bytesOf(made.follow);
+            for (&made.pasts) |*past| self.rebuilt += try list.bytesOf(.{ past.picture, past.kept, past.unrest });
+            self.effect_numbers += try list.bytesOf(.{ made.none, made.uniforms });
+        }
+        if (line.layer_change) |*made| self.changes = try list.bytesOf(.{ &made.lumas.values, &made.layers, made.placeholder, made.uniforms });
+        if (line.velocity) |*made| {
+            self.motion = try list.bytesOf(.{ made.texture, made.uniform_buffer });
+            self.before = try list.bytesOf(.{ made.moved_buffer, made.sprites.before, made.crowd_motion.frame_buffer });
+        }
+        if (line.motion.joints_before) |*joints| self.before += try list.bytesOf(joints.buffer);
+        var shapes = line.motion.shapes.valueIterator();
+        while (shapes.next()) |shape| self.before += try list.bytesOf(shape.buffer);
+        for ([_]*?PostEffects{ &line.effects, &line.shown_effects }) |slot| if (slot.*) |*made| {
+            self.effects += try list.bytesOf(.{ &made.scratch, &made.paint, made.distances, made.ao, &made.half, &made.streaks, &made.history });
+            self.effect_numbers += try list.bytesOf(.{ made.uniform_buffer, made.placeholder });
+        };
+        if (line.reflections) |*made| {
+            if (made.sized) |*sized| self.reflections = try list.bytesOf(.{ &sized.surface, sized.nearest, sized.picture });
+            for (&made.rays) |*slot| if (slot.*) |*rays| {
+                self.reflections += try list.bytesOf(.{ rays.trace, rays.reach, rays.held });
+            };
+            self.reflection_numbers = try list.bytesOf(.{ made.uniform_buffer, made.placeholder });
+            if (made.settling) |*settling| self.reflection_numbers += try list.bytesOf(settling.uniforms);
+        }
+        return self;
+    }
+
+    fn total(self: *const Line) u64 {
+        var sum: u64 = 0;
+        inline for (@typeInfo(Line).@"struct".field_names) |name| sum += @field(self, name);
+        return sum;
+    }
+};
+
 fn effects(list: *List, renderer: *WorldRenderer) Error!void {
-    const post = &renderer.post;
-    try list.use("glow", &post.bloom_mips);
-    if (renderer.effects) |*made| {
-        try list.use("screen effects", .{ &made.scratch, &made.paint, made.distances, made.ao, &made.half, &made.streaks, &made.history });
-        try list.use("the numbers of the effects", .{ made.uniform_buffer, made.placeholder });
+    var line: Line = try .of(list, renderer);
+    // What only one line has: 1.0's own motion pass.
+    if (renderer.mesh_velocity) |*made| {
+        line.motion += try list.bytesOf(.{ made.velocity_texture, made.depth_texture, made.uniform_buffer });
+        line.before += try list.bytesOf(made.previous);
     }
-    if (renderer.velocity) |*made| try list.use("how fast each pixel moves", .{ made.uniform_buffer, made.velocity_texture, made.depth_texture });
-    if (renderer.reflections) |*made| {
-        if (made.sized) |*sized| try list.use("reflections on wet and shiny things", .{ &sized.surface, sized.nearest, sized.trace, sized.reach, sized.picture });
-        try list.use("the numbers of the reflections", .{ made.uniform_buffer, made.placeholder });
+    try list.usedBy("the frames a picture is rebuilt from", line.rebuilt);
+    // The finished picture is every line's.
+    if (renderer.upscaler) |*made| {
+        try list.use("the picture at its full size", made.whole);
+        line.effect_numbers += try list.bytesOf(made.uniforms);
     }
+    try list.usedBy("where glass and particles changed the picture", line.changes);
+    try list.usedBy("how fast each pixel moves", line.motion);
+    try list.usedBy("where everything was a frame ago", line.before);
+    try list.use("glow", &renderer.post.bloom_mips);
+    try list.usedBy("screen effects", line.effects);
+    try list.usedBy("the numbers of the effects", line.effect_numbers);
+    try list.usedBy("reflections on wet and shiny things", line.reflections);
+    try list.usedBy("the numbers of the reflections", line.reflection_numbers);
+    // After a picture somebody asked for, the window's own frames wait beside
+    // it; when the window goes on, a few numbers are left of the picture's.
+    const other: Line = try .of(list, &renderer.past_aside);
+    try list.usedBy(if (renderer.past_of_readbacks) "what the window goes on from" else "what the last picture asked for left", other.total());
     if (renderer.pipeline.layered.made) |*made| try list.use("what is behind glass", .{ made.behind, made.screen });
     if (renderer.views.made) |*made| {
         if (made.sized) |*sized| try list.use("the view of what a picture costs", .{ sized.numbers, sized.depth });
@@ -375,6 +452,7 @@ fn small(list: *List, renderer: *WorldRenderer) Error!void {
     if (crowd.dummy_atlas) |*atlas| bytes += try list.bytesOf(.{ atlas.texture, atlas.albedo_texture, atlas.glow_texture });
     if (pipeline.layered.made) |*made| bytes += try list.bytesOf(.{ made.blank.colors, made.blank.numbers, made.blank_behind, made.params });
     if (pipeline.ground.made) |*made| bytes += try list.bytesOf(.{ made.blank_colors, made.blank_normals, made.blank_masks });
+    if (renderer.small_particles) |*made| bytes += try list.bytesOf(made.uniforms);
     try list.usedBy("lights, materials and settings", bytes);
 }
 

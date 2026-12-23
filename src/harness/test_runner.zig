@@ -1356,7 +1356,8 @@ fn luaLevel(lua: *Lua) i32 {
 
 /// `t.progress()` — the `get_progress` document as a table: `levels` (each
 /// `{ number, name, scene, unlocked, completed, best_time, best_score }`),
-/// `current`, `level_time`, `volume` (bus -> share) and `fullscreen`. A play
+/// `current`, `level_time`, `volume` (bus -> share), `fullscreen`,
+/// `render_scale` and `frame_rate`. A play
 /// test plays from no progress, and what it earns is never written.
 fn luaProgress(lua: *Lua) i32 {
     const runner = FileRunner.fromState(lua);

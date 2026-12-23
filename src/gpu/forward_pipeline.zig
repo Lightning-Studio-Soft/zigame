@@ -94,7 +94,8 @@ pub const DrawCommand = struct {
     instance_offset: u32,
     instance_count: u32,
     /// Where each instance was drawn last, at the same index, for a draw whose
-    /// instances are not in the frame's own buffer (`gpu/kept_gather.zig`).
+    /// instances are not in the frame's own buffer (`gpu/kept_gather.zig`): 1.0's
+    /// motion vectors draw every one of them (`gpu/mesh_velocity.zig`).
     previous_buffer: ?wgpu.WGPUBuffer = null,
     /// The roughness of the least rough of its lit instances, infinite with
     /// none, where only the GPU has them; null: read them (`isGlossy`).
@@ -157,6 +158,12 @@ pub const DrawCommand = struct {
     /// matrices were written at (a multiple of `constants.JOINT_DRAW_STRIDE_BYTES`).
     /// Ignored when `skin_vertex_buffer` is null.
     joint_offset: u32 = 0,
+    /// For the motion vectors (docs/RENDERING.md → "Motion vectors"): the mesh's
+    /// vertices as the last frame drew them, when its shape changed since.
+    previous_vertex_buffer: ?wgpu.WGPUBuffer = null,
+    /// And where its joints were in the last frame's joint buffer, when its
+    /// pose changed since.
+    previous_joint_offset: ?u32 = null,
     /// Out of the camera's view but able to throw a shadow into it
     /// (docs/RENDERING.md → "Culling"): the shadow passes draw it, the main
     /// pass skips it.
@@ -227,12 +234,34 @@ pub const IndirectDraw = struct {
     shadow: ?wgpu.WGPURenderPipeline = null,
     shadow_groups: [indirect_shadow_lists]wgpu.WGPUBindGroup = @splat(null),
     shadow_offsets: [indirect_shadow_lists]u64 = @splat(0),
+    /// What the velocity pass draws it with, on frames that have one.
+    motion: ?IndirectMotion = null,
     /// For a view of what the picture costs (`gpu/frame_views.zig`): which of
     /// the crowd's vertex stages it is, whether the crowd has a coarser one,
     /// and how many copies each shadow list had when they were last counted.
     stage: enum { mesh, vat, vat_lod, card } = .mesh,
     has_further: bool = false,
     shadow_copies: [indirect_shadow_lists]u32 = @splat(0),
+};
+
+/// A GPU-driven draw in the motion vectors (`gpu/velocity_pass.zig`): what its
+/// vertex stage does, and the group with every instance's place on the last
+/// frame (`gpu/crowd_motion.zig`).
+pub const IndirectMotion = struct {
+    shape: enum { mesh, animated, animated_lod, card },
+    places: wgpu.WGPUBindGroup,
+};
+
+/// A joint buffer, the group that binds it, and how many draws fit in it.
+pub const JointStore = struct {
+    buffer: wgpu.WGPUBuffer,
+    group: wgpu.WGPUBindGroup,
+    capacity: u32,
+
+    pub fn release(self: *JointStore) void {
+        wgpu.wgpuBindGroupRelease(self.group);
+        wgpu.wgpuBufferRelease(self.buffer);
+    }
 };
 
 /// The pipelines a custom material compiled to (docs/RENDERING.md → "Custom
@@ -290,6 +319,9 @@ pub const MeshBuffer = struct {
     /// (`uploadOutlineNormalsTo`, `gpu/outline_normals.zig`), for a mesh a
     /// `MeshRenderer` can name; the outline pass skips a mesh without them.
     outline_normal_buffer: ?wgpu.WGPUBuffer = null,
+    /// The vertices as the last frame drew them, of a mesh rewritten since (a
+    /// morph, water, cloth); not owned (`gpu/world_motion.zig`).
+    previous_vertex_buffer: ?wgpu.WGPUBuffer = null,
     /// Its detail levels, finest first: `levels[0..level_count]`.
     levels: [most_levels]MeshLevel = undefined,
     level_count: u8 = 0,
@@ -1158,6 +1190,22 @@ pub const ForwardPipeline = struct {
         self.joint_buffer = createBuffer(self.device, "joints_storage", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, @as(u64, new_capacity) * JOINT_DRAW_STRIDE_BYTES);
         self.joint_bind_group = createJointBindGroup(self.device, self.joint_bind_group_layout, self.joint_buffer);
         self.joint_buffer_capacity = new_capacity;
+    }
+
+    /// Hand over the joints this frame drew with, for the next frame's motion
+    /// vectors to read (`gpu/world_motion.zig`), and take `spare` in their
+    /// place: the ones handed over before, or null for a new buffer. Only
+    /// between frames: the poses in the buffer go with it.
+    pub fn swapJoints(self: *ForwardPipeline, spare: ?JointStore) JointStore {
+        const drawn = JointStore{ .buffer = self.joint_buffer, .group = self.joint_bind_group, .capacity = self.joint_buffer_capacity };
+        const next = spare orelse blk: {
+            const buffer = createBuffer(self.device, "joints_storage", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, @as(u64, drawn.capacity) * JOINT_DRAW_STRIDE_BYTES);
+            break :blk JointStore{ .buffer = buffer, .group = createJointBindGroup(self.device, self.joint_bind_group_layout, buffer), .capacity = drawn.capacity };
+        };
+        self.joint_buffer = next.buffer;
+        self.joint_bind_group = next.group;
+        self.joint_buffer_capacity = next.capacity;
+        return drawn;
     }
 
     /// Write one skinned draw's joint matrices (row-major `math.Mat`,

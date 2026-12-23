@@ -44,7 +44,8 @@ pub const Input = struct {
     /// and how many the buffer has room for.
     fresh: wgpu.WGPUBuffer,
     fresh_capacity: u32,
-    /// On a frame with motion vectors: where each of `fresh` was drawn last.
+    /// On a frame with 1.0's motion vectors, which draw every instance: where each
+    /// of `fresh` was drawn last.
     fresh_before: ?wgpu.WGPUBuffer = null,
     /// Test every pick first, and gather the seen of each run before the others.
     hide: ?kept_hide.Input = null,
@@ -85,8 +86,8 @@ pub const Gather = struct {
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
     scatter: compute.ComputePipeline,
-    /// By whether the picks were tested, and whether there are motion vectors;
-    /// each made the first frame that needs it.
+    /// By whether the picks were tested, and whether each takes where it was drawn
+    /// last along; each made the first frame that needs it.
     gathers: [2][2]?compute.ComputePipeline = @splat(@splat(null)),
     hider: ?kept_hide.Hider = null,
     /// Every row's instance.
@@ -136,7 +137,7 @@ pub const Gather = struct {
 
     pub const Target = struct {
         instances: wgpu.WGPUBuffer,
-        /// Where each was drawn last, on a frame with motion vectors.
+        /// Where each was drawn last, when they take that along.
         before: ?wgpu.WGPUBuffer,
     };
 

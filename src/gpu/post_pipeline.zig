@@ -31,6 +31,7 @@ const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const gpu_types = @import("gpu_types.zig");
+const FrameSize = @import("render_scale.zig").FrameSize;
 
 const BlurUniforms = gpu_types.BlurUniforms;
 const PostUniforms = gpu_types.PostUniforms;
@@ -156,6 +157,12 @@ pub const Params = struct {
     /// Whether any pass of `gpu/post_effects.zig` runs this frame.
     pub fn wantsEffects(self: Params) bool {
         return self.ssao > 0 or self.depth_of_field > 0 or self.motion_blur > 0 or self.taa or self.edges > 0 or self.painterly > 0 or self.god_rays > 0;
+    }
+
+    /// Whether an effect blends the last frames into this one, and has to be
+    /// told where they are of something else (`gpu/layer_change.zig`).
+    pub fn keepsHistory(self: Params) bool {
+        return self.taa;
     }
 
     /// Whether this frame needs per-pixel motion (`gpu/velocity_pass.zig`).
@@ -317,6 +324,7 @@ pub const PostPipeline = struct {
     identity_lut: LutTexture,
 
     // Resized to match the final target; null until the first `ensureSize`.
+    // `hdr` alone may be another size (`ensureSizes`).
     width: u32 = 0,
     height: u32 = 0,
     hdr: ?Surface = null,
@@ -418,12 +426,32 @@ pub const PostPipeline = struct {
     /// Bumps `generation` exactly on the frames it rebuilds, which is the only
     /// honest way to observe that from outside (see the field).
     pub fn ensureSize(self: *PostPipeline, width: u32, height: u32) void {
-        if (self.hdr != null and self.width == width and self.height == height) return;
+        self.ensureSizes(.native(width, height));
+    }
+
+    /// `ensureSize` for a scene drawn at another size than it is shown at
+    /// (docs/RENDERING.md → "Render scale"): the HDR intermediate at the first,
+    /// bloom and the rest at the second. Another drawn size alone keeps the
+    /// bloom chain, so a scale that follows the frame rate costs one texture.
+    pub fn ensureSizes(self: *PostPipeline, size: FrameSize) void {
+        const width = size.shown_width;
+        const height = size.shown_height;
+        const same_target = self.hdr != null and self.width == width and self.height == height;
+        if (same_target and self.hdr.?.width == size.width and self.hdr.?.height == size.height) return;
+        self.generation +%= 1;
+        if (same_target) {
+            wgpu.wgpuBindGroupRelease(self.threshold_bg.?);
+            wgpu.wgpuBindGroupRelease(self.composite_bg.?);
+            self.hdr.?.deinit();
+            self.hdr = Surface.create(self.device, size.width, size.height, hdr_format, "post_hdr");
+            self.threshold_bg = self.createBlurBindGroup(self.hdr.?.view);
+            self.composite_bg = self.createCompositeBindGroup(self.hdr.?.view, self.bloom_mips[0].?.view, self.identity_lut.view);
+            return;
+        }
         self.releaseSizedResources();
         self.width = width;
         self.height = height;
-        self.generation +%= 1;
-        self.hdr = Surface.create(self.device, width, height, hdr_format, "post_hdr");
+        self.hdr = Surface.create(self.device, size.width, size.height, hdr_format, "post_hdr");
         var mip_width = @max(width / 2, 1);
         var mip_height = @max(height / 2, 1);
         for (0..bloom_mip_count) |i| {
@@ -522,12 +550,13 @@ pub const PostPipeline = struct {
 
     /// `render`, with bloom and the composite reading `source` instead of the
     /// HDR intermediate — the output of the screen-space effects
-    /// (`gpu/post_effects.zig`), same size and format — and grading through
+    /// (`gpu/post_effects.zig`) or of the upscaler, `width` by `height` and of
+    /// the same format — and grading through
     /// `lut` when the frame has one (docs/RENDERING.md → "Stylized post"). For
     /// any other view than `hdrView()`, or with a LUT, the bind groups that
     /// read them are made for this frame and released after the submit.
     pub fn renderFrom(self: *PostPipeline, target_view: wgpu.WGPUTextureView, params: Params, width: u32, height: u32, source: wgpu.WGPUTextureView, lut: ?*const LutTexture) void {
-        self.ensureSize(width, height);
+        if (self.hdr == null or self.width != width or self.height != height) self.ensureSize(width, height);
         const own_source = source == self.hdr.?.view;
         const threshold_bg = if (own_source) self.threshold_bg.? else self.createBlurBindGroup(source);
         defer if (!own_source) wgpu.wgpuBindGroupRelease(threshold_bg);
@@ -648,11 +677,11 @@ pub const PostPipeline = struct {
     /// the file comment on why this must be a single call before any pass in
     /// the chain is recorded).
     fn uploadBlurUniforms(self: *PostPipeline, threshold: f32) void {
-        const hdr = self.hdr.?;
+        const picture = [2]f32{ 1.0 / @as(f32, @floatFromInt(self.width)), 1.0 / @as(f32, @floatFromInt(self.height)) };
         const mips = [bloom_mip_count]Surface{ self.bloom_mips[0].?, self.bloom_mips[1].?, self.bloom_mips[2].?, self.bloom_mips[3].? };
         var scratch: [blur_slot_count * blur_slot_stride]u8 = @splat(0);
         const slots = [blur_slot_count]BlurUniforms{
-            .{ .params = .{ hdr.texelSize()[0], hdr.texelSize()[1], threshold, 0 } },
+            .{ .params = .{ picture[0], picture[1], threshold, 0 } },
             .{ .params = .{ mips[0].texelSize()[0], mips[0].texelSize()[1], 0, 0 } },
             .{ .params = .{ mips[1].texelSize()[0], mips[1].texelSize()[1], 0, 0 } },
             .{ .params = .{ mips[2].texelSize()[0], mips[2].texelSize()[1], 0, 0 } },
@@ -947,4 +976,7 @@ test {
     _ = @import("motion_blur_render_tests.zig");
     _ = @import("taa_render_tests.zig");
     _ = @import("taa_jitter.zig");
+    _ = @import("render_scale.zig");
+    _ = @import("render_scale_render_tests.zig");
+    _ = @import("render_scale_frame_render_tests.zig");
 }

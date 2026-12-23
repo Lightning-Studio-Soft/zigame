@@ -14,6 +14,7 @@ const planet = @import("../procgen/planet.zig");
 const math = @import("../math/vec.zig");
 const Cloths = @import("../cloth/cloth.zig").Cloths;
 const Crowds = @import("../crowd/crowd.zig").Crowds;
+const Settings = @import("../project/rendering_settings.zig").Settings;
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/world.zig").Entity;
 const Transform = @import("../math/transform.zig").Transform;
@@ -56,6 +57,7 @@ const Rig = struct {
     device: *headless.HeadlessDevice,
     arena: std.heap.ArenaAllocator,
     camera: world_renderer.EntityCamera,
+    settings: Settings = .{},
 
     fn init(eye: [3]f32, target: [3]f32) !Rig {
         const device = try headless.sharedDevice();
@@ -103,7 +105,7 @@ const Rig = struct {
     fn draw(self: *Rig) !void {
         self.renderer.work = .{ .clock = self.looked.clock() };
         defer self.renderer.work.clock = null;
-        allocator.free(try headless.renderToPixels(allocator, &self.renderer, self.device.instance, &self.world, self.camera.camera(), width, height, 0, null));
+        allocator.free(try headless.renderToPixelsWithSettings(allocator, &self.renderer, self.device.instance, &self.world, self.camera.camera(), width, height, 0, null, self.settings));
     }
 
     fn look(self: *Rig) !report.Picture {
@@ -248,6 +250,12 @@ test "a crowd is a row with its name, its units' triangles and what they take of
     try testing.expect(units.pixels > barrel.pixels * 5 and units.pixels <= whole);
     _ = share(&picture, 10);
     try testing.expect(units.ms > barrel.ms * 5);
+
+    // A scene drawn at half the size has a quarter of the pixels in it.
+    rig.settings = .{ .resolution = .{ .scale = 0.5, .upscaler = .spatial } };
+    const smaller = try rig.look();
+    const fewer = try find(&smaller, "Swarm");
+    try testing.expectApproxEqRel(0.25, @as(f64, @floatFromInt(fewer.pixels)) / @as(f64, @floatFromInt(units.pixels)), 0.1);
 }
 
 test "what grows on a ground is a row, though none of it is an entity" {

@@ -94,6 +94,7 @@ const particles = @import("../particles/particles.zig");
 const crowd_mod = @import("../crowd/crowd.zig");
 const crowd_draw_mod = @import("crowd_draw.zig");
 const particle_pipeline_mod = @import("particle_pipeline.zig");
+const small_particles_mod = @import("small_particles.zig");
 const gpu_particles_mod = @import("gpu_particles.zig");
 const sprite_pipeline_mod = @import("sprite_pipeline.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
@@ -101,8 +102,17 @@ const layered_pipeline = @import("layered_pipeline.zig");
 const passes = @import("passes.zig");
 const picture_work = @import("../harness/picture_work.zig");
 const post_effects_mod = @import("post_effects.zig");
+const layer_change_mod = @import("layer_change.zig");
+const moved_panes_mod = @import("moved_panes.zig");
+const upscaler_mod = @import("upscaler.zig");
+const temporal_upscaler_mod = @import("temporal_upscaler.zig");
+const FrameRate = @import("frame_rate.zig").FrameRate;
+const frame_past = @import("frame_past.zig");
+const FrameSize = @import("render_scale.zig").FrameSize;
 const post_reflections_mod = @import("post_reflections.zig");
 const world_reflections = @import("world_reflections.zig");
+const mesh_velocity_mod = @import("mesh_velocity.zig");
+const sprite_motion_mod = @import("sprite_motion.zig");
 const velocity_pass_mod = @import("velocity_pass.zig");
 const taa_jitter = @import("taa_jitter.zig");
 const overlay_pipeline_mod = @import("overlay_pipeline.zig");
@@ -146,6 +156,7 @@ const world_hiding = @import("world_hiding.zig");
 const world_kept = @import("world_kept.zig");
 const world_particles = @import("world_particles.zig");
 const world_sprites = @import("world_sprites.zig");
+const world_motion = @import("world_motion.zig");
 const world_skinning = @import("world_skinning.zig");
 
 /// Format of the offscreen colour targets.
@@ -538,35 +549,82 @@ pub const WorldRenderer = struct {
     /// Times every pass of a frame a host asked it to (docs/TESTING.md → "GPU
     /// time, pass by pass").
     frame_clock: passes.FrameClock = .{},
+    /// Draws a window's frames as large as the GPU has time for, in a project
+    /// or for a player that asks for a frame rate (docs/RENDERING.md → "Holding
+    /// a frame rate"). The host turns it on; it is the renderer's own state,
+    /// not the project's.
+    frame_rate: FrameRate = .{},
     /// What the processor makes for a picture beside its models, for the host
     /// that gives it a clock (docs/TESTING.md → "Why is it slow?").
     work: picture_work.PictureWork = .{},
     /// Motion vectors (docs/RENDERING.md → "Screen-space effects" → "Motion
     /// vectors"): made the first frame motion blur (or TAA) asks for them.
     velocity: ?velocity_pass_mod.VelocityPass = null,
+    /// The same as 1.0 drew them, for a project without a
+    /// `rendering.resolution` block.
+    mesh_velocity: ?mesh_velocity_mod.MeshVelocity = null,
+    /// Where a layer without a surface (a spark, a sprite, glass) changed, for
+    /// whatever keeps a history; made the first frame that has one.
+    layer_change: ?layer_change_mod.LayerChange = null,
+    /// This frame's see-through meshes that are not where they were on the last,
+    /// on one that follows everything.
+    moved_panes: std.ArrayList(moved_panes_mod.Pane) = .empty,
+    /// What draws small particles onto the whole picture (docs/RENDERING.md →
+    /// "Small particles"). Null until a frame drawn smaller has particles.
+    small_particles: ?small_particles_mod.SmallParticles = null,
+    /// Makes the scene's picture the size of the screen; made the first frame
+    /// drawn at another (docs/RENDERING.md → "Render scale").
+    upscaler: ?upscaler_mod.Upscaler = null,
+    /// Rebuilds it from this frame and the ones before; made the first frame
+    /// that asks for it (docs/RENDERING.md → "Render scale" → "Over time").
+    temporal: ?temporal_upscaler_mod.TemporalUpscaler = null,
+    /// `effects` at the screen's size, for motion blur over a rebuilt picture.
+    shown_effects: ?post_effects_mod.PostEffects = null,
+    /// The past of the other line of frames, the window's or the readbacks',
+    /// and which this one is (`frame_past.zig`).
+    past_aside: frame_past.FramePast = .{},
+    past_of_readbacks: bool = false,
     /// Whether this frame records each instance's previous model matrix and
     /// draws motion vectors (`PostParams.wantsVelocity`).
     velocity_frame: bool = false,
+    /// Whether they follow everything that moves (`velocity_pass.zig`), as in a
+    /// project with a `rendering.resolution` block, or are 1.0's (`mesh_velocity.zig`).
+    follows_all: bool = false,
     /// One previous model matrix per entry of `instances`, in step with it,
     /// on velocity frames only.
     instance_previous: std.ArrayList(velocity_pass_mod.PreviousModel) = .empty,
     /// One per entry of `opaque_pending`, by its `order`.
     pending_previous: std.ArrayList(velocity_pass_mod.PreviousModel) = .empty,
-    /// `instance_previous` on the GPU: the velocity pass's third vertex buffer.
-    previous_buffer: ?wgpu.WGPUBuffer = null,
-    previous_capacity: u32 = 0,
-    /// Every entity's world matrix as the last velocity frame drew it, and
-    /// which ids it covered; valid only for the very next frame of the same
-    /// world (`previous_frame`, `previous_world`).
+    /// The poses, shapes and particles the last velocity frame drew.
+    motion: world_motion.Motion = .{},
+    /// Every entity's world matrix as the last velocity frame had it, and which
+    /// ids there were; valid only for the very next frame of the same world
+    /// (`previous_frame`, `previous_world`, and its `write_revision` then).
     previous_matrices: std.ArrayList(Mat) = .empty,
     previous_covered: std.ArrayList(bool) = .empty,
+    /// Which of them it drew, on one that follows everything (`shown`).
+    previous_shown: std.ArrayList(bool) = .empty,
     /// The `WorldMatrices.revision` they are of: the next frame copies only
     /// what moved after it.
     previous_moves: u64 = 0,
     previous_frame: u64 = 0,
     previous_world: u64 = 0,
-    /// The camera the last velocity frame was seen through (unjittered).
+    previous_revision: u64 = 0,
+    /// `assets.generation` then: a file that landed since is drawn otherwise.
+    previous_assets: u32 = 0,
+    /// The size of the screen it was drawn for. On one of another shape every
+    /// point was elsewhere, though nothing moved: the vectors that follow
+    /// everything start over there, 1.0's do not.
+    previous_screen: [2]u32 = @splat(0),
+    /// Which ids this frame draws (`noteShown`); empty on one that keeps nothing.
+    shown: std.ArrayList(bool) = .empty,
+    /// The camera the last velocity frame was seen through (unjittered), and
+    /// the same standing at the origin, for the sky.
     previous_view_proj: Mat = math.identity(),
+    previous_sky_proj: Mat = math.identity(),
+    previous_eye: math.Vec = math.vec3_zero,
+    /// Which sprites moved by themselves since that frame, and from where.
+    sprite_motion: sprite_motion_mod.SpriteMotion = .{},
     /// The frames rendered for a viewer (not a probe's capture): what TAA's
     /// jitter and history and the motion vectors' history count by.
     view_frame: u64 = 0,
@@ -760,6 +818,20 @@ pub const WorldRenderer = struct {
     /// it is going, never halfway, and the eased table is left as it was. A
     /// picture never depends on how long ago the camera moved.
     readback: bool = false,
+    /// With `readback`: whether this picture is the next of a film, and goes on
+    /// from the one before it (`Session.picture`). Any other stands alone: with a
+    /// `rendering.resolution` block it has no past at all, so two screenshots of
+    /// one moment are the same picture, whatever was drawn before either
+    /// (docs/RENDERING.md → "Render scale").
+    film: bool = false,
+    /// **True while a picture is drawn to be measured** (`measured_frame.zig`),
+    /// at another size than a window that goes on through this renderer, from
+    /// another camera, or of another game. It goes on from the measured one
+    /// before it, so it costs what a window's does, and the window's own past
+    /// is left as it is (`frame_past.zig`).
+    measured: bool = false,
+    /// How large the last frame was drawn and shown. A probe's faces are none.
+    frame_size: FrameSize = .native(1, 1),
     /// Detail levels (docs/ASSETS.md → "Detail levels"): which one each mesh
     /// shows. Off until a host that draws live asks (`setAssetUse`).
     detail: world_detail.Detail = .{},
@@ -892,11 +964,22 @@ pub const WorldRenderer = struct {
         if (self.effects) |*effects| effects.deinit();
         if (self.reflections) |*reflections| reflections.deinit();
         if (self.velocity) |*pass| pass.deinit();
-        if (self.previous_buffer) |buffer| wgpu.wgpuBufferRelease(buffer);
+        if (self.mesh_velocity) |*pass| pass.deinit();
+        if (self.layer_change) |*marks| marks.deinit();
+        self.moved_panes.deinit(self.allocator);
+        if (self.small_particles) |*small| small.deinit();
+        if (self.upscaler) |*upscaler| upscaler.deinit();
+        if (self.temporal) |*temporal| temporal.deinit();
+        if (self.shown_effects) |*effects| effects.deinit();
+        self.past_aside.deinit(self.allocator);
+        self.motion.deinit(self.allocator);
         self.instance_previous.deinit(self.allocator);
         self.pending_previous.deinit(self.allocator);
         self.previous_matrices.deinit(self.allocator);
         self.previous_covered.deinit(self.allocator);
+        self.previous_shown.deinit(self.allocator);
+        self.shown.deinit(self.allocator);
+        self.sprite_motion.deinit(self.allocator);
         self.overlay.deinit();
         self.environment_maps.deinit();
         self.styles.deinit(self.allocator);
@@ -1068,16 +1151,47 @@ pub const WorldRenderer = struct {
 
     /// Render with this project's fallback; settings belong to this call so a
     /// screenshot of another session cannot change the next preview frame.
-    pub fn renderWithSettings(self: *WorldRenderer, world: *const World, camera: Camera, target: *const ColorTarget, time: f32, settings: rendering_settings.Settings) !void {
+    pub fn renderWithSettings(self: *WorldRenderer, world: *const World, camera: Camera, target: *const ColorTarget, time: f32, asked: rendering_settings.Settings) !void {
         // Every host's render goes through here: one Tracy zone covers them
         // all (`util/trace.zig`; nothing at all without `-Dtracy=true`).
         const zone = trace.zone(@src(), "render");
         defer zone.end();
+        // A window that holds a frame rate chooses this frame's scale itself.
+        const settings = self.frame_rate.begin(self, asked);
+        defer self.frame_rate.end(self);
+        // **A project without a `rendering.resolution` block is drawn as 1.0
+        // drew it, to the byte**: one line of frames for the window and the
+        // pictures asked for, and motion vectors for whole meshes alone
+        // (docs/RENDERING.md → "Motion vectors").
+        const follows_all = settings.resolution != null;
+        self.follows_all = follows_all;
+        // With one, a picture somebody asks for is of its moment alone, unless
+        // it is the next of a film.
+        const alone = follows_all and self.readback and !self.film;
+        const other_line = !self.capturing and frame_past.choose(self, follows_all and (self.readback or self.measured));
+        if (alone and !self.capturing) frame_past.startAfresh(self);
         // Reflection probes that need a capture take it first, each by six
         // renders of this same world (docs/RENDERING.md → "Reflection probes").
         if (!self.capturing) try self.captureProbes(world, time, settings);
-        if (target.width != self.pipeline.width or target.height != self.pipeline.height) {
-            self.pipeline.resize(target.width, target.height);
+        // The scene and its effects are drawn at `size.width` by `height`, the
+        // rest at the target's own size (docs/RENDERING.md → "Render scale").
+        const size: FrameSize = if (self.capturing) .native(target.width, target.height) else .of(settings.resolution, target.width, target.height);
+        if (size.width != self.pipeline.width or size.height != self.pipeline.height) {
+            self.pipeline.resize(size.width, size.height);
+        }
+        if (!self.capturing) self.frame_size = size;
+        // A picture rebuilt over time is one of its own even at the screen's
+        // size; one drawn at another size always is.
+        const rebuilds = !self.capturing and !alone and settings.resolution != null and size.rebuilt(settings.resolution, world_sprites.isFlat(world, camera.projectionMatrix(size.aspect())));
+        const apart = rebuilds or size.resized();
+        if (apart and self.upscaler == null) self.upscaler = .init(self.device, self.queue, self.pipeline.surface_format);
+        if (rebuilds and self.temporal == null) self.temporal = .init(self.device, self.queue, self.pipeline.surface_format);
+        // What a window rebuilt so far is large, and no use to one that rebuilds
+        // no more. Nor are the upscaler's pictures to one drawn at its own size; a
+        // picture somebody asked for leaves them to the window's next frame.
+        if (!self.capturing) {
+            if (!rebuilds) if (self.temporal) |*temporal| temporal.forget();
+            if (!apart and !self.past_of_readbacks) if (self.upscaler) |*upscaler| upscaler.dropSurfaces();
         }
         _ = self.frame_arena.reset(.retain_capacity);
         const arena = self.frame_arena.allocator();
@@ -1104,16 +1218,21 @@ pub const WorldRenderer = struct {
         // ("Smooth motion").
         _ = try self.world_matrices.updateWith(world, self.presentation);
 
-        const width_f: f32 = @floatFromInt(target.width);
-        const height_f: f32 = @floatFromInt(target.height);
-        const aspect = width_f / height_f;
+        const width_f: f32 = @floatFromInt(size.width);
+        const height_f: f32 = @floatFromInt(size.height);
+        const aspect = size.aspect();
 
         // TAA shifts the scene's camera by a fraction of a pixel every frame
         // (docs/RENDERING.md → "TAA"); everything else — the shadow fit, the
         // motion vectors, the screen-space effects — keeps the true camera.
-        const early_post = activePostParamsWithSettings(world, time, settings);
-        const jittered = taa_jitter.JitteredCamera{ .base = camera, .pixels = taa_jitter.offset(self.view_frame), .width = width_f, .height = height_f };
-        const scene_camera = if (!self.capturing and early_post != null and early_post.?.taa) jittered.camera() else camera;
+        // A picture rebuilt over time moves it too, and needs no TAA.
+        var early_post = activePostParamsWithSettings(world, time, settings);
+        if (alone and early_post != null) early_post.?.taa = false;
+        const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = world.write_revision >> 40, .time = time, .readback = self.readback, .size = size, .view = camera.viewMatrix() }) else 0;
+        const jitters = rebuilds or (!self.capturing and early_post != null and early_post.?.taa);
+        const jitter: [2]f32 = if (rebuilds) temporal_upscaler_mod.TemporalUpscaler.jitter(age, size) else if (jitters) taa_jitter.offset(self.view_frame) else .{ 0, 0 };
+        const jittered = taa_jitter.JitteredCamera{ .base = camera, .pixels = jitter, .width = width_f, .height = height_f, .aspect = aspect };
+        const scene_camera = if (jitters or size.resized()) jittered.camera() else camera;
 
         // The atmosphere sky's camera and sun, before the lights: the scene's
         // first directional light is re-aimed at that sun.
@@ -1125,6 +1244,8 @@ pub const WorldRenderer = struct {
         try self.collectLights(arena, world);
         _ = self.builder.setAmbient(0.18).setTime(time).setScreen(width_f, height_f);
         var data = (try self.builder.build(arena)) orelse return;
+        data.uniforms.mip_bias = size.textureBias() + (if (age > 0) temporal_upscaler_mod.texture_bias else 0);
+        data.uniforms.gradient_scale = @exp2(data.uniforms.mip_bias);
         self.pipeline.uploadScene(&data);
 
         // Shadows. The cascade is fitted to THIS camera's own frustum, so the
@@ -1215,18 +1336,29 @@ pub const WorldRenderer = struct {
                 .reinhard => .reinhard,
                 .none => .none,
             }, params.exposure);
-            self.post.ensureSize(target.width, target.height);
+            self.post.ensureSizes(size);
             break :blk self.post.hdrView();
-        } else target.view;
+        } else if (apart) self.upscaler.?.screenView(size) else target.view;
 
         // Motion vectors need every instance's previous model matrix, recorded
         // while collecting; the history is good only for the very next frame
         // of the same world.
-        self.velocity_frame = if (post_params) |params| params.wantsVelocity() else false;
+        self.velocity_frame = rebuilds or (if (post_params) |params| params.wantsVelocity() else false);
         const world_identity = world.write_revision >> 40;
-        const history_valid = self.velocity_frame and self.previous_frame +% 1 == self.view_frame and self.previous_world == world_identity;
-        if (!history_valid) self.previous_matrices.clearRetainingCapacity();
+        const screen = [2]u32{ size.shown_width, size.shown_height };
+        const same_screen = !follows_all or std.mem.eql(u32, &self.previous_screen, &screen);
+        const history_valid = self.velocity_frame and self.previous_frame +% 1 == self.view_frame and self.previous_world == world_identity and same_screen;
+        // A reflection probe draws the world before the frame does, and what
+        // moved still has its way behind it afterwards.
+        if (!history_valid and !(self.capturing and follows_all)) self.previous_matrices.clearRetainingCapacity();
+        try self.beginShown(world, self.velocity_frame and follows_all, history_valid);
+        // What is kept knows what moved since the last frame there was, which was
+        // the other line's: this one goes on from its own.
+        if (other_line and history_valid and self.kept.ready) try self.noteKeptMoved();
         const previous_view_proj = if (history_valid) self.previous_view_proj else view_proj;
+        const sky_proj = skyProjection(view, proj);
+        const previous_sky_proj = if (history_valid) self.previous_sky_proj else sky_proj;
+        if (!self.capturing) self.motion.beginFrame(self.allocator, self.velocity_frame and follows_all, history_valid);
 
         // The crowds' cull passes see what this frame draws: the camera's
         // frustum, the sun's cascades and the lights with a shadow map
@@ -1237,17 +1369,19 @@ pub const WorldRenderer = struct {
         self.crowd_hdr = hdr;
 
         // Instances.
-        self.beginDetail(view_proj, camera.position(), target.height);
+        self.beginDetail(view_proj, camera.position(), size.detailHeight());
         // Through the scene's own view-projection: the matrix the main pass
-        // draws with, TAA's shift included.
-        self.beginHiding(world, .{ data.uniforms.vp_c0, data.uniforms.vp_c1, data.uniforms.vp_c2, data.uniforms.vp_c3 }, view_proj, target.width, target.height);
+        // draws with, the frame's shift included.
+        const scene_view_proj = Mat{ data.uniforms.vp_c0, data.uniforms.vp_c1, data.uniforms.vp_c2, data.uniforms.vp_c3 };
+        self.beginHiding(world, scene_view_proj, view_proj, size.width, size.height);
         try self.collectInstances(arena, world, camera.position());
         // Glass shows a copy of the picture behind it (docs/RENDERING.md →
         // "Surface layers"), which a window's own target cannot give: a frame
         // with glass and no intermediate is drawn on one, then shown.
         const glass = self.sees_through and !self.capturing;
         const glass_format = self.pipeline.surface_format;
-        if (glass and !hdr) color_view = self.pipeline.layered.screenView(self.device, self.queue, glass_format, target.width, target.height);
+        const glass_screen = glass and !hdr and !apart;
+        if (glass_screen) color_view = self.pipeline.layered.screenView(self.device, self.queue, glass_format, target.width, target.height);
         // A crowd (or a baked model) no longer in the world gives its buffers back.
         self.crowd_draw.endFrame();
         // Particles are collected BEFORE any translucent draw: an emitter
@@ -1284,7 +1418,8 @@ pub const WorldRenderer = struct {
         // This frame's styles, entry 0 (PBR) included.
         self.pipeline.uploadStyles(self.styles.items);
         self.pipeline.layered.upload(self.device, self.queue, self.layer_params.items);
-        if (self.velocity_frame) try self.uploadPrevious();
+        if (self.velocity_frame) try self.checkPrevious();
+        if (self.drawsAllMotion()) self.meshVelocity().upload(self.instance_previous.items);
         // The shared joint buffer, sized ONCE now that the frame's skinned
         // draw count is final. Growing it inside the collect loop released
         // the buffer earlier poses had already been written into, so the 9th
@@ -1329,8 +1464,19 @@ pub const WorldRenderer = struct {
         const steps = translucent_plan.before_sprites;
         // Reflections stand between the two as well: they are worked out on
         // the opaque picture and lie under the glass.
-        const reflects = self.planReflections(post_params, proj, view, target.width, target.height);
-        const one_pass = self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass;
+        const reflects = self.planReflections(post_params, proj, view, size.width, size.height, follows_all, if (follows_all and jitters) .{
+            .frame = self.view_frame,
+            .world = world_identity,
+            .to_last = zm.mul(zm.inverse(view), previous_view_proj),
+            .follows = history_valid and (age > 0 or !rebuilds),
+            .motion = if (self.velocity != null and self.velocity.?.drew) self.velocity.?.view else null,
+        } else null);
+        // What has no surface to follow marks where the past must not be trusted
+        // (docs/RENDERING.md → "Motion vectors"), so it is drawn apart.
+        const draws_layers = self.drawsLayers();
+        const keeps_history = rebuilds or (follows_all and post_params != null and post_params.?.keepsHistory());
+        const marks_layers = keeps_history and (draws_layers or (self.layer_change != null and self.layer_change.?.lingers(self.view_frame, world_identity)));
+        const one_pass = self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass and !marks_layers;
         const main_draws = if (one_pass) self.draws.items else self.draws.items[0..self.opaque_count];
         // The kept draws' instances and the crowds, now that every opaque draw
         // and its instances are uploaded; and first of all what hides them
@@ -1349,16 +1495,24 @@ pub const WorldRenderer = struct {
         // to the reflections' own surface and back (docs/RENDERING.md →
         // "Screen-space reflections"); any other draws on where it was.
         var picture_view = color_view;
-        if (reflects.solid) picture_view = self.reflectSolid(picture_view, post_params.?.ssr_max_roughness, zm.inverse(view_proj), target.width, target.height);
+        if (reflects.solid) picture_view = self.reflectSolid(picture_view, post_params.?.ssr_max_roughness, zm.inverse(view_proj), size.width, size.height);
 
         // Decals, onto the opaque depth just written and under every
         // translucent draw (docs/RENDERING.md → "Decals"). No decal, no pass.
-        self.drawDecals(picture_view, zm.inverse(view_proj), target.width, target.height, hdr);
+        self.drawDecals(picture_view, zm.inverse(view_proj), size.width, size.height, hdr);
+
+        // Layers before the sprites: glass, a pane, an emitter behind one.
+        const layers_first = marks_layers and (glass or steps.len > 1 or self.draws.items.len > self.opaque_count);
+        if (marks_layers) {
+            if (self.layer_change == null) self.layer_change = layer_change_mod.LayerChange.init(self.device, self.queue);
+            self.layer_change.?.beginFrame();
+        }
+        if (layers_first) self.layer_change.?.takeLuma(.surfaces, picture_view, self.pipeline.depth_view, size.width, size.height);
 
         // Glass, over a copy of everything so far (docs/RENDERING.md →
         // "Surface layers"). No glass, no copy and no pass.
         if (glass) {
-            self.pipeline.layered.takeBehind(self.device, self.queue, glass_format, picture_view, target.width, target.height, !hdr);
+            self.pipeline.layered.takeBehind(self.device, self.queue, glass_format, picture_view, size.width, size.height, !hdr);
             self.pipeline.renderSeeThrough(picture_view, self.draws.items[0..self.opaque_count], hdr);
         }
 
@@ -1372,7 +1526,7 @@ pub const WorldRenderer = struct {
                 self.pipeline.renderTranslucent(picture_view, self.translucentDraws(range), hdr);
                 self.translucent_passes += 1;
             },
-            .particles => |range| self.renderParticles(picture_view, range, hdr),
+            .particles => |range| self.renderParticles(picture_view, range, hdr, false),
         };
         if (reflects.translucent) picture_view = self.reflectTranslucent(picture_view, post_params.?.ssr_max_roughness);
 
@@ -1398,6 +1552,8 @@ pub const WorldRenderer = struct {
             const lights_2d = self.collectLights2D(world, camera.position());
             self.sprite_pipeline.uploadLights(&lights_2d);
         }
+        const sprites_drawn = self.sprite_draws.items.len > 0;
+        if (layers_first and sprites_drawn) self.layer_change.?.takeLuma(.before_sprites, picture_view, self.pipeline.depth_view, size.width, size.height);
         self.sprite_pipeline.render(
             self.pipeline.scene_bind_group,
             picture_view,
@@ -1407,12 +1563,18 @@ pub const WorldRenderer = struct {
             hdr,
         );
         self.work.end(.sprites, drawing_sprites);
+        if (marks_layers and (sprites_drawn or !layers_first)) self.layer_change.?.takeLuma(.after_sprites, picture_view, self.pipeline.depth_view, size.width, size.height);
 
         // Particles: a separate pass, after opaque + translucent geometry,
         // loading (never clearing) the same colour and depth targets
         // (docs/RENDERING.md → "Particles") — every emitter nearer than
         // every translucent mesh, which in most scenes is all of them.
-        self.renderParticles(picture_view, translucent_plan.after_sprites, hdr);
+        // The small ones go onto the whole picture, when that is another one
+        // (docs/RENDERING.md → "Small particles"), unless something is done to all
+        // the scene that they would be left out of.
+        const leaves_small = follows_all and !self.capturing and (rebuilds or size.width < size.shown_width) and
+            (post_params == null or !(post_params.?.depth_of_field > 0 or post_params.?.painterly > 0));
+        self.renderParticles(picture_view, translucent_plan.after_sprites, hdr, leaves_small);
 
         // The composite pass: bloom (only while `bloom > 0`) → exposure →
         // tone map → grade → vignette → chromatic aberration → grain → FXAA,
@@ -1421,39 +1583,123 @@ pub const WorldRenderer = struct {
         // same target the HUD overlay and the screenshot path read next, so
         // both see the post-processed picture (docs/RENDERING.md →
         // "Post-processing").
-        if (glass and !hdr) self.pipeline.layered.showScreen(self.device, self.queue, target.view);
+        if (glass_screen) self.pipeline.layered.showScreen(self.device, self.queue, target.view);
+        // Where everything was on the last frame, for the effects and the
+        // picture rebuilt over time (docs/RENDERING.md → "Motion vectors").
+        var velocity_view: ?wgpu.WGPUTextureView = null;
+        // This frame's clip space to the last frame's, for a point that
+        // stood still: where the camera alone moved it.
+        const reproject = if (follows_all) velocity_pass_mod.reprojection(view_proj, previous_view_proj) else zm.mul(zm.inverse(view_proj), previous_view_proj);
+        if (self.drawsAllMotion()) {
+            velocity_view = self.meshVelocity().render(self.draws.items, view_proj, previous_view_proj, size.width, size.height);
+        } else if (self.velocity_frame) {
+            if (self.velocity == null) {
+                self.velocity = velocity_pass_mod.VelocityPass.init(self.allocator, self.device, self.queue);
+                self.velocity.?.crowd_motion.line = @intFromBool(self.past_of_readbacks);
+            }
+            velocity_view = try self.velocity.?.render(.{
+                .draws = self.draws.items[0..self.opaque_count],
+                .outlines = self.outline_draws.items,
+                .instances = self.instances.items,
+                .previous = self.instance_previous.items,
+                .instance_buffer = self.instance_buffer,
+                .movers = self.kept.movers,
+                .depth = self.pipeline.depth_view,
+                .raster = scene_view_proj,
+                .view_proj = view_proj,
+                .previous_view_proj = previous_view_proj,
+                .time = time,
+                .previous_time = if (self.motion.kept) self.motion.time_before else time,
+                .joints = .{
+                    .layout = self.pipeline.joint_bind_group_layout,
+                    .now = self.pipeline.joint_bind_group,
+                    .before = if (self.motion.joints_before) |joints| joints.group else self.pipeline.joint_bind_group,
+                },
+                .crowds = &self.crowd_draw,
+                .continues = self.motion.kept,
+                .sprites = self.spritesToFollow(reproject),
+                .eye = camera.position(),
+                .previous_eye = if (history_valid) self.previous_eye else camera.position(),
+                .width = size.width,
+                .height = size.height,
+            });
+        }
+        const layers_view: ?wgpu.WGPUTextureView = if (marks_layers) self.layer_change.?.takeLayers(.{
+            .picture = picture_view,
+            .depth = self.pipeline.depth_view,
+            .velocity = velocity_view,
+            .width = size.width,
+            .height = size.height,
+            .reproject = reproject,
+            .frame = self.view_frame,
+            .world = world_identity,
+            .any = draws_layers,
+            .moved = .of(self.moved_panes.items, view_proj, previous_view_proj, size.width, size.height),
+        }) else null;
+        var sizing = Sizing{
+            .size = size,
+            .age = if (rebuilds) age else null,
+            .inputs = .{
+                .picture = picture_view,
+                .depth = self.pipeline.depth_view,
+                .velocity = velocity_view,
+                .layers = layers_view,
+                .size = size,
+                .holds = if (hdr) .light else .shown,
+                .reproject = reproject,
+                .reproject_sky = velocity_pass_mod.reprojection(sky_proj, previous_sky_proj),
+                .projection = proj,
+                .jitter = jitter,
+                .exposure = if (post_params) |params| params.exposure else 0,
+                .sharpness = if (settings.resolution) |resolution| resolution.sharpness else 0,
+            },
+        };
+        if (!hdr and apart) self.showSized(&sizing, target.view);
+        if (!hdr and leaves_small) self.renderSmallParticles(target.view, false, translucent_plan.after_sprites, size, jitter);
         if (post_params) |params| {
             // Screen-space effects first (SSAO), over the scene's HDR; the
             // composite then reads whatever they left — the HDR intermediate
-            // itself when none is asked for.
+            // itself when none is asked for. A rebuilt picture is its own
+            // TAA, and is blurred along its motion once it is whole: what is
+            // smeared has no place of its own to look for in the past.
             var source = picture_view;
-            if (params.wantsEffects()) {
-                var velocity_view: ?wgpu.WGPUTextureView = null;
-                if (self.velocity_frame and self.previous_buffer != null) {
-                    if (self.velocity == null) self.velocity = velocity_pass_mod.VelocityPass.init(self.device, self.queue);
-                    if (self.kept.told) |told| {
-                        told.clearRetainingCapacity();
-                        try told.appendSlice(self.allocator, try self.keptMovers(arena));
-                    }
-                    velocity_view = self.velocity.?.render(self.draws.items, self.previous_buffer.?, view_proj, previous_view_proj, target.width, target.height);
-                }
+            var effects = post_effects_mod.Inputs{
+                .scene = source,
+                .depth = self.pipeline.depth_view,
+                .velocity = velocity_view,
+                .follows_all = follows_all,
+                .layers = layers_view,
+                .width = size.width,
+                .height = size.height,
+                .params = params,
+                .projection = proj,
+                .reproject = reproject,
+                .frame = self.view_frame,
+                .world = world_identity,
+                // The sun on screen, for the god rays (null: none, or behind).
+                .sun = if (params.god_rays > 0 and !self.first_sun_dark) sunOnScreen(data.gpu_lights[0..data.light_count], camera.position(), view_proj) else null,
+            };
+            if (rebuilds) {
+                effects.params.taa = false;
+                effects.params.motion_blur = 0;
+            }
+            if (effects.params.wantsEffects()) {
                 if (self.effects == null) self.effects = post_effects_mod.PostEffects.init(self.device, self.queue);
-                source = self.effects.?.run(.{
-                    .scene = source,
-                    .depth = self.pipeline.depth_view,
-                    .velocity = velocity_view,
-                    .width = target.width,
-                    .height = target.height,
-                    .params = params,
-                    .projection = proj,
-                    // This frame's clip space to the last frame's, for a point
-                    // that stood still: where the camera alone moved it.
-                    .reproject = zm.mul(zm.inverse(view_proj), previous_view_proj),
-                    .frame = self.view_frame,
-                    .world = world_identity,
-                    // The sun on screen, for the god rays (null: none, or behind).
-                    .sun = if (params.god_rays > 0 and !self.first_sun_dark) sunOnScreen(data.gpu_lights[0..data.light_count], camera.position(), view_proj) else null,
-                });
+                source = self.effects.?.run(effects);
+            }
+            if (apart) {
+                sizing.inputs.picture = source;
+                source = self.lightSized(&sizing);
+            }
+            if (leaves_small) self.renderSmallParticles(source, true, translucent_plan.after_sprites, size, jitter);
+            if (rebuilds and params.motion_blur > 0) {
+                if (self.shown_effects == null) self.shown_effects = post_effects_mod.PostEffects.init(self.device, self.queue);
+                effects.scene = source;
+                effects.params = .{ .motion_blur = params.motion_blur };
+                effects.width = size.shown_width;
+                effects.height = size.shown_height;
+                effects.drawn = .{ size.width, size.height };
+                source = self.shown_effects.?.run(effects);
             }
             // The active camera's LUT, when it names one that reads.
             const lut = if (params.lut_strength > 0) self.lutFor(activeLutPath(world)) else null;
@@ -1466,9 +1712,19 @@ pub const WorldRenderer = struct {
         // crate comes back faded rather than solid. Null for every host but the
         // editor preview — no pass, no cost.
         if (self.capturing) return;
+        if (jitters and self.views.shown != .none) {
+            // A view is made of this frame alone: without the shift that makes
+            // the picture's frames differ, it stands still. All that needed the
+            // shift is on its way to the graphics card already.
+            data.uniforms.vp_c0 = view_proj[0];
+            data.uniforms.vp_c1 = view_proj[1];
+            data.uniforms.vp_c2 = view_proj[2];
+            data.uniforms.vp_c3 = view_proj[3];
+            self.pipeline.uploadScene(&data);
+        }
         try self.views.draw(self, world, target, &frame, view_proj);
         if (self.overlay_batch) |batch| {
-            self.overlay.render(target.view, self.pipeline.depth_view, self.pipeline.depth_generation, batch, view_proj, target.width, target.height);
+            self.overlay.render(target.view, self.pipeline.depth_view, self.pipeline.depth_generation, batch, view_proj, size);
         }
 
         if (self.kept.ready) self.kept.table.forgetMoved();
@@ -1477,8 +1733,62 @@ pub const WorldRenderer = struct {
             try self.keepMatrices();
             self.previous_frame = self.view_frame;
             self.previous_world = world_identity;
+            self.previous_revision = world.write_revision;
+            self.previous_assets = self.assets.generation;
+            self.previous_screen = screen;
             self.previous_view_proj = view_proj;
+            self.previous_sky_proj = sky_proj;
+            self.previous_eye = camera.position();
+            if (follows_all) {
+                std.mem.swap(std.ArrayList(bool), &self.shown, &self.previous_shown);
+                self.motion.endFrame(self, time);
+            }
         }
+    }
+
+    /// How a frame's picture is made the size of the screen.
+    const Sizing = struct {
+        size: FrameSize,
+        /// How many frames of this view came before it, on one that is rebuilt
+        /// over time; null on one that is not.
+        age: ?u32,
+        inputs: temporal_upscaler_mod.Inputs,
+    };
+
+    /// The scene of a frame without post-processing, onto its target.
+    fn showSized(self: *WorldRenderer, sizing: *const Sizing, target: wgpu.WGPUTextureView) void {
+        const from_past = sizing.age != null and sizing.age.? > 0;
+        if (sizing.age != null) self.temporal.?.add(sizing.inputs, if (from_past) target else null);
+        if (!from_past) self.upscaler.?.show(sizing.size, target);
+    }
+
+    /// The scene and its effects at the screen's size, for the composite.
+    fn lightSized(self: *WorldRenderer, sizing: *const Sizing) wgpu.WGPUTextureView {
+        const from_past = sizing.age != null and sizing.age.? > 0;
+        const whole: ?wgpu.WGPUTextureView = if (from_past) self.upscaler.?.wholeView(sizing.size) else null;
+        if (sizing.age != null) self.temporal.?.add(sizing.inputs, whole);
+        if (whole) |view| return view;
+        return if (sizing.size.resized()) self.upscaler.?.light(sizing.size, sizing.inputs.picture) else sizing.inputs.picture;
+    }
+
+    /// `view` then `proj` for a direction instead of a point: the camera
+    /// turned as it is and standing at the origin.
+    fn skyProjection(view: Mat, proj: Mat) Mat {
+        var turned = view;
+        turned[3] = .{ 0, 0, 0, 1 };
+        return zm.mul(turned, proj);
+    }
+
+    /// 1.0's motion vectors.
+    pub fn meshVelocity(self: *WorldRenderer) *mesh_velocity_mod.MeshVelocity {
+        if (self.mesh_velocity == null) self.mesh_velocity = .init(self.device, self.queue);
+        return &self.mesh_velocity.?;
+    }
+
+    /// Whether this frame draws every instance's motion and not only what moved, as
+    /// 1.0 did: then each takes where it was to the GPU along.
+    pub fn drawsAllMotion(self: *const WorldRenderer) bool {
+        return self.velocity_frame and !self.follows_all;
     }
 
     /// This frame's matrices into `previous_matrices`: those that moved since
@@ -1502,49 +1812,100 @@ pub const WorldRenderer = struct {
         self.previous_moves = self.world_matrices.revision;
     }
 
-    /// Where `entity` was drawn on the last velocity frame (`current` when
-    /// there is no such frame, or it was not there): the start of its motion.
-    pub fn previousWorld(self: *const WorldRenderer, entity: Entity, current: Mat) Mat {
-        if (!self.velocity_frame) return current;
-        const index: usize = entity;
-        if (index >= self.previous_matrices.items.len or !self.previous_covered.items[index]) return current;
-        return self.previous_matrices.items[index];
+    /// Have the kept draws look again at whatever moved since this line's last
+    /// velocity frame (`frame_past.zig`).
+    fn noteKeptMoved(self: *WorldRenderer) !void {
+        var moves = self.world_matrices.movedSince(self.previous_moves);
+        switch (moves) {
+            .none => {},
+            .some => |*moved| while (moved.next()) |entity| try self.kept.table.noteMoved(self.allocator, entity),
+            .all => for (0..self.kept.table.states.items.len) |entity| try self.kept.table.noteMoved(self.allocator, @intCast(entity)),
+        }
     }
 
-    /// `instance_previous` into its GPU buffer, grown like the instance buffer.
-    fn uploadPrevious(self: *WorldRenderer) !void {
-        // Every path that appends an instance must append its previous model
-        // too, or the velocity pass reads another instance's (or past the
-        // buffer). A path that forgot is caught here: the frame falls back to
-        // "nothing moved" rather than wrong motion.
-        if (self.instance_previous.items.len != self.instances.items.len) {
-            if (!self.warned_previous_mismatch) {
-                log.warn("motion vectors: {d} previous models for {d} instances; this frame has camera motion only", .{ self.instance_previous.items.len, self.instances.items.len });
-                self.warned_previous_mismatch = true;
-            }
-            self.instance_previous.clearRetainingCapacity();
-            for (self.instances.items) |instance| {
-                try self.instance_previous.append(self.allocator, .{ .columns = instance.model_c0 ++ instance.model_c1 ++ instance.model_c2 ++ instance.model_c3 });
-            }
+    /// Where `entity`, which this frame draws, was drawn on the last velocity
+    /// frame: the start of its motion. `current` when there is no such frame, or
+    /// it was not on it.
+    pub fn previousWorld(self: *WorldRenderer, entity: Entity, current: Mat) Mat {
+        self.noteShown(entity);
+        return self.lastWorld(entity, current);
+    }
+
+    /// `previousWorld` for one that is noted already.
+    pub fn lastWorld(self: *const WorldRenderer, entity: Entity, current: Mat) Mat {
+        return if (self.velocity_frame and self.wasShown(entity)) self.previous_matrices.items[entity] else current;
+    }
+
+    /// Note that this frame draws `entity`, in or out of the picture.
+    pub fn noteShown(self: *WorldRenderer, entity: Entity) void {
+        const index: usize = entity;
+        if (index < self.shown.items.len) self.shown.items[index] = true;
+    }
+
+    /// Whether the last velocity frame drew `entity`. One that was hidden then, or
+    /// has since been given the id of something that is gone, comes from nowhere;
+    /// for 1.0's motion vectors it is enough that the id was there.
+    pub fn wasShown(self: *const WorldRenderer, entity: Entity) bool {
+        const index: usize = entity;
+        if (index >= self.previous_matrices.items.len) return false;
+        if (!self.follows_all) return self.previous_covered.items[index];
+        return index < self.previous_shown.items.len and self.previous_shown.items[index];
+    }
+
+    /// Start the list of what this frame draws, empty unless `keeps`, and forget
+    /// whatever died since the last one: its id may be another thing's by now.
+    fn beginShown(self: *WorldRenderer, world: *const World, keeps: bool, continues: bool) !void {
+        if (self.capturing) return;
+        self.shown.clearRetainingCapacity();
+        if (!keeps or !continues) self.previous_shown.clearRetainingCapacity();
+        if (!keeps) return;
+        try self.shown.appendNTimes(self.allocator, false, self.world_matrices.matrices.items.len);
+        const known = self.previous_shown.items;
+        var changes = world.entityChangesSince(self.previous_revision);
+        switch (changes) {
+            .none => {},
+            .some => |*changed| while (changed.next()) |entity| {
+                if (entity < known.len and world.bornAfter(entity, self.previous_revision)) known[entity] = false;
+            },
+            .all => for (known, 0..) |*shown, entity| {
+                if (world.bornAfter(@intCast(entity), self.previous_revision)) shown.* = false;
+            },
         }
-        const count: u32 = @intCast(self.instance_previous.items.len);
-        // One for no instance as well: where every draw is kept, each brings its own.
-        if (self.previous_buffer == null or count > self.previous_capacity) {
-            var capacity = @max(self.previous_capacity, initial_instance_capacity);
-            while (capacity < count) capacity *= 2;
-            if (self.previous_buffer) |buffer| wgpu.wgpuBufferRelease(buffer);
-            self.previous_buffer = wgpu.wgpuDeviceCreateBuffer(self.device, &.{
-                .nextInChain = null,
-                .label = .{ .data = "previous_models", .length = 15 },
-                .usage = wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst,
-                .size = @as(u64, capacity) * @sizeOf(velocity_pass_mod.PreviousModel),
-                .mappedAtCreation = @intFromBool(false),
-            });
-            self.previous_capacity = capacity;
+    }
+
+    /// The sprites to draw motion vectors for, or null when the picture behind
+    /// them says where all of them were (`sprite_motion.zig`).
+    fn spritesToFollow(self: *const WorldRenderer, reproject: Mat) ?sprite_motion_mod.Draws {
+        if (self.sprite_draws.items.len == 0) return null;
+        return .{
+            .draws = self.sprite_draws.items,
+            .instances = self.sprite_instance_buffer,
+            .before = self.sprite_motion.before.items,
+            .first = self.sprite_motion.from(reproject) orelse return null,
+            .materials = self.pipeline.material_bind_group_layout,
+        };
+    }
+
+    /// Whether this frame draws anything that leaves neither a depth nor a motion
+    /// vector: blended meshes, glass, particles (`layer_change.zig`).
+    fn drawsLayers(self: *const WorldRenderer) bool {
+        return self.draws.items.len > self.opaque_count or self.sees_through or self.particle_draws.items.len > 0;
+    }
+
+    /// Every path that appends an instance must append its previous model too,
+    /// or the velocity pass reads another instance's (or past the end). A path
+    /// that forgot is caught here: the frame falls back to "nothing moved"
+    /// rather than wrong motion.
+    fn checkPrevious(self: *WorldRenderer) !void {
+        if (self.instance_previous.items.len == self.instances.items.len) return;
+        if (!self.warned_previous_mismatch) {
+            log.warn("motion vectors: {d} previous models for {d} instances; this frame has camera motion only", .{ self.instance_previous.items.len, self.instances.items.len });
+            self.warned_previous_mismatch = true;
         }
-        if (count == 0) return;
-        const bytes = std.mem.sliceAsBytes(self.instance_previous.items);
-        wgpu.wgpuQueueWriteBuffer(self.queue, self.previous_buffer.?, 0, bytes.ptr, bytes.len);
+        self.instance_previous.clearRetainingCapacity();
+        for (self.instances.items) |instance| {
+            try self.instance_previous.append(self.allocator, .{ .columns = instance.model_c0 ++ instance.model_c1 ++ instance.model_c2 ++ instance.model_c3 });
+        }
     }
 
     // In `world_visibility.zig`; re-declared as methods.
@@ -1600,7 +1961,6 @@ pub const WorldRenderer = struct {
     pub const collectKept = world_kept.collectKept;
     pub const flushKept = world_kept.flushKept;
     pub const gatherKept = world_kept.gatherKept;
-    pub const keptMovers = world_kept.keptMovers;
     pub const casterMark = world_kept.casterMark;
     pub const castersChangedSince = world_kept.castersChangedSince;
     // In `world_hiding.zig`; re-declared as methods.
@@ -1630,6 +1990,7 @@ pub const WorldRenderer = struct {
 
     // In `world_particles.zig`; re-declared as methods.
     pub const renderParticles = world_particles.renderParticles;
+    pub const renderSmallParticles = world_particles.renderSmallParticles;
     pub const collectMeshParticles = world_particles.collectMeshParticles;
     pub const meshParticleParts = world_particles.meshParticleParts;
     pub const max_cross_sorted_particle_draws = world_particles.max_cross_sorted_particle_draws;
@@ -1713,6 +2074,7 @@ test {
     _ = @import("kept_growth.zig");
     _ = @import("kept_draws_render_tests.zig");
     _ = @import("kept_draws_random_tests.zig");
+    _ = @import("kept_motion_render_tests.zig");
     _ = @import("shadow_render_tests.zig");
     _ = @import("skinned_render_tests.zig");
     _ = @import("material_render_tests.zig");

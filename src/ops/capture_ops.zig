@@ -5,9 +5,10 @@
 //! A **still** renders one frame of the session — the game camera, the editor's
 //! view or a saved camera view — at any size up to the GPU's limit, through
 //! the session's renderer, into a PNG at that size: full resolution, never
-//! scaled down. A **sequence** re-runs a `.replay` in a second `Session` (the
-//! live world is untouched, exactly as `replay` does) and renders every fixed
-//! step — every second one at `fps` 30 — into `out/frame_00001.png` …; each
+//! scaled down, whatever `rendering.resolution` says. A **sequence** re-runs a
+//! `.replay` in a second `Session` (the live world is untouched, exactly as
+//! `replay` does) and renders every fixed step — every second one at `fps` 30 —
+//! at the project's own render scale into `out/frame_00001.png` …; each
 //! frame's state digest is taken before the step, the same digest the
 //! recording's checkpoints hold, so a frame's picture is what the game state
 //! at that frame is, and the run says at which frame (if any) it diverged.
@@ -164,6 +165,8 @@ fn still(session: *Session, allocator: Allocator, renderer: ops_mod.Renderer, re
     session.resolveBindings();
     const pose: ?api.CameraPose = if (request.bookmark) |key| try bookmarkPose(session, key) else null;
     session.render_debug_draw = .{};
+    session.picture = .photo;
+    defer session.picture = .moment;
     const pixels = try renderFrame(renderer, session.allocator, session, request, pose);
     defer session.allocator.free(pixels);
     try writePng(session, allocator, path, request.width, request.height, pixels, false);
@@ -206,6 +209,7 @@ pub const Run = struct {
         };
         errdefer runner.deinit();
         runner.event_log.sink = session.event_log.sink;
+        runner.picture = .film;
         // As `replay` plays it: from no progress, and none of it kept. A run
         // for its pictures never touches the player's own save.
         _ = gameflow_ops.beginScratch(runner);

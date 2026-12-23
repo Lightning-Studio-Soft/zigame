@@ -3,7 +3,7 @@
 //!
 //! Pure, like the slot picker (`save_slots.zig`): when a screen is shown the
 //! Session asks this file to make each `Setting`'s row — a `Text` with its
-//! label on the left, and on the right, for a volume, a `Bar` with a
+//! label on the left, and on the right, for an amount, a `Bar` with a
 //! see-through `Button` over it, or for the switch a `Button` alone. What the
 //! bar and the button SHOW is a binding (`{setting.volume.music}`), answered
 //! every frame by the host from the player's choice, so nothing here has to
@@ -11,7 +11,7 @@
 //!
 //! The presses: `input` looks at one frame of a screen's input before the
 //! focus walk takes it — left and right on a focused setting change it
-//! instead of moving the focus, a click on a volume sets it where the pointer
+//! instead of moving the focus, a click on a bar sets it where the pointer
 //! is, accept flips the switch — and answers the change for the host to make
 //! (the host owns the mixer and the progress file).
 const std = @import("std");
@@ -72,11 +72,11 @@ fn ascending(_: void, left: Entity, right: Entity) bool {
 fn buildOne(world: *World, entity: Entity) !void {
     const widget = world.getComponent(entity, Setting).?.*;
     const kind = setting_mod.kindOf(widget.getSetting());
-    const is_volume = if (kind) |known| known == .volume else false;
+    const has_bar = if (kind) |known| known.isAmount() else false;
     // Ids taken first and sorted, so the tree's order is the draw order: the
     // label, the bar, then the button over it.
     var ids: [3]Entity = undefined;
-    const needed: usize = if (is_volume) 3 else 2;
+    const needed: usize = if (has_bar) 3 else 2;
     for (ids[0..needed]) |*id| id.* = try world.createEntity();
     std.mem.sort(Entity, ids[0..needed], {}, ascending);
 
@@ -102,7 +102,7 @@ fn buildOne(world: *World, entity: Entity) !void {
     try world.setComponent(ids[0], components.Text, label);
 
     var next: usize = 1;
-    if (is_volume) {
+    if (has_bar) {
         var bar = components.Bar{
             .anchor = .right,
             .pivot = .right,
@@ -132,7 +132,7 @@ fn buildOne(world: *World, entity: Entity) !void {
     };
     value.setLabel(binding);
     // Over a bar the button is only its words and the focus ring.
-    if (is_volume) ui_common.setString(&value.color, &value.color_len, "none");
+    if (has_bar) ui_common.setString(&value.color, &value.color_len, "none");
     const button = ids[next];
     try world.setName(button, joined(&name_buffer, owner_name, ".value"));
     try world.setParent(button, entity);
@@ -151,11 +151,12 @@ fn joined(buffer: []u8, head: []const u8, tail: []const u8) []const u8 {
 
 /// One change a frame of input asks of a setting.
 pub const Change = union(enum) {
-    /// Left (−1) or right (+1): a volume moves by its `step`, the switch flips.
+    /// Left (−1) or right (+1): an amount moves by its `step`, the switch
+    /// flips, a frame rate goes to its neighbour.
     step: i8,
-    /// A click on a volume: this share, already snapped to its `step`.
+    /// A click on a bar: how far along it, 0 to 1.
     set: f32,
-    /// Accept, or a click, on the switch.
+    /// Accept, or a click, on the switch or a frame rate.
     flip,
 };
 
@@ -181,12 +182,11 @@ pub fn input(world: *World, nodes: []const layout_mod.Node, focus: *Entity, fram
                     focus.* = hit;
                     const kind = setting_mod.kindOf(widget.getSetting()) orelse return null;
                     switch (kind) {
-                        .fullscreen => return .{ .widget = widget_entity, .change = .flip },
-                        .volume => {
+                        .fullscreen, .frame_rate => return .{ .widget = widget_entity, .change = .flip },
+                        .volume, .render_scale => {
                             const rect = rectOf(nodes, hit) orelse return null;
                             if (rect.w <= 0) return null;
-                            const share = std.math.clamp((point[0] - rect.x) / rect.w, 0, 1);
-                            return .{ .widget = widget_entity, .change = .{ .set = snap(share, widget.step) } };
+                            return .{ .widget = widget_entity, .change = .{ .set = std.math.clamp((point[0] - rect.x) / rect.w, 0, 1) } };
                         },
                     }
                 }
@@ -202,24 +202,41 @@ pub fn input(world: *World, nodes: []const layout_mod.Node, focus: *Entity, fram
         frame.right = false;
         return .{ .widget = widget_entity, .change = .{ .step = direction } };
     }
-    if (frame.accept and kind == .fullscreen) {
+    if (frame.accept and !kind.isAmount()) {
         frame.accept = false;
         return .{ .widget = widget_entity, .change = .flip };
     }
     return null;
 }
 
-/// A share snapped to whole steps (so ten clicks on a 0.1 bar give ten
-/// values, never 0.4999).
-pub fn snap(share: f32, step: f32) f32 {
-    if (!(step > 0)) return std.math.clamp(share, 0, 1);
-    return std.math.clamp(@round(share / step) * step, 0, 1);
+/// What an amount is after `change`: `now` moved by a step, or the place on
+/// its bar that was clicked, snapped to whole steps (so ten clicks on a 0.1
+/// bar give ten values, never 0.4999) between `least` and `most`.
+pub fn changed(change: Change, now: f32, step: f32, least: f32, most: f32) f32 {
+    const by = if (step > 0) step else 0.1;
+    const asked = switch (change) {
+        .step => |direction| now + by * @as(f32, @floatFromInt(direction)),
+        .set => |along| least + along * (most - least),
+        .flip => now,
+    };
+    return std.math.clamp(@round(asked / by) * by, least, most);
 }
 
-/// A volume moved by `direction` steps from `share`.
-pub fn stepped(share: f32, step: f32, direction: i8) f32 {
-    const by = if (step > 0) step else 0.1;
-    return snap(share + by * @as(f32, @floatFromInt(direction)), by);
+/// The frame rate after `change`: the next higher or lower one, or from the
+/// highest to none again.
+pub fn frameRateAfter(change: Change, now: f32) f32 {
+    const rates = setting_mod.frame_rates;
+    var at: usize = 0;
+    for (rates, 0..) |rate, index| if (rate <= now) {
+        at = index;
+    };
+    const direction: i8 = switch (change) {
+        .step => |direction| direction,
+        .set, .flip => return rates[(at + 1) % rates.len],
+    };
+    if (direction > 0) return rates[@min(at + 1, rates.len - 1)];
+    // A rate of the project's own between two of them: down to the lower one.
+    return if (now > rates[at]) rates[at] else rates[at -| 1];
 }
 
 /// The `Setting` whose value button this is, or null.

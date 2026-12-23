@@ -2903,7 +2903,7 @@ pub const StubOps = struct {
     /// earned.
     fn getProgressFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error![]u8 {
         _ = fromCtx(ctx);
-        return allocator.dupe(u8, "{\"file\":\"\",\"levels\":[],\"current\":null,\"level_time\":0,\"finished\":false,\"volume\":{},\"fullscreen\":null}");
+        return allocator.dupe(u8, "{\"file\":\"\",\"levels\":[],\"current\":null,\"level_time\":0,\"finished\":false,\"volume\":{},\"fullscreen\":null,\"render_scale\":null,\"frame_rate\":null}");
     }
 
     /// `reset_progress`: nothing to forget.
