@@ -787,6 +787,10 @@ it does on Windows and Linux. The launcher therefore looks in **two** places, in
 2. its sibling `../Resources` — `Contents/Resources` when the executable is in
    `Contents/MacOS`.
 
+The app's launch file has no `update` block, whatever `--update` wrote into the folder's: a
+file that the updater puts into an app ends the app's signature, and macOS may then refuse to
+open it. So a new version of an app is a new download.
+
 A launch file found in the first place wins, and one that is present but broken is still an
 error rather than a reason to look in the second (`launch.findNear`). The rule is not
 macOS-only: one code path is one behaviour to test, and a folder called `Resources` beside
@@ -1339,7 +1343,7 @@ single-file exe too when `--single-file` is also given) and additionally writes:
 In that `.tar.gz` the licences, the credits and the icons lie in a folder, `beside/`, and not at
 the top as in the bundle: a game built with zigame 1.0 takes the one file beside
 `zigame-launch.json` for its launcher, and refuses an update with more. So the copies players
-already have take the next version too.
+already have take the next version too, when it downloads in the three seconds they give it.
 
 and stamps the bundle's own `zigame-launch.json` with two more fields:
 
