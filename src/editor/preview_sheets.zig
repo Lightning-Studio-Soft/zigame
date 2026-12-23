@@ -31,6 +31,7 @@ const shortcut_sheet_tag = preview_pane.shortcut_sheet_tag;
 const shortcut_tour_tag = preview_pane.shortcut_tour_tag;
 const version_caption_tag = preview_pane.version_caption_tag;
 const sheetRect = preview_pane.sheetRect;
+const fittedSheetRect = preview_pane.fittedSheetRect;
 const entityNamesAsset = preview_pane.entityNamesAsset;
 
 /// **Open the `/assets` sheet** — the chat's `/assets` command and the F1
@@ -224,7 +225,7 @@ pub fn openStateGraph(self: *PreviewPane, entity: ?@import("../ops/api.zig").Ent
 
 /// The `/prefabs` sheet, and what it asked for.
 pub fn drawPrefabsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    const rect = sheetRect(free, prefabs_sheet_mod.sheet_width, prefabs_sheet_mod.sheet_height);
+    const rect = fittedSheetRect(free, .{ .tag = prefabs_sheet_mod.sheet_tag, .list = prefabs_sheet_mod.list_tag, .width = prefabs_sheet_mod.sheet_width });
     const outcome = self.prefabs_sheet.draw(scene, rect, self.prefabSubject());
     self.showPrefabDrag();
     switch (outcome) {
@@ -371,7 +372,7 @@ pub fn drawPublishSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassScen
 }
 
 pub fn drawScenesSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    const rect = sheetRect(free, scenes_sheet_mod.sheet_width, scenes_sheet_mod.sheet_height);
+    const rect = fittedSheetRect(free, .{ .tag = scenes_sheet_mod.sheet_tag, .list = scenes_sheet_mod.list_tag, .width = scenes_sheet_mod.sheet_width });
     switch (self.scenes_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
         .none => {},
         .close => {
@@ -475,7 +476,7 @@ pub fn openScreenFile(self: *PreviewPane, path: []const u8) void {
 
 /// The `/camera` sheet, and what it asked for.
 pub fn drawCameraSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    const rect = sheetRect(free, camera_sheet_mod.sheet_width, camera_sheet_mod.sheet_height);
+    const rect = fittedSheetRect(free, .{ .tag = camera_sheet_mod.sheet_tag, .list = camera_sheet_mod.list_tag, .width = camera_sheet_mod.sheet_width });
     switch (self.camera_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
         .none => {},
         .close => {

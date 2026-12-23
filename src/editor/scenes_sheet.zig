@@ -31,6 +31,8 @@ const Allocator = std.mem.Allocator;
 /// The tag the sheet's panel carries.
 pub const sheet_tag = "scenes-sheet";
 pub const close_tag = "scenes.close";
+/// The list, whose height the sheet takes (`preview_pane.fittedSheetRect`).
+pub const list_tag = "scenes.list";
 /// The footer's name field and its button.
 pub const new_field_tag = "scenes.new-name";
 pub const new_tag = "scenes.new";
@@ -40,7 +42,6 @@ pub const problem_tag = "scenes.problem";
 
 /// Sheet size, logical pixels.
 pub const sheet_width: f32 = 620;
-pub const sheet_height: f32 = 460;
 
 /// Most rows the sheet lists. A project with more scenes than this lists the
 /// first ones (sorted) and the CLI lists them all.
@@ -94,6 +95,8 @@ pub const ScenesSheet = struct {
     open: bool = false,
     rows: [max_rows]Row = @splat(.{}),
     count: usize = 0,
+    /// Scenes past `max_rows`: the last line of the list says how many.
+    left_out: usize = 0,
     /// How many scenes are loaded (Unload is offered only while it is not the
     /// last one).
     loaded_count: usize = 0,
@@ -129,6 +132,7 @@ pub const ScenesSheet = struct {
         defer Session.freeSceneList(allocator, list);
         self.rows = @splat(.{});
         self.count = 0;
+        self.left_out = list.len -| max_rows;
         self.loaded_count = 0;
         for (list) |scene| {
             if (scene.loaded) self.loaded_count += 1;
@@ -328,18 +332,19 @@ pub const ScenesSheet = struct {
         {
             var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .expand = .both,
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = 25 },
+                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport },
             });
             defer viewport.deinit();
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
             var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{
+                .tag = list_tag,
                 .expand = .horizontal,
                 .padding = .{ .w = layout.snap(theme.space_md) },
             });
             defer list.deinit();
             for (0..self.count) |index| {
-                const asked = self.drawRow(session, allocator, index);
+                const asked = self.drawRow(session, allocator, index, sheet_rect.w < narrow_sheet);
                 if (asked != .none) outcome = asked;
             }
             if (self.count == 0) {
@@ -348,6 +353,7 @@ pub const ScenesSheet = struct {
                     .color_text = .{ .color = theme_dvui.onGlass(.muted) },
                 });
             }
+            theme_dvui.leftOut(@src(), "Not listed: {d} more in scenes/. To open one, type /load_scene and its path in the chat.", self.left_out);
         }
 
         // The status line and the footer in a box of their own: the footer's
@@ -372,13 +378,15 @@ pub const ScenesSheet = struct {
         {
             var footer = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
                 .expand = .horizontal,
+                // The field has a margin of its own.
+                .padding = .{ .x = layout.snap(layout.text_inset - drawer.value_margin), .w = layout.snap(layout.text_inset) },
                 .min_size_content = .{ .w = 0, .h = layout.snap(field_height) },
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(field_height) },
             });
             defer footer.deinit();
             var entered = false;
             {
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .tag = new_field_tag });
+                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = new_field_tag });
                 defer cell.deinit();
                 const field = drawer.textFieldEx(@src(), 0xd00, &self.new_buffer, .{
                     .fill_cell = true,
@@ -392,16 +400,20 @@ pub const ScenesSheet = struct {
         return outcome;
     }
 
-    /// One scene: its path and what it is, then the actions.
-    fn drawRow(self: *ScenesSheet, session: *Session, allocator: Allocator, index: usize) Outcome {
+    /// One scene: its path and what it is, then the actions. A narrow sheet has
+    /// no room for them beside each other: there the actions go under the words.
+    fn drawRow(self: *ScenesSheet, session: *Session, allocator: Allocator, index: usize, narrow: bool) Outcome {
         const theme = ds.tokens.current;
         const renaming = self.renaming == index;
         const height = if (renaming) layout.snap(field_height) else layout.control_height;
-        var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, .{
-            .id_extra = index,
+        const gap = layout.snap(theme.space_2xs);
+        const two_lines = narrow and !renaming;
+        const tall = if (two_lines) 2 * height + gap else height;
+        var line = dvui.box(@src(), .{ .dir = if (two_lines) .vertical else .horizontal, .gap = gap }, .{
+            .id_extra = 2 * index + @intFromBool(two_lines),
             .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = height },
-            .max_size_content = .{ .w = dvui.max_float_safe, .h = height },
+            .min_size_content = .{ .w = 0, .h = tall },
+            .max_size_content = .{ .w = dvui.max_float_safe, .h = tall },
         });
         defer line.deinit();
         const row = &self.rows[index];
@@ -409,7 +421,7 @@ pub const ScenesSheet = struct {
         if (renaming) {
             var committed = false;
             {
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .both, .tag = name_field_tag });
+                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal, .gravity_y = 0.5, .min_size_content = .{ .w = 0, .h = layout.snap(layout.control_height + 2 * drawer.value_margin) }, .tag = name_field_tag });
                 defer cell.deinit();
                 const field = drawer.textFieldEx(@src(), 0xe00 + index, &self.rename_buffer, .{
                     .fill_cell = true,
@@ -430,28 +442,45 @@ pub const ScenesSheet = struct {
             return .none;
         }
 
-        // The name: the file, in the ink of what it is. (Every button below is
-        // the same ghost variant, enabled or not: an accent variant is a pixel
-        // wider a side, and the columns stop lining up.)
-        dvui.labelNoFmt(@src(), row.path(), .{}, .{
-            .id_extra = index,
-            .expand = .horizontal,
-            .font = if (row.loaded) ds.fontMedium(theme.font_size_md) else ds.font(theme.font_size_md),
-            .color_text = .{ .color = if (row.loaded) theme_dvui.onGlass(.primary) else theme_dvui.onGlass(.muted) },
-            .gravity_y = 0.5,
-        });
-        var what_buffer: [64]u8 = undefined;
-        // A fixed column, so every row's buttons line up under each other
-        // whatever the row says it is (`ui_lint.column`).
-        dvui.labelNoFmt(@src(), describe(row, &what_buffer), .{}, .{
-            .id_extra = index,
-            .font = ds.font(theme.font_size_md),
-            .color_text = .{ .color = if (row.active) theme.accent else theme_dvui.onGlass(.weak) },
-            .gravity_y = 0.5,
-            .min_size_content = .{ .w = layout.snap(what_column), .h = 0 },
-            .max_size_content = .{ .w = layout.snap(what_column), .h = dvui.max_float_safe },
-            .tag = rowTag("scenes.what.", index),
-        });
+        {
+            // They take what the actions leave.
+            var words = dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{
+                .id_extra = index,
+                .expand = .horizontal,
+                .min_size_content = .{ .w = 0, .h = height },
+                .max_size_content = .{ .w = 0, .h = height },
+            });
+            defer words.deinit();
+            // The name: the file, in the ink of what it is. (Every button below
+            // is the same ghost variant, enabled or not: an accent variant is a
+            // pixel wider a side, and the columns stop lining up.) A long path is
+            // cut, so that the buttons keep their room.
+            theme_dvui.oneLine(@src(), row.path(), .{}, .{
+                .id_extra = index,
+                .expand = .horizontal,
+                .max_size_content = .{ .w = layout.snap(layout.name_least), .h = dvui.max_float_safe },
+                .font = if (row.loaded) ds.fontMedium(theme.font_size_md) else ds.font(theme.font_size_md),
+                .color_text = .{ .color = if (row.loaded) theme_dvui.onGlass(.primary) else theme_dvui.onGlass(.muted) },
+                .gravity_y = 0.5,
+            });
+            var what_buffer: [64]u8 = undefined;
+            // A fixed column, so every row's buttons line up under each other
+            // whatever the row says it is (`ui_lint.column`). Over the buttons it
+            // is as wide as its words, and cut before the path is.
+            const what_least = if (two_lines) 0 else layout.snap(what_column);
+            const what_most = layout.snap(if (two_lines) what_over_buttons else what_column);
+            theme_dvui.oneLine(@src(), describe(row, &what_buffer), .{}, .{
+                .id_extra = index,
+                .font = ds.font(theme.font_size_md),
+                .color_text = .{ .color = if (row.active) theme.accent else theme_dvui.onGlass(.weak) },
+                .gravity_y = 0.5,
+                .min_size_content = .{ .w = what_least, .h = 0 },
+                .max_size_content = .{ .w = what_most, .h = dvui.max_float_safe },
+                .tag = rowTag("scenes.what.", index),
+            });
+        }
+        var actions = dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{ .id_extra = index });
+        defer actions.deinit();
 
         if (action("scenes_open", ds.icons.folder_open, index, 0, rowTag("scenes.open.", index), "Open: replace everything with this scene")) {
             const taken = @min(row.path_len, self.open_path.len);
@@ -581,6 +610,11 @@ const field_height: f32 = 40;
 /// What a row IS ("start · open · 12"), logical pixels: the widest wording
 /// in the small face, so the buttons after it share their columns.
 const what_column: f32 = 150;
+/// The most of it when the buttons are on a line of their own.
+const what_over_buttons: f32 = 90;
+/// A sheet narrower than this has no room for a path, what it is and six
+/// buttons beside each other.
+const narrow_sheet: f32 = 520;
 
 test {
     _ = @import("scenes_sheet_tests.zig");

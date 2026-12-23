@@ -328,8 +328,7 @@ fn naturalHeight(id: dvui.Id, margin: f32) f32 {
 /// A row's words start on the row's own padding, with no more of their own.
 const tight: dvui.Rect = .{ .x = text_inset, .w = text_inset };
 
-/// dvui's own label inset.
-pub const text_inset: f32 = 6;
+pub const text_inset = layout.text_inset;
 
 /// The one line every word of a page starts on: its title, what it is for, the
 /// headings and, inside a card, the names of its settings.

@@ -195,7 +195,9 @@ doesn't see that press; switching to another window or stopping gives it back to
 
 The strip under the picture shows the frame rate averaged over the last second, the entities and this
 run's errors. `` Ctrl+` `` opens the log drawer. It follows new lines while you are at the bottom;
-scroll up or hold its scroll bar and it stays where you are, and **Jump to latest** follows again.
+scroll up or hold its scroll bar and it stays where you are, and **Jump to latest** follows again. The
+drawer grows for the frame-time table and your watches, and leaves a panel or the inspect drawer the
+room they need over it.
 
 ### Record a video
 
@@ -376,7 +378,11 @@ report is one-sided. What a try compares, and when taking it is refused: docs/PA
 
 A sheet sits on a scrim over the picture: what it covers is blurred under a dim (the picture, or the
 whole lane grid), fading in and out with the sheet. A click there still reaches the picture behind.
-One sheet is up at a time: opening another, `F1` too, closes it.
+One sheet is up at a time: opening another, `F1` too, closes it. A sheet is as tall as what is in it,
+and when that changes it grows or shrinks under its title; in a low window its list scrolls and its
+buttons stay. A list without a row for everything says how many it leaves out. The settings, input,
+assets, theme, publish and shortcuts sheets keep one size, so nothing jumps while you filter or change
+the page.
 
 ## Settings
 

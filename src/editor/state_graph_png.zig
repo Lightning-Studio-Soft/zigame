@@ -93,7 +93,7 @@ const Body = struct {
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(layout.control_height) },
             });
             defer row.deinit();
-            view.drawTitle(self.picture);
+            view.drawTitle(self.picture, dvui.max_float_safe);
         }
         const machine = self.picture.machine orelse return;
         if (self.graph == null and !self.failed) {

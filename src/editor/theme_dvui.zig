@@ -130,6 +130,20 @@ pub fn words(src: std.builtin.SourceLocation, text: []const u8, options: dvui.Op
     _ = wordsAt(src, text, options);
 }
 
+/// **The last line of a list that shows only its first rows**: how many it
+/// leaves out, and the way to them. `format` takes that count.
+pub fn leftOut(src: std.builtin.SourceLocation, comptime format: []const u8, count: usize) void {
+    if (count == 0) return;
+    var buffer: [160]u8 = undefined;
+    words(src, std.fmt.bufPrint(&buffer, format, .{count}) catch return, .{
+        .font = ds.font(ds.tokens.current.font_size_md),
+        .color_text = .{ .color = onGlass(.weak) },
+        .tag = left_out_tag,
+    });
+}
+/// The tag of that line.
+pub const left_out_tag = "list.left-out";
+
 /// The same words, and the place they took in the window.
 pub fn wordsAt(src: std.builtin.SourceLocation, text: []const u8, options: dvui.Options) dvui.Rect.Physical {
     const base: dvui.Options = .{ .expand = .horizontal, .background = false, .margin = dvui.Rect.all(0) };

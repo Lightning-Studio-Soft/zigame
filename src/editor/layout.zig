@@ -80,6 +80,21 @@ pub fn cellEdges(offsets: []f32, span: f32, count: usize, scale: f32) void {
 /// tree row, a property row, a strip. The design system's `sm` size.
 pub const control_height: f32 = 28;
 
+/// **The most a sheet's list asks for itself.** A scroll area asks for its
+/// whole content, which would push the rows under it off the sheet, so the
+/// list sits in a box that asks for no more than this and takes what is left.
+/// `preview_pane.fittedSheetRect` gives such a sheet the list's real height.
+pub const list_viewport: f32 = 25;
+
+/// **Where a label's words start in its box** (dvui's own label inset). A row
+/// of buttons, chips or a field under a sheet's words is moved in by as much,
+/// so that everything on the sheet starts on one line.
+pub const text_inset: f32 = 6;
+
+/// What a row keeps for a name when its buttons need the room. A name with this
+/// as its most takes whatever is left beside them, and ends in "…" there.
+pub const name_least: f32 = 40;
+
 /// **A design-system button at the editor's control height.**
 ///
 /// `ds.button(...).size(.sm)` is 28 logical pixels tall — it pins its CONTENT

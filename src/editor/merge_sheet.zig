@@ -35,6 +35,9 @@ pub const back_tag = "merge-back";
 pub const all_lane_tag = "merge-all-lane";
 pub const all_main_tag = "merge-all-main";
 pub const planning_tag = "merge-planning";
+/// The list on either page, whose height the sheet takes
+/// (`preview_pane.fittedSheetRect`).
+pub const list_tag = "merge-list";
 /// Rows and choices past this many draw untagged.
 pub const max_tagged = 24;
 /// Each row's checkbox, in the order the parts page lists them.
@@ -44,7 +47,9 @@ pub const lane_tags = tagList("merge-lane-");
 pub const main_tags = tagList("merge-main-");
 
 pub const sheet_width: f32 = 620;
-pub const sheet_height: f32 = 540;
+/// With less room than this across, a sentence beside two buttons is a word a
+/// line, and pushes the list and the footer off a low sheet.
+const narrow_room: f32 = 320;
 
 fn tagList(comptime prefix: []const u8) [max_tagged][]const u8 {
     var out: [max_tagged][]const u8 = undefined;
@@ -526,6 +531,12 @@ pub const MergeSheet = struct {
         });
     }
 
+    /// The words over the list: a sentence, which wraps in a narrow window.
+    fn sentence(text: []const u8) void {
+        const theme = ds.tokens.current;
+        theme_dvui.words(@src(), text, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.text_secondary } });
+    }
+
     fn drawPlanning(self: *MergeSheet) void {
         const theme = ds.tokens.current;
         var title_buffer: [96]u8 = undefined;
@@ -562,37 +573,43 @@ pub const MergeSheet = struct {
         });
     }
 
-    /// The list's own viewport: a scroll area reports its whole content as
-    /// its minimum, so without a cap the footer is pushed off the sheet (the
-    /// camera sheet's rule).
+    /// The list's own viewport (`layout.list_viewport`): without a cap the
+    /// footer is pushed off the sheet.
     fn listViewport(src: std.builtin.SourceLocation) *dvui.BoxWidget {
         return dvui.box(src, .{ .dir = .vertical }, .{
             .expand = .both,
-            .max_size_content = .{ .w = dvui.max_float_safe, .h = 25 },
+            .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport },
         });
+    }
+
+    /// The list in it, starting on the title's line and clear of the scroll
+    /// bar.
+    fn listBox(src: std.builtin.SourceLocation, gap: f32) *dvui.BoxWidget {
+        return dvui.box(src, .{ .dir = .vertical, .gap = layout.snap(gap) }, .{
+            .tag = list_tag,
+            .expand = .horizontal,
+            .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(ds.tokens.current.space_md) },
+        });
+    }
+
+    /// What `listBox` keeps at its sides.
+    fn listSides() f32 {
+        return layout.snap(layout.text_inset) + layout.snap(ds.tokens.current.space_md);
     }
 
     fn drawParts(self: *MergeSheet, source: Source, room: f32) void {
         const theme = ds.tokens.current;
         var title_buffer: [96]u8 = undefined;
         if (self.header(std.fmt.bufPrint(&title_buffer, "Merge {s} into main", .{self.lane.slice()}) catch "Merge into main")) return self.close();
-        if (self.rows.items.len == 0) {
-            line("Nothing to merge: main has it all.", theme.text_secondary, 0);
-        } else {
-            line("What it changed since it began. Untick what to leave out.", theme.text_secondary, 0);
-        }
+        sentence(if (self.rows.items.len == 0) "Nothing to merge: main has it all." else "What it changed since it began. Untick what to leave out.");
         {
             var viewport = listViewport(@src());
             defer viewport.deinit();
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
-            const gutter = layout.snap(theme.space_md);
-            var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{
-                .expand = .horizontal,
-                .padding = .{ .w = gutter },
-            });
+            var list = listBox(@src(), theme.space_2xs);
             defer list.deinit();
-            for (0..self.rows.items.len) |index| self.drawRow(index, room - gutter);
+            for (0..self.rows.items.len) |index| self.drawRow(index, room - listSides());
         }
         var footer = footerBox(@src());
         defer footer.deinit();
@@ -668,39 +685,32 @@ pub const MergeSheet = struct {
     fn drawConflicts(self: *MergeSheet, source: Source, room: f32) void {
         const theme = ds.tokens.current;
         if (self.header("Both copies changed these")) return self.close();
+        const narrow = room < narrow_room;
         {
+            // A copy's name can be long: the sentence wraps, and the row grows.
             var choose = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
                 .expand = .horizontal,
                 .min_size_content = .{ .w = 0, .h = layout.control_height },
-                .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
             });
             defer choose.deinit();
             if (layout.button(@src(), "All main", .outlined).tag(all_main_tag).gravityX(1).draw()) self.chooseAll(.main);
             if (layout.button(@src(), "All this copy", .outlined).tag(all_lane_tag).gravityX(1).draw()) self.chooseAll(.lane);
-            var say_buffer: [120]u8 = undefined;
-            dvui.labelNoFmt(@src(), std.fmt.bufPrint(&say_buffer, "Keep {s}'s value or main's, for each:", .{self.lane.slice()}) catch "Keep this copy's value or main's, for each:", .{ .ellipsize = true }, .{
-                .font = ds.font(theme.font_size_md),
-                .color_text = .{ .color = theme.text_secondary },
-                .gravity_y = 0.5,
-                .expand = .horizontal,
-            });
+            const inset = layout.snap(layout.text_inset);
+            if (!narrow) self.askWhich(.{ .padding = .{ .x = inset, .w = inset }, .gravity_y = 0.5 });
         }
         {
             var viewport = listViewport(@src());
             defer viewport.deinit();
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
-            const gutter = layout.snap(theme.space_md);
-            var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
-                .expand = .horizontal,
-                .padding = .{ .w = gutter },
-            });
+            var list = listBox(@src(), theme.space_sm);
             defer list.deinit();
+            if (narrow) self.askWhich(.{ .padding = dvui.Rect.all(0) });
             if (self.answer) |answer| {
                 var shown: usize = 0;
                 for (answer.conflicts, 0..) |conflict, index| {
                     if (!self.relevant(conflict)) continue;
-                    self.drawConflict(conflict, index, shown, room - gutter);
+                    self.drawConflict(conflict, index, shown, room - listSides());
                     shown += 1;
                 }
             }
@@ -717,6 +727,15 @@ pub const MergeSheet = struct {
         var count_buffer: [64]u8 = undefined;
         const all = self.relevantConflicts();
         line(std.fmt.bufPrint(&count_buffer, "{d} of {d} chosen", .{ all - still_open, all }) catch "", theme.text_muted, 2);
+    }
+
+    /// What is asked of each choice.
+    fn askWhich(self: *const MergeSheet, options: dvui.Options) void {
+        const theme = ds.tokens.current;
+        var buffer: [120]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "Keep {s}'s value or main's, for each:", .{self.lane.slice()}) catch "Keep this copy's value or main's, for each:";
+        const words: dvui.Options = .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.text_secondary } };
+        theme_dvui.words(@src(), text, words.override(options));
     }
 
     /// One conflict: what it is, then this copy's value and main's side by
