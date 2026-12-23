@@ -132,7 +132,7 @@ pub fn opSetRenderingSettings(ctx: *anyopaque, json: []const u8) api.Error!void 
     const self = from(ctx);
     const patch = @import("../project/rendering_settings.zig").manifestPatch(self.allocator, json) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => fail("set_rendering_settings", "expected post_process and/or resolution, with known fields", error.InvalidField),
+        else => fail("set_rendering_settings", "expected post_process, resolution, textures and/or air_quality, with known fields", error.InvalidField),
     };
     defer self.allocator.free(patch);
     const candidate = self.project.manifestWithPatch(self.allocator, patch) catch |err| return switch (err) {
