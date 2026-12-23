@@ -2397,6 +2397,13 @@ older version of the game" is run on its save.
 It covers what the public surface cannot (docs/PROJECT_FORMAT.md → "What a version promises"):
 a name that is still there and behaves differently.
 
+**With the version that made them:** `tools/ci/old_games.sh <zigame>` downloads the released 1.0.0,
+lets `zigame upgrade --try` play each of these games on both, and fails when a picture, a screen, a
+test or a recording differs. It also checks that a command on an old project is handed to its own
+version, that a killed zigame takes the older one with it, and that a game's tests pass once it is
+upgraded. The release's nightly trial runs it on Windows, Linux and macOS, as only a build made with
+`-Drelease=true` hands a project over.
+
 **One game per release holds the whole surface:** `<version>/every_component/` has every component
 and every field of `src/surface/<version>.txt`, each away from its default on some entity, and
 plays for 600 frames (bodies fall and break, a spawner and a turret fire, the walker crosses the
@@ -2761,7 +2768,7 @@ base, and `tools/ci/changes.sh` says which checks they need. The first rule a pa
 | `web/` | `zig build web-check` and the tests that read it |
 | `tools/web/` | `zig build web-check` |
 | `tools/perf_check/` | `zig build test:rest`: the tools', perf-check's and the server's tests |
-| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, `tools/ci/engine_list_test.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
+| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, `tools/ci/engine_list_test.sh`, `tools/ci/old_games.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
 | `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, the rest of `tools/ci/` and `.github/workflows/`, `.github/actions/` | all of the above: it can reach any test |
 | `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
 

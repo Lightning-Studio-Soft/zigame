@@ -1101,7 +1101,8 @@ the latest: `gh release edit v1.1.0 --latest`.
 A **trial** of the whole workflow runs every night and on a pull request that changes it: it builds,
 smoke-tests and packages every platform and attaches nothing, so a break in the release build
 shows before a tag does. (`bash tools/ci/release_runtime_test.sh` checks that no step can publish
-from one.)
+from one.) On each platform it also plays the museum's games on the released 1.0.0 and on the new
+build (`tools/ci/old_games.sh`, docs/TESTING.md → "The museum").
 
 Every runtime is built for the **baseline CPU** of its platform, any x86-64 PC and any Apple silicon
 Mac: `-Dcpu=baseline` on Linux, `-Dtarget` on Windows (which means the same), and an M1 runner on the
@@ -1517,7 +1518,7 @@ yes on its approval card, every time) and `upgrade_report`. All of them call one
    - a 640×360 picture of each scene, of the first 40 when there are more;
    - each screen's layout at 1280×720;
    - the play tests;
-   - each `.replay`, with the digest of every frame;
+   - each recording in `replays/`, with the digest of every frame;
    - each sample of a player's save, loaded as the game loads it (docs/PROJECT_FORMAT.md → "Sample
      saves"; 1.0.0 can't, so there the new version's answer stands alone);
    - a 120-frame bench, with the most memory its process held.
