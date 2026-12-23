@@ -32,6 +32,17 @@ test "built names: what is on a line, and a star for what is not" {
         .{ .line = "t[1][\"a\"] = [[b", .names = &.{"a"} },
         .{ .line = "[=", .names = &.{} },
         .{ .line = "[[a]", .names = &.{} },
+        // What `gsub` gives back is no text of its own; the name goes on behind it.
+        .{ .line = "normal = path:gsub(\"%.png$\", \"\") .. \"_n.png\"", .names = &.{ "%.png$", "*_n.png" } },
+        .{ .line = "icon = folder .. name:lower():gsub(\" \", \"_\") .. \".png\"", .names = &.{ " ", "*.png" } },
+        .{ .line = "\"assets/\" .. path:gsub('a', 'b') .. \".png\"", .names = &.{ "assets/*", "a", "*.png" } },
+        // A name with parts that the game puts in itself.
+        .{ .line = "(\"assets/cards/SUIT_RANK.png\"):gsub(\"SUIT\", suit):gsub(\"RANK\", rank)", .names = &.{ "assets/cards/*_*.png", "SUIT", "RANK" } },
+        .{ .line = "(\"assets/{suit}.png\"):gsub(\"{suit}\", suit)", .names = &.{ "assets/*.png", "*" } },
+        .{ .line = "(\"assets/cards/$suit.png\"):gsub(\"%$suit\", suit)", .names = &.{ "assets/*", "%$suit" } },
+        .{ .line = "(\"assets/cards/SUIT.png\"):gsub(what, suit)", .names = &.{"assets/*"} },
+        .{ .line = "(\"assets/a.png\"):gsub(what, \"b\")", .names = &.{ "assets/*", "b" } },
+        .{ .line = "(\"Hello NAME\"):gsub(\"%w+\", name)", .names = &.{ "Hello NAME", "%w+" } },
         // From here is where every name begins.
         .{ .line = "\"./assets/a.wav\" './' [[././b]]", .names = &.{ "assets/a.wav", "", "b" } },
     };
@@ -71,6 +82,44 @@ test "built names: what a text is compared with or looked for in is told from a 
         var names: built_names.Names = .{ .line = line };
         while (names.next()) |_| try testing.expect(!names.isTest());
     }
+}
+
+test "built names: what a call puts in the place of another text can be a part of a name" {
+    const cases = [_]struct { line: []const u8, patterns: []const ?[]const u8 }{
+        .{ .line = "path:gsub(\"%.png$\", \"_n.png\")", .patterns = &.{ null, "*_n.png*" } },
+        .{ .line = "path:gsub(\"diffuse\", \"normal\")", .patterns = &.{ null, "*normal*" } },
+        .{ .line = "path:gsub(\"(%.%a+)$\", \"_n%1\")", .patterns = &.{ null, "*_n*" } },
+        .{ .line = "path:gsub(\"%w+\", { hero = \"boss\" })", .patterns = &.{ null, "*boss*" } },
+        .{ .line = "path:gsub(\"hero\", (\"boss\" .. rank))", .patterns = &.{ null, "*boss*" } },
+        .{ .line = "string.gsub(path, \"diffuse\", \"normal\")", .patterns = &.{ "*diffuse*", "*normal*" } },
+        .{ .line = "std.mem.replaceOwned(u8, gpa, path, \"diffuse\", \"normal\")", .patterns = &.{ "*diffuse*", "*normal*" } },
+        // Those are in the name of every other file.
+        .{ .line = "name:gsub(\" \", \"_\")", .patterns = &.{ null, null } },
+        .{ .line = "name:gsub(\"%d\", \"1\")", .patterns = &.{ null, null } },
+        .{ .line = "name:gsub(\"a\", \"\")", .patterns = &.{ null, null } },
+        .{ .line = "play(\"assets/a.wav\", \"loud\")", .patterns = &.{ null, null } },
+        .{ .line = "return \"assets/a.wav\"", .patterns = &.{null} },
+    };
+    for (&cases) |*case| {
+        errdefer std.debug.print("of {s}\n", .{case.line});
+        var names: built_names.Names = .{ .line = case.line };
+        for (case.patterns) |expected| {
+            _ = names.next() orelse return error.TooFew;
+            var buffer: [built_names.Names.max_put_in]u8 = undefined;
+            const pattern = names.putIn(&buffer);
+            if (expected) |text| try testing.expectEqualStrings(text, pattern orelse return error.NoPattern) else try testing.expectEqual(null, pattern);
+        }
+        try testing.expectEqual(null, names.next());
+    }
+    // The longest one has room.
+    var buffer: [built_names.Names.max_put_in]u8 = undefined;
+    const before = "path:gsub(1, \"";
+    var line: [before.len + buffer.len - 1]u8 = @splat('x');
+    line[0..before.len].* = before.*;
+    line[line.len - 1] = '"';
+    var names: built_names.Names = .{ .line = &line };
+    try testing.expectEqual(buffer.len - 2, (names.next() orelse return error.TooFew).len);
+    try testing.expectEqual(buffer.len, (names.putIn(&buffer) orelse return error.NoPattern).len);
 }
 
 test "built names: the files in a text that is no file's name" {
@@ -116,14 +165,18 @@ fn reading(part: []const u8, bytes: usize) !u64 {
     for (0..8) |_| {
         const began = clock.now();
         var names: built_names.Names = .{ .line = line };
-        while (names.next()) |_| std.mem.doNotOptimizeAway(names.isTest());
+        while (names.next()) |_| {
+            var buffer: [built_names.Names.max_put_in]u8 = undefined;
+            std.mem.doNotOptimizeAway(names.putIn(&buffer));
+            std.mem.doNotOptimizeAway(names.isTest());
+        }
         quickest = @min(quickest, @as(u64, @intCast(clock.now() - began)));
     }
     return @max(quickest, 1);
 }
 
 test "built names: a line of nothing but quotes or braces is read in a time that goes by its length" {
-    for ([_][]const u8{ "\\\"", "\\'", "\"", "'", "{", "${", "%", "\"{", "\\\"{", "[", "[=", "[[", "\"(", "a\"" }) |part| {
+    for ([_][]const u8{ "\\\"", "\\'", "\"", "'", "{", "${", "%", "\"{", "\\\"{", "[", "[=", "[[", "\"(", "a\"", "assets/a\"):gsub(\"" }) |part| {
         const short = try reading(part, 4 * 1024);
         const long = try reading(part, 128 * 1024);
         errdefer std.debug.print("of {s}: 4 KB takes {d} ns, 128 KB {d} ns\n", .{ part, short, long });

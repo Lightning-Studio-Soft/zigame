@@ -44,10 +44,92 @@ pub const Names = struct {
                 break;
             }
             if (std.mem.trim(u8, between, " \t.+").len != 0) self.hole();
+            // `path:gsub("%.png$", "") .. "_n.png"`: what the search gives back
+            // is before the name, and not the text it was handed.
+            if (std.mem.indexOfScalar(u8, between, ')') != null and isSearch(self.line[0..part.from])) {
+                self.len = 0;
+                self.hole();
+                self.from = following.from;
+            }
             part = following;
         }
+        self.change();
         return self.name();
     }
+
+    /// `("assets/cards/SUIT.png"):gsub("SUIT", suit)`: the part of the last
+    /// one that is changed is put in as the game runs.
+    fn change(self: *Names) void {
+        const after = self.line[self.at..][0..@min(self.line.len - self.at, near_change)];
+        if (!std.mem.startsWith(u8, std.mem.trimStart(u8, after, " \t)"), ":gsub") or !isFile(self.name())) return;
+        var at: usize = 0;
+        const known = for (0..most_changes) |_| {
+            const call = std.mem.indexOfPos(u8, after, at, ":gsub") orelse break true;
+            const wanted = quotedFrom(after, call) orelse break false;
+            // One that is no text here, or a pattern of Lua's, can be any part.
+            if (std.mem.trim(u8, after[call + ":gsub".len .. wanted.from], " \t(").len != 0) break false;
+            if (std.mem.indexOfAny(u8, wanted.text, "^$()%.[]*+-?") != null) break false;
+            self.open(wanted.text);
+            at = wanted.until;
+        } else false;
+        if (known) return;
+        self.len = 0;
+        self.add(asset_path.assets_dir ++ "/*");
+    }
+
+    /// A hole wherever `text` is in the last one.
+    fn open(self: *Names, text: []const u8) void {
+        if (text.len == 0 or std.mem.indexOf(u8, self.buffer[0..self.len], text) == null) return;
+        const before = self.buffer;
+        const until = self.len;
+        self.len = 0;
+        var at: usize = 0;
+        while (at < until) {
+            if (std.mem.startsWith(u8, before[at..until], text)) {
+                self.hole();
+                at += text.len;
+            } else {
+                if (before[at] == '*') self.hole() else self.put(before[at]);
+                at += 1;
+            }
+        }
+    }
+
+    /// The files that the last one can be in the name of, when it is what a
+    /// call puts in the place of another text: `path:gsub("%.png$", "_n.png")`,
+    /// `path:gsub("diffuse", "normal")`. Null when it is not.
+    pub fn putIn(self: *const Names, buffer: *[max_put_in]u8) ?[]const u8 {
+        const call = callAt(self.line[0..self.from]) orelse return null;
+        for ([_][]const u8{ "gsub", "replace", "replaceOwned" }) |known| {
+            if (std.mem.eql(u8, call.name, known)) break;
+        } else return null;
+        // The first text it is handed is the one that is looked for.
+        if (std.mem.indexOfScalar(u8, self.line[call.from..self.from], ',') == null) return null;
+        const text = self.name();
+        buffer[0] = '*';
+        var len: usize = 1;
+        var letters: usize = 0;
+        var at: usize = 0;
+        while (at < text.len) : (at += 1) {
+            // `%1` is a part of what was found.
+            const found = text[at] == '%' and at + 1 < text.len and std.ascii.isDigit(text[at + 1]);
+            if (found) at += 1;
+            const byte = if (found) '*' else text[at];
+            letters += @intFromBool(std.ascii.isAlphanumeric(byte));
+            if (byte == '*' and buffer[len - 1] == '*') continue;
+            buffer[len] = byte;
+            len += 1;
+        }
+        // `_` and `b` are in the name of every other file.
+        if (letters == 0 or len < 3) return null;
+        if (buffer[len - 1] != '*') {
+            buffer[len] = '*';
+            len += 1;
+        }
+        return buffer[0..len];
+    }
+
+    pub const max_put_in = max_len + 2;
 
     /// Whether the last one is what a text is compared with or looked for in
     /// it: `if path:sub(1, 7) == "assets/"` has no file in mind.
@@ -57,9 +139,7 @@ pub const Names = struct {
         for ([_][]const u8{ "==", "~=", "!=" }) |sign| {
             if (std.mem.endsWith(u8, before, sign) or std.mem.startsWith(u8, after, sign)) return true;
         }
-        const called = calledWith(self.line[0..self.from]);
-        for (searches) |search| if (std.mem.eql(u8, called, search)) return true;
-        return false;
+        return isSearch(self.line[0..self.from]);
     }
 
     /// The texts the last one is joined from, each as a name of its own.
@@ -203,9 +283,22 @@ const searches = [_][]const u8{
 /// How far back a function's name is looked for.
 const near_call = 256;
 
-/// The name of the function that a text after `before` is handed to, or "".
-fn calledWith(before: []const u8) []const u8 {
-    const near = before[before.len -| near_call..];
+/// How far on, and how often, it is looked for what a text is changed in.
+const near_change = 512;
+const most_changes = 8;
+
+/// Whether a text after `before` is handed to a function that searches.
+fn isSearch(before: []const u8) bool {
+    const call = callAt(before) orelse return false;
+    for (searches) |search| if (std.mem.eql(u8, call.name, search)) return true;
+    return false;
+}
+
+/// The function that a text after `before` is handed to, and where what it is
+/// handed begins.
+fn callAt(before: []const u8) ?struct { name: []const u8, from: usize } {
+    const skipped = before.len -| near_call;
+    const near = before[skipped..];
     var at = std.mem.trimEnd(u8, near, " \t").len;
     // `path:find "assets/"` has no brackets.
     if (at != 0 and !isNameByte(near[at - 1])) {
@@ -219,12 +312,12 @@ fn calledWith(before: []const u8) []const u8 {
                 },
                 else => {},
             }
-        } else return "";
+        } else return null;
     }
     const end = std.mem.trimEnd(u8, near[0..at], " \t").len;
     var start = end;
     while (start != 0 and isNameByte(near[start - 1])) start -= 1;
-    return near[start..end];
+    return .{ .name = near[start..end], .from = skipped + end };
 }
 
 fn isNameByte(byte: u8) bool {

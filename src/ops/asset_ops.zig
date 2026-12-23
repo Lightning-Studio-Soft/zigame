@@ -1160,9 +1160,6 @@ pub fn freeImportResult(allocator: Allocator, result: api.ImportResult) void {
 /// The `listAssets` op: `Session.ops()` calls it through the vtable.
 pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.AssetSummary {
     const self = from(ctx);
-    var index = try asset_usage.ReferenceIndex.build(self.allocator, &self.project);
-    defer index.deinit();
-
     var names: std.ArrayList([]u8) = .empty;
     defer {
         for (names.items) |name| self.allocator.free(name);
@@ -1170,6 +1167,9 @@ pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Asset
     }
     try asset_usage.listFiles(self.allocator, &self.project, asset_path_mod.assets_dir, "", &names);
     std.mem.sort([]u8, names.items, {}, lessThanPath);
+    var scanned: std.heap.ArenaAllocator = .init(self.allocator);
+    defer scanned.deinit();
+    const uses = try asset_usage.usesOf(scanned.allocator(), &self.project, names.items);
     // Where each came from (`credits.json`); a broken one credits nothing
     // here and is `check`'s to report.
     var credit_diag = credits_mod.Diag{};
@@ -1184,7 +1184,7 @@ pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Asset
         for (list.items) |summary| freeAssetSummary(allocator, summary);
         list.deinit(allocator);
     }
-    for (names.items) |name| {
+    for (names.items, uses) |name, *use| {
         // A sidecar is reported as a property of its asset, never as one
         // (the import settings, and a made file's recipe).
         if (import_settings.isSidecar(name) or sound_recipe.isRecipe(name)) continue;
@@ -1213,7 +1213,7 @@ pub fn opListAssets(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Asset
             else
                 .other,
             .bytes = fileSize(self, name),
-            .used_by = index.get(name),
+            .used_by = use.times,
             .has_settings = if (sidecar) |path| self.project.exists(path) else false,
             .made = hasRecipe(self, name),
         });
@@ -1263,11 +1263,11 @@ pub fn opRemoveAsset(ctx: *anyopaque, request: api.RemoveAssetRequest) api.Error
     if (!self.project.exists(canonical)) return opsFail("asset rm: no such asset", canonical, error.NotFound);
 
     if (!request.force) {
-        var index = try asset_usage.ReferenceIndex.build(self.allocator, &self.project);
-        defer index.deinit();
-        const users = index.get(canonical);
-        if (users > 0) {
-            ops_log.err("asset rm: {s} is used by {d} file(s); pass --force to delete it anyway", .{ canonical, users });
+        var scanned: std.heap.ArenaAllocator = .init(self.allocator);
+        defer scanned.deinit();
+        const use = (try asset_usage.usesOf(scanned.allocator(), &self.project, &.{canonical}))[0];
+        if (use.times > 0) {
+            ops_log.err("asset rm: {s} {s}; pass --force to delete it anyway", .{ canonical, try use.says(scanned.allocator()) });
             return error.InvalidField;
         }
     }

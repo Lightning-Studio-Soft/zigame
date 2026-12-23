@@ -211,6 +211,172 @@ test "what a path is compared with or searched for is no use of every file" {
     try std.testing.expectEqual(0, index.get("assets/a.png"));
 }
 
+test "who uses a file is told with the place, and with whether that is certain" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cases = [_]struct { file: []const u8, text: []const u8, says: []const u8 }{
+        .{ .file = "scenes/main.json", .text = "{\n \"name\": \"A\",\n \"texture\": \"assets/kit/a.png\"}", .says = "is used: scenes/main.json:3 names it" },
+        .{ .file = "scripts/a.lua", .text = "\n\"assets/kit/a.png\"\n'kit/a.png'", .says = "is used 2 times, first in scripts/a.lua:2" },
+        .{ .file = "scripts/a.lua", .text = "x = 1\nload(\"assets/\" .. path)", .says = "may be used: scripts/a.lua:2 puts a name together that fits it" },
+        // One somebody is still writing.
+        .{ .file = "scenes/main.json", .text = "{\"a\": 1,\n\"b\" 2,\n\"c\": \"assets/kit/a.png\"", .says = "is used: scenes/main.json:3 names it" },
+        // What the engine reads no names from.
+        .{ .file = "data/prices.json", .text = "{\n\"assets/kit/a.png\": 3}", .says = "may be used: data/prices.json:2 has its name" },
+        .{ .file = "data/prices.csv", .text = "name,price\na.png,3\n", .says = "may be used: data/prices.csv:2 has its name" },
+        .{ .file = "data/list.txt", .text = "The kit has a.png.", .says = "may be used: data/list.txt:1 has its name" },
+        .{ .file = "data/list.txt", .text = "kit/a.png", .says = "may be used: data/list.txt:1 has its name" },
+        .{ .file = "scripts/a.lua", .text = "\n\nload(\"assets/Kit/A.PNG\")", .says = "may be used: scripts/a.lua:3 has its name" },
+        .{ .file = "scripts/a.lua", .text = "local kit = [[\nassets/kit/a.png\n]]", .says = "may be used: scripts/a.lua:2 has its name" },
+        // Another file, and no name of this one.
+        .{ .file = "data/list.txt", .text = "other/a.png, mykit/a.png, a.png.bak2 and a", .says = "is not used" },
+        .{ .file = "credits.json", .text = "{\"credits\":[{\"path\":\"assets/kit/a.png\"}]}", .says = "is not used" },
+    };
+    for (&cases) |*case| {
+        errdefer std.debug.print("of {s}: {s}\n", .{ case.file, case.text });
+        var host = try Sandbox.init();
+        defer host.deinit();
+        try host.project.writeFile("assets/kit/a.png", "a");
+        try host.project.writeFile(case.file, case.text);
+        // Beside one that a file of the engine names, and in either order.
+        try host.project.writeFile("assets/materials/wood.json", "{\"base_color_texture\":\"assets/wood.png\"}");
+        const uses = try usage.usesOf(arena, &host.project, &.{ "assets/wood.png", "assets/kit/a.png", "assets/b.png" });
+        try std.testing.expectEqualStrings("is used: assets/materials/wood.json:1 names it", try uses[0].says(arena));
+        try std.testing.expectEqualStrings(case.says, try uses[1].says(arena));
+        try std.testing.expectEqual(std.mem.startsWith(u8, case.says, "may be"), uses[1].mayBe());
+        try std.testing.expectEqual(!std.mem.eql(u8, case.says, "is not used"), uses[1].times != 0);
+    }
+}
+
+/// One way that a game names a file.
+const Way = struct { file: []const u8 = "scripts/a.lua", text: []const u8, asset: []const u8 };
+
+/// Longer than any path.
+const long_list = list: {
+    var text: []const u8 = "";
+    for (0..40) |_| text = text ++ "assets/levels/one.png ";
+    break :list text ++ "assets/levels/two.png";
+};
+
+const ways = [_]Way{
+    .{ .text = "zigame.audio.play(\"assets/piano/C4.wav\")\n", .asset = "assets/piano/C4.wav" },
+    .{ .text = "local path = \"assets/cards\" .. \"/\" .. file\n", .asset = "assets/cards/ace.png" },
+    .{ .text = "local DIR = \"assets/sfx/\"\nplay(DIR .. SOUNDS[name])\n", .asset = "assets/sfx/jump.wav" },
+    .{ .text = "local path = \"assets/\"\n  .. \"cards/\" .. file\n", .asset = "assets/cards/ace.png" },
+    // A file with a `#` in its own name.
+    .{ .text = "zigame.audio.play(\"assets/piano/C#4.wav\")\n", .asset = "assets/piano/C#4.wav" },
+    .{ .file = "scenes/b.json", .text = "{\"clip\":\"assets/piano/C#4.wav\"}", .asset = "assets/piano/C#4.wav" },
+    .{ .text = "zigame.audio.play(\"assets/piano/\" .. note .. \".wav\")\n", .asset = "assets/piano/C#4.wav" },
+    .{ .text = "zigame.audio.play(string.format(\"assets/piano/%s.wav\", note))\n", .asset = "assets/piano/C#4.wav" },
+    .{ .file = "scenes/b.json", .text = "{\"texture\":\"assets/cards/{name}.png\"}", .asset = "assets/cards/card #1.png" },
+    // Its folder is written elsewhere, and `assets/` may be left out.
+    .{ .text = "local FOLDER = \"cards\"\nlocal FILES = { \"ace.png\", \"king.png\" }\nsprite:set(\"Sprite\", { texture = FOLDER .. \"/\" .. FILES[n] })\n", .asset = "assets/cards/ace.png" },
+    .{ .text = "local FOLDER = \"cards/\"\nlocal FILES = { \"ace.png\", \"king.png\" }\nsprite:set(\"Sprite\", { texture = FOLDER .. FILES[n] })\n", .asset = "assets/cards/ace.png" },
+    .{ .text = "local ICONS = { sword = \"sword.png\" }\nsprite:set(\"Sprite\", { texture = \"ui/\" .. ICONS[name] })\n", .asset = "assets/ui/sword.png" },
+    .{ .text = "local ROOT = \"assets\"\nlocal ICONS = { sword = \"sword.png\" }\nzigame.ui.set_image(\"shop\", \"icon\", ROOT .. \"/ui/\" .. ICONS[name])\n", .asset = "assets/ui/sword.png" },
+    .{ .text = "local path = table.concat({ \"assets\", \"cards\", \"ace.png\" }, \"/\")\n", .asset = "assets/cards/ace.png" },
+    // A name that is made out of another one.
+    .{ .text = "local normal = path:gsub(\"%.png$\", \"\") .. \"_n.png\"\n", .asset = "assets/hero_n.png" },
+    .{ .text = "local normal = path:gsub(\"%.png$\", \"_n.png\")\n", .asset = "assets/hero_n.png" },
+    .{ .text = "local normal = path:gsub(\"diffuse\", \"normal\")\n", .asset = "assets/wood_normal.png" },
+    .{ .text = "local FOLDER = \"icons/\"\nlocal icon = FOLDER .. name:lower():gsub(\" \", \"_\") .. \".png\"\n", .asset = "assets/icons/iron_sword.png" },
+    .{ .text = "local path = (\"assets/cards/SUIT_RANK.png\"):gsub(\"SUIT\", suit):gsub(\"RANK\", rank)\n", .asset = "assets/cards/hearts_ace.png" },
+    .{ .text = "local path = (\"assets/cards/$suit.png\"):gsub(\"%$(%w+)\", card)\n", .asset = "assets/cards/hearts.png" },
+    // Lua in any folder.
+    .{ .file = "lib/sounds.lua", .text = "return { hop = \"assets/hop.wav\" }\n", .asset = "assets/hop.wav" },
+    .{ .file = "lib/deep/er/sounds.lua", .text = "return function(name) return \"assets/\" .. name .. \".wav\" end\n", .asset = "assets/hop.wav" },
+    .{ .file = "src/game.lua", .text = "return { hop = \"assets/hop.wav\" }\n", .asset = "assets/hop.wav" },
+    .{ .file = "assets/cards/cards.lua", .text = "return function(name) return \"cards/\" .. name .. \".png\" end\n", .asset = "assets/cards/ace.png" },
+    .{ .file = "sounds.lua", .text = "return function(name) return (\"assets/%s.wav\"):format(name) end\n", .asset = "assets/hop.wav" },
+    // Long texts.
+    .{ .text = "local LIST = [[\nassets/levels/one.png\nassets/levels/two.png\n]]\nfor path in LIST:gmatch(\"[^\\n]+\") do load(path) end\n", .asset = "assets/levels/two.png" },
+    .{ .text = "local LIST = \"" ++ long_list ++ "\"\n", .asset = "assets/levels/two.png" },
+    // What the operating system takes for the same file.
+    .{ .text = "zigame.audio.play(\"assets//hop.wav\")\n", .asset = "assets/hop.wav" },
+    .{ .file = "scenes/b.json", .text = "{\"clip\":\"assets/Hop.wav\"}", .asset = "assets/hop.wav" },
+    .{ .text = "\n\nload(\"assets/Kit/A.PNG\")", .asset = "assets/kit/a.png" },
+    // Files the engine reads no names from.
+    .{ .file = "data/prices.json", .text = "{\n\"assets/kit/a.png\": 3}", .asset = "assets/kit/a.png" },
+    .{ .file = "data/prices.csv", .text = "name,price\na.png,3\n", .asset = "assets/kit/a.png" },
+    .{ .file = "data/list.txt", .text = "kit/a.png", .asset = "assets/kit/a.png" },
+};
+
+test "whatever way a game names a file, it is not called unused" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    var host = try Sandbox.init();
+    defer host.deinit();
+    for (&ways) |*way| {
+        errdefer std.debug.print("{s}, which {s} names in\n{s}\n", .{ way.asset, way.file, way.text });
+        _ = arena_state.reset(.retain_capacity);
+        try host.project.writeFile(way.asset, "x");
+        try host.project.writeFile("assets/nobody.png", "x");
+        const paths = [_][]const u8{ way.asset, "assets/nobody.png" };
+        // Not before it is named.
+        for (try usage.usesOf(arena_state.allocator(), &host.project, &paths)) |use| try std.testing.expectEqual(0, use.times);
+        try host.project.writeFile(way.file, way.text);
+        const uses = try usage.usesOf(arena_state.allocator(), &host.project, &paths);
+        try std.testing.expect(uses[0].times != 0);
+        try host.project.writeFile(way.file, "");
+    }
+}
+
+test "a file that only a scene of more than eight megabytes names is used" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var host = try Sandbox.init();
+    defer host.deinit();
+    const scene = try arena.alloc(u8, usage.max_scan_bytes + 1024);
+    @memset(scene, ' ');
+    const begins = "{\"zigame_scene\":1,\"entities\":[";
+    const ends = "{\"id\":1,\"name\":\"Tree\",\"components\":{\"MeshRenderer\":{\"mesh\":\"assets/models/tree.glb\"}}}]}";
+    @memcpy(scene[0..begins.len], begins);
+    @memcpy(scene[scene.len - ends.len ..], ends);
+    try host.project.writeFile("scenes/big.json", scene);
+    const uses = try usage.usesOf(arena, &host.project, &.{ "assets/models/tree.glb", "assets/models/rock.glb" });
+    try std.testing.expectEqualStrings("may be used: scenes/big.json:1 has its name", try uses[0].says(arena));
+    try std.testing.expectEqual(0, uses[1].times);
+}
+
+test "a licence is kept as long as a file is there that it can be about" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var host = try Sandbox.init();
+    defer host.deinit();
+    const licences = [_][]const u8{ "assets/fonts/Monoton/OFL.txt", "assets/kit/License.txt", "assets/kit/LICENSE-CC0.md", "assets/voice/COPYING" };
+    for (licences) |licence| try host.project.writeFile(licence, "x");
+    // Alone, with another of its kind, or as a word in a name.
+    for (try usage.usesOf(arena, &host.project, &licences)) |use| try std.testing.expectEqual(0, use.times);
+    try host.project.writeFile("assets/fonts/Monoton/Monoton-Regular.ttf", "x");
+    try host.project.writeFile("assets/kit/parts/b.png", "x");
+    try host.project.writeFile("assets/kit/a.png", "x");
+    try host.project.writeFile("assets/voice/licensed.wav", "x");
+    try host.project.writeFile("assets/voice/notice.wav", "x");
+    const uses = try usage.usesOf(arena, &host.project, &(licences ++ .{ "assets/kit/a.png", "assets/voice/notice.wav" }));
+    try std.testing.expectEqualStrings("goes with assets/fonts/Monoton/Monoton-Regular.ttf, as its licence", try uses[0].says(arena));
+    try std.testing.expectEqualStrings("goes with assets/kit/a.png, as its licence", try uses[1].says(arena));
+    try std.testing.expectEqualStrings("goes with assets/kit/a.png, as its licence", try uses[2].says(arena));
+    try std.testing.expectEqualStrings("goes with assets/voice/licensed.wav, as its licence", try uses[3].says(arena));
+    for (uses[0..4]) |*use| try std.testing.expect(use.times == 1 and !use.mayBe());
+    for (uses[4..]) |use| try std.testing.expectEqual(0, use.times);
+}
+
+test "a file that a model or an unreadable one may name is told so" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var host = try Sandbox.init();
+    defer host.deinit();
+    try host.project.writeFile("assets/crate.gltf", "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"wood.png\"}]}");
+    try host.tmp.dir.symLink(std.testing.io, "nowhere", "shared", .{});
+    const uses = try usage.usesOf(arena, &host.project, &.{ "assets/wood.png", "assets/b.png" });
+    try std.testing.expectEqualStrings("is used: assets/crate.gltf names it", try uses[0].says(arena));
+    try std.testing.expectEqualStrings("may be used: shared could not be read", try uses[1].says(arena));
+}
+
 test "the credits and a made sound's recipe are no users of the file they are about" {
     var host = try Sandbox.init();
     defer host.deinit();
