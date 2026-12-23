@@ -111,6 +111,8 @@ pub const SoundSheet = struct {
     status_len: usize = 0,
     /// Whether that answer was a refusal.
     refused: bool = false,
+    /// It was not drawn yet.
+    unread: bool = false,
 
     /// Open it (where it was left, or a jump the first time).
     pub fn show(self: *SoundSheet) void {
@@ -205,6 +207,7 @@ pub const SoundSheet = struct {
 
     fn say(self: *SoundSheet, refused: bool, comptime format: []const u8, arguments: anytype) void {
         self.refused = refused;
+        self.unread = true;
         const written = std.fmt.bufPrint(&self.status, format, arguments) catch {
             // Too long for the line: what fitted, and an ellipsis.
             @memcpy(self.status[self.status.len - 3 ..], "...");
@@ -221,6 +224,8 @@ pub const SoundSheet = struct {
 
     pub fn draw(self: *SoundSheet, session: *Session, allocator: Allocator, scene: ds.GlassSceneHandle, rect: dvui.Rect) Outcome {
         const theme = ds.tokens.current;
+        // Out of sight, where it is measured first (`fittedSheetRect`), it has all the room it wants.
+        const small = (rect.h < low_sheet and rect.y >= 0) or rect.w < narrow_sheet;
         var sheet = ds.glass(@src()).rect(rect).scene(scene).tag(sheet_tag).padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
         defer sheet.deinit();
         chrome.focusGlassOnPress(sheet);
@@ -236,23 +241,20 @@ pub const SoundSheet = struct {
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_sounds", ds.icons.x).variant(.ghost).draw()) return .close;
         }
-        {
-            var section = sectionBox(@src(), 1, layout.text_inset);
-            defer section.deinit();
-            var row = rowBox(@src(), 1);
-            defer row.deinit();
-            inline for (.{ Mode.sound, Mode.music }, 0..) |mode, index| {
-                const mode_name = if (mode == .sound) "Sound effect" else "Music loop";
-                if (chip(index, mode_name, "sounds.mode." ++ @tagName(mode), self.mode == mode, 132)) self.mode = mode;
-            }
-        }
+        if (!small) self.drawModes();
         {
             var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport } });
             defer viewport.deinit();
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
+            if (small and self.unread) scroll.sa.si.scrollToOffset(.vertical, 0);
+            self.unread = false;
             var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{ .tag = list_tag, .expand = .horizontal });
             defer list.deinit();
+            if (small) {
+                if (self.status_len > 0) self.drawWords(self.statusText());
+                self.drawModes();
+            }
             switch (self.mode) {
                 .sound => self.drawSound(),
                 .music => self.drawMusic(),
@@ -267,13 +269,7 @@ pub const SoundSheet = struct {
             if (ds.button(@src(), "Play").tag(play_tag).variant(.outlined).size(.sm).draw()) self.run(session, allocator, true);
             if (ds.button(@src(), "Save").tag(save_tag).variant(.filled).size(.sm).draw()) self.run(session, allocator, false);
             // Beside them, not in a row of its own: that room is a slider's.
-            chrome.words(@src(), if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.", .{
-                .tag = status_tag,
-                .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(layout.text_inset) },
-                .gravity_y = 0.5,
-                .font = ds.font(theme.font_size_md),
-                .color_text = .{ .color = if (self.refused) theme.destructive else chrome.onGlass(.weak) },
-            });
+            if (!small) self.drawWords(if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.");
         }
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
@@ -283,6 +279,29 @@ pub const SoundSheet = struct {
             }
         }
         return .none;
+    }
+
+    fn drawModes(self: *SoundSheet) void {
+        var section = sectionBox(@src(), 1, layout.text_inset);
+        defer section.deinit();
+        var row = rowBox(@src(), 1);
+        defer row.deinit();
+        inline for (.{ Mode.sound, Mode.music }, 0..) |mode, index| {
+            const mode_name = if (mode == .sound) "Sound effect" else "Music loop";
+            if (chip(index, mode_name, "sounds.mode." ++ @tagName(mode), self.mode == mode, 132)) self.mode = mode;
+        }
+    }
+
+    /// What Play or Save answered, or what they do.
+    fn drawWords(self: *const SoundSheet, text: []const u8) void {
+        const theme = ds.tokens.current;
+        chrome.words(@src(), text, .{
+            .tag = status_tag,
+            .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(layout.text_inset) },
+            .gravity_y = 0.5,
+            .font = ds.font(theme.font_size_md),
+            .color_text = .{ .color = if (self.refused) theme.destructive else chrome.onGlass(.weak) },
+        });
     }
 
     fn drawSound(self: *SoundSheet) void {
@@ -364,6 +383,11 @@ pub const SoundSheet = struct {
         }
     }
 };
+
+/// A sheet lower or narrower than these keeps its title and its two buttons, and scrolls the rest:
+/// what Play or Save answered, which stands first there, and the two sides of the sheet.
+const low_sheet: f32 = 300;
+const narrow_sheet: f32 = 420;
 
 /// A section: one child box per non-table part of the sheet.
 /// `inset` is `layout.text_inset` for a section that starts with a button.
