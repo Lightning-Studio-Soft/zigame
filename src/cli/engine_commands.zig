@@ -61,7 +61,7 @@ pub fn runWith(arena: std.mem.Allocator, store: *const Store, fetcher: update.Fe
         .fetch => {
             var wanted = invocation.rest()[0];
             if (try store.release(arena, wanted)) |release| if (release.entry) |entry| {
-                if (!std.mem.eql(u8, release.version, wanted)) try out.print("zigame {s} does not start on every PC with this system: {s} is the same version, built for all of them, and runs its projects\n", .{ wanted, release.version });
+                if (!std.mem.eql(u8, release.version, wanted)) try out.print("zigame {s} does not start on every computer with this system: {s} is the same version, built for all of them, and runs its projects\n", .{ wanted, release.version });
                 wanted = release.version;
                 try out.print("zigame {s}: {d} MB from {s}\n", .{ wanted, engine_versions_ops.megabytes(entry.size), entry.url });
                 try out.flush();
