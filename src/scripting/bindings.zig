@@ -43,6 +43,9 @@ const terrain_gen = @import("../procgen/terrain.zig");
 const height_map = @import("../terrain/height_map.zig");
 const log = @import("../util/log.zig").scoped(.script);
 const limits = @import("limits.zig");
+const player_bindings = @import("player_bindings.zig");
+const pad_bindings = @import("pad_bindings.zig");
+const subtitle_bindings = @import("subtitle_bindings.zig");
 
 /// Standard-library names copied into the shared base environment. Everything
 /// left out is out on purpose: `load`/`loadstring`/`dofile`/`loadfile` (a script
@@ -280,16 +283,25 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "mouse_wheel", luaInputMouseWheel);
     setFn(lua, "local_players", luaInputLocalPlayers);
     setFn(lua, "controllers", luaInputControllers);
+    setFn(lua, "device", player_bindings.device);
     setFn(lua, "move_controller", luaInputMoveController);
     setFn(lua, "seats", luaInputSeats);
     setFn(lua, "joining", luaInputJoining);
     setFn(lua, "join", luaInputJoin);
+    setFn(lua, "leave", luaInputLeave);
     setFn(lua, "set_cursor_locked", luaInputSetCursorLocked);
     setFn(lua, "set_cursor_visible", luaInputSetCursorVisible);
     setFn(lua, "rumble", luaInputRumble);
+    inline for (context_functions) |entry| setPlayerFn(lua, entry[0], entry[1], 1);
+    // Slot 0: whoever plays at this machine, a match's player among them.
+    inline for (pad_bindings.functions) |entry| setPlayerFn(lua, entry[0], entry[1], 0);
     installPlayerTables(self);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "input");
+
+    // `zigame.player.*` — a player's own controls and options.
+    player_bindings.push(lua);
+    lua.setField(-2, "player");
 
     // The physics calls a platformer needs: push a body, drive a character,
     // ask what it is standing on and what it is touching. Everything else about
@@ -390,6 +402,12 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "is_bus_paused", luaAudioIsBusPaused);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "audio");
+
+    // `zigame.subtitles.*` — words that belong to no recording.
+    lua.newTable();
+    inline for (subtitle_bindings.functions) |entry| setFn(lua, entry[0], entry[1]);
+    pushReadOnlyProxy(lua);
+    lua.setField(-2, "subtitles");
 
     // The game's own numbers (docs/PROJECT_FORMAT.md -> `Variables`). Three
     // calls, because a variable is not component data on the entity a script
@@ -525,7 +543,7 @@ fn pushZigameTable(self: *ScriptRuntime) void {
 
 /// Replace the table on top of the stack with a proxy that reads through to it
 /// and refuses writes, so one script cannot reshape the API for the others.
-fn pushReadOnlyProxy(lua: *Lua) void {
+pub fn pushReadOnlyProxy(lua: *Lua) void {
     lua.newTable();
     lua.newTable();
     lua.pushValue(-3);
@@ -538,7 +556,7 @@ fn pushReadOnlyProxy(lua: *Lua) void {
     lua.remove(-2);
 }
 
-fn setFn(lua: *Lua, name: [:0]const u8, comptime function: anytype) void {
+pub fn setFn(lua: *Lua, name: [:0]const u8, comptime function: anytype) void {
     lua.pushFunction(zlua.wrap(function));
     lua.setField(-2, name);
 }
@@ -580,7 +598,7 @@ pub fn messageHandler(lua: *Lua) i32 {
 
 /// Raise a Lua error with a formatted message. Never returns: Lua unwinds to
 /// the enclosing `protectedCall`, so callers must hold no Zig resources.
-fn raise(lua: *Lua, comptime fmt: []const u8, args: anytype) noreturn {
+pub fn raise(lua: *Lua, comptime fmt: []const u8, args: anytype) noreturn {
     var buffer: [256]u8 = undefined;
     const text: [:0]const u8 = std.mem.printSentinel(&buffer, fmt, args, 0) catch
         "script error (message too long)";
@@ -596,7 +614,7 @@ fn readOnlyError(lua: *Lua) i32 {
 /// read-only is the runtime's rule, not the shape of the
 /// environment the line runs in, so an entity handle found INSIDE a component
 /// (`Cam.FollowCamera.target`) or handed back by a raycast is held to it too.
-fn refuseReadOnly(lua: *Lua, what: []const u8) void {
+pub fn refuseReadOnly(lua: *Lua, what: []const u8) void {
     if (ScriptRuntime.fromState(lua).read_only) raise(lua, "read-only: {s} would change the game", .{what});
 }
 
@@ -655,7 +673,7 @@ pub const MetaCache = struct {
 };
 
 /// The entity id of an entity handle (or a plain id) at `index`.
-fn entityArg(lua: *Lua, index: i32) Entity {
+pub fn entityArg(lua: *Lua, index: i32) Entity {
     const absolute = lua.absIndex(index);
     switch (lua.typeOf(absolute)) {
         .number => {
@@ -2262,7 +2280,7 @@ fn installPlayerTables(self: *ScriptRuntime) void {
     lua.createTable(input_snapshot.max_players, 0);
     var slot: u8 = 1;
     while (slot <= input_snapshot.max_players) : (slot += 1) {
-        lua.createTable(0, 7);
+        lua.createTable(0, 7 + context_functions.len + pad_bindings.functions.len);
         lua.pushInteger(slot);
         lua.setField(-2, "slot");
         setPlayerFn(lua, "action", luaPlayerAction, slot);
@@ -2271,6 +2289,8 @@ fn installPlayerTables(self: *ScriptRuntime) void {
         setPlayerFn(lua, "released", luaPlayerReleased, slot);
         setPlayerFn(lua, "axis", luaPlayerAxis, slot);
         setPlayerFn(lua, "rumble", luaPlayerRumble, slot);
+        inline for (context_functions) |entry| setPlayerFn(lua, entry[0], entry[1], slot);
+        inline for (pad_bindings.functions) |entry| setPlayerFn(lua, entry[0], entry[1], slot);
         pushReadOnlyProxy(lua);
         lua.setIndex(-2, slot);
     }
@@ -2344,23 +2364,100 @@ fn luaPlayerAxis(lua: *Lua) i32 {
     return 1;
 }
 
+// ─── Contexts (docs/SCRIPTING.md -> "Input") ────────────────────────────────
+
+/// On `zigame.input` for player 1, and on each `player(n)`.
+const context_functions = .{
+    .{ "enter_context", luaEnterContext },
+    .{ "leave_context", luaLeaveContext },
+    .{ "in_context", luaInContext },
+    .{ "contexts", luaContexts },
+};
+
+/// `zigame.input.enter_context(name)` — turn a context of the input map on:
+/// from the next step its actions have their buttons. An unknown name is a
+/// script error naming the ones there are.
+fn luaEnterContext(lua: *Lua) i32 {
+    return switchContext(lua, "enter_context", true);
+}
+
+/// `zigame.input.leave_context(name)` — turn it off again.
+fn luaLeaveContext(lua: *Lua) i32 {
+    return switchContext(lua, "leave_context", false);
+}
+
+fn switchContext(lua: *Lua, comptime what: []const u8, on: bool) i32 {
+    refuseReadOnly(lua, "zigame.input." ++ what);
+    const self = ScriptRuntime.fromState(lua);
+    const name = playerName(lua);
+    _ = contextState(lua, what, name);
+    const hook = self.contexts_hook orelse return 0;
+    const entity: ?Entity = if (self.current) |instance| instance.entity else null;
+    if (!hook.set(hook.ctx, entity, upvalueSlot(lua), name, on)) {
+        raise(lua, "zigame.input." ++ what ++ ": nowhere to keep \"{s}\" for player {d}: give them an entity with a PlayerSlot or an InputContext", .{ name, upvalueSlot(lua) });
+    }
+    return 0;
+}
+
+/// `zigame.input.in_context(name)` — whether it is on.
+fn luaInContext(lua: *Lua) i32 {
+    lua.pushBoolean(contextState(lua, "in_context", playerName(lua)));
+    return 1;
+}
+
+/// `zigame.input.contexts()` — the names of those that are on, as the project
+/// lists them.
+fn luaContexts(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    lua.createTable(0, 0);
+    const hook = self.contexts_hook orelse return 1;
+    var index: usize = 0;
+    var count: i32 = 0;
+    while (hook.at(hook.ctx, upvalueSlot(lua), index)) |context| : (index += 1) {
+        if (!context.on) continue;
+        count += 1;
+        _ = lua.pushString(context.name);
+        lua.setIndex(-2, count);
+    }
+    return 1;
+}
+
+/// Whether context `name` is on for the player of the call. One the input map
+/// has not is a script error with the names it has.
+fn contextState(lua: *Lua, comptime what: []const u8, name: []const u8) bool {
+    const self = ScriptRuntime.fromState(lua);
+    var list: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&list);
+    if (self.contexts_hook) |hook| {
+        var index: usize = 0;
+        while (hook.at(hook.ctx, upvalueSlot(lua), index)) |context| : (index += 1) {
+            if (std.ascii.eqlIgnoreCase(context.name, name)) return context.on;
+            writer.print("{s}{s}", .{ if (index == 0) "" else ", ", context.name }) catch {};
+        }
+    }
+    const known = writer.buffered();
+    raise(lua, "zigame.input." ++ what ++ ": input.contexts in project.json has no \"{s}\" (it has {s})", .{ name, if (known.len == 0) "none" else known });
+}
+
+/// The player of a player method: its slot upvalue.
+pub fn upvalueSlot(lua: *Lua) u8 {
+    const raw = lua.toInteger(Lua.upvalueIndex(player_slot_upvalue)) catch 1;
+    return std.math.cast(u8, raw) orelse 1;
+}
+
 /// `zigame.input.rumble([low [, high [, seconds [, pad]]]])` — shake player 1's
 /// controller (docs/SCRIPTING.md -> "Input"). One number drives both motors;
-/// missing ones default (0.5, 0.25 s); `pad` picks the Nth controller. A value
-/// out of range is a script error naming the rule, never a silent clamp.
+/// missing ones default (0.5, 0.25 s); `pad` picks the Nth controller. A
+/// pattern's name in place of the numbers plays it, and a table says any of it
+/// by name (`pad_bindings.zig`). A value out of range is a script error naming
+/// the rule, never a silent clamp.
 ///
 /// ⚠ **It returns nothing.** Whether a pad was plugged in is the host's
 /// business: a script that could read it could branch on it, and then the
 /// same replay would play differently on a desk with a controller.
 fn luaInputRumble(lua: *Lua) i32 {
     refuseReadOnly(lua, "zigame.input.rumble");
-    var rumble = rumbleArguments(lua, 1);
-    if (!lua.isNoneOrNil(4)) {
-        const pad = lua.checkInteger(4);
-        if (pad < 1 or pad > haptics.max_pad) raise(lua, "zigame.input.rumble: {s}", .{haptics.Rumble.Problem.pad_out_of_range.describe()});
-        rumble.pad = @intCast(pad);
-    }
-    return sendRumble(lua, rumble);
+    return sendRumble(lua, pad_bindings.rumble(lua, 1, true));
 }
 
 /// `zigame.input.player(n).rumble([low [, high [, seconds]]])` — shake that
@@ -2368,21 +2465,9 @@ fn luaInputRumble(lua: *Lua) i32 {
 fn luaPlayerRumble(lua: *Lua) i32 {
     refuseReadOnly(lua, "zigame.input.player(n).rumble");
     const raw = lua.toInteger(Lua.upvalueIndex(player_slot_upvalue)) catch 1;
-    var rumble = rumbleArguments(lua, if (lua.typeOf(1) == .table) 2 else 1);
-    rumble.player = std.math.cast(u8, raw) orelse 1;
+    var rumble = pad_bindings.rumble(lua, if (pad_bindings.isPlayer(lua)) 2 else 1, false);
+    if (rumble.pad == null) rumble.player = std.math.cast(u8, raw) orelse 1;
     return sendRumble(lua, rumble);
-}
-
-/// `low, high, seconds` from argument `first` on.
-fn rumbleArguments(lua: *Lua, first: i32) haptics.Rumble {
-    var rumble = haptics.Rumble{};
-    if (!lua.isNoneOrNil(first)) {
-        rumble.low = @floatCast(lua.checkNumber(first));
-        rumble.high = rumble.low;
-    }
-    if (!lua.isNoneOrNil(first + 1)) rumble.high = @floatCast(lua.checkNumber(first + 1));
-    if (!lua.isNoneOrNil(first + 2)) rumble.seconds = @floatCast(lua.checkNumber(first + 2));
-    return rumble;
 }
 
 fn sendRumble(lua: *Lua, rumble: haptics.Rumble) i32 {
@@ -2491,6 +2576,17 @@ fn luaInputJoin(lua: *Lua) i32 {
     refuseReadOnly(lua, "zigame.input.join");
     const self = ScriptRuntime.fromState(lua);
     lua.pushBoolean(if (self.controllers_hook) |hook| hook.join(hook.ctx) else false);
+    return 1;
+}
+
+/// `zigame.input.leave(player)` — that player goes (a pause menu's "Leave
+/// game"): what drove them is nobody's until a press on it joins again. False
+/// when nobody was there, with one player and in a network match.
+fn luaInputLeave(lua: *Lua) i32 {
+    refuseReadOnly(lua, "zigame.input.leave");
+    const self = ScriptRuntime.fromState(lua);
+    const player = std.math.cast(u8, lua.checkInteger(1)) orelse 0;
+    lua.pushBoolean(if (self.controllers_hook) |hook| hook.leave(hook.ctx, player) else false);
     return 1;
 }
 
@@ -3030,7 +3126,7 @@ fn physicsWorld(self: *ScriptRuntime, lua: *Lua) *PhysicsWorld {
 }
 
 /// A `{x, y, z}` or `{1, 2, 3}` table (or three numbers) at `index` as a vector.
-fn vec3Arg(lua: *Lua, index: i32) core.math.Vec {
+pub fn vec3Arg(lua: *Lua, index: i32) core.math.Vec {
     const absolute = lua.absIndex(index);
     if (lua.typeOf(absolute) == .number) {
         // Three loose numbers: apply_impulse(e, 0, 5, 0).
@@ -4263,18 +4359,21 @@ fn luaAudioPlay(lua: *Lua) i32 {
     var options = oneShotOptions(lua, 2);
     if (oneShotBus(lua, 2, &bus_name)) |name| options.bus = checkBus(lua, self.audio, name);
     const handle: u32 = if (self.audio) |engine| engine.playOneShot(clip, options) else 0;
-    noteSound(self, clip, options.bus);
+    noteSound(self, clip, options.bus, null);
     lua.pushInteger(handle);
     return 1;
 }
 
 /// The `audio_play` trace row for a script's one-shot, written by the host
 /// through `sound_hook` — with or without a device, so a play test counts
-/// the same sounds on every machine.
-fn noteSound(self: *ScriptRuntime, clip: []const u8, bus: []const u8) void {
-    const hook = self.sound_hook orelse return;
-    const entity: ?Entity = if (self.current) |instance| instance.entity else null;
-    hook.call(hook.ctx, entity, clip, bus);
+/// the same sounds on every machine — and its words, if it has some.
+fn noteSound(self: *ScriptRuntime, clip: []const u8, bus: []const u8, position: ?core.math.Vec) void {
+    if (self.sound_hook) |hook| {
+        const entity: ?Entity = if (self.current) |instance| instance.entity else null;
+        hook.call(hook.ctx, entity, clip, bus);
+    }
+    const hook = self.subtitle_hook orelse return;
+    hook.heard(hook.ctx, clip, if (position) |at| .{ at[0], at[1], at[2] } else null);
 }
 
 /// `zigame.audio.play_at("assets/hit.wav", {x, y, z} [, opts])` -> integer handle,
@@ -4290,7 +4389,7 @@ fn luaAudioPlayAt(lua: *Lua) i32 {
     if (oneShotBus(lua, options_index, &bus_name)) |name| options.bus = checkBus(lua, self.audio, name);
     options.position = position;
     const handle: u32 = if (self.audio) |engine| engine.playOneShot(clip, options) else 0;
-    noteSound(self, clip, options.bus);
+    noteSound(self, clip, options.bus, position);
     lua.pushInteger(handle);
     return 1;
 }

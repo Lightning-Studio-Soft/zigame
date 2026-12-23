@@ -86,6 +86,16 @@ which is what makes the simulation a function of the frames alone. A networked g
 reads **actions**; a raw key (`zigame.input.down("Space")`, deprecated anyway) and the pointer
 never cross the wire.
 
+**A tap, a hold, a combo and a chord are worked out before the wire**, on the machine whose player
+pressed, from their own keys and in their own time: a frame says that `throw` went down, never that E
+has been held for 0.4 s. So they cost no byte more than the action they are (`zigame net simulate` of a
+game with nine actions, two players, 150 ms and 5 % loss: 2,998 bytes a second for each in lockstep and
+4,618 in state sync, with plain buttons and with taps, holds, double taps, repeats and contexts alike),
+a match that waits does not make a hold longer, and two players may have quite different keys. This
+machine's keys are read once a tick, so a tap and a hold are as long at 240 pictures a second as at 20. The
+**contexts** are the world's (`InputContext`, docs/PROJECT_FORMAT.md → "Contexts"): each machine reads
+those of the player it is in the match, the host's say in state sync.
+
 ## The determinism contract, as it applies here
 
 Lockstep and rollback only work if every machine computes the same bits from the same frames.
@@ -291,7 +301,8 @@ slower ticks (`--delay 3` at 30 Hz is 100 ms), a digest stays once a second, and
 count the driver answers (`net_simulate`'s `ticks`, the live log, gate 25c) stays in fixed
 steps. A button pressed in a frame no tick sends (between two ticks, or during a stall) goes
 out with the next frame sent, so a one-frame tap still reaches the game
-(`tick_rate_tests.zig`). Rollback and state sync ignore it: they send and step every frame.
+(`tick_rate_tests.zig`); in rollback one pressed in a wait frame does too. Rollback and state sync
+ignore the rate: they send and step every frame.
 Swarmfall runs at 30 Hz, as its crowd always stepped.
 
 ## Rollback
@@ -373,7 +384,7 @@ tables, `self.state` and locals of numbers, strings and tables.
 
 While the driver re-simulates ticks it has run once, `Session.resimulating` is set, so the
 injectors do not count their presses down a second time: an injected `press` of three frames
-is still three real ticks long.
+is still three real ticks long. A controller feels a rumble once, for as long as it was asked for.
 
 **Physics-free scenes only, in this phase.** Jolt and Box2D keep their state on their own
 heaps, and a `Cloth` its side table; a scene carrying a `RigidBody`, `Collider`, `CharacterBody`,
@@ -892,6 +903,25 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
   TTL-pruned `LobbyTable` for local server browsers; it lists at most 64 games
   (`max_lobby_entries`: beacons are anyone's UDP, so a flood of made-up hosts stops there).
 
+### A menu in a match
+
+**A menu somebody opens is theirs alone**, in every model: the scene's pause screen, a screen a button
+shows, and the engine's `controls` and `accessibility`. The match goes on behind it, on that machine as
+on the others, whatever its `pauses_world` says. What is pressed in it is not sent, so their player
+stands still, and a key that was down when it closed is no press until it is let go. A rollback that
+plays old ticks again does not press anything in it twice.
+
+A screen **the game** shows (`zigame.ui.show` in a script, a `show_screen` row on a trigger) is part of
+the match: it comes up on every machine in the same tick, and one with `pauses_world` stops them all.
+One that a person has open already becomes everybody's then. So open a person's own menu with the pause
+key or a button's row, not from a script. And take down from the script what the script shows
+(`zigame.ui.hide`): a person who closes it closes it on their machine alone, and that puts the match
+out of sync.
+
+`zigame.ui.shown` and the `screen_shown` event speak of the machine they run on, and a button's rows
+act on that one alone. In lockstep and rollback nothing in the world may depend on them: a button whose
+row is `load_scene` or `set_field` puts the match out of sync.
+
 ## Procedural worlds over the network
 
 A `Planet`'s world is its seed plus an ordered edit log (docs/PROCGEN.md), so it rides the
@@ -917,8 +947,9 @@ lockstep co-op, and the end-to-end test (`src/crowd/gate25c_tests.zig`) plays it
 at 150 ms / 20 ms jitter / 5 % loss — scripted play from both players and `net_simulate`'s
 random walk — in sync for a simulated minute (ten under `ZIGAME_NET_LONG=1`). Its lockstep runs
 at 30 Hz (`net.tick_rate`, as its crowd steps), and four players average about 3.5 KB/s a peer
-("Bandwidth" above). Nothing on its
-screens pauses or captures input: a menu that froze one machine's world would freeze the match.
+("Bandwidth" above). Its title and
+its HUD neither pause nor capture input: the game shows them, so they would stop everybody. The menu
+on Esc is its player's own ("A menu in a match" above).
 Rollback refuses it (its walls are colliders); a crowd's rows are in no rollback save yet.
 
 ## A dedicated server

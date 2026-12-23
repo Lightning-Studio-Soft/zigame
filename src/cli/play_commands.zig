@@ -102,6 +102,7 @@ pub fn runPlay(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
             .seed = session.seed,
             .step = ops_mod.Session.fixed_dt,
             .engine = version,
+            .actions = true,
         }) catch null;
         if (recording) |*live| session.recorder = live;
     }

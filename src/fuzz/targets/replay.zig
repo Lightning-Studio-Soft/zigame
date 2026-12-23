@@ -15,7 +15,7 @@ pub const target = Target{
     .name = "replay",
     .format = .json_lines,
     .run = runReplay,
-    .dictionary = &.{ "zigame_replay", "project", "project_hash", "scene", "seed", "step", "engine", "viewport", "screens", "frame", "kind", "name", "phase", "frames", "x", "y", "value", "digest", "player", "key", "action", "mouse_move", "mouse_button", "gamepad_axis", "gamepad_button", "press", "release", "hold" },
+    .dictionary = &.{ "zigame_replay", "project", "project_hash", "scene", "seed", "step", "engine", "viewport", "screens", "frame", "kind", "name", "phase", "frames", "x", "y", "value", "digest", "player", "key", "action", "mouse_move", "mouse_button", "gamepad_axis", "gamepad_button", "press", "release", "hold", "actions", "action_state", "action_axis", "local_players", "player_settings", "zigame_player_settings", "players", "controls", "options", "controller", "join", "in_use" },
 };
 
 fn runReplay(allocator: Allocator, input: []const u8) anyerror!void {

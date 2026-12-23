@@ -48,6 +48,10 @@ const trust_open = @import("trust_open.zig");
 const trust_scan = @import("../project/trust.zig");
 const command_session = @import("command_session.zig");
 const settings_commands = @import("settings_commands.zig");
+const input_commands = @import("input_commands.zig");
+const player_commands = @import("player_commands.zig");
+const subtitle_commands = @import("subtitle_commands.zig");
+const color_commands = @import("color_commands.zig");
 const game_commands = @import("game_commands.zig");
 const animation_commands = @import("animation_commands.zig");
 const play_commands = @import("play_commands.zig");
@@ -240,7 +244,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .prefab => return scene_commands.runPrefab(init, invocation, out),
         .scenes => return scene_commands.runScenes(init, invocation, out),
         .vars => return game_commands.runVars(init, invocation, out),
-        .input => return settings_commands.runInput(init, invocation, out),
+        .input => return input_commands.runInput(init, invocation, out),
         .screen => return game_commands.runScreen(init, invocation, out),
         .theme => return settings_commands.runTheme(init, invocation, out),
         .planet => return game_commands.runPlanet(init, invocation, out),
@@ -255,6 +259,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .animation => return animation_commands.runAnimation(init, invocation, out),
         .limbs => return game_commands.runLimbs(init, invocation, out),
         .progress => return game_commands.runProgress(init, invocation, out),
+        .player => return player_commands.runPlayer(init, invocation, out),
         .signing => return settings_commands.runSigning(init, invocation, out),
         .trust => return runTrust(init, invocation, out),
         .turbo => return turbo_command.run(init, invocation, out),
@@ -269,6 +274,8 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .permissions => return runPermissions(init, invocation, out),
         .net => return game_commands.runNet(init, invocation, out),
         .strings => return settings_commands.runStrings(init, invocation, out),
+        .subtitles => return subtitle_commands.runSubtitles(init, invocation, out),
+        .colorblind => return color_commands.runColorblind(init, invocation, out),
         .docs => return runDocs(init, invocation, out),
         .ui => return ui_command.runUi(init, invocation, out),
         .update_check => return launched_game.runUpdateCheck(init, invocation, out),

@@ -47,7 +47,9 @@ pub const Presenter = struct {
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
     plan: Plan,
-    /// Present-pass route only (null on `direct`: nothing is built).
+    /// Whether something reads the frame again before it is shown (`readBack`).
+    reads: bool = false,
+    /// Built when the pass is first needed (null on `direct`: nothing is).
     pipeline: wgpu.WGPURenderPipeline = null,
     bind_group_layout: wgpu.WGPUBindGroupLayout = null,
     /// The offscreen frame, sized to the surface on the last `target` call.
@@ -60,11 +62,29 @@ pub const Presenter = struct {
     /// surface's format when the route needs it.
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, plan: Plan) Presenter {
         var self = Presenter{ .device = device, .queue = queue, .plan = plan };
-        if (plan.route == .present_pass) {
-            self.bind_group_layout = createBindGroupLayout(device);
-            self.pipeline = createPipeline(device, self.bind_group_layout, plan);
-        }
+        if (plan.route == .present_pass) self.ensurePass();
         return self;
+    }
+
+    fn ensurePass(self: *Presenter) void {
+        if (self.pipeline != null) return;
+        self.bind_group_layout = createBindGroupLayout(self.device);
+        self.pipeline = createPipeline(self.device, self.bind_group_layout, self.plan);
+    }
+
+    /// **Whether something reads the frame again before it is shown**, asked
+    /// before each `target`: a player's own change of the colours
+    /// (`color_pass.zig`). A swapchain's texture can only be drawn into, so a
+    /// `direct` frame is then drawn beside it and shown by the pass, as on the
+    /// other route, and goes back to the swapchain when nobody reads it.
+    pub fn readBack(self: *Presenter, wanted: bool) void {
+        if (self.plan.route != .direct) return;
+        self.reads = wanted and self.plan.surface_format == surface_format.offscreen_format;
+        if (self.reads) self.ensurePass() else self.releaseFrame();
+    }
+
+    fn isDirect(self: *const Presenter) bool {
+        return self.plan.route == .direct and !self.reads;
     }
 
     /// Release the pass and the offscreen frame; before the device.
@@ -85,7 +105,7 @@ pub const Presenter = struct {
     /// present-pass route the offscreen frame at the surface's size. Borrowed:
     /// never `deinit` what this returns.
     pub fn target(self: *Presenter, surface: ColorTarget) Error!ColorTarget {
-        if (self.plan.route == .direct) return surface;
+        if (self.isDirect()) return surface;
         try self.ensureFrame(surface.width, surface.height);
         return self.frame.?;
     }
@@ -93,7 +113,7 @@ pub const Presenter = struct {
     /// Record the present pass into `encoder`: the frame drawn since `target`
     /// → `surface_view`. Nothing on `direct`.
     pub fn encode(self: *Presenter, encoder: wgpu.WGPUCommandEncoder, surface_view: wgpu.WGPUTextureView) void {
-        if (self.plan.route == .direct) return;
+        if (self.isDirect()) return;
         const bind_group = self.bind_group orelse return;
         const attachment = wgpu.WGPURenderPassColorAttachment{
             .view = surface_view,
@@ -124,7 +144,7 @@ pub const Presenter = struct {
     /// was already submitted by the passes that drew it (`zigame run`: the
     /// world renderer and the HUD each submit their own). Nothing on `direct`.
     pub fn submit(self: *Presenter, surface_view: wgpu.WGPUTextureView) void {
-        if (self.plan.route == .direct) return;
+        if (self.isDirect()) return;
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &wgpu.WGPUCommandEncoderDescriptor{
             .nextInChain = null,
             .label = .{ .data = "present", .length = 7 },

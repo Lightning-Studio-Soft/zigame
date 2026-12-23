@@ -30,7 +30,7 @@ import { repoRoot } from "./zig.mjs";
 import { serveFolder, launchChrome } from "./chrome.mjs";
 import { nativeDigests } from "./replay.mjs";
 import { connectInput } from "../../web/zigame.js";
-import { readTouchLayout, stickVector, stickDirections, buttonPlaces, TouchPad, connectTouch, dpadButtons, stickReach } from "../../web/zigame-touch.js";
+import { readTouchLayout, stickVector, stickDirections, buttonPlaces, touchUnit, TouchPad, connectTouch, dpadButtons, stickReach } from "../../web/zigame-touch.js";
 
 const args = process.argv.slice(2);
 const option = (name, fallback = null) => {
@@ -90,7 +90,7 @@ class FakeElement extends FakeTarget {
     super();
     this.tagName = tag;
     this.children = [];
-    this.style = {};
+    this.style = { setProperty(name, value) { this[name] = value; } };
     this.dataset = {};
     this.attributes = {};
     this.hidden = false;
@@ -149,7 +149,7 @@ function fakePage({ coarse = false } = {}) {
     zigame_web_gamepad: (...report) => calls.push(["pad", ...report]),
     zigame_web_key: (index, down) => calls.push(["key", index, down]),
   };
-  const overlay = () => document.body.find((node) => node.className === "zigame-touch");
+  const overlay = () => document.body.find((node) => node.classList.contains("zigame-touch"));
   const byAction = (action) => overlay()?.find((node) => node.dataset.action === action) ?? null;
   const stickZone = () => overlay()?.find((node) => node.className === "zigame-touch-stick") ?? null;
   return { document, view, exports, calls, overlay, byAction, stickZone };
@@ -287,6 +287,109 @@ async function logic() {
     assert.equal(connectTouch({ exports: off.exports, layout: { enabled: false }, document: off.document, window: off.view }), null);
     assert.equal(connectTouch({ exports: off.exports, layout: null, document: off.document, window: off.view }), null);
     assert.equal(off.overlay(), null);
+  });
+
+  await test("logic: the controls are as large, as clear and on the side the player wants them, and as they always were otherwise", () => {
+    const plain = fakePage({ coarse: true });
+    connectTouch({ exports: plain.exports, layout: defaultLayout(), document: plain.document, window: plain.view });
+    assert.deepEqual([plain.overlay().className, plain.overlay().style["--zigame-touch-unit"], plain.overlay().style.opacity], ["zigame-touch", undefined, undefined]);
+    assert.ok(plain.byAction("jump").style.right && plain.byAction("jump").style.left === undefined);
+
+    const own = fakePage({ coarse: true });
+    connectTouch({ exports: own.exports, layout: { ...defaultLayout(), size: 1.5, opacity: 0.6, mirrored: true }, document: own.document, window: own.view });
+    const overlay = own.overlay();
+    assert.ok(overlay.classList.contains("zigame-touch-mirrored"));
+    assert.equal(overlay.style.opacity, "0.6");
+    assert.match(overlay.style["--zigame-touch-unit"], /\* 1\.5\)/);
+    assert.ok(own.byAction("jump").style.left && own.byAction("jump").style.right === undefined);
+    // On a phone held upright they grow only until the stick and the buttons meet.
+    const across = (layout) => Number(/100vw \/ (\d+)/.exec(touchUnit(layout))[1]);
+    assert.equal(across(defaultLayout()), 420);
+    const largest = Math.max(...buttonPlaces(3).map((place) => place.right + place.size / 2));
+    assert.ok(across({ ...defaultLayout(), size: 2 }) < 420 && across({ ...defaultLayout(), size: 2 }) >= 166 + largest);
+    assert.equal(across({ ...defaultLayout(), size: 0.7 }), 420);
+  });
+
+  await test("logic: the controls are drawn again when the player changed theirs, and what was held is let go", () => {
+    const phone = fakePage({ coarse: true });
+    let revision = 4;
+    let layout = defaultLayout();
+    let asked = 0;
+    const memory = { buffer: new ArrayBuffer(4096) };
+    Object.assign(phone.exports, {
+      memory,
+      zigame_web_touch_revision: () => revision,
+      zigame_web_touch: () => {
+        asked++;
+        const bytes = new TextEncoder().encode(JSON.stringify(layout));
+        new Uint8Array(memory.buffer).set(bytes, 16);
+        phone.exports.zigame_web_touch_len = () => bytes.length;
+        return 16;
+      },
+      zigame_web_touch_len: () => 0,
+    });
+    const touch = connectTouch({ exports: phone.exports, layout: defaultLayout(), document: phone.document, window: phone.view });
+    touch.beforeFrame();
+    assert.equal(asked, 0, "nothing changed: the module is not asked");
+    phone.byAction("jump").dispatch("touchstart", touchAt(1, 0, 0));
+    // An option that is not about them moved the revision: the same controls stay.
+    const before = phone.overlay();
+    revision++;
+    touch.beforeFrame();
+    assert.equal(phone.overlay(), before);
+    assert.equal(touch.pad.held.size, 1);
+    // Another button for the jump, on the other side.
+    layout = { ...defaultLayout(), buttons: [{ action: "jump", label: "Jump", pad: 3 }], mirrored: true };
+    revision++;
+    touch.beforeFrame();
+    assert.notEqual(phone.overlay(), before);
+    assert.equal(phone.document.body.children.length, 1);
+    assert.equal(touch.pad.held.size, 0);
+    assert.equal(phone.byAction("fire"), null);
+    phone.calls.length = 0;
+    phone.byAction("jump").dispatch("touchstart", touchAt(2, 0, 0));
+    touch.beforeFrame();
+    assert.deepEqual(phone.calls.filter((call) => call[0] === "pad"), [["pad", 4, 1 << 3, 0, 0, 0, 0, 0, 0]]);
+    // Put away by a key, it stays away when it is drawn again.
+    phone.view.dispatch("keydown");
+    layout = defaultLayout();
+    revision++;
+    touch.beforeFrame();
+    assert.equal(phone.overlay().hidden, true);
+  });
+
+  await test("logic: the game is told of a finger on the controls and on its picture, and never of a mouse", () => {
+    const desk = fakePage();
+    desk.exports.zigame_web_finger = (place, down) => desk.calls.push(["finger", place, down]);
+    const touch = connectTouch({ exports: desk.exports, layout: defaultLayout(), document: desk.document, window: desk.view });
+    touch.beforeFrame();
+    assert.deepEqual(desk.calls, []);
+    desk.view.dispatch("touchstart");
+    assert.deepEqual(desk.calls, [["finger", 1, 0]], "this screen can be touched");
+    desk.byAction("fire").dispatch("touchstart", touchAt(1, 0, 0));
+    touch.beforeFrame();
+    touch.beforeFrame();
+    desk.byAction("fire").dispatch("touchend", touchAt(1, 0, 0));
+    touch.beforeFrame();
+    touch.afterFrame(1);
+    touch.beforeFrame();
+    assert.deepEqual(desk.calls.filter((call) => call[0] === "finger"), [["finger", 1, 0], ["finger", 1, 1], ["finger", 1, 0]]);
+
+    const canvas = new FakeElement("canvas");
+    Object.assign(canvas, { width: 400, height: 200, focus() {} });
+    const told = [];
+    const exports = { zigame_web_pointer() {}, zigame_web_key() {}, zigame_web_finger: (place, down) => told.push([place, down]) };
+    const view = new FakeTarget();
+    connectInput({ exports, keys: new Map(), target: view, canvas });
+    canvas.dispatch("pointerdown", { clientX: 5, clientY: 5, buttons: 1, pointerType: "mouse" });
+    canvas.dispatch("pointerup", { clientX: 5, clientY: 5, buttons: 0, pointerType: "mouse" });
+    canvas.dispatch("pointerdown", { clientX: 5, clientY: 5, buttons: 1, pointerType: "mouse" });
+    view.dispatch("blur");
+    assert.deepEqual(told, []);
+    canvas.dispatch("pointerdown", { clientX: 5, clientY: 5, buttons: 1, pointerType: "touch" });
+    canvas.dispatch("pointermove", { clientX: 9, clientY: 5, buttons: 1, pointerType: "touch" });
+    canvas.dispatch("pointerup", { clientX: 9, clientY: 5, buttons: 0, pointerType: "touch" });
+    assert.deepEqual(told, [[0, 1], [0, 0]]);
   });
 
   await test("logic: the stick and a button at once are one pad report, under the controls' own index", () => {

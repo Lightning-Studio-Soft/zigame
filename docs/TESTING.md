@@ -159,13 +159,15 @@ are allowed) is a perfectly good regression test.
 
 | Field | Meaning |
 | --- | --- |
-| `zigame_replay` | format version; a newer one is refused |
+| `zigame_replay` | format version; a newer one is refused. 2 has `actions`; a recording without them is still written as 1 |
+| `actions` | `true` in a recording of a person's play: it has the game's actions beside the keys behind them (`action_state` and `action_axis` rows), and those are what the replay runs on. What is bound to what today has no say in it, so changing the map, or a player changing their own controls, leaves every recording as good as it was |
 | `project_hash` | hash of `project.json` + the scene when it was recorded. A mismatch is a **warning**, never a refusal — a replay of an older build is still the best evidence there is |
 | `seed` | the project seed the run used |
 | `step` | the fixed simulation step, in seconds |
 | `viewport` | physical `[width,height]` in the header and on resize rows; omitted in older files means 1280×720 |
 | `screens` | header list of screens shown before frame 0, in stack order; omitted means none |
-| `kind` | `key`, `action`, `mouse_move`, `mouse_button`, `gamepad_axis`, `gamepad_button`; and `controller`, one that came, changed hands or left (`value` its number, `name`, `player`, `phase` `hold` or `release`; `value` 0 named `Keyboard` is the seat the keyboard took, named by a prefix such as `p2_` the seat that hand of a split keyboard took), so a replay needs none attached; and `join`, the join screen (`phase` `hold` up, with `value` its minimum, `release` down; `name` `people` says people held the controllers in that run, so a game that becomes two players goes to it on the same step; a play test's `press` is device `value` pressing `name`) |
+| `player_settings` | what the players had changed for themselves when it began (docs/CONTROLS.md): a script may read an option. The replay plays with these, whatever the settings of whoever runs it; omitted means nothing |
+| `kind` | `key`, `action`, `mouse_move`, `mouse_button`, `gamepad_axis`, `gamepad_button`; `action_state`, an action itself down (`hold`) or up (`release`) whatever its keys do, and `action_axis`, an axis action's `value`; and `controller`, one that came, changed hands or left (`value` its number, `name`, `player`, `phase` `hold` or `release`; `value` 0 named `Keyboard` is the seat the keyboard took, named by a prefix such as `p2_` the seat that hand of a split keyboard took), so a replay needs none attached; and `join`, the join screen (`phase` `hold` up, with `value` its minimum, `release` down; `name` `people` says people held the controllers in that run, so a game that becomes two players goes to it on the same step; a play test's `press` is device `value` pressing `name`) |
 | `value` | an axis value: usually −1 … 1 for a controller, physical pixels for `MouseX`/`MouseY` |
 | `phase` | `press` (down for `frames` frames), `hold` (until released), `release` |
 | `player` | which player slot the input is for, 1 … 16 (docs/NETWORKING.md → "Players"); written only when it is not 1, so a one-player recording is the file it always was, and a file from before players existed reads as player 1. A slot the engine does not have is `Malformed` |
@@ -195,6 +197,14 @@ keyboard ignored, and the window closed after the last frame with the final dige
 number `--replay` alone prints for the same file (`standalone_tests.zig` holds the two equal).
 It is what a person sees of a bug report, and how a change to frame pacing is measured on a
 real playthrough with nobody at the keyboard (its pacing line, "The pacing line" below).
+
+**Every way to play a recording shows the same game**: `--replay`, `--watch`, `zigame capture
+--replay`, the videos and the editor's **Watch** all begin it with `player_ops.playAsRecorded`,
+which takes the number of players, the actions and the player settings from the header. The
+controllers are the ones the rows name: what is plugged in where it is watched has no say in
+it, and the editor's Watch gives them back at Stop as they were. In a window the colours, the
+shaking, the flashing, the subtitles, the voice and the rumble are as whoever watches set them
+(`player_ops.onlooker`): nothing in the game's world goes by them.
 
 **Paths are project-relative.** `--record out.replay` and `--replay in.replay` resolve
 against the **project directory**, not the shell's working directory, exactly like a scene
@@ -299,13 +309,13 @@ every standard library: a test file could write any file or run any command the 
 | `t.gamepad(axis, value)` | hold a named analogue axis at a value |
 | `t.player(n)` | the same `press`, `hold`, `release`, `key`, `mouse` and `gamepad`, bound to player slot `n` (1 … 16): `t.player(2).press("right", 0.5)` drives the second player (docs/NETWORKING.md → "Players") |
 | `t.plug_in(name)` / `t.unplug(number)` | a controller is plugged in, or pulled out: the game seats it as it would a real one, numbered from 1 in the order they came (docs/PROJECT_FORMAT.md → "Gamepads"). What is held on it is `t.player(n)`'s |
-| `t.join_screen([minimum])` / `t.join_press(device[, button])` | a play test is dealt its seats; these put the join screen up (every seat empty; `minimum` seats before Start plays, else the project's) and press on it as a person would: `device` 0 is the keyboard, else a controller's number; left out, `button` takes the next free seat (A, Space; on a keyboard split into hands, the next hand's join key), `start` or `Return` plays, `east` or `Escape` gives the seat back, or with nobody seated leaves (`join_cancelled`); `t.join_press(0, "J")` is the hand that owns J (docs/PROJECT_FORMAT.md → "The join screen"). `t.screen("join")` says whether it is up; in a game for one, `t.join_screen` fails saying so |
+| `t.join_screen([minimum])` / `t.join_press(device[, button])` | a play test is dealt its seats; these put the join screen up (every seat empty; `minimum` seats before Start plays, else the project's) and press on it as a person would: `device` 0 is the keyboard, else a controller's number; left out, `button` takes the next free seat (A, Space; on a keyboard split into hands, the next hand's join key), `start` or `Return` plays, `east` or `Escape` gives the seat back, or with nobody seated leaves (`join_cancelled`); `t.join_press(0, "J")` is the hand that owns J (docs/PROJECT_FORMAT.md → "The join screen"). `t.screen("join")` says whether it is up; in a game for one, `t.join_screen` fails saying so. With no screen up, in a game people join as it runs (`"drop_in": true`), `t.join_press(device)` is that device's press: the first one is player 1's, each other takes a place |
 | `t.step(frames)` / `t.wait(seconds)` | advance the simulation: steps of 1/60 s, never scaled by slow motion. Behind a screen that pauses the world the world stays frozen, the scripts that `runs_while_paused` run and every listener hears its events (docs/SCRIPTING.md → "While the world is paused") |
 | `t.entity(name)` | `{ id, name, x, y, z }`, or nil |
 | `t.component(entity, component)` | the component's fields as a JSON string |
 | `t.var(name)` | a game variable (the scene's `Variables` component) |
 | `t.events{ kind =, since =, max = }` | an array of `{ frame, kind, entity, name, detail }` |
-| `t.rumbles{ since = }` | every `rumble` row as numbers: `{ frame, low, high, seconds, player, pad, from, muted, entity, name }` (below, "Rumble") |
+| `t.rumbles{ since = }` | every `rumble` row as numbers: `{ frame, low, high, seconds, player, pad, from, muted, entity, name, pattern, strength, left, right }` (below, "Rumble") |
 | `t.expect(cond, message)` | fail with `message` when false |
 | `t.expect_near(actual, expected, eps, message)` | fail with **both numbers** in the message |
 | `t.expect_event(kind [, within_frames])` | fail unless such an event happened; returns its frame |
@@ -434,7 +444,9 @@ A ring of what the game did, with frame numbers. Kinds:
 `input` · `collision_begin` · `collision_end` · `trigger_enter` · `trigger_exit` ·
 `script_error` · `script_event` (a `zigame.emit`) · `variable_changed` · `audio_play` ·
 `scene_load` · `checkpoint` · `undo` · `play_state` · `spawn` · `destroy` · `nan_guard` ·
-`budget` · `test_assert` · `rumble` · `net_request` (the game asked to host or join: opened, failed,
+`budget` · `test_assert` · `rumble` · `pad` (a controller's triggers and its light) · `subtitle` (a line
+that came up, docs/AUDIO.md → "Subtitles") · `read_aloud` (what a player who has the menus read aloud
+hears, docs/CONTROLS.md → "Read aloud") · `net_request` (the game asked to host or join: opened, failed,
 asks the person or refused, docs/NETWORKING.md)
 
 Every row carries the frame, a monotonic `seq` (so a reader can see the ring wrapped and how
@@ -514,7 +526,11 @@ asked for, with the values it asked for (docs/PROJECT_FORMAT.md → "Rumble"):
 
 ```
     30  rumble            Game  {"low":0.8,"high":0.4,"seconds":0.3,"pad":null,"from":"reaction","muted":false}
+    96  rumble            Hero  {"low":0.4,"high":0.35,"seconds":0.19,"pad":null,"pattern":"hit","strength":0.5,"from":"script","muted":false}
 ```
+
+A pattern is one row, whatever its beats: `low` and `high` are then the most either motor
+gets and `seconds` the whole of it.
 
 A play test reads them as numbers with `t.rumbles()`:
 
@@ -528,6 +544,14 @@ test("getting hit shakes the pad", function(t)
   t.expect_near(rows[1].low, 0.8, 0.001, "heavy motor")
   t.expect(rows[1].frame == hit, "on the frame of the hit")
 end)
+```
+
+A trigger that starts to push back and a light that is asked for are **`pad`** rows, in the
+same way (docs/PROJECT_FORMAT.md → "Triggers", "The light"): `t.events{ kind = "pad" }`, or
+
+```
+    12  pad                     {"player":1,"left":"none","right":"weapon"}
+    30  pad               Hero  {"player":1,"light":"#ff3300","seconds":0.3,"from":"reaction"}
 ```
 
 **It is not in any digest and never feeds back.** A rumble changes no component,
@@ -744,9 +768,12 @@ state digest after the same number of frames** as a run at 1x, fast-forward like
 frame after frame in a second session). What that rules out is `tick(dt * scale)`: a
 quarter-length step would change every physics contact and every digest.
 
-- The one place the scale is applied is **`Session.advance(real_seconds)`**, the call a
-  host makes once per rendered frame (`game.runEditorWith`, and `ui_dump.Scene` in the
-  pane tests). It folds the frame's wall time into the steps owed — counted in *steps*,
+- The one place that says the scale is **`Session.stepScale`**, with the player's own
+  `game.speed` in it (docs/CONTROLS.md). The game's window asks it where it counts the steps it
+  owes (`runtime/frame_steps.zig`); the editor and the browser do through
+  **`Session.advance(real_seconds)`**, the call a host makes once per rendered frame
+  (`game.runEditorWith`, and `ui_dump.Scene` in the pane tests). `advance` folds the frame's
+  wall time into the steps owed — counted in *steps*,
   because an f32 `fixed_dt` is a hair over 1/60 and a seconds accumulator turns sixty
   quarter-speed frames into 14 steps instead of 15 — caps a stall at 0.25 s, and runs the
   whole steps. Stopped or paused it ticks at real time (the audio preview, the bindings),
@@ -1965,7 +1992,7 @@ docs/COMMANDS.md.
 | --- | --- |
 | `show Session.advance` | its source with the doc comment, and `file:first-last`; a name that means several things shows the one the code uses most and lists the others. A type longer than 60 lines is shown as its fields and signatures, a longer fn is cut there (`--full` for all of it) |
 | `show src/ops/ops.zig:2100` | the declaration that holds the line (a compiler error's `file:line:column` works); `file:100-160` is those lines |
-| `outline <file>…` | what the file declares, in order: lines, signature, first doc line; nested types indented, tests by name; about 60 lines for any file, smaller members folded to their names |
+| `outline <file>…` | what the file declares, in order: lines, signature, first doc line; nested types indented, tests by name; about 60 lines for any file, smaller members folded to their names, and in the largest the imports to their number |
 | `def Session.advance` | `file:line`, signature, first doc line; an alias (`pub const advance = tick_ops.advance`) is followed to the fn |
 | `refs <name>` | every mention, one line each, code and tests apart (`--tests`, `--no-tests`) |
 | `refs Session.trusted` | the field's uses through any variable, sorted by the receiver's type (below) |
@@ -2331,6 +2358,10 @@ release is a game that stops matching. A test opens it and names each component 
 and each field held only at its default (rows of a row table count), so a release whose
 surface is kept without such a game, or a game that lost a field, fails.
 
+**One plays the menus:** `1.0.0/top_down_2d_paused/` opens and closes the pause menu while a
+direction is held, by the keyboard and by a controller. The tick a menu closes in is where the
+player's input is read in more than one place.
+
 **A game that stops matching is a break, not a digest to re-pin.** Keep the old behaviour for
 what an old project can contain. A field added to an existing component is the usual cause:
 mark it `.since` ("The state digest").
@@ -2465,6 +2496,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `import_sidecar` | `assets/import_settings.zig` | encoded and read again |
 | `material` | `assets/material_file.zig` | encoded and read again |
 | `strings` | `ui/strings.zig` | written and read again |
+| `subtitles` | `project/subtitles.zig` — `subtitles.json` (docs/AUDIO.md → "Subtitles") | every line is whole letters inside its limits, in the sound's order; a line put in is there when the file is read again, one taken out is gone, and the same change twice writes the same bytes |
 | `save` | `save/save.zig`, through `readWith` with its extras (`script_states`, `procgen`, `crowds`) | applied to a scene, its `crowds` restored by the load's ids and stepped, saved with its extras, applied to a fresh copy: the same save |
 | `tar` | `package/archive.zig` — the single-file payload and a downloaded update | every entry's path is one the extractor would write |
 | `pe_header` | `package/pe_subsystem.zig` — the launcher header `zigame build` makes a GUI program (docs/PACKAGING.md → "The launcher is a GUI program") | a refusal writes nothing; an acceptance changes only the subsystem's two bytes, leaves them saying GUI, and a second patch is a no-op |
@@ -2477,6 +2509,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `procgen_edits` | `procgen/edits.zig` — `*.edits.json` (docs/PROCGEN.md) | every loaded edit passes `problem()`, `shapeDistance`, `bounds`; re-encoded and reloaded: the same bytes |
 | `sound_recipe` | `sound_design/recipe.zig` — `*.recipe.json` (docs/AUDIO.md) | written back, parsed again and written again: the same bytes |
 | `progress` | `save/progress.zig` — `progress.json` (docs/PROJECT_FORMAT.md) | records, volumes, `formatTime`; written back, parsed again and written again: the same bytes |
+| `player_settings` | `runtime/player_settings.zig` — `player settings.json` (docs/CONTROLS.md) | every player's map keeps the game's actions in the game's order, a button prompt on any device is whole characters; written back, parsed again and written again: the same bytes |
 | `cube_lut` | `assets/cube_lut.zig` — `.cube` 3D LUTs (docs/RENDERING.md) | `rgb.len == size³ × 3`, `sample` stays finite on edge and extreme probes, `toRgba8` produces `size³ × 4` bytes |
 | `model_picture` | `assets/fbx_textures.zig` — the TGA and BMP textures an FBX or OBJ names (docs/ASSETS.md → "FBX and OBJ") | written again as PNG, which the engine's reader must load; a size the file can't hold is refused before its memory is asked for |
 | `draco` | `assets/compressed/draco.zig` — a mesh packed by Draco (docs/ASSETS.md → "Compressed models") | every triangle names a vertex that is there, every vertex has a value of every attribute |
@@ -2516,10 +2549,11 @@ The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzz
 `runCorpus` runs every seed under `tests/fuzz/<target>/` as it is, then N variants made by the
 mutator (`mutator.zig`) from a `std.Random` seeded once: stacked byte edits (bit flips, the
 integers that break length fields in both byte orders, inserted and deleted runs, a splice with
-another seed, a truncation, a run of 2,000 open brackets) and, for JSON, edits of the parsed
-**document** — a value swapped for a number no field can hold, a key renamed to a component or
-field name, an element duplicated three hundred times — re-serialised, so the variant still
-parses and reaches the loader's own checks. Two targets bring their own structure: `png` repairs
+another seed, a truncation, up to 2,000 arrays inside each other in a number's place) and, for
+JSON, edits of the parsed **document** — a value swapped for a number no field can hold, a key
+renamed to a component or field name, an element duplicated three hundred times — re-serialised,
+so the variant still parses and reaches the loader's own checks. A seed that nests more than 64
+levels gets byte edits only. Two targets bring their own structure: `png` repairs
 every chunk's CRC after an edit and edits the inflated pixel stream (recompressed), and `gltf`
 edits a `.glb`'s JSON chunk and rebuilds the container.
 

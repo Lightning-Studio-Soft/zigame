@@ -29,13 +29,21 @@
 //! (`runtime/haptics.zig`); this file only forwards — through `send`, the one
 //! function that touches a motor, which a test swaps to prove what arrives
 //! without a pad on the desk.
+//!
+//! **How a trigger pushes back** (`runtime/trigger_feel.zig`) is told once and
+//! kept here: `pollPlayers` sends it to a DualSense when it changes, and moves
+//! the small motors of the triggers that only shake, frame by frame. While the
+//! game's window is not in front the triggers are let go.
 const std = @import("std");
 const sdl3 = @import("sdl3");
 const window_sdl3 = @import("window_sdl3.zig");
 const input_map = @import("../runtime/input_map.zig");
 const action_map = @import("../runtime/action_map.zig");
+const gyro = @import("../runtime/gyro.zig");
 const haptics = @import("../runtime/haptics.zig");
 const local_players = @import("../runtime/local_players.zig");
+const pad_light = @import("../runtime/pad_light.zig");
+const trigger_feel = @import("../runtime/trigger_feel.zig");
 
 const log = std.log.scoped(.gamepad);
 
@@ -60,15 +68,19 @@ pub const button_names = [_][]const u8{
     "south",      "east",         "west",          "north",
     "back",       "guide",        "start",         "leftstick",
     "rightstick", "leftshoulder", "rightshoulder", "dpup",
-    "dpdown",     "dpleft",       "dpright",
+    "dpdown",     "dpleft",       "dpright",       "misc1",
+    "paddle1",    "paddle2",      "paddle3",       "paddle4",
+    "touchpad",
 };
 
 /// The buttons polled, in the same order as `button_names`.
 const polled_buttons = [_]sdl3.gamepad.Button{
-    .south,       .east,          .west,           .north,
-    .back,        .guide,         .start,          .left_stick,
-    .right_stick, .left_shoulder, .right_shoulder, .dpad_up,
-    .dpad_down,   .dpad_left,     .dpad_right,
+    .south,         .east,          .west,           .north,
+    .back,          .guide,         .start,          .left_stick,
+    .right_stick,   .left_shoulder, .right_shoulder, .dpad_up,
+    .dpad_down,     .dpad_left,     .dpad_right,     .misc1,
+    .right_paddle1, .left_paddle1,  .right_paddle2,  .left_paddle2,
+    .touchpad,
 };
 
 /// The axes polled, and the name each reports under.
@@ -112,7 +124,98 @@ const Open = struct {
     pad: sdl3.gamepad.Gamepad,
     /// What is the same when it is plugged in again (`deviceKey`).
     key: u64,
+    /// Its triggers can hold back (a DualSense); others' can only shake.
+    resists: bool = false,
+    /// How the game wants them to feel, and what they were told last.
+    feel: trigger_feel.Pair = .{},
+    felt: trigger_feel.Pair = .{},
+    imitation: [2]trigger_feel.Imitation = @splat(.{}),
+    /// How hard the motors in the triggers shake for a feel, and for how many
+    /// more polls they need no other word.
+    shaking: [2]u16 = @splat(0),
+    fresh: u8 = 0,
+    /// A rumble shook them last.
+    rumbled: bool = false,
+    /// Its light was given a colour.
+    lit: bool = false,
+    /// It is asked how it turns, and since when it has said so.
+    moving: bool = false,
+    turned: gyro.Gyro = .{},
+    read_at: u64 = 0,
+
+    /// How far trigger `side` is pulled, 0 to 1.
+    fn pull(self: *const Open, side: usize) f32 {
+        return @max(normalize(self.pad.getAxis(if (side == 0) .left_trigger else .right_trigger)), 0);
+    }
+
+    /// One poll of what its triggers feel like.
+    fn stepFeel(self: *Open, in_front: bool) void {
+        const wanted: trigger_feel.Pair = if (in_front) self.feel else .{};
+        if (self.resists) {
+            if (self.felt.eql(&wanted)) return;
+            self.felt = wanted;
+            const bytes = trigger_feel.packet(&wanted);
+            self.pad.sendEffect(&bytes) catch {};
+            return;
+        }
+        if (wanted.isNone() and self.shaking[0] == 0 and self.shaking[1] == 0) return;
+        var level: [2]u16 = undefined;
+        for (&level, &self.imitation, [_]*const trigger_feel.Feel{ &wanted.left, &wanted.right }, 0..) |*out, *one, feel, side| {
+            out.* = haptics.level(one.step(feel, self.pull(side)));
+        }
+        self.fresh -|= 1;
+        const same = level[0] == self.shaking[0] and level[1] == self.shaking[1];
+        if (same and (self.fresh != 0 or level[0] == 0 and level[1] == 0)) return;
+        self.shaking = level;
+        self.fresh = shake_polls;
+        self.pad.rumbleTriggers(level[0], level[1], shake_ms) catch {};
+    }
+
+    /// Its light the colour it was given, or the dim blue it had.
+    fn setLight(self: *Open, color: ?pad_light.Color) void {
+        if (color == null and !self.lit) return;
+        self.lit = color != null;
+        const shown = color orelse own_light;
+        self.pad.setLed(shown[0], shown[1], shown[2]) catch {};
+    }
+
+    /// Whether it says how it turns. One that cannot never does.
+    fn setMotion(self: *Open, on: bool) void {
+        if (self.moving == on or on and !self.pad.hasSensor(.gyroscope)) return;
+        self.pad.setSensorEnabled(.gyroscope, on) catch return;
+        self.moving = on;
+        self.turned = .{};
+        self.read_at = 0;
+    }
+
+    fn readMotion(self: *Open, out: *input_map.HostInput) void {
+        if (!self.moving) return;
+        const now = sdl3.timer.getNanosecondsSinceInit();
+        const since: f32 = if (self.read_at == 0) 0 else @floatFromInt(now -| self.read_at);
+        self.read_at = now;
+        var rates: [3]f32 = undefined;
+        self.pad.getSensorData(.gyroscope, &rates) catch return;
+        const turn = self.turned.step(rates, since / std.time.ns_per_s);
+        if (turn[0] != 0) out.setAxis(gyro.x_axis, turn[0]);
+        if (turn[1] != 0) out.setAxis(gyro.y_axis, turn[1]);
+    }
+
+    /// Triggers let go, its own light: what it is left with.
+    fn putBack(self: *Open) void {
+        self.feel = .{};
+        self.stepFeel(false);
+        self.setLight(null);
+        self.setMotion(false);
+    }
 };
+
+/// How long the motors of the triggers shake on one word, and after how many
+/// polls they get another.
+const shake_ms: u32 = 120;
+const shake_polls: u8 = 4;
+
+/// The light of a controller nobody gave a colour.
+const own_light: pad_light.Color = .{ 0, 0, 64 };
 
 /// **What a controller keeps when it is unplugged and plugged back in**: SDL's
 /// GUID (its maker and model) and its serial number where it has one. Two of
@@ -125,10 +228,20 @@ fn deviceKey(id: sdl3.joystick.Id, pad: sdl3.gamepad.Gamepad) u64 {
     return hash.final() | 1;
 }
 
-/// Rumble one open controller: SDL's own call (`SDL_RumbleGamepad`). A zero
-/// `Motors` stops it. False when the pad has no motors (SDL says so).
+/// Rumble one open controller: SDL's own calls (`SDL_RumbleGamepad`, and
+/// `SDL_RumbleGamepadTriggers` for the motors in the triggers when they are to
+/// shake or did). A zero `Motors` stops it. False when the pad has no motors
+/// (SDL says so).
 fn sdlRumble(self: *Gamepads, index: usize, motors: haptics.Motors) bool {
-    self.open[index].pad.rumble(motors.low, motors.high, motors.duration_ms) catch return false;
+    const entry = &self.open[index];
+    var taken = true;
+    entry.pad.rumble(motors.low, motors.high, motors.duration_ms) catch {
+        taken = false;
+    };
+    const triggers = motors.left != 0 or motors.right != 0;
+    if (!triggers and !entry.rumbled) return taken;
+    entry.rumbled = triggers;
+    entry.pad.rumbleTriggers(motors.left, motors.right, motors.duration_ms) catch return taken;
     return true;
 }
 
@@ -164,7 +277,10 @@ pub const Gamepads = struct {
 
     /// Close every controller and stop the subsystem.
     pub fn deinit(self: *Gamepads) void {
-        for (self.open[0..self.count]) |entry| entry.pad.deinit();
+        for (self.open[0..self.count]) |*entry| {
+            entry.putBack();
+            entry.pad.deinit();
+        }
         self.count = 0;
         if (self.started) sdl3.quit(.{ .gamepad = true });
         self.started = false;
@@ -191,10 +307,13 @@ pub const Gamepads = struct {
     /// `window_focused` is false (`poll`), but they stay plugged in.
     pub fn pollPlayers(self: *Gamepads, players: local_players.Frame, window_focused: bool) void {
         self.syncControllers(players.controllers);
-        if (!self.started or !window_focused) return;
-        for (self.open[0..self.count]) |entry| {
+        if (!self.started) return;
+        for (self.open[0..self.count]) |*entry| {
+            entry.stepFeel(window_focused);
+            if (!window_focused) continue;
             var pad = input_map.HostInput{};
             readPad(entry, &pad);
+            entry.readMotion(&pad);
             players.deliver(entry.id.value, &pad);
         }
     }
@@ -212,10 +331,10 @@ pub const Gamepads = struct {
         if (!self.started) return;
         self.scan();
         if (!window_focused) return;
-        for (self.open[0..self.count]) |entry| readPad(entry, out);
+        for (self.open[0..self.count]) |*entry| readPad(entry, out);
     }
 
-    fn readPad(entry: Open, out: *input_map.HostInput) void {
+    fn readPad(entry: *const Open, out: *input_map.HostInput) void {
         for (polled_buttons, button_names) |button, name| {
             if (entry.pad.getButton(button)) out.add(name);
         }
@@ -236,6 +355,29 @@ pub const Gamepads = struct {
     pub fn rumble(self: *Gamepads, index: usize, motors: haptics.Motors) bool {
         if (index >= self.count) return false;
         return self.send(self, index, motors);
+    }
+
+    /// How the triggers of open controller `index` feel from now on.
+    pub fn feel(self: *Gamepads, index: usize, pair: *const trigger_feel.Pair) void {
+        if (index >= self.count or !self.started) return;
+        self.open[index].feel = pair.*;
+        // Let go at once: a game that stops may not poll again.
+        if (pair.isNone()) self.open[index].stepFeel(false);
+    }
+
+    /// The colour of its light; null is its own.
+    pub fn light(self: *Gamepads, index: usize, color: ?pad_light.Color) void {
+        if (index < self.count and self.started) self.open[index].setLight(color);
+    }
+
+    /// Whose it is, 1 to 8: the lights that count players on most of them.
+    pub fn setPlayer(self: *Gamepads, index: usize, player: u8) void {
+        if (index < self.count and self.started) self.open[index].pad.setPlayerIndex(player -| 1) catch {};
+    }
+
+    /// Whether it reports how it turns (`runtime/gyro.zig`).
+    pub fn setMotion(self: *Gamepads, index: usize, on: bool) void {
+        if (index < self.count and self.started) self.open[index].setMotion(on);
     }
 
     /// Controller `index`'s name as SDL reports it ("Xbox Series X
@@ -266,7 +408,27 @@ pub const Gamepads = struct {
         .name = deviceName,
         .rumble = deviceRumble,
         .id = deviceIdOf,
+        .feel = deviceFeel,
+        .light = deviceLight,
+        .player = devicePlayer,
+        .motion = deviceMotion,
     };
+
+    fn deviceFeel(ctx: *anyopaque, index: usize, pair: *const trigger_feel.Pair) void {
+        fromDevice(ctx).feel(index, pair);
+    }
+
+    fn deviceLight(ctx: *anyopaque, index: usize, color: ?pad_light.Color) void {
+        fromDevice(ctx).light(index, color);
+    }
+
+    fn devicePlayer(ctx: *anyopaque, index: usize, player: u8) void {
+        fromDevice(ctx).setPlayer(index, player);
+    }
+
+    fn deviceMotion(ctx: *anyopaque, index: usize, on: bool) void {
+        fromDevice(ctx).setMotion(index, on);
+    }
 
     fn fromDevice(ctx: *anyopaque) *Gamepads {
         return @ptrCast(@alignCast(ctx));
@@ -325,7 +487,7 @@ pub const Gamepads = struct {
                 log.warn("controller not opened ({s})", .{@errorName(err)});
                 continue;
             };
-            self.open[self.count] = .{ .id = id, .pad = pad, .key = deviceKey(id, pad) };
+            self.open[self.count] = .{ .id = id, .pad = pad, .key = deviceKey(id, pad), .resists = pad.getType() == .ps5 };
             self.count += 1;
         }
         if (self.count != self.reported) {

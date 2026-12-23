@@ -89,7 +89,7 @@ pub fn setTickRate(created: *const Created, rate: u32) !void {
     try writeFile(created.root, "project.json", out.written());
 }
 
-fn writeFile(root: []const u8, relative: []const u8, contents: []const u8) !void {
+pub fn writeFile(root: []const u8, relative: []const u8, contents: []const u8) !void {
     const path = try std.fs.path.join(allocator, &.{ root, relative });
     defer allocator.free(path);
     const cwd = std.Io.Dir.cwd();

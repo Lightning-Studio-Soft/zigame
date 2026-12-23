@@ -44,6 +44,12 @@ pub const Kind = enum {
     /// `value` (0 the keyboard, else a controller's number) pressing `name` on
     /// it. The session's, like `controller`.
     join,
+    /// A named action itself, whatever its buttons, its trigger and its
+    /// contexts: the game reads it as down (`"dodge"`). What a player's
+    /// recording says of a button (docs/TESTING.md -> "Replays").
+    action_state,
+    /// A named axis action held at `value` (`"Horizontal"` at 0.5), the same way.
+    action_axis,
 };
 
 /// How long the injection lasts.
@@ -73,6 +79,9 @@ pub const Request = struct {
     /// "Players"). The injector itself is one slot's; the Session routes a
     /// request to the slot it names, and a `.replay` row carries it.
     player: u8 = 1,
+    /// Of a `controller` that left: its player had it in their hands
+    /// (`local_players.Controller.in_use`).
+    in_use: bool = false,
 };
 
 /// Player slots a session has (the snapshot's own number).
@@ -106,6 +115,17 @@ const Hold = struct {
     fn slice(self: *const Hold) []const u8 {
         return self.name[0..self.len];
     }
+
+    /// One frame less to go; false once its release was written and it is done.
+    fn endFrame(self: *Hold) bool {
+        if (self.state == .releasing) return false;
+        const left = self.remaining orelse return true;
+        if (left <= 1) {
+            self.state = .releasing;
+            self.remaining = null;
+        } else self.remaining = left - 1;
+        return true;
+    }
 };
 
 const Axis = struct {
@@ -118,8 +138,25 @@ const Axis = struct {
     }
 };
 
-/// The pending injections for one session. Owned by `ops.Session`; a plain
-/// value, safe to copy before a snapshot and restore after one.
+/// Actions set by name at once without memory of their own. A recording may
+/// set every action its map has (`InjectedInput.many`).
+const inline_stated: usize = 32;
+
+/// An action set by name, past its buttons.
+const Stated = struct {
+    hold: Hold = .{},
+    /// An axis action's value; a button's is 1.
+    value: f32 = 1,
+    axis: bool = false,
+
+    fn write(self: *const Stated, snapshot: *InputSnapshot, down: bool) void {
+        const name = self.hold.slice();
+        if (self.axis) snapshot.setAxis(name, if (down) self.value else 0) catch {} else snapshot.setAction(name, down) catch {};
+    }
+};
+
+/// The pending injections of one player. Owned by `ops.Session`; a plain value
+/// until more than `inline_stated` actions are set by name at once.
 pub const InjectedInput = struct {
     /// The project's input map, borrowed from the session so injecting an
     /// ACTION means what the project says it means. Null uses the defaults,
@@ -129,14 +166,47 @@ pub const InjectedInput = struct {
     hold_count: usize = 0,
     axes: [max_axes]Axis = @splat(.{}),
     axis_count: usize = 0,
+    stated: [inline_stated]Stated = @splat(.{}),
+    stated_count: usize = 0,
+    /// All of them, once there were more than `stated` holds: from
+    /// `allocator`, which a session gives.
+    many: []Stated = &.{},
+    allocator: ?std.mem.Allocator = null,
     /// Pointer position, or null when nothing ever moved it.
     mouse: ?[2]f32 = null,
     /// Injections accepted since the last `clear` (diagnostics and tests).
     accepted: u64 = 0,
 
+    /// Whoever gave it an `allocator` calls this.
+    pub fn deinit(self: *InjectedInput) void {
+        if (self.allocator) |allocator| allocator.free(self.many);
+        self.many = &.{};
+        self.stated_count = 0;
+    }
+
     /// The map an injected action is resolved against.
     pub fn actionMap(self: *const InjectedInput) *const action_map.ActionMap {
         return self.map orelse &action_map.builtin_map;
+    }
+
+    /// The actions set by name.
+    fn rows(self: *const InjectedInput) []Stated {
+        const room: []const Stated = if (self.many.len != 0) self.many else &self.stated;
+        return @constCast(room[0..self.stated_count]);
+    }
+
+    /// Room for one more of them: as many as the map has actions, and never
+    /// fewer than `inline_stated`.
+    fn makeRoom(self: *InjectedInput) error{TooManyInputs}!void {
+        const room = if (self.many.len != 0) self.many.len else self.stated.len;
+        if (self.stated_count < room) return;
+        const most = @max(inline_stated, self.actionMap().count);
+        const allocator = self.allocator orelse return error.TooManyInputs;
+        if (room >= most) return error.TooManyInputs;
+        const wider = allocator.alloc(Stated, @min(most, room * 2)) catch return error.TooManyInputs;
+        @memcpy(wider[0..self.stated_count], self.rows());
+        allocator.free(self.many);
+        self.many = wider;
     }
 
     /// Queue one injection. It takes effect on the next stepped frame.
@@ -163,7 +233,13 @@ pub const InjectedInput = struct {
                 try self.applyPhase(request.name, request);
             },
             .controller, .join => return error.UnknownInput,
-            .action => {
+            .action_state => try self.state(request, false),
+            .action_axis => try self.state(request, true),
+            // Its buttons alone would not set off a hold, a second tap or a
+            // combo: such an action is set itself, for the frames asked.
+            .action => if (self.actionMap().takesTime(request.name)) {
+                try self.state(request, false);
+            } else {
                 // Pressing an ACTION presses the raw inputs behind it, so a
                 // recording survives a rebinding (docs/TESTING.md -> "Replays").
                 var names: [action_map.max_bindings * 2][]const u8 = undefined;
@@ -193,25 +269,54 @@ pub const InjectedInput = struct {
         }
     }
 
+    /// **The actions set by name**, over what the map made of the buttons: the
+    /// session calls it right after the map.
+    pub fn applyActions(self: *const InjectedInput, snapshot: *InputSnapshot) void {
+        if (self.stated_count == 0) return;
+        const map = self.actionMap();
+        for (self.rows()) |*row| {
+            const down = row.hold.state == .down;
+            // The map has said what one let go is now, unless it has no such action.
+            if (!down and map.find(row.hold.slice()) != null) continue;
+            row.write(snapshot, down);
+        }
+    }
+
+    /// **A frame of a recording that has the actions themselves**: every action
+    /// of the map as the rows set it and at rest otherwise, whatever is bound to
+    /// what now, then those the map no longer has.
+    pub fn applyRecorded(self: *const InjectedInput, snapshot: *InputSnapshot) void {
+        const map = self.actionMap();
+        for (map.slice()) |*action| {
+            const name = action.getName();
+            if (name.len == 0) continue;
+            const row = self.findStated(name);
+            switch (action.kind) {
+                .digital => snapshot.setAction(name, row != null and row.?.hold.state == .down) catch {},
+                .axis => snapshot.setAxis(name, if (row) |found| found.value else 0) catch {},
+            }
+        }
+        for (self.rows()) |*row| {
+            if (map.find(row.hold.slice()) == null) row.write(snapshot, row.hold.state == .down);
+        }
+    }
+
     /// End the frame: count down timed presses and forget the keys whose
     /// release has now been written into the snapshot.
     pub fn endFrame(self: *InjectedInput) void {
         var index: usize = 0;
         while (index < self.hold_count) {
-            const entry = &self.holds[index];
-            if (entry.state == .releasing) {
-                self.removeHold(index);
+            if (self.holds[index].endFrame()) index += 1 else self.removeHold(index);
+        }
+        index = 0;
+        while (index < self.stated_count) {
+            const stated = self.rows();
+            if (stated[index].hold.endFrame()) {
+                index += 1;
                 continue;
             }
-            if (entry.remaining) |left| {
-                if (left <= 1) {
-                    entry.state = .releasing;
-                    entry.remaining = null;
-                } else {
-                    entry.remaining = left - 1;
-                }
-            }
-            index += 1;
+            stated[index] = stated[stated.len - 1];
+            self.stated_count -= 1;
         }
     }
 
@@ -221,9 +326,11 @@ pub const InjectedInput = struct {
         if (snapshot) |live| {
             for (self.holds[0..self.hold_count]) |*entry| setKeyAndAlias(live, entry.slice(), false);
             for (self.axes[0..self.axis_count]) |*axis| live.setAxis(axis.slice(), 0) catch {};
+            for (self.rows()) |*row| row.write(live, false);
         }
         self.hold_count = 0;
         self.axis_count = 0;
+        self.stated_count = 0;
         self.mouse = null;
     }
 
@@ -232,7 +339,8 @@ pub const InjectedInput = struct {
         for (self.holds[0..self.hold_count]) |*entry| {
             if (std.ascii.eqlIgnoreCase(entry.slice(), name) and entry.state == .down) return true;
         }
-        return false;
+        const set = self.findStated(name) orelse return false;
+        return set.hold.state == .down;
     }
 
     /// Keys and buttons held down right now.
@@ -242,6 +350,39 @@ pub const InjectedInput = struct {
             if (entry.state == .down) found += 1;
         }
         return found;
+    }
+
+    /// Set an action by its own name until it is let go, or for the frames a
+    /// press asks. An axis stays at its value until another is given, as a
+    /// stick does; 0 lets it go.
+    fn state(self: *InjectedInput, request: Request, axis: bool) Error!void {
+        const name = request.name;
+        if (name.len == 0 or name.len > max_name_len) return error.UnknownInput;
+        const existing = self.findStated(name);
+        if (request.phase == .release or (axis and request.value == 0)) {
+            const row = existing orelse return;
+            row.hold.state = .releasing;
+            row.hold.remaining = null;
+            row.value = 0;
+            return;
+        }
+        const row = existing orelse new: {
+            try self.makeRoom();
+            self.stated_count += 1;
+            break :new &self.rows()[self.stated_count - 1];
+        };
+        row.* = .{ .axis = axis, .value = if (axis) request.value else 1, .hold = .{
+            .remaining = if (axis or request.phase == .hold) null else @max(request.frames, 1),
+            .len = @intCast(name.len),
+        } };
+        @memcpy(row.hold.name[0..name.len], name);
+    }
+
+    fn findStated(self: *const InjectedInput, name: []const u8) ?*Stated {
+        for (self.rows()) |*row| {
+            if (std.ascii.eqlIgnoreCase(row.hold.slice(), name)) return row;
+        }
+        return null;
     }
 
     fn applyPhase(self: *InjectedInput, name: []const u8, request: Request) Error!void {

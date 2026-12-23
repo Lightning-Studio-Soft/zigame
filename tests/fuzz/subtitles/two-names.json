@@ -1,0 +1,9 @@
+{
+  "speakers": { "Mira": "#ffd37a" },
+  "sounds": {
+    "voice/gate.wav": { "speaker": "Mira", "text": "The gate is open." },
+    "assets/voice/gate.wav": { "speaker": "Mira", "lines": [ { "at": 2.4, "text": "The gate is shut." } ] },
+    "voice\\gate.wav": "[a gate]",
+    "": "Nobody hears this."
+  }
+}

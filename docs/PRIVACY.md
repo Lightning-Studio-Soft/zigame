@@ -25,6 +25,9 @@ checked again after a change.
   empties both.
 - **No uploads.** Crash reports are written to a folder on this computer and stay there
   ("Crash reports" below).
+- **What is read aloud stays on the machine.** A player who has a game's menus read aloud hears the
+  system's own speech (docs/CONTROLS.md → "Read aloud"). In a browser only a voice that works on this
+  machine is used (`readAloud` in `web/zigame.js`): some list others beside it that speak through a server.
 - **The game runtime has no network code.** `src/runtime/` and `src/web/` open nothing; the Lua
   sandbox has no `os`, `io` or `package` library (`scripting/bindings.zig`), so a script cannot
   either, except a match's socket through `zigame.net.host` / `join` in that same case.

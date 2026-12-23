@@ -39,6 +39,15 @@ through it, so what the agent renders is what the human sees.
    and gamma-encodes (skipped for `unlit` surfaces), so the target holds display-referred
    values — what dvui wants and what a PNG expects.
 
+**What the player chose for their own eyes** (docs/CONTROLS.md) is read from the world's
+`viewer` (`ecs/viewer.zig`: `shake`, `flash`, `text`), which is no component: never saved,
+sent or in a digest. `shake` is the share of a camera's shake that is shown, `flash` the share
+of a hit's flash and of an impact frame, `text` how much larger every `Label` is. A change of
+colours comes last, after the screens (`gpu/color_pass.zig`, from the end of
+`gpu/screen_overlay.draw`): one pass over the finished picture, one matrix in linear light.
+With every option at its default that pass does not exist and the bytes are the same. It is for
+a window: a picture that is kept (`drawKept`: a screenshot, a capture, a video) never has it.
+
 Bind group 0 is the scene (uniforms, lights, cluster buffers, shadow uniforms, the sun
 and point shadow maps, the comparison sampler, the `Environment`'s uniforms, three maps and
 sampler — "Environment" below — and the spot shadow maps at binding 13); group 1 is the per-draw material — four texture maps

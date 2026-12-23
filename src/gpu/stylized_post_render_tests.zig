@@ -350,6 +350,44 @@ test "an impact frame inverts the picture and ends when the count runs out" {
     }
 }
 
+test "a flash is as bright as the person who looks wants, and none at all when they want none" {
+    const device = try headless.sharedDevice();
+    const plain = try renderPost(device, .{}, null);
+    defer allocator.free(plain);
+    var world = try rigWorld(.{ .impact_frames = 2, .impact_style = .invert });
+    defer world.deinit();
+    const slab = world.entitiesWith(components.MeshRenderer)[2];
+    try world.setComponent(slab, components.HitFlash, .{ .strength = 1.5, .decay = 60 });
+    const whole = try renderRig(device, &world, null);
+    defer allocator.free(whole);
+    world.viewer.flash = 0;
+    const none = try renderRig(device, &world, null);
+    defer allocator.free(none);
+    try reference_picture.expectSame(plain, none);
+    // A quarter of the impact frame: the sky a quarter of the way to white.
+    world.viewer.flash = 0.25;
+    const quarter = try renderRig(device, &world, null);
+    defer allocator.free(quarter);
+    const sky_plain: f32 = @floatFromInt(render_test_support.pixelAt(plain, width, 5, 5)[0]);
+    const sky_whole: f32 = @floatFromInt(render_test_support.pixelAt(whole, width, 5, 5)[0]);
+    const sky_quarter: f32 = @floatFromInt(render_test_support.pixelAt(quarter, width, 5, 5)[0]);
+    try std.testing.expect(sky_whole > sky_plain + 100);
+    try std.testing.expect(sky_quarter > sky_plain and sky_quarter < sky_plain + (sky_whole - sky_plain) / 2);
+    // The hit alone, the slab a little brighter instead of white.
+    var hit_world = try rigWorld(.{});
+    defer hit_world.deinit();
+    const hit_slab = hit_world.entitiesWith(components.MeshRenderer)[2];
+    try hit_world.setComponent(hit_slab, components.HitFlash, .{ .strength = 1.5, .decay = 60 });
+    var lit: [3]f64 = undefined;
+    for (&lit, [_]f32{ 0, 0.25, 1 }) |*luma, share| {
+        hit_world.viewer.flash = share;
+        const picture = try renderRig(device, &hit_world, null);
+        defer allocator.free(picture);
+        luma.* = render_test_support.meanLuma(picture, width, 175, 205, 62, 88);
+    }
+    try std.testing.expect(lit[1] > lit[0] + 5 and lit[2] > lit[1] + 20);
+}
+
 test "a hit flash brightens its mesh and fades; at rest it changes nothing" {
     const device = try headless.sharedDevice();
     var world = try rigWorld(.{});

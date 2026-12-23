@@ -100,7 +100,7 @@
       "parent": 1,
       "components": {
         "Text": {
-          "text": "Press Enter or Start",
+          "text": "Press {action:start}",
           "text_size": 40,
           "color": "#ff4d7a",
           "text_align": "center",
@@ -127,7 +127,7 @@
       "parent": 1,
       "components": {
         "Text": {
-          "text": "WASD fly   Space build a turret (100)   F fire   One to four players: a gamepad each, or zigame net",
+          "text": "{action:move_x,move_y} fly   {action:build} build a turret (100)   {action:fire} fire   {action:pause} menu   One to four players: a gamepad each, or zigame net",
           "text_size": 22,
           "color": "muted",
           "text_align": "center",

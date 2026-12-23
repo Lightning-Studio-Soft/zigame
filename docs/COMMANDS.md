@@ -134,7 +134,8 @@ zig-out/bin/zigame drive <file> status | transcript [--since N] [--detail] | sen
                                                # clicks (Enter, the question card, Allow once/Deny, Stop, a window picture), run on the
                                                # frame thread. A thin MCP client like `ui dump`, NOT an ops function: it drives the
                                                # editor's window, not the project. Exit 0, 1 refused/no editor, 2 usage
-zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors
+zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors. `info` lines at the end say what
+                                               # the game lacks for the people who play it (docs/CONTROLS.md -> "What a game lacks")
 zig-out/bin/zigame native <dir> [--force] [--json]   # build the project's native code (src/root.zig, Zig) with the pinned compiler and load it:
                                                # its components, systems and any src/root.zig:<line> error (the build_native op,
                                                # docs/PROJECT_FORMAT.md -> "Native code"). Opening any session builds a changed src/ too
@@ -434,10 +435,22 @@ zig-out/bin/zigame progress <dir> ls [--json] | reset   # the start scene's Leve
                                                # is a tool too (live state, no CLI) — docs/PROJECT_FORMAT.md -> "Levels and progression"
 zig-out/bin/zigame strings <dir> ls|set <key> <value>|rm <key>  # strings.json: the table a game is translated by (@key)
 zig-out/bin/zigame input <dir> ls [--json]     # the project's input map: every named action and what presses it
-zig-out/bin/zigame input <dir> set <action> [--keys A,B] [--negative-keys A,B] [--mouse left] [--buttons south,dpright] [--negative-buttons dpleft] [--axes leftx,-lefty] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F] | rm <action>
+zig-out/bin/zigame input <dir> set <action> [--keys A,B] [--negative-keys A,B] [--mouse left] [--buttons south,dpright] [--negative-buttons dpleft] [--axes leftx,-lefty] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F] ['<row-json>'] | rm <action>
                                                # rebind one action in project.json (a game binds an ACTION, never a key —
-                                               # docs/PROJECT_FORMAT.md -> "Input map"); each list REPLACES that source
+                                               # docs/PROJECT_FORMAT.md -> "Input map"); each list REPLACES that source; the rest
+                                               # of its row is JSON: '{"trigger":"hold","seconds":0.4,"contexts":["on_foot"]}'
+zig-out/bin/zigame input <dir> context <name> [priority=N] [on] [alone] [menus] | <name> rm
+                                               # one context of the input map (input.contexts): what a button does on foot, driving,
+                                               # in a menu (docs/PROJECT_FORMAT.md -> "Contexts"); on=off undoes a word
 zig-out/bin/zigame input <dir> haptics on|off  # the project's rumble switch (input.haptics): off records every rumble and sends none
+zig-out/bin/zigame input <dir> rumble <name> <low,high,seconds[,left,right]>... | <name> rm
+                                               # a rumble pattern of the project's own (input.rumbles): beats one after the other, which
+                                               # a `rumble` row, a script and `zigame rumble` then take by its name
+zig-out/bin/zigame input <dir> lights off|<rrggbb>...
+                                               # the colour of each player's controller, 2b7bff ff4030 (input.lights)
+zig-out/bin/zigame input <dir> lost_controller pause|go_on
+                                               # what happens when the controller of somebody who plays is gone (input.lost_controller)
+zig-out/bin/zigame input <dir> drop_in on|off  # a controller nobody holds takes a free seat while the game plays (input.drop_in)
 zig-out/bin/zigame input <dir> players <1-8>   # how many people play at this machine (input.local_players): with more than one, each controller drives its own player
 zig-out/bin/zigame input <dir> controllers [--json]
                                                # this machine's controllers and the player each would drive in this project
@@ -453,8 +466,34 @@ zig-out/bin/zigame input <dir> hands off|<prefix>[=<label>]...
 zig-out/bin/zigame input <dir> join_actions default|<action>...
                                                # what takes a seat on the join screen (input.join_actions): default A, Start,
                                                # Enter, Space, a click; a hand presses one with its own key (light: F, J)
-zig-out/bin/zigame rumble <dir> [--low L] [--high H] [--seconds N] [--player N] [--pad N] [--json]
-                                               # shake THIS machine's controller once through the `rumble` op ("does the pad
+zig-out/bin/zigame input <dir> controls all|<action>...
+                                               # which actions a player has (input.controls): the controls page and a touch
+                                               # screen show these alone (controls Horizontal jump); all is every one again
+zig-out/bin/zigame player <dir> ls [player=N] [--json]
+                                               # what a player changed for themselves, and everything they can: their keys and
+                                               # buttons, looking, timing, text size, colours, subtitles (docs/CONTROLS.md). One
+                                               # file beside the saves, never the project; player 1 unless player=N
+zig-out/bin/zigame player <dir> bind <control> <input> [swap|take|both] [slot=2]
+                                               # another key or button for one control (J, Mouse2, west, righttrigger): one that
+                                               # somebody has is refused with whose it is, until a word says what becomes of them
+zig-out/bin/zigame player <dir> clear <control> keyboard|pad [slot=2] | once <control> on|off
+zig-out/bin/zigame player <dir> set <option> <value> | reset [controls|options|<control>]
+                                               # an option (text.size 1.5, colors deutan, one_hand left, read_aloud on), or
+                                               # back to the game as it is. A change that cannot be written fails with why
+zig-out/bin/zigame subtitles <dir> ls [--json] # the words of the project's sounds (subtitles.json, docs/AUDIO.md -> "Subtitles"),
+                                               # and the sounds that have none
+zig-out/bin/zigame subtitles <dir> set <sound> <words> [speaker=<who>] [at=<seconds>] [seconds=<seconds>] | rm <sound> [at=<seconds>]
+                                               # what a sound says; at= is one line of a longer recording, seconds= how long it
+                                               # stays (left out: as long as it takes to read)
+zig-out/bin/zigame subtitles <dir> speaker <who> [#rrggbb] [name=<what the player reads>] | rm speaker=<who>
+zig-out/bin/zigame subtitles <dir> place bottom|top
+zig-out/bin/zigame colorblind <dir> <picture.png> [see=protan|deutan|tritan] [helped] [out=<seen.png>] [--json]
+                                               # which colours of a picture in the project look alike to somebody who sees less
+                                               # red, green or blue; see= also writes it as they see it, helped with their own
+                                               # option on (docs/CONTROLS.md -> "Colours")
+zig-out/bin/zigame rumble <dir> [pattern] [--strength S] [--low L] [--high H] [--left L] [--right R] [--seconds N] [--player N] [--pad N] [--json]
+                                               # shake THIS machine's controller once through the `rumble` op, with a pattern (hit,
+                                               # explosion, the project's own) or the motors' own strengths ("does the pad
                                                # rumble at all"; exit 1 when nothing took it). Whether the GAME rumbles is a
                                                # `rumble` trace row: `zigame events <dir> --kind rumble`, `t.rumbles()` in a
                                                # play test, the `rumble` MCP tool on the live editor (docs/PROJECT_FORMAT.md -> "Rumble")

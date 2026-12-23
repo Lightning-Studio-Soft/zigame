@@ -21,12 +21,100 @@ pub const touch_pad: u32 = max_pads;
 /// Every pad as the page reported it this frame, the touch controls last.
 pub const Reports = [max_pads + 1]?Report;
 
+/// Who made a controller, as the page tells it (`zigame_web_gamepad_about`):
+/// a prompt draws its buttons as they are printed on it.
+pub const Maker = enum(u32) {
+    unknown = 0,
+    xbox = 1,
+    playstation = 2,
+    nintendo = 3,
+    deck = 4,
+
+    /// What it is called before its number (`button_names.familyOfName` reads
+    /// the maker back out of it).
+    fn called(self: Maker) []const u8 {
+        return switch (self) {
+            .unknown => "Controller",
+            .xbox => "Xbox Controller",
+            .playstation => "PlayStation Controller",
+            .nintendo => "Nintendo Controller",
+            .deck => "Steam Deck Controller",
+        };
+    }
+};
+
+/// What the page knows of a controller beside what is held on it.
+pub const About = struct {
+    maker: Maker = .unknown,
+    /// Motors the browser can reach: those in the hands, those in the triggers.
+    hands: bool = false,
+    triggers: bool = false,
+
+    /// From the page's two numbers; one it does not know yet is nothing.
+    pub fn of(maker: u32, motors: u32) About {
+        return .{
+            .maker = std.enums.fromInt(Maker, maker) orelse .unknown,
+            .hands = motors & 1 != 0,
+            .triggers = motors & 2 != 0,
+        };
+    }
+};
+
+/// A rumble on its way to the page, which reads it as five numbers: each
+/// motor's strength 0 to 1, and for how long.
+pub const Rumble = extern struct {
+    low: f32 = 0,
+    high: f32 = 0,
+    left: f32 = 0,
+    right: f32 = 0,
+    seconds: f32 = 0,
+};
+
+/// **The page's controllers**: what each reports, what it is, and what the
+/// game has asked of its motors since the page last looked.
+pub const Desk = struct {
+    reports: Reports = @splat(null),
+    /// The controllers that are plugged in: those reported for this frame,
+    /// until the next begins.
+    plugged: [max_pads]bool = @splat(false),
+    about: [max_pads]About = @splat(.{}),
+    rumbles: [max_pads]?Rumble = @splat(null),
+
+    /// A frame begins with what was reported for it.
+    pub fn begin(self: *Desk) void {
+        for (&self.plugged, self.reports[0..max_pads]) |*plugged, now| plugged.* = now != null;
+    }
+
+    /// Its input has been used: every pad has to be reported again.
+    pub fn end(self: *Desk) void {
+        self.reports = @splat(null);
+    }
+
+    /// Pad `pad`'s state for this frame.
+    pub fn report(self: *Desk, pad: usize, now: Report) void {
+        if (pad >= self.reports.len) return;
+        self.reports[pad] = now;
+        if (pad < max_pads) self.reports[pad].?.maker = self.about[pad].maker;
+    }
+
+    /// The rumble asked of pad `pad` since the last look, once.
+    pub fn takeRumble(self: *Desk, pad: usize) ?Rumble {
+        if (pad >= max_pads) return null;
+        defer self.rumbles[pad] = null;
+        return self.rumbles[pad];
+    }
+};
+
 /// **The page's controllers as the session knows them**
-/// (`runtime/local_players.zig`): which are plugged in. The Gamepad API gives
-/// one that comes back its own index again, so the index is who it is. Nothing
-/// rumbles: a page has no motors to reach.
-pub fn device(reports: *Reports) haptics.Device {
-    return .{ .ctx = reports, .vtable = &.{ .count = deviceCount, .name = deviceName, .rumble = deviceRumble, .id = deviceId } };
+/// (`runtime/local_players.zig`): which are plugged in, and their motors. The
+/// Gamepad API gives one that comes back its own index again, so the index is
+/// who it is.
+pub fn device(desk: *Desk) haptics.Device {
+    return .{ .ctx = desk, .vtable = &.{ .count = deviceCount, .name = deviceName, .rumble = deviceRumble, .id = deviceId } };
+}
+
+fn deskOf(ctx: *anyopaque) *Desk {
+    return @ptrCast(@alignCast(ctx));
 }
 
 /// The handle `device` knows pad `pad` by.
@@ -36,10 +124,9 @@ pub fn handleOf(pad: usize) u64 {
 
 /// The page's pad that is the `index`th connected one.
 fn padAt(ctx: *anyopaque, index: usize) ?usize {
-    const reports: *const Reports = @ptrCast(@alignCast(ctx));
     var seen: usize = 0;
-    for (reports[0..max_pads], 0..) |report, pad| {
-        if (report == null) continue;
+    for (deskOf(ctx).plugged, 0..) |plugged, pad| {
+        if (!plugged) continue;
         if (seen == index) return pad;
         seen += 1;
     }
@@ -54,11 +141,25 @@ fn deviceCount(ctx: *anyopaque) usize {
 
 fn deviceName(ctx: *anyopaque, index: usize, buffer: []u8) []const u8 {
     const pad = padAt(ctx, index) orelse return buffer[0..0];
-    return std.fmt.bufPrint(buffer, "Controller {d}", .{pad + 1}) catch buffer[0..0];
+    return std.fmt.bufPrint(buffer, "{s} {d}", .{ deskOf(ctx).about[pad].maker.called(), pad + 1 }) catch buffer[0..0];
 }
 
-fn deviceRumble(_: *anyopaque, _: usize, _: haptics.Motors) bool {
-    return false;
+fn deviceRumble(ctx: *anyopaque, index: usize, motors: haptics.Motors) bool {
+    const desk = deskOf(ctx);
+    const pad = padAt(ctx, index) orelse return false;
+    if (!desk.about[pad].hands and !desk.about[pad].triggers) return false;
+    desk.rumbles[pad] = .{
+        .low = strengthOf(motors.low),
+        .high = strengthOf(motors.high),
+        .left = strengthOf(motors.left),
+        .right = strengthOf(motors.right),
+        .seconds = @as(f32, @floatFromInt(motors.duration_ms)) / 1000,
+    };
+    return true;
+}
+
+fn strengthOf(motor: u16) f32 {
+    return @as(f32, @floatFromInt(motor)) / std.math.maxInt(u16);
 }
 
 fn deviceId(ctx: *anyopaque, index: usize) haptics.DeviceId {
@@ -72,7 +173,8 @@ pub const noise_floor: f32 = 0.02;
 
 /// The engine's name for each Standard Gamepad button index, or null for the
 /// two triggers (indices 6 and 7), which the engine reads as axes instead.
-/// Index 16 is the "home" button (`guide`).
+/// Index 16 is the "home" button (`guide`). A browser has one more after them
+/// for the button only some makers have (`extraButton`); paddles reach no page.
 pub const standard_buttons = [17]?[]const u8{
     "south",        "east",          "west",      "north",
     "leftshoulder", "rightshoulder", null,        null,
@@ -81,10 +183,19 @@ pub const standard_buttons = [17]?[]const u8{
     "guide",
 };
 
+/// What index 17 is: the touchpad pressed in on a PlayStation controller, the
+/// share or capture button on the others'.
+fn extraButton(maker: Maker) []const u8 {
+    return if (maker == .playstation) "touchpad" else "misc1";
+}
+const extra_bit: u32 = 1 << standard_buttons.len;
+
 /// One pad's state for this frame, as the page reported it.
 pub const Report = struct {
     /// Bit `i` set: Standard Gamepad button `i` is pressed.
     buttons: u32 = 0,
+    /// Who made it: what the button after the standard ones is.
+    maker: Maker = .unknown,
     left_x: f32 = 0,
     /// Down is positive, as in the Gamepad API and in SDL.
     left_y: f32 = 0,
@@ -104,6 +215,7 @@ pub const Report = struct {
             if (self.buttons & bit == 0) continue;
             if (name) |button| out.add(button);
         }
+        if (self.buttons & extra_bit != 0) out.add(extraButton(self.maker));
         const axes = [_]struct { []const u8, f32 }{
             .{ "leftx", self.left_x },
             .{ "lefty", self.left_y },

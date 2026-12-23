@@ -15,6 +15,7 @@ const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
+const player_ops = @import("player_ops.zig");
 const physics_ops = @import("physics_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const script_ops = @import("script_ops.zig");
@@ -52,6 +53,7 @@ pub fn resetHarness(self: *Session) void {
     self.event_log.reset();
     self.injected.clear(self.scriptInput());
     for (&self.player_injected, 2..) |*injector, slot| injector.clear(self.playerInput(@intCast(slot)));
+    input_ops.forgetActions(self);
     self.timings.reset();
     self.gpu_timings.reset();
     self.perf.reset();
@@ -150,6 +152,9 @@ pub fn recordEvent(self: *Session, kind: events_mod.Kind, entity: ?Entity, detai
 pub fn opInjectInput(ctx: *anyopaque, request: api.InjectInputRequest) api.Error!void {
     const self = from(ctx);
     const mapped = mapInjection(request);
+    if (request.kind == .action_state or request.kind == .action_axis) {
+        if (self.input_map.find(request.name) == null) return fail("inject_input: not an action of the input map", request.name, error.InvalidField);
+    }
     self.submitInjection(mapped) catch |err| switch (err) {
         error.UnknownInput => return fail("inject_input: not a known action, key or button", request.name, error.InvalidField),
         error.TooManyInputs => return fail("inject_input", "too many inputs held at once", error.InvalidField),
@@ -184,6 +189,8 @@ fn mapInjection(request: api.InjectInputRequest) inject_mod.Request {
             .mouse_button => .mouse_button,
             .gamepad_axis => .gamepad_axis,
             .gamepad_button => .gamepad_button,
+            .action_state => .action_state,
+            .action_axis => .action_axis,
         },
         .name = request.name,
         .phase = switch (request.phase) {
@@ -535,7 +542,7 @@ pub fn opReplay(ctx: *anyopaque, allocator: Allocator, request: api.ReplayReques
     runner.ui_width = recording.header.viewport[0];
     runner.ui_height = recording.header.viewport[1];
     for (recording.header.screens) |name| if (name.len != 0) try runner.showScreenNamed(name, false);
-    if (recording.header.local_players != 0) runner.controllers.setPlayers(recording.header.local_players);
+    player_ops.playAsRecorded(runner, &recording.header);
 
     var digests: std.ArrayList(u64) = .empty;
     errdefer digests.deinit(allocator);

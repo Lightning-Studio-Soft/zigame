@@ -33,7 +33,14 @@ const lua_patch = @import("lua_patch.zig");
 const physics_mod = @import("../physics/physics.zig");
 const audio_mod = @import("../audio/audio.zig");
 const haptics = @import("../runtime/haptics.zig");
+const pad_light = @import("../runtime/pad_light.zig");
+const trigger_feel = @import("../runtime/trigger_feel.zig");
 const local_players = @import("../runtime/local_players.zig");
+const control_listen = @import("../runtime/control_listen.zig");
+const control_rows = @import("../runtime/control_rows.zig");
+const player_options = @import("../runtime/player_options.zig");
+const player_settings = @import("../runtime/player_settings.zig");
+const subtitles = @import("../runtime/subtitles.zig");
 const procgen_edits = @import("../procgen/edits.zig");
 const HeightMap = @import("../terrain/height_map.zig").HeightMap;
 const bench = @import("../harness/bench.zig");
@@ -238,11 +245,24 @@ pub const ScriptRuntime = struct {
     /// `zigame.input.rumble` (docs/SCRIPTING.md -> "Input"); null in a runtime
     /// with no session, where the call does nothing at all.
     rumble_hook: ?RumbleHook = null,
+    /// `zigame.input.feel` and `light`; null in a runtime with no session,
+    /// where they do nothing.
+    pad_hook: ?PadHook = null,
     controllers_hook: ?ControllersHook = null,
+    /// `zigame.input.enter_context` and the others (docs/SCRIPTING.md ->
+    /// "Input"); null in a runtime with no session, which has no contexts.
+    contexts_hook: ?ContextsHook = null,
+    /// `zigame.player.*` (docs/CONTROLS.md -> "From a script"); null in a
+    /// runtime with no session, where every option is the game's own and there
+    /// are no controls.
+    player_hook: ?PlayerHook = null,
     /// `zigame.audio.play` / `play_at` (docs/AUDIO.md -> "The Lua surface");
     /// null in a runtime with no session, where the sound still plays but
     /// nothing records it.
     sound_hook: ?SoundHook = null,
+    /// `zigame.subtitles.*` and the words of a sound a script plays
+    /// (docs/AUDIO.md -> "Subtitles"); null in a runtime with no session.
+    subtitle_hook: ?SubtitleHook = null,
     /// `zigame.planet.*` (docs/PROCGEN.md -> "From a script"); null in a
     /// runtime with no session, where a dig answers 0 and `density` nil.
     planet_hook: ?PlanetHook = null,
@@ -504,6 +524,19 @@ pub const ScriptRuntime = struct {
         ctx: *anyopaque,
         /// `entity` is the calling script's own (null outside an instance).
         call: *const fn (ctx: *anyopaque, entity: ?Entity, rumble: haptics.Rumble) void,
+        /// What to say of a pattern neither the project nor the engine has,
+        /// written into `buffer`; null for one there is.
+        unknown: ?*const fn (ctx: *anyopaque, pattern: []const u8, buffer: []u8) ?[]const u8 = null,
+    };
+
+    /// What a controller is told besides a rumble (`ops/pad_ops.zig`). Player
+    /// 0 is whoever plays at this machine. Nothing is answered about a
+    /// controller, for the reason `RumbleHook` gives.
+    pub const PadHook = struct {
+        ctx: *anyopaque,
+        /// Null when it is done, else why it cannot be.
+        feel: *const fn (ctx: *anyopaque, player: u8, action: []const u8, feel: ?trigger_feel.Feel) ?[]const u8,
+        light: *const fn (ctx: *anyopaque, entity: ?Entity, player: u8, ask: pad_light.Ask) void,
     };
 
     /// Which controller drives which player at this machine
@@ -526,13 +559,55 @@ pub const ScriptRuntime = struct {
         joining: *const fn (ctx: *anyopaque) bool = never,
         /// Put the join screen up; false with one player or in a match.
         join: *const fn (ctx: *anyopaque) bool = never,
+        /// Player `player` leaves: what drove them is nobody's. False when
+        /// nobody was there.
+        leave: *const fn (ctx: *anyopaque, player: u8) bool = nobodyLeaves,
 
         fn noSeat(_: *anyopaque, _: u8) ?local_players.Holder {
             return null;
         }
+        fn nobodyLeaves(_: *anyopaque, _: u8) bool {
+            return false;
+        }
         fn never(_: *anyopaque) bool {
             return false;
         }
+    };
+
+    /// The input map's contexts (`ops/input_ops.zig`), which are the game's own
+    /// state and live in its world (`components/input_context.zig`).
+    pub const ContextsHook = struct {
+        ctx: *anyopaque,
+        /// The `index`th context the project names, and whether it is on for
+        /// `player`; null past the last.
+        at: *const fn (ctx: *anyopaque, player: u8, index: usize) ?ContextState,
+        /// Turn one on or off for `player`; false when there is nowhere to
+        /// keep it. `entity` is the calling script's own.
+        set: *const fn (ctx: *anyopaque, entity: ?Entity, player: u8, name: []const u8, on: bool) bool,
+    };
+
+    /// One context and whether it is on.
+    pub const ContextState = struct { name: []const u8, on: bool };
+
+    /// A player's own controls and options (`ops/player_ops.zig`). What a
+    /// script is told of an option is in a recording, and in a match every
+    /// machine must compute the same, so there it is the game's own value.
+    pub const PlayerHook = struct {
+        ctx: *anyopaque,
+        option: *const fn (ctx: *anyopaque, player: u8, option: player_options.Option) f32,
+        setOption: *const fn (ctx: *anyopaque, player: u8, option: player_options.Option, value: f32) void,
+        /// The rows of the controls page after `asked`, in `arena`; null when
+        /// it was refused, with why in `said`.
+        controls: *const fn (ctx: *anyopaque, arena: Allocator, asked: *const control_rows.Asked, said: *[]const u8) ?[]const control_rows.View,
+        /// Back to the game as it is.
+        reset: *const fn (ctx: *anyopaque, player: u8, controls: bool, options: bool) void,
+        /// What is in their hands: `keyboard`, a controller's maker or `touch`.
+        device: *const fn (ctx: *anyopaque, player: u8) []const u8,
+        /// One frame of waiting for what they press next on `on`.
+        listen: *const fn (ctx: *anyopaque, player: u8, on: player_settings.Device) control_listen.Answer,
+        /// Say a line to a player who has the menus read aloud, at once or
+        /// after what is being said (`ops/read_aloud_ops.zig`).
+        readAloud: *const fn (ctx: *anyopaque, line: []const u8, now: bool) void,
     };
 
     /// Told about every one-shot a script plays, so the host can write the
@@ -543,6 +618,16 @@ pub const ScriptRuntime = struct {
         ctx: *anyopaque,
         /// `entity` is the calling script's own (null outside an instance).
         call: *const fn (ctx: *anyopaque, entity: ?Entity, clip: []const u8, bus: []const u8) void,
+    };
+
+    /// Words on the screen (`ops/subtitle_ops.zig`). Nothing is answered about
+    /// them: a player may have turned them off.
+    pub const SubtitleHook = struct {
+        ctx: *anyopaque,
+        /// A script played `clip`, at a place or everywhere.
+        heard: *const fn (ctx: *anyopaque, clip: []const u8, at: ?[3]f32) void,
+        say: *const fn (ctx: *anyopaque, line: subtitles.Said) void,
+        clear: *const fn (ctx: *anyopaque) void,
     };
 
     /// What `zigame.planet.*` reaches: the Session's procedural worlds

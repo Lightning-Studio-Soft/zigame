@@ -30,10 +30,11 @@ const components = @import("../components/mod.zig");
 const harness = @import("../harness/harness.zig");
 const join = @import("../runtime/join.zig");
 const action_map = @import("../runtime/action_map.zig");
-const serialization = @import("../scene/serialization.zig");
+const button_names = @import("../runtime/button_names.zig");
 const world_mod = @import("../ecs/world.zig");
 const ui = @import("../ui/mod.zig");
 const screen_ops = @import("screen_ops.zig");
+const engine_screens = @import("engine_screens.zig");
 const controller_ops = @import("controller_ops.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -55,10 +56,11 @@ pub const cancelled_event = "join_cancelled";
 /// What the engine's screen is called where a file path would be (the lint, a
 /// hot reload, which never matches it).
 const engine_path = "zigame:join";
-const screen_json = @embedFile("../ui/join_screen.json");
+const engine_screen: engine_screens.Screen = .{ .name = screen_name, .path = engine_path, .json = @embedFile("../ui/join_screen.json") };
 
 /// The words on it. Plain English like the rest of the engine's own text.
-/// An empty seat says what takes it (`joinWords`): "Press A or Enter".
+/// An empty seat says what takes it (`joinWords`), the buttons drawn: `Press
+/// [A] or [Enter]`.
 const empty_seat = "Press a button";
 const hint_waiting = "Waiting for {d} more to join";
 const hint_ready = "{s}: play";
@@ -67,23 +69,20 @@ const leave_line = "{s}: give your seat back";
 const back_line = "{s}: back";
 /// A game that bound nothing to `ui_join_start`: only a full table plays.
 const hint_unbound = "Every seat taken: play";
-/// How the screen says a binding: a controller's buttons by their Xbox letters,
-/// the keys people call by another name; anything else as it is bound.
-const said_as = [_][2][]const u8{
-    .{ "start", "Start" }, .{ "back", "Back" },    .{ "south", "A" },      .{ "east", "B" },
-    .{ "west", "X" },      .{ "north", "Y" },      .{ "Return", "Enter" }, .{ "Keypad Enter", "Enter" },
-    .{ "Escape", "Esc" },  .{ "Mouse1", "Click" },
-};
+/// Room for the pictures of what a person presses, and for a line with them.
+const buttons_room = 160;
+const line_room = 224;
 
 fn from(ctx: *anyopaque) *Session {
     return @ptrCast(@alignCast(ctx));
 }
 
 /// Whether this run puts the screen up on its own: people at the controls, the
-/// person's own Play, two or more players, the game has not turned it off and
-/// no network match.
+/// person's own Play, two or more players, the game has not turned it off, no
+/// network match, and people do not join as the game runs instead
+/// (`input.drop_in`).
 fn wanted(self: *const Session) bool {
-    return self.controllers.people and self.input_map.join_screen and
+    return self.controllers.people and self.input_map.join_screen and !self.controllers.dropsIn() and
         controller_ops.localPlayers(self) >= 2;
 }
 
@@ -148,9 +147,7 @@ pub fn tick(self: *Session) void {
 /// Whether `name` means the engine's screen in this scene: it is `join` and the
 /// game lists no screen of its own by that name.
 pub fn isEngineScreen(self: *Session, name: []const u8) bool {
-    if (!std.mem.eql(u8, name, screen_name)) return false;
-    const listed = components.screens_mod.find(&self.world) orelse return true;
-    return listed.find(name) == null;
+    return std.mem.eql(u8, name, screen_name) and engine_screens.isOurs(self, name);
 }
 
 /// **Put the join screen up**: the game's own if its `Screens` list has one
@@ -164,23 +161,9 @@ pub fn show(self: *Session) api.Error!*ui.Instance {
         fill(instance, &self.controllers);
         return instance;
     }
-    const instance = self.screens.push(screen_name, engine_path) catch |err| switch (err) {
-        error.TooManyScreens => {
-            log.err("show_screen: too many screens are up at once for the join screen", .{});
-            return error.InvalidField;
-        },
-        error.OutOfMemory => return error.OutOfMemory,
-    };
-    errdefer _ = self.screens.remove(screen_name);
-    try load(self, &instance.world);
-    instance.adopt();
-    instance.setName(screen_name);
+    const instance = try engine_screens.put(self, engine_screen);
     fill(instance, &self.controllers);
-    self.screens.sort();
-    ui.stack.announce(instance, components.screen_mod.shown_event);
-    screen_ops.resolveScreenBindings(self);
-    self.event_log.recordFmt(.script_event, null, "", "{{\"event\":\"screen_shown\",\"screen\":\"{s}\"}}", .{screen_name});
-    if (self.scripts) |scripts| scripts.queueScreenEvent(components.screen_mod.shown_event, screen_name);
+    engine_screens.raise(self, instance);
     return instance;
 }
 
@@ -188,32 +171,9 @@ pub fn show(self: *Session) api.Error!*ui.Instance {
 /// (`zigame screen <p> layout join`); the caller closes it as any scratch
 /// screen. It shows the seats as they are now.
 pub fn openScratch(self: *Session) api.Error!*ui.Instance {
-    const instance = try self.allocator.create(ui.Instance);
-    errdefer self.allocator.destroy(instance);
-    instance.* = .{
-        .allocator = self.allocator,
-        .world = World.init(self.allocator),
-        .bus = components.EventBus.init(self.allocator),
-    };
-    errdefer {
-        instance.bus.deinit();
-        instance.world.deinit();
-    }
-    instance.setName(screen_name);
-    instance.setPath(engine_path);
-    try load(self, &instance.world);
-    instance.adopt();
-    instance.setName(screen_name);
+    const instance = try engine_screens.scratch(self, engine_screen);
     fill(instance, &self.controllers);
     return instance;
-}
-
-fn load(self: *Session, world: *World) api.Error!void {
-    var diag = serialization.Diag{};
-    serialization.worldFromJsonDiag(self.allocator, world, &self.registry, screen_json, &diag) catch |err| {
-        log.err("the join screen: {s}", .{if (diag.message().len > 0) diag.message() else @errorName(err)});
-        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidJson;
-    };
 }
 
 /// **The seats onto the screen**: a card for each player here, who holds it
@@ -227,7 +187,7 @@ fn load(self: *Session, world: *World) api.Error!void {
 fn fill(instance: *ui.Instance, controllers: *const Controllers) void {
     const world = &instance.world;
     var name_buffer: [32]u8 = undefined;
-    var join_buffer: [64]u8 = undefined;
+    var join_buffer: [line_room]u8 = undefined;
     const press_line = joinWords(controllers, &join_buffer);
     for (1..@as(usize, action_map.max_local_players) + 1) |seat| {
         const here = seat <= controllers.players;
@@ -249,20 +209,20 @@ fn fill(instance: *ui.Instance, controllers: *const Controllers) void {
         if (world.getComponentMut(label, components.Button)) |button| recolor(&button.text_color, &button.text_color_len, role, roles);
     }
     if (findEntity(world, "SeatsBottom")) |row| setShown(world, row, controllers.players > 4);
-    var keys_buffer: [64]u8 = undefined;
-    var line_buffer: [96]u8 = undefined;
+    var keys_buffer: [buttons_room]u8 = undefined;
+    var line_buffer: [line_room]u8 = undefined;
     if (findEntity(world, "Hint")) |hint| {
         const taken = controllers.taken();
         const line = if (taken < controllers.minimum)
             std.fmt.bufPrint(&line_buffer, hint_waiting, .{controllers.minimum - taken}) catch ""
-        else if (pressedWith(controllers.bindings, join.start_action, &keys_buffer)) |keys|
+        else if (pressedWith(controllers, join.start_action, &keys_buffer)) |keys|
             std.fmt.bufPrint(&line_buffer, hint_ready, .{keys}) catch ""
         else
             hint_unbound;
         setWords(world, hint, line);
     }
     if (findEntity(world, "Leave")) |leave| {
-        const keys = pressedWith(controllers.bindings, join.leave_action, &keys_buffer);
+        const keys = pressedWith(controllers, join.leave_action, &keys_buffer);
         const line = if (keys) |bound| (if (controllers.taken() == 0)
             std.fmt.bufPrint(&line_buffer, back_line, .{bound})
         else
@@ -275,11 +235,11 @@ const Controllers = @import("../runtime/local_players.zig").Controllers;
 
 /// **What takes a seat**, as an empty seat says it: a controller's button for
 /// one of the game's join actions, then the keyboard's key, or with the
-/// keyboard split each hand's own ("Press A or Enter", "Press A, F or J").
+/// keyboard split each hand's own (`Press [A] or [Enter]`, `Press [A], [F] or
+/// [J]`).
 fn joinWords(controllers: *const Controllers, buffer: []u8) []const u8 {
     const map = controllers.bindings;
-    var words: [2 + action_map.max_hands][]const u8 = undefined;
-    var count: usize = 0;
+    var pressed: Pressed = .{};
     var name_buffer: [action_map.max_name_len * 2]u8 = undefined;
     const hands = if (controllers.split) @min(map.hand_count, action_map.max_hands) else 0;
     // The button: the first a join action binds, its own or a hand's
@@ -287,15 +247,13 @@ fn joinWords(controllers: *const Controllers, buffer: []u8) []const u8 {
     button: for (0..map.joinActionCount()) |index| {
         const name = map.joinAction(index);
         if (firstBound(map, name, .button)) |found| {
-            words[count] = saidAs(found);
-            count += 1;
+            pressed.addButton(controllers, found);
             break :button;
         }
         for (0..hands) |hand| {
             const prefixed = std.fmt.bufPrint(&name_buffer, "{s}{s}", .{ map.handPrefix(hand), name }) catch continue;
             if (firstBound(map, prefixed, .button)) |found| {
-                words[count] = saidAs(found);
-                count += 1;
+                pressed.addButton(controllers, found);
                 break :button;
             }
         }
@@ -304,46 +262,65 @@ fn joinWords(controllers: *const Controllers, buffer: []u8) []const u8 {
     // second one, so an empty seat stops offering it.
     if (controllers.split) {
         for (0..hands) |hand| {
-            if (controllers.hands[hand] != 0) continue;
-            const key = saidAs(map.handJoinKey(hand) orelse continue);
-            if (!hasWord(words[0..count], key)) {
-                words[count] = key;
-                count += 1;
-            }
+            if (controllers.hands[hand] == 0) pressed.add(map.handJoinKey(hand) orelse continue, .keyboard);
         }
     } else if (controllers.keyboard == 0) {
         for (0..map.joinActionCount()) |index| {
-            const key = saidAs(firstBound(map, map.joinAction(index), .key) orelse continue);
-            if (!hasWord(words[0..count], key)) {
-                words[count] = key;
-                count += 1;
-            }
+            pressed.add(firstBound(map, map.joinAction(index), .key) orelse continue, .keyboard);
             break;
         }
     }
-    if (count == 0) return empty_seat;
-    var writer = std.Io.Writer.fixed(buffer);
+    if (pressed.count == 0) return empty_seat;
+    var writer: std.Io.Writer = .fixed(buffer);
     writer.writeAll("Press ") catch return empty_seat;
-    for (words[0..count], 0..) |word, index| {
-        const joint = if (index == 0) "" else if (index + 1 == count) " or " else ", ";
-        writer.print("{s}{s}", .{ joint, word }) catch return empty_seat;
-    }
+    pressed.write(&writer) catch return empty_seat;
     return writer.buffered();
 }
 
-fn hasWord(words: []const []const u8, word: []const u8) bool {
-    for (words) |found| {
-        if (std.mem.eql(u8, found, word)) return true;
+/// What a person may press, as pictures (`ui/button_run.zig`): no picture
+/// twice.
+const Pressed = struct {
+    looks: [2 + action_map.max_hands + makers]button_names.Look = undefined,
+    count: usize = 0,
+
+    /// How many makes of controller can differ in one button.
+    const makers = 4;
+
+    fn add(self: *Pressed, name: []const u8, family: button_names.Family) void {
+        const look = button_names.lookOf(name, false, family, .{});
+        for (self.looks[0..self.count]) |have| {
+            if (have.shape == look.shape and have.mark == look.mark and std.mem.eql(u8, have.legend, look.legend)) return;
+        }
+        if (self.count == self.looks.len) return;
+        self.looks[self.count] = look;
+        self.count += 1;
     }
-    return false;
-}
+
+    /// A controller's button as it is printed on every controller here (`A`
+    /// beside a cross with two makes); as Xbox's while there is none.
+    fn addButton(self: *Pressed, controllers: *const Controllers, name: []const u8) void {
+        const before = self.count;
+        for (controllers.slice()) |*row| {
+            if (row.connected) self.add(name, button_names.familyOfName(row.name()));
+        }
+        if (self.count == before) self.add(name, .xbox);
+    }
+
+    /// `[A], [F] or [J]`.
+    fn write(self: *const Pressed, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        for (self.looks[0..self.count], 0..) |look, index| {
+            try writer.writeAll(if (index == 0) "" else if (index + 1 == self.count) " or " else ", ");
+            try ui.button_run.write(writer, look);
+        }
+    }
+};
 
 /// The first `source` binding of `action` (the game's, else the engine's), by
 /// its bound name.
 fn firstBound(map: *const action_map.ActionMap, action: []const u8, source: action_map.Source) ?[]const u8 {
     const found = map.find(action) orelse action_map.builtin_map.find(action) orelse return null;
     for (found.slice()) |*binding| {
-        if (binding.sign > 0 and binding.source == source) return binding.getName();
+        if (binding.sign > 0 and binding.source == source and !binding.isChord()) return binding.getName();
     }
     return null;
 }
@@ -354,23 +331,9 @@ fn findSeatWidget(world: *const World, buffer: []u8, seat: usize, suffix: []cons
     return findEntity(world, name);
 }
 
-/// The widget kinds a join screen's names may be.
-const widget_kinds = .{ components.Panel, components.Text, components.Button, components.Image, components.Bar };
-
-/// Show or hide `entity` (and everything under it), whatever widget it is.
-fn setShown(world: *World, entity: api.Entity, shown: bool) void {
-    inline for (widget_kinds) |Kind| {
-        if (world.getComponentMut(entity, Kind)) |widget| widget.visible = shown;
-    }
-}
-
-/// `line` as `entity`'s words: a `Text`'s text or a `Button`'s label.
-fn setWords(world: *World, entity: api.Entity, line: []const u8) void {
-    if (world.getComponentMut(entity, components.Text)) |text| setText(text, line);
-    if (world.getComponentMut(entity, components.Button)) |button| {
-        if (!std.mem.eql(u8, button.getLabel(), line)) button.setLabel(line);
-    }
-}
+const setShown = engine_screens.setShown;
+const setWords = engine_screens.setWords;
+const findEntity = engine_screens.find;
 
 /// `role` into a colour field that holds one of `ours` (the roles the
 /// engine's screen writes); any other colour is the game's and stays.
@@ -381,52 +344,24 @@ fn recolor(buffer: []u8, length: *u8, role: []const u8, ours: []const []const u8
     }
 }
 
-/// **What a person presses for `action`**, as the screen says it, from the
-/// game's own map (a rebinding shows): its first controller button and its
-/// first key ("Start or Enter"), else its first mouse button; null when the
-/// game left it nothing.
-fn pressedWith(map: *const action_map.ActionMap, action: []const u8, buffer: []u8) ?[]const u8 {
-    const found = map.find(action) orelse action_map.builtin_map.find(action) orelse return null;
-    var button: ?[]const u8 = null;
-    var key: ?[]const u8 = null;
-    var mouse: ?[]const u8 = null;
-    for (found.slice()) |*binding| {
-        if (binding.sign < 0) continue;
-        const slot = switch (binding.source) {
-            .button => &button,
-            .key => &key,
-            .mouse => &mouse,
-            .axis => continue,
-        };
-        if (slot.* == null) slot.* = saidAs(binding.getName());
-    }
-    if (button != null and key != null) return std.fmt.bufPrint(buffer, "{s} or {s}", .{ button.?, key.? }) catch key.?;
-    return button orelse key orelse mouse;
-}
-
-fn saidAs(name: []const u8) []const u8 {
-    for (said_as) |row| {
-        if (std.ascii.eqlIgnoreCase(row[0], name)) return row[1];
-    }
-    return name;
-}
-
-fn setText(text: *components.Text, line: []const u8) void {
-    if (!std.mem.eql(u8, text.getText(), line)) text.setText(line);
+/// **What a person presses for `action`**, drawn, from the game's own map (a
+/// rebinding shows): its first controller button and its first key (`[Start]
+/// or [Enter]`), else its first mouse button; null when the game left it
+/// nothing.
+fn pressedWith(controllers: *const Controllers, action: []const u8, buffer: []u8) ?[]const u8 {
+    const map = controllers.bindings;
+    var pressed: Pressed = .{};
+    if (firstBound(map, action, .button)) |button| pressed.addButton(controllers, button);
+    if (firstBound(map, action, .key)) |key| pressed.add(key, .keyboard);
+    if (pressed.count == 0) pressed.add(firstBound(map, action, .mouse) orelse return null, .keyboard);
+    var writer: std.Io.Writer = .fixed(buffer);
+    pressed.write(&writer) catch return null;
+    return writer.buffered();
 }
 
 fn setString(buffer: []u8, length: *u8, text: []const u8) void {
     if (std.mem.eql(u8, buffer[0..length.*], text)) return;
     components.ui_common.setString(buffer, length, text);
-}
-
-fn findEntity(world: *const World, name: []const u8) ?api.Entity {
-    var iterator = world.entityIterator();
-    while (iterator.next()) |entity| {
-        const found = world.getName(entity) orelse continue;
-        if (std.mem.eql(u8, found, name)) return entity;
-    }
-    return null;
 }
 
 // ─── Replays and play tests (`harness.input.Kind.join`) ─────────────────────

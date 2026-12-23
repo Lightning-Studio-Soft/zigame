@@ -12,7 +12,8 @@
 //! Names are SDL's for a US layout (`SDL_scancode_names` in SDL 3.4): what a
 //! native build reports for the same physical key on a US keyboard. On another
 //! layout the web build keeps the POSITION (WASD stays under the left hand on
-//! AZERTY), where a native build follows the printed letter.
+//! AZERTY), where a native build follows the printed letter. What a prompt
+//! shows is the print either way: the page tells it (`zigame_web_key_print`).
 const std = @import("std");
 
 /// One physical key: the browser's `KeyboardEvent.code` and the engine's name.
