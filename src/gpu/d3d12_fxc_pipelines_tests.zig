@@ -24,6 +24,7 @@ const layered_pipeline = @import("layered_pipeline.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const post_effects = @import("post_effects.zig");
 const post_reflections = @import("post_reflections.zig");
+const shadow_contact = @import("shadow_contact.zig");
 const velocity_pass = @import("velocity_pass.zig");
 const mesh_velocity = @import("mesh_velocity.zig");
 const small_particles = @import("small_particles.zig");
@@ -315,6 +316,8 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     defer copy.deinit();
     var decode = surface_present.Presenter.init(gpu.device, gpu.queue, .{ .surface_format = surface_format.bgra8_unorm_srgb, .route = .present_pass, .decode_srgb = true });
     defer decode.deinit();
+    var contact = shadow_contact.ContactPass.init(gpu.device, gpu.queue, surface_format.offscreen_format, renderer.pipeline.scene_bind_group_layout);
+    defer contact.deinit();
     renderer.particle_pipeline.ensureStrips();
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close("the passes a frame builds on first use", .{});

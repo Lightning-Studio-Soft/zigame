@@ -100,6 +100,10 @@ pub const ShadowQuality = enum(u8) {
     }
 };
 
+/// `Environment.shadow_memory` where a scene has no Environment: two cascades of
+/// 4096², or four of 2048² and most lamps.
+pub const default_shadow_memory: u32 = 128;
+
 /// The defaults are a clear daytime sky — the `noon` preset's colours, so
 /// adding the component and picking noon agree: what `Environment{}` looks like
 /// is what a person adding the component expects to see.
@@ -138,6 +142,14 @@ pub const Environment = struct {
     /// Exponential fog: how fast it thins going up (0 = the same everywhere).
     fog_height_falloff: f32 = 0,
     shadow_quality: ShadowQuality = .high,
+    /// Megabytes the second pictures of kept shadow maps may take (docs/RENDERING.md
+    /// → "Kept shadow maps"); 0 is none of them.
+    shadow_memory: u32 = default_shadow_memory,
+    /// How many point and spot lights have a shadow at once, the most important
+    /// first; 0 is eight of each.
+    shadow_lights: u32 = 0,
+    /// How far contact shadows reach, in metres; 0 is none.
+    contact_shadows: f32 = 0,
     /// Atmosphere: the hour (0…24) that places the sun — 6 rises in +X, 12 is
     /// overhead at the top of the world, 18 sets in −X.
     time_of_day: f32 = 12,
@@ -227,6 +239,9 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "fog_height", .display_name = "Fog Height", .field_type = .float, .min = -100000.0, .max = 100000.0, .speed = 0.1, .tooltip = "Exponential fog: the height in metres at which it has Fog Density." },
     .{ .name = "fog_height_falloff", .display_name = "Fog Height Falloff", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.01, .tooltip = "Exponential fog: how fast it thins going up, per metre. 0 is the same at every height." },
     .{ .name = "shadow_quality", .display_name = "Shadow Quality", .field_type = .enum_field, .tooltip = "The sun's shadow: low (1024², one tap), medium (2048², 3x3 filter) or high (4096², 3x3 filter)." },
+    .{ .name = "shadow_memory", .display_name = "Shadow Memory", .field_type = .int, .min = 0.0, .max = 4096.0, .speed = 1, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "How many megabytes of graphics memory shadows may use to draw faster while something moves among many things that stand still. The picture is the same with less. 0 uses none." },
+    .{ .name = "shadow_lights", .display_name = "Shadow Lights", .field_type = .int, .min = 0.0, .max = 64.0, .speed = 1, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "How many lamps and spot lights can have a shadow at once, up to 64. The ones that matter most in the picture come first. 0 is eight of each." },
+    .{ .name = "contact_shadows", .display_name = "Contact Shadows", .field_type = .float, .min = 0.0, .max = 5.0, .speed = 0.01, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "Small shadows where things touch, such as under a cup on a table: how many metres they reach. 0.3 suits a room, 0 is off." },
     .{ .name = "time_of_day", .display_name = "Time of Day", .field_type = .float, .min = 0.0, .max = 24.0, .speed = 0.05, .tooltip = "Atmosphere: the hour that places the sun. 6 rises in +X, 12 is overhead at the top of the world, 18 sets." },
     .{ .name = "day_length", .display_name = "Day Length", .field_type = .float, .min = 0.0, .max = 86400.0, .speed = 1.0, .tooltip = "Atmosphere: seconds a whole day takes while playing. 0 holds the clock." },
     .{ .name = "sun_tilt", .display_name = "Sun Tilt", .field_type = .float, .min = -89.0, .max = 89.0, .speed = 0.5, .tooltip = "Atmosphere: degrees the sun's path leans from straight overhead, toward +Z." },

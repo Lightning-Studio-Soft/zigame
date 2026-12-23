@@ -455,6 +455,10 @@ test "kept draws: and so when what others hide is left out" {
     try play(.hiding, 6, false);
 }
 
+test "kept draws: and so when only what changed of a shadow map is drawn" {
+    try play(.shadows, 3, false);
+}
+
 test "kept draws: and so as a program keeps them, which draws a world twice first" {
     try play(.gpu, 8, true);
 }

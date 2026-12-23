@@ -564,6 +564,13 @@ pub fn lightWhat(arena: Allocator, light: *const report.Light) Text {
         return print(arena, "{s}: {s} {d:.0} m far.", .{ start, if (many) "each reaches" else "it reaches", light.range });
     }
     if (!shadowLeads(light)) return print(arena, "{s}: lighting each pixel {s}, and {f} ms to draw {s}.", .{ start, if (many) "they reach" else "it reaches", ms(light.shadow_ms), if (many) "their shadows" else "its shadow" });
+    if (light.shadow_kept) return print(arena, "{s}: {s} kept from frame to frame, and {f} picture{s} of {s} had to be drawn again in the last one, where something moved.", .{
+        start,
+        if (many) "their shadows are" else "its shadow is",
+        count(light.shadow_pictures),
+        plural(light.shadow_pictures),
+        if (many) "them" else "it",
+    });
     const caster = if (light.caster) |who| try print(arena, ", the most of {s}", .{who.name}) else "";
     return print(arena, "{s}: {s} drawn again every frame, {f} picture{s} with {f} triangles in all{s}.", .{
         start,
@@ -588,6 +595,10 @@ pub fn lightNext(arena: Allocator, light: *const report.Light) Text {
         else
             print(arena, "Lower `range` on {s}'s Light, so it lights fewer pixels.", .{name}),
     };
+    if (light.shadow_kept) return if (many)
+        print(arena, "Let the Lights named {s} stand still, or turn `cast_shadows` off on the small things that move near them: what stands still costs nothing.", .{name})
+    else
+        print(arena, "Let {s} stand still, or turn `cast_shadows` off on the small things that move in its light: what stands still costs nothing.", .{name});
     return switch (light.kind) {
         .sun => if (light.shadow_pictures > 1)
             print(arena, "Lower `shadow_cascades` on {s}'s Light ({d} now), or turn `cast_shadows` off on the MeshRenderer of small things.", .{ name, light.shadow_pictures })
@@ -607,6 +618,11 @@ pub fn lightNext(arena: Allocator, light: *const report.Light) Text {
 }
 
 pub fn lightNote(arena: Allocator, light: *const report.Light) Text {
+    if (light.shadow_kept) {
+        if (light.shadow_shared) return print(arena, "{s}, its shadow is kept, and drawn with the other lamps' in `{s}`", .{ @tagName(light.kind), lamp_shadows_pass });
+        if (light.shadow_pictures == 0) return print(arena, "{s}, its shadow is kept and not drawn again", .{@tagName(light.kind)});
+        return print(arena, "{s}, {f} shadow picture{s} drawn again", .{ @tagName(light.kind), count(light.shadow_pictures), plural(light.shadow_pictures) });
+    }
     if (light.shadow_pictures == 0) return print(arena, "{s}, no shadow", .{@tagName(light.kind)});
     return print(arena, "{s}, {f} shadow picture{s}, {f} triangles", .{ @tagName(light.kind), count(light.shadow_pictures), plural(light.shadow_pictures), count(light.shadow_triangles) });
 }
@@ -744,8 +760,16 @@ pub fn emitterNext(arena: Allocator, emitter: *const report.Emitter) Text {
 /// What a pass draws, for the ones a light, a model or an emitter answers for.
 pub const Work = enum { shadows, models, particles, other };
 
+/// The graphics card finding the casters of every part of a shadow map that is
+/// drawn again, for all lights at once.
+pub const shadow_cull_pass = "shadow_cull";
+
+/// The maps of more than eight lamps and spots, many of them in one pass, so
+/// its time is no one light's (`Environment.shadow_lights`).
+pub const lamp_shadows_pass = "lamp_shadows";
+
 pub fn workOf(pass: []const u8) Work {
-    if (std.mem.endsWith(u8, pass, "_shadow")) return .shadows;
+    if (std.mem.endsWith(u8, pass, "_shadow") or std.mem.eql(u8, pass, lamp_shadows_pass) or std.mem.eql(u8, pass, shadow_cull_pass)) return .shadows;
     if (std.mem.eql(u8, pass, "main") or std.mem.eql(u8, pass, "translucent")) return .models;
     if (std.mem.startsWith(u8, pass, "particles")) return .particles;
     return .other;
@@ -869,6 +893,7 @@ pub const effects = [_]Effect{
     .{ .name = "resolution", .title = "Making the picture as large as the window", .passes = &.{"upscale"}, .of_post_process = false, .kept = project_rendering, .next = "It goes by the size of the window, whatever is in the picture" },
     .{ .name = "air", .title = "The air that light shines through", .passes = &.{"air_"}, .of_post_process = false, .next = "Lower `air_quality` in the project's rendering settings, have fewer lights that shine into it or give them a shorter `range`, or turn `air` off" },
     .{ .name = "atmosphere_model", .title = "The full sky", .passes = &.{"sky_"}, .of_post_process = false, .next = "Set `atmosphere_model` to `simple`" },
+    .{ .name = "contact_shadows", .title = "The contact shadows", .takes = "take", .passes = &.{"contact_shadows"}, .of_post_process = false, .next = "Lower `contact_shadows`, or set it to 0" },
 };
 
 const project_rendering = " in the project's `rendering`";
@@ -909,7 +934,7 @@ fn layersOf(pass: *const report.Pass, facts: *const report.Facts) ?f64 {
 
 pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report.Facts) Text {
     const title: []const u8 = switch (workOf(pass.name)) {
-        .shadows => "Drawing the shadows",
+        .shadows => if (std.mem.eql(u8, pass.name, lamp_shadows_pass)) "Drawing the lamps' shadows" else "Drawing the shadows",
         .models => if (std.mem.eql(u8, pass.name, "main")) "Drawing the scene" else "Drawing the see-through things",
         .particles => "Drawing the particles",
         .other => if (std.mem.eql(u8, pass.name, "hud")) "Drawing the game's screens" else if (sharedWork(pass.name)) |shared| switch (shared) {
@@ -924,6 +949,7 @@ pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report
 
 pub fn passNext(arena: Allocator, pass: []const u8, passes: []const report.Pass) Text {
     if (std.mem.eql(u8, pass, "hud")) return "Show fewer things on the game's screens at once.";
+    if (std.mem.eql(u8, pass, lamp_shadows_pass)) return "Lower `shadow_lights` on the Environment, or let lamps and what moves in their light stand still.";
     if (std.mem.eql(u8, pass, "outlines")) return "Have fewer entities with an Outline.";
     if (sharedWork(pass)) |shared| return sharedNext(arena, shared, passes);
     if (std.mem.eql(u8, pass, "decals")) return "Have fewer Decals, and smaller ones.";

@@ -180,6 +180,7 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
             };
             const face_target = ColorTarget{ .texture = capture.cube, .view = capture.face_views[index], .width = resolution, .height = resolution };
             self.capturing = true;
+            self.capturing_again = !stale;
             defer self.capturing = false;
             self.renderWithSettings(world, face_camera.camera(), &face_target, time, settings) catch |err| {
                 log.warn("reflection probe {d}: a face did not render ({s}); it keeps its last capture", .{ entity, @errorName(err) });
@@ -360,12 +361,16 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     var sun_found = false;
     var first_sun = true;
     self.first_sun_dark = false;
+    self.light_entities = &.{};
     const entities = world.entitiesWith(components.LightComponent);
     // Who each light is, in the builder's order: the pass timers add a
     // light's shadow up under its entity.
     var owners: std.ArrayList(Entity) = try .initCapacity(arena, entities.len);
     var sun_owner: ?Entity = null;
-    defer passes.setLights(.{ .sun = sun_owner, .entities = owners.items });
+    defer {
+        passes.setLights(.{ .sun = sun_owner, .entities = owners.items });
+        self.light_entities = owners.items;
+    }
     for (entities, 0..) |entity, index| {
         const light = world.getComponent(entity, components.LightComponent) orelse continue;
         count += 1;

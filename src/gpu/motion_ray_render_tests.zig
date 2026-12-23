@@ -397,7 +397,7 @@ fn tellAll(way: kept_tests.Way, counts: *const Counts) void {
 }
 
 test "motion vectors say of every pixel where the box in it was, whatever happened since the last frame" {
-    for (kept_tests.Way.all) |way| {
+    for (kept_tests.Way.layouts) |way| {
         var prng = std.Random.DefaultPrng.init(3);
         const random = prng.random();
         var field = try Field.init(way, random);

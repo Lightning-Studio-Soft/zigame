@@ -56,11 +56,12 @@ test "gpu passes: a rendered bench names each pass, its time and its pixels" {
     const shadow = find(gpu, "sun_shadow") orelse return error.NoShadowPass;
     try std.testing.expect(result.mesh_bytes > 0);
     try std.testing.expect(shadow.passes >= 1);
-    // The passes are inside the frame's span, and the costliest comes first.
+    // The passes are inside the frame's span, and the costliest comes first. By
+    // their means: a shadow map that is kept is drawn in some of the frames, and
+    // its cheapest one may cost more than a whole frame without it.
     var sum: f64 = 0;
     for (gpu.passes, 0..) |pass, index| {
-        sum += pass.best_ms.?;
-        try std.testing.expect(pass.best_ms.? <= gpu.ms_per_frame.? * 1.01);
+        sum += pass.ms_per_frame.?;
         if (index > 0) try std.testing.expect(gpu.passes[index - 1].ms_per_frame.? >= pass.ms_per_frame.?);
     }
     // Also on an Apple GPU, which works on one pass's vertices while it shades
@@ -506,6 +507,8 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     defer clock.deinit();
     var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer renderer.deinit();
+    // Two pictures of one film: a picture asked for alone draws every map anew.
+    renderer.film = true;
     var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 5, 1 }, .{ 0, 0, 0, 1 });
     clock.beginFrame();
     const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null);
@@ -522,8 +525,8 @@ test "gpu passes: each light's shadow is timed under its own entity" {
         // Nothing went without a time of its own.
         try std.testing.expectEqual(@as(u32, 0), owned.untimed);
         // On an Apple GPU a pass can run wholly beside the ones before it, which
-        // have the time then: the spot's one picture may be left with none.
-        if (light[0] != spot or !builtin.os.tag.isDarwin()) try std.testing.expect(owned.ns > 0);
+        // have the time then: a light may be left with none, but not all three.
+        if (!builtin.os.tag.isDarwin()) try std.testing.expect(owned.ns > 0);
     }
     // What the shadows' names add up to is what the lights do.
     var by_name: u64 = 0;
@@ -532,5 +535,56 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     };
     var by_light: u64 = 0;
     for (frame.owners()) |*owned| by_light += owned.ns;
+    try std.testing.expect(by_light > 0);
     try std.testing.expectEqual(by_name, by_light);
+
+    // Nothing moved since: the maps are kept, and no light has a pass.
+    clock.beginFrame();
+    const again = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null);
+    allocator.free(again);
+    clock.endFrame();
+    clock.finish();
+    const still = clock.latest() orelse return error.NoPassTimes;
+    try std.testing.expectEqual(0, still.owners().len);
+}
+
+test "gpu passes: rows that are all written at once need no pass, and a changed one has its own" {
+    const device = try headless.sharedDevice();
+    if (!canTime(device)) return error.SkipZigTest;
+    const components = @import("../components/mod.zig");
+    const Transform = @import("../math/transform.zig").Transform;
+    var world = @import("../ecs/world.zig").World.init(allocator);
+    defer world.deinit();
+    const sun = try world.createEntity();
+    try world.setComponent(sun, Transform, Transform.ident);
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional });
+    var mesh = components.MeshRenderer{};
+    mesh.setMesh("cube");
+    var last = sun;
+    for (0..8) |index| {
+        last = try world.createEntity();
+        try world.setComponent(last, Transform, Transform.ident.translate(.{ @as(f32, @floatFromInt(index)) - 4, 0, -6, 0 }));
+        try world.setComponent(last, components.MeshRenderer, mesh);
+    }
+
+    const clock = try passes.PassTimers.init(allocator, device.device, device.queue) orelse return error.NoTimers;
+    defer clock.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.film = true;
+    var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 5, 1 }, .{ 0, 0, 0, 1 });
+    // Metal gives a pass that does nothing no time, and its frame none either.
+    for ([_]bool{ false, true }) |changed| {
+        if (changed) try world.setComponent(last, Transform, Transform.ident.translate(.{ 3, 1, -6, 0 }));
+        clock.beginFrame();
+        const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null);
+        allocator.free(pixels);
+        clock.endFrame();
+        clock.finish();
+        const frame = clock.latest() orelse return error.NoPassTimes;
+        try std.testing.expect(frame.span_ns != null);
+        var brought: u32 = 0;
+        for (frame.slice()) |*pass| brought += @intFromBool(std.mem.eql(u8, pass.name.slice(), "kept_rows"));
+        try std.testing.expectEqual(@intFromBool(changed), brought);
+    }
 }

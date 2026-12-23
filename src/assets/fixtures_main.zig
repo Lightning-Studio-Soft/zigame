@@ -45,6 +45,7 @@ const usage =
     \\       fixtures --crowd <project>   (writes the 100,000-unit crowd demo as scenes/crowd.json, and the million as scenes/crowd_million.json)
     \\       fixtures --dense <project>   (writes the town and forest drawing is measured on: scenes/dense.json and scenes/dense_high.json)
     \\       fixtures --street <project> [--objects N]   (writes a street of 100,000 still objects behind walls: scenes/street.json)
+    \\       fixtures --town <project> [--objects N]   (writes that street with a turning sun, forty lamps and a crowd: scenes/town.json and scenes/town_still.json)
     \\       fixtures --land <project> [--side N]   (writes an 8 km landscape with trees, rocks and bushes: scenes/land.json)
     \\       fixtures --air <project>   (writes a night street, a valley, a church and a cave made of air and sky)
     \\
@@ -60,7 +61,8 @@ pub fn main(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, raw[1], "--scale")) return writeScale(init, raw[2..]);
     if (std.mem.eql(u8, raw[1], "--crowd")) return writeCrowd(init, raw[2..]);
     if (std.mem.eql(u8, raw[1], "--dense")) return writeDense(init, raw[2..]);
-    if (std.mem.eql(u8, raw[1], "--street")) return writeStreet(init, raw[2..]);
+    if (std.mem.eql(u8, raw[1], "--street")) return writeStreet(init, raw[2..], false);
+    if (std.mem.eql(u8, raw[1], "--town")) return writeStreet(init, raw[2..], true);
     if (std.mem.eql(u8, raw[1], "--land")) return writeLand(init, raw[2..]);
     if (std.mem.eql(u8, raw[1], "--air")) return writeAir(init, raw[2..]);
     const dir = raw[1];
@@ -107,7 +109,7 @@ fn writeDense(init: std.process.Init, args: []const [:0]const u8) !u8 {
     return 0;
 }
 
-fn writeStreet(init: std.process.Init, args: []const [:0]const u8) !u8 {
+fn writeStreet(init: std.process.Init, args: []const [:0]const u8, town: bool) !u8 {
     var spec: street_scene.Spec = .{};
     if (args.len == 3 and std.mem.eql(u8, args[1], "--objects")) {
         spec.objects = std.fmt.parseInt(u32, args[2], 10) catch {
@@ -120,8 +122,8 @@ fn writeStreet(init: std.process.Init, args: []const [:0]const u8) !u8 {
     }
     const root = args[0];
     if (!try isProject(init, root)) return 2;
-    const bytes = try street_scene.writeProject(init.io, init.gpa, root, spec);
-    std.debug.print("{s}/{s}: {d} objects, {d:.1} MB written\n", .{ root, street_scene.scene_path, spec.objects, @as(f64, @floatFromInt(bytes)) / 1_000_000.0 });
+    const bytes = if (town) try street_scene.writeTownProject(init.io, init.gpa, root, spec) else try street_scene.writeProject(init.io, init.gpa, root, spec);
+    std.debug.print("{s}/{s}: {d} objects, {d:.1} MB written\n", .{ root, if (town) street_scene.town_path else street_scene.scene_path, spec.objects, @as(f64, @floatFromInt(bytes)) / 1_000_000.0 });
     return 0;
 }
 

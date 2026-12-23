@@ -100,9 +100,13 @@ fn tent_axis(coordinate: f32, map_size: f32, radius: i32) -> TentAxis {
     return TentAxis((taps + 0.5) / map_size, vec3<f32>(first, 5.0, last) / 9.0);
 }
 
-/// One hardware-filtered comparison in the sun's map: 1 is lit.
+/// One hardware-filtered comparison in the sun's map: 1 is lit. `at` is in the
+/// cascade's own window; past its edge the edge goes on, as with a sampler that
+/// clamps, and where the window lies in the layer, the layer goes round.
 fn sun_lit(at: vec2<f32>, layer: i32, compare_depth: f32) -> f32 {
-    return textureSampleCompareLevel(sun_shadow_map, shadow_sampler, at, layer, compare_depth);
+    let half_texel = 0.5 / f32(textureDimensions(sun_shadow_map).x);
+    let inside = clamp(at, vec2<f32>(half_texel), vec2<f32>(1.0 - half_texel));
+    return textureSampleCompareLevel(sun_shadow_map, shadow_wrap_sampler, inside + shadow_data.cascade_offsets[layer].xy, layer, compare_depth);
 }
 
 /// The tent filter over the sun's map, `radius` texels either side of `uv`:
@@ -236,7 +240,7 @@ fn sample_cascade(index: u32, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: 
     // hardware-filtered comparison instead of the tent. 0 without an
     // Environment, so every older scene keeps the tent below.
     if (env.lighting.w > 0.5) {
-        return textureSampleCompareLevel(sun_shadow_map, shadow_sampler, shadow_uv, layer, compare_depth);
+        return sun_lit(shadow_uv, layer, compare_depth);
     }
     // Separable tent PCF: the centre carries more weight than the edges,
     // smoothing the shadow map's steps.
@@ -280,6 +284,7 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
     let map_size = f32(textureDimensions(sun_shadow_map).x);
     let texel_uv = 1.0 / map_size;
     let per_metre = shadow_data.sun_penumbra;
+    let corner = vec2<i32>(round(shadow_data.cascade_offsets[layer].xy * map_size));
     // The widest penumbra anything between the light and here could throw.
     let search_uv = clamp(compare_depth * params.y * per_metre / params.z, texel_uv, PCSS_MAX_TEXELS * texel_uv);
     let filter_taps = pcss_filter_taps();
@@ -289,7 +294,7 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
     for (var i: u32 = 0u; i < blocker_taps; i = i + 1u) {
         let tap = uv + vogel_disk(i, blocker_taps, phi) * search_uv;
         let coords = clamp(vec2<i32>(tap * map_size), vec2<i32>(0), vec2<i32>(i32(map_size) - 1));
-        let depth = textureLoad(sun_shadow_map, coords, layer, 0);
+        let depth = textureLoad(sun_shadow_map, (coords + corner) % i32(map_size), layer, 0);
         if (depth < compare_depth) {
             blocker_sum = blocker_sum + depth;
             blockers = blockers + 1.0;
@@ -303,7 +308,7 @@ fn sun_pcss(layer: i32, uv: vec2<f32>, compare_depth: f32, params: vec4<f32>, ph
     var lit: f32 = 0.0;
     for (var i: u32 = 0u; i < filter_taps; i = i + 1u) {
         let tap = uv + vogel_disk(i, filter_taps, phi) * filter_uv;
-        lit = lit + textureSampleCompareLevel(sun_shadow_map, shadow_sampler, tap, layer, compare_depth);
+        lit = lit + sun_lit(tap, layer, compare_depth);
     }
     return lit / f32(filter_taps);
 }
@@ -438,6 +443,101 @@ fn get_spot_shadow_index(light_idx: u32) -> i32 {
 /// Check if a light index has a shadow map assigned. Returns shadow_index or -1.
 fn get_shadow_index_for_light(light_idx: u32) -> i32 {
     return owned_map(shadow_data.light_indices, shadow_data.local_shadow_count, light_idx);
+}
+
+/// `spot_pcss` in the map at `place`.
+fn shadow_atlas_soft(uv: vec2<f32>, place: vec3<f32>, page: i32, compare_depth: f32, receiver: f32, lens: vec4<f32>, phi: f32) -> f32 {
+    let map_size = place.z * f32(textureDimensions(spot_shadow_maps).x);
+    let corner = vec2<i32>(round(place.xy * f32(textureDimensions(spot_shadow_maps).x)));
+    let texel_uv = 1.0 / map_size;
+    let width_per_metre = 2.0 * lens.z;
+    let widest = max(min(PCSS_MAX_TEXELS * texel_uv, 0.25), texel_uv);
+    let search_uv = clamp(lens.w * (receiver - lens.x) / (receiver * width_per_metre * lens.x), texel_uv, widest);
+    let filter_taps = pcss_filter_taps();
+    let blocker_taps = filter_taps / 2u;
+    var blocker_sum: f32 = 0.0;
+    var blockers: f32 = 0.0;
+    for (var i: u32 = 0u; i < blocker_taps; i = i + 1u) {
+        let tap = uv + vogel_disk(i, blocker_taps, phi) * search_uv;
+        let coords = clamp(vec2<i32>(tap * map_size), vec2<i32>(0), vec2<i32>(i32(map_size) - 1));
+        let depth = textureLoad(spot_shadow_maps, corner + coords, page, 0);
+        if (depth < compare_depth) {
+            blocker_sum = blocker_sum + lens.x * lens.y / (lens.y - depth * (lens.y - lens.x));
+            blockers = blockers + 1.0;
+        }
+    }
+    if (blockers < 0.5) {
+        return 1.0;
+    }
+    let blocker = max(blocker_sum / blockers, lens.x);
+    let penumbra = lens.w * max(receiver - blocker, 0.0) / blocker;
+    let filter_uv = clamp(penumbra / (receiver * width_per_metre), texel_uv, widest);
+    var lit: f32 = 0.0;
+    for (var i: u32 = 0u; i < filter_taps; i = i + 1u) {
+        lit = lit + shadow_atlas_tap(uv + vogel_disk(i, filter_taps, phi) * filter_uv, place, page, compare_depth);
+    }
+    return lit / f32(filter_taps);
+}
+
+/// How much of the light of `entry` reaches `world_pos`, by its maps of now or
+/// those before.
+fn shadow_atlas_map(entry: i32, latest: bool, spot: bool, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, tent: i32) -> f32 {
+    let lens = shadow_atlas.lights[entry].lens;
+    let light_pos = shadow_atlas.lights[entry].position_blend.xyz;
+    // All of a light's maps are as large as its first.
+    let row = shadow_atlas.lights[entry].maps[0];
+    let first = select(row.z, row.x, latest);
+    let map_size = f32(first >> 24u) * 64.0;
+    if (map_size == 0.0) {
+        return 1.0;
+    }
+    let texel_world = 2.0 * length(world_pos - light_pos) * lens.z / map_size;
+    let at = shadow_atlas_at(entry, latest, spot, world_pos + normal * (texel_world * SPOT_NORMAL_OFFSET_TEXELS));
+    if (at.distance == 0.0) {
+        return 1.0;
+    }
+    let uv = at.uv;
+    let place = at.place;
+    let page = at.page;
+    let distance = at.distance;
+    let depth = lens.y * (distance - lens.x) / (distance * (lens.y - lens.x));
+    let world_bias = SPOT_DEPTH_BIAS + texel_world * SPOT_SLOPE_BIAS_TEXELS * (1.0 - clamp(n_dot_l, 0.0, 1.0));
+    let compare_depth = depth - world_bias * lens.y * lens.x / (distance * distance * (lens.y - lens.x));
+    if (lens.w > 0.0) {
+        return shadow_atlas_soft(uv, place, page, compare_depth, distance, lens, shadow_noise(world_pos));
+    }
+    let u = tent_axis(uv.x, map_size, tent);
+    let v = tent_axis(uv.y, map_size, tent);
+    var lit = u.weights.x * v.weights.x * shadow_atlas_tap(vec2<f32>(u.taps.x, v.taps.x), place, page, compare_depth);
+    lit = lit + u.weights.y * v.weights.x * shadow_atlas_tap(vec2<f32>(u.taps.y, v.taps.x), place, page, compare_depth);
+    lit = lit + u.weights.x * v.weights.y * shadow_atlas_tap(vec2<f32>(u.taps.x, v.taps.y), place, page, compare_depth);
+    lit = lit + u.weights.y * v.weights.y * shadow_atlas_tap(vec2<f32>(u.taps.y, v.taps.y), place, page, compare_depth);
+    if (tent > 1) {
+        lit = lit + u.weights.z * v.weights.x * shadow_atlas_tap(vec2<f32>(u.taps.z, v.taps.x), place, page, compare_depth);
+        lit = lit + u.weights.z * v.weights.y * shadow_atlas_tap(vec2<f32>(u.taps.z, v.taps.y), place, page, compare_depth);
+        lit = lit + u.weights.x * v.weights.z * shadow_atlas_tap(vec2<f32>(u.taps.x, v.taps.z), place, page, compare_depth);
+        lit = lit + u.weights.y * v.weights.z * shadow_atlas_tap(vec2<f32>(u.taps.y, v.taps.z), place, page, compare_depth);
+        lit = lit + u.weights.z * v.weights.z * shadow_atlas_tap(vec2<f32>(u.taps.z, v.taps.z), place, page, compare_depth);
+    }
+    return lit;
+}
+
+/// The same from one size of its maps to the next. A loop, not two calls: every
+/// call is another copy of all of it ("What a lit pixel costs").
+fn shadow_atlas_lit(entry: i32, spot: bool, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, tent: i32) -> f32 {
+    let blend = shadow_atlas.lights[entry].position_blend.w;
+    let sizes = select(1u, 2u, blend < 1.0);
+    var now: f32 = 1.0;
+    var before: f32 = 1.0;
+    for (var i: u32 = 0u; i < sizes; i = i + 1u) {
+        let lit = shadow_atlas_map(entry, i == 0u, spot, world_pos, normal, n_dot_l, tent);
+        if (i == 0u) {
+            now = lit;
+        } else {
+            before = lit;
+        }
+    }
+    return select(mix(before, now, blend), now, blend >= 1.0);
 }
 
 // ─── PBR BRDF Functions ─────────────────────────────────────────────────────
@@ -606,6 +706,11 @@ fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, norm
         let n_dot_l = dot(normal, light_direction(light, world_pos));
         if (kind == 0u) {
             shadow_factor = sample_sun_shadow_tent(world_pos, normal, n_dot_l, tent);
+        } else if (shadow_atlas.head.x != 0u) {
+            let entry = shadow_atlas_entry(light_idx);
+            if (entry >= 0) {
+                shadow_factor = shadow_atlas_lit(entry, kind == 2u, world_pos, normal, n_dot_l, tent);
+            }
         } else if (kind == 1u) {
             // Point light — only if the budget gave it a cubemap this frame.
             let shadow_idx = get_shadow_index_for_light(light_idx);
@@ -872,36 +977,11 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     let cluster_idx = get_cluster_index(in.clip_position);
     let cluster = cluster_offsets[cluster_idx];
 
-    // A toon or face-shaded surface (docs/RENDERING.md -> "Toon shading"):
-    // the same lights, the same shadows, stepped instead of integrated. Index
-    // 0 — every scene that never asked — takes the PBR loop below unchanged.
+    // A toon or face-shaded surface (docs/RENDERING.md -> "Toon shading") has
+    // the same lights and the same shadows, stepped instead of integrated.
+    // Index 0 is every scene that never asked.
     let style_index = u32(in.style + 0.5);
-    if (LIT_TOON && style_index > 0u) {
-        return shade_toon(in, style_index, cluster, albedo, alpha, emissive, normal, view_dir, metallic, roughness, color, receives_shadows, fog, maps.dp_dx, maps.dp_dy);
-    }
-
-    // Accumulate light contributions from this cluster only
-    for (var i: u32 = 0u; i < cluster.count; i = i + 1u) {
-        let light_idx = cluster_light_indices[cluster.offset + i];
-        let light = lights[light_idx];
-
-        // Calculate base PBR contribution
-        var contribution = calculate_light_pbr(
-            light,
-            in.world_position,
-            normal,
-            view_dir,
-            albedo,
-            metallic,
-            roughness,
-            f0,
-        );
-
-        // Apply shadow
-        let shadow_factor = light_shadow(light, light_idx, in.world_position, normal, receives_shadows);
-
-        color += contribution * shadow_factor;
-    }
+    color = shade_lights(in, LIT_TOON && style_index > 0u, style_index, cluster, albedo, normal, view_dir, metallic, roughness, f0, color, receives_shadows, maps.dp_dx, maps.dp_dy);
 
     // Emission is radiance like any other, so it goes in before the tone mapper:
     // a strength above 1 then survives the curve and reads as a glow.
@@ -989,6 +1069,11 @@ fn light_shadow_texel(light: GpuLight, light_idx: u32, world_pos: vec3<f32>) -> 
         }
         return shadow_data.cascade_params[index].x;
     }
+    let entry = shadow_atlas_entry(light_idx);
+    if (entry >= 0) {
+        let map_size = f32(shadow_atlas.lights[entry].maps[0].x >> 24u) * 64.0;
+        return 2.0 * length(world_pos - light.position_range.xyz) * shadow_atlas.lights[entry].lens.z / max(map_size, 1.0);
+    }
     if (kind == 2u) {
         let spot_idx = get_spot_shadow_index(light_idx);
         if (spot_idx >= 0) {
@@ -1036,72 +1121,93 @@ const TOON_GLOSS_GONE: f32 = 0.5;
 /// The half-Lambert the painted highlight starts at: none on the shadow side.
 const TOON_DOT_FROM: f32 = 0.2;
 
-/// The toon model: `shade`'s second half for a surface with a style. `ambient`
-/// is the ambient term `shade` already computed (flat or image-based), so an
-/// Environment lights a toon surface's base the way it lights a PBR one.
-fn shade_toon(
+/// What the lights of `cluster` add to `ambient`, the ambient term `shade`
+/// already computed (flat or image-based): the toon model for a surface with a
+/// style, else the BRDF. An Environment lights both kinds' base the same way.
+fn shade_lights(
     in: VertexOut,
+    toon: bool,
     style_index: u32,
     cluster: ClusterOffset,
     albedo: vec3<f32>,
-    alpha: f32,
-    emissive: vec3<f32>,
     normal: vec3<f32>,
     view_dir: vec3<f32>,
     metallic: f32,
     roughness: f32,
+    f0: vec3<f32>,
     ambient: vec3<f32>,
     receives_shadows: bool,
-    fog: f32,
     dp_dx: vec3<f32>,
     dp_dy: vec3<f32>,
-) -> Shaded {
+) -> vec3<f32> {
     var color = ambient;
     var lit_max: f32 = 0.0;
-    let use_ramp = styles[style_index].kind.w > 0.5;
-    let face = styles[style_index].kind.z > 0.5;
-    let rim_width = styles[style_index].shadow_tint.w;
-    let dot_size = styles[style_index].rim.w;
-    let gloss = 1.0 - smoothstep(TOON_GLOSS_FULL, TOON_GLOSS_GONE, roughness);
-    let paints_dot = dot_size > 0.0 && gloss > 0.0;
+    var use_ramp = false;
+    var face = false;
+    var dot_size: f32 = 0.0;
+    var gloss: f32 = 0.0;
+    var paints_dot = false;
     // The rim light: a band along the silhouette, brighter on the lit side.
     var rim: f32 = 0.0;
-    if (rim_width > 0.0) {
-        let edge = 1.0 - rim_width;
-        rim = smoothstep(edge - 0.05, edge + 0.05, 1.0 - saturate(dot(normal, view_dir)));
+    if (toon) {
+        use_ramp = styles[style_index].kind.w > 0.5;
+        face = styles[style_index].kind.z > 0.5;
+        dot_size = styles[style_index].rim.w;
+        gloss = 1.0 - smoothstep(TOON_GLOSS_FULL, TOON_GLOSS_GONE, roughness);
+        paints_dot = dot_size > 0.0 && gloss > 0.0;
+        let rim_width = styles[style_index].shadow_tint.w;
+        if (rim_width > 0.0) {
+            let edge = 1.0 - rim_width;
+            rim = smoothstep(edge - 0.05, edge + 0.05, 1.0 - saturate(dot(normal, view_dir)));
+        }
     }
     for (var i: u32 = 0u; i < cluster.count; i = i + 1u) {
         let light_idx = cluster_light_indices[cluster.offset + i];
         let light = lights[light_idx];
-        let light_dir = light_direction(light, in.world_position);
-        let radiance = light_radiance(light, in.world_position);
-        // A light of the cluster that stops short of this pixel adds nothing
-        // but its side of the rim.
-        if (rim <= 0.0 && all(radiance == vec3<f32>(0.0))) {
+        var light_dir: vec3<f32>;
+        var radiance: vec3<f32>;
+        var half_lambert: f32 = 0.0;
+        var band: f32 = 0.0;
+        var reads = true;
+        if (toon) {
+            light_dir = light_direction(light, in.world_position);
+            radiance = light_radiance(light, in.world_position);
+            // A light of the cluster that stops short of this pixel adds nothing
+            // but its side of the rim.
+            if (rim <= 0.0 && all(radiance == vec3<f32>(0.0))) {
+                continue;
+            }
+            // Half-Lambert: 0 facing away, 0.5 at the terminator, 1 facing the
+            // light — or the face map's answer for this light's angle.
+            half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
+            if (face) {
+                half_lambert = face_light(style_index, light_dir, in.uv.xy);
+            }
+            if (!use_ramp) {
+                band = toon_level(style_index, half_lambert);
+            }
+            // The bands step the light's angle; a cast shadow is its own crisp
+            // edge laid over them (`toon_shadow`), so the bands never threshold
+            // the filtered shadow into the map's texel steps.
+            //
+            // Looking it up is most of what a light costs, so only where something
+            // below reads it: on the shadow side of a hard-stepped surface the
+            // band is 0 whatever the map says.
+            reads = use_ramp || band > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM);
+        }
+        // ⚠ One lookup for toon and plain surfaces: a toon pipeline shades both,
+        // and with a loop for each it held all of the lookup twice.
+        var shadow: f32 = 1.0;
+        if (reads) {
+            shadow = light_shadow_tent(light, light_idx, in.world_position, normal, receives_shadows, select(SHADOW_TENT_PBR, SHADOW_TENT_TOON, toon));
+        }
+        if (!toon) {
+            color += calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, f0) * shadow;
             continue;
         }
-        // Half-Lambert: 0 facing away, 0.5 at the terminator, 1 facing the
-        // light — or the face map's answer for this light's angle.
-        var half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
-        if (face) {
-            half_lambert = face_light(style_index, light_dir, in.uv.xy);
-        }
-        var band: f32 = 0.0;
-        if (!use_ramp) {
-            band = toon_level(style_index, half_lambert);
-        }
-        // The bands step the light's angle; a cast shadow is its own crisp
-        // edge laid over them (`toon_shadow`), so the bands never threshold
-        // the filtered shadow into the map's texel steps.
-        //
-        // Looking it up is most of what a light costs, so only where something
-        // below reads it: on the shadow side of a hard-stepped surface the
-        // band is 0 whatever the map says.
-        var shadow: f32 = 1.0;
-        if (use_ramp || band > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM)) {
-            let coverage = light_shadow_tent(light, light_idx, in.world_position, normal, receives_shadows, SHADOW_TENT_TOON);
+        if (reads) {
             let texels = shadow_texels_per_pixel(dp_dx, dp_dy, light_dir, light_shadow_texel(light, light_idx, in.world_position));
-            shadow = toon_shadow(style_index, coverage, texels);
+            shadow = toon_shadow(style_index, shadow, texels);
         }
         var tone: vec3<f32>;
         var level: f32;
@@ -1137,8 +1243,29 @@ fn shade_toon(
     if (rim > 0.0) {
         color = color + rim * styles[style_index].rim.rgb * (0.25 + 0.75 * lit_max);
     }
-    color = color + emissive;
-    return Shaded(color, alpha, false, fog);
+    return color;
+}
+
+/// The toon model: `shade`'s second half for a surface with a style.
+fn shade_toon(
+    in: VertexOut,
+    style_index: u32,
+    cluster: ClusterOffset,
+    albedo: vec3<f32>,
+    alpha: f32,
+    emissive: vec3<f32>,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    ambient: vec3<f32>,
+    receives_shadows: bool,
+    fog: f32,
+    dp_dx: vec3<f32>,
+    dp_dy: vec3<f32>,
+) -> Shaded {
+    let color = shade_lights(in, true, style_index, cluster, albedo, normal, view_dir, metallic, roughness, vec3<f32>(0.0), ambient, receives_shadows, dp_dx, dp_dy);
+    return Shaded(color + emissive, alpha, false, fog);
 }
 
 // ─── Fragment Shader (LDR: the picture as it has always looked) ───────────

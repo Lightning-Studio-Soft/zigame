@@ -288,6 +288,12 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     const post = &renderer.post;
     try list.useTexture("the sun's shadows", pipeline.csm_texture);
     try list.use("the lamps' shadows", .{ pipeline.point_shadow_texture, pipeline.spot_shadow_texture });
+    try list.use("the shadows of what stands still, a second time", &renderer.shadow_maps.backs);
+    if (renderer.shadow_maps.drawer) |*drawer| try list.use("what the kept shadows are drawn from", .{
+        drawer.casters.handle, drawer.runs.handle, drawer.listed.handle, drawer.arguments.handle, drawer.views.handle, drawer.lights.handle,
+    });
+    if (renderer.contact_pass) |*made| try list.use("the numbers of the contact shadows", .{made.buffer});
+    if (renderer.contact_pass) |*made| try list.use("the picture before its contact shadows", .{made.picture});
     const screen: ?screen_pass.Surface = if (renderer.upscaler) |*made| made.screen else null;
     if (renderer.frame_size.resized()) try list.use("the scene at its own resolution", .{ post.hdr, pipeline.depth_texture, screen });
     // What was not counted above.
@@ -452,14 +458,14 @@ fn small(list: *List, renderer: *WorldRenderer) Error!void {
     const post = &renderer.post;
     const crowd = &renderer.crowd_draw;
     var bytes = try list.bytesOf(.{
-        pipeline.style_buffer,                  pipeline.env_uniform_buffer,          pipeline.uniform_buffer,
-        pipeline.light_buffer,                  pipeline.cluster_indices_buffer,      pipeline.cluster_offsets_buffer,
-        pipeline.shadow_data_buffer,            pipeline.shadow_pass_uniform_buffer,  pipeline.env_placeholder,
-        pipeline.white_texture,                 pipeline.flat_normal_texture,         renderer.particle_pipeline.default_dot_texture,
-        renderer.sprite_pipeline.lights_buffer, renderer.decal_pipeline.frame_buffer, post.fxaa_uniform_buffer,
-        post.blur_uniform_buffer,               post.composite_uniform_buffer,        post.identity_lut,
-        renderer.probe_prefilter.level_buffer,  crowd.dummy_vat,                      renderer.height_terrains.frames,
-        &renderer.height_terrains.indices,
+        pipeline.style_buffer,                          pipeline.env_uniform_buffer,            pipeline.uniform_buffer,
+        pipeline.light_buffer,                          pipeline.cluster_indices_buffer,        pipeline.cluster_offsets_buffer,
+        pipeline.shadow_data_buffer,                    pipeline.shadow_pass_uniform_buffer,    pipeline.env_placeholder,
+        pipeline.shadow_atlas_buffer,                   pipeline.white_texture,                 pipeline.flat_normal_texture,
+        renderer.particle_pipeline.default_dot_texture, renderer.sprite_pipeline.lights_buffer, renderer.decal_pipeline.frame_buffer,
+        post.fxaa_uniform_buffer,                       post.blur_uniform_buffer,               post.composite_uniform_buffer,
+        post.identity_lut,                              renderer.probe_prefilter.level_buffer,  crowd.dummy_vat,
+        renderer.height_terrains.frames,                &renderer.height_terrains.indices,
     });
     if (crowd.dummy_atlas) |*atlas| bytes += try list.bytesOf(.{ atlas.texture, atlas.albedo_texture, atlas.glow_texture });
     if (pipeline.layered.made) |*made| bytes += try list.bytesOf(.{ made.blank.colors, made.blank.numbers, made.blank_behind, made.params });

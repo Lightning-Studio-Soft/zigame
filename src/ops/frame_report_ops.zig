@@ -491,7 +491,7 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
     if (!cold) {
         facts.gpu_ms = session.gpu_timings.recentMs();
         facts.passes = try passFacts(arena, &session.gpu_timings, source);
-        timeLights(session, picture, source);
+        timeLights(session, picture, facts.passes, source);
     }
     shareModels(&facts, picture.drawn);
     facts.emitters = try emitterFacts(arena, session, facts.passes);
@@ -576,26 +576,37 @@ fn passFacts(arena: Allocator, timings: *const harness.gpu_timings.Timings, sour
     return out.items;
 }
 
-/// Give each light the time of its own shadow's passes.
-fn timeLights(session: *const Session, picture: *const report.Picture, source: Source) void {
+/// Give each light the time of its own shadow's passes, and of finding their
+/// casters its part by how many pictures it had.
+fn timeLights(session: *const Session, picture: *const report.Picture, passes: []const report.Pass, source: Source) void {
     const timings = &session.gpu_timings;
+    var pictures: u32 = 0;
     for (picture.lights) |*light| {
         var dearest_ms: f64 = 0;
         for (light.members) |entity| for (timings.owners()) |*row| {
-            if (row.owner != entity or row.count == 0) continue;
+            // One that is kept is drawn in some frames and not in others.
+            if (row.owner != entity or (row.count == 0 and (source == .live or !light.shadow_kept))) continue;
             const ms = switch (source) {
                 .run => timings.steadyOwnerMs(row) orelse continue,
                 .live => row.recent_ns / std.time.ns_per_ms,
             };
             light.ms += ms;
-            light.shadow_pictures += row.count;
+            light.shadow_pictures += if (ms > 0) @max(row.count, 1) else row.count;
             if (ms <= dearest_ms) continue;
             dearest_ms = ms;
             light.who.entity = entity;
         };
-        light.shadow_ms = light.ms;
+        pictures += light.shadow_pictures;
+        if (light.shadow_kept) continue;
         light.shadow_triangles = picture.casting_triangles * light.shadow_pictures;
         light.caster = picture.caster;
+    }
+    const finding_ms = for (passes) |*pass| {
+        if (std.mem.eql(u8, pass.name, words.shadow_cull_pass)) break pass.ms;
+    } else 0;
+    for (picture.lights) |*light| {
+        if (light.shadow_pictures != 0) light.ms += finding_ms * @as(f64, @floatFromInt(light.shadow_pictures)) / @as(f64, @floatFromInt(pictures));
+        light.shadow_ms = light.ms;
     }
 }
 

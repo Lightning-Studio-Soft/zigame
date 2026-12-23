@@ -242,6 +242,8 @@ const Pipelines = struct {
             samplerEntry(7, wgpu.WGPUSamplerBindingType_Comparison),
             bufferEntry(8, wgpu.WGPUBufferBindingType_Uniform),
             textureEntry(13, depth, wgpu.WGPUTextureViewDimension_2DArray),
+            samplerEntry(15, wgpu.WGPUSamplerBindingType_Comparison),
+            bufferEntry(16, wgpu.WGPUBufferBindingType_Uniform),
         });
         const light_layout = groupLayout(device, "air_light_bgl", &.{
             bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform),
@@ -765,6 +767,8 @@ fn sceneGroup(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, scene: 
         samplerBinding(7, scene.shadow_sampler),
         bufferBinding(8, scene.env_uniform_buffer, whole_buffer),
         viewBinding(13, scene.spot_shadow_view),
+        samplerBinding(15, scene.shadow_wrap_sampler),
+        bufferBinding(16, scene.shadow_atlas_buffer, whole_buffer),
     });
 }
 

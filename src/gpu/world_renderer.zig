@@ -65,6 +65,7 @@ const gpu_types = @import("gpu_types.zig");
 const constants = @import("constants.zig");
 const forward = @import("forward_pipeline.zig");
 const shadow = @import("shadow_system.zig");
+const shadow_contact = @import("shadow_contact.zig");
 const scene_mod = @import("../scene/scene.zig");
 const world_matrices_mod = @import("../scene/world_matrices.zig");
 const smooth_motion = @import("../scene/smooth_motion.zig");
@@ -156,6 +157,7 @@ const world_cloth = @import("world_cloth.zig");
 const world_instances = @import("world_instances.zig");
 const world_hiding = @import("world_hiding.zig");
 const world_kept = @import("world_kept.zig");
+const world_shadows = @import("world_shadows.zig");
 const world_particles = @import("world_particles.zig");
 const world_sprites = @import("world_sprites.zig");
 const world_motion = @import("world_motion.zig");
@@ -418,6 +420,11 @@ pub const WorldRenderer = struct {
     /// (`kept_draws_render_tests.zig`).
     keep_draws: bool = true,
     kept: world_kept.Keeping = .{},
+    /// On: a shadow map is only drawn where something in it changed
+    /// (docs/RENDERING.md → "Kept shadow maps"). Off: every map whole, every
+    /// frame, the picture the kept ones are held to.
+    keep_shadow_maps: bool = true,
+    shadow_maps: world_shadows.Maps = .{},
     /// What is behind something else is not drawn (docs/RENDERING.md → "What
     /// hides what"); `hiding.mode` `.never` draws it all, the picture the other
     /// is held to (`world_occlusion_render_tests.zig`).
@@ -666,6 +673,9 @@ pub const WorldRenderer = struct {
     /// True while a probe's faces are being rendered: no post-processing, no
     /// overlay, no probe capture inside it, and every draw reflects the sky.
     capturing: bool = false,
+    /// While `capturing`: the probe is a `realtime` one that has a picture already,
+    /// so the lamps' shadows of the frame before do for this one.
+    capturing_again: bool = false,
     /// The group 0 the draws being collected bind: the probe their entity
     /// stands in, or null for the scene's.
     draw_scene_group: ?wgpu.WGPUBindGroup = null,
@@ -758,7 +768,12 @@ pub const WorldRenderer = struct {
     /// says whether this frame filled it.
     occlusion: ?*occlusion_mod.Buffer = null,
     occlusion_active: bool = false,
-    /// What `cull_reach` lists: the sun, and the spot and point lights with a map.
+    /// Made the first time a scene asks for contact shadows.
+    contact_pass: ?shadow_contact.ContactPass = null,
+    /// Whose each of the frame's lights is, in their order. In the frame's arena.
+    light_entities: []const Entity = &.{},
+    /// What `cull_reach` lists: the sun, and the spot and point lights with a map
+    /// (`shadow_atlas.Atlas` has room for its own).
     cull_lights: [1 + constants.MAX_SPOT_SHADOWS + constants.MAX_SHADOW_CASTING_LIGHTS]culling.ShadowLight = undefined,
     /// What the maps of the sun and the spots hold.
     cull_volumes: [constants.MAX_SUN_CASCADES + constants.MAX_SPOT_SHADOWS]culling.Frustum = undefined,
@@ -935,6 +950,7 @@ pub const WorldRenderer = struct {
         self.translucent_order.deinit(self.allocator);
         self.opaque_pending.deinit(self.allocator);
         self.kept.deinit(self.allocator);
+        self.shadow_maps.deinit(self.allocator);
         self.hiding.deinit();
         self.translucent_item_draw.deinit(self.allocator);
         self.particle_depths.deinit(self.allocator);
@@ -1016,6 +1032,7 @@ pub const WorldRenderer = struct {
         self.builder.deinit();
         self.world_matrices.deinit();
         self.frame_arena.deinit();
+        if (self.contact_pass) |*pass| pass.deinit();
     }
 
     /// The wgpu instance this renderer's device belongs to, so a custom
@@ -1290,7 +1307,7 @@ pub const WorldRenderer = struct {
         const shadow_size = if (environment) |value| value.shadow_quality.mapSize() else constants.CSM_CASCADE_SIZE;
         // One layer per cascade the sun asks for (docs/RENDERING.md → "Cascades").
         self.pipeline.ensureSunShadowMap(shadow_size, self.frame_sun.sanitized().cascades);
-        const frame = shadow.buildShadowFrameWith(
+        var frame = shadow.buildShadowFrameWith(
             data.gpu_lights[0..data.light_count],
             camera_view,
             self.frame_sun,
@@ -1357,6 +1374,12 @@ pub const WorldRenderer = struct {
         // The draws kept from the last frame, brought up to this one
         // (docs/RENDERING.md → "Kept draws").
         self.syncKept(arena, world, camera.position());
+        // Its shadow maps from the frames before, where they hold what this one
+        // wants (docs/RENDERING.md → "Kept shadow maps").
+        if (try self.chooseShadowMaps(arena, &frame, data.gpu_lights[0..data.light_count], camera.position(), if (environment) |value| value.shadow_lights else 0)) {
+            self.pipeline.uploadShadowData(&frame);
+            self.prepareCulling(view_proj, &frame, data.gpu_lights[0..data.light_count]);
+        }
         world_visibility.reachForCustom(self, world);
         // Room for every style this frame could make BEFORE any group 0 is
         // handed out (docs/RENDERING.md → "Toon shading"): a grown buffer
@@ -1416,6 +1439,7 @@ pub const WorldRenderer = struct {
         // (docs/SCALE.md → "Drawing").
         self.crowd_draw.beginFrame();
         self.crowd_cull = crowd_draw_mod.cullFor(view_proj, camera.position(), &frame, data.gpu_lights[0..data.light_count], time, self.culling_enabled);
+        self.reachCrowds(&self.crowd_cull);
         self.crowd_cull.slices = self.crowd_cascade_slices;
         self.crowd_hdr = hdr;
 
@@ -1451,6 +1475,8 @@ pub const WorldRenderer = struct {
         // after the billboards (docs/RENDERING.md → "Particles").
         try self.collectStrips(arena, world, camera.position());
         const translucent_plan = try self.planTranslucent(arena);
+        errdefer self.shadow_maps.forget();
+        try self.planShadowMaps(arena, &frame, if (environment) |value| value.shadow_memory else components.environment_mod.default_shadow_memory);
         if (self.instances.items.len > self.instance_capacity) {
             var capacity = self.instance_capacity;
             while (capacity < self.instances.items.len) capacity *= 2;
@@ -1522,20 +1548,30 @@ pub const WorldRenderer = struct {
             .follows = history_valid and (age > 0 or !rebuilds),
             .motion = if (self.velocity != null and self.velocity.?.drew) self.velocity.?.view else null,
         } else null);
+        // What touches what, in the opaque picture alone (docs/RENDERING.md →
+        // "Contact shadows"). Off, no pass.
+        const contact_reach = if (environment != null and !self.capturing) shadow_contact.reachOf(environment.?.contact_shadows) else 0;
+        const contact = contact_reach > 0 and self.opaque_count > 0;
+        const contact_reads = contact and !hdr;
+        if (!contact_reads and !self.capturing) if (self.contact_pass) |*pass| pass.letGo();
+        const opaque_view = if (contact_reads) self.contactPicture(size.width, size.height) else color_view;
         // What has no surface to follow marks where the past must not be trusted
         // (docs/RENDERING.md → "Motion vectors"), so it is drawn apart.
         const draws_layers = self.drawsLayers();
         const keeps_history = rebuilds or (follows_all and post_params != null and post_params.?.keepsHistory());
         const marks_layers = keeps_history and (draws_layers or (self.layer_change != null and self.layer_change.?.lingers(self.view_frame, world_identity)));
-        const one_pass = self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass and !marks_layers;
+        const one_pass = contact_reach == 0 and self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass and !marks_layers;
         const main_draws = if (one_pass) self.draws.items else self.draws.items[0..self.opaque_count];
         // The kept draws' instances and the crowds, now that every opaque draw
         // and its instances are uploaded; and first of all what hides them
         // (docs/RENDERING.md → "What hides what"). The passes are recorded
         // right behind it: nothing that can fail may stand between the two.
         try self.layOutOnGpu();
-        self.pipeline.renderWithSky(color_view, main_draws, &frame, hdr, environment != null);
+        self.beginShadowMaps();
+        self.pipeline.renderWithSky(opaque_view, main_draws, &frame, hdr, environment != null);
         self.laidOut(self.pipeline.arrived);
+        self.endShadowMaps(self.pipeline.arrived);
+        if (contact) self.drawContactShadows(color_view, &.{ .view_proj = view_proj, .inv_view_proj = camera_view.inv_view_proj, .forward = camera_view.forward, .reach = contact_reach }, size.width, size.height, hdr);
 
         // The outlines (docs/RENDERING.md → "Outlines"): every `Outline`'s
         // inverted hull over the opaque picture, before the decals. No
@@ -2012,6 +2048,16 @@ pub const WorldRenderer = struct {
     pub const collectKept = world_kept.collectKept;
     pub const flushKept = world_kept.flushKept;
     pub const gatherKept = world_kept.gatherKept;
+    pub const keptMovers = world_kept.keptMovers;
+    // In `world_shadows.zig`; re-declared as methods.
+    pub const chooseShadowMaps = world_shadows.chooseShadowMaps;
+    pub const reachCrowds = world_shadows.reachCrowds;
+    pub const shadowLayer = world_shadows.shadowLayer;
+    pub const contactPicture = world_shadows.contactPicture;
+    pub const drawContactShadows = world_shadows.drawContactShadows;
+    pub const planShadowMaps = world_shadows.planShadowMaps;
+    pub const beginShadowMaps = world_shadows.beginShadowMaps;
+    pub const endShadowMaps = world_shadows.endShadowMaps;
     pub const casterMark = world_kept.casterMark;
     pub const castersChangedSince = world_kept.castersChangedSince;
     // In `world_hiding.zig`; re-declared as methods.
@@ -2128,6 +2174,8 @@ test {
     _ = @import("kept_draws_random_tests.zig");
     _ = @import("kept_motion_render_tests.zig");
     _ = @import("shadow_render_tests.zig");
+    _ = @import("world_shadows.zig");
+    _ = @import("shadow_keep.zig");
     _ = @import("skinned_render_tests.zig");
     _ = @import("material_render_tests.zig");
     _ = @import("gltf_material_render_tests.zig");

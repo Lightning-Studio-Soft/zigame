@@ -75,6 +75,9 @@ struct ShadowData {
     cascade_view_proj: array<mat4x4<f32>, 4>,
     // .x texel_world, .y depth_range, .z window_world (the map's side in metres).
     cascade_params: array<vec4<f32>, 4>,
+    // .xy where in its layer a cascade's first corner is, as a part of the layer: a kept map
+    // goes round at its edges (docs/RENDERING.md -> "Kept shadow maps").
+    cascade_offsets: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
@@ -85,6 +88,99 @@ struct ShadowData {
 @group(0) @binding(5) var sun_shadow_map: texture_depth_2d_array;
 @group(0) @binding(6) var point_shadow_maps: texture_depth_cube_array;
 @group(0) @binding(7) var shadow_sampler: sampler_comparison;
+// The same, going round at the edges: the sun's map.
+@group(0) @binding(15) var shadow_wrap_sampler: sampler_comparison;
+
+// Where the maps of up to 64 lamps and spots lie in `spot_shadow_maps`, when a
+// scene asks for more than eight of each (docs/RENDERING.md -> "More lights with
+// shadows"). Mirrors `GpuAtlas` in gpu/shadow_atlas.zig byte for byte.
+struct ShadowAtlasLight {
+    // A spot's own.
+    view_proj: mat4x4<f32>,
+    // Near, far, the tangent of half its angle, its radius.
+    lens: vec4<f32>,
+    // xyz=where it was when its maps were drawn, w=how far from the maps before to those of now
+    position_blend: vec4<f32>,
+    // A map a face, one for a spot: x and y in cells of 64 texels, page, side.
+    // x=towards +, y=towards - of the X, the Y or the Z axis; z, w=those before.
+    maps: array<vec4<u32>, 3>,
+};
+struct ShadowAtlas {
+    head: vec4<u32>,  // x=1 when there is one
+    // By a light's number its entry and one, a byte each.
+    owners: array<vec4<u32>, 64>,
+    lights: array<ShadowAtlasLight, 64>,
+};
+@group(0) @binding(16) var<uniform> shadow_atlas: ShadowAtlas;
+
+/// The atlas's entry for a light, or -1 when it has none.
+fn shadow_atlas_entry(light_idx: u32) -> i32 {
+    if (shadow_atlas.head.x == 0u || light_idx >= 1024u) {
+        return -1;
+    }
+    let four = shadow_atlas.owners[light_idx >> 4u][(light_idx >> 2u) & 3u];
+    return i32((four >> ((light_idx & 3u) * 8u)) & 255u) - 1;
+}
+
+/// Where a point is in one of a light's maps.
+struct ShadowAtlasAt {
+    uv: vec2<f32>,  // in the map, 0 to 1
+    // Along the map's own axis, in metres; 0 where the map says nothing.
+    distance: f32,
+    page: i32,
+    // The map's corner and its side, as parts of the page.
+    place: vec3<f32>,
+};
+
+/// Where `position` is in the maps of `entry`, those of now or those before. A
+/// lamp's face is looked up as a spot of 90 degrees. What is put off keeps the
+/// place its maps were drawn from.
+///
+/// The face and the way across it are chosen, not branched to, and no lane is
+/// picked by a running number: Direct3D 12's FXC takes long over either
+/// (docs/RENDERING.md -> "What a lit pixel costs").
+fn shadow_atlas_at(entry: i32, latest: bool, spot: bool, position: vec3<f32>) -> ShadowAtlasAt {
+    let lens = shadow_atlas.lights[entry].lens;
+    var across: vec2<f32>;
+    var distance: f32;
+    var axis = 0u;
+    var behind = false;
+    if (spot) {
+        let clip = shadow_atlas.lights[entry].view_proj * vec4<f32>(position, 1.0);
+        across = vec2<f32>(clip.x, -clip.y);
+        distance = clip.w;
+    } else {
+        // The cube face it goes through.
+        let to = position - shadow_atlas.lights[entry].position_blend.xyz;
+        let size = abs(to);
+        let by_x = size.x >= size.y && size.x >= size.z;
+        let by_y = !by_x && size.y >= size.z;
+        let along = select(select(to.z, to.y, by_y), to.x, by_x);
+        let turn = select(-1.0, 1.0, along > 0.0);
+        across = select(select(vec2<f32>(to.x * turn, -to.y), vec2<f32>(to.x, to.z * turn), by_y), vec2<f32>(-to.z * turn, -to.y), by_x);
+        distance = abs(along);
+        axis = select(select(2u, 1u, by_y), 0u, by_x);
+        behind = along <= 0.0;
+    }
+    let row = shadow_atlas.lights[entry].maps[axis];
+    let pair = select(row.zw, row.xy, latest);
+    let packed = select(pair.x, pair.y, behind);
+    var at: ShadowAtlasAt;
+    at.uv = across / max(distance, lens.x) * 0.5 + 0.5;
+    at.page = i32((packed >> 16u) & 255u);
+    at.place = vec3<f32>(vec3<u32>(packed, packed >> 8u, packed >> 24u) & vec3<u32>(255u)) * 64.0 / f32(textureDimensions(spot_shadow_maps).x);
+    let inside = (packed >> 24u) != 0u && distance > lens.x && distance < lens.y && all(abs(at.uv - 0.5) <= vec2<f32>(0.5));
+    at.distance = select(0.0, distance, inside);
+    return at;
+}
+
+/// One hardware-filtered comparison in the map at `place`; past its edge the
+/// edge goes on, or a neighbour's shadow would come in.
+fn shadow_atlas_tap(at: vec2<f32>, place: vec3<f32>, page: i32, compare_depth: f32) -> f32 {
+    let half_texel = 0.5 / (place.z * f32(textureDimensions(spot_shadow_maps).x));
+    let inside = clamp(at, vec2<f32>(half_texel), vec2<f32>(1.0 - half_texel));
+    return textureSampleCompareLevel(spot_shadow_maps, shadow_sampler, place.xy + inside * place.z, page, compare_depth);
+}
 
 // The scene's Environment (docs/RENDERING.md → "Environment"): the sky, the
 // light it throws and the fog. Mirrors `environment/uniforms.zig`'s

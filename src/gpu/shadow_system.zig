@@ -24,7 +24,7 @@ const light_mod = @import("../scene/light/light.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
 const GpuLight = light_mod.GpuLight;
-const LightKind = light_mod.LightKind;
+pub const LightKind = light_mod.LightKind;
 
 const MAX_SHADOW_CASTING_LIGHTS = constants.MAX_SHADOW_CASTING_LIGHTS;
 const MAX_SPOT_SHADOWS = constants.MAX_SPOT_SHADOWS;
@@ -47,6 +47,39 @@ pub const SunShadow = struct {
     /// Side of the whole map in world metres (the box's width) — turns a
     /// world-space penumbra into a fraction of the map.
     window_world: f32 = 1.0,
+    /// What it was made from: the light's own frame, the middle of the window
+    /// in whole texels of it, half its side, and where its depth begins and ends.
+    view: Mat = zm.identity(),
+    grid: [2]f32 = .{ 0, 0 },
+    radius: f32 = 0,
+    near: f32 = 0,
+    far: f32 = 0,
+    direction: Vec = math.vec3(0, -1, 0),
+    /// The middle of what it is fitted around.
+    center: Vec = math.vec3(0, 0, 0),
+    /// How far along the light its eye stands, from the world's origin.
+    along: f32 = 0,
+
+    /// The same map `across` and `up` whole windows further.
+    pub fn neighbour(self: *const SunShadow, across: i32, up: i32) Mat {
+        if (across == 0 and up == 0) return self.view_proj;
+        return zm.mul(self.view, sunWindow(self.grid, self.texel_world, self.radius, self.near, self.far, across, up));
+    }
+
+    /// The same map, its window moved by whole texels.
+    pub fn slid(self: *const SunShadow, grid: [2]f32) SunShadow {
+        var out = self.*;
+        if (grid[0] == self.grid[0] and grid[1] == self.grid[1]) return out;
+        out.grid = grid;
+        out.view_proj = zm.mul(self.view, sunWindow(grid, self.texel_world, self.radius, self.near, self.far, 0, 0));
+        return out;
+    }
+
+    /// The texel of the light's plane the middle of a window around `center` is.
+    pub fn texelOf(self: *const SunShadow, center: Vec) [2]f32 {
+        const place = zm.mul(math.vec4(center[0], center[1], center[2], 1.0), self.view);
+        return .{ @floor(place[0] / self.texel_world), @floor(place[1] / self.texel_world) };
+    }
 
     /// A cascade that shadows nothing (used when the scene has no directional light).
     pub fn none() SunShadow {
@@ -166,6 +199,12 @@ pub fn frustumSliceSphere(inv_view_proj: Mat, ndc_near: f32, ndc_far: f32) Bound
 /// caster standing up to `SUN_CASTER_EXTENT` metres above the shadowed volume still
 /// renders into the map. The projection window is snapped to whole texels.
 pub fn buildSunShadow(light_dir: Vec, sphere: BoundingSphere, map_size: u32) SunShadow {
+    return buildSunShadowWith(light_dir, sphere, map_size, 0);
+}
+
+/// `buildSunShadow` with `slack` metres more in front of it and behind it: a map
+/// that is kept while its camera moves along the light (`gpu/shadow_keep.zig`).
+pub fn buildSunShadowWith(light_dir: Vec, sphere: BoundingSphere, map_size: u32, slack: f32) SunShadow {
     const radius = @max(sphere.radius, 0.5);
     const direction = math.normalize3(light_dir);
     // A light pointing (almost) straight down needs a different up vector or the
@@ -175,7 +214,7 @@ pub fn buildSunShadow(light_dir: Vec, sphere: BoundingSphere, map_size: u32) Sun
     const texels: f32 = @floatFromInt(@max(map_size, 1));
     const texel_world = 2.0 * radius / texels;
 
-    const back = radius + SUN_CASTER_EXTENT;
+    const back = radius + SUN_CASTER_EXTENT + slack;
     const eye = sphere.center - direction * math.splat3(back);
     var view = zm.lookToRh(
         math.vec4(eye[0], eye[1], eye[2], 1.0),
@@ -192,15 +231,35 @@ pub fn buildSunShadow(light_dir: Vec, sphere: BoundingSphere, map_size: u32) Sun
     view[3][0] = 0;
     view[3][1] = 0;
     const center_ls = zm.mul(math.vec4(sphere.center[0], sphere.center[1], sphere.center[2], 1.0), view);
-    const snapped_x = @floor(center_ls[0] / texel_world) * texel_world;
-    const snapped_y = @floor(center_ls[1] / texel_world) * texel_world;
+    const grid = [2]f32{ @floor(center_ls[0] / texel_world), @floor(center_ls[1] / texel_world) };
 
     // Right-handed light space looks down its own -Z, so near and far are positive
     // distances in front of the eye. Feeding the raw (negative) view-space z bounds
     // here pushes every caster past the depth clip and the map stays empty.
     const near: f32 = 0.05;
-    const far = back + radius;
-    const projection = math.orthographicOffCenterRh(
+    const far = back + radius + slack;
+    return .{
+        .view_proj = zm.mul(view, sunWindow(grid, texel_world, radius, near, far, 0, 0)),
+        .texel_world = texel_world,
+        .depth_range = far - near,
+        .window_world = 2.0 * radius,
+        .view = view,
+        .grid = grid,
+        .radius = radius,
+        .near = near,
+        .far = far,
+        .direction = direction,
+        .center = sphere.center,
+        .along = math.dot3(eye, direction)[0],
+    };
+}
+
+/// The projection of the window whose middle is the texel `grid` of the light's
+/// plane, `across` and `up` whole windows from there.
+fn sunWindow(grid: [2]f32, texel_world: f32, radius: f32, near: f32, far: f32, across: i32, up: i32) Mat {
+    const snapped_x = grid[0] * texel_world + 2.0 * radius * @as(f32, @floatFromInt(across));
+    const snapped_y = grid[1] * texel_world + 2.0 * radius * @as(f32, @floatFromInt(up));
+    return math.orthographicOffCenterRh(
         snapped_x - radius,
         snapped_x + radius,
         snapped_y + radius, // top
@@ -208,13 +267,6 @@ pub fn buildSunShadow(light_dir: Vec, sphere: BoundingSphere, map_size: u32) Sun
         near,
         far,
     );
-
-    return .{
-        .view_proj = zm.mul(view, projection),
-        .texel_world = texel_world,
-        .depth_range = far - near,
-        .window_world = 2.0 * radius,
-    };
 }
 
 /// Where each cascade ends, in metres ahead of the camera: the "practical"
@@ -302,6 +354,9 @@ pub const ShadowFrameData = struct {
     spot_shadow_count: u32 = 0,
     /// Every cascade of the sun, near first; `cascades[0]` is `sun`.
     cascades: [MAX_SUN_CASCADES]SunShadow = @splat(SunShadow.none()),
+    /// Where in its layer each cascade's first corner is, as a part of the
+    /// layer: a kept map goes round (`gpu/shadow_keep.zig`).
+    cascade_offsets: [MAX_SUN_CASCADES][2]f32 = @splat(.{ 0, 0 }),
     /// How many of `cascades` the sun uses (1 unless `SunSettings.cascades`).
     cascade_count: u32 = 1,
     /// Where each cascade ends, metres ahead of the camera (`cascadeSplits`).
@@ -395,7 +450,7 @@ pub fn pointShadowDepth(axis_distance: f32, range: f32) f32 {
 /// Compute shadow importance for a local light.
 /// Higher = more important = gets a shadow map.
 /// Factors: distance to camera (inverse square), intensity, range.
-fn shadowImportance(light: GpuLight, camera_pos: Vec) f32 {
+pub fn shadowImportance(light: GpuLight, camera_pos: Vec) f32 {
     const light_pos = math.vec3(light.pos_x, light.pos_y, light.pos_z);
     const diff = camera_pos - light_pos;
     const dist_sq = diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2];
@@ -602,6 +657,8 @@ pub const GpuShadowData = extern struct {
     cascade_view_proj: [MAX_SUN_CASCADES][4][4]f32,
     /// Per cascade: .x texel_world, .y depth_range, .z window_world, .w unused.
     cascade_params: [MAX_SUN_CASCADES][4]f32,
+    /// Per cascade: .xy where in its layer its first corner is (it goes round).
+    cascade_offsets: [MAX_SUN_CASCADES][4]f32,
 
     comptime {
         // WGSL uniform structs are rounded up to 16 bytes; the Zig side must agree.
@@ -642,6 +699,7 @@ pub fn toGpuShadowData(frame: *const ShadowFrameData) GpuShadowData {
     for (frame.cascades, 0..) |cascade, index| {
         data.cascade_view_proj[index] = @bitCast(cascade.view_proj);
         data.cascade_params[index] = .{ cascade.texel_world, cascade.depth_range, cascade.window_world, 0 };
+        data.cascade_offsets[index] = .{ frame.cascade_offsets[index][0], frame.cascade_offsets[index][1], 0, 0 };
     }
 
     data.spot_count = frame.spot_shadow_count;

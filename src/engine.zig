@@ -462,6 +462,9 @@ test {
     _ = @import("gpu/passes.zig");
     _ = @import("gpu/post_effects.zig");
     _ = @import("gpu/post_pipeline.zig");
+    _ = @import("gpu/shadow_atlas.zig");
+    _ = @import("gpu/shadow_contact.zig");
+    _ = @import("gpu/shadow_cull.zig");
     _ = @import("gpu/small_particles.zig");
     _ = @import("gpu/sprite_motion.zig");
     _ = @import("gpu/sprite_pipeline.zig");

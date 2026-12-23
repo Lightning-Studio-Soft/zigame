@@ -92,6 +92,8 @@ test "a picture's models are told by mesh and material, with their copies, trian
     try testing.expectEqual(25, picture.lights[0].range);
     // Lights alike are one row.
     try testing.expectEqualStrings("Street", picture.lights[1].who.name);
+    // Their shadows stay from one frame to the next.
+    try testing.expect(picture.shadows_kept and picture.lights[0].shadow_kept and picture.lights[1].shadow_kept);
     try testing.expectEqualSlices(Entity, &street, picture.lights[1].members);
     // Asking changed nothing the frame counted.
     try testing.expectEqual(culled, renderer.cull_stats);

@@ -400,6 +400,11 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         };
         // As the game window does: the pipelines a player's frames go through.
         renderer.?.world.warmUp();
+        // A test switch: every shadow map drawn whole, every frame, for what
+        // keeping them saves (docs/RENDERING.md → "Kept shadow maps").
+        if (std.c.getenv("ZIGAME_TEST_SHADOWS")) |raw| if (std.mem.eql(u8, std.mem.span(raw), "whole")) {
+            renderer.?.world.keep_shadow_maps = false;
+        };
         session.setRenderer(renderer.?.renderer());
     }
     if (uses_baseline) {

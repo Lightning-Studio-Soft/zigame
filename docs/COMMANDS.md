@@ -66,6 +66,7 @@ tools/zig build fixtures -- --scale <project> [--static N] [--scripted N] [--ass
 tools/zig build fixtures -- --crowd <project>   # the 100,000-unit crowd demo as scenes/crowd.json (docs/SCALE.md)
 tools/zig build fixtures -- --dense <project>   # a town in a forest: a few thousand placed models, 36 distinct, with pictures (docs/TESTING.md -> "Targets")
 tools/zig build fixtures -- --street <project> [--objects N]   # a street of 100,000 still objects, nearly all behind the walls of its houses (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --town <project> [--objects N]   # that street with a turning sun, forty lamps and a crowd: what shadow maps are measured on
 tools/zig build fixtures -- --land <project> [--side N]   # an 8 km landscape with a forest, rocks and bushes grown on it; its map is 134 MB (docs/TESTING.md -> "Targets")
 tools/zig build fixtures -- --air <project>   # four scenes made of air and sky: a night street of a hundred lamps, a valley, a church, a cave
 tools/zig build -Dtracy=true -Dtracy-src=../tracy   # the Tracy profiler client in zigame (zones in the tick and the render; free when off) — docs/TESTING.md

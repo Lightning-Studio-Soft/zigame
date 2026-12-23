@@ -35,6 +35,25 @@ test "the street holds the objects it was asked for, loads, and is the same ever
     try std.testing.expectEqualStrings(street_scene.script_path, world.getComponent(camera, components.ScriptComponent).?.getPath());
 }
 
+test "the town is the street with a turning sun, forty lamps and a crowd" {
+    var registry = registry_mod.ComponentRegistry.init(allocator);
+    defer registry.deinit();
+    try components.registerBuiltins(&registry);
+    for ([_]bool{ true, false }) |walks| {
+        const spec = street_scene.Spec{ .objects = 300, .town = .{ .walks = walks } };
+        const json = try street_scene.sceneJson(allocator, spec);
+        defer allocator.free(json);
+        var world = world_mod.World.init(allocator);
+        defer world.deinit();
+        try serialization.worldFromJson(allocator, &world, &registry, json);
+        try expectEqual(street_scene.entityCount(spec), @as(u32, @intCast(world.entityCount())));
+        try expectEqual(41, world.entitiesWith(components.LightComponent).len);
+        try expectEqual(1, world.entitiesWith(components.Crowd).len);
+        // The sun's, and the walking camera's.
+        try expectEqual(@as(usize, if (walks) 2 else 1), world.entitiesWith(components.ScriptComponent).len);
+    }
+}
+
 test "the ground lies under every house of the street and under the camera" {
     var registry = registry_mod.ComponentRegistry.init(allocator);
     defer registry.deinit();

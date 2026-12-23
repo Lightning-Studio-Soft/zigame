@@ -575,6 +575,52 @@ test "frame report: a light that costs more to shine than to cast its shadow say
     );
 }
 
+test "frame report: a shadow that is kept is told by what was drawn of it again, and one that stands still costs nothing" {
+    const lamp = report.Light{ .who = .{ .entity = 2, .name = "Lamp" }, .kind = .point, .ms = 12, .shadow_ms = 12, .shadow_pictures = 6, .shadow_kept = true };
+    try expectFirst(
+        .light,
+        "The light Lamp takes 12.0 ms of the GPU a frame: its shadow is kept from frame to frame, and 6 pictures of it had to be drawn again in the last one, where something moved.",
+        "Let Lamp stand still, or turn `cast_shadows` off on the small things that move in its light: what stands still costs nothing.",
+        &.{ .budget_ms = 16.6, .gpu_ms = 24, .lights = &.{lamp} },
+    );
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("point, 6 shadow pictures drawn again", try words.lightNote(arena, &lamp));
+    var still = lamp;
+    still.ms = 0;
+    still.shadow_ms = 0;
+    still.shadow_pictures = 0;
+    try testing.expectEqualStrings("point, its shadow is kept and not drawn again", try words.lightNote(arena, &still));
+    const found = try report.judge(arena, &.{ .budget_ms = 16.6, .gpu_ms = 4, .lights = &.{still} });
+    for (found.findings) |*finding| try testing.expect(finding.kind != .light);
+    // Finding the casters is a part of drawing the shadows, and nobody else's.
+    try testing.expectEqual(words.Work.shadows, words.workOf(words.shadow_cull_pass));
+}
+
+test "frame report: many lamps' shadows in one pass are told as such, and contact shadows by their setting" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const sun = report.Light{ .who = .{ .entity = 1, .name = "Sun" }, .kind = .sun, .ms = 2, .shadow_ms = 2, .shadow_pictures = 1, .shadow_kept = true };
+    const lamp = report.Light{ .who = .{ .entity = 2, .name = "Lamp" }, .kind = .point, .ms = 0, .shadow_kept = true, .shadow_shared = true };
+    // The sun answers for its own passes, not for the lamps'.
+    const found = try report.judge(arena, &.{
+        .budget_ms = 16.6,
+        .gpu_ms = 24,
+        .lights = &.{ sun, lamp },
+        .passes = &.{ .{ .name = "sun_shadow", .ms = 2 }, .{ .name = words.lamp_shadows_pass, .ms = 11 }, .{ .name = "contact_shadows", .ms = 9 } },
+        .post_process = .{ .entity = 3, .name = "Camera" },
+        .environment = .{ .entity = 4, .name = "Weather" },
+    });
+    try testing.expectEqualStrings("Drawing the lamps' shadows takes 11.0 ms of the GPU a frame.", found.findings[0].what);
+    try testing.expectEqualStrings("Lower `shadow_lights` on the Environment, or let lamps and what moves in their light stand still.", found.findings[0].next);
+    try testing.expectEqualStrings("The contact shadows take 9.0 ms of the GPU a frame (`contact_shadows` on Weather's Environment).", found.findings[1].what);
+    try testing.expectEqualStrings("Lower `contact_shadows`, or set it to 0 on the Environment of Weather.", found.findings[1].next);
+    try testing.expectEqual(@as(?u32, 4), found.findings[1].entity);
+    try testing.expectEqualStrings("point, its shadow is kept, and drawn with the other lamps' in `lamp_shadows`", try words.lightNote(arena, &lamp));
+}
+
 test "frame report: what is done to the whole picture goes by its size, and no model is looked for" {
     for ([_][]const u8{ "postprocess_composite", "postprocess_fxaa" }) |pass| {
         var buffer: [96]u8 = undefined;

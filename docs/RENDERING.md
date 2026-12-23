@@ -750,7 +750,7 @@ makes no row again. `kept_draws_random_tests.zig` holds them to it after whateve
 any order, and `kept_motion_render_tests.zig` slides one board through a street that stands still and
 holds its motion vectors to how far it went.
 
-**Left:** the shadow maps are drawn anew every frame, every kept caster into every cascade.
+What throws a shadow is kept too, and drawn only where something changed: "Kept shadow maps" below.
 
 ## Culling
 
@@ -3253,6 +3253,136 @@ four (next section); one cascade is exactly the path described here.
 Outside the cascade — past 40 m, or off the side — the shader returns "lit" rather than
 guessing.
 
+### Kept shadow maps
+
+A shadow map is drawn only where something in it changed (`gpu/world_shadows.zig`). In a frame in
+which no light, no caster and no cascade moved there is no shadow pass at all.
+`WorldRenderer.keep_shadow_maps` off draws every map whole every frame: the picture the kept ones are
+held to.
+
+- **Only its own casters.** What a map draws again, it draws from the kept draws, tested on the GPU
+  against that part of it alone (`gpu/shadow_cull.zig`, `shadow_cull.wgsl`): one dispatch a part, an
+  indirect call a mesh. The rows are read where `kept_gather.zig` has them; no instance is copied.
+  Before that the CPU tests one box around every 256 still casters, and the GPU looks only at those
+  whose box is in the part. The lists it fills take up to 128 MB; a frame that needs more is drawn in
+  rounds. After 240 frames that needed less than half of the lists' buffer it is made smaller.
+- **Two layers.** A kept draw that moved less than 24 frames ago is *restless*, any other *still*
+  (`gpu/shadow_casters.zig`). The map holds the still ones. The restless ones, and whatever the frame
+  draws itself (a skinned body, cloth, a crowd, terrain, a mesh that fades), are drawn over it every
+  frame. Where they were, the map is put right first: its still casters are drawn there again, or, when
+  that is more than 60,000 triangles' worth, copied from a second picture of the map that never holds
+  anything else. That one is made for the map that needs it, and let go after 240 frames in which
+  nothing moved there, or in which no light asked for the map.
+- **What the second pictures cost**, on top of the maps themselves: 4 bytes a texel, so 64 MB for a
+  cascade at `high` and 16 at `medium`, 4 MB for a spot and 1 MB for each of the six faces of a lamp.
+  `Environment.shadow_memory` (1.1.0) is the most they take together, 128 MB unless the scene says
+  otherwise. The sun's near cascades come first, then its far ones, the lamps and the spots; a map
+  that gets none draws its still casters again wherever something moved. The picture is the same.
+  `"shadow_memory": 0` turns them off, which suits a card with little memory. `zigame perf --memory` names
+  what they hold.
+- **What changed** comes from the table's own notes: the world box a caster left or came to, projected
+  into the map. At most six rectangles a map; more are joined.
+- **A light's own change** is another matrix, and that is another map. Lights are ranked by how much
+  they matter to the camera, and keep the slot their map is in while the ranks change.
+- **Cascades scroll.** A cascade's window moves by whole texels, and a texel of the light's plane keeps
+  its place in the layer, at its number modulo the map's side: the shader looks it up through a sampler
+  that repeats (`shadow_wrap_sampler`, binding 15, `ShadowData.cascade_offsets`), and only the strips
+  that came in are drawn. A window that goes along the light more than its depth holds is drawn anew,
+  32 m deeper at both ends, so that the next one is far off. A caster more than 50 m above the shadowed
+  slice may therefore throw a shadow it would not have thrown.
+- **A sun that turns** is another picture in every texel. One cascade: it is drawn anew every frame.
+  Two or more: the one that is off by most, one a frame. How far off is measured at the end of a shadow
+  10 m long. Up to half a texel a cascade waits, and from two texels on it is drawn whether or not it
+  is its turn.
+
+**When nothing is kept.** A frame drawn without the kept draws, a reflection probe's capture and the
+frame after a GPU error draw every map as described above, from every caster that reaches it. So does the
+picture after a capture: a `realtime` probe has the sun's maps drawn for each of its six sides and for the
+picture, in every frame.
+
+**Held to the old way** by `world_shadows_render_tests.zig` (casters that come, go, move, hide and
+change, the camera turned away and back) and by the table of changes, the flights and the random edits
+of `kept_draws_render_tests.zig`.
+
+**A game's own shader** that names `sun_shadow_map` looks into it itself, as one written for 1.0.0 may, and
+knows nothing of a map that goes round at its edges. Once such a shader is loaded, the sun's maps lie in one
+piece and are drawn whole whenever their window moves, which is whenever the camera does. `light_shadow` in
+`pbr.wgsl` finds the shadow either way and doesn't cost that.
+
+**A picture somebody asks for** (a screenshot, `probe_pixels`) keeps none either: its maps are drawn anew,
+and the window draws all of its own again after it, where they lay and as large as they were. A film goes on
+from its own last picture, and what is drawn to be measured from the measured one before it. In a picture
+asked for, and in the window's first after one, a `realtime` mirror's lamps have maps for eight of each.
+
+**Not to the last pixel.** Once the camera has moved, a kept map's texels may lie a fraction of a texel from
+those of a map drawn anew, so single points on a shadow's edge can differ from a picture that kept nothing,
+or from one 1.0.0 drew. The shadows are the same ones.
+
+**Left:** terrain is drawn anew every frame, whether or not it stands still.
+
+### More lights with shadows
+
+Eight point lights and eight spots have a shadow at once. `Environment.shadow_lights` above 0 asks for
+that many of both together, up to 64, the ones that matter most in the picture first
+(`shadow_system.shadowImportance`; a light whose reach is out of view comes after all in view). One that has
+its maps counts a tenth more, so that a shadow doesn't jump between two lamps while the camera bobs. At its
+default, 0, everything is as it was. The shader can look up a scene's first 1,024 lights, those without a
+shadow among them; a lamp after those has none.
+
+- **One atlas** (`gpu/shadow_atlas.zig`): the spots' array with sixteen layers of 1024², 64 MiB, made the
+  first time a scene asks. A layer is cut into squares of 1024 down to 64 texels. A spot has one, a
+  point light six, a face each, of 512 at most.
+- **As large as it looks.** A map's side follows how wide the light's reach is on the screen. It changes
+  only when it is off by more than half, for at most four lights a frame: the maps of the
+  new size are drawn beside the old ones, and the shader goes from one to the other in 16 frames. While
+  something moves in the lamp's reach, or the lamp itself moves, it changes at once, and the shadow's edge
+  gets sharper or softer from one frame to the next: the old maps would show what moves where it was. Lights
+  that together want more than three quarters of the atlas get smaller maps, the least important first.
+- **A budget.** At most 3 million texels are drawn again in a frame. The lights that waited longest go
+  first, a light goes whole, and one that waits is looked up from where it stood when it was drawn. A
+  light that never was drawn doesn't wait.
+- **In the shaders** (`shadow_atlas_…` in `scene_uniforms.wgsl`): `ShadowAtlas`, group 0 binding 16, says by
+  a light's number where its maps lie. A point light's face is looked up as a spot of 90°. A surface takes the
+  spots' filter and bias (`pbr.wgsl`), so its edge is softer than the one tap a cube map gets; the air takes
+  one tap ("Air that light shines through").
+
+It needs the kept draws. The frame after a GPU error, and a reflection probe's first capture, have eight of
+each. A `realtime` probe that stands still looks into the atlas as the frame before left it: the lamps' maps
+are not drawn for it, its picture has as many shadows as the scene, and what moves throws them there a frame
+late. One that moves is captured with eight of each every frame, and the picture's own lamps are drawn whole
+after it, whatever the budget.
+Drawn both ways in `world_shadows_render_tests.zig`; what lies where in `shadow_atlas_tests.zig`.
+
+### Contact shadows
+
+A shadow map's texel is centimetres wide, and its bias lifts a shadow off its caster by a few of them. What
+is finer, a cup's rim or a foot on the ground, comes from the picture's own depth.
+`Environment.contact_shadows` is how far such a shadow reaches, in metres: 0.3 suits a room, 5 is the most,
+and 0, the default, is off, with no pass and nothing made for one.
+
+`gpu/shadow_contact.zig` draws one triangle over the opaque picture, before outlines, decals and anything
+see-through. For a pixel, `shadow_contact.wgsl` follows the sun and the two brightest lamps for 24 steps
+through the depth, closer together where they start. Between two steps on either side of something it looks four
+times more, at most twice for a light: 24 reads of the depth in the open, 32 at most. Every pixel takes the same
+steps, so there are no dots in a shadow or at its edge, with or without TAA; far from what throws it, the edge
+of a thing thinner than a step can be a little stepped. Where a light is hidden, and only there, it works out what
+each light brings through the shadow maps, and multiplies the picture with one less the hidden lights' part of the
+whole; a surface's own colour is in both, so it need not be known. A light with `cast_shadows` off throws
+none, and where a pixel is half as wide as the reach nothing is drawn. Fog and the air lie over it as over the
+surface.
+
+Such a shadow is as dark as the one of a shadow map it goes over into. Without a `PostProcess` the picture is
+tone mapped as it is drawn, so there the light is worked out of the colour, lessened and tone mapped again.
+That reads the picture: its opaque part is drawn into a texture of its own first, 4 bytes a pixel, which is
+let go when a frame has no use for it.
+
+**Its limits.** It knows what is in the picture: nothing hides from outside it or from behind something else,
+and how thick a thing is it cannot see. Everything counts as a tenth of the reach thick. So the light passes
+behind a pole, a fence or a cable that stands farther than that before a wall, and with a long reach the gap
+between them can still be filled; something thicker throws a contact shadow that is too short.
+It does not know a material, so a highlight, a glow or an unlit surface is darkened with the rest, and so is
+one with `receive_shadows` off. Reflection probes have none.
+
 ### Cascades
 
 A directional `Light` carries three fields for its shadow (docs/PROJECT_FORMAT.md →
@@ -3400,7 +3530,9 @@ changing a pixel:
   144 vector registers**, in every scene, soft light or not. The tap count now comes from the
   uniform (`camera_forward.w`, `shadow_system.soft_filter_taps`).
 - **A copy per call.** WGSL has no calls at run time: the filter is written once and read in a
-  loop over the one or two cascades a pixel needs.
+  loop over the one or two cascades a pixel needs, and so is the atlas over the one or two sizes of a
+  light's maps. Toon and plain surfaces share one loop over the lights (`shade_lights`) with one shadow
+  lookup in it: a toon pipeline shades both kinds.
 - **A branch at every read.** An `if` on a uniform, in a function that every read of a picture goes
   through, stays a branch at each of them, and the reads wait for one another. Where both sides are
   short, sums that give either do without (`bounded` in `temporal.wgsl` and `upscale.wgsl`): the
@@ -3415,6 +3547,16 @@ it on Metal and the weights picked by index.
 With the tent's four taps that is **3,600 instructions, 92 reads, 108 registers**. Read your
 own with `RADV_DEBUG=nocache,shaderstats zigame bench <dir> --frames 2 --render 640x360`.
 `gpu/shadow_system_tests.zig` ("what a lit pixel costs") holds both rules.
+
+⚠ **What is in the shader is paid for once more when it is compiled**, and Direct3D 12's FXC (see "Traps")
+pays more than in proportion: it puts every call's copy in its place and looks at all of it again and
+again. Two copies of the shadow lookup, two of the atlas in each and a `switch` over a cube's faces made it
+take more than twice as long over a toon pipeline, and `warmUp` builds dozens. A place is chosen with `select`
+and a row an axis (`shadow_atlas_at`), with no early return and no lane picked by a running number.
+`gpu/shadow_system_tests.zig` ("what a lit shader costs to compile") holds the copies.
+
+The spots' own maps keep a filter of their own (`sample_spot_shadow`): one filter for them and the atlas
+compiles no faster, and an NVIDIA card took longer over a scene that has no atlas.
 
 **PBR is drawn without the toon code** (`LitVariant.toon`, `override LIT_TOON` in
 `pbr.wgsl`). Toon and face shading are half the lit shader, and a PBR pixel paid for them
@@ -3457,7 +3599,7 @@ five and three rounds), shading 1.24 pixels for each of the screen's where it wa
 differs in seven games at 1280x720.
 
 **A toon pixel looks a shadow up only where something reads it.** The lookup is most of what
-a light costs, and `shade_toon` did it for every light of the cluster: on the shadow side,
+a light costs, and the toon loop did it for every light of the cluster: on the shadow side,
 where the band is 0 whatever the map says, and for lights that stop short of the pixel. Now a
 light with no radiance here is passed over (unless the pixel is in the surface's rim, which
 counts its side), and the map is read only for a ramp, a band above 0, or the painted highlight.
@@ -3907,8 +4049,8 @@ reflections, SSAO, depth of field, the edges, the painterly pass and the god ray
 motion blur (with `spatial` at the drawn size), small particles (below), bloom, exposure and the
 grade, FXAA, vignette, grain, the pixel and CRT stages, the HUD, a game's screens and text, debug
 lines and the editor's gizmos and outlines. `taa` does nothing under `temporal`, which takes its
-place. The air's grid goes by the screen's size too. Shadow maps and a reflection probe's capture have
-sizes of their own and ignore it. A
+place. The air's grid goes by the screen's size too, and so do the lamps' maps in their atlas. The other
+shadow maps and a reflection probe's capture have sizes of their own and ignore it. A
 screenshot, `probe_pixels` and a replay filmed draw the project's scale like any other frame and
 answer in the size they were asked; a photo (`capture`) has every pixel.
 
@@ -4276,8 +4418,8 @@ surface with the same lights, the same shadow maps and the same ambient term as 
 stepped instead of integrated. The renderer folds the toon fields into one entry of the frame's
 **style buffer** (`gpu/gpu_types.StyleParams`, 128 bytes; group 0, binding 14, a read-only storage
 array, `scene_uniforms.wgsl`) and puts its index in the instance's `flags.w`; `pbr.wgsl`'s `shade`
-branches on that index before its light loop and hands a styled fragment to `shade_toon`. **Index 0
-is PBR**: every scene that never asked keeps the loop it had
+goes by that index in its one light loop (`shade_lights`). **Index 0
+is PBR**: every scene that never asked keeps the sums it had
 (`environment_render_tests.zig`'s five recorded scenes did not move; `toon_render_tests.zig` renders
 a PBR material carrying every toon field set and compares the picture to one without them). A frame
 deduplicates its styles by their bytes (`WorldRenderer.internStyle`), so a hundred crates in one
@@ -4532,7 +4674,7 @@ surface turns away so that you see what you are looking at.
 | `overdraw` | how many times it is drawn: meshes, sprites and particles over one another | fewer or smaller particles, fewer see-through layers |
 | `lights` | how many lights reach it | a shorter `range`, or fewer lights there |
 | `detail` | the detail level its model is drawn at; red is a model of 5,000 triangles or more that has none | its detail levels on ("Level of detail"), or a `Lod` |
-| `shadows` | the triangles that its mesh, with all its copies, adds to the shadows of a frame | `cast_shadows` off, or fewer lights that cast a shadow |
+| `shadows` | the triangles that its mesh, with all its copies, adds to the shadow maps this frame draws: what stands still is kept in them ("Kept shadow maps") and adds none | `cast_shadows` off, or fewer lights that cast a shadow |
 | `textures` | the texels of its base colour picture under one pixel, along one side | that picture at half its size; where it is dark blue, a larger one |
 | `hidden` | grey is drawn; an orange box is a thing that an `Occluder` hides | with few boxes: an `Occluder` on the walls and floors that stand in front of much |
 

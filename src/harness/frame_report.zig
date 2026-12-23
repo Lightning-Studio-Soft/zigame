@@ -178,6 +178,13 @@ pub const Light = struct {
     /// triangles in all of them. 0: it casts none.
     shadow_pictures: u32 = 0,
     shadow_triangles: u64 = 0,
+    /// Its shadow stays from frame to frame, and only what changed in it is
+    /// drawn: `shadow_pictures` are the ones it was drawn into again, often
+    /// none, and how many triangles that took only the graphics card knows.
+    shadow_kept: bool = false,
+    /// It is drawn in one pass with other lamps' (`lamp_shadows`), and has no
+    /// time and no pictures of its own.
+    shadow_shared: bool = false,
     /// Metres a point or spot light reaches.
     range: f64 = 0,
     /// Who most of those triangles belong to.
@@ -276,6 +283,9 @@ pub const Picture = struct {
     casting_triangles: u64 = 0,
     /// Who most of those belong to.
     caster: ?Named = null,
+    /// The shadow maps stay from frame to frame (docs/RENDERING.md → "Kept
+    /// shadow maps").
+    shadows_kept: bool = false,
     /// The tiles each `Tilemap` has in it; `copies` counts them.
     tiles: []const Named = &.{},
 };
@@ -1007,6 +1017,7 @@ fn ownsScene(facts: *const Facts) bool {
 /// Whether a light, a model, an emitter or an effect already answers for a pass.
 fn ownedByOthers(facts: *const Facts, name: []const u8) bool {
     for (&words.effects) |*effect| if (effect.drew(name, facts.passes)) return true;
+    if (std.mem.eql(u8, name, words.lamp_shadows_pass)) return false;
     return switch (words.workOf(name)) {
         .shadows => for (facts.lights) |*light| {
             if (light.ms > 0 and light.shadow_pictures != 0) break true;
@@ -1028,7 +1039,8 @@ fn manyCopies(facts: *const Facts, draw_ms: f64) ?*const Drawn {
     }
     const found = most orelse return null;
     if (found.who.copies < 2) return null;
-    // Every picture of a shadow draws the scene once more. What a draw and a
+    // Every picture of a shadow that is drawn draws the scene once more; a kept
+    // one that nothing changed in is not among them. What a draw and a
     // copy take is an estimate, on the high side.
     var pictures: u32 = 1;
     for (facts.lights) |*light| pictures +|= light.shadow_pictures;
