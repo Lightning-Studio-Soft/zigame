@@ -37,6 +37,8 @@ const ResolvedMaterial = world_materials.ResolvedMaterial;
 /// the plan's order); nothing at all for an empty range.
 pub fn renderParticles(self: *WorldRenderer, color_view: wgpu.WGPUTextureView, range: transparency.Range, hdr: bool) void {
     if (range.end <= range.start) return;
+    const began = self.work.begin(true);
+    defer self.work.end(.drawn_particles, began);
     self.particle_pipeline.render(
         self.pipeline.scene_bind_group,
         color_view,
@@ -57,6 +59,8 @@ pub fn renderParticles(self: *WorldRenderer, color_view: wgpu.WGPUTextureView, r
 /// cast shadows); translucent, each particle is a draw of its own in the
 /// sorted translucent queue, so it sorts against translucent meshes too.
 pub fn collectMeshParticles(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
+    defer self.work.end(.drawn_particles, began);
     for (world.entitiesWith(components.ParticleEmitter)) |entity| {
         const emitter = world.getComponent(entity, components.ParticleEmitter) orelse continue;
         if (emitter.render != .mesh) continue;
@@ -242,6 +246,8 @@ pub fn crossSortedParticleDraws(self: *const WorldRenderer) u32 {
 /// blends `alpha`, exactly as before cross-emitter sorting existed: a
 /// scene with one emitter renders byte for byte as it did.
 pub fn collectParticles(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
+    defer self.work.end(.drawn_particles, began);
     self.particle_instances.clearRetainingCapacity();
     self.particle_draws.clearRetainingCapacity();
     self.particle_cross_sorted_draws = 0;
@@ -415,6 +421,8 @@ pub fn noteBillboardDepths(self: *WorldRenderer, camera_pos: Vec) void {
 /// its texture and blend as a CPU emitter's. Unsorted within the emitter
 /// — `additive` is what a GPU emitter is for.
 pub fn collectGpuParticles(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
+    defer self.work.end(.drawn_particles, began);
     for (world.entitiesWith(components.ParticleEmitter)) |entity| {
         const emitter = world.getComponent(entity, components.ParticleEmitter) orelse continue;
         if (emitter.simulation != .gpu) continue;
@@ -445,6 +453,8 @@ pub fn collectGpuParticles(self: *WorldRenderer, world: *const World, camera_pos
 /// 1 at the tail); the default soft dot is sampled down its middle column,
 /// which is its soft-edged profile.
 pub fn collectStrips(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.ParticleEmitter).len != 0);
+    defer self.work.end(.drawn_particles, began);
     self.strip_vertices.clearRetainingCapacity();
     const StripRun = struct {
         draw: particle_pipeline_mod.DrawCommand,

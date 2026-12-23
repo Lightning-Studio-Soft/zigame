@@ -4052,6 +4052,74 @@ bridge; Tint is stricter than naga about uniform control flow, so a shader that 
 inside a branch compiles natively and not in a browser — the file comment on `zg_surface` says why
 the engine samples first.
 
+## Views of what a picture costs
+
+`zigame perf` names what costs the most ("Why is it slow?", docs/TESTING.md). A view shows **where on
+the picture**: the same meshes, sprites and particles, in the colours of one question, darker where a
+surface turns away so that you see what you are looking at.
+
+| View | The colour of a pixel | What to do where it is dear |
+| --- | --- | --- |
+| `overdraw` | how many times it is drawn: meshes, sprites and particles over one another | fewer or smaller particles, fewer see-through layers |
+| `lights` | how many lights reach it | a shorter `range`, or fewer lights there |
+| `detail` | the detail level its model is drawn at; red is a model of 5,000 triangles or more that has none | its detail levels on ("Level of detail"), or a `Lod` |
+| `shadows` | the triangles that its mesh, with all its copies, adds to the shadows of a frame | `cast_shadows` off, or fewer lights that cast a shadow |
+| `textures` | the texels of its base colour picture under one pixel, along one side | that picture at half its size; where it is dark blue, a larger one |
+| `hidden` | grey is drawn; an orange box is a thing that an `Occluder` hides | with few boxes: an `Occluder` on the walls and floors that stand in front of much |
+
+```bash
+zigame screenshot . --view overdraw --out overdraw.png
+```
+
+```
+What is drawn is drawn 5.3 times, and 20% of it ten times or more.
+Next: Where it is red, draw less over the same place: fewer or smaller particles, fewer see-through layers, or an `alpha_mode` of cutout in place of a see-through one.
+
+  light blue  50%        twice
+  dark blue   30%        drawn once
+  red         20%        ten times or more
+```
+
+- **In the editor** the performance panel (`F3`) has a **Views** page: a press shows the view in the
+  game's place, live, with what each colour is under it. Closing the panel gives the game back.
+- **`zigame screenshot --view <name>`** and the `screenshot` tool's `view` make a picture of one and say
+  in words what it shows: `says`, `next` and each colour's share of what is drawn.
+- **`set_debug_draw`** with `view` shows the person one: the panel opens on that page.
+  `get_debug_draw` tells which is shown.
+
+A screenshot that names no view is the game's picture, whatever the editor shows. A view changes no
+file, nothing of the game and no digest.
+
+**How it is drawn** (`gpu/frame_views.zig`, `shaders/frame_views.wgsl`). The frame is drawn as ever.
+Then its draw lists are drawn once more, through the frame's own vertex stages, into a picture of
+numbers (`rgba16float`, with a depth buffer of its own), and `frame_view_colors.wgsl` puts a colour in
+the place of each number. So a view is of what the frame drew: what was culled is not in it, and a crowd
+is what its passes on the graphics card left. `debug_draw/views.zig` has every name, colour and word.
+⚠ A new vertex stage in the frame needs its line in `frame_views.Stage`, or what it draws is missing
+from every view; `frame_views_tests.zig` draws one of each kind.
+
+**What is counted.**
+
+- `overdraw` counts what the graphics card shades, in the order the frame draws it: a mesh behind one
+  that is drawn already is not. The holes of a cut-out are: they are shaded and thrown away.
+- In the other views the nearest thing gives the colour, a see-through one too.
+- `lights` counts the lights whose `range` and cone reach the pixel, the sun among them. A scene without
+  a light has the renderer's own sun.
+- `detail` and `shadows` are of the levels the game draws, in a screenshot too, where the game's picture
+  has every mesh whole.
+- `textures` reads the base colour picture as it was loaded, without its mipmaps.
+
+**What is not:** outlines, decals, screen effects, 2D lights and the game's screens; the layers of a
+terrain's ground; a material's other maps. A custom material is counted by its mesh. `hidden` is about
+what an `Occluder` hides: what the graphics card leaves out by itself, a crowd's units among it, has no box,
+and of a crowd it is told in words how many.
+
+**What it costs.** Nothing while no view is shown: no texture, no buffer, no pipeline and no pass is
+made, and what the last one took is given back (`frame_views_tests.zig`, "with none asked for").
+Shown, in four of the templates at 1920x1080 on a Radeon 8060S: up to 0.15 ms of the graphics card for
+the numbers and 0.1 ms for the colours, whichever the view, and 12 bytes a pixel, 25 MB there. The CPU
+writes the frame's draws once more.
+
 ## Capture
 
 `capture` (`ops/capture_ops.zig`; `zigame capture`, the `capture` MCP tool, `/capture`) is the photo

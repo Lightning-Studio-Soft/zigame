@@ -152,6 +152,8 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     try @import("subtitle_check.zig").checkProject(allocator, project, &collector);
     // A compressed model put in by hand (docs/ASSETS.md -> "Compressed models").
     try @import("packed_check.zig").checkProject(allocator, project, &collector);
+    // The game's own files against `perf.download_budget_mb`.
+    try @import("download_check.zig").checkProject(allocator, project, &collector);
     try fight_check.movesets(allocator, &collector, project);
     try checkScenes(allocator, &collector, project, registry);
     try checkPrefabs(allocator, &collector, project, registry);

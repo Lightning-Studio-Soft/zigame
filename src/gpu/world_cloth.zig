@@ -39,6 +39,8 @@ pub const ClothMesh = struct {
 /// it, is simulated by the tick as ever and keeps its buffer, but nothing is
 /// written into it until it is seen again (docs/CLOTH.md).
 pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(cloth_mod.Handle).len != 0);
+    defer self.work.end(.drawn_cloth, began);
     const pres_alpha: f32 = if (self.presentation) |pres| std.math.clamp(pres.alpha, 0.0, 1.0) else 1.0;
     const use_interp = self.presentation != null and pres_alpha < 0.9999;
 

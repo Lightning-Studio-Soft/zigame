@@ -21,6 +21,7 @@ const hud_dvui = @import("../gpu/hud_dvui.zig");
 const debug_overlay = @import("../gpu/debug_overlay.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
 const components = @import("../components/mod.zig");
+const preview_measure = @import("preview_measure.zig");
 
 const Vec = math.Vec;
 const Mat = math.Mat;
@@ -342,6 +343,9 @@ pub const PreviewScene = struct {
     /// screenshot's own camera and size (`gpu/debug_overlay.zig`). The live
     /// picture's are in the pane's own batch, beside the gizmo.
     debug: debug_overlay.DebugOverlay,
+    /// What a measured picture is drawn into (`preview_measure.zig`), from a
+    /// report's first to the next live one.
+    measured: ?ColorTarget = null,
 
     /// Create the shared renderer over the editor's device (no target yet),
     /// pointed at the session's project for `assets/`.
@@ -372,6 +376,7 @@ pub const PreviewScene = struct {
         self.overlay = null;
         if (self.target) |*target| target.deinit();
         self.target = null;
+        preview_measure.release(self);
         self.debug.deinit();
         self.renderer.deinit();
     }
@@ -441,6 +446,7 @@ pub const PreviewScene = struct {
     /// until `recreateTarget` ran.
     pub fn render(self: *PreviewScene) !void {
         const target = self.target orelse return;
+        preview_measure.release(self);
         // **Between the last two fixed steps** (docs/RENDERING.md -> "Smooth
         // motion"): the bodies, the game camera and the scene clock drawn at
         // one moment, a step behind real time and as even as it. Null while
@@ -457,8 +463,12 @@ pub const PreviewScene = struct {
         // the last step exactly.
         self.renderer.presentation = presentation;
         defer self.renderer.presentation = null;
+        // What the picture costs, in its place, while somebody looks at that:
+        // the screens over it would be in the way.
+        self.renderer.views.shown = self.session.debug_view;
+        defer self.renderer.views.shown = .none;
         try self.renderer.renderWithSettings(&self.session.world, camera, &target, self.session.shownElapsed(presentation), self.session.project.manifest().rendering orelse .{});
-        self.drawHud(target.view, target.width, target.height);
+        if (self.session.debug_view == .none) self.drawHud(target.view, target.width, target.height);
     }
 
     /// View and projection of the active camera (the same choice `render`
@@ -498,7 +508,7 @@ pub const PreviewScene = struct {
         return .{ .ctx = self, .vtable = &renderer_vtable };
     }
 
-    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .renderPose = renderPoseScreens };
+    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory };
 
     /// A saved camera view, through the preview's own renderer and HUD — what
     /// the agent's `screenshot` with a bookmark draws while the editor is open.
@@ -673,5 +683,6 @@ test "fly camera look turns right and clamps pitch" {
 }
 
 test {
+    _ = preview_measure;
     _ = @import("preview_2d_tests.zig");
 }

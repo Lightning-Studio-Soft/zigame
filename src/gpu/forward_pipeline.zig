@@ -227,6 +227,12 @@ pub const IndirectDraw = struct {
     shadow: ?wgpu.WGPURenderPipeline = null,
     shadow_groups: [indirect_shadow_lists]wgpu.WGPUBindGroup = @splat(null),
     shadow_offsets: [indirect_shadow_lists]u64 = @splat(0),
+    /// For a view of what the picture costs (`gpu/frame_views.zig`): which of
+    /// the crowd's vertex stages it is, whether the crowd has a coarser one,
+    /// and how many copies each shadow list had when they were last counted.
+    stage: enum { mesh, vat, vat_lod, card } = .mesh,
+    has_further: bool = false,
+    shadow_copies: [indirect_shadow_lists]u32 = @splat(0),
 };
 
 /// The pipelines a custom material compiled to (docs/RENDERING.md → "Custom
@@ -1372,6 +1378,7 @@ pub const ForwardPipeline = struct {
             var slot: u32 = 0;
             // The sun's cascades, one layer each. Skipped when nothing casts: the
             // shader is told by `sun_enabled` and never samples the stale map.
+            passes.ofSun();
             for (0..cascades) |cascade| {
                 const layer_view = createArrayLayerView(self.csm_texture, @intCast(cascade), "csm_cascade");
                 defer wgpu.wgpuTextureViewRelease(layer_view);
@@ -1382,6 +1389,7 @@ pub const ForwardPipeline = struct {
             // Point light cubemap passes, one per face of each budgeted light.
             for (0..frame.local_shadow_count) |light_idx| {
                 const local = &frame.local_shadows[light_idx];
+                passes.ofLight(local.light_index);
                 for (0..local.face_count) |face_idx| {
                     const layer: u32 = @intCast(light_idx * 6 + face_idx);
                     const face_view = createArrayLayerView(self.point_shadow_texture, layer, "point_face");
@@ -1395,9 +1403,11 @@ pub const ForwardPipeline = struct {
             for (0..frame.spot_shadow_count) |spot_index| {
                 const layer_view = createArrayLayerView(self.spot_shadow_texture, @intCast(spot_index), "spot_layer");
                 defer wgpu.wgpuTextureViewRelease(layer_view);
+                passes.ofLight(frame.spot_shadows[spot_index].light_index);
                 self.renderShadowPass(encoder, slot, layer_view, "spot_shadow", draws, MAX_SUN_CASCADES);
                 slot += 1;
             }
+            passes.ofNobody();
         }
 
         // --- Main pass ---

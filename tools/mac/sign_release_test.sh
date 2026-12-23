@@ -85,6 +85,7 @@ echo "fake dmg" >"$out"'
 runtime="$root/zigame-macos-aarch64"
 cat >"$runtime" <<'EOF'
 #!/usr/bin/env bash
+echo "zigame was started: $*" >>"$CALLS"
 [ "$1 $2 $3" = "runtimes bundle --out" ] || { echo "runtime stand-in: $*" >&2; exit 2; }
 app="$4/zigame.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -94,7 +95,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key>
 <string>${STUB_BUNDLE_ID:-dev.zigame}</string>
 <key>CFBundleShortVersionString</key>
-<string>1.0.0</string>
+<string>${STUB_VERSION:-1.0.0}</string>
 </dict></plist>
 PLIST
 echo "wrote $app"
@@ -274,6 +275,77 @@ not_a_mac() {
     check "says it runs on a Mac" has "$log" "this runs on a Mac"
 }
 
+# What release.yml's `mac` job has: the runtime and the zigame.app that the runtime job made with it,
+# no pin yet, and a keychain that is only this run's (tools/mac/ci_keychain.sh writes these four).
+handed_over() { # <env assignments for the stand-in that writes the app...>
+    app="$root/case$cases/handed/zigame.app"
+    env CALLS=/dev/null "$@" "$runtime" runtimes bundle --out "$root/case$cases/handed" >/dev/null
+}
+run_on_github() {
+    local keychain="$root/case$cases/signing/release.keychain-db" pin="$root/runtimes.json"
+    mv "$pin" "$root/runtimes.kept.json"
+    out="$root/case$cases"
+    export CALLS="$out/calls"
+    : >"$CALLS"
+    log="$out/log"
+    status=0
+    env PATH="$stubs:$PATH" HOME="$out" OUT_DIR="$out/dist" STUB_IDENTITIES="$studio" UNSIGNED_APP="$app" \
+        SIGN_KEYCHAIN="$keychain" SIGN_IDENTITY=AAAA1111 NOTARY_KEYCHAIN="$keychain" NOTARY_PROFILE=zigame-release \
+        "$here/sign_release.sh" v1.0.0 "$runtime" >"$log" 2>&1 || status=$?
+    mv "$root/runtimes.kept.json" "$pin"
+}
+
+a_ready_app() {
+    handed_over
+    run_on_github
+    check "exits 0" [ "$status" = 0 ]
+    check "the release's zigame is never started" lacks "$CALLS" "zigame was started"
+    for file in zigame-macos-aarch64 zigame-macos-aarch64.dmg zigame-macos-aarch64.app.tar.gz SHA256SUMS; do
+        check "leaves $file" [ -f "$out/dist/$file" ]
+    done
+    check "the app is signed" grep -qE "codesign --force --sign AAAA1111 .* --options runtime --timestamp --entitlements .*/zigame.app$" "$CALLS"
+    check "the app that was handed over is left as it was" cmp -s "$runtime" "$app/Contents/MacOS/zigame"
+    check "every signature is made from the run's keychain" \
+        [ "$(count "$CALLS" "codesign --force")" = "$(grep -cE "codesign --force .* --keychain $out/signing/release.keychain-db " "$CALLS")" ]
+    check "Apple is asked with the run's profile" grep -qE "notarytool submit .* --keychain-profile zigame-release --keychain $out/signing/release.keychain-db" "$CALLS"
+    check "no other keychain is looked at" lacks "$CALLS" "login.keychain-db"
+}
+
+another_program_in_the_app() {
+    handed_over
+    echo "# another build" >>"$app/Contents/MacOS/zigame"
+    run_on_github
+    check "stops" [ "$status" = 1 ]
+    check "says so" has "$log" "zigame.app's program is not the release's zigame-macos-aarch64"
+    check "sends nothing to Apple" lacks "$CALLS" "notarytool submit"
+    check "leaves nothing to upload" [ ! -e "$out/dist" ]
+}
+
+another_app() {
+    handed_over STUB_BUNDLE_ID=com.example.other
+    run_on_github
+    check "stops" [ "$status" = 1 ]
+    check "names the identifier" has "$log" "zigame.app's bundle identifier is not dev.zigame"
+    check "leaves nothing to upload" [ ! -e "$out/dist" ]
+}
+
+the_app_of_another_version() {
+    handed_over STUB_VERSION=0.9.0
+    run_on_github
+    check "stops" [ "$status" = 1 ]
+    check "names both versions" has "$log" "zigame.app says version 0.9.0, the tag v1.0.0"
+    check "leaves nothing to upload" [ ! -e "$out/dist" ]
+}
+
+no_app_there() {
+    app="$root/case$cases/handed/zigame.app"
+    mkdir -p "$root/case$cases"
+    run_on_github
+    check "stops" [ "$status" = 1 ]
+    check "says which" has "$log" "no app $app"
+    check "makes none itself" lacks "$CALLS" "zigame was started"
+}
+
 case_ "the release: runtime and zigame.app signed, notarized together, app stapled, .dmg signed, notarized, stapled, both checked by Gatekeeper" the_release
 case_ "make_dmg: the .dmg's window is zigame.app and a link to /Applications" the_dmg_window
 case_ "without the studio's certificate, another Developer ID of the team signs only with a loud warning" a_fallback_identity
@@ -284,6 +356,11 @@ case_ "Apple refuses the app: it stops before the .dmg" apple_refuses
 case_ "a runtime that is not the pinned file is refused" not_the_pinned_file
 case_ "an app with another bundle identifier is refused" a_wrong_bundle
 case_ "off a Mac it stops" not_a_mac
+case_ "an app made before is signed as it is: no program of the release runs, and only the run's own keychain is used" a_ready_app
+case_ "an app made before with another program in it is refused" another_program_in_the_app
+case_ "an app made before with another bundle identifier is refused" another_app
+case_ "an app made before for another version is refused" the_app_of_another_version
+case_ "an app that is not there is not made on the spot" no_app_there
 
 echo "$((cases - failures))/$cases passed"
 [ "$failures" = 0 ]

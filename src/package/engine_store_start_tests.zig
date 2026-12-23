@@ -115,7 +115,7 @@ test "engine start: the version asked for is the project's, never a newer fix by
     try expectEqualStrings("1.0.1", (try bench.decide(try bench.project("1.0.1"), .{})).start.version);
 }
 
-test "engine start: a project whose version does not start on every PC says why another runs it" {
+test "engine start: a project whose version does not start on every computer says why another runs it" {
     var bench: Bench = .{};
     try bench.fixture.init();
     defer bench.fixture.deinit();

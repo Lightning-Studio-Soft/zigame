@@ -127,10 +127,16 @@ pub fn onGlass(style: ds.LabelStyle) Color {
 /// type-scale sweep and every blessed surface). A sentence goes through here;
 /// `options` adds the id, font, colour, padding or tag on top.
 pub fn words(src: std.builtin.SourceLocation, text: []const u8, options: dvui.Options) void {
+    _ = wordsAt(src, text, options);
+}
+
+/// The same words, and the place they took in the window.
+pub fn wordsAt(src: std.builtin.SourceLocation, text: []const u8, options: dvui.Options) dvui.Rect.Physical {
     const base: dvui.Options = .{ .expand = .horizontal, .background = false, .margin = dvui.Rect.all(0) };
     var layout_words = dvui.textLayout(src, .{ .break_lines = true }, base.override(options));
     defer layout_words.deinit();
     layout_words.addText(text, .{});
+    return layout_words.data().borderRectScale().r;
 }
 
 /// **Words that stay on one line**, cut with "…" when the row is narrower than

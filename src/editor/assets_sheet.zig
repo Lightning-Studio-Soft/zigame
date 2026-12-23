@@ -50,6 +50,8 @@ pub const sheet_height: f32 = 460;
 pub const max_rows: usize = 512;
 /// Longest asset path a row keeps.
 pub const max_path_len: usize = 160;
+/// Longest place a row keeps.
+const max_place_len: usize = 96;
 /// The filter field's storage.
 pub const filter_bytes: usize = 64;
 
@@ -61,7 +63,15 @@ pub const Row = struct {
     kind: api.AssetKind = .other,
     bytes: u64 = 0,
     used_by: u32 = 0,
+    may_be_used: bool = false,
     has_settings: bool = false,
+    place_buffer: [max_place_len]u8 = @splat(0),
+    place_len: usize = 0,
+
+    /// The first place that names it, or may: `scripts/shop.lua:12`.
+    pub fn place(self: *const Row) []const u8 {
+        return self.place_buffer[0..self.place_len];
+    }
 
     pub fn path(self: *const Row) []const u8 {
         return self.path_buffer[0..self.path_len];
@@ -309,8 +319,14 @@ pub const AssetsSheet = struct {
                 .kind = summary.kind,
                 .bytes = summary.bytes,
                 .used_by = summary.used_by,
+                .may_be_used = summary.may_be_used,
                 .has_settings = summary.has_settings,
             };
+            // One that has no room is left out: a part of it names no file.
+            if (summary.used_in.len <= max_place_len) {
+                @memcpy(row.place_buffer[0..summary.used_in.len], summary.used_in);
+                row.place_len = summary.used_in.len;
+            }
             const length = @min(summary.path.len, max_path_len);
             @memcpy(row.path_buffer[0..length], summary.path[0..length]);
             row.path_len = length;
@@ -711,12 +727,14 @@ pub const AssetsSheet = struct {
             });
             var size_buffer: [max_size_text]u8 = undefined;
             var users_buffer: [max_users_text]u8 = undefined;
-            var detail_buffer: [96]u8 = undefined;
-            const detail = std.fmt.bufPrint(&detail_buffer, "{s} · {s} · {s}{s}", .{
+            var detail_buffer: [max_path_len + max_place_len + 64]u8 = undefined;
+            const detail = std.fmt.bufPrint(&detail_buffer, "{s} · {s} · {s}{s}{s}{s}", .{
                 row.folder(),
                 sizeText(&size_buffer, row.bytes),
-                usersText(&users_buffer, row.used_by),
+                if (row.may_be_used) "may be used" else usersText(&users_buffer, row.used_by),
                 if (row.has_settings) " · settings" else "",
+                if (row.place_len != 0) " · " else "",
+                row.place(),
             }) catch "";
             // On the selected row's tonal fill the quiet inks drop under 4.5:1
             // (4.10:1, `contrast_tests.zig`'s highlight rule): the fill's own

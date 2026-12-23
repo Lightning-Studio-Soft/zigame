@@ -119,7 +119,7 @@ test "engine_commands: where another version runs the project's own, fetch bring
     const fetched = try runOn(&fixture, &.{ "engine", "fetch", "1.0.0" });
     defer allocator.free(fetched.text);
     try expectEqual(0, fetched.code);
-    try expectSays(fetched.text, "zigame 1.0.0 does not start on every PC with this system: 1.0.1 is the same version");
+    try expectSays(fetched.text, "zigame 1.0.0 does not start on every computer with this system: 1.0.1 is the same version");
     try expectSays(fetched.text, "zigame 1.0.1: 1 MB from https://example.invalid/v1.0.1/zigame");
     try expectEqual(1, fixture.net.asked.items.len);
 

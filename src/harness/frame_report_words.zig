@@ -1,0 +1,858 @@
+//! The sentences of the frame report (`frame_report.zig`): what each thing
+//! costs, and what to do about it. A coding agent and a person read the same
+//! words, so each names the entity or the file, the number, the reason, and in
+//! the next step the setting to change.
+const std = @import("std");
+const bench = @import("bench.zig");
+const perf = @import("perf.zig");
+const parts = @import("parts.zig");
+const report = @import("frame_report.zig");
+
+const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
+const Text = error{OutOfMemory}![]const u8;
+const print = std.fmt.allocPrint;
+
+pub const nothing_measured = "Nothing was measured yet.";
+pub const measure_first = "Play the game and ask again, or ask for a run: `frames` 300 is five seconds of it.";
+pub const nothing_to_do = "Nothing has to be done.";
+
+/// What to say of a game that is fast enough on this computer.
+pub fn forSlower(arena: Allocator, next: []const u8) Text {
+    return print(arena, "Nothing has to be done here. For a slower computer: {s}", .{next});
+}
+
+/// Milliseconds as they are read: 19.8, 1.2, 0.42.
+pub const Ms = struct {
+    value: f64,
+
+    pub fn format(self: Ms, writer: *Writer) Writer.Error!void {
+        if (self.value >= 0.995) return writer.print("{d:.1}", .{self.value});
+        return writer.print("{d:.2}", .{self.value});
+    }
+};
+
+pub fn ms(value: f64) Ms {
+    return .{ .value = value };
+}
+
+/// A count with its thousands apart: 240,000.
+pub const Count = struct {
+    value: u64,
+
+    pub fn format(self: Count, writer: *Writer) Writer.Error!void {
+        var digits: [20]u8 = undefined;
+        const text = std.fmt.bufPrint(&digits, "{d}", .{self.value}) catch unreachable; // 20 digits hold any u64
+        for (text, 0..) |digit, index| {
+            if (index != 0 and (text.len - index) % 3 == 0) try writer.writeByte(',');
+            try writer.writeByte(digit);
+        }
+    }
+};
+
+pub fn count(value: u64) Count {
+    return .{ .value = value };
+}
+
+/// Room as it is read: 341 MB, 3.4 MB.
+pub const Megabytes = struct {
+    bytes: u64,
+
+    pub fn format(self: Megabytes, writer: *Writer) Writer.Error!void {
+        const value = @as(f64, @floatFromInt(self.bytes)) / (1024.0 * 1024.0);
+        if (value >= 9.95) return writer.print("{d:.0} MB", .{value});
+        return writer.print("{d:.1} MB", .{value});
+    }
+};
+
+pub fn megabytes(bytes: u64) Megabytes {
+    return .{ .bytes = bytes };
+}
+
+/// "about " before a number that is a share of a bigger one.
+fn about(how: report.How) []const u8 {
+    return if (how == .share) "about " else "";
+}
+
+fn plural(number: u64) []const u8 {
+    return if (number == 1) "" else "s";
+}
+
+/// A sentence for a place that is not read as Markdown: without the marks
+/// around its field names.
+pub fn plain(arena: Allocator, text: []const u8) []const u8 {
+    const out = arena.alloc(u8, text.len) catch return text;
+    var len: usize = 0;
+    for (text) |character| {
+        if (character == '`') continue;
+        out[len] = character;
+        len += 1;
+    }
+    return out[0..len];
+}
+
+/// Pictures a second the budget leaves room for.
+pub fn rateOf(budget_ms: f64) f64 {
+    return @round(1000.0 / budget_ms);
+}
+
+/// What a frame is, at a budget that has several steps of the game in it.
+fn frameOf(arena: Allocator, facts: *const report.Facts) Text {
+    if (facts.steps_a_frame <= 1) return "a frame takes";
+    return print(arena, "a frame, which is {d} steps of the game, takes", .{facts.steps_a_frame});
+}
+
+pub fn verdict(arena: Allocator, facts: *const report.Facts, cpu_ms: f64, over: bool, over_memory: bool) Text {
+    const gpu_ms = facts.gpu_ms orelse 0;
+    const frame = try frameOf(arena, facts);
+    if (over) {
+        const budget = facts.budget_ms;
+        const room = if (over_memory) try print(arena, " It also holds {f}, over the project's budget of {f}.", .{ megabytes(facts.memory_bytes), megabytes(facts.memory_budget_bytes.?) }) else "";
+        if (cpu_ms > budget and gpu_ms > budget) return print(arena, "Too slow: {s} {f} ms on the GPU and {f} ms on the CPU, and {d} pictures a second leave {f} ms.{s}", .{ frame, ms(gpu_ms), ms(cpu_ms), rateOf(budget), ms(budget), room });
+        const side = if (gpu_ms > cpu_ms) "GPU" else "CPU";
+        return print(arena, "Too slow: {s} {f} ms on the {s}, and {d} pictures a second leave {f} ms.{s}", .{ frame, ms(@max(cpu_ms, gpu_ms)), side, rateOf(budget), ms(budget), room });
+    }
+    if (over_memory) return print(arena, "Too much memory: the game holds {f}, and the project's budget is {f}.", .{ megabytes(facts.memory_bytes), megabytes(facts.memory_budget_bytes.?) });
+    const gpu = facts.gpu_ms orelse return print(arena, "Fast enough on the CPU: {s} {f} ms of the {f} ms that {d} pictures a second leave. The GPU was not timed.", .{ frame, ms(cpu_ms), ms(facts.budget_ms), rateOf(facts.budget_ms) });
+    return print(arena, "Fast enough: {s} {f} ms on the CPU and {f} ms on the GPU, and {d} pictures a second leave {f} ms.", .{ frame, ms(cpu_ms), ms(gpu), rateOf(facts.budget_ms), ms(facts.budget_ms) });
+}
+
+// ------------------------------------------------- the computer's other work
+
+/// Whether other programs took enough of a frame to be told: a tenth of it,
+/// and half a millisecond.
+pub fn othersMatter(others_ms: f64, frame_ms: f64) bool {
+    return others_ms >= 0.5 and others_ms >= frame_ms / 10;
+}
+
+/// The verdict on a game that is fast enough by itself.
+pub fn heldUp(arena: Allocator, facts: *const report.Facts, cpu_ms: f64) Text {
+    return print(arena, "Slowed down by other programs: {s} {f} ms on the CPU, and {d} pictures a second leave {f} ms.", .{ try frameOf(arena, facts), ms(cpu_ms), rateOf(facts.budget_ms), ms(facts.budget_ms) });
+}
+
+pub fn othersWhat(arena: Allocator, others_ms: f64, cpu_ms: f64) Text {
+    return print(arena, "Other programs had the processor for {f} ms of a frame while the game was ready to go on: its own part is {f} ms.", .{ ms(others_ms), ms(@max(cpu_ms - others_ms, 0)) });
+}
+
+pub const others_next = "Nothing in the game: close what else is working on this computer, or ask for a run (`frames` 300), which leaves their time out.";
+
+// ---------------------------------------------------------------- who
+
+/// "Statue", or "the 12 copies of Statue".
+fn whoText(arena: Allocator, who: *const report.Named) Text {
+    if (who.copies <= 1) return who.name;
+    return print(arena, "the {f} copies of {s}", .{ count(who.copies), who.name });
+}
+
+/// The same at the start of a sentence.
+fn whoFirst(arena: Allocator, who: *const report.Named) Text {
+    if (who.copies <= 1) return who.name;
+    return print(arena, "The {f} copies of {s}", .{ count(who.copies), who.name });
+}
+
+/// The same in a table: "Statue x 12".
+pub fn whoShort(arena: Allocator, who: *const report.Named) Text {
+    if (who.copies <= 1) return who.name;
+    return print(arena, "{s} x {f}", .{ who.name, count(who.copies) });
+}
+
+// ------------------------------------------------------------- scripts
+
+pub fn scriptWhat(arena: Allocator, script: *const report.Script) Text {
+    const start = if (script.who.copies > 1)
+        try print(arena, "The script {s} takes {f} ms a frame: {f} entities run it, {s} the longest ({f} ms).", .{ script.path, ms(script.ms), count(script.who.copies), script.who.name, ms(script.dearest_ms) })
+    else if (script.who.name.len != 0)
+        try print(arena, "The script {s} on {s} takes {f} ms a frame.", .{ script.path, script.who.name, ms(script.ms) })
+    else
+        try print(arena, "The script {s} takes {f} ms a frame.", .{ script.path, ms(script.ms) });
+    const line = script.line orelse return start;
+    const share = @round(line.share * 100);
+    if (std.mem.eql(u8, line.path, script.path)) return print(arena, "{s} {d}% of it is on line {d}.", .{ start, share, line.line });
+    return print(arena, "{s} {d}% of it is in {s}, on line {d}.", .{ start, share, line.path, line.line });
+}
+
+/// `of_run`: it looked for the line already, and the script did nothing then.
+pub fn scriptNext(arena: Allocator, script: *const report.Script, of_run: bool) Text {
+    const line = script.line orelse return if (of_run)
+        print(arena, "Do less in {s} every frame: keep an answer that does not change, or do a part of the work each frame.", .{script.path})
+    else
+        print(arena, "Do less in {s} every frame. To learn which line takes the time, ask again as it plays or run `zigame perf`.", .{script.path});
+    return print(arena, "Open {s}:{d} and do less there every frame: keep an answer that does not change, or do a part of the work each frame.", .{ line.path, line.line });
+}
+
+pub fn scriptNote(arena: Allocator, script: *const report.Script) Text {
+    const line = if (script.line) |line| try print(arena, ", line {d} of {s}", .{ line.line, line.path }) else "";
+    if (script.who.copies > 1) return print(arena, "{f} entities, {s} {f} ms{s}", .{ count(script.who.copies), script.who.name, ms(script.dearest_ms), line });
+    return print(arena, "{s}{s}", .{ script.who.name, line });
+}
+
+/// The files the report has no room for.
+pub fn otherScriptsWhat(arena: Allocator, others: *const report.OtherScripts) Text {
+    if (others.files == 1) return print(arena, "One script file more takes {f} ms a frame.", .{ms(others.ms)});
+    return print(arena, "{f} script files more take {f} ms a frame together, and none of them more than {f} ms.", .{ count(others.files), ms(others.ms), ms(others.most_ms) });
+}
+
+pub const other_scripts_next = "No one of them is dear: have fewer entities with a script at work at once, or let each do its work every few frames.";
+
+pub fn moreFiles(arena: Allocator, files: u32) Text {
+    return print(arena, "{f} more file{s}", .{ count(files), plural(files) });
+}
+
+/// What the clock saw of the scripts and no file has.
+pub fn unfiledWhat(arena: Allocator, unfiled_ms: f64, scripts_ms: f64) Text {
+    return print(arena, "Of the {f} ms the scripts take a frame, {f} ms is in no file's own calls: what it is was not measured.", .{ ms(scripts_ms), ms(unfiled_ms) });
+}
+
+pub const unfiled_next = "Take the Script off the entities that need none and ask again: every one of them, and every event, is looked at in each frame.";
+pub const unfiled_row = "in no file's own calls";
+
+// ------------------------------------------------- what is a part of a system
+
+/// What a part is called at the start of a sentence, and in a row.
+pub fn partTitle(kind: parts.Kind) []const u8 {
+    return switch (kind) {
+        .native => "the native code",
+        .fights => "the fights",
+        .ground => "making the ground",
+        .movers => "the Movers",
+        .texts => "filling in the texts",
+        .saving => "writing the saved game",
+        .cloth => "the cloth",
+        .spinners => "the Spinners",
+        .drawn_particles => "drawing the particles",
+        .waves => "the waves of the water",
+        .drawn_ground => "drawing the ground",
+        .drawn_cloth => "drawing the cloth",
+        .poses => "posing the models",
+        .sprites => "the sprites",
+        .drawn_crowds => "drawing the crowds",
+        .decals => "the decals",
+        .probes => "the reflection probes",
+    };
+}
+
+/// The same with a native system's own name.
+pub fn partName(arena: Allocator, kind: parts.Kind, name: []const u8) Text {
+    if (kind != .native or name.len == 0) return partTitle(kind);
+    return print(arena, "the native system {s}", .{name});
+}
+
+pub fn partRow(arena: Allocator, part: *const report.Part) Text {
+    const name = try partName(arena, part.kind, part.name);
+    return if (std.mem.startsWith(u8, name, "the ")) name["the ".len..] else name;
+}
+
+/// What a part works on, one and many.
+fn partNouns(kind: parts.Kind) ?[2][]const u8 {
+    return switch (kind) {
+        .fights => .{ "FightStage", "FightStages" },
+        .movers => .{ "Mover", "Movers" },
+        .cloth => .{ "Cloth", "Cloths" },
+        .spinners => .{ "Spinner", "Spinners" },
+        .drawn_particles => .{ "particle", "particles" },
+        .waves => .{ "point", "points" },
+        .drawn_cloth => .{ "Cloth", "Cloths" },
+        .poses => .{ "model", "models" },
+        .sprites => .{ "sprite or tile", "sprites and tiles" },
+        .drawn_crowds => .{ "unit", "units" },
+        .decals => .{ "Decal", "Decals" },
+        .probes => .{ "`realtime` ReflectionProbe", "`realtime` ReflectionProbes" },
+        .native, .ground, .drawn_ground, .texts, .saving => null,
+    };
+}
+
+pub fn copiesOf(named: []const report.Named) u32 {
+    var all: u32 = 0;
+    for (named) |*who| all +|= who.copies;
+    return all;
+}
+
+/// "412 Movers", or whose ground it is.
+pub fn partNote(arena: Allocator, part: *const report.Part) Text {
+    if (part.named.len == 0) return "";
+    const all = copiesOf(part.named);
+    const noun = partNouns(part.kind) orelse return if (all == 1) whoShort(arena, &part.named[0]) else print(arena, "one of {f}", .{count(all)});
+    return print(arena, "{f} {s}", .{ count(all), if (all == 1) noun[0] else noun[1] });
+}
+
+pub fn partWhat(arena: Allocator, part: *const report.Part) Text {
+    const name = try partName(arena, part.kind, part.name);
+    const takes = switch (part.kind) {
+        .fights, .movers, .spinners, .waves, .sprites, .decals, .probes => "take",
+        .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds => "takes",
+    };
+    // The graphics card may have a time for the same thing.
+    const of_picture = if (part.kind.system() == .render) " of the CPU" else "";
+    const start = try print(arena, "{c}{s} {s} {f} ms{s} a frame", .{ std.ascii.toUpper(name[0]), name[1..], takes, ms(part.ms), of_picture });
+    if (part.named.len == 0) return print(arena, "{s}.", .{start});
+    const all = copiesOf(part.named);
+    const noun = partNouns(part.kind) orelse return if (all == 1)
+        print(arena, "{s}: that of {s}.", .{ start, part.named[0].name })
+    else
+        print(arena, "{s}: there are {f} grounds, and which of them takes the most was not measured.", .{ start, count(all) });
+    return worksOn(arena, start, noun, part.named);
+}
+
+/// "…: 412 of these, the most of X (400)."
+fn worksOn(arena: Allocator, start: []const u8, noun: [2][]const u8, named: []const report.Named) Text {
+    const all = copiesOf(named);
+    const note = try print(arena, "{f} {s}", .{ count(all), if (all == 1) noun[0] else noun[1] });
+    if (named[0].copies == all) return print(arena, "{s}: {s}, all of {s}.", .{ start, note, named[0].name });
+    return print(arena, "{s}: {s}, the most of {s} ({f}).", .{ start, note, named[0].name, count(named[0].copies) });
+}
+
+pub fn partNext(arena: Allocator, part: *const report.Part) Text {
+    const who = if (part.most()) |most| most.name else "";
+    return switch (part.kind) {
+        .native => print(arena, "Do less in {s} every frame (`src/root.zig` lists it), or a part of the work each frame.", .{try partName(arena, part.kind, part.name)}),
+        .fights => "Take out the FightStages nobody looks at: each one is worked on every frame.",
+        .ground => if (who.len == 0)
+            "Lower `resolution` on what makes the ground: less of it is made as the game moves over it."
+        else
+            print(arena, "Lower `resolution` on {s}, and `lod_distance` where it has one: less ground is made as the game moves over it.", .{who}),
+        .movers => "Take out the Movers that are done or far away: each one is worked on every frame.",
+        .texts => "Show fewer texts with values in them (`{…}`): each one is filled in again every frame.",
+        .saving => "Save where nobody is playing: on a pause screen, or behind a fade.",
+        .cloth => if (who.len == 0)
+            "Lower `cols`, `rows` or `substeps` on the Cloths, or set `enabled` to false while nobody sees them."
+        else
+            print(arena, "Lower `cols`, `rows` or `substeps` on the Cloth of {s}, or set its `enabled` to false while nobody sees it.", .{who}),
+        .spinners => "Take out the Spinners that are far away: each one is turned every frame.",
+        .drawn_particles => if (part.named.len == 0)
+            "Have fewer ParticleEmitters: each one is made ready for every picture."
+        else if (who.len == 0)
+            "Lower `rate` or `max_particles` on the ParticleEmitters, or set `simulation` to gpu: then the graphics card moves and draws them."
+        else
+            print(arena, "Lower `rate` or `max_particles` on the ParticleEmitter of {s}, or set its `simulation` to gpu: then the graphics card moves and draws them.", .{who}),
+        .waves => if (who.len == 0)
+            "Lower `resolution` on the Waters: half of it is a quarter of the points."
+        else
+            print(arena, "Lower `resolution` on the Water of {s}: half of it is a quarter of the points.", .{who}),
+        .drawn_ground => if (who.len == 0)
+            "Lower `density` or `draw_distance` in the TerrainScatters, and `detail` or `lod_distance` on what makes the ground: fewer pieces are in each picture."
+        else
+            print(arena, "Lower `density` or `draw_distance` in the TerrainScatter of {s} where it has one, else its `detail` or `lod_distance`: fewer pieces are in each picture.", .{who}),
+        .drawn_cloth => if (who.len == 0)
+            "Lower `cols` or `rows` on the Cloths: all of each one is sent again for every picture it is in."
+        else
+            print(arena, "Lower `cols` or `rows` on the Cloth of {s}: all of it is sent again for every picture it is in.", .{who}),
+        .poses => if (who.len == 0)
+            "Hide the animated models that are far away (a Lod with `cull_distance`), or give them fewer bones: each one is posed again for every picture it is in."
+        else
+            print(arena, "Hide {s} while far away (a Lod with `cull_distance`), or give the model fewer bones: each one is posed again for every picture it is in.", .{who}),
+        .sprites => if (who.len == 0)
+            "Have fewer of them in the picture: take out what is far away or done, or bring the camera nearer."
+        else
+            print(arena, "Have less of {s} in the picture: take out what is far away or done, or bring the camera nearer.", .{who}),
+        .drawn_crowds => if (who.len == 0)
+            "Lower `capacity` on the Crowds: every unit is sent for each picture."
+        else
+            print(arena, "Lower `capacity` on the Crowd of {s}: every unit is sent for each picture.", .{who}),
+        .decals => if (who.len == 0)
+            "Take out the Decals that are old or far away: each one is sorted and sent for every picture."
+        else
+            print(arena, "Take out the Decals of {s} that are old or far away: each one is sorted and sent for every picture.", .{who}),
+        .probes => if (who.len == 0)
+            "Turn `realtime` off on the ReflectionProbes: with it, each takes six pictures of the scene for every one you see."
+        else
+            print(arena, "Turn `realtime` off on the ReflectionProbe of {s}: with it, it takes six pictures of the scene for every one you see.", .{who}),
+    };
+}
+
+// ------------------------------------------------------------- systems
+
+/// What a system works on, one and many.
+fn nouns(system: bench.System) [2][]const u8 {
+    return switch (system) {
+        .physics => .{ "body awake", "bodies awake" },
+        .behaviours => .{ "entity with a built-in behaviour", "entities with a built-in behaviour" },
+        .scripts => .{ "script running", "scripts running" },
+        .animation => .{ "animated model", "animated models" },
+        .particles => .{ "particle alive", "particles alive" },
+        .audio => .{ "sound playing", "sounds playing" },
+        .render => .{ "draw", "draws" },
+        .ui => .{ "thing on the screens", "things on the screens" },
+        .crowd => .{ "walker", "walkers" },
+    };
+}
+
+/// The Labels in the world, in the row where a screen has its name.
+pub const scene_labels = "the scene's Labels";
+
+fn titleOf(system: bench.System) []const u8 {
+    return switch (system) {
+        .physics => "Physics",
+        .behaviours => "The built-in behaviours",
+        .scripts => "The scripts",
+        .animation => "Animation",
+        .particles => "The particles",
+        .audio => "Sound",
+        .render => "Drawing",
+        .ui => "The game's screens",
+        .crowd => "The crowds",
+    };
+}
+
+fn takesOf(system: bench.System) []const u8 {
+    return switch (system) {
+        .behaviours, .scripts, .particles, .ui, .crowd => "take",
+        .physics, .animation, .audio, .render => "takes",
+    };
+}
+
+pub fn countNote(arena: Allocator, system: bench.System, number: u32) Text {
+    const noun = nouns(system);
+    return print(arena, "{f} {s}", .{ count(number), if (number == 1) noun[0] else noun[1] });
+}
+
+/// The note beside its row.
+pub fn systemNote(arena: Allocator, system: *const report.System) Text {
+    const note = if (system.count == 0) "" else try countNote(arena, system.system, system.count);
+    if (system.draw_ms <= 0) return note;
+    return print(arena, "{s}{s}{f} ms of it to draw them", .{ note, if (note.len == 0) "" else ", ", ms(system.draw_ms) });
+}
+
+/// `own_ms`: what it takes without the parts that are told for themselves.
+pub fn systemWhat(arena: Allocator, system: *const report.System, own_ms: f64) Text {
+    const drawing = if (system.draw_ms <= 0) "" else try print(arena, ", {f} ms of it to draw them", .{ms(system.draw_ms)});
+    const start = try print(arena, "{s} {s} {f} ms a frame{s}", .{ titleOf(system.system), takesOf(system.system), ms(own_ms), drawing });
+    if (system.count == 0) return print(arena, "{s}.", .{start});
+    if (system.named.len == 0) return print(arena, "{s}: {s}.", .{ start, try countNote(arena, system.system, system.count) });
+    if (system.system == .behaviours) return behavioursWhat(arena, start, system.named);
+    const told = try worksOn(arena, start, nouns(system.system), system.named);
+    if (!isOneOfFew(system)) return told;
+    return print(arena, "{s} {s} takes so long was not measured.", .{ told, if (system.count == 1) "What of it" else "Which of them" });
+}
+
+/// Fewer things than this on the screens are not too many of them.
+const many_things = 50;
+
+/// The screens take long, and not for how much there is on them.
+fn isOneOfFew(system: *const report.System) bool {
+    return system.system == .ui and system.count < many_things and system.ms + system.draw_ms >= long_drawing_ms;
+}
+
+/// How many kinds of behaviours a sentence counts.
+const kinds_told = 3;
+
+/// The behaviours are one walk after the other over everything that has one:
+/// who has which is known, and which of them takes long is not.
+fn behavioursWhat(arena: Allocator, start: []const u8, named: []const report.Named) Text {
+    var list: std.ArrayList(u8) = .empty;
+    const told = named[0..@min(named.len, kinds_told)];
+    for (told, 0..) |*kind, index| {
+        const before = if (index == 0) "" else if (index + 1 == named.len) " and " else ", ";
+        const noun = if (index != 0) "" else if (kind.copies == 1) " entity" else " entities";
+        try list.print(arena, "{s}{f}{s} with a {s}", .{ before, count(kind.copies), noun, kind.name });
+    }
+    if (named.len > told.len) try list.print(arena, " and {f} with others", .{count(copiesOf(named[told.len..]))});
+    if (named.len == 1) return print(arena, "{s}: {s}.", .{ start, list.items });
+    return print(arena, "{s}: {s}. Which of them takes the most was not measured.", .{ start, list.items });
+}
+
+pub fn systemNext(arena: Allocator, system: *const report.System) Text {
+    const name = if (system.most()) |most| most.name else "";
+    return switch (system.system) {
+        .physics => if (name.len == 0)
+            "Let bodies come to rest, give what never moves a Collider without a RigidBody, and use `box` or `sphere` shapes for small things."
+        else
+            print(arena, "Have fewer of {s} awake: let them come to rest, remove those out of sight, and give them a `box` or `sphere` Collider.", .{name}),
+        .animation => if (name.len == 0)
+            "Set `playing` to false on the Animator of models that are far away or out of sight."
+        else
+            print(arena, "Set `playing` to false on the Animator of {s} while it is far away or out of sight.", .{name}),
+        .particles => if (name.len == 0)
+            "Lower `rate` or `max_particles` on the ParticleEmitters, or set `simulation` to gpu."
+        else
+            print(arena, "Lower `rate` or `max_particles` on the ParticleEmitter of {s}, or set its `simulation` to gpu.", .{name}),
+        .crowd => if (name.len == 0)
+            "Lower `tick_rate` or `capacity` on the Crowds."
+        else
+            print(arena, "Lower `tick_rate` or `capacity` on the Crowd of {s}.", .{name}),
+        .audio => "Play fewer sounds at once.",
+        .ui => if (isOneOfFew(system))
+            "Hide a part of what is on the screens and ask again (`visible` off on a Panel, a Text or a Label): what makes it quicker is what to make simpler."
+        else if (name.len == 0)
+            "Show fewer things at once: put long lists on pages, and close screens nobody sees."
+        else if (std.mem.eql(u8, name, scene_labels))
+            "Show fewer Labels at once: turn `visible` off on those that are far away or say nothing."
+        else
+            print(arena, "Show fewer things at once on {s}: put long lists on pages, and close screens nobody sees.", .{name}),
+        .behaviours => "Remove the entities that are done or far away: each one with a behaviour is worked on every frame.",
+        .scripts => "Do less in the scripts every frame; `zigame perf` names the file and the line.",
+        .render => "Draw fewer things.",
+    };
+}
+
+// ------------------------------------------------------------- drawing
+
+pub fn drawsNote(arena: Allocator, draws: u32) Text {
+    return countNote(arena, .render, draws);
+}
+
+/// From this much on it is worth finding out what takes so long.
+const long_drawing_ms = 2;
+/// Fewer lights than this are not what a picture is made of.
+const many_lights = 16;
+/// What is told beside the picture, and is this much of it, is said not to be
+/// in it.
+const told_share = 0.1;
+
+/// `draw_ms`: without the game's screens and all that is timed for itself.
+/// `many`: the model whose copies it goes to. Null: what it goes to is not
+/// known.
+pub fn drawingWhat(arena: Allocator, facts: *const report.Facts, draw_ms: f64, many: ?*const report.Drawn) Text {
+    const rest = if (report.drawnParts(facts) >= draw_ms * told_share) "the rest of " else "";
+    const start = try print(arena, "Making {s}the picture takes {f} ms of the CPU a frame", .{ rest, ms(draw_ms) });
+    const unknown = if (many == null and draw_ms >= long_drawing_ms) " Which of the models or the lights takes so long was not measured." else "";
+    if (facts.draw_calls == 0) return print(arena, "{s}.{s}", .{ start, unknown });
+    var shadows: u32 = 0;
+    var lights: u32 = 0;
+    for (facts.lights) |*light| {
+        shadows +|= light.shadow_pictures;
+        lights +|= light.who.copies;
+    }
+    var made_of: [3][]const u8 = undefined;
+    var len: usize = 0;
+    made_of[len] = try drawsNote(arena, facts.draw_calls);
+    len += 1;
+    if (lights >= many_lights) {
+        made_of[len] = try print(arena, "{f} lights", .{count(lights)});
+        len += 1;
+    }
+    if (shadows != 0) {
+        made_of[len] = try print(arena, "{f} picture{s} for shadows", .{ count(shadows), plural(shadows) });
+        len += 1;
+    }
+    var list: std.ArrayList(u8) = .empty;
+    for (made_of[0..len], 0..) |text, index| try list.print(arena, "{s}{s}", .{ if (index == 0) "" else if (index + 1 == len) " and " else ", ", text });
+    const group = many orelse return print(arena, "{s}: {s}.{s}", .{ start, list.items, unknown });
+    return print(arena, "{s}: {s}, the most of {s} ({f}).", .{ start, list.items, group.who.name, count(group.who.copies) });
+}
+
+pub fn drawingNext(arena: Allocator, draw_ms: f64, many: ?*const report.Drawn) Text {
+    if (many) |group| return print(arena, "Draw fewer of {s}: hide those far away (a Lod with `cull_distance`), or make one model of several that never move.", .{group.who.name});
+    if (draw_ms < long_drawing_ms) return "Draw fewer things: hide what is far away (a Lod with `cull_distance`).";
+    return "Leave a part of the scene out and ask again (`visible` off on a MeshRenderer, `intensity` 0 on a Light): what makes it quicker is what to have less of.";
+}
+
+// -------------------------------------------------------------- lights
+
+/// "The light Street 12", or "The 40 lights named Street".
+fn lightFirst(arena: Allocator, who: *const report.Named) Text {
+    if (who.copies <= 1) return print(arena, "The light {s}", .{who.name});
+    return print(arena, "The {f} lights named {s}", .{ count(who.copies), who.name });
+}
+
+/// Whether a light costs more for the pictures of its shadow than for what it
+/// adds to every pixel. One nobody put out was timed by its shadow alone.
+fn shadowLeads(light: *const report.Light) bool {
+    return light.shadow_pictures != 0 and (light.how != .without or light.shadow_ms >= light.ms / 2);
+}
+
+pub fn lightWhat(arena: Allocator, light: *const report.Light) Text {
+    const many = light.who.copies > 1;
+    const start = try print(arena, "{s} {s} {s}{f} ms of the GPU a frame", .{ try lightFirst(arena, &light.who), if (many) "take" else "takes", about(light.how), ms(light.ms) });
+    if (light.shadow_pictures == 0) {
+        if (light.kind == .sun) return print(arena, "{s}.", .{start});
+        return print(arena, "{s}: {s} {d:.0} m far.", .{ start, if (many) "each reaches" else "it reaches", light.range });
+    }
+    if (!shadowLeads(light)) return print(arena, "{s}: lighting each pixel {s}, and {f} ms to draw {s}.", .{ start, if (many) "they reach" else "it reaches", ms(light.shadow_ms), if (many) "their shadows" else "its shadow" });
+    const caster = if (light.caster) |who| try print(arena, ", the most of {s}", .{who.name}) else "";
+    return print(arena, "{s}: {s} drawn again every frame, {f} picture{s} with {f} triangles in all{s}.", .{
+        start,
+        if (many) "their shadows are" else "its shadow is",
+        count(light.shadow_pictures),
+        plural(light.shadow_pictures),
+        count(light.shadow_triangles),
+        caster,
+    });
+}
+
+pub fn lightNext(arena: Allocator, light: *const report.Light) Text {
+    const name = light.who.name;
+    const many = light.who.copies > 1;
+    if (!shadowLeads(light)) return switch (light.kind) {
+        .sun => if (light.shadow_pictures != 0)
+            print(arena, "Draw less over each other where {s} shines, or turn `cast_shadows` off on its Light: the shadow is looked up for each pixel too.", .{name})
+        else
+            print(arena, "Set `intensity` to 0 on {s}'s Light if the scene does not need it.", .{name}),
+        else => if (many)
+            print(arena, "Lower `range` on the Lights named {s}, or have fewer of them, so each pixel is lit by fewer.", .{name})
+        else
+            print(arena, "Lower `range` on {s}'s Light, so it lights fewer pixels.", .{name}),
+    };
+    return switch (light.kind) {
+        .sun => if (light.shadow_pictures > 1)
+            print(arena, "Lower `shadow_cascades` on {s}'s Light ({d} now), or turn `cast_shadows` off on the MeshRenderer of small things.", .{ name, light.shadow_pictures })
+        else if (light.caster) |caster|
+            print(arena, "Turn `cast_shadows` off on the MeshRenderer of {s}, or give it a simpler model.", .{caster.name})
+        else
+            "Turn `cast_shadows` off on the MeshRenderer of small things.",
+        .point => if (many)
+            print(arena, "Turn `cast_shadows` off on the Lights named {s} except the nearest, or make them spot lights: one picture each, not six.", .{name})
+        else
+            print(arena, "Turn `cast_shadows` off on {s}'s Light, or make it a spot light: one picture, not six.", .{name}),
+        .spot => if (many)
+            print(arena, "Turn `cast_shadows` off on the Lights named {s} except the nearest.", .{name})
+        else
+            print(arena, "Turn `cast_shadows` off on {s}'s Light, or on the MeshRenderer of small things near it.", .{name}),
+    };
+}
+
+pub fn lightNote(arena: Allocator, light: *const report.Light) Text {
+    if (light.shadow_pictures == 0) return print(arena, "{s}, no shadow", .{@tagName(light.kind)});
+    return print(arena, "{s}, {f} shadow picture{s}, {f} triangles", .{ @tagName(light.kind), count(light.shadow_pictures), plural(light.shadow_pictures), count(light.shadow_triangles) });
+}
+
+// -------------------------------------------------------------- models
+
+pub fn drawnWhat(arena: Allocator, drawn: *const report.Drawn, blamed: report.Kind, texture: ?*const report.Texture) Text {
+    const many = drawn.who.copies > 1;
+    const takes = if (many) "take" else "takes";
+    switch (blamed) {
+        .texture => {
+            const size = if (texture) |found|
+                try print(arena, ": {d} x {d} pixels{s}", .{ found.width, found.height, if (found.mipmaps) "" else ", read without mipmaps" })
+            else
+                "";
+            return print(arena, "The texture {s} on {s} takes {f} ms of the GPU a frame{s}.", .{ drawn.texture, try whoText(arena, &drawn.who), ms(drawn.texture_ms), size });
+        },
+        .material => if (drawn.see_through)
+            return print(arena, "The see-through material of {s} takes {f} ms of the GPU a frame: {s} drawn over what is behind it.", .{ try whoText(arena, &drawn.who), ms(drawn.material_ms), if (many) "each is" else "it is" })
+        else
+            return print(arena, "The material of {s} takes {f} ms of the GPU a frame: with a plain one the picture is that much quicker.", .{ try whoText(arena, &drawn.who), ms(drawn.material_ms) }),
+        else => {},
+    }
+    const start = try print(arena, "{s} {s} {s}{f} ms of the GPU a frame", .{ try whoFirst(arena, &drawn.who), takes, about(drawn.how), ms(drawn.ms) });
+    if (drawn.triangles == 0) return print(arena, "{s}.", .{start});
+    if (drawn.see_through) return print(arena, "{s}: {f} see-through triangles of {s}, each drawn over what is behind it.", .{ start, count(drawn.triangles), drawn.mesh });
+    return print(arena, "{s}: {f} triangles of {s}.", .{ start, count(drawn.triangles), drawn.mesh });
+}
+
+pub fn drawnNext(arena: Allocator, drawn: *const report.Drawn, blamed: report.Kind, texture: ?*const report.Texture) Text {
+    const name = drawn.who.name;
+    switch (blamed) {
+        .texture => {
+            if (texture) |found| if (!found.mipmaps) return print(arena, "Set `mipmaps` to true in {s}.import.json, or make the picture smaller.", .{drawn.texture});
+            return print(arena, "Make {s} smaller, or wear a plain colour where it does not show.", .{drawn.texture});
+        },
+        .material => if (!drawn.see_through) return print(arena, "Give {s} a plainer Material: fewer textures, no `shader`, no `transmission` or `clearcoat`.", .{name}),
+        else => {},
+    }
+    if (drawn.detail_off and blamed != .material and !drawn.byPixels()) return print(arena, "Turn `detail_levels` on for the MeshRenderer of {s}, so it has fewer triangles far away.", .{name});
+    if (drawn.see_through) return print(arena, "Draw fewer of {s} over each other, or set `alpha_mode` to cutout on its Material.", .{name});
+    if (drawn.byPixels()) return print(arena, "It is the pixels {s} covers, not its triangles: let fewer lights reach it, or show less of it at once.", .{name});
+    return print(arena, "Give {s} a model with fewer triangles, or hide it far away (a Lod with `cull_distance`).", .{name});
+}
+
+/// What is drawn and is no model of the scene.
+pub fn otherDrawnWhat(arena: Allocator, drawn: *const report.Drawn) Text {
+    const start = try print(arena, "{s} {s}{f} ms of the GPU a frame", .{
+        switch (drawn.sort) {
+            .model => try print(arena, "{s} takes", .{try whoFirst(arena, &drawn.who)}),
+            .planet, .terrain => try print(arena, "The ground of {s} takes", .{drawn.who.name}),
+            .water => try print(arena, "The water of {s} takes", .{drawn.who.name}),
+            .cloth => if (drawn.who.copies > 1) try print(arena, "The {f} Cloths of {s} take", .{ count(drawn.who.copies), drawn.who.name }) else try print(arena, "The cloth of {s} takes", .{drawn.who.name}),
+            .crowd => if (drawn.who.copies > 1) try print(arena, "The {f} crowds take", .{count(drawn.who.copies)}) else try print(arena, "The crowd {s} takes", .{drawn.who.name}),
+            .scattered => try print(arena, "{c}{s} takes", .{ std.ascii.toUpper(drawn.who.name[0]), drawn.who.name[1..] }),
+        },
+        about(drawn.how),
+        ms(drawn.ms),
+    });
+    if (drawn.triangles == 0) return print(arena, "{s}.", .{start});
+    return print(arena, "{s}: {f} triangles.", .{ start, count(drawn.triangles) });
+}
+
+pub fn otherDrawnNext(arena: Allocator, drawn: *const report.Drawn) Text {
+    const name = drawn.who.name;
+    return switch (drawn.sort) {
+        .planet => print(arena, "Lower `lod_distance` or `resolution` on {s}: less of its ground is drawn in full detail.", .{name}),
+        .terrain => print(arena, "Lower `resolution` on the Terrain of {s}, or give it a plainer material.", .{name}),
+        .water => print(arena, "Lower `resolution` on the Water of {s}, or make it cover less of the picture.", .{name}),
+        .cloth => print(arena, "Lower `cols` and `rows` on the Cloth of {s}.", .{name}),
+        .crowd => if (drawn.who.copies > 1)
+            "Set `impostor_distance` on the Crowds, so that those far away are cards, or lower `capacity`."
+        else
+            print(arena, "Set `impostor_distance` on the Crowd of {s}, so that those far away are cards, or lower `capacity`.", .{name}),
+        .model, .scattered => "Have less of it grow: lower `density` or `draw_distance` in the TerrainScatter, or `density` in the `scatter` rules of the planet's graph.",
+    };
+}
+
+/// Drawing the scene beside all that is told of it.
+pub fn undrawnWhat(arena: Allocator, undrawn_ms: f64) Text {
+    return print(arena, "Drawing the scene takes about {f} ms of the GPU a frame beside everything named here: what it is was not measured.", .{ms(undrawn_ms)});
+}
+
+/// A run has drawn the moment without each of the dearest already.
+pub fn undrawnNext(of_run: bool) []const u8 {
+    if (!of_run) return "Ask for a run (`zigame perf <dir> --frames 120`, or `get_perf` with `frames`): it draws the moment without each model and says what that saves.";
+    return "Leave a part of the scene out and ask again (the sky, a light, a material's layers): what makes the picture quicker is what to have less of.";
+}
+
+pub const undrawn_row = "beside all of these";
+
+pub fn drawnNote(arena: Allocator, drawn: *const report.Drawn) Text {
+    if (drawn.sort != .model) {
+        const what = switch (drawn.sort) {
+            .planet, .terrain => "ground",
+            .water => "water",
+            .cloth => "cloth",
+            .crowd => "a crowd's units",
+            .model, .scattered => "",
+        };
+        if (what.len == 0) return print(arena, "{f} triangles", .{count(drawn.triangles)});
+        return print(arena, "{f} triangles of {s}", .{ count(drawn.triangles), what });
+    }
+    const material = if (drawn.material.len == 0) "" else try print(arena, " in {s}", .{drawn.material});
+    return print(arena, "{f} triangles of {s}{s}", .{ count(drawn.triangles), drawn.mesh, material });
+}
+
+// ---------------------------------------------------------------- room
+
+/// Of a game over its memory budget, when only the kinds are known.
+pub fn mostRoomWhat(arena: Allocator, most: perf.MemoryCategory, bytes: u64) Text {
+    return print(arena, "The most of it is {s}: {f}.", .{ switch (most) {
+        .gpu_textures => "textures on the graphics card",
+        .meshes => "models on the graphics card",
+        .ecs => "the entities and their components",
+        .lua => "what the scripts keep",
+        .audio => "sounds, unpacked",
+    }, megabytes(bytes) });
+}
+
+pub const most_room_next = "`zigame perf --memory` (`get_perf` with `memory`, the panel's Memory page) names every file and script that holds any of it.";
+
+// ----------------------------------------------------------- particles
+
+pub fn emitterWhat(arena: Allocator, emitter: *const report.Emitter) Text {
+    return print(arena, "The particles of {s} take {s}{f} ms of the GPU a frame: {f} of them, drawn over each other.", .{ emitter.who.name, about(emitter.how), ms(emitter.ms), count(emitter.alive) });
+}
+
+pub fn emitterNext(arena: Allocator, emitter: *const report.Emitter) Text {
+    return print(arena, "Lower `rate`, `max_particles` or `size_start` on the ParticleEmitter of {s}.", .{emitter.who.name});
+}
+
+// -------------------------------------------------------------- passes
+
+/// What a pass draws, for the ones a light, a model or an emitter answers for.
+pub const Work = enum { shadows, models, particles, other };
+
+pub fn workOf(pass: []const u8) Work {
+    if (std.mem.endsWith(u8, pass, "_shadow")) return .shadows;
+    if (std.mem.eql(u8, pass, "main") or std.mem.eql(u8, pass, "translucent")) return .models;
+    if (std.mem.startsWith(u8, pass, "particles")) return .particles;
+    return .other;
+}
+
+/// What a pass draws, as a part of a sentence.
+pub fn passName(arena: Allocator, pass: []const u8) Text {
+    switch (workOf(pass)) {
+        .shadows => return "the shadows",
+        .models => return if (std.mem.eql(u8, pass, "main")) "the scene" else "the see-through things",
+        .particles => return "the particles",
+        .other => {},
+    }
+    if (std.mem.eql(u8, pass, "hud")) return "the game's screens";
+    if (std.mem.eql(u8, pass, motion_pass)) return "how each pixel moves (for `taa` and `motion_blur`)";
+    for (&effects) |*effect| if (effect.owns(pass)) return print(arena, "`{s}`", .{effect.name});
+    return print(arena, "`{s}`", .{pass});
+}
+
+/// The picture of how far each pixel moved, drawn for whoever asks for it.
+const motion_pass = "velocity";
+
+/// An effect over the whole picture: the passes it draws and the setting that
+/// turns it on.
+pub const Effect = struct {
+    /// The setting, which is what the report calls it.
+    name: []const u8,
+    /// How its sentence starts.
+    title: []const u8,
+    takes: []const u8 = "takes",
+    /// Its passes start with one of these.
+    passes: []const []const u8,
+    /// A PostProcess field, against a component of its own.
+    of_post_process: bool = true,
+    /// It needs `motion_pass` drawn first.
+    needs_motion: bool = false,
+    next: []const u8,
+
+    pub fn owns(self: *const Effect, pass: []const u8) bool {
+        for (self.passes) |start| if (std.mem.startsWith(u8, pass, start)) return true;
+        return false;
+    }
+
+    /// Whether `pass`, one of the picture's, is there for this effect alone.
+    pub fn drew(self: *const Effect, pass: []const u8, passes: []const report.Pass) bool {
+        if (!std.mem.eql(u8, pass, motion_pass)) return self.owns(pass);
+        if (!self.needs_motion or !self.isIn(passes)) return false;
+        for (&effects) |*other| if (other != self and other.needs_motion and other.isIn(passes)) return false;
+        return true;
+    }
+
+    fn isIn(self: *const Effect, passes: []const report.Pass) bool {
+        for (passes) |*pass| if (self.owns(pass.name)) return true;
+        return false;
+    }
+};
+
+pub const effects = [_]Effect{
+    .{ .name = "ssr", .title = "Reflections on the screen", .takes = "take", .passes = &.{"reflection"}, .next = "Lower `ssr_distance` or `ssr_max_roughness`, or set `ssr` to 0" },
+    .{ .name = "ssao", .title = "Ambient occlusion", .passes = &.{"ssao"}, .next = "Lower `ssao_radius`, or set `ssao` to 0" },
+    .{ .name = "bloom", .title = "Bloom", .passes = &.{"bloom"}, .next = "Set `bloom` to 0" },
+    .{ .name = "depth_of_field", .title = "Depth of field", .passes = &.{"depth_of_field"}, .next = "Set `depth_of_field` to 0" },
+    .{ .name = "motion_blur", .title = "Motion blur", .passes = &.{"motion_"}, .needs_motion = true, .next = "Set `motion_blur` to 0" },
+    .{ .name = "taa", .title = "Temporal antialiasing", .passes = &.{"taa"}, .needs_motion = true, .next = "Turn `taa` off, or use `fxaa`" },
+    .{ .name = "painterly", .title = "The painted look", .passes = &.{"painterly"}, .next = "Lower `painterly`, or set it to 0" },
+    .{ .name = "edges", .title = "The edge lines", .takes = "take", .passes = &.{"edges"}, .next = "Set `edges` to 0" },
+    .{ .name = "god_rays", .title = "The god rays", .takes = "take", .passes = &.{"god_rays"}, .next = "Set `god_rays` to 0" },
+};
+
+pub fn effectWhat(arena: Allocator, effect: *const Effect, cost_ms: f64, post_process: *const report.Named) Text {
+    const where = if (post_process.name.len == 0) "" else try print(arena, " on {s}'s PostProcess", .{post_process.name});
+    return print(arena, "{s} {s} {f} ms of the GPU a frame (`{s}`{s}).", .{ effect.title, effect.takes, ms(cost_ms), effect.name, where });
+}
+
+pub fn effectNext(arena: Allocator, effect: *const Effect, post_process: *const report.Named) Text {
+    if (post_process.name.len == 0) return print(arena, "{s}.", .{effect.next});
+    return print(arena, "{s} on the PostProcess of {s}.", .{ effect.next, post_process.name });
+}
+
+/// How many times over a pass shaded the picture. Null: not counted.
+fn layersOf(pass: *const report.Pass, width: u32, height: u32) ?f64 {
+    const pixels = @as(u64, width) * height;
+    if (pixels == 0 or pass.fragments == 0) return null;
+    return @as(f64, @floatFromInt(pass.fragments)) / @as(f64, @floatFromInt(pixels));
+}
+
+pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report.Facts) Text {
+    const title: []const u8 = switch (workOf(pass.name)) {
+        .shadows => "Drawing the shadows",
+        .models => if (std.mem.eql(u8, pass.name, "main")) "Drawing the scene" else "Drawing the see-through things",
+        .particles => "Drawing the particles",
+        .other => if (std.mem.eql(u8, pass.name, "hud")) "Drawing the game's screens" else if (std.mem.eql(u8, pass.name, motion_pass)) "Finding out how each pixel moves" else try print(arena, "The pass `{s}`", .{pass.name}),
+    };
+    const layers = layersOf(pass, facts.width, facts.height) orelse return print(arena, "{s} takes {f} ms of the GPU a frame.", .{ title, ms(pass.ms) });
+    if (layers < 1.05) return print(arena, "{s} takes {f} ms of the GPU a frame.", .{ title, ms(pass.ms) });
+    return print(arena, "{s} takes {f} ms of the GPU a frame: it shades the picture {d:.1} times over.", .{ title, ms(pass.ms), layers });
+}
+
+pub fn passNext(pass: []const u8) []const u8 {
+    if (std.mem.eql(u8, pass, "hud")) return "Show fewer things on the game's screens at once.";
+    if (std.mem.eql(u8, pass, "outlines")) return "Have fewer entities with an Outline.";
+    if (std.mem.eql(u8, pass, motion_pass)) return "Both `taa` and `motion_blur` need it: it is gone when both are off.";
+    if (std.mem.eql(u8, pass, "decals")) return "Have fewer Decals, and smaller ones.";
+    if (std.mem.eql(u8, pass, "sprites")) return "Draw fewer sprites over each other.";
+    if (std.mem.startsWith(u8, pass, "crowd")) return "Lower `capacity` on the Crowds, or set `impostor_distance`.";
+    if (std.mem.startsWith(u8, pass, "probe")) return "Keep the sky still: every change of it makes the reflections again.";
+    if (std.mem.startsWith(u8, pass, "overlay")) return "Turn the debug drawing off.";
+    if (std.mem.startsWith(u8, pass, "postprocess_")) return "It goes by the size of the picture, whatever is in it: a smaller window or fewer pixels take less.";
+    return "`zigame perf` finds which lights and models are behind it.";
+}
+
+pub fn passNote(arena: Allocator, pass: *const report.Pass, width: u32, height: u32) Text {
+    const times = if (pass.count > 1) try print(arena, "{f} times", .{count(pass.count)}) else "";
+    const layers = layersOf(pass, width, height) orelse return times;
+    return print(arena, "{s}{s}{d:.1} x the picture", .{ times, if (times.len == 0) "" else ", ", layers });
+}

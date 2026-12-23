@@ -5,6 +5,7 @@
 const std = @import("std");
 const args_mod = @import("args.zig");
 const ops_mod = @import("../ops/ops.zig");
+const frame_history_ops = @import("../ops/frame_history_ops.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const harness = @import("../harness/harness.zig");
@@ -125,6 +126,7 @@ pub fn runPlay(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
         try out.print("playing {s} headless at 60 Hz ({d} entities); Ctrl+C to stop\n", .{ session.project.manifest().name, session.world.entityCount() });
     }
     try out.flush();
+    try session.keepFrames();
     const summary = standalone.runSession(session, options) catch |err| switch (err) {
         error.WindowCreate, error.DeviceCreate => {
             try out.print("zigame: no window for {s} ({s}); run it with --headless\n", .{ invocation.dir.?, @errorName(err) });
@@ -138,11 +140,18 @@ pub fn runPlay(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
         summary.steps,
         summary.frames,
     });
+    try frame_history_ops.sayStutters(session, arena, out);
     if (record_path) |path| {
         session.recorder = null;
         if (recording) |*live| {
             live.addDigest(session.frame, session.stateDigest()) catch {};
             try writeReplayFile(init, path, live, out);
+            if (frame_history_ops.besideRecording(session, arena, path) catch null) |beside| {
+                try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = beside.path, .data = beside.text });
+                const written = try std.Io.Dir.cwd().realPathFileAlloc(init.io, beside.path, arena);
+                if (std.mem.startsWith(u8, written, session.project.root)) try frame_history_ops.leaveOut(session, arena);
+                try out.print("what its frames took is in {s}\n", .{beside.path});
+            }
         }
     }
     if (timeline) |*ring| {
@@ -252,6 +261,7 @@ fn runWatch(init: std.process.Init, invocation: Invocation, session: *Session, r
     };
     try out.print("watching {s} ({d} frames) in the window; close it to stop\n", .{ replay_path, recording.lastFrame() + 1 });
     try out.flush();
+    try session.keepFrames();
     const summary = standalone.runSession(session, options) catch |err| switch (err) {
         error.WindowCreate, error.DeviceCreate => {
             try out.print("zigame: no window for {s} ({s}); `--replay` without --watch re-runs it headless\n", .{ invocation.dir.?, @errorName(err) });
@@ -267,6 +277,7 @@ fn runWatch(init: std.process.Init, invocation: Invocation, session: *Session, r
     });
     try out.print("{f}\n", .{summary.pacing});
     if (summary.quit_requested) try out.writeAll("note: the window was closed before the recording ended\n");
+    try frame_history_ops.sayStutters(session, arena, out);
     return exit_ok;
 }
 

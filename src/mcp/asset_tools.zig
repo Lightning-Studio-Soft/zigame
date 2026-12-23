@@ -69,11 +69,12 @@ pub fn importAsset(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeTextResult(out, document.written());
 }
 
-/// The `list_assets` tool: `{"total", "by_kind", "unused", "uncredited",
-/// "assets": [{path, kind, used_by}], "more", "next"}`. A lean answer
-/// (`answer_budget`): the rows stop at the budget; `filter` (part of a path,
-/// any case), `kind` and `offset` read the rest, and `detail` answers every
-/// row with its size, import settings and credits.
+/// The `list_assets` tool: `{"total", "by_kind", "unused", "may_be_used",
+/// "uncredited", "assets": [{path, kind, used_by, may_be_used}], "more",
+/// "next"}`. A lean answer (`answer_budget`): the rows stop at the budget;
+/// `filter` (part of a path, any case), `kind` and `offset` read the rest, and
+/// `detail` answers every row with its size, where it is named, its import
+/// settings and credits.
 pub fn listAssets(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const filter = (try args.optionalString("filter")) orelse "";
     const kind: ?api.AssetKind = if (try args.optionalString("kind")) |text|
@@ -87,11 +88,13 @@ pub fn listAssets(ctx: Context, args: Args, out: *Stringify) CallError!void {
 
     var by_kind = std.enums.EnumArray(api.AssetKind, usize).initFill(0);
     var unused: usize = 0;
+    var may_be_used: usize = 0;
     var uncredited: usize = 0;
     var matched: std.ArrayList(api.AssetSummary) = .empty;
     for (list) |summary| {
         by_kind.getPtr(summary.kind).* += 1;
         if (summary.used_by == 0) unused += 1;
+        if (summary.may_be_used) may_be_used += 1;
         if (summary.license.len == 0 and !summary.made) uncredited += 1;
         if (kind) |wanted| if (summary.kind != wanted) continue;
         if (!answer_budget.matches(summary.path, filter)) continue;
@@ -106,6 +109,10 @@ pub fn listAssets(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeKindCounts(&json, by_kind);
     try json.objectField("unused");
     try json.write(unused);
+    if (may_be_used > 0) {
+        try json.objectField("may_be_used");
+        try json.write(may_be_used);
+    }
     try json.objectField("uncredited");
     try json.write(uncredited);
     if (filter.len > 0 or kind != null) {
@@ -133,7 +140,15 @@ pub fn listAssets(ctx: Context, args: Args, out: *Stringify) CallError!void {
         }
         try json.objectField("used_by");
         try json.write(summary.used_by);
+        if (summary.may_be_used) {
+            try json.objectField("may_be_used");
+            try json.write(true);
+        }
         if (detail) {
+            if (summary.used_in.len > 0) {
+                try json.objectField("used_in");
+                try json.write(summary.used_in);
+            }
             if (summary.has_settings) {
                 try json.objectField("import_settings");
                 try json.write(true);

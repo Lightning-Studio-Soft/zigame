@@ -167,3 +167,78 @@ test "on the real clock a spinning script still out-costs an idle one by far" {
     const idle_ns = (harness.runtime.find(idle) orelse return error.NoInstance).frame_ns;
     try expect(slowest.ns > idle_ns);
 }
+
+test "a script file's cost is all its entities' together, and names the one that took longest" {
+    var harness: Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    var lua_clock = LuaClock{ .runtime = harness.runtime };
+    harness.runtime.clock = lua_clock.clock();
+    try harness.write("scripts/idle.lua", idle_source);
+    // Each does the work its entity's place asks for: the second three times the first's.
+    try harness.write("scripts/busy.lua",
+        \\function on_update(self, dt)
+        \\  local x = self:position()
+        \\  local total = 0
+        \\  for i = 1, 100000 * x do total = total + i end
+        \\end
+    );
+    _ = try harness.spawnScript("Idle", "scripts/idle.lua");
+    const small = try harness.spawnScript("Small", "scripts/busy.lua");
+    try harness.world.setComponent(small, support.Transform, support.Transform.ident.translate(.{ 1, 0, 0, 0 }));
+    const big = try harness.spawnScript("Big", "scripts/busy.lua");
+    try harness.world.setComponent(big, support.Transform, support.Transform.ident.translate(.{ 3, 0, 0, 0 }));
+    for (0..4) |_| harness.runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+
+    const costs = &harness.runtime.costs;
+    try expectEqual(@as(u64, 4), costs.frames);
+    const busy = for (costs.files.items) |*file| {
+        if (std.mem.eql(u8, file.path, "scripts/busy.lua")) break file;
+    } else return error.NotCounted;
+    try expectEqual(@as(u32, 2), busy.entities);
+    try expectEqual(@as(?support.Entity, big), busy.dearest);
+    const both = (harness.runtime.find(small) orelse return error.NoInstance).frame_ns + (harness.runtime.find(big) orelse return error.NoInstance).frame_ns;
+    try expectEqual(both, busy.frame_ns);
+    // Four loops' worth a frame.
+    try std.testing.expectApproxEqRel(@as(f64, @floatFromInt(both)) / std.time.ns_per_ms, costs.recent().ms(busy), 0.05);
+
+    // A file nobody runs any more costs nothing now, and keeps its place.
+    harness.world.destroyEntity(small);
+    harness.world.destroyEntity(big);
+    harness.runtime.update(1.0 / 60.0);
+    try expectEqual(@as(u64, 0), busy.frame_ns);
+    costs.reset();
+    try expectEqual(@as(f64, 0), costs.recent().ms(busy));
+}
+
+test "a script that takes many seconds a frame has all of them" {
+    var costs = @import("costs.zig").Costs{};
+    defer costs.deinit(std.testing.allocator);
+    const maze = costs.placeOf(std.testing.allocator, "scripts/maze.lua").?;
+    for (0..3) |_| {
+        costs.beginFrame();
+        costs.add(maze, 1, 20 * std.time.ns_per_s);
+        costs.endFrame();
+    }
+    try std.testing.expectApproxEqAbs(@as(f64, 20_000), costs.recent().ms(&costs.files.items[maze]), 1e-6);
+}
+
+test "what a script takes is not what the first frame or a single long one took" {
+    var costs = @import("costs.zig").Costs{};
+    defer costs.deinit(std.testing.allocator);
+    const door = costs.placeOf(std.testing.allocator, "scripts/door.lua").?;
+    const lamp = costs.placeOf(std.testing.allocator, "scripts/lamp.lua").?;
+    const ms = std.time.ns_per_ms;
+    for (0..100) |frame| {
+        costs.beginFrame();
+        // The level is made in the first frame, and a door opens in the 90th.
+        costs.add(door, 1, if (frame == 0 or frame == 90) 400 * ms else ms);
+        if (frame % 2 == 0) costs.add(lamp, 2, 2 * ms);
+        costs.endFrame();
+        if (frame == 4) try std.testing.expectApproxEqAbs(@as(f64, 1), costs.recent().ms(&costs.files.items[door]), 1e-9);
+    }
+    try std.testing.expectApproxEqAbs(@as(f64, 1), costs.recent().ms(&costs.files.items[door]), 1e-9);
+    // Run in every second frame, it takes half of that.
+    try std.testing.expectApproxEqAbs(@as(f64, 1), costs.recent().ms(&costs.files.items[lamp]), 0.05);
+}

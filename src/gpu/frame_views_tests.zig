@@ -1,0 +1,583 @@
+//! **The views of what a picture costs, on a real device** (docs/RENDERING.md
+//! → "Views of what a picture costs"): each view's numbers against a scene
+//! made to have them, every kind of draw there is in each of them, and nothing
+//! left of a view once it is off.
+const std = @import("std");
+const crowd = @import("../crowd/crowd.zig");
+const components = @import("../components/mod.zig");
+const dense_models = @import("../harness/dense_models.zig");
+const math = @import("../math/vec.zig");
+const particles = @import("../particles/particles.zig");
+const png = @import("../image/png.zig");
+const views = @import("../debug_draw/views.zig");
+const Entity = @import("../ecs/world.zig").Entity;
+const Transform = @import("../math/transform.zig").Transform;
+const World = @import("../ecs/world.zig").World;
+const headless = @import("headless.zig");
+const frame_views = @import("frame_views.zig");
+const Shot = @import("frame_view_reading.zig").Shot;
+const world_renderer = @import("world_renderer.zig");
+
+const allocator = std.testing.allocator;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const View = views.View;
+
+const size: u32 = 64;
+const clock = 0.4;
+
+/// What one view of a world showed: its numbers, their colours and the count.
+const Taken = struct {
+    seen: views.Seen,
+    numbers: []u8,
+    pixels: []u8,
+
+    fn deinit(self: Taken) void {
+        allocator.free(self.numbers);
+        allocator.free(self.pixels);
+    }
+
+    fn at(self: Taken, across: usize, down: usize) [4]f16 {
+        return std.mem.bytesAsSlice([4]f16, self.numbers)[down * size + across];
+    }
+
+    fn middle(self: Taken) f16 {
+        return self.at(size / 2, size / 2)[0];
+    }
+
+    fn colour(self: Taken, across: usize, down: usize) [3]u8 {
+        return self.pixels[(down * size + across) * 4 ..][0..3].*;
+    }
+};
+
+/// A renderer, and a project folder for what it loads.
+const Rig = struct {
+    tmp: std.testing.TmpDir,
+    device: *headless.HeadlessDevice,
+    renderer: world_renderer.WorldRenderer,
+    target: world_renderer.ColorTarget,
+
+    fn init() !Rig {
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        try tmp.dir.createDirPath(std.testing.io, "assets");
+        const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+        defer allocator.free(root);
+        const device = try headless.sharedDevice();
+        var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+        errdefer renderer.deinit();
+        renderer.setAssetRoot(root);
+        renderer.readback = true;
+        return .{ .tmp = tmp, .device = device, .renderer = renderer, .target = try .create(device.device, size, size) };
+    }
+
+    fn deinit(self: *Rig) void {
+        self.target.deinit();
+        self.renderer.deinit();
+        self.tmp.cleanup();
+    }
+
+    fn write(self: *Rig, name: []const u8, bytes: []const u8) !void {
+        var buffer: [128]u8 = undefined;
+        try self.tmp.dir.writeFile(std.testing.io, .{ .sub_path = try std.fmt.bufPrint(&buffer, "assets/{s}", .{name}), .data = bytes });
+    }
+
+    /// The game's own picture.
+    fn picture(self: *Rig, world: *const World, from: world_renderer.EntityCamera) ![]u8 {
+        try self.renderer.render(world, from.camera(), &self.target, clock);
+        return self.pixels();
+    }
+
+    fn pixels(self: *Rig) ![]u8 {
+        return headless.readback(allocator, self.device.instance, self.device.device, self.device.queue, &self.target);
+    }
+
+    fn take(self: *Rig, world: *const World, from: world_renderer.EntityCamera, view: View) !Taken {
+        var shot: Shot = .begin(&self.renderer, view);
+        defer shot.end();
+        try self.renderer.render(world, from.camera(), &self.target, clock);
+        const seen = try shot.read(allocator, self.device.instance, world, from.camera(), &self.target, clock, .{});
+        const numbers = try headless.readbackTexture(allocator, self.device.instance, self.device.device, self.device.queue, self.renderer.views.numbers().?, size, size, frame_views.numbers_pixel_bytes);
+        errdefer allocator.free(numbers);
+        return .{ .seen = seen, .numbers = numbers, .pixels = try self.pixels() };
+    }
+};
+
+/// Eleven metres across, ten metres before the origin, looking at it.
+const camera: world_renderer.EntityCamera = .{ .pos = .{ 0, 0, 10, 0 }, .forward = .{ 0, 0, -1, 0 }, .up = .{ 0, 1, 0, 0 }, .fov_y = 1, .near = 0.1, .far = 100 };
+
+/// As near as what it looks at fills most of the picture.
+const near_camera: world_renderer.EntityCamera = .{ .pos = .{ 0, 0, 4, 0 }, .forward = .{ 0, 0, -1, 0 }, .up = .{ 0, 1, 0, 0 }, .fov_y = 1, .near = 0.1, .far = 100 };
+
+/// Two metres across, seen flat: 32 pixels a metre.
+const flat_camera: world_renderer.EntityCamera = .{ .pos = .{ 0, 0, 10, 0 }, .forward = .{ 0, 0, -1, 0 }, .up = .{ 0, 1, 0, 0 }, .fov_y = 0, .near = 0.1, .far = 100, .mode = .orthographic, .ortho_size = 1 };
+
+fn addMesh(world: *World, mesh: []const u8, transform: Transform) !Entity {
+    const entity = try world.createEntity();
+    try world.setComponent(entity, Transform, transform);
+    var renderer: components.MeshRenderer = .{};
+    renderer.setMesh(mesh);
+    try world.setComponent(entity, components.MeshRenderer, renderer);
+    return entity;
+}
+
+/// A wall over the whole picture, its face at `depth`.
+fn addWall(world: *World, depth: f32, material: components.MaterialComponent) !Entity {
+    const wall = try addMesh(world, "cube", .{ .position = math.vec3(0, 0, depth - 0.05), .scale = math.vec3(60, 60, 0.1) });
+    try world.setComponent(wall, components.MaterialComponent, material);
+    return wall;
+}
+
+fn addSun(world: *World) !Entity {
+    const sun = try world.createEntity();
+    try world.setComponent(sun, Transform, Transform.ident.withRotation(math.vec3_right, math.toRadians(-50)));
+    try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2 });
+    return sun;
+}
+
+fn addLight(world: *World, place: math.Vec, light: components.LightComponent) !Entity {
+    const entity = try world.createEntity();
+    try world.setComponent(entity, Transform, Transform.ident.translate(place));
+    try world.setComponent(entity, components.LightComponent, light);
+    return entity;
+}
+
+test "frame views: overdraw is one for every layer over a pixel, and what a wall hides is not among them" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    for (0..5) |layers| {
+        var world: World = .init(allocator);
+        defer world.deinit();
+        _ = try addWall(&world, -5, .{});
+        for (0..layers) |layer| _ = try addWall(&world, @floatFromInt(layer), .{ .alpha = 0.5 });
+        // Behind the wall.
+        _ = try addWall(&world, -9, .{ .alpha = 0.5 });
+        const taken = try rig.take(&world, camera, .overdraw);
+        defer taken.deinit();
+        errdefer std.debug.print("{d} layers: {any}\n", .{ layers, taken.seen });
+        const expected: f64 = @floatFromInt(layers + 1);
+        try expectEqual(expected, taken.seen.mean());
+        try expectEqual(@as(u64, size * size), taken.seen.pixels[View.overdraw.stepOf(@floatCast(expected))]);
+        try expectEqual(@as(u64, 0), taken.seen.empty);
+        try expectEqual(View.overdraw.steps()[View.overdraw.stepOf(@floatCast(expected))].color, taken.colour(3, 60));
+    }
+}
+
+test "frame views: lights counts those that reach a place, whatever else is lit" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    var world: World = .init(allocator);
+    defer world.deinit();
+    const wall = try addWall(&world, -5, .{});
+    // A scene without a light has the renderer's own.
+    const alone = try rig.take(&world, camera, .lights);
+    defer alone.deinit();
+    try expectEqual(@as(f64, 1), alone.seen.mean());
+
+    _ = try addSun(&world);
+    // Three that reach all of the wall.
+    for (0..3) |index| _ = try addLight(&world, math.vec3(@floatFromInt(index), 0, 0), .{ .kind = .point, .range = 90, .cast_shadows = false });
+    // One a metre before its middle, that reaches two.
+    _ = try addLight(&world, math.vec3(0, 0, -4), .{ .kind = .point, .range = 2, .cast_shadows = false });
+    // One that shines on its upper half alone, one that shines away from it,
+    // and one that gives nothing.
+    const up = try addLight(&world, math.vec3(0, 30, -4), .{ .kind = .spot, .range = 90, .inner_cone = 40, .outer_cone = 44, .cast_shadows = false });
+    world.getComponentMut(up, Transform).?.* = Transform.ident.translate(math.vec3(0, 30, -4)).withRotation(math.vec3_right, math.toRadians(90));
+    const away = try addLight(&world, math.vec3(0, 0, 0), .{ .kind = .spot, .range = 90, .cast_shadows = false });
+    world.getComponentMut(away, Transform).?.* = Transform.ident.withRotation(math.vec3_up, math.toRadians(180));
+    _ = try addLight(&world, math.vec3(0, 0, 0), .{ .kind = .point, .range = 90, .intensity = 0, .cast_shadows = false });
+
+    const taken = try rig.take(&world, camera, .lights);
+    defer taken.deinit();
+    errdefer std.debug.print("middle {d}, corner {d}\n", .{ taken.middle(), taken.at(1, size - 2)[0] });
+    try expectEqual(@as(f16, 5), taken.middle());
+    try expectEqual(@as(f16, 4), taken.at(1, size - 2)[0]);
+
+    // What is unlit has its colour whatever shines on it.
+    try world.setComponent(wall, components.MaterialComponent, .{ .unlit = true });
+    const unlit = try rig.take(&world, camera, .lights);
+    defer unlit.deinit();
+    try expectEqual(@as(f64, 0), unlit.seen.mean());
+    try expectEqual(@as(u64, 0), unlit.seen.empty);
+}
+
+/// A model of tens of thousands of triangles.
+fn statue() ![]u8 {
+    for (dense_models.models) |entry| {
+        if (entry.family == .statue) return dense_models.glb(allocator, entry, 16);
+    }
+    unreachable;
+}
+
+fn standing(distance: f32) world_renderer.EntityCamera {
+    return .{ .pos = .{ 0, 1.2, distance, 0 }, .forward = .{ 0, 0, -1, 0 }, .up = .{ 0, 1, 0, 0 }, .fov_y = 0.5, .near = 0.1, .far = 2000 };
+}
+
+/// The one level everything in the picture is at: a picture that is read back
+/// has no fade from one to the next.
+fn levelIn(taken: Taken) !views.Detail {
+    var only: ?views.Detail = null;
+    for (std.enums.values(views.Detail)) |level| {
+        if (taken.seen.pixels[@backingInt(level)] == 0) continue;
+        errdefer std.debug.print("levels: {any}\n", .{taken.seen.pixels});
+        if (only != null) return error.SeveralLevels;
+        only = level;
+    }
+    return only orelse error.NothingDrawn;
+}
+
+test "frame views: detail tells a model's levels by how far it is, and a dense one that has none" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    const bytes = try statue();
+    defer allocator.free(bytes);
+    try rig.write("statue.glb", bytes);
+    try rig.write("whole.glb", bytes);
+    try rig.write("whole.glb.import.json", "{\"detail_levels\": false}");
+
+    var world: World = .init(allocator);
+    defer world.deinit();
+    const model = try addMesh(&world, "assets/statue.glb", .ident);
+    {
+        const near = try rig.take(&world, standing(3), .detail);
+        defer near.deinit();
+        try expectEqual(views.Detail.finest, try levelIn(near));
+        const far = try rig.take(&world, standing(60), .detail);
+        defer far.deinit();
+        const level = try levelIn(far);
+        try expect(level == .second or level == .third or level == .further);
+    }
+    // The renderer draws pictures to keep, every triangle of them, as before.
+    try expect(!rig.renderer.detail.on);
+    const kept = try rig.picture(&world, standing(60));
+    defer allocator.free(kept);
+    const whole_triangles = rig.renderer.frameStats().triangles;
+    try expect(whole_triangles >= views.Detail.dense_triangles);
+
+    world.getComponentMut(model, components.MeshRenderer).?.setMesh("assets/whole.glb");
+    const none = try rig.take(&world, standing(60), .detail);
+    defer none.deinit();
+    try expectEqual(views.Detail.none_and_dense, try levelIn(none));
+    // A cube needs none.
+    world.getComponentMut(model, components.MeshRenderer).?.setMesh("cube");
+    const cube = try rig.take(&world, standing(3), .detail);
+    defer cube.deinit();
+    try expectEqual(views.Detail.none, try levelIn(cube));
+
+    // A hand-made level is a level too.
+    world.getComponentMut(model, components.MeshRenderer).?.setMesh("assets/whole.glb");
+    var lod: components.Lod = .{ .distance1 = 10, .distance2 = 1000 };
+    lod.setMesh1("assets/statue.glb");
+    try world.setComponent(model, components.Lod, lod);
+    const by_hand = try rig.take(&world, standing(60), .detail);
+    defer by_hand.deinit();
+    try expectEqual(views.Detail.second, try levelIn(by_hand));
+}
+
+test "frame views: shadows is a mesh's triangles, times its copies, times the pictures they are drawn into" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    var world: World = .init(allocator);
+    defer world.deinit();
+    const wall = try addWall(&world, 0, .{});
+    // A cube has 12 triangles, and a lamp draws six pictures.
+    const lamp = try addLight(&world, math.vec3(0, 0, 4), .{ .kind = .point, .range = 30, .cast_shadows = true });
+    const lit = try rig.take(&world, camera, .shadows);
+    defer lit.deinit();
+    try std.testing.expectApproxEqRel(@as(f16, 12.0 * 6 / 1000.0), lit.middle(), 0.002);
+
+    // Seven more copies of the same mesh, wherever they are.
+    for (0..7) |index| _ = try addMesh(&world, "cube", Transform.ident.translate(math.vec3(@as(f32, @floatFromInt(index)) - 3, 3, -3)));
+    const many = try rig.take(&world, camera, .shadows);
+    defer many.deinit();
+    try std.testing.expectApproxEqRel(@as(f16, 8 * 12.0 * 6 / 1000.0), many.middle(), 0.002);
+
+    // The one that casts none adds none, and says so; the others go on.
+    world.getComponentMut(wall, components.MeshRenderer).?.cast_shadows = false;
+    const off = try rig.take(&world, camera, .shadows);
+    defer off.deinit();
+    try expectEqual(@as(f16, 0), off.middle());
+    // Nor does any without a light that casts one.
+    world.getComponentMut(wall, components.MeshRenderer).?.cast_shadows = true;
+    world.getComponentMut(lamp, components.LightComponent).?.cast_shadows = false;
+    const dark = try rig.take(&world, camera, .shadows);
+    defer dark.deinit();
+    try expectEqual(@as(f64, 0), dark.seen.mean());
+}
+
+fn plainPicture(side: u32) ![]u8 {
+    const bytes = try allocator.alloc(u8, @as(usize, side) * side * 4);
+    defer allocator.free(bytes);
+    @memset(bytes, 200);
+    return png.encodeRgba(allocator, side, side, bytes);
+}
+
+test "frame views: textures is how many texels lie under a pixel, along one side" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    for ([_]struct { u32, []const u8 }{ .{ 512, "large.png" }, .{ 64, "fit.png" }, .{ 16, "small.png" } }) |file| {
+        const bytes = try plainPicture(file[0]);
+        defer allocator.free(bytes);
+        try rig.write(file[1], bytes);
+    }
+    // Two metres of wall in 64 pixels, wearing each picture once.
+    const cases = [_]struct { path: []const u8, repeat: f32 = 1, texels: f16 }{
+        .{ .path = "assets/large.png", .texels = 8 },
+        .{ .path = "assets/fit.png", .texels = 1 },
+        .{ .path = "assets/fit.png", .repeat = 4, .texels = 4 },
+        .{ .path = "assets/small.png", .texels = 0.25 },
+        .{ .path = "", .texels = 0 },
+    };
+    for (cases) |case| {
+        var world: World = .init(allocator);
+        defer world.deinit();
+        const wall = try addMesh(&world, "cube", .{ .position = math.vec3(0, 0, 0), .scale = math.vec3(2, 2, 0.1) });
+        var material: components.MaterialComponent = .{ .uv_scale = .{ case.repeat, case.repeat, 0, 0 } };
+        material.setBaseColorTexture(case.path);
+        try world.setComponent(wall, components.MaterialComponent, material);
+        const taken = try rig.take(&world, flat_camera, .textures);
+        defer taken.deinit();
+        errdefer std.debug.print("\"{s}\" x {d}: {d}\n", .{ case.path, case.repeat, taken.middle() });
+        try std.testing.expectApproxEqAbs(case.texels, taken.middle(), 0.01 * case.texels);
+
+        // A sprite of the same size says the same.
+        const sprite = try world.createEntity();
+        try world.setComponent(sprite, Transform, Transform.ident.translate(math.vec3(0, 0, 2)));
+        var look: components.Sprite = .{ .size = .{ 2, 2, 0, 0 } };
+        look.setTexture(case.path);
+        try world.setComponent(sprite, components.Sprite, look);
+        const flat = try rig.take(&world, flat_camera, .textures);
+        defer flat.deinit();
+        errdefer std.debug.print("sprite \"{s}\": {d}\n", .{ case.path, flat.middle() });
+        try std.testing.expectApproxEqAbs(case.texels / @as(f16, @floatCast(case.repeat)), flat.middle(), 0.01 * case.texels);
+    }
+}
+
+/// Pixels of `taken` in the boxes' colour.
+fn boxPixels(taken: Taken) usize {
+    var count: usize = 0;
+    for (0..size) |down| {
+        for (0..size) |across| count += @intFromBool(std.mem.eql(u8, &taken.colour(across, down), &views.hidden_box_color));
+    }
+    return count;
+}
+
+test "frame views: hidden draws the box of what stands behind an Occluder, where it stands" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    var world: World = .init(allocator);
+    defer world.deinit();
+    const wall = try addMesh(&world, "cube", .{ .position = math.vec3(0, 0, 0), .scale = math.vec3(6, 6, 0.2) });
+    // One behind its left half, and one that can be seen.
+    _ = try addMesh(&world, "sphere", Transform.ident.translate(math.vec3(-1.5, 0, -2)));
+    _ = try addMesh(&world, "sphere", Transform.ident.translate(math.vec3(3, 0, 3)));
+
+    const open = try rig.take(&world, camera, .hidden);
+    defer open.deinit();
+    try expect(!open.seen.can_hide);
+    try expectEqual(@as(u32, 0), open.seen.hidden);
+    try expectEqual(@as(usize, 0), boxPixels(open));
+
+    try world.setComponent(wall, components.Occluder, .{});
+    const taken = try rig.take(&world, camera, .hidden);
+    defer taken.deinit();
+    try expect(taken.seen.can_hide);
+    try expectEqual(@as(u32, 1), taken.seen.hidden);
+    try expect(boxPixels(taken) > 12);
+    // The box is a metre across, 12 m away: about six pixels, left of the middle.
+    for (0..size) |down| {
+        for (0..size) |across| {
+            if (!std.mem.eql(u8, &taken.colour(across, down), &views.hidden_box_color)) continue;
+            errdefer std.debug.print("a box's pixel at {d}, {d}\n", .{ across, down });
+            try expect(across >= 17 and across <= 28 and down >= 27 and down <= 36);
+        }
+    }
+    // Nothing of it is kept for the next picture.
+    world.removeComponent(wall, components.Occluder);
+    const after = try rig.take(&world, camera, .hidden);
+    defer after.deinit();
+    try expectEqual(@as(usize, 0), boxPixels(after));
+}
+
+test "frame views: with none asked for, the picture is the one it was and nothing is kept" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    var world: World = .init(allocator);
+    defer world.deinit();
+    _ = try addSun(&world);
+    _ = try addWall(&world, -5, .{});
+    _ = try addMesh(&world, "sphere", .ident);
+    const before = try rig.picture(&world, camera);
+    defer allocator.free(before);
+    try expect(rig.renderer.views.made == null);
+    for (View.all) |view| {
+        const taken = try rig.take(&world, camera, view);
+        defer taken.deinit();
+        try expect(!std.mem.eql(u8, before, taken.pixels));
+        try expectEqual(View.none, rig.renderer.views.shown);
+        const after = try rig.picture(&world, camera);
+        defer allocator.free(after);
+        try std.testing.expectEqualSlices(u8, before, after);
+        try expect(rig.renderer.views.made == null);
+    }
+}
+
+/// One thing before the camera, drawn in the way its name says.
+const Kind = enum {
+    mesh,
+    cutout,
+    see_through,
+    skinned,
+    sprite,
+    particles,
+    ribbon,
+    gpu_particles,
+    mesh_particles,
+    crowd,
+    crowd_followers,
+    crowd_animated,
+    crowd_mid,
+    crowd_cards,
+
+    /// Whether only `overdraw` has it.
+    fn onlyCounted(self: Kind) bool {
+        return switch (self) {
+            .particles, .ribbon, .gpu_particles => true,
+            else => false,
+        };
+    }
+
+    fn isCrowd(self: Kind) bool {
+        return switch (self) {
+            .crowd, .crowd_followers, .crowd_animated, .crowd_mid, .crowd_cards => true,
+            else => false,
+        };
+    }
+};
+
+fn addKind(world: *World, crowds: *crowd.Crowds, kind: Kind) !void {
+    const middle: Transform = .ident;
+    switch (kind) {
+        .mesh => _ = try addMesh(world, "sphere", middle),
+        .cutout => {
+            const leaf = try addMesh(world, "sphere", middle);
+            var material: components.MaterialComponent = .{ .alpha_mode = .cutout };
+            material.setBaseColorTexture("assets/holes.png");
+            try world.setComponent(leaf, components.MaterialComponent, material);
+        },
+        .see_through => {
+            const glass = try addMesh(world, "sphere", middle);
+            try world.setComponent(glass, components.MaterialComponent, .{ .alpha = 0.6 });
+        },
+        .skinned => {
+            const fox = try addMesh(world, "assets/fox.glb", .{ .position = math.vec3(0, -1, 0), .scale = math.vec3(0.03, 0.03, 0.03) });
+            var animator: components.Animator = .{ .playing = false, .time = 0.3 };
+            animator.setClip("Walk");
+            try world.setComponent(fox, components.Animator, animator);
+        },
+        .sprite => {
+            const sprite = try world.createEntity();
+            try world.setComponent(sprite, Transform, middle);
+            try world.setComponent(sprite, components.Sprite, .{ .size = .{ 2, 2, 0, 0 } });
+        },
+        .particles, .ribbon, .gpu_particles, .mesh_particles => {
+            const fountain = try world.createEntity();
+            try world.setComponent(fountain, Transform, middle);
+            var emitter: components.ParticleEmitter = .{ .burst = 40, .rate = 60, .seed = 4, .gravity = .{ 0, 0, 0, 0 }, .speed = 1, .lifetime = 5, .size_start = 0.5, .size_end = 0.5 };
+            switch (kind) {
+                .ribbon => emitter.render = .ribbon,
+                .mesh_particles => {
+                    emitter.render = .mesh;
+                    emitter.setMesh("cube");
+                },
+                .gpu_particles => emitter.simulation = .gpu,
+                else => {},
+            }
+            try world.setComponent(fountain, components.ParticleEmitter, emitter);
+            for (0..20) |_| particles.tick(world, 1.0 / 60.0);
+        },
+        .crowd, .crowd_followers, .crowd_animated, .crowd_mid, .crowd_cards => {
+            const swarm = try world.createEntity();
+            try world.setComponent(swarm, Transform, .{ .position = math.vec3(0, -1, 0) });
+            var settings: components.Crowd = .{ .capacity = 64, .spawn_at_start = 12, .spawn_radius = 2, .region_size = 20, .radius = 0.4, .unit_height = 2 };
+            switch (kind) {
+                .crowd_followers => settings.followers = 2,
+                .crowd_cards => settings.impostor_distance = 1,
+                .crowd_animated, .crowd_mid => {
+                    settings.setModel("assets/swarmling.glb");
+                    settings.setWalkClip("walk");
+                    settings.setIdleClip("idle");
+                    if (kind == .crowd_mid) {
+                        settings.setLodModel("assets/swarmling_lod.glb");
+                        settings.lod_distance = 1;
+                    }
+                },
+                else => {},
+            }
+            try world.setComponent(swarm, components.Crowd, settings);
+            try crowds.sync(world);
+        },
+    }
+}
+
+test "frame views: every kind of draw there is stands in every view, on the pixels the game draws it on" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    try rig.write("fox.glb", @embedFile("../assets/fixtures/Fox.glb"));
+    try rig.write("swarmling.glb", @embedFile("../templates/swarmfall/assets/creatures/swarmling.glb"));
+    try rig.write("swarmling_lod.glb", @embedFile("../templates/swarmfall/assets/creatures/swarmling_lod.glb"));
+    {
+        // Every other column of it is not there.
+        var bytes: [16 * 16 * 4]u8 = undefined;
+        for (0..16 * 16) |index| bytes[index * 4 ..][0..4].* = .{ 200, 200, 200, if (index % 4 < 2) 255 else 0 };
+        const encoded = try png.encodeRgba(allocator, 16, 16, &bytes);
+        defer allocator.free(encoded);
+        try rig.write("holes.png", encoded);
+    }
+    var nothing: World = .init(allocator);
+    defer nothing.deinit();
+    _ = try addSun(&nothing);
+    const bare = try rig.picture(&nothing, near_camera);
+    defer allocator.free(bare);
+
+    for (std.enums.values(Kind)) |kind| {
+        errdefer std.debug.print("a {s}\n", .{@tagName(kind)});
+        var world: World = .init(allocator);
+        defer world.deinit();
+        var crowds: crowd.Crowds = .init(allocator, std.testing.io);
+        defer crowds.deinit();
+        crowds.threads = 1;
+        _ = try addSun(&world);
+        try addKind(&world, &crowds, kind);
+        const picture = try rig.picture(&world, near_camera);
+        defer allocator.free(picture);
+
+        for (View.all) |view| {
+            const taken = try rig.take(&world, near_camera, view);
+            defer taken.deinit();
+            const there = view == .overdraw or (!kind.onlyCounted() and (kind != .sprite or view == .textures));
+            var drawn: usize = 0;
+            var missing: usize = 0;
+            var extra: usize = 0;
+            for (0..size * size) |index| {
+                const in_picture = !std.mem.eql(u8, bare[index * 4 ..][0..3], picture[index * 4 ..][0..3]);
+                const in_view = std.mem.bytesAsSlice([4]f16, taken.numbers)[index][3] > 0;
+                drawn += @intFromBool(in_view);
+                missing += @intFromBool(in_picture and !in_view);
+                extra += @intFromBool(in_view and !in_picture);
+            }
+            errdefer std.debug.print("the {s} view: {d} pixels, {d} missing, {d} that the game does not show\n", .{ @tagName(view), drawn, missing, extra });
+            if (!there) {
+                try expectEqual(@as(usize, 0), drawn);
+                continue;
+            }
+            try expect(drawn > 20);
+            try expect(missing <= drawn / 50);
+            // A particle's rim is too faint to be seen, and is drawn all the
+            // same; the holes of a cut-out and of a card are shaded, and are
+            // not there.
+            if (view == .overdraw and (kind.onlyCounted() or kind == .cutout or kind == .crowd_cards)) continue;
+            try expect(extra <= drawn / 50);
+        }
+    }
+}

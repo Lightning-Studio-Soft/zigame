@@ -9,5 +9,6 @@
 //! off every repository, and used at release time by `zigame update sign
 //! <downloads-dir> <version> <file>` (a signed list is good for 180 days:
 //! sign the release again before then). Changing this value orphans every
-//! copy built with the old one: they can no longer update themselves.
+//! copy built with the old one, unless the first release that has the new one
+//! is signed with the old key (docs/PACKAGING.md → "Signing a release's list").
 pub const public_key: []const u8 = "iAQJW6M3VO3ieyxW8ZbpkNIn/V7Tww+l4NLgHfjRa/o=";

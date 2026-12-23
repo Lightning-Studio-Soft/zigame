@@ -127,7 +127,7 @@ pub const Store = struct {
     stand_ins: []const pins_mod.StandIn = &pins_mod.stand_ins,
     /// The platform engines are kept for; null on one nothing is released for.
     target: ?runtimes.Target = runtimes.Target.host(),
-    /// Tests: what this PC's CPU has (`StandIn.needs`); null asks the PC.
+    /// Tests: what this computer's CPU has (`StandIn.needs`); null asks it.
     cpu: ?[]const u8 = null,
 
     /// Every release known here, oldest first: the pins, then what the list
@@ -219,7 +219,7 @@ pub const Store = struct {
         const found = try self.search(arena, project_root, version, known);
         if (found == .ready) return found;
         const stand_in = self.standInFor(version) orelse return found;
-        if (!hasAll(self.cpu orelse try cpuOf(arena, self.io), stand_in.needs)) return found;
+        if (!hasAll(self.cpu orelse try cpuOf(arena, self.io, stand_in.needs), stand_in.needs)) return found;
         const all = try self.releases(arena);
         const own = try self.search(arena, project_root, version, all[indexOf(all, version) orelse return found]);
         return if (own == .ready) own else found;
@@ -628,14 +628,32 @@ fn keptOlderFirst(_: void, left: Kept, right: Kept) bool {
     return order == .lt or (order == .eq and left.where == .person and right.where == .project);
 }
 
-/// What this PC's CPU has, by the names Linux gives it; "" on another system.
-fn cpuOf(arena: Allocator, io: std.Io) Allocator.Error![]const u8 {
-    if (comptime builtin.os.tag != .linux) return "";
-    const file = Dir.openFileAbsolute(io, "/proc/cpuinfo", .{}) catch return "";
-    defer file.close(io);
-    // The first CPU's lines come first.
-    const head = try arena.alloc(u8, 16 * 1024);
-    return cpuFlags(head[0 .. file.readPositionalAll(io, head, 0) catch return ""]);
+/// What this computer's CPU has, by the names its system gives it, a space
+/// between them. Linux lists them all; macOS answers for one name at a time,
+/// so there it is those of `asked` that it has. "" on another system.
+pub fn cpuOf(arena: Allocator, io: std.Io, asked: []const []const u8) Allocator.Error![]const u8 {
+    switch (comptime builtin.os.tag) {
+        .linux => {
+            const file = Dir.openFileAbsolute(io, "/proc/cpuinfo", .{}) catch return "";
+            defer file.close(io);
+            // The first CPU's lines come first.
+            const head = try arena.alloc(u8, 16 * 1024);
+            return cpuFlags(head[0 .. file.readPositionalAll(io, head, 0) catch return ""]);
+        },
+        .macos => {
+            var found: std.ArrayList(u8) = .empty;
+            for (asked) |name| {
+                const question = try std.fmt.allocPrintSentinel(arena, "hw.optional.arm.{s}", .{name}, 0);
+                var answer: c_int = 0;
+                var size: usize = @sizeOf(c_int);
+                if (std.c.sysctlbyname(question, &answer, &size, null, 0) != 0 or answer == 0) continue;
+                if (found.items.len > 0) try found.append(arena, ' ');
+                try found.appendSlice(arena, name);
+            }
+            return found.items;
+        },
+        else => return "",
+    }
 }
 
 /// The words of the first `flags` line of /proc/cpuinfo; "" without one.

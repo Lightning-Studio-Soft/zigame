@@ -7,6 +7,7 @@ const recorder_mod = @import("recorder.zig");
 const harness = @import("../harness/harness.zig");
 const input_map = @import("../runtime/input_map.zig");
 const ops_mod = @import("../ops/ops.zig");
+const ExactFixture = @import("../ops/frame_report_fixture.zig").Fixture;
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -261,6 +262,88 @@ test "finishing writes a replay file the parser reads back" {
     try expectEqual(@as(u64, 10), parsed.lastFrame());
     try expectEqual(@as(usize, 3), parsed.entries.items.len);
     try expect(parsed.entries.items[2].digest != null);
+}
+
+test "what the frames took is saved beside the recording, when the host keeps them" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    var recorder: Recorder = .{};
+    defer recorder.cancel();
+    try recorder.start(allocator, session);
+    for (0..10) |_| session.tick(Session.fixed_dt);
+    const without = try recorder.finish(allocator, session, 1_757_000_000_000);
+    defer allocator.free(without.path);
+    try std.testing.expectError(error.FileNotFound, session.project.readFile(allocator, "replays/20250904-153320.replay.perf.json", 1 << 20));
+
+    try session.keepFrames();
+    try recorder.start(allocator, session);
+    for (0..10) |_| session.tick(Session.fixed_dt);
+    const finished = try recorder.finish(allocator, session, 1_757_000_000_000);
+    defer allocator.free(finished.path);
+    try expectEqualStrings("replays/20250904-153320.replay", finished.path);
+    const text = try session.project.readFile(allocator, "replays/20250904-153320.replay.perf.json", 1 << 20);
+    defer allocator.free(text);
+    const Saved = struct { why: []const u8, machine: struct { engine: []const u8, cores: u32 }, slowest_ms_of_every_2_seconds: []const f64 };
+    const saved = try std.json.parseFromSlice(Saved, allocator, text, .{ .ignore_unknown_fields = true });
+    defer saved.deinit();
+    try expect(saved.value.why.len > 0);
+    try expect(saved.value.machine.engine.len > 0);
+    try expectEqual(@as(usize, 1), saved.value.slowest_ms_of_every_2_seconds.len);
+}
+
+test "the file beside a recording tells of the recording, and of no play before it" {
+    const ms = std.time.ns_per_ms;
+    var fixture = try ExactFixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    // Pictures as a window has them: sixty a second, one of them slow.
+    const Window = struct {
+        fn picture(card: anytype, on: *Session, took_ns: u64) !void {
+            on.pictureBegins();
+            card.spent_ns += took_ns;
+            on.noteRender(.{ .ns = took_ns });
+            card.spent_ns += 14 * ms;
+            try on.ops().step(1);
+            try on.ops().setPlayState(.playing);
+        }
+    };
+    try session.keepFrames();
+    try session.ops().setPlayState(.playing);
+    for (0..300) |index| try Window.picture(fixture.card, session, if (index == 100) 90 * ms else 2 * ms);
+    // Record stops the play before it, and starts again.
+    try session.ops().setPlayState(.stopped);
+    var recorder: Recorder = .{};
+    defer recorder.cancel();
+    try recorder.start(allocator, session);
+    try session.ops().setPlayState(.playing);
+    for (0..60) |index| {
+        recorder.note(session, &.{}, &.{});
+        try Window.picture(fixture.card, session, if (index == 40) 70 * ms else 2 * ms);
+    }
+    const finished = try recorder.finish(allocator, session, 1_757_000_000_000);
+    defer allocator.free(finished.path);
+    const text = try session.project.readFile(allocator, "replays/20250904-153320.replay.perf.json", 1 << 20);
+    defer allocator.free(text);
+    errdefer std.debug.print("{s}\n", .{text});
+    const Saved = struct {
+        why: []const u8,
+        hitches: struct { count: u64, worst: []const struct { frame: u64, ms: f64 } },
+        slowest_ms_of_every_2_seconds: []const f64,
+    };
+    const saved = try std.json.parseFromSlice(Saved, allocator, text, .{ .ignore_unknown_fields = true });
+    defer saved.deinit();
+    try expectEqual(@as(u64, 1), saved.value.hitches.count);
+    try expectEqual(@as(usize, 1), saved.value.hitches.worst.len);
+    try expectEqual(@as(u64, 40), saved.value.hitches.worst[0].frame);
+    try expect(std.mem.indexOf(u8, saved.value.why, "once in the last 2 seconds") != null);
+    // One second of it: the five before are not in the curve either.
+    try expectEqual(@as(usize, 1), saved.value.slowest_ms_of_every_2_seconds.len);
+    try std.testing.expectApproxEqAbs(@as(f64, 70), saved.value.slowest_ms_of_every_2_seconds[0], 0.5);
+    // The Why page still has all of it.
+    const page = try session.ops().perfReport(allocator, .{ .only_look = true });
+    defer page.deinit();
+    try expectEqual(@as(usize, 2), page.report.hitches.list.len);
 }
 
 test "the card's frame count is the one /replays lists and the replay's verdict says" {

@@ -568,6 +568,27 @@ test "a disabled collider takes the body out of the world, and back in" {
     try expectEqual(@as(usize, 1), simulation.bodyCount());
 }
 
+test "only a body that moves is awake: a fallen crate goes to sleep, a floor never wakes" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const floor = try world.createNamedEntity("Floor");
+    try world.setComponent(floor, Transform, .{});
+    try world.setComponent(floor, RigidBody, .{ .motion = .static });
+    try world.setComponent(floor, Collider, .{ .shape = .box, .size = .{ 10, 1, 10, 0 } });
+    const crate = try world.createNamedEntity("Crate");
+    try world.setComponent(crate, Transform, .{ .position = .{ 0, 1.6, 0, 1 } });
+    try world.setComponent(crate, RigidBody, .{});
+    try world.setComponent(crate, Collider, .{});
+
+    const simulation = try PhysicsWorld.create(allocator);
+    defer simulation.destroy();
+    run(simulation, &world, 1);
+    try expect(simulation.isAwake(crate));
+    try expect(!simulation.isAwake(floor));
+    run(simulation, &world, 240);
+    try expect(!simulation.isAwake(crate));
+}
+
 // ─── Colliders from the solid tiles of a Tilemap ───────────────────────────
 
 /// A project holding one map file: a floor with a hole in the middle.

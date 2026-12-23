@@ -130,6 +130,13 @@ test "the agent imports a kit, fetches a model, credits it and reads the licence
     try expect(contains(listed.text, "\"source\":\"https://example.org/Fox.glb\""));
     try expect(contains(listed.text, "\"license\":\"CC0-1.0\""));
 
+    // Which of them may be used, and where: a script puts a name together.
+    try expect(!contains(listed.text, "may_be_used"));
+    try ops_mod.Project.writeFile(&session.project, "scripts/load.lua", "\nload(\"assets/models/\" .. name)\n");
+    const wide = try reply(ctx, "list_assets", "{\"detail\":true}");
+    try expect(contains(wide.text, "\"unused\":2,\"may_be_used\":1,"));
+    try expect(contains(wide.text, "\"may_be_used\":true,\"used_in\":\"scripts/load.lua:2\""));
+
     // import_asset answers the size a centimetre model loads at, and its scale.
     const fox_path = try std.fs.path.join(allocator, &.{ buffer[0..length], "downloads", "fox-again.glb" });
     defer allocator.free(fox_path);

@@ -402,7 +402,10 @@ pub fn layOutOnGpu(self: *WorldRenderer) !void {
         if (!arrived) self.pipeline.depth_begun = false;
         laidOut(self, arrived);
     }
-    if (crowds) self.crowd_draw.dispatch(if (hiding.crowds and self.crowd_cull.enabled) (behind orelse hiding.pyramid.noneGroup()) else hiding.pyramid.noneGroup());
+    if (!crowds) return;
+    const crowds_began = self.work.begin(true);
+    defer self.work.end(.drawn_crowds, crowds_began);
+    self.crowd_draw.dispatch(if (hiding.crowds and self.crowd_cull.enabled) (behind orelse hiding.pyramid.noneGroup()) else hiding.pyramid.noneGroup());
 }
 
 /// What `layOutOnGpu` recorded was submitted, or else a GPU error dropped it

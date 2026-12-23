@@ -1,0 +1,416 @@
+//! **What the graphics card holds, and for what** (docs/TESTING.md → "What
+//! holds the memory?"): every texture and model by its file, the ground by the
+//! entity it is made for, and what the renderer draws into and from by its use.
+//!
+//! A walk over the renderer's own textures and buffers, made when somebody
+//! asks: a game nobody asks about pays nothing for it. The sizes are what each
+//! handle says of itself. Every part that keeps one is named here by hand, and
+//! `held_memory_tests.zig` counts them against what the device says is alive:
+//! a part added to the renderer and not to this file fails there.
+const std = @import("std");
+const wgpu = @import("wgpu");
+const dvui = @import("dvui");
+const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/sparse_set.zig").Entity;
+const texture_mod = @import("../assets/texture.zig");
+const asset_cache = @import("../assets/cache.zig");
+const frame_report = @import("../harness/frame_report.zig");
+const report = @import("../harness/memory_report.zig");
+const forward = @import("forward_pipeline.zig");
+const kept_gather = @import("kept_gather.zig");
+const HudOverlay = @import("hud_dvui.zig").HudOverlay;
+const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
+
+const Allocator = std.mem.Allocator;
+const Error = error{OutOfMemory};
+const Held = report.Held;
+const Texture = texture_mod.Texture;
+
+/// What a renderer holds, being written down. Everything in it is `arena`'s.
+pub const List = struct {
+    arena: Allocator,
+    held: std.ArrayList(Held) = .empty,
+    /// What was counted: a texture or a buffer that two parts share belongs
+    /// to the first that is asked for it.
+    seen: std.AutoHashMapUnmanaged(usize, void) = .empty,
+    textures: usize = 0,
+    buffers: usize = 0,
+
+    pub fn init(arena: Allocator) List {
+        return .{ .arena = arena };
+    }
+
+    /// A part of the picture by its use, and the textures and buffers it
+    /// keeps. Nothing when it keeps none.
+    pub fn use(self: *List, name: []const u8, handles: anytype) Error!void {
+        try self.usedBy(name, try self.bytesOf(handles));
+    }
+
+    fn usedBy(self: *List, name: []const u8, bytes: u64) Error!void {
+        if (bytes != 0) try self.held.append(self.arena, .{ .kind = .picture, .name = name, .is_file = false, .room = .{ .card = bytes } });
+    }
+
+    /// `use`, for one that is a single texture: its size is told too.
+    fn useTexture(self: *List, name: []const u8, handle: wgpu.WGPUTexture) Error!void {
+        const before = self.held.items.len;
+        try self.use(name, handle);
+        if (self.held.items.len == before) return;
+        self.held.items[before].about = .{ .texture = .{
+            .width = wgpu.wgpuTextureGetWidth(handle),
+            .height = wgpu.wgpuTextureGetHeight(handle),
+            .pictures = wgpu.wgpuTextureGetDepthOrArrayLayers(handle),
+        } };
+    }
+
+    /// The bytes of what `part` keeps on the card: a texture, a buffer, a
+    /// mesh, a struct with a `texture`, and optionals, pointers, arrays,
+    /// slices and tuples of them. What was counted before is 0.
+    fn bytesOf(self: *List, part: anytype) Error!u64 {
+        const Part = @TypeOf(part);
+        if (Part == wgpu.WGPUTexture) return if (try self.isNew(part)) textureBytes(part.?) else 0;
+        if (Part == wgpu.WGPUBuffer) return if (try self.isNew(part)) wgpu.wgpuBufferGetSize(part) else 0;
+        var total: u64 = 0;
+        switch (@typeInfo(Part)) {
+            .optional => if (part) |there| {
+                total = try self.bytesOf(there);
+            },
+            .pointer => |pointer| {
+                if (pointer.size == .one) return self.bytesOf(part.*);
+                for (part) |*one| total += try self.bytesOf(one);
+            },
+            .array => for (&part) |*one| {
+                total += try self.bytesOf(one);
+            },
+            .@"struct" => |shape| {
+                if (Part == forward.MeshBuffer) {
+                    // What is past `level_count` was never written.
+                    for (part.levels[0..part.level_count]) |*level| total += try self.bytesOf(level.index_buffer);
+                    return total + try self.bytesOf(.{ part.vertex_buffer, part.index_buffer, part.skin_vertex_buffer, part.color_buffer, part.uv_pair_buffer, part.outline_normal_buffer });
+                }
+                if (!shape.is_tuple) return self.bytesOf(part.texture);
+                inline for (part) |one| total += try self.bytesOf(one);
+            },
+            else => @compileError("no texture and no buffer in a " ++ @typeName(Part)),
+        }
+        return total;
+    }
+
+    fn isNew(self: *List, handle: anytype) Error!bool {
+        const there = handle orelse return false;
+        if ((try self.seen.getOrPut(self.arena, @intFromPtr(there))).found_existing) return false;
+        if (@TypeOf(handle) == wgpu.WGPUTexture) self.textures += 1 else self.buffers += 1;
+        return true;
+    }
+};
+
+/// Every level of every layer, as the card keeps them.
+fn textureBytes(texture: *wgpu.struct_WGPUTextureImpl) u64 {
+    const block = blockOf(wgpu.wgpuTextureGetFormat(texture));
+    var width = wgpu.wgpuTextureGetWidth(texture);
+    var height = wgpu.wgpuTextureGetHeight(texture);
+    var level: u64 = 0;
+    for (0..wgpu.wgpuTextureGetMipLevelCount(texture)) |_| {
+        level += @as(u64, (width + block.side - 1) / block.side) * ((height + block.side - 1) / block.side) * block.bytes;
+        width = @max(width / 2, 1);
+        height = @max(height / 2, 1);
+    }
+    return level * wgpu.wgpuTextureGetDepthOrArrayLayers(texture) * wgpu.wgpuTextureGetSampleCount(texture);
+}
+
+/// A square of pixels the format keeps together, and the bytes of it.
+fn blockOf(format: wgpu.WGPUTextureFormat) struct { side: u32, bytes: u32 } {
+    return switch (format) {
+        wgpu.WGPUTextureFormat_R8Unorm => .{ .side = 1, .bytes = 1 },
+        wgpu.WGPUTextureFormat_RGBA16Float => .{ .side = 1, .bytes = 8 },
+        wgpu.WGPUTextureFormat_RGBA32Float => .{ .side = 1, .bytes = 16 },
+        wgpu.WGPUTextureFormat_BC7RGBAUnorm, wgpu.WGPUTextureFormat_BC7RGBAUnormSrgb, wgpu.WGPUTextureFormat_BC5RGUnorm => .{ .side = 4, .bytes = 16 },
+        // Every other format the engine draws with, colour or depth.
+        else => .{ .side = 1, .bytes = 4 },
+    };
+}
+
+/// Everything `renderer` keeps. `drawn` is what the last picture was made of
+/// (`frame_costs.zig`): how large each texture was in it.
+pub fn collect(list: *List, renderer: *WorldRenderer, world: *const World, drawn: []const frame_report.Texture) Error!void {
+    try textureFiles(list, renderer, drawn);
+    try modelFiles(list, renderer);
+    try grounds(list, renderer, world);
+    try parts(list, renderer);
+}
+
+// ─── By file ───────────────────────────────────────────────────────────────
+
+fn textureFiles(list: *List, renderer: *WorldRenderer, drawn: []const frame_report.Texture) Error!void {
+    const assets = &renderer.assets;
+    // A picture can be there more than once: as it is, and as a material
+    // wears it.
+    var rows: std.StringArrayHashMapUnmanaged(Held) = .empty;
+    for (assets.textureMaps()) |map| {
+        var entries = map.iterator();
+        while (entries.next()) |entry| {
+            const texture = entry.value_ptr.* orelse continue;
+            const slot = try rows.getOrPut(list.arena, entry.key_ptr.*);
+            if (!slot.found_existing) {
+                const name = try list.arena.dupe(u8, entry.key_ptr.*);
+                slot.key_ptr.* = name;
+                slot.value_ptr.* = .{ .kind = .textures, .name = name, .room = .{}, .about = .{ .texture = .{
+                    .pictures = 1,
+                    .compress_off = if (assets.settings.get(name)) |settings| !settings.compress else false,
+                    .drawn_px = for (drawn) |*shown| {
+                        if (std.mem.eql(u8, shown.path, name)) break shown.drawn_px;
+                    } else 0,
+                } } };
+            }
+            slot.value_ptr.room.card += try list.bytesOf(texture.texture);
+            look(&slot.value_ptr.about.texture, texture);
+        }
+    }
+    if (renderer.lut) |*lut| if (lut.texture) |*texture| try list.held.append(list.arena, .{
+        .kind = .textures,
+        .name = try list.arena.dupe(u8, lut.path),
+        .room = .{ .card = try list.bytesOf(texture.texture) },
+    });
+    try list.held.appendSlice(list.arena, rows.values());
+}
+
+/// The largest of the pictures speaks for them.
+fn look(about: *report.Texture, texture: *const Texture) void {
+    if (texture.width * texture.height < about.width * about.height) return;
+    about.width = texture.width;
+    about.height = texture.height;
+    about.compressed = texture.coding != .rgba8;
+}
+
+/// A model file twice: the pictures inside it, and its triangles.
+fn modelFiles(list: *List, renderer: *WorldRenderer) Error!void {
+    var entries = renderer.assets.meshes.iterator();
+    while (entries.next()) |entry| {
+        const asset: *asset_cache.MeshAsset = entry.value_ptr.* orelse continue;
+        const name = try list.arena.dupe(u8, entry.key_ptr.*);
+        var pictures: report.Texture = .{ .pictures = 0 };
+        var bytes: u64 = 0;
+        for (asset.textures) |*slot| if (slot.*) |*texture| {
+            pictures.pictures += 1;
+            bytes += try list.bytesOf(texture.texture);
+            look(&pictures, texture);
+        };
+        for (asset.layers) |*slot| if (slot.*) |*layers| {
+            for ([_]*const ?Texture{ &layers.colors, &layers.numbers }) |maps| if (maps.*) |*texture| {
+                pictures.pictures += texture.layers;
+                bytes += try list.bytesOf(texture.texture);
+                look(&pictures, texture);
+            };
+        };
+        if (bytes != 0) try list.held.append(list.arena, .{ .kind = .textures, .name = name, .room = .{ .card = bytes }, .about = .{ .texture = pictures } });
+        try list.held.append(list.arena, .{
+            .kind = .models,
+            .name = name,
+            .room = .{ .card = try list.bytesOf(asset.buffers), .beside = asset.model.arena.queryCapacity() },
+            .about = .{ .model = .{ .triangles = trianglesOf(asset.buffers) } },
+        });
+    }
+}
+
+fn trianglesOf(buffers: []const forward.MeshBuffer) u64 {
+    var total: u64 = 0;
+    for (buffers) |*mesh| total += (if (mesh.index_buffer != null) mesh.index_count else mesh.vertex_count) / 3;
+    return total;
+}
+
+// ─── What the engine made for an entity ────────────────────────────────────
+
+fn grounds(list: *List, renderer: *WorldRenderer, world: *const World) Error!void {
+    const Made = struct {
+        list: *List,
+        world: *const World,
+        rows: std.AutoArrayHashMapUnmanaged(Entity, Held) = .empty,
+
+        fn add(self: *@This(), entity: Entity, handles: anytype) Error!void {
+            const slot = try self.rows.getOrPut(self.list.arena, entity);
+            if (!slot.found_existing) slot.value_ptr.* = .{ .kind = .models, .name = "", .is_file = false, .room = .{} };
+            slot.value_ptr.room.card += try self.list.bytesOf(handles);
+        }
+
+        /// Its rows, each with the entity's name and the setting that makes
+        /// it as large as it is.
+        fn finish(self: *@This(), comptime what: []const u8, setting: []const u8) Error!void {
+            for (self.rows.keys(), self.rows.values()) |entity, *held| {
+                held.about = .{ .setting = setting };
+                held.name = if (self.world.getName(entity)) |name| try std.fmt.allocPrint(self.list.arena, what ++ " of {s}", .{name}) else what;
+                if (held.room.total() != 0) try self.list.held.append(self.list.arena, held.*);
+            }
+            self.rows.clearRetainingCapacity();
+        }
+    };
+    var made: Made = .{ .list = list, .world = world };
+    var terrains = renderer.terrain_meshes.iterator();
+    while (terrains.next()) |entry| try made.add(entry.key_ptr.*, &entry.value_ptr.buffer);
+    for (renderer.height_terrains.tiles.items) |*tile| try made.add(tile.owner.entity, .{ tile.vertices, tile.input });
+    var painted = renderer.grounds.iterator();
+    while (painted.next()) |entry| {
+        const ground = entry.value_ptr.*;
+        try made.add(entry.key_ptr.*, .{ ground.params, ground.colors, ground.normals, ground.masks });
+    }
+    try made.finish("the ground", "the `resolution` of its Terrain");
+    var chunks = renderer.chunk_buffers.iterator();
+    while (chunks.next()) |entry| try made.add(entry.key_ptr.entity, &entry.value_ptr.buffer);
+    try made.finish("the chunks", "the `detail` or the `resolution` of its Planet");
+    var waters = renderer.water_meshes.iterator();
+    while (waters.next()) |entry| try made.add(entry.key_ptr.*, &entry.value_ptr.buffer);
+    try made.finish("the water", "the `resolution` of its Water");
+    var cloths = renderer.cloth_meshes.iterator();
+    while (cloths.next()) |entry| try made.add(entry.key_ptr.*, &entry.value_ptr.buffer);
+    try made.finish("the cloth", "the `cols` and `rows` of its Cloth");
+    var emitters = renderer.gpu_particles.states.iterator();
+    while (emitters.next()) |entry| try made.add(entry.key_ptr.*, .{ entry.value_ptr.particles, entry.value_ptr.params });
+    try made.finish("the particles", "the `max_particles` of its ParticleEmitter");
+    var crowds = renderer.crowd_draw.states.iterator();
+    while (crowds.next()) |entry| {
+        const state = entry.value_ptr.*;
+        try made.add(entry.key_ptr.*, .{ state.rows, state.placed, state.params, state.lists, state.args, state.readbacks[0].buffer, state.readbacks[1].buffer });
+        if (state.atlas) |*atlas| try made.add(entry.key_ptr.*, .{ atlas.texture, atlas.albedo_texture, atlas.glow_texture });
+    }
+    try made.finish("the crowd", "the `capacity` of its Crowd");
+}
+
+// ─── What the picture is drawn into and from ───────────────────────────────
+
+fn parts(list: *List, renderer: *WorldRenderer) Error!void {
+    const pipeline = &renderer.pipeline;
+    const post = &renderer.post;
+    try list.useTexture("the sun's shadows", pipeline.csm_texture);
+    try list.use("the lamps' shadows", .{ pipeline.point_shadow_texture, pipeline.spot_shadow_texture });
+    try list.use("the picture before its effects", .{ post.hdr, post.ldr, pipeline.depth_texture });
+    try effects(list, renderer);
+    try sky(list, renderer);
+    try crowdParts(list, renderer);
+    try list.use("the built-in shapes", &renderer.meshes);
+    try list.use("where each thing stands", .{ renderer.instance_buffer, renderer.previous_buffer, renderer.sprite_instance_buffer, renderer.particle_instance_buffer, renderer.strip_buffer, renderer.decal_pipeline.instance_buffer });
+    var morphs = renderer.morph_buffers.valueIterator();
+    var bodies: u64 = try list.bytesOf(pipeline.joint_buffer);
+    while (morphs.next()) |morph| bodies += try list.bytesOf(morph.buffer);
+    try list.usedBy("poses and faces", bodies);
+    if (renderer.frame_clock.timers) |timers| {
+        var bytes = try list.bytesOf(timers.resolve);
+        for (timers.readbacks) |*readback| bytes += try list.bytesOf(readback.buffer);
+        try list.usedBy("the timing of the passes", bytes);
+    }
+    try small(list, renderer);
+}
+
+fn effects(list: *List, renderer: *WorldRenderer) Error!void {
+    const post = &renderer.post;
+    try list.use("glow", &post.bloom_mips);
+    if (renderer.effects) |*made| {
+        try list.use("screen effects", .{ &made.scratch, &made.paint, made.distances, made.ao, &made.half, &made.streaks, &made.history });
+        try list.use("the numbers of the effects", .{ made.uniform_buffer, made.placeholder });
+    }
+    if (renderer.velocity) |*made| try list.use("how fast each pixel moves", .{ made.uniform_buffer, made.velocity_texture, made.depth_texture });
+    if (renderer.reflections) |*made| {
+        if (made.sized) |*sized| try list.use("reflections on wet and shiny things", .{ &sized.surface, sized.nearest, sized.trace, sized.reach, sized.picture });
+        try list.use("the numbers of the reflections", .{ made.uniform_buffer, made.placeholder });
+    }
+    if (renderer.pipeline.layered.made) |*made| try list.use("what is behind glass", .{ made.behind, made.screen });
+    if (renderer.views.made) |*made| {
+        if (made.sized) |*sized| try list.use("the view of what a picture costs", .{ sized.numbers, sized.depth });
+        try list.use("the numbers of the view", .{ made.uniforms, made.box_buffer });
+    }
+    const overlay = &renderer.overlay;
+    try list.use("lines over the picture", .{ overlay.uniform_buffer, overlay.vertex_buffer, overlay.surface.multisampled, overlay.surface.resolved });
+}
+
+fn sky(list: *List, renderer: *WorldRenderer) Error!void {
+    const maps = &renderer.environment_maps;
+    try list.use("the sky and its light", .{ maps.specular, maps.background, maps.brdf_lut, &maps.retired });
+    var captures = renderer.probes.valueIterator();
+    var bytes: u64 = 0;
+    while (captures.next()) |capture| bytes += try list.bytesOf(.{ capture.cube, capture.panorama, capture.rotation_buffer, capture.env_buffer });
+    try list.usedBy("reflection probes", bytes);
+}
+
+fn crowdParts(list: *List, renderer: *WorldRenderer) Error!void {
+    const crowd = &renderer.crowd_draw;
+    var bytes: u64 = 0;
+    for (crowd.vats.items) |baked| {
+        if (!baked.has_mesh) continue;
+        bytes += try list.bytesOf(&baked.mesh);
+        if (!baked.failed) bytes += try list.bytesOf(baked.gpu.frames);
+    }
+    try list.usedBy("the crowds' baked animation", bytes);
+    const hidden = &renderer.hiding.pyramid;
+    try list.use("what hides other things", .{ hidden.occluder_uniform, hidden.places, hidden.level_uniform, hidden.params_buffer, hidden.pyramid, hidden.dummy_pyramid, hidden.dummy_params });
+    if (renderer.kept.gather) |*gather| try gatherParts(list, "things that stand still", gather);
+    if (renderer.height_scatter.growth.gather) |*gather| try gatherParts(list, "what grows on the ground", gather);
+}
+
+/// What a kept draw is drawn from (`kept_gather.zig`), and what it is tested with.
+fn gatherParts(list: *List, name: []const u8, gather: *kept_gather.Gather) Error!void {
+    var bytes = try list.bytesOf(.{
+        gather.rows.handle,     gather.changed.handle,         gather.places.handle, gather.picks.handle,
+        gather.gathered.handle, gather.gathered_before.handle, gather.scatter_sizes, gather.gather_sizes,
+    });
+    if (gather.hider) |*hider| {
+        bytes += try list.bytesOf(.{ hider.runs.handle, hider.work.handle, hider.arguments.handle });
+        for (hider.slots) |*slot| bytes += try list.bytesOf(slot.buffer.handle);
+    }
+    try list.usedBy(name, bytes);
+}
+
+/// The tables every picture is drawn with, and the stand-ins for what a thing
+/// does not have.
+fn small(list: *List, renderer: *WorldRenderer) Error!void {
+    const pipeline = &renderer.pipeline;
+    const post = &renderer.post;
+    const crowd = &renderer.crowd_draw;
+    var bytes = try list.bytesOf(.{
+        pipeline.style_buffer,                  pipeline.env_uniform_buffer,          pipeline.uniform_buffer,
+        pipeline.light_buffer,                  pipeline.cluster_indices_buffer,      pipeline.cluster_offsets_buffer,
+        pipeline.shadow_data_buffer,            pipeline.shadow_pass_uniform_buffer,  pipeline.env_placeholder,
+        pipeline.white_texture,                 pipeline.flat_normal_texture,         renderer.particle_pipeline.default_dot_texture,
+        renderer.sprite_pipeline.lights_buffer, renderer.decal_pipeline.frame_buffer, post.fxaa_uniform_buffer,
+        post.blur_uniform_buffer,               post.composite_uniform_buffer,        post.identity_lut,
+        renderer.probe_prefilter.level_buffer,  crowd.dummy_vat,                      renderer.height_terrains.frames,
+        &renderer.height_terrains.indices,
+    });
+    if (crowd.dummy_atlas) |*atlas| bytes += try list.bytesOf(.{ atlas.texture, atlas.albedo_texture, atlas.glow_texture });
+    if (pipeline.layered.made) |*made| bytes += try list.bytesOf(.{ made.blank.colors, made.blank.numbers, made.blank_behind, made.params });
+    if (pipeline.ground.made) |*made| bytes += try list.bytesOf(.{ made.blank_colors, made.blank_normals, made.blank_masks });
+    try list.usedBy("lights, materials and settings", bytes);
+}
+
+// ─── The game's screens ────────────────────────────────────────────────────
+
+/// The pictures on the screens by their file, and the letters drawn on them.
+pub fn screens(list: *List, overlay: *HudOverlay) Error!void {
+    var images = overlay.images.iterator();
+    while (images.next()) |entry| {
+        const bytes = entry.value_ptr.bytes orelse continue;
+        const source: dvui.ImageSource = .{ .imageFile = .{ .bytes = bytes } };
+        // Not `get`: it would keep a picture no screen shows any more.
+        const texture: ?dvui.Texture = if (overlay.win.texture_cache.cache.map.get(source.hash())) |kept| kept.inner else null;
+        var held: Held = .{ .kind = .textures, .name = try list.arena.dupe(u8, relative(overlay.asset_root, entry.key_ptr.*)), .room = .{ .beside = bytes.len } };
+        if (texture) |shown| {
+            held.room.card = try list.bytesOf(@as(wgpu.WGPUTexture, @ptrCast(shown.ptr)));
+            held.about = .{ .texture = .{ .width = shown.width, .height = shown.height } };
+        }
+        try list.held.append(list.arena, held);
+    }
+    const drawer = &overlay.renderer;
+    var rest = try list.bytesOf(.{ drawer.white_texture, drawer.uniform_buffer, drawer.vertex_buffer, drawer.index_buffer, drawer.sdf_instance_buffer });
+    var kept = drawer.textures.keyIterator();
+    while (kept.next()) |address| {
+        if (drawer.wrapped.contains(address.*)) continue;
+        rest += try list.bytesOf(@as(wgpu.WGPUTexture, @ptrFromInt(address.*)));
+    }
+    try list.usedBy("letters and shapes on the screens", rest);
+}
+
+/// A file of the project as the project names it.
+fn relative(root: []const u8, path: []const u8) []const u8 {
+    if (root.len == 0 or !std.mem.startsWith(u8, path, root)) return path;
+    return std.mem.trimStart(u8, path[root.len..], "/\\");
+}
+
+test {
+    _ = @import("held_memory_tests.zig");
+}

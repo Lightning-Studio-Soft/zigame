@@ -106,6 +106,13 @@ pub fn update(session: *Session) void {
     syncPhysics(session);
 }
 
+/// Whether the scene has any ground of its own making, which `tick` works on.
+pub fn hasGround(session: *const Session) bool {
+    const world = &session.world;
+    return session.procgen.registry.count() != 0 or world.entitiesWith(components.Terrain).len != 0 or
+        world.entitiesWith(components.Planet).len != 0 or world.entitiesWith(components.TerrainVolume).len != 0;
+}
+
 /// From the tick while playing: the chunks within reach of the focus are
 /// built now, before the step — a body must never fall through ground that
 /// was still pending. The rest streams within the budget in `pump`.

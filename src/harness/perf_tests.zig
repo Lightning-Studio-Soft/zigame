@@ -51,6 +51,25 @@ test "a single hitch is not a warning, and neither is a burst of slow frames" {
     try expectEqual(@as(u32, 0), run(&monitor, 231, 100, 4, .scripts));
 }
 
+test "frames that are over the budget only because of other programs never warn" {
+    var monitor = Monitor{};
+    var slow = frame(0, 40, .scripts, 7);
+    slow.others_ns = 25 * ms;
+    for (0..200) |_| try expect(monitor.observe(slow) == null);
+    // They were over it all the same, and the panel's line says so.
+    try expectEqual(@as(u32, perf.window_frames), monitor.overInWindow());
+    // The game's own part of it is too much now.
+    slow.others_ns = 20 * ms;
+    var verdicts: u32 = 0;
+    for (0..200) |_| {
+        const verdict = monitor.observe(slow) orelse continue;
+        verdicts += 1;
+        try expectEqual(perf.warn_frames, verdict.over);
+        try expectEqual(@as(?perf.Entity, 7), verdict.script_entity);
+    }
+    try expectEqual(@as(u32, 1), verdicts);
+}
+
 test "a sustained breach warns once, on the frame the window crosses three quarters" {
     var monitor = Monitor{};
     try expectEqual(@as(u32, 0), run(&monitor, 0, 60, 4, .scripts));

@@ -33,6 +33,7 @@ const platform = @import("../platform/window_sdl3.zig");
 const system_voice = @import("../platform/system_voice.zig");
 const device_mod = @import("../gpu/device.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
+const frame_costs = @import("../gpu/frame_costs.zig");
 const surface_format = @import("../gpu/surface_format.zig");
 const surface_present = @import("../gpu/surface_present.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
@@ -606,6 +607,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         const render_started = render_clock.now();
         const waited_before = parts[@backingInt(FramePart.wait)];
         var render_ns: u64 = 0;
+        graphics.renderer.work = .{ .clock = if (session.perf.enabled) render_clock else null };
         if (renderFrame(session, &graphics, &gpu, &window, &parts, presentation)) {
             summary.frames += 1;
             if (summary.frames == 1) {
@@ -623,6 +625,8 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             render_ns = if (render_elapsed > waited) @intCast(render_elapsed - waited) else 0;
             session.noteRender(.{
                 .ns = render_ns,
+                .made = frame_costs.madeBy(&graphics.renderer),
+                .work = graphics.renderer.work.times,
                 .draw_calls = stats.draw_calls,
                 .triangles = stats.triangles,
                 .heaviest_entity = stats.heaviest_entity,
@@ -763,6 +767,7 @@ fn renderFrame(session: *Session, graphics: *Graphics, gpu: *device_mod.GpuDevic
         return false;
     };
     lap = lapPart(parts, .wait, window, lap);
+    session.pictureBegins();
     const view = wgpu.wgpuTextureCreateView(surface_texture.texture, null) orelse return false;
     defer wgpu.wgpuTextureViewRelease(view);
 

@@ -40,13 +40,14 @@ const pe_subsystem = @import("pe_subsystem.zig");
 const strip_mod = @import("strip.zig");
 const native_mod = @import("../native/native.zig");
 const notices_mod = @import("notices.zig");
+const carried_files = @import("../project/carried_files.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const log = @import("../util/log.zig").scoped(.build);
 
 /// Where bundles go when `--out` is not given, project-relative.
-pub const default_out_dir = "dist";
+pub const default_out_dir = carried_files.build_folder;
 
 /// The project folder inside the bundle.
 pub const game_dir = launch_mod.default_project_dir;
@@ -62,30 +63,11 @@ pub const max_version_len = manifest_mod.metadata_settings.max_version_bytes;
 /// `update.emit` has copied it to its published name.
 const update_scratch_name = "bundle" ++ update_mod.bundle_extension;
 
-/// Top-level project entries the bundle never carries: engine cache, version
-/// control, previous bundles, the agent files a shipped game has no use for,
-/// and `.github/` (the "Publish from GitHub" workflow is the workshop's too).
-pub const skipped_top_level = [_][]const u8{
-    ".zigame",
-    ".git",
-    default_out_dir,
-    ".claude",
-    "AGENTS.md",
-    ".mcp.json",
-    ".github",
-};
-
-/// Entries skipped at every depth (a nested cache or repository is never game data).
-pub const skipped_anywhere = [_][]const u8{ ".zigame", ".git" };
-
-/// File kinds skipped at every depth: a signing certificate, which holds a
-/// private key. Blender's `.blend` files are skipped too (`isSkipped`): the art
-/// a game's GLBs were exported from, which the engine cannot read.
-pub const skipped_extensions = [_][]const u8{ ".pfx", ".p12" };
-
-/// Deepest directory nesting copied; a symlink loop stops here instead of
-/// filling the disk.
-pub const max_depth: usize = 32;
+/// What a build leaves behind, and how deep it looks: one rule, which the
+/// browser's `game.tar` and the download budget share.
+pub const isSkipped = carried_files.isSkipped;
+pub const isSampleSaves = carried_files.isSampleSaves;
+pub const max_depth = carried_files.max_depth;
 
 pub const Options = struct {
     allocator: Allocator,
@@ -988,37 +970,6 @@ fn copyTree(copier: *Copier, source: Dir, target: Dir, depth: usize) !void {
             else => log.warn("skipped {s} ({s} is not a regular file)", .{ copier.currentPath(), @tagName(entry.kind) }),
         }
     }
-}
-
-/// Whether a build leaves this project entry behind. The folder and the
-/// browser's `game.tar` (`web_archive.zig`) both ask here, so they never differ.
-pub fn isSkipped(entry_name: []const u8, depth: usize) bool {
-    const extension = std.fs.path.extension(entry_name);
-    for (skipped_extensions) |skipped| {
-        if (std.ascii.eqlIgnoreCase(extension, skipped)) return true;
-    }
-    // Blender's backups: `hero.blend1`, `hero.blend2`, …
-    if (std.ascii.startsWithIgnoreCase(extension, ".blend")) {
-        for (extension[".blend".len..]) |byte| {
-            if (!std.ascii.isDigit(byte)) return false;
-        }
-        return true;
-    }
-    for (skipped_anywhere) |skipped| {
-        if (pathEql(entry_name, skipped)) return true;
-    }
-    if (depth != 0) return false;
-    for (skipped_top_level) |skipped| {
-        if (pathEql(entry_name, skipped)) return true;
-    }
-    return false;
-}
-
-/// Whether this entry of `folder` is `tests/saves/`: players' saved games the
-/// project is checked against (`save/sample.zig`). What one player's file says
-/// goes to no other player.
-pub fn isSampleSaves(folder: []const u8, entry_name: []const u8, depth: usize) bool {
-    return depth == 1 and pathEql(entry_name, "saves") and pathEql(std.fs.path.basename(folder), "tests");
 }
 
 /// Copy one file into `directory` under `file_name`; returns its size.

@@ -67,7 +67,8 @@ MyGame/
   AGENTS.md           writes above or below it (the two files are the same block) — see "The agent guide"
   .mcp.json           {"mcpServers":{"zigame":{"type":"http","url":"http://127.0.0.1:<port>/mcp"}}} — the PROJECT's
                       port (4141 from `zigame new`), which the editor and `zigame mcp` bind first ("The MCP port")
-  .gitignore          ".zigame/", "__pycache__/", "*.pyc" (Python helpers the agent writes in design/)
+  .gitignore          ".zigame/", "__pycache__/", "*.pyc" (Python helpers the agent writes in design/), and
+                      "*.replay.perf.json" (a measurement of one computer: docs/PRIVACY.md)
   .github/workflows/zigame-publish.yml   optional: "Publish from GitHub" (`zigame publish-workflow`),
                       builds every platform on a pushed v* tag — docs/PACKAGING.md; never bundled
   .git/               `Project.create` runs `git init` + a first commit when git is installed
@@ -286,27 +287,50 @@ overlay draws its budget line red and a sustained breach becomes a warning card 
 (docs/TESTING.md → "The perf monitor"). Optional:
 
 ```json
-"perf": { "budget_ms": 33.3, "memory_budget_mb": 1024 }
+"perf": { "budget_ms": 33.3, "memory_budget_mb": 1024, "download_budget_mb": 100 }
 ```
 
 | Field | Meaning | Default | Accepted |
 | --- | --- | --- | --- |
 | `budget_ms` | one frame's budget, milliseconds | `16.6` (60 Hz) | 1 … 1000 |
 | `memory_budget_mb` | the **memory budget**: megabytes the game may hold — GPU textures, meshes, the ECS, the Lua heap and decoded audio together | none (memory held to nothing) | 16 … 262144, or `null` |
+| `download_budget_mb` | the **download budget**: megabytes the game's own files may take in a build | none (they are held to nothing) | 0.1 … 262144, or `null` |
 
 The memory budget works like the frame one: the overlay's memory line goes red while the
 game is over it, and 45 of the last 60 frames over raises ONE warning (latched until the
 window recovers) that names the category holding the most (`memory went over the 1024.0 MB
 budget on 45 of the last 60 frames (1212.0 MB, GPU textures 1100.0 MB)`).
 
+**A bench holds a run to all three** (docs/TESTING.md → "Against the project's budgets").
+
 ONE number, not one per system: the display sets it (33.3 for a 30 Hz game, 8.3 for 120
-Hz), and which system took the time is what the warning answers. `zigame perf <dir> ls|set
-<json-object>`, the agent's `get_perf_settings` / `set_perf_settings`
+Hz), and which system took the time is what the warning answers. The game makes 60 steps a
+second at any budget: at 33.3 a picture owes two of them, and `zigame perf` and `bench` hold
+both to it. `zigame perf <dir> ls|set <json-object>`, the agent's `get_perf_settings` / `set_perf_settings`
 (`{"settings":{"budget_ms":33.3}}`) and the overlay's **30 Hz / 60 Hz / 120 Hz** buttons
 (one `edit:` checkpoint) share one op. `null` resets it to the default; unknown keys are
 refused and unrelated ones survive; an out-of-range value refuses the manifest (`zigame
 check` names the line). Allowed while playing — it moves the line, not the game — and the
 live session takes it at once; a hand edit takes effect on reopen.
+
+#### How big the download is
+
+The download budget needs no run. `zigame check` (the `check` tool), and so every build, warns of a
+game past it, with its three largest files and what to do first:
+
+```
+project.json: warning: The game's own files take 70 MB in a build, and the download budget is 50 MB. The largest: assets/boss.glb (34 MB), assets/theme.wav (24 MB) and assets/ground.png (12 MB). Nothing in the project names assets/boss.glb: `zigame asset <dir> rm assets/boss.glb` takes it out.
+```
+
+A file is called one that nothing names only when that is sure. After the where-used index
+(docs/ASSETS.md → "Where-used"), every file of the project is searched for its name and its path, notes
+and credits too (`project/mentions.zig`). When one of them has it, the warning says which one and how
+large the file is, and tells you to delete nothing.
+
+It counts every file a build carries (docs/PACKAGING.md → "What is copied, and what is not"), as large
+as it is in the project. The engine's own part comes on top: about 3 MB in a browser, and 22 to 25 MB on
+Linux and Windows once zipped. So do the detail levels and compressed textures that a build for a
+computer makes.
 
 ### Network
 
@@ -579,8 +603,9 @@ A development build (one built without `-Drelease=true`) opens every project its
   in the zigame you started. Nothing is remembered: the next command follows `project.json` again.
 - **Never by itself:** nothing changes `"engine"` for you, no version is downloaded without your
   word, and a fix on the same line (1.0.3 for 1.0.2) is named and not taken. To use one, write its
-  version in `project.json`. The one exception is 1.0.0 on Linux, whose program doesn't start on
-  every PC: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side by side").
+  version in `project.json`. The one exception is 1.0.0 on Linux and on a Mac, whose program doesn't
+  start on every one of them: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side
+  by side").
 - **A `project.json` without `"engine"`** counts as made with the zigame that opens it, so the game
   behaves as in that version. `zigame check` says so. If an older zigame made it, write its version.
 - **Moving to a newer version:** `zigame upgrade <dir>` (the editor's `/upgrade`) tries it on a copy

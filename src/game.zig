@@ -426,7 +426,7 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
             // live — slow motion and fast-forward change how many steps a
             // real second holds, never how long one is (docs/TESTING.md ->
             // "Time controls").
-            frame_steps = live.session.advance(frame_clock.next(@min(interval, max_dt)));
+            frame_steps = live.shell.stepPreview(frame_clock.next(@min(interval, max_dt)));
             if (has_game) try game.update(dt);
             live.shell.update(dt);
             if (has_game) try game.render();

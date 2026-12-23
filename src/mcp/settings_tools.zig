@@ -349,7 +349,7 @@ pub fn setPerfSettings(ctx: Context, args: Args, out: *Stringify) CallError!void
     var json: Stringify = .{ .writer = &writer.writer };
     json.write(value) catch return error.OutOfMemory;
     ctx.ops.setPerfSettings(writer.written()) catch |err| return writeOpsError(out, err);
-    try writeSentence(ctx, out, "Frame budget saved to project.json; the perf overlay uses it at once.", .{});
+    try writeSentence(ctx, out, "Budgets saved to project.json; the performance panel uses them at once.", .{});
 }
 
 /// `get_signing`: whether signing is set up on this machine (read-only;
@@ -493,13 +493,14 @@ pub fn setBehaviour(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeTextResult(out, json);
 }
 
-/// `{"on":["colliders"],"layers":[{"name":"colliders","label":"Colliders","on":true,"draws":"…"}, …]}`
+/// `{"on":["colliders"],"view":"none","layers":[{"name":"colliders","label":"Colliders","on":true,"draws":"…"}, …],"views":["overdraw", …]}`
 pub fn getDebugDraw(ctx: Context, out: *Stringify) CallError!void {
     const current = ctx.ops.getDebugDraw() catch |err| return writeOpsError(out, err);
-    try writeDebugDraw(ctx, out, current);
+    const view = ctx.ops.debugView(null) catch |err| return writeOpsError(out, err);
+    try writeDebugDraw(ctx, out, current, view);
 }
 
-fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw) CallError!void {
+fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw, view: api.DebugView) CallError!void {
     const toggles = @import("../debug_draw/toggles.zig");
     var text: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
@@ -510,6 +511,8 @@ fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw) CallErr
         if (current.get(layer)) try json.write(@tagName(layer));
     }
     try json.endArray();
+    try json.objectField("view");
+    try json.write(@tagName(view));
     try json.objectField("layers");
     try json.beginArray();
     for (std.meta.tags(toggles.Layer)) |layer| {
@@ -525,18 +528,32 @@ fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw) CallErr
         try json.endObject();
     }
     try json.endArray();
+    try json.objectField("views");
+    try json.beginArray();
+    // Their names alone: the tools' own words say what each shows.
+    for (api.DebugView.all) |each| try json.write(@tagName(each));
+    try json.endArray();
     try json.endObject();
     try writeTextResult(out, text.written());
 }
 
-/// `show`, `hide` and `only` are lists of layer names (`all` is every one).
+/// The `view` argument: a view's name, or null when there is none.
+pub fn viewNamed(args: Args) CallError!?api.DebugView {
+    const name = try args.optionalString("view") orelse return null;
+    return api.DebugView.parse(name) orelse args.fail("unknown view \"{s}\": use " ++ @import("../debug_draw/views.zig").names, .{name});
+}
+
+/// `show`, `hide` and `only` are lists of layer names (`all` is every one);
+/// `view` is one view's name, or `none`.
 pub fn setDebugDraw(ctx: Context, args: Args, out: *Stringify) CallError!void {
     var request: api.DebugDrawRequest = .{};
     if (try args.optionalStringArray("only")) |names| request.only = try layerList(args, "only", names);
     if (try args.optionalStringArray("show")) |names| request.show = try layerList(args, "show", names);
     if (try args.optionalStringArray("hide")) |names| request.hide = try layerList(args, "hide", names);
+    const change = try viewNamed(args);
     const now = ctx.ops.setDebugDraw(request) catch |err| return writeOpsError(out, err);
-    try writeDebugDraw(ctx, out, now);
+    const view = ctx.ops.debugView(change) catch |err| return writeOpsError(out, err);
+    try writeDebugDraw(ctx, out, now, view);
 }
 
 fn layerList(args: Args, key: []const u8, names: []const []const u8) CallError!api.DebugDraw {

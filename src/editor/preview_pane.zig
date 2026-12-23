@@ -26,6 +26,7 @@ pub const photo_width: u32 = 3840;
 pub const photo_height: u32 = 2160;
 const preview_scene = @import("preview_scene.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
+const frame_costs = @import("../gpu/frame_costs.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const input_map = @import("../runtime/input_map.zig");
 const local_players = @import("../runtime/local_players.zig");
@@ -887,6 +888,10 @@ pub const PreviewPane = struct {
     seen_error_trips: u32 = 0,
     /// `gpu_errors.count()` as last seen: a new GPU error is a note, once.
     seen_gpu_errors: u32 = 0,
+    /// What the steps of the window's frame took (`advanceFrame`).
+    stepped_ns: u64 = 0,
+    /// The game was playing as they began.
+    stepped_play: bool = false,
     /// The tool bar drew its compact tier this frame (`BarPlan.compact`): the
     /// `⋯` menu then carries Speed, the axes and the camera as well.
     bar_compact: bool = false,
@@ -1072,6 +1077,7 @@ pub const PreviewPane = struct {
         // texture cache on their pointer).
         self.style_sheet.deinit(self.allocator);
         self.merge_sheet.deinit();
+        self.perf_overlay.deinit();
         self.state_graph_sheet.deinit(self.allocator);
         if (self.lane_views) |views| views.destroy(self.renderer);
         self.lane_views = null;
@@ -1086,6 +1092,30 @@ pub const PreviewPane = struct {
     fn releaseTexture(self: *PreviewPane) void {
         if (self.texture) |texture| self.renderer.textureUnwrap(texture);
         self.texture = null;
+    }
+
+    /// **The game's part of a frame of the window**: the steps it owes, then
+    /// `drawFrame`. To the perf monitor the two are one frame, as they are in
+    /// the game's own window (docs/TESTING.md → "The perf monitor").
+    pub fn advanceFrame(self: *PreviewPane, seconds: f64) u32 {
+        const session = self.scene.session;
+        const clock = session.perfClock();
+        session.beginHostFrame();
+        self.stepped_play = session.play_state == .playing;
+        const began = clock.now();
+        const steps = session.advance(seconds);
+        self.stepped_ns = @intCast(@max(clock.now() - began, 0));
+        return steps;
+    }
+
+    /// The picture of those steps, and the end of the frame, drawn or not.
+    pub fn drawFrame(self: *PreviewPane, ctx: *Context) !void {
+        defer self.endFrame();
+        try self.renderScene(ctx);
+    }
+
+    pub fn endFrame(self: *PreviewPane) void {
+        self.scene.session.endPreviewFrame(self.stepped_ns, self.stepped_play);
     }
 
     /// Size the target to the settled pane rect (debounced) and render the world.
@@ -1119,18 +1149,25 @@ pub const PreviewPane = struct {
         const session = self.scene.session;
         const clock = session.perfClock();
         const started = clock.now();
+        session.pictureBegins();
+        self.perf_overlay.syncView(session);
         // The GPU's time, pass by pass, while somebody is reading it.
         const picture = &self.scene.renderer;
         const timed = self.perf_overlay.open;
         if (timed) picture.frame_clock.begin(picture.allocator, picture.device, picture.queue);
+        picture.work = .{ .clock = if (session.perf.enabled) clock else null };
+        defer picture.work = .{};
         const rendered = self.scene.render();
         if (timed) picture.frame_clock.end();
         try rendered;
         self.noteGpuErrors();
         const stats = self.scene.renderer.frameStats();
         const elapsed = clock.now() - started;
+        defer self.perf_overlay.pictureDrawn(session);
         session.noteRender(.{
             .gpu = if (timed) picture.frame_clock.latest() else null,
+            .made = frame_costs.madeBy(picture),
+            .work = picture.work.times,
             .ns = if (elapsed > 0) @intCast(elapsed) else 0,
             .draw_calls = stats.draw_calls,
             .triangles = stats.triangles,
@@ -1442,6 +1479,7 @@ pub const PreviewPane = struct {
                 .none => {},
                 .close => self.perf_overlay.open = false,
                 .budget => |milliseconds| self.setFrameBudget(milliseconds),
+                .select => |entity| if (self.scene.session.world.isAlive(entity)) self.drawer.state.selection.set(entity),
             }
         }
         // A finished recording's notice, and the line while one is watched:
@@ -1852,6 +1890,7 @@ pub const PreviewPane = struct {
         hash.update(std.mem.asBytes(&self.scene.show_hud));
         // A layer switched on or off changes the still picture too.
         hash.update(std.mem.asBytes(&session.debug_draw));
+        hash.update(std.mem.asBytes(&session.debug_view));
         hash.update(std.mem.asBytes(&session.play_state));
         hash.update(std.mem.asBytes(&session.frame));
         hash.update(std.mem.asBytes(&session.reloads));

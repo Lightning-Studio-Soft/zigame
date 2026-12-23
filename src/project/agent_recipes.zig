@@ -734,8 +734,8 @@ pub const all = [_]Recipe{
         .when = "when get_perf or the overlay names a script over budget that moves many entities",
         .intro =
         \\A script that moves hundreds of entities every step is the first thing over budget: every
-        \\field it reads or writes crosses into Lua. When `get_perf` (or the overlay) warns that the
-        \\scripts took the time and names such a script, move that loop to Zig. `src/root.zig`
+        \\field it reads or writes crosses into Lua. `get_perf` says first what costs the most, on whom
+        \\and what to do next. When that is such a script, move its loop to Zig. `src/root.zig`
         \\declares components and systems with the SDK (`@import("zigame")`); `build_native`
         \\compiles it with the pinned Zig and loads it (it asks the person, and only a project they
         \\trust builds). Its components join the registry like built-ins; its systems run every
@@ -746,7 +746,7 @@ pub const all = [_]Recipe{
         .commands = &.{ "zigame native . --json", "zigame build . --web" },
         .files = &.{.{ .path = "src/root.zig", .text = native_example }},
         .example = &.{
-            .{ .tool = "get_perf", .note = "a warning names the slowest script's entity: the loop to move" },
+            .{ .tool = "get_perf", .note = "its first lines name the script, its entity and its line: the loop to move" },
             .{ .tool = "build_native", .note = "asks the person; Drift's fields, the system, any src/root.zig:<line> error" },
             .{ .tool = "spawn", .args = "{\"name\":\"Mote\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"Drift\":{\"velocity\":[0,0,2]}}}", .note = "id 2" },
             .{ .tool = "step", .args = "{\"frames\":60}" },

@@ -491,8 +491,21 @@ fn pointVelocity(body: *const zphy.Body, point: math.Vec) math.Vec {
 /// rounds every one of them up to the OS allocation granularity (64 KB on
 /// Windows); rather than `std.heap.smp_allocator` because physics runs on one
 /// thread by design, so its lock-free scaling buys nothing here and it detects
-/// nothing — see `check_jolt_heap_leaks`.
-var jolt_heap: std.heap.DebugAllocator(.{}) = .init;
+/// nothing — see `check_jolt_heap_leaks`. It keeps the sum of what it handed
+/// out (`heapBytes`); its limit is no limit.
+var jolt_heap: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init;
+
+/// Room Jolt works in during a step, taken once for every world.
+const step_room_bytes = 16 * 1024 * 1024;
+
+/// What Jolt holds now for every world of this process: bodies, shapes,
+/// contacts. Not the room it works in. Null: it was given another heap than
+/// `jolt_heap`, which is the only one that counts.
+pub fn heapBytes() ?u64 {
+    if (zphy.memAllocator() == null) return 0;
+    if (!globalHeapIs(jolt_heap.allocator())) return null;
+    return jolt_heap.total_requested_bytes -| step_room_bytes;
+}
 
 /// Whether the last `globalRelease` checks Jolt's heap for leaks.
 ///
@@ -511,7 +524,7 @@ fn globalAcquire() !void {
     if (global_refs == 0) {
         // Zero worker threads: jobs run inline on the calling thread. See the
         // file header — that is the design, not a limitation to fix later.
-        try zphy.init(jolt_heap.allocator(), .{ .num_threads = 0 });
+        try zphy.init(jolt_heap.allocator(), .{ .temp_allocator_size = step_room_bytes, .num_threads = 0 });
         jolt_glue.JPC_ZG_AllowMeshPairs();
     }
     // The invariant the whole arrangement above exists for, checked on every
@@ -2534,6 +2547,12 @@ pub const JoltWorld = struct {
     /// True when the entity currently has a simulated body.
     pub fn hasBody(self: *const JoltWorld, entity: Entity) bool {
         return self.bodies.contains(entity);
+    }
+
+    /// Whether the entity's body is being simulated, not asleep or still.
+    pub fn isAwake(self: *const JoltWorld, entity: Entity) bool {
+        const record = self.bodies.get(entity) orelse return false;
+        return record.motion != .static and record.body.isActive();
     }
 
     /// World gravity in m/s².

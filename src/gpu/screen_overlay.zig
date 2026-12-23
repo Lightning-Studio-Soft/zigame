@@ -8,8 +8,12 @@ const player_ops = @import("../ops/player_ops.zig");
 const log = @import("../util/log.zig").scoped(.screens);
 
 /// Paint authored UI or shown screens over the world, for whoever looks at this
-/// window: with the colours they asked for.
+/// window: with the colours they asked for. How long it takes is kept for
+/// whoever asks why the picture takes long (`Session.screens_drawn_ns`).
 pub fn draw(session: *Session, overlay: *HudOverlay, view: wgpu.WGPUTextureView, width: u32, height: u32) void {
+    const clock = session.workClock();
+    const began = clock.now();
+    defer session.screens_drawn_ns = @intCast(@max(clock.now() - began, 0));
     drawKept(session, overlay, view, width, height);
     // What somebody's eyes cannot tell apart is moved over all of it.
     if (player_ops.colorChange(session)) |matrix| overlay.changeColors(view, width, height, &matrix);

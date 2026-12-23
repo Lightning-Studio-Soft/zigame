@@ -115,8 +115,10 @@ pub const Command = enum {
     physics,
     audio,
     rendering,
-    /// `zigame perf <dir> ls|set <json-object>` — the frame budget the perf
-    /// overlay holds the game to (project.json `perf`, docs/PROJECT_FORMAT.md).
+    /// `zigame perf <dir>` — why the game is slow: what a frame spends, on
+    /// what and on whom, and the next step (docs/TESTING.md). With `ls` or
+    /// `set <json-object>`, the budgets the game is held to (project.json
+    /// `perf`, docs/PROJECT_FORMAT.md).
     perf,
     /// `zigame network <dir> ls|set <json-object>` — how the game plays over
     /// the network (project.json `net`: the lockstep tick rate).
@@ -550,6 +552,7 @@ pub const Invocation = struct {
     physics_action: ?PhysicsAction = null,
     audio_action: ?AudioAction = null,
     rendering_action: ?RenderingAction = null,
+    /// Null: the report itself.
     perf_action: ?PerfAction = null,
     network_action: ?NetworkAction = null,
     crowd_action: ?CrowdAction = null,
@@ -653,6 +656,8 @@ pub const Invocation = struct {
     /// `screenshot --debug colliders,triggers`: debug-draw layers over the
     /// picture (`all`, `none`, or a comma list).
     debug_draw: ?api.DebugDraw = null,
+    /// `screenshot --view overdraw`: what the picture costs, in its place.
+    debug_view: api.DebugView = .none,
     template: Template = .sandbox3d,
     /// `new --example <name>`: a finished example instead of a template.
     example: ?Example = null,
@@ -814,6 +819,10 @@ pub const Invocation = struct {
     max: ?u32 = null,
     /// `bench --frames N`: how many frames to measure.
     frames: ?u32 = null,
+    /// `perf --frame N`: the one frame to open.
+    frame: ?u64 = null,
+    /// `perf --memory`: what holds the memory, not what takes the time.
+    memory: bool = false,
     /// `bench --scene S`: which scene to measure.
     scene: ?[]const u8 = null,
     /// `bench --compare`: fail on a regression against the baseline
@@ -1215,6 +1224,10 @@ fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invoca
         }
         if (std.mem.eql(u8, arg, "--no-native")) {
             invocation.no_native = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--memory")) {
+            invocation.memory = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--compare")) {
@@ -1670,8 +1683,9 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             });
         },
         .perf => {
-            if (found.len < 3) return error.MissingArgument;
+            if (found.len < 2) return error.MissingArgument;
             invocation.dir = found[1];
+            if (found.len == 2) return invocation;
             const action = std.meta.stringToEnum(PerfAction, found[2]) orelse return error.UnknownPerfAction;
             invocation.perf_action = action;
             invocation.rest_start = 3;
@@ -2278,6 +2292,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         }
     } else if (std.mem.eql(u8, key, "debug")) {
         invocation.debug_draw = api.DebugDraw.parse(value, null) catch return error.InvalidOptionValue;
+    } else if (std.mem.eql(u8, key, "view")) {
+        invocation.debug_view = api.DebugView.parse(value) orelse return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "template")) {
         invocation.template = std.meta.stringToEnum(Template, value) orelse return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "example")) {
@@ -2581,6 +2597,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.max = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "frames")) {
         invocation.frames = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
+    } else if (std.mem.eql(u8, key, "frame")) {
+        invocation.frame = std.fmt.parseInt(u64, value, 10) catch return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "runs")) {
         const runs = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
         if (runs == 0 or runs > api.max_bench_runs) return error.InvalidOptionValue;
@@ -2699,7 +2717,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame tripo <dir> budget [credits]", .text = "The project's cap on Tripo credits (art/tripo/budget.json; 500 until you name one): alone it prints the cap and what the jobs have spent and hold; with a number it sets it. Yours alone: no tool can raise it, and tripo_generate refuses a job past it." },
     .{ .syntax = "zigame publish <dir> [--bump none|patch|minor|major|<version>] [--upload] [--butler <path>] [--json]", .text = "Build a release (docs/PACKAGING.md -> \"Publishing from the editor\"): bump project.json's version, prepend the changelog of checkpoint captions since the last release to CHANGELOG.md, make ONE `edit: Release <version>` checkpoint, build every target in project.json publish.targets into <dir>/dist/releases/<version>/ (the Windows single .exe with the icon and version, a .zip for a share, for the web target the browser build zipped with index.html at its root for itch.io's HTML5 player (its channel is html5; the web game module is found like `zigame build --web` finds it), the signed latest.json when publish.update_url and the update key are set), and tag it v<version> (what GitHub and `zigame publish-workflow`'s workflow build on). Prints every artefact with its size and sha256. --upload then pushes each target's build to the itch.io page in publish.itch with butler (found on PATH or ZIGAME_BUTLER, logged in with `butler login`); nothing is ever uploaded without it." },
     .{ .syntax = "zigame publish <dir> ls|set <json-object>|plan|upload [version]|connect", .text = "ls prints the publish settings with their defaults; set patches them (targets, itch, channels, update_url; null resets a field); plan says what a publish would do and what would refuse it, and whether butler is ready; upload pushes an already built release (default: the current version) to itch.io and prints each channel's build number; connect installs butler when none is found (from itch.io's broth, its signature or checksum checked, into zigame's per-user tools folder, never onto PATH) and runs `butler login` in this terminal — upload and connect are the person's commands, with no MCP tool." },
-    .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all]", .tool = "screenshot" },
+    .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all] [--view overdraw|lights|detail|shadows|textures|hidden]", .tool = "screenshot" },
     .{ .syntax = "zigame play-look <dir> \"90 up:hold\" \"jump until=landed\" ... [--size WxH] [--sheet] [--out p] [--json]", .tool = "play_look" },
     .{ .syntax = "zigame capture <dir> [--out p.png|folder|clip.mp4|clip.avi] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). With --replay and an --out ending in .avi or .mp4 the recording becomes that one video, with sound (1280x720 unless --size says, 30 a second unless --fps does): the .avi is written by the engine itself, the .mp4 by ffmpeg when it is on PATH, else an .avi is left in its place; --progress prints how far it is. An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
@@ -2824,7 +2842,9 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame lanes <dir> keep [--max-kept N] [--upload | --no-upload] [--json]", .text = "Your kept lane copies: how many lanes' forks are kept after rm (20 unless you change it, 0 to 1000; past it the oldest are deleted when the next is kept, never your own forks) and whether each is pushed to the project's git remote (off unless you turn it on). Yours, for every project, beside signing.json; with no option it says what they are, the remote and the copies kept now. Yours alone: no agent tool does it." },
     .{ .syntax = "zigame worker <lane dir>", .text = "A lane's headless worker: the editor and `zigame mcp` start one per lane, and you never need to. It holds the lane's own session and renderer, serves MCP on 127.0.0.1 behind a token it reads from standard input (never the command line), writes {\"port\":P,\"pid\":N} on standard output once it serves, and exits on a stop line or when standard input closes (its editor is gone)." },
     .{ .syntax = "zigame signing ls [--json] | set <json-object> | test [--json]", .text = "Code signing on THIS machine, never in a project: the setup lives in your own config directory (%APPDATA%\\zigame\\signing.json, ~/.config/zigame/signing.json). `set` merges {\"windows\":{\"thumbprint\":\"<40 hex>\"}} (a certificate in your store), or {\"windows\":{\"pfx\":\"C:\\\\certs\\\\studio.pfx\",\"pfx_password_env\":\"STUDIO_PFX_PASSWORD\"}} (the password stays in that variable), and/or {\"macos\":{\"identity\":\"Developer ID Application: ...\",\"notary_profile\":\"<xcrun notarytool store-credentials profile>\"}}; null resets a field or removes a platform. `zigame build` then signs what it makes, after the single file's payload is appended; unset, the build says what players will see instead. `ls` shows what is set up, whether a build would sign now, and what SmartScreen and Gatekeeper do to unsigned games; `test` signs a scratch program with the setup and verifies it (signtool verify /pa, codesign --verify): passed, untrusted (a certificate this computer does not trust), failed with the tool's words, not_set_up or not_here; exit 1 unless it passed (docs/PACKAGING.md -> \"Signing and what players see\"). The Settings sheet's Code signing page is the same setup and Test." },
-    .{ .syntax = "zigame perf <dir> ls | set <json-object>", .text = "Read or save the budgets (project.json perf): budget_ms, the milliseconds one frame (tick plus render) may take before the editor's perf overlay draws its budget line red and a sustained breach (45 of the last 60 frames) becomes a warning in the chat (16.6, 60 Hz, when unset; null resets), and memory_budget_mb, the megabytes GPU textures, meshes, the ECS, the Lua heap and decoded audio may hold together, warned about the same way (none when unset; null removes it). The live numbers and the warnings have no command: a CLI process has no live session, so they are the editor's overlay and the get_perf tool." },
+    .{ .syntax = "zigame perf <dir> [--frames N] [--replay in.replay] [--frame N] [--scene s] [--render WxH] [--json]", .text = "Why is it slow? The answer comes first: whether a frame fits the budget, what costs the most (the script with its entity and line, the light, the model, its texture or material, the effect) and what to change; then what is next, and every system and GPU pass with what is under it. Plays the game headless for N frames (300 when unset: five seconds) or a recording, goes back to its slowest second, and draws that moment with and without each suspect. A game that is fast and still stutters is told so, with what happened in the frames it stopped at (a level loaded, a shader made, a garbage collection); --frame N opens one of them. The picture is 1920x1080, or the recording's. Changes nothing in the project." },
+    .{ .syntax = "zigame perf <dir> --memory [--frames N | --replay in.replay] [--scene s] [--render WxH] [--json]", .text = "What holds the memory? Plays the saved scene in a session nobody sees (600 frames unless you say; --replay plays a recording) and looks at what is kept near the start, half way and at the end: every texture, model, sound, script and collision shape by its file, on the graphics card and in RAM, the entities by their name, and what the renderer keeps for itself. The answer comes first: whether it grew at every look or passes perf.memory_budget_mb, the file or the script's own table that is behind it, and what to change if it should have stopped by then." },
+    .{ .syntax = "zigame perf <dir> ls | set <json-object>", .text = "Read or save the budgets (project.json perf): budget_ms, the milliseconds one frame (tick plus render) may take before the editor's perf overlay draws its budget line red and a sustained breach (45 of the last 60 frames) becomes a warning in the chat (16.6, 60 Hz, when unset; null resets), memory_budget_mb, the megabytes GPU textures, meshes, the ECS, the Lua heap and decoded audio may hold together, warned about the same way (none when unset; null removes it), and download_budget_mb, the megabytes the game's own files may take in a build, which check and a build warn past (none when unset; null removes it). A bench holds a run to all three. The overlay's warnings have no command: a CLI process has no live session, so they are the editor's overlay and the get_perf tool." },
     .{ .syntax = "zigame network <dir> ls | set <json-object>", .text = "Read or save how the game plays over the network (project.json net): tick_rate, how many times a second lockstep exchanges input frames and steps the match (60, every fixed step, when unset; 30, 20 or 15 send fewer frames and digests while the game still steps at 60 Hz; null resets). Every peer must agree, and the game identity covers project.json, so peers on different rates never meet; refused while a match is live. Rollback and state sync do not read it." },
     .{ .syntax = "zigame metadata <dir> ls | set <json-object>", .text = "Read or save game version, author and icon. Partial patches preserve unrelated fields; null resets. Icons are square PNG files under assets/, 16 to 4096 pixels, validated before saving. Saved metadata applies to the next game launch and package." },
     .{ .syntax = "zigame camera <dir> ls [--json]", .tool = "list_camera_bookmarks" },
@@ -2871,7 +2891,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame update rollback", .text = "Go back to the zigame version the last update replaced (kept on disk; nothing downloads), now when no editor of this install is open, else at its next start. Exit 1 when no earlier version is kept." },
     .{ .syntax = "zigame update channel [stable|pre-release]", .text = "Which zigame releases are offered, kept in the editor's own editor.json: stable (full releases only, the default) or pre-release (betas and release candidates too). With no word it prints the channel. The version check, Update and restart, Install updates automatically and zigame update apply all follow it, and only a version newer than the one running is ever offered: back on stable, a release candidate stays until a newer full release, and one downloaded for the next start is dropped. Nothing is fetched. Exit 1 for a word that names no channel (docs/PACKAGING.md -> \"zigame updates itself\")." },
     .{ .syntax = "zigame update new-key <secret-key-file>", .text = "Maintainers: make zigame's release key. Writes the secret half to <secret-key-file> (never over an existing file; readable by you alone; keep it out of every repository) and prints the public half, which goes into src/package/update_release_key.zig." },
-    .{ .syntax = "zigame update sign <downloads-dir> <version> <secret-key-file>", .text = "Maintainers: write <downloads-dir>/zigame-update.json, the release's signed list: the size, SHA-256 and release URL of each zigame download in the folder (zigame-windows-x86_64.zip and .msi, zigame-macos-aarch64.app.tar.gz, zigame-linux-x86_64.AppImage and .tar.gz), signed with the secret key; it expires 180 days after signing. Attach it to the release with the downloads." },
+    .{ .syntax = "zigame update sign <downloads-dir> <version> <secret-key-file>", .text = "Maintainers: write <downloads-dir>/zigame-update.json, the release's signed list: the size, SHA-256 and release URL of each zigame download in the folder (zigame-windows-x86_64.zip and .msi, zigame-macos-aarch64.app.tar.gz, zigame-linux-x86_64.AppImage and .tar.gz), signed with the secret key; it expires 180 days after signing. A key whose public half is not the one built into this zigame signs nothing. Attach it to the release with the downloads." },
     .{ .syntax = "zigame update sign-engines <pins-dir> <out-dir> <secret-key-file> [--replaced <version>/<platform>,...]", .text = "Maintainers: write <out-dir>/zigame-engines.json, the signed list of every release: each version's program for each platform, with its release URL, size and SHA-256, from a folder of pins (a release's runtimes.json, named <version>.json). A zigame made before a release learns from it which engine to fetch for a project. Nothing is signed when a pin is not a release's, when a release named by the list already published (that zigame-engines.json, put in <pins-dir>) is missing or changed, or when the key is not the one built into zigame. --replaced 1.0.1/macos-aarch64 takes that one program although it is not the one the published list names, because its file was replaced on purpose since, and prints the size and digest it had and has. It expires 180 days after signing; tools/release/engine_list.sh gathers the pins and runs this." },
     .{ .syntax = "zigame update finish-msi <install-dir> [start [<project-dir>]]", .text = "Started by zigame itself, from a copy outside the install: waits for every editor of an MSI install to close, checks the downloaded .msi against its signed list again, runs it with msiexec /qn (a per-user upgrade), keeps it for rollback, and with start opens zigame again (on the project that was open). The updater window shows its steps, when there is a display." },
     .{ .syntax = "zigame planet <dir> stats [--json]", .tool = "planet_stats" },
@@ -2962,7 +2982,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownEnvironmentAction => "environment action must be ls, set or preset (`zigame environment . preset sunset`)",
         error.UnknownStyleAction => "style action must be ls or set (`zigame style . set toon`)",
         error.UnknownRenderingAction => "rendering action must be ls or set (`zigame rendering . ls`)",
-        error.UnknownPerfAction => "perf action must be ls or set (`zigame perf . set '{\"budget_ms\":33.3}'`)",
+        error.UnknownPerfAction => "perf takes a project alone (why is it slow?), or ls or set for its budgets (`zigame perf . set '{\"budget_ms\":33.3}'`)",
         error.UnknownNetworkAction => "network action must be ls or set (`zigame network . set '{\"tick_rate\":30}'`)",
         error.UnknownNetAction => "net action must be simulate, host, join or serve (`zigame net simulate . --peers 2 --model rollback --latency 150`)",
         error.UnknownCrowdAction => "crowd action must be stats (`zigame crowd . stats`)",

@@ -66,6 +66,10 @@ fn variant(blend: Blend, hdr: bool) usize {
     return @as(usize, @backingInt(blend)) + @as(usize, if (hdr) 2 else 0);
 }
 
+/// `environment.wgsl` and `tonemap.wgsl` for the fog (docs/RENDERING.md →
+/// "Environment"): a particle fades into the same fog colour a mesh does.
+pub const shader_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/particles_gpu_common.wgsl") ++ @embedFile("../shaders/particles.wgsl");
+
 /// Side of the procedurally generated default dot texture, in texels.
 const dot_size: u32 = 32;
 
@@ -120,10 +124,7 @@ pub const ParticlePipeline = struct {
         scene_bind_group_layout: wgpu.WGPUBindGroupLayout,
         material_bind_group_layout: wgpu.WGPUBindGroupLayout,
     ) ParticlePipeline {
-        // `environment.wgsl` + `tonemap.wgsl` for the fog (docs/RENDERING.md →
-        // "Environment"): a particle fades into the same fog colour a mesh does.
-        const shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/particles_gpu_common.wgsl") ++ @embedFile("../shaders/particles.wgsl");
-        const shader = createShaderModule(device, "particle_shader", shader_src);
+        const shader = createShaderModule(device, "particle_shader", shader_source);
 
         const bind_group_layouts = [_]wgpu.WGPUBindGroupLayout{ scene_bind_group_layout, material_bind_group_layout };
         const pl_desc = wgpu.WGPUPipelineLayoutDescriptor{

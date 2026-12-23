@@ -488,6 +488,7 @@ pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, 
             if (!here.drawn) {
                 stats.meshes += 1;
                 stats.occluded += @intFromBool(here.hidden);
+                if (here.hidden) self.views.noteHidden(self.allocator, table.standsIn(row));
                 if (!here.shadow) continue;
                 stats.shadow_only += 1;
             } else {
@@ -562,6 +563,7 @@ fn pushFading(self: *WorldRenderer, row: u32, stats: *culling.Stats, triangles: 
         if (!here.drawn) {
             stats.meshes += 1;
             stats.occluded += @intFromBool(here.hidden);
+            if (here.hidden and part.casts == flags.casts) self.views.noteHidden(self.allocator, table.standsIn(row));
             if (!here.shadow or !part.casts) continue;
             stats.shadow_only += 1;
         } else triangles.* += entry.triangles[part.level];

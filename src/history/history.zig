@@ -23,6 +23,7 @@
 const std = @import("std");
 
 const git = @import("git.zig");
+const left_out = @import("left_out.zig");
 const slug_mod = @import("slug.zig");
 const scene_diff = @import("scene_diff.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
@@ -1225,7 +1226,7 @@ pub const History = struct {
         var current: []const u8 = was_head;
         if (parts.dirty.len > 0 and choices.dirty == .save_first) {
             const subject = std.fmt.allocPrint(scratch, "{s}saved before rolling back to {s}", .{ prefix.direct_edit, shortOf(target) }) catch return error.OutOfMemory;
-            if (!try self.runner.succeeds(scratch, &.{ "add", "-A" })) return error.GitFailed;
+            try self.stageAll(scratch);
             saved_commit = try self.commitIndex(scratch, subject, null);
             if (saved_commit) |sha| {
                 current = sha;
@@ -1329,6 +1330,16 @@ pub const History = struct {
     }
 
     // ─── Writing: the four things an operation does to the tree ──────────
+
+    /// Stage every change there is, but for what no checkpoint holds.
+    fn stageAll(self: *History, scratch: std.mem.Allocator) Error!void {
+        left_out.ensure(scratch, self.runner.io, self.runner.root) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // The work is saved all the same.
+            error.GitFailed, error.IoFailed => log.warn("measurements of this computer are not kept out of the checkpoint ({s})", .{@errorName(err)}),
+        };
+        if (!try self.runner.succeeds(scratch, &.{ "add", "-A" })) return error.GitFailed;
+    }
 
     /// Commit whatever is staged. Null when git had nothing to commit — the
     /// same "empty sha" the ops layer's checkpoint reports. Caller frees.
@@ -1701,7 +1712,7 @@ pub const History = struct {
         if (parts.dirty.len > 0) switch (choices.dirty.?) {
             .save_first => {
                 const subject = try std.fmt.allocPrint(scratch, "{s}saved before switching to {s}", .{ prefix.direct_edit, branch });
-                if (!try self.runner.succeeds(scratch, &.{ "add", "-A" })) return error.GitFailed;
+                try self.stageAll(scratch);
                 saved_commit = try self.commitIndex(scratch, subject, null);
                 if (saved_commit) |sha| {
                     parts = try self.planParts(scratch, sha, tip);

@@ -690,7 +690,7 @@ pub const Kept = struct {
     }
 
     /// The row's box in the world.
-    fn standsIn(self: *const Kept, row: u32) culling.Box {
+    pub fn standsIn(self: *const Kept, row: u32) culling.Box {
         const rows = self.rows.slice();
         return .{
             .min = .{ rows.items(.min_x)[row], rows.items(.min_y)[row], rows.items(.min_z)[row] },

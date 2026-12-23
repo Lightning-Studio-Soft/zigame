@@ -362,7 +362,7 @@ test "a version that is not on this machine: this one plays its recording and sa
     bench.game.session.engine_versions_host.store = bench.older.store.store();
     const stands_in = try bench.replay(.{ .path = "replays/bug.replay" });
     defer Session.freeReplayResult(allocator, stands_in);
-    try expect(std.mem.endsWith(u8, stands_in.note, "differently: zigame 1.0.1 (the same version as 1.0.0, built for every PC) is not on this computer: `zigame engine fetch 1.0.1` gets it (1 MB)"));
+    try expect(std.mem.endsWith(u8, stands_in.note, "differently: zigame 1.0.1 (the same version as 1.0.0, built for every computer) is not on this computer: `zigame engine fetch 1.0.1` gets it (1 MB)"));
     bench.older.store.both = null;
     bench.game.session.engine_versions_host.store = bench.older.store.store();
 
