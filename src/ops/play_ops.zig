@@ -27,11 +27,13 @@ const history_ops = @import("history_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const entity_ops = @import("entity_ops.zig");
 const physics_ops = @import("physics_ops.zig");
+const procgen_ops = @import("procgen_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const harness_ops = @import("harness_ops.zig");
 const tick_ops = @import("tick_ops.zig");
 const controller_ops = @import("controller_ops.zig");
 const script_ops = @import("script_ops.zig");
+const screen_ops = @import("screen_ops.zig");
 const log_buffer = @import("log_buffer.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const Allocator = std.mem.Allocator;
@@ -131,6 +133,9 @@ fn beginRun(self: *Session) void {
     const behaves = behaviour.of(self.project.manifest());
     self.bus.hears_written = behaves.hear_script_variables;
     self.window_has_scale = behaves.slow_motion_in_window;
+    self.even_look = behaves.even_mouse_look;
+    // A snapshot that was loaded has its origin where a game had moved it.
+    if (self.play_start_override == null) procgen_ops.noteFilesOrigin(self);
     // Whose own controls and options count.
     player_ops.beginPlay(self);
     // A local match's seats: picked on the join screen, or dealt.
@@ -147,6 +152,7 @@ fn takeSnapshot(self: *Session) api.Error!void {
     dropSceneSetSnapshot(self);
     self.scene_set_snapshot = try scene_set_mod.capture(self.allocator, &self.scene_set, &self.world);
     if (self.scene_path) |path| self.snapshot_scene_path = try self.allocator.dupe(u8, path);
+    screen_ops.beginPlay(self);
     noteStartVariables(self);
 }
 
@@ -199,6 +205,7 @@ fn restoreSnapshot(self: *Session) api.Error!void {
     // same seed, so the digest after Stop is the digest before Play.
     crowd_ops.sync(self);
     cloth_ops.syncStopped(self);
+    screen_ops.endPlay(self);
 }
 
 /// The `getPlayState` op: `Session.ops()` calls it through the vtable.

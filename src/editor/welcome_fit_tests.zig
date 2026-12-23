@@ -663,6 +663,20 @@ test "New project and Examples are pages under the actions, and Esc goes back" {
     }
 }
 
+test "a page chosen on the first screen fades in" {
+    const fit = try Fit.open(sizes[2], try fixtureSheet(4, 0, .{}));
+    defer fit.close();
+    fit.harness.drawn = true;
+    fit.harness.motion = true;
+    try fit.settle(2);
+    try click(&fit.harness, &fit.scene, welcome.tags.new_project);
+    // The design system's `normal` is 12 frames.
+    var pictures: [20][]u8 = undefined;
+    try fit.harness.film(testing.allocator, &fit.scene, &pictures);
+    defer for (pictures) |pixels| testing.allocator.free(pixels);
+    try fit.harness.expectFadesIn(&pictures, try onScreen(&fit.harness, &fit.scene, welcome.tags.create));
+}
+
 /// The line under New project's fields that says where Create puts the
 /// project: one label on one line, its words no wider than the room it is
 /// given (so nothing is cut off its end), ending in `end`; `whole`, when

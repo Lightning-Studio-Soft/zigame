@@ -48,6 +48,7 @@ test {
     _ = @import("runtime_tests.zig");
     _ = @import("bindings_tests.zig");
     _ = @import("sandbox_tests.zig");
+    _ = @import("lost_memory_tests.zig");
     _ = @import("input_tests.zig");
     _ = @import("player_input_tests.zig");
     _ = @import("player_bindings.zig");

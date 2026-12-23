@@ -6,6 +6,7 @@
 //! joiner that never reads cannot stall the host's sends, and the host still
 //! closes while it hangs on.
 const std = @import("std");
+const builtin = @import("builtin");
 const transport = @import("transport.zig");
 const ws = @import("ws.zig");
 const ws_frame = @import("ws_frame.zig");
@@ -287,6 +288,65 @@ test "a slow reader: a joiner that never reads cannot stall the host's sends, an
     // its writer blocked on a full socket: closing cancels it.
     host_open = false;
     host.destroy();
+}
+
+/// A transport's own `Io`, but once `deaf` is set, a cancel tells nobody: it waits
+/// for the tasks to end by themselves. On arm64 a cancel can pass by a task
+/// that has only just begun; here each one does. On Windows only the
+/// transport's own: a cancel is all that ends a read there.
+const DeafCancel = struct {
+    vtable: std.Io.VTable,
+
+    var real: *const std.Io.VTable = undefined;
+    var connections: *std.Io.Group = undefined;
+    var deaf: std.atomic.Value(bool) = .init(false);
+
+    /// Before any peer is there: the listener takes it up with the first.
+    fn put(self: *DeafCancel, into: *ws.Ws) void {
+        real = into.io.vtable;
+        connections = &into.tasks;
+        self.vtable = real.*;
+        self.vtable.groupCancel = groupCancel;
+        into.io.vtable = &self.vtable;
+    }
+
+    fn groupCancel(userdata: ?*anyopaque, group: *std.Io.Group, token: *anyopaque) void {
+        const reaches = builtin.os.tag == .windows and group != connections;
+        if (reaches or !deaf.load(.acquire)) return real.groupCancel(userdata, group, token);
+        real.groupAwait(userdata, group, token) catch {};
+    }
+};
+
+test "a host closes while one client says nothing and another never hangs up, though no cancel reaches either" {
+    const host = try listenOrSkip();
+    var deaf: DeafCancel = undefined;
+    deaf.put(host);
+    defer DeafCancel.deaf.store(false, .release);
+    var host_open = true;
+    defer if (host_open) host.destroy();
+
+    const playing = try RawClient.open(host.localAddress());
+    defer playing.close();
+    try playing.upgrade();
+    // It has the host's answer a moment before the host has it among its joiners.
+    var out: [64]u8 = undefined;
+    try playing.write(try ws_frame.encode(&out, .binary, "in", [4]u8{ 1, 2, 3, 4 }));
+    var buffer: [transport.max_datagram]u8 = undefined;
+    _ = waitFor(host.transport(), &buffer);
+    const silent = try RawClient.open(host.localAddress());
+    defer silent.close();
+    var patience: Patience = .start(std.testing.io, "the host to take the client that says nothing");
+    while (host.active.load(.acquire) < 2) {
+        _ = patience.due();
+        std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+
+    DeafCancel.deaf.store(true, .release);
+    host_open = false;
+    host.destroy();
+    // The one that played was told so, and neither is left hanging.
+    try expectEqual(@as(?u16, ws_frame.close_going_away), try playing.closedWith());
+    try expectEqual(@as(?u16, null), try silent.closedWith());
 }
 
 test "the joiner's own frames are masked and the host's answer is checked: a joiner to something that is not a WebSocket host gives up" {

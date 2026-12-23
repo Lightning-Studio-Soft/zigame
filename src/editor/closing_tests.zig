@@ -122,8 +122,9 @@ const Editor = struct {
             .session = session,
             .agent = agent,
             .server = server,
-            .shell = try shell_mod.Shell.init(allocator, device.device, device.queue, device.instance, &self.harness.overlay.renderer, session, server.port(), agent),
+            .shell = undefined,
         };
+        try runtime.shell.init(allocator, device.device, device.queue, device.instance, &self.harness.overlay.renderer, session, server.port(), agent);
         runtime.shell.chat.check_sign_in_at_start = false;
         self.runtime = runtime;
         var patience: Patience = .start(io, "the stand-in's init");

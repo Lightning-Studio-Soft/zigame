@@ -11,6 +11,9 @@ const component_meta = @import("../ecs/component_meta.zig");
 pub const FieldDescriptor = component_meta.FieldDescriptor;
 pub const ComponentMeta = component_meta.ComponentMeta;
 
+/// The most `Animator.time` holds in a file and over the network.
+pub const max_time: f32 = 3600;
+
 pub const Animator = struct {
     /// Clip name, matched against the glTF file's `animations[].name`
     /// (`gltf.Model.findAnimation`). Empty plays nothing.
@@ -60,6 +63,9 @@ pub const Animator = struct {
     fade_elapsed: f32 = 0,
     /// Runtime only: true once a non-looping clip has reached its end.
     finished: bool = false,
+    /// Runtime only: how long a looping clip is, known once `time` has left
+    /// what the field may hold (`keptTime`). 0 is not known.
+    cycle: f32 = 0,
 
     /// Set the clip name (truncated at 63 bytes, NUL-terminated).
     pub fn setClip(self: *Animator, name: []const u8) void {
@@ -79,6 +85,19 @@ pub const Animator = struct {
         return self.from_clip[0..self.from_clip_len];
     }
 
+    /// **`time` inside the field's range, at the same moment of the clip.** The
+    /// clock of a looping clip runs on for ever, and falls below 0 when the clip
+    /// plays backwards; the network has no number for either.
+    pub fn keptTime(self: *const Animator) f32 {
+        if (self.time >= 0 and self.time <= max_time) return self.time;
+        if (!self.loop or !std.math.isFinite(self.time)) return if (self.time > max_time) max_time else 0;
+        // As many whole turns as the range holds, so the clock starts again
+        // once an hour and not at every turn.
+        const cycle: f64 = self.cycle;
+        const turns = if (cycle > 0) @floor(max_time / cycle) else 0;
+        return @floatCast(@mod(@as(f64, self.time), if (turns >= 1) turns * cycle else max_time));
+    }
+
     /// How far the running cross-fade has come, 0 (all the old clip) to 1
     /// (all the new one); 1 when none is running.
     pub fn fadeWeight(self: *const Animator) f32 {
@@ -92,7 +111,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "speed", .display_name = "Speed", .field_type = .float, .min = -10.0, .max = 10.0, .speed = 0.01, .tooltip = "Playback speed multiplier: 2 is twice as fast, negative plays backwards." },
     .{ .name = "playing", .display_name = "Playing", .field_type = .bool, .tooltip = "Whether Time advances while the scene plays." },
     .{ .name = "loop", .display_name = "Loop", .field_type = .bool, .tooltip = "Restart at the clip's duration instead of holding the last pose." },
-    .{ .name = "time", .display_name = "Time", .field_type = .float, .min = 0.0, .max = 3600.0, .speed = 0.1, .tooltip = "Seconds into the clip. Advances automatically while Playing; scrub it by hand while stopped." },
+    .{ .name = "time", .display_name = "Time", .field_type = .float, .min = 0.0, .max = max_time, .speed = 0.1, .tooltip = "Seconds into the clip. Advances automatically while Playing; scrub it by hand while stopped." },
     .{ .name = "fade", .display_name = "Cross-fade", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.01, .tooltip = "Seconds to cross-fade when Clip changes while playing (0 cuts at once)." },
     .{ .name = "root_motion", .display_name = "Root Motion", .field_type = .bool, .tooltip = "The clip's own travel moves the entity (or its CharacterBody) instead of walking the mesh away from it." },
     .{ .name = "step_fps", .display_name = "Step FPS", .field_type = .float, .min = 0.0, .max = 120.0, .speed = 1.0, .tooltip = "Stepped animation: sample the pose at this many steps per second (12 = on twos at 24 fps). 0 = smooth." },

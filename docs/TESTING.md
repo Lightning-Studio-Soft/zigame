@@ -671,7 +671,8 @@ every picture on one labelled sheet. At most 24 moments, 16 pictures and `step`'
 
 **The answer** is a line for each moment (its frame, what happened with counts, then fields, times,
 warnings and errors), and after it each picture under a caption. The command line prints the
-pictures' files; `--json` prints everything.
+pictures' files; `--json` prints everything. An event counts once, in the moment it was sent in,
+however many rows `events` has for it.
 
 ```
 zigame play-look . "30 name=start" "90 up:hold perf" "jump until=landed look=game,editor read=Hero.Transform.position" --sheet
@@ -1589,6 +1590,31 @@ ended without it.
 differs from the baseline's, `--compare` says so and skips the timing comparison rather than
 answering a question it cannot answer; re-record it with `--write-baseline`.
 
+### The stack a call takes
+
+In a Debug build a value that is handed on by value has a place of its own in every function on its
+way. A big one that is made in one function and returned through three more takes its size many
+times over: the editor's two panes are half a megabyte, and opening them took 12 MB. A program's
+first thread has 16 MB, and what else lies on it depends on which test of the process came first. So
+such an overflow comes by chance, and it ends the whole test program where a failure would name one
+test. The engine's tests get 32 MB (`build.zig`), because many of them still hand the panes on by
+value.
+
+What is big is therefore made where it stays, on the heap: `ui_dump.Scene.create`, `Shell.init` and
+`PreviewPane.initInPlace` fill their own place with `self.* = .{ … }`, where `self.* = try T.init(…)`
+makes the value on the stack first. A test holds the number:
+
+```zig
+const bytes = try stack_depth.of(16 * 1024 * 1024, session, struct {
+    fn open(live: *Session) !void { … }
+}.open);
+```
+
+`harness/stack_depth.zig` paints the stack below the caller, runs the call and answers how many bytes
+it wrote into. The room it paints (16 MB here) has to be deeper than the call can go. "The editor
+opens in a small part of a program's stack" (`src/editor/ui_dump_tests.zig`) holds the editor's panes,
+a sheet and the shell to 4 MB.
+
 ### The perf monitor
 
 The editor's **perf overlay** (its **Frames** page) and the numbers under `get_perf`'s report
@@ -2219,10 +2245,11 @@ about a picture does one of two things:
    A frame that comes to **the same draws another way** (kept, culled, hidden, not posed) is held to
    the bytes too, by `reference_picture.expectExact(device.repeats, one, other)`: there one draw a hair
    away is the fault looked for, and a Radeon, lavapipe and WARP draw the same draws to the same bytes
-   every time. An Apple GPU doesn't, so there it lets 96 pixels differ by 32 steps: in a small picture
-   of dense meshes a quarter of the frames an M5 drew twice had a few pixels off, 27 values at most and
-   by 24 at most, and with something hidden a few come out another shade every time, 58 values at most.
-   Never another surface.
+   every time. An Apple GPU doesn't, so there it lets 96 pixels differ by 32 steps, and one in 50 by 2:
+   in a small picture of dense meshes a quarter of the frames an M5 drew twice had a few pixels off, 27
+   values at most and by 24 at most, and with something hidden a few come out another shade every time,
+   58 values at most. A film with TAA takes each of them along, onto the pixels beside it and fainter
+   with every frame. Never another surface.
    Two *ways* of drawing one thing (a model's triangles in another order) go through
    `expectClose`, at the tolerance below: on the M5 1,422 to 1,441 of 230,400 pixels differ, by 19
    at most, and the count changes from run to run; on a Radeon none do.
@@ -3362,4 +3389,9 @@ other (docs/TESTING.md → "Two kinds of test: the engine's and a game's").
   would — the file on disk, `git log`, the world.
 - Every fix ships with a test that failed before it, and every phase gate is a headless
   scenario test (`gate_<n>_tests.zig`) written before any live drive.
+- A test that makes allocations fail (`FailingAllocator`, `checkAllAllocationFailures`) counts
+  them on `steady_memory.allocator` (`src/util/steady_memory.zig`). Zig's test allocator grows a
+  block in place when the memory beside it happens to be free, so on it the count differs from
+  run to run and such a test fails now and then. `steady_memory_tests.zig` scans `src/` for one
+  that counts on another.
 

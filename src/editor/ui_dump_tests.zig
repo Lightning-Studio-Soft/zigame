@@ -287,6 +287,64 @@ test "the dump carries each widget's margin rect and the text dvui saw it draw" 
     }
 }
 
+/// What opening the editor may take of a stack. A program's first thread has 16 MB,
+/// and what called it lies on it as well.
+const most_stack = 4 * 1024 * 1024;
+
+/// The editor, opened and closed again each way there is.
+const Opened = struct {
+    const ops_mod = @import("../ops/ops.zig");
+    const Shell = @import("shell.zig").Shell;
+
+    session: *ops_mod.Session,
+    harness: *harness_mod.Harness,
+    /// Where the editor keeps its shell: on the heap (`ProjectRuntime`).
+    shell: *Shell,
+
+    fn panes(self: Opened) !void {
+        var run = try ui_dump.Run.openWith(allocator, self.session, .drawer, .{});
+        run.deinit();
+    }
+
+    fn sheet(self: Opened) !void {
+        var run = try ui_dump.Run.openWith(allocator, self.session, .graph, .{});
+        run.deinit();
+    }
+
+    fn editor(self: Opened) !void {
+        const device = self.harness.device;
+        try self.shell.init(allocator, device.device, device.queue, device.instance, &self.harness.overlay.renderer, self.session, null, null);
+        self.shell.deinit();
+    }
+};
+
+test "the editor opens in a small part of a program's stack: its panes, a sheet over them, and the editor's own shell" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    const root = try std.fs.path.join(allocator, &.{ path_buffer[0..length], "game" });
+    defer allocator.free(root);
+    var project = try Opened.ops_mod.Project.createWithOptions(allocator, root, "sandbox3d", "Stack", .{ .git = false });
+    project.deinit();
+    const session = try Opened.ops_mod.Session.open(allocator, @import("../util/blocking_io.zig").io(), root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    var harness = try harness_mod.openShared(allocator, 400, 200);
+    defer harness.deinit();
+    const shell = try allocator.create(Opened.Shell);
+    defer allocator.destroy(shell);
+
+    const opened: Opened = .{ .session = session, .harness = &harness, .shell = shell };
+    inline for (.{ "panes", "sheet", "editor" }) |way| {
+        // A room deeper than the panes ever went (12 MB): what goes below its room can leave
+        // the room's last words as they were, and is then said to take less than the room.
+        const taken = try @import("../harness/stack_depth.zig").of(4 * most_stack, opened, @field(Opened, way));
+        errdefer std.debug.print("{s}: {d} KB or more of the stack\n", .{ way, taken / 1024 });
+        try expect(taken < most_stack);
+    }
+}
+
 test "the text registry is a widget-id lookup, and it is emptied between dumps" {
     ui_dump.clearText();
     ui_dump.noteText(1234, "Cast Shadows");

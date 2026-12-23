@@ -4,6 +4,7 @@
 const std = @import("std");
 const web = @import("web.zig");
 const bundle = @import("bundle.zig");
+const out_folder = @import("out_folder.zig");
 const archive = @import("archive.zig");
 const project_mod = @import("../project/project.zig");
 
@@ -314,6 +315,44 @@ test "a rebuild replaces its own web folder; a folder that is not one is never e
     defer allocator.free(other);
     try expectError(error.OutputNotEmpty, web.build(.{ .allocator = allocator, .io = io, .project_dir = project, .module_path = module_path, .out_dir = out, .name = "Other", .zip = false }, null));
     try expect(exists(other));
+}
+
+test "a web build that stopped halfway, by itself or from outside, does not block the next one" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project = try sandbox.project("top_down_2d", true);
+    defer allocator.free(project);
+    const module = try goodModule();
+    defer allocator.free(module);
+    const module_path = try sandbox.file("zigame.wasm", module);
+    defer allocator.free(module_path);
+    const out = try sandbox.sub("site");
+    defer allocator.free(out);
+    const root = try std.fs.path.join(allocator, &.{ out, "Web Game-web" });
+    defer allocator.free(root);
+    const options: web.Options = .{ .allocator = allocator, .io = io, .project_dir = project, .module_path = module_path, .out_dir = out, .zip = false };
+
+    // Folders deeper than an archive takes: found with the page written already.
+    var deep: std.ArrayList(u8) = .empty;
+    defer deep.deinit(allocator);
+    try deep.print(allocator, "{s}/assets", .{project});
+    for (0..bundle.max_depth) |_| try deep.appendSlice(allocator, "/deep");
+    try std.Io.Dir.cwd().createDirPath(io, deep.items);
+    try expectError(error.TooDeep, web.build(options, null));
+    try expect(!exists(root));
+    const first_level = try sandbox.sub("project/assets/deep");
+    defer allocator.free(first_level);
+    try std.Io.Dir.cwd().deleteTree(io, first_level);
+
+    // A process that is ended tidies up nothing.
+    const half = try sandbox.file("site/Web Game-web/half.js", "//");
+    defer allocator.free(half);
+    const mark = try sandbox.file("site/Web Game-web/" ++ out_folder.unfinished_name, "");
+    defer allocator.free(mark);
+    var built = try web.build(options, null);
+    defer built.deinit();
+    try std.testing.expectEqualStrings(root, built.root);
+    try expect(!exists(half) and !exists(mark));
 }
 
 test "the module is found: --wasm first, then ZIGAME_WEB_WASM, then beside zigame (../web/zigame.wasm)" {

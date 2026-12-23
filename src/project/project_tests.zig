@@ -960,6 +960,12 @@ test "asset references must exist and parse: glTF meshes, #Node selectors, PNG m
     } else unreachable;
     try project.writeFile("assets/photo.jpg", photo);
     try project.writeFile("assets/half.jpeg", photo[0 .. photo.len - 60]);
+    const wide_pixels = try std.testing.allocator.alloc(u8, 9000 * 4 * 4);
+    defer std.testing.allocator.free(wide_pixels);
+    @memset(wide_pixels, 90);
+    const wide = try @import("../image/png.zig").encodeRgba(std.testing.allocator, 9000, 4, wide_pixels);
+    defer std.testing.allocator.free(wide);
+    try project.writeFile("assets/wide.png", wide);
 
     try project.writeFile("scenes/main.json",
         \\{"zigame_scene": 1, "entities": [
@@ -972,7 +978,8 @@ test "asset references must exist and parse: glTF meshes, #Node selectors, PNG m
         \\  {"id": 6, "name": "MissingTex", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/missing.png"}}},
         \\  {"id": 7, "name": "Escape", "components": {"Transform": {}, "MeshRenderer": {"mesh": "assets/../cube.glb"}}},
         \\  {"id": 8, "name": "Photo", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/photo.jpg"}}},
-        \\  {"id": 9, "name": "HalfPhoto", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/half.jpeg"}}}
+        \\  {"id": 9, "name": "HalfPhoto", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/half.jpeg"}}},
+        \\  {"id": 10, "name": "Wide", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/wide.png"}}}
         \\]}
     );
     const diagnostics = try validate.validateProject(std.testing.allocator, &project, &registry);
@@ -988,6 +995,8 @@ test "asset references must exist and parse: glTF meshes, #Node selectors, PNG m
     try std.testing.expect(hasError(diagnostics, "mesh \"assets/broken.glb\": GLB"));
     try std.testing.expect(hasError(diagnostics, "assets/notpng.png is not a PNG or JPEG file"));
     try std.testing.expect(hasError(diagnostics, "assets/half.jpeg is a JPEG that is cut short"));
+    // Drawn, from a smaller copy: a warning and no more.
+    try std.testing.expect(hasWarning(diagnostics, "assets/wide.png: 9000x4 pixels are more than a texture holds (8192 on a side), so it is drawn from a copy of 4500x2"));
     try std.testing.expect(hasError(diagnostics, "assets/missing.png does not exist"));
     try std.testing.expect(hasError(diagnostics, "leaves the project"));
 }
@@ -1204,6 +1213,28 @@ test "check says what of web.touch the page would skip, as warnings: the game st
     for (diagnostics) |diagnostic| {
         try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "\"jump\"") == null);
     }
+}
+
+test "check says when a row emits an event with a longer name than an event keeps" {
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const dir = try sandbox.sub(std.testing.allocator, "Events");
+    defer std.testing.allocator.free(dir);
+    var project = try Project.create(std.testing.allocator, dir, "empty", "Events");
+    defer project.deinit();
+    try project.writeFile("scenes/main.json",
+        \\{"zigame_scene": 1, "entities": [
+        \\  {"id": 0, "name": "Bell", "components": {"Transform": {}, "Timer": {"reactions": [
+        \\    {"on": "timer", "do": "emit_event", "target": "the_bell_of_the_tower_has_rung"},
+        \\    {"on": "timer", "do": "emit_event", "target": "the_bell_of_the_old_tower_has_rung"}]}}}
+        \\]}
+    );
+    const diagnostics = try validate.validateProject(std.testing.allocator, &project, &registry);
+    defer validate.freeDiagnostics(std.testing.allocator, diagnostics);
+    try std.testing.expect(hasWarning(diagnostics, "emits \"the_bell_of_the_old_tower_has_rung\", and an event keeps 31 bytes of its name (\"the_bell_of_the_old_tower_has_r\")"));
+    for (diagnostics) |diagnostic| try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "\"the_bell_of_the_tower") == null);
 }
 
 test "check names a script that reads a raw key instead of an action" {

@@ -290,12 +290,19 @@ fn isGuide(path: []const u8) bool {
 }
 
 fn isPassedOver(path: []const u8, name: []const u8, depth: usize) bool {
-    for (carried_files.skipped_anywhere) |skipped| if (std.mem.eql(u8, name, skipped)) return true;
-    if (depth == 0) for ([_][]const u8{ carried_files.build_folder, credits.file_name, credits.markdown_name }) |skipped| {
+    if (isWorkshop(name, depth)) return true;
+    if (depth == 0) for ([_][]const u8{ credits.file_name, credits.markdown_name }) |skipped| {
         if (std.mem.eql(u8, name, skipped)) return true;
     };
     return asset_import.classify(name) != null or import_settings.isSidecar(name) or recipe.isRecipe(name) or
         std.ascii.endsWithIgnoreCase(path, frame_history.beside_extension) or carried_files.isBlend(name);
+}
+
+/// Whether an entry of the project's folder, or of one `depth` below it, is
+/// no part of the game: the engine's own folder, git's and the builds.
+pub fn isWorkshop(name: []const u8, depth: usize) bool {
+    for (carried_files.skipped_anywhere) |skipped| if (std.mem.eql(u8, name, skipped)) return true;
+    return depth == 0 and std.mem.eql(u8, name, carried_files.build_folder);
 }
 
 test {

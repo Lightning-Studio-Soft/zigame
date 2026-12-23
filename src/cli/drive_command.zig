@@ -12,6 +12,7 @@
 //! the client are tested in the fast `zig build test`.
 const std = @import("std");
 const driver_tools = @import("../mcp/driver_tools.zig");
+const http_fetch = @import("../util/http_fetch.zig");
 
 const Writer = std.Io.Writer;
 const Stringify = std.json.Stringify;
@@ -76,7 +77,7 @@ pub fn call(arena: std.mem.Allocator, io: std.Io, endpoint: Endpoint, tool: []co
     var client: std.http.Client = .{ .allocator = arena, .io = io };
     defer client.deinit();
     var response: Writer.Allocating = .init(arena);
-    const result = try client.fetch(.{
+    const result = try http_fetch.fetch(&client, .{
         .location = .{ .url = url },
         .method = .POST,
         .payload = body.written(),

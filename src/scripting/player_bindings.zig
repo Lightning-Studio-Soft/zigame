@@ -93,15 +93,9 @@ fn controls(lua: *Lua) i32 {
     var arena: std.heap.ArenaAllocator = .init(self.allocator);
     var answer: Answer = .{ .rows = null };
     answer.rows = hook.controls(hook.ctx, arena.allocator(), &asked, &answer.refused);
-    // Lua that runs out of memory jumps out of the call it is in: out of this
-    // one, and the arena would stay behind.
-    const before = lua.getTop();
-    lua.pushFunction(zlua.wrap(pushAnswer));
-    lua.pushLightUserdata(&answer);
-    const pushed = lua.protectedCall(.{ .args = 1, .results = zlua.mult_return });
+    const handover = bindings.Handover.from(lua, &answer, pushAnswer);
     arena.deinit();
-    pushed catch lua.raiseError();
-    return lua.getTop() - before;
+    return handover.results(lua);
 }
 
 /// What `controls` was told, until it is Lua's.
@@ -112,8 +106,7 @@ const Answer = struct {
 };
 
 /// The `Answer` it is given, as `controls` returns it.
-fn pushAnswer(lua: *Lua) i32 {
-    const answer: *const Answer = @ptrCast(@alignCast(lua.toPointer(1) orelse return 0));
+fn pushAnswer(lua: *Lua, answer: *const Answer) i32 {
     const rows = answer.rows orelse {
         lua.pushNil();
         _ = lua.pushString(answer.refused);

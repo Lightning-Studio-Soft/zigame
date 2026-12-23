@@ -192,6 +192,50 @@ test "a snapshot budget too small for everything still sends the own player ever
     try expect(report.peers[0].entries_sent < report.peers[0].snapshots_sent * 6);
 }
 
+test "an entity the host sends while its clip plays backwards arrives with its clip" {
+    const sim_network = @import("sim_network.zig");
+    const session_mod = @import("session.zig");
+    const ops_mod = @import("../ops/ops.zig");
+    var project = try test_project.create();
+    defer project.deinit();
+    const game = try ops_mod.Session.open(allocator, std.testing.io, project.root);
+    defer game.deinit();
+    try game.loadDefaultScene();
+    const walker = try game.world.createNamedEntity("Walker");
+    try game.world.setComponent(walker, components.Replicated, .{});
+    var animator = components.Animator{ .speed = -1, .time = -12.3 };
+    animator.setClip("Walk");
+    try game.world.setComponent(walker, components.Animator, animator);
+    const message = try @import("state_sync_host.zig").spawnMessage(allocator, game, walker);
+    defer allocator.free(message);
+    game.world.destroyEntity(walker);
+
+    const network = try sim_network.SimNetwork.create(allocator, 2, .{}, 1);
+    defer network.destroy();
+    var host_net = session_mod.NetSession.host(allocator, network.transport(0), 0x1234, 2);
+    defer host_net.deinit();
+    var client_net = try session_mod.NetSession.join(allocator, network.transport(1), 0x1234, .{ .hub = 0 });
+    defer client_net.deinit();
+    for (0..10) |step| {
+        try host_net.update(step);
+        try client_net.update(step);
+        network.advance(1);
+    }
+    var sync_client = state_sync.Client.init(allocator, &client_net, 2, 2, .{});
+    defer sync_client.deinit();
+    try host_net.broadcast(.spawn, message, true);
+    try host_net.update(20);
+    network.advance(1);
+    try client_net.update(21);
+    _ = try sync_client.frame(game, &.{input_frame_mod.InputFrame{}}, false);
+
+    const arrived = game.world.entitiesWith(components.Animator);
+    try expectEqual(@as(usize, 1), arrived.len);
+    const shown = game.world.getComponent(arrived[0], components.Animator).?;
+    try std.testing.expectEqualStrings("Walk", shown.getClip());
+    try expectEqual(@as(f32, -1), shown.speed);
+}
+
 test "adversarial: malformed or non-replicated spawn messages leave no leaked entities or id mappings" {
     const sim_network = @import("sim_network.zig");
     const session_mod = @import("session.zig");

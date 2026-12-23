@@ -291,7 +291,10 @@ const sheet_background = [4]u8{ 24, 24, 24, 255 };
 /// One picture of a sheet: tightly packed RGBA8, rows top to bottom.
 pub const Tile = struct { pixels: []const u8, label: []const u8 };
 
-/// A composed sheet. Free with `deinit`.
+/// **Every picture on one image**, in order, left to right and top to
+/// bottom, as near square as the count allows, each labelled with its view
+/// in its top-left corner. The pictures are put on it one by one, so whoever
+/// draws them never holds more than one. Free with `deinit`.
 pub const Sheet = struct {
     pixels: []u8,
     width: u32,
@@ -299,6 +302,65 @@ pub const Sheet = struct {
     columns: u32,
     /// How many times smaller than the pictures the tiles are (1: not shrunk).
     scale: u32,
+    /// The size of every picture, and of its tile.
+    picture: [2]u32,
+    tile: [2]u32,
+
+    /// An empty sheet for `count` pictures of `width` x `height`. When it would
+    /// be longer than `max_side` the pictures are shrunk by the smallest whole
+    /// factor that fits (a box filter).
+    pub fn begin(allocator: Allocator, count: usize, width: u32, height: u32, max_side: u32) error{OutOfMemory}!Sheet {
+        const places: u32 = @intCast(@max(count, 1));
+        var columns: u32 = 1;
+        while (columns * columns < places) columns += 1;
+        const rows = (places + columns - 1) / columns;
+        var scale: u32 = 1;
+        var tile_width = width;
+        var tile_height = height;
+        while (true) {
+            tile_width = @max(width / scale, 1);
+            tile_height = @max(height / scale, 1);
+            const sheet_width = columns * tile_width + (columns + 1) * sheet_gutter;
+            const sheet_height = rows * tile_height + (rows + 1) * sheet_gutter;
+            if ((sheet_width <= max_side and sheet_height <= max_side) or (tile_width == 1 and tile_height == 1)) break;
+            scale += 1;
+        }
+        const sheet_width = columns * tile_width + (columns + 1) * sheet_gutter;
+        const sheet_height = rows * tile_height + (rows + 1) * sheet_gutter;
+        const pixels = try allocator.alloc(u8, @as(usize, sheet_width) * sheet_height * 4);
+        for (0..@as(usize, sheet_width) * sheet_height) |index| @memcpy(pixels[index * 4 ..][0..4], &sheet_background);
+        return .{ .pixels = pixels, .width = sheet_width, .height = sheet_height, .columns = columns, .scale = scale, .picture = .{ width, height }, .tile = .{ tile_width, tile_height } };
+    }
+
+    /// Put picture `index` in its place, labelled.
+    pub fn put(self: *Sheet, index: usize, tile: Tile) void {
+        const width, const height = self.picture;
+        const tile_width, const tile_height = self.tile;
+        const column: u32 = @intCast(index % self.columns);
+        const row: u32 = @intCast(index / self.columns);
+        const left = sheet_gutter + column * (tile_width + sheet_gutter);
+        const top = sheet_gutter + row * (tile_height + sheet_gutter);
+        for (0..tile_height) |y| {
+            for (0..tile_width) |x| {
+                var sum = [4]u32{ 0, 0, 0, 0 };
+                var samples: u32 = 0;
+                for (0..self.scale) |dy| {
+                    const source_y = y * self.scale + dy;
+                    if (source_y >= height) continue;
+                    for (0..self.scale) |dx| {
+                        const source_x = x * self.scale + dx;
+                        if (source_x >= width) continue;
+                        const at = (source_y * width + source_x) * 4;
+                        for (0..4) |channel| sum[channel] += tile.pixels[at + channel];
+                        samples += 1;
+                    }
+                }
+                const out = ((top + y) * self.width + left + x) * 4;
+                for (0..4) |channel| self.pixels[out + channel] = @intCast(sum[channel] / @max(samples, 1));
+            }
+        }
+        drawLabel(self, left, top, tile_width, tile_height, tile.label);
+    }
 
     pub fn deinit(self: *Sheet, allocator: Allocator) void {
         allocator.free(self.pixels);
@@ -306,58 +368,10 @@ pub const Sheet = struct {
     }
 };
 
-/// **Every picture on one image**, in order, left to right and top to
-/// bottom, as near square as the count allows, each labelled with its view
-/// in its top-left corner. When the sheet would be longer than `max_side`
-/// the pictures are shrunk by the smallest whole factor that fits (a box
-/// filter). Every tile is `width × height`.
+/// The sheet of pictures that are all there already. Every tile is `width × height`.
 pub fn composeSheet(allocator: Allocator, tiles: []const Tile, width: u32, height: u32, max_side: u32) error{OutOfMemory}!Sheet {
-    const count: u32 = @intCast(@max(tiles.len, 1));
-    var columns: u32 = 1;
-    while (columns * columns < count) columns += 1;
-    const rows = (count + columns - 1) / columns;
-    var scale: u32 = 1;
-    var tile_width = width;
-    var tile_height = height;
-    while (true) {
-        tile_width = @max(width / scale, 1);
-        tile_height = @max(height / scale, 1);
-        const sheet_width = columns * tile_width + (columns + 1) * sheet_gutter;
-        const sheet_height = rows * tile_height + (rows + 1) * sheet_gutter;
-        if ((sheet_width <= max_side and sheet_height <= max_side) or (tile_width == 1 and tile_height == 1)) break;
-        scale += 1;
-    }
-    const sheet_width = columns * tile_width + (columns + 1) * sheet_gutter;
-    const sheet_height = rows * tile_height + (rows + 1) * sheet_gutter;
-    const pixels = try allocator.alloc(u8, @as(usize, sheet_width) * sheet_height * 4);
-    for (0..@as(usize, sheet_width) * sheet_height) |index| @memcpy(pixels[index * 4 ..][0..4], &sheet_background);
-    var sheet = Sheet{ .pixels = pixels, .width = sheet_width, .height = sheet_height, .columns = columns, .scale = scale };
-    for (tiles, 0..) |tile, index| {
-        const column: u32 = @intCast(index % columns);
-        const row: u32 = @intCast(index / columns);
-        const left = sheet_gutter + column * (tile_width + sheet_gutter);
-        const top = sheet_gutter + row * (tile_height + sheet_gutter);
-        for (0..tile_height) |y| {
-            for (0..tile_width) |x| {
-                var sum = [4]u32{ 0, 0, 0, 0 };
-                var samples: u32 = 0;
-                for (0..scale) |dy| {
-                    const source_y = y * scale + dy;
-                    if (source_y >= height) continue;
-                    for (0..scale) |dx| {
-                        const source_x = x * scale + dx;
-                        if (source_x >= width) continue;
-                        const at = (source_y * width + source_x) * 4;
-                        for (0..4) |channel| sum[channel] += tile.pixels[at + channel];
-                        samples += 1;
-                    }
-                }
-                const out = ((top + y) * sheet_width + left + x) * 4;
-                for (0..4) |channel| pixels[out + channel] = @intCast(sum[channel] / @max(samples, 1));
-            }
-        }
-        drawLabel(&sheet, left, top, tile_width, tile_height, tile.label);
-    }
+    var sheet = try Sheet.begin(allocator, tiles.len, width, height, max_side);
+    for (tiles, 0..) |tile, index| sheet.put(index, tile);
     return sheet;
 }
 
@@ -575,6 +589,22 @@ fn writePng(session: *Session, absolute: []const u8, width: u32, height: u32, pi
     };
 }
 
+/// The most pixels one call draws, all its pictures together: sixteen of the largest.
+const max_pixels: u64 = 1 << 30;
+
+/// What one call does draw instead of `count` pictures of `width` x `height`: that many of that size,
+/// or all of them at the size here. Null when it draws them as they were asked for.
+pub fn tooMuch(count: u64, width: u32, height: u32) ?struct { count: u64, width: u32, height: u32 } {
+    const each = @as(u64, width) * height;
+    if (count * each <= max_pixels) return null;
+    const shrink = @sqrt(@as(f64, @floatFromInt(max_pixels)) / @as(f64, @floatFromInt(count * each)));
+    return .{
+        .count = max_pixels / each,
+        .width = @max(@as(u32, @intFromFloat(@as(f64, @floatFromInt(width)) * shrink)), 1),
+        .height = @max(@as(u32, @intFromFloat(@as(f64, @floatFromInt(height)) * shrink)), 1),
+    };
+}
+
 /// **`render_asset`**: see the file comment. Everything in the answer lives
 /// in its arena (`RenderAssetResult.deinit`).
 pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderAssetRequest) api.Error!api.RenderAssetResult {
@@ -619,6 +649,13 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
         break :blk std.mem.trimEnd(u8, cleaned, "/");
     } else try defaultOutDir(scratch, ref);
     const frames = std.math.clamp(request.turntable_frames, 1, max_turntable_frames);
+    if (!numbers_only) {
+        var count: u64 = 0;
+        for (wanted) |view| count += if (std.mem.eql(u8, view, turntable)) frames else 1;
+        if (tooMuch(count, request.width, request.height)) |instead| {
+            return refuse(&result, "{d} pictures of {d}x{d} are more than one call draws: ask for {d} or fewer at that size (fewer views, or fewer turntable frames), or for all {d} at {d}x{d} or smaller", .{ count, request.width, request.height, instead.count, count, instead.width, instead.height });
+        }
+    }
 
     // ── The file, read the way the renderer reads it ──
     const absolute = session.project.resolve(scratch, ref.path) catch |err| switch (err) {
@@ -681,14 +718,11 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
         } else try names.append(scratch, view);
     }
     const aspect = @as(f32, @floatFromInt(request.width)) / @as(f32, @floatFromInt(request.height));
-    var pictures: std.ArrayList([]u8) = .empty;
-    defer {
-        for (pictures.items) |pixels| session.allocator.free(pixels);
-        pictures.deinit(scratch);
-    }
+    var sheet = try Sheet.begin(session.allocator, names.items.len, request.width, request.height, sheet_max_side);
+    defer sheet.deinit(session.allocator);
     var paths: std.ArrayList([]const u8) = .empty;
     var turntable_frame: u32 = 0;
-    for (names.items) |name| {
+    for (names.items, 0..) |name, index| {
         const angle = viewAngle(name) orelse blk: {
             const at = turntable_frame;
             turntable_frame += 1;
@@ -702,10 +736,8 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
                 return error.RenderFailed;
             },
         };
-        pictures.append(scratch, pixels) catch {
-            session.allocator.free(pixels);
-            return error.OutOfMemory;
-        };
+        defer session.allocator.free(pixels);
+        sheet.put(index, .{ .pixels = pixels, .label = name });
         const relative = try std.fmt.allocPrint(scratch, "{s}/{s}.png", .{ out_relative, name });
         try writePng(session, try std.fmt.allocPrint(scratch, "{s}{c}{s}.png", .{ out_absolute, std.fs.path.sep, name }), request.width, request.height, pixels);
         try paths.append(scratch, relative);
@@ -713,10 +745,6 @@ pub fn renderAsset(session: *Session, allocator: Allocator, request: api.RenderA
     result.paths = paths.items;
     result.views = names.items;
 
-    const tiles = try scratch.alloc(Tile, pictures.items.len);
-    for (tiles, pictures.items, names.items) |*tile, pixels, name| tile.* = .{ .pixels = pixels, .label = name };
-    var sheet = try composeSheet(session.allocator, tiles, request.width, request.height, sheet_max_side);
-    defer sheet.deinit(session.allocator);
     try writePng(session, try std.fmt.allocPrint(scratch, "{s}{c}sheet.png", .{ out_absolute, std.fs.path.sep }), sheet.width, sheet.height, sheet.pixels);
     result.sheet = try std.fmt.allocPrint(scratch, "{s}/sheet.png", .{out_relative});
     result.sheet_columns = sheet.columns;

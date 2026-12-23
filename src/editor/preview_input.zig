@@ -66,6 +66,7 @@ pub fn processInput(self: *PreviewPane, ctx: *Context, area: *dvui.WidgetData, r
     const session = self.scene.session;
     if (session.frame != self.game_input_frame or session.play_state != .playing) {
         self.game_taps.clear();
+        self.game_look = .{};
         self.game_input_frame = session.frame;
     }
     session.ui_width = @intFromFloat(@max(1, rect.w));
@@ -368,6 +369,7 @@ pub fn processInput(self: *PreviewPane, ctx: *Context, area: *dvui.WidgetData, r
     // recording it just started (it did — three junk rows at frame 0).
     // Shift alone is deliberately not a chord: games sprint with it.
     // A recording that is watched has its own input, and nobody else's.
+    self.game_steps = session.stepsDue(ctx.game_seconds);
     self.feedScriptInput(game_keys and !flying and !chordHeld() and self.scene.session.watching == null);
     // The recording is written from the keys the scene was just fed, and
     // BEFORE `game.runEditor` ticks the session — the same place in the
@@ -719,6 +721,7 @@ fn stepPointerLock(self: *PreviewPane, ctx: *Context, area: *dvui.WidgetData, re
             dvui.captureMouse(area, clicked.?);
             // The motion from before the lock is not the game's.
             _ = relativeMotion(self);
+            self.game_look = .{};
         },
         .release => {
             setPointerRelative(self, ctx, false);
@@ -866,11 +869,7 @@ pub fn feedScriptInput(self: *PreviewPane, owns_keys: bool) void {
                 // Forward relative mouse look axes (`mousedx`/`mousedy`) into editor play preview
                 // when the editor fly-camera isn't actively right-drag looking.
                 if (!self.looking and !self.orbiting and !self.panning) {
-                    const rel = relativeMotion(self);
-                    const dx = std.math.clamp(rel[0] / 20.0, -1, 1);
-                    const dy = std.math.clamp(rel[1] / 20.0, -1, 1);
-                    if (dx != 0) self.held_keys.setAxis("mousedx", dx);
-                    if (dy != 0) self.held_keys.setAxis("mousedy", dy);
+                    self.game_look.into(&self.held_keys, relativeMotion(self), self.game_steps, session.even_look);
                 }
             }
         }

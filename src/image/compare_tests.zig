@@ -284,6 +284,31 @@ test "one GPU drawing a scene again may miss a few pixels by a little, and never
     try expect(compare_mod.compare(.{ .pixels = first, .width = side, .height = side }, .{ .pixels = again, .width = side, .height = side }, compare_mod.standard).ok);
 }
 
+test "of a film on a GPU that does not repeat itself many pixels may be off by a trace, and no surface" {
+    const wide = 160;
+    const first = try allocator.alloc(u8, wide * 120 * 4);
+    defer allocator.free(first);
+    @memset(first, 120);
+    const again = try allocator.dupe(u8, first);
+    defer allocator.free(again);
+
+    // A stray pixel some frames later: many, and faint.
+    for (0..300) |index| again[index * 61 * 4] = 122;
+    const history = compare_mod.compareRedraw(first, again);
+    try std.testing.expectEqual(@as(usize, 300), history.faint);
+    try expect(history.near() and !history.same());
+    // As many by a step more are something.
+    for (0..97) |index| again[index * 61 * 4] = 123;
+    try expect(!compare_mod.compareRedraw(first, again).near());
+
+    // A small thing in another shade, however faint.
+    @memcpy(again, first);
+    for (40..64) |y| {
+        for (40..60) |x| again[(y * wide + x) * 4] = 121;
+    }
+    try expect(!compare_mod.compareRedraw(first, again).near());
+}
+
 test "two sizes are never the same picture, and neither is a buffer of the wrong length" {
     const one = Canvas.init(20);
     const difference = compare_mod.compare(one.picture(), .{ .pixels = one.pixels[0 .. 32 * 32 * 4], .width = 32, .height = 32 }, compare_mod.standard);

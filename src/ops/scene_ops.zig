@@ -28,6 +28,7 @@ const reactions = @import("../components/reactions.zig");
 const scene_files = @import("../project/scene_files.zig");
 const log_buffer = @import("log_buffer.zig");
 const ui_layout = @import("../ui/layout.zig");
+const procgen_ops = @import("procgen_ops.zig");
 
 const Session = ops_mod.Session;
 const World = world_mod.World;
@@ -115,6 +116,7 @@ pub fn loadAdditive(session: *Session, path: []const u8) api.Error!usize {
     defer loaded.deinit();
     var diag = serialization.Diag{};
     readScene(session, path, &loaded, &diag) catch |err| return mapFileError("load_scene", path, err, &diag);
+    procgen_ops.bringScene(session, &loaded);
     const serial = session.scene_set.add(path) catch |err| switch (err) {
         error.TooManyScenes => return fail("load_scene: eight scenes are loaded already", path, error.InvalidField),
         error.PathTooLong => return fail("load_scene: path too long", path, error.InvalidField),

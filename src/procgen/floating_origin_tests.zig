@@ -67,6 +67,23 @@ test "recentre moves every root back by the cells the origin moves, children wit
     try expectEqual(@as(?floating_origin.Cells, null), floating_origin.recentre(world));
 }
 
+test "a scene that joins late is counted from where the world is by then, and so is an origin of its own" {
+    var scene = try cameraWorld(.{ 1500, 10, -20 });
+    defer scene.world.deinit();
+    const files: floating_origin.Place = .{ .cells = .{ 100, 0, -2 } };
+    const now: floating_origin.Place = .{ .cells = .{ 103, 0, -2 } };
+    floating_origin.bringTo(&scene.world, files, now);
+    try expectEqual(@as(f32, 1500 - 1536), scene.world.getComponent(scene.camera, Transform).?.position[0]);
+    try expectEqual(now, floating_origin.placeOf(&scene.world).?);
+    // Cells of another size: from zero they are as good, from elsewhere nothing moves.
+    const small: floating_origin.Place = .{ .cells = .{ 1, 0, 0 }, .cell = 256 };
+    floating_origin.bringTo(&scene.world, files, small);
+    try expectEqual(@as(f32, 1500 - 1536), scene.world.getComponent(scene.camera, Transform).?.position[0]);
+    floating_origin.bringTo(&scene.world, .{}, small);
+    try expectEqual(@as(f32, 1500 - 1536 - 256), scene.world.getComponent(scene.camera, Transform).?.position[0]);
+    try expectEqual(small, floating_origin.placeOf(&scene.world).?);
+}
+
 test "a disabled origin, or a scene without one, never moves anything" {
     var scene = try cameraWorld(.{ 5000, 0, 0 });
     defer scene.world.deinit();

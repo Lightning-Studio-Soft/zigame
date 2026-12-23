@@ -486,6 +486,35 @@ test "lane_views: with lanes the pane is a grid: main first, a view per lane, ea
     }
 }
 
+test "lane_views: a lane whose view changes size is drawn from a picture of the new size" {
+    var harness = try openAt(1);
+    defer harness.deinit();
+    var fixture = try Fixture.init(&harness);
+    defer fixture.deinit();
+    var recorder: Recorder = .{};
+    _ = try withLanes(&fixture, &three, &recorder);
+    try fixture.settle(14);
+    const lane = &fixture.preview.lane_views.?.lanes.items[0];
+    var last_width: u32 = 0;
+    // The grid, then lane 1 with the whole pane, then the grid again.
+    for ([_]dvui.enums.Key{ .unknown, .enter, .enter }) |key| {
+        if (key == .enter) {
+            const middle = lane.picture_rect.?.center();
+            try fixture.pointAt(middle.x, middle.y);
+            try fixture.chord(.one, alt);
+            try fixture.chord(key, ctrl);
+            // The new size holds, its worker makes the ring again, and a frame of it comes.
+            try fixture.settle(20);
+        }
+        const texture = lane.texture orelse return error.NoPicture;
+        const picture = lane.picture_rect.?;
+        try expectEqual(@as(u32, @intFromFloat(@round(picture.w))), texture.width);
+        try expectEqual(@as(u32, @intFromFloat(@round(picture.h))), texture.height);
+        try expect(texture.width != last_width);
+        last_width = texture.width;
+    }
+}
+
 test "lane_views: with no lanes the pane is exactly the one picture" {
     var harness = try openAt(1);
     defer harness.deinit();

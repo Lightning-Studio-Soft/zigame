@@ -770,6 +770,10 @@ pub const PreviewPane = struct {
     screen_drag: ?screen_edit.Drag = null,
     game_taps: input_map.HostInput = .{},
     game_input_frame: u64 = std.math.maxInt(u64),
+    /// The mouse's motion no step of the game has had, and how many this frame
+    /// runs.
+    game_look: input_map.Look = .{},
+    game_steps: u32 = 1,
     /// What the keyboard and the controllers hold, borrowed from a test; null
     /// polls the real devices (`sdl_keys.collectHeld`). A person's key is down
     /// for several frames and a harness key event for one, so a test that
@@ -1025,7 +1029,16 @@ pub const PreviewPane = struct {
 
     /// Create the scene over the session; the target is created on the first frame with a size.
     pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, instance: wgpu.WGPUInstance, renderer: *dvui.render_backend, session: *Session) PreviewPane {
-        return .{
+        var pane: PreviewPane = undefined;
+        pane.initInPlace(allocator, device, queue, instance, renderer, session);
+        return pane;
+    }
+
+    /// `init`, written straight to where the pane stays. The pane is half a
+    /// megabyte, and a Debug build puts one on the stack for every function
+    /// that hands it on (docs/TESTING.md → "The stack a call takes").
+    pub fn initInPlace(self: *PreviewPane, allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, instance: wgpu.WGPUInstance, renderer: *dvui.render_backend, session: *Session) void {
+        self.* = .{
             .allocator = allocator,
             .scene = PreviewScene.init(allocator, device, queue, instance, session),
             .renderer = renderer,

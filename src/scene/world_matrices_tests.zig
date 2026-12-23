@@ -12,6 +12,7 @@ const serialization = @import("serialization.zig");
 const bench = @import("../harness/bench.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 const Transform = @import("../math/transform.zig").Transform;
 
 const World = world_mod.World;
@@ -605,7 +606,7 @@ test "a look that runs out of memory starts over, it does not keep half a world"
     for (0..40) |index| _ = try spawn(&world, "Thing", .{ .position = math.vec3(@floatFromInt(index), 0, 0) }, null);
     var fail_index: usize = 0;
     while (true) : (fail_index += 1) {
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = fail_index });
         var pass = world_matrices.WorldMatrices.init(failing.allocator());
         defer pass.deinit();
         _ = pass.update(&world) catch {

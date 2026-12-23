@@ -44,6 +44,7 @@ const audio_buses = @import("../audio/buses.zig");
 const audio_mod = @import("../audio/audio.zig");
 const physics = @import("../physics/physics.zig");
 const serialization = @import("../scene/serialization.zig");
+const json_depth = @import("../util/json_depth.zig");
 const World = @import("../ecs/world.zig").World;
 const log = @import("../util/log.zig").scoped(.reload);
 
@@ -307,16 +308,17 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
 /// session adopted (`before`) and the file (`after`): added, removed or
 /// changed, each value compared as canonical JSON, so re-indenting a file
 /// changes nothing. A `before` that does not parse (never adopted) counts
-/// every key of `after` as changed. Allocated in `arena`.
-pub fn changedKeys(arena: Allocator, before: []const u8, after: []const u8) error{ OutOfMemory, NotAnObject }![]const []const u8 {
+/// every key of `after` as changed. Comparing two values walks them, so one
+/// nested past what a manifest may be (`json_depth`) is refused. Allocated in `arena`.
+pub fn changedKeys(arena: Allocator, before: []const u8, after: []const u8) error{ OutOfMemory, NotAnObject, NestedTooDeep }![]const []const u8 {
     const options: std.json.ParseOptions = .{ .duplicate_field_behavior = .use_last };
-    const new_value = std.json.parseFromSliceLeaky(std.json.Value, arena, after, options) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
+    const new_value = json_depth.parseLeaky(arena, after, options) catch |err| switch (err) {
+        error.OutOfMemory, error.NestedTooDeep => |known| return known,
         else => return error.NotAnObject,
     };
     if (new_value != .object) return error.NotAnObject;
-    const old_value: ?std.json.Value = std.json.parseFromSliceLeaky(std.json.Value, arena, before, options) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
+    const old_value: ?std.json.Value = json_depth.parseLeaky(arena, before, options) catch |err| switch (err) {
+        error.OutOfMemory, error.NestedTooDeep => |known| return known,
         else => null,
     };
     const old_object: ?std.json.ObjectMap = if (old_value) |value| switch (value) {

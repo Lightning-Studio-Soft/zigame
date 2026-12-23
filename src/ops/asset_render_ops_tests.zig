@@ -11,6 +11,7 @@ const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const material_fixture = @import("../assets/material_fixture.zig");
 const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
+const World = @import("../ecs/world.zig").World;
 const validate = @import("../project/validate.zig");
 
 const Session = ops_mod.Session;
@@ -475,6 +476,94 @@ test "render_asset: the contact sheet lays the pictures out in order, labelled, 
     try expectEqual(@as(u32, 2), small.scale);
     try expectEqual(2 * 20 + 3 * gutter, small.width);
     try std.testing.expectEqualSlices(u8, &.{ 0, 255, 0, 255 }, &pixelAt(&small, 2 * gutter + 20 + 18, gutter + 18));
+}
+
+// ─── How much one call draws ────────────────────────────────────────────────
+
+test "render_asset refuses more pixels than one call draws, and says what it does draw" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.writeMarked();
+    var refused = try render(&fixture, .{ .file = "assets/marked.glb", .views = &.{ "turntable", "front" }, .turntable_frames = 72, .width = 8192, .height = 8192 });
+    defer refused.deinit();
+    try expect(!refused.ok);
+    try expectContains(refused.refused, "73 pictures of 8192x8192");
+    try expectContains(refused.refused, "16 or fewer at that size");
+    try expectContains(refused.refused, "all 73 at 3835x3835 or smaller");
+    // The numbers alone draw nothing, so no size is too much for them.
+    var numbers = try render(&fixture, .{ .file = "assets/marked.glb", .views = &.{"none"}, .turntable_frames = 72, .width = 8192, .height = 8192 });
+    defer numbers.deinit();
+    try expect(numbers.ok);
+
+    // What the refusal says to ask for is drawn, whichever of the two is asked for.
+    for ([_][3]u32{ .{ 88, 8192, 8192 }, .{ 17, 8192, 8192 }, .{ 1152, 8192, 1 }, .{ 1152, 1920, 1080 }, .{ 78, 8192, 4320 }, .{ 16, 8192, 8192 }, .{ 14, 512, 512 } }) |case| {
+        const count, const width, const height = case;
+        const instead = asset_render_ops.tooMuch(count, width, height) orelse continue;
+        try expect(instead.count >= 1 and instead.count < count);
+        try expectEqual(null, asset_render_ops.tooMuch(instead.count, width, height));
+        try expectEqual(null, asset_render_ops.tooMuch(count, instead.width, instead.height));
+    }
+    try expectEqual(null, asset_render_ops.tooMuch(16, 8192, 8192));
+    try expect(asset_render_ops.tooMuch(17, 8192, 8192) != null);
+}
+
+/// A renderer that draws nothing and counts how many of its pictures are held at once.
+const Painter = struct {
+    held: usize = 0,
+    most: usize = 0,
+    drawn: usize = 0,
+    const side = 64;
+
+    fn paint(ctx: *anyopaque, gpa: std.mem.Allocator, world: *const World, camera: api.CameraChoice, width: u32, height: u32, time: f32) anyerror![]u8 {
+        _ = world;
+        _ = camera;
+        _ = time;
+        const self: *Painter = @ptrCast(@alignCast(ctx));
+        self.drawn += 1;
+        const pixels = try gpa.alloc(u8, @as(usize, width) * height * 4);
+        @memset(pixels, 200);
+        return pixels;
+    }
+
+    /// The session's allocator with this one's eye on every block the size of a picture.
+    fn watched(self: *Painter) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = free } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, return_address: usize) ?[*]u8 {
+        const self: *Painter = @ptrCast(@alignCast(ctx));
+        if (len == side * side * 4) {
+            self.held += 1;
+            self.most = @max(self.most, self.held);
+        }
+        return allocator.rawAlloc(len, alignment, return_address);
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, return_address: usize) void {
+        const self: *Painter = @ptrCast(@alignCast(ctx));
+        if (memory.len == side * side * 4) self.held -= 1;
+        allocator.rawFree(memory, alignment, return_address);
+    }
+};
+
+test "render_asset holds one full picture at a time, however many it draws" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.writeMarked();
+    var painter = Painter{};
+    const own = fixture.session.allocator;
+    fixture.session.renderer = .{ .ctx = &painter, .vtable = &.{ .render = Painter.paint } };
+    fixture.session.allocator = painter.watched();
+    defer {
+        fixture.session.allocator = own;
+        fixture.session.renderer = null;
+    }
+    var result = try render(&fixture, .{ .file = "assets/marked.glb", .turntable_frames = 20, .width = Painter.side, .height = Painter.side });
+    defer result.deinit();
+    try expect(result.ok);
+    try expectEqual(@as(usize, 26), painter.drawn);
+    try expectEqual(@as(usize, 1), painter.most);
+    try expectEqual(@as(usize, 0), painter.held);
 }
 
 // ─── A Tripo job's own model ────────────────────────────────────────────────

@@ -3,6 +3,7 @@
 const std = @import("std");
 const test_children = @import("test_children.zig");
 const Patience = @import("../harness/patience.zig").Patience;
+const steady_memory = @import("../util/steady_memory.zig");
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -41,7 +42,7 @@ test "running out of memory on a report leaks nothing" {
             result.deinit(alloc);
         }
     };
-    try testing.checkAllAllocationFailures(allocator, Check.run, .{});
+    try testing.checkAllAllocationFailures(steady_memory.allocator, Check.run, .{});
 }
 
 /// Stands in for the child processes: which files it was given, and how many

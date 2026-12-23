@@ -9,6 +9,7 @@
 const std = @import("std");
 const jpeg = @import("jpeg.zig");
 const png = @import("png.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 const corpus = @import("fuzz_corpus");
 
 const allocator = std.testing.allocator;
@@ -173,7 +174,7 @@ test "a Huffman table with more codes than its lengths allow is refused" {
 
 test "every allocation that can fail gives back what was taken" {
     for ([_][]const u8{ "420-35x27.jpg", "progressive-420-35x27.jpg" }) |name| {
-        try std.testing.checkAllAllocationFailures(allocator, decodeAndDrop, .{seed(name)});
+        try std.testing.checkAllAllocationFailures(steady_memory.allocator, decodeAndDrop, .{seed(name)});
     }
 }
 

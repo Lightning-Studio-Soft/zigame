@@ -18,6 +18,7 @@ const ui_dump = @import("ui_dump.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const pointer_lock = @import("pointer_lock.zig");
 const preview_pane = @import("preview_pane.zig");
+const behaviour = @import("../project/behaviour.zig");
 
 const Harness = harness_mod.Harness;
 const Session = ops.Session;
@@ -327,6 +328,49 @@ test "a game that locks the pointer gets it from a click on the picture; Esc giv
     // The next Esc is the game's again.
     try shell.holdEscape();
     try expect(shell.session.screens.find("pause") != null);
+}
+
+test "behaviour even_mouse_look: the preview of a game of 1.0.0 loses what the mouse moved in a picture without a step, as it did, and keeps it once that is on" {
+    // 50 pictures of 4 pixels are 10 full deflections.
+    const Case = struct { engine: ?[]const u8 = null, block: ?[]const u8 = null, wanted: f32 };
+    for ([_]Case{
+        .{ .wanted = 10 },
+        .{ .engine = "\"1.0.0\"", .wanted = 4 },
+        .{ .engine = "\"1.0.0\"", .block = "{\"even_mouse_look\":true}", .wanted = 10 },
+    }) |case| {
+        const opened = try openPlaying(1);
+        defer close(opened);
+        const shell = opened.shell;
+        try shell.session.ops().setPlayState(.stopped);
+        if (case.engine) |version| try shell.session.project.setManifestKey(allocator, "engine", version);
+        if (case.block) |said| try shell.session.project.setManifestKey(allocator, behaviour.key, said);
+        try shell.session.ops().setPlayState(.playing);
+        try shell.settle(40);
+
+        var probe: pointer_lock.Probe = .{};
+        shell.scene.preview.lock_probe = &probe;
+        shell.session.cursor_locked = true;
+        try shell.hoverPicture();
+        const centre = shell.pictureCentre();
+        try shell.harness.clickAt(shell, centre.x, centre.y);
+        try expect(probe.relative);
+
+        // Two steps every five pictures, as on a screen of 150 pictures a second.
+        shell.session.time_scale = 0.4;
+        try shell.settle(5);
+        var turned: f32 = 0;
+        for (0..50) |_| {
+            const before = shell.session.frame;
+            probe.motion = .{ 4, 0 };
+            try shell.frame();
+            const steps: f32 = @floatFromInt(shell.session.frame - before);
+            turned += shell.session.playerInput(1).?.axis("mousedx") * steps;
+        }
+        std.testing.expectApproxEqAbs(case.wanted, turned, 0.65) catch |err| {
+            std.debug.print("engine {s}, {s}: {d:.2} deflections\n", .{ case.engine orelse "this one", case.block orelse "no block", turned });
+            return err;
+        };
+    }
 }
 
 test "the pointer lock never starts in an unfocused window, and focus loss or Stop lets go" {

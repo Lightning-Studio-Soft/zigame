@@ -29,3 +29,13 @@ test "a hostile depth is found without parsing it" {
     defer std.testing.allocator.free(fine);
     try std.testing.expect(!json_depth.exceeds(fine, json_depth.max_depth));
 }
+
+test "a free-form value is read up to the depth every walker takes, and refused past it" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const fine = try json_depth.parseLeaky(arena, try nested(arena, json_depth.max_depth), .{});
+    _ = try std.json.Stringify.valueAlloc(arena, fine, .{});
+    try std.testing.expectError(error.NestedTooDeep, json_depth.parseLeaky(arena, try nested(arena, json_depth.max_depth + 1), .{}));
+    try std.testing.expectError(error.SyntaxError, json_depth.parseLeaky(arena, "[}", .{}));
+}

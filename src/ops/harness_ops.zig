@@ -437,7 +437,7 @@ pub fn opLoadSnapshot(ctx: *anyopaque, name: []const u8) api.Error!void {
     // fail with that name in the message, not leave half a world behind.
     var fresh = World.init(self.allocator);
     errdefer fresh.deinit();
-    var diag = serialization.Diag{};
+    var diag = serialization.Diag{ .hold_range = true };
     serialization.worldFromValueDiag(&fresh, &self.registry, world_value, &diag) catch |err| {
         const detail = if (diag.message().len > 0) diag.message() else @errorName(err);
         log.err("{s}: error: {s} (snapshot not loaded; the world is unchanged)", .{ relative, detail });

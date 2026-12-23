@@ -1105,7 +1105,7 @@ pub const Client = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => continue,
             };
-            var diag = serialization.Diag{};
+            var diag = serialization.Diag{ .hold_range = true };
             serialization.applyComponentJsonRegistryDiag(&session.registry, meta, pointer, field.value_ptr.*, &diag) catch {};
         }
         const spec = world.getComponent(local, components.Replicated) orelse return;
