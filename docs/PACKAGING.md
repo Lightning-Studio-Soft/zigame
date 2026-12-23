@@ -1090,6 +1090,8 @@ older than itself. This machine's own platform always ships the running build.
 is not `v` plus `src/version.zig`'s version, makes the GitHub Release, builds and smoke-tests a
 runtime for each platform, and attaches the runtimes, the editor's downloads (below) and
 `runtimes.json`, which `zigame runtimes pin <tag>` turns into `src/package/runtimes/<engine>.json`.
+It signs the Mac's files and the update list itself ("What signs a release", below), and its page ends
+with a table of what the release holds and what is left for a person to do.
 
 It also refuses a commit whose whole GPU tier did not pass: a pull request runs only the tests nearest
 its change, and the nightly run all of them (docs/TESTING.md → "CI"). So before a tag, run the tier on
@@ -1103,21 +1105,93 @@ tools/ci/release_flags_test.sh`), and it has no MSI. `releases/latest` and every
 `releases/latest/download/<asset>` link (the install links, the updater, the version check)
 keep naming the newest full release.
 
-A full release isn't the latest at first either: its files arrive over an hour and the signed Mac
-download by hand, and until then those links would find nothing. When every download is there, make it
-the latest: `gh release edit v1.1.0 --latest`.
+A full release isn't the latest at first either: its files arrive over an hour, and until then those
+links would find nothing. Try the downloads first, then make it the latest:
+`gh release edit v1.1.0 --latest`.
 
-A **trial** of the whole workflow runs every night and on a pull request that changes it: it builds,
-smoke-tests and packages every platform and attaches nothing, so a break in the release build
-shows before a tag does. (`bash tools/ci/release_runtime_test.sh` checks that no step can publish
-from one.) On each platform it also plays the museum's games on the released 1.0.0 and on the new
-build (`tools/ci/old_games.sh`, docs/TESTING.md → "The museum").
+A **trial** of the whole workflow runs every night and on a pull request that changes it or a script
+only it runs: it builds, smoke-tests and packages every platform, signs and attaches nothing, so a
+break in the release build shows before a tag does. (`bash tools/ci/release_runtime_test.sh` checks
+that no step can publish from one.) On each platform it also plays the museum's games on the released
+1.0.0 and on the new build (`tools/ci/old_games.sh`, docs/TESTING.md → "The museum").
 
 Every runtime is built for the **baseline CPU** of its platform, any x86-64 PC and any Apple silicon
 Mac: `-Dcpu=baseline` on Linux, `-Dtarget` on Windows (which means the same), and an M1 runner on the
 Mac, where SDL's build takes a CPU named for a cross build. A build that names neither is for the CPU it
 is built on and stops with an illegal instruction on an older one, so `-Drelease=true` refuses one for
 anything newer. The Linux job also runs its zigame on an emulated CPU with nothing newer than SSE3.
+
+### What signs a release
+
+Two jobs of the release's run hold a secret. `mac` signs the Mac's runtime, `zigame.app` and the `.dmg`,
+and has Apple notarize each (`tools/mac/sign_release.sh`). `update` signs `zigame-update.json`, the list
+an installed zigame updates itself from (`tools/ci/release_list.sh`). Neither compiles anything, and
+both use GitHub's own actions alone, each pinned by its commit.
+
+| Secret | What it is | Job |
+| --- | --- | --- |
+| `MACOS_CERT_P12` | the Developer ID certificate with its key, a `.p12` in base64 | `mac` |
+| `MACOS_CERT_PASSWORD` | that file's password | `mac` |
+| `APPLE_SIGN_IDENTITY` | the identity in it that signs, `Developer ID Application: … (TEAM)` | `mac` |
+| `ASC_KEY_P8` | the App Store Connect key that Apple's notary asks for, the `.p8`'s text | `mac` |
+| `ASC_KEY_ID`, `ASC_ISSUER_ID` | that key's ID, and its issuer's | `mac` |
+| `ZIGAME_UPDATE_KEY` | the release key, the text of the file that `zigame update new-key` wrote | `update` |
+
+**Only a version tag reaches the secrets.** They are in the GitHub environment `release`, which is
+limited to tags named `v*`: GitHub gives them to such a tag's own run, and to no branch, pull request or
+nightly run, whatever its workflow says. So who can make a `v*` tag can read them, and the repository's
+ruleset for these tags says who that is. A release that is built again has to run from its tag, too:
+
+```bash
+gh workflow run release.yml --ref v1.1.0 -f tag=v1.1.0
+```
+
+Started from a branch, the run says so and publishes an unsigned Mac runtime, without a `.dmg` or an update
+list. A release that has its update list is finished, and no job replaces its downloads any more,
+whichever is run again: installed copies trust the digests in that list.
+
+**What is signed is the tag's commit.** The first job settles which commit that is, and every later one
+takes that commit, never the tag's name: a branch can have the same. A run that publishes reads no cache,
+and its packages are checked against the hashes the source names (`tools/ci/packages.sh`), since Zig
+takes one that it finds in `zig-pkg/` as it is.
+
+**No program of ours runs beside the certificate.** The runtime job, which has no secret, hands the
+unsigned runtime over with the `zigame.app` it made of itself. The `mac` job checks that they belong
+together, and puts the certificate and the notary's key in a keychain of that run alone
+(`tools/mac/ci_keychain.sh`), which it deletes whatever happened, before it attaches anything. The update
+list is the one exception, because zigame writes and signs it: the release's own Linux zigame sees that
+one key, and never Apple's, once its SHA-256 was found to be the one in `runtimes.json`. It signs only
+with the key whose public half is built into it.
+
+**The release never promises what it lacks.** `runtimes.json` names the signed Mac runtime from the start,
+and only files that are on the release as this run made them. When signing or notarizing fails, the run
+fails, and the release has no Mac files and no update list, rather than unsigned ones: `gh run rerun <run>
+--failed` tries again. The signed `.dmg` is opened and used on a Mac without a secret before the update
+list names its app. The list waits for every job that makes a file: after one that failed there is none,
+even where an earlier try left the file, and `--failed` still completes the release. A pre-release's list
+goes on `channel-pre` at once; a full one's waits for a person.
+
+**In a copy of the repository** (a fork) the environment is empty. Each of the two jobs then says in one
+notice what is missing, and the release comes out with an unsigned Mac runtime, no `.dmg` and no update
+list. To sign your own, make the environment `release`, limit it to `v*` tags before you put the secrets
+in, say in a ruleset who can make such a tag, and change what names this project: `team` and `preferred`
+in `tools/mac/sign_release.sh`, `release_repository` in `src/package/runtimes.zig`, and your key's public
+half in `src/package/update_release_key.zig`.
+
+**Microsoft Defender** looks at the Windows runtime and the zip in every run, trials too, before either is
+attached (`tools/ci/defender.ps1`). GitHub's machines come with its live protection off, so the job
+turns it on, with today's definitions, while zigame makes, packages and plays a game; then Defender's
+scanner reads every file. Where the live protection stays off, a warning says so and the scanner decides
+alone, once it has found a harmless test file. When Defender takes a file for malware, the job stops and
+names it, what it was taken for and the definitions. Those change every day and can be wrong, so the log
+also says how to try again, and how to publish without the check (`-f defender=skip`). The MSI is made
+afterwards from that very zip (its SHA-256 is compared), and is not looked at.
+
+`bash tools/ci/release_workflow_test.sh` holds the workflow to all this: it reads which job sees what,
+and runs the steps as they are written over a fake `gh`. The scripts have tests of their own, with
+every tool of Apple's and Microsoft's a stand-in (`tools/ci/release_*_test.sh`, `tools/mac/*_test.sh`),
+and a trial makes the keychain on one of GitHub's Macs, from a certificate made on the spot
+(`tools/mac/ci_keychain_rehearsal.sh`).
 
 ### The editor's downloads
 
@@ -1358,15 +1432,23 @@ uninstall leaves `%LOCALAPPDATA%\zigame\update\` (the kept `.msi`s); delete it b
 The release key is made once, by its owner, outside any repository: `zigame update new-key
 <secret-key-file>` writes the secret half (never over an existing file, readable by its owner
 alone) and prints the public half for `src/package/update_release_key.zig`; the maintainers
-keep the secret half off every repository. Each release gathers its downloads (`release.yml`
-attaches the Windows zip and MSI and both Linux files; `tools/mac/sign_release.sh` makes the
-signed `.dmg` and `.app.tar.gz`), then runs `zigame update sign <downloads-dir> <version>
-<secret-key-file>` over that folder and attaches the `zigame-update.json` it writes. A kind
+keep the secret half off every repository. `release.yml` signs each release's list with it ("What signs
+a release", above). For one it could not sign, a person gathers the downloads in a folder (`gh
+release download`; `tools/mac/sign_release.sh` makes the signed `.dmg` and `.app.tar.gz`), runs
+`zigame update sign <downloads-dir> <version> <secret-key-file>` over it and attaches the
+`zigame-update.json` it writes. A kind
 whose download is not in the folder is left out of the list, and those installs keep the
 Download link. The list is good for 180 days (its signed `expires`): a release still the newest
-after that is signed again and its list replaced, or installs stop updating to it.
+after that is signed again by hand and its list replaced, or installs stop updating to it.
 
-Then, for every release, full ones too, the pre-release channel is pointed at it:
+**A new release key.** Installed copies know only the public half they were built with, so the first
+release with a new one in it is signed by hand: **with the old key, by the zigame of the release
+before**. That release's own zigame refuses the old key, and no installed copy takes what the new key
+signed. So leave the old key in the environment `release` until the list is attached, and put the new one
+there for the release after. A copy that skips that release no longer updates itself.
+
+Then, for every release, full ones too, the pre-release channel is pointed at it. The workflow does
+that for a pre-release; for a full one a person does, once its downloads were tried:
 
 ```bash
 tools/release/channel_pre.sh v1.1.0-rc.1      # needs gh (allowed to write releases) and jq; no key

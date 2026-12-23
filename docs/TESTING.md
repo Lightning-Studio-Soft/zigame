@@ -3101,14 +3101,15 @@ base, and `tools/ci/changes.sh` says which checks they need. The first rule a pa
 | `web/` | `zig build web-check` and the tests that read it |
 | `tools/web/` | `zig build web-check` |
 | `tools/perf_check/` | `zig build test:rest`: the tools', perf-check's and the server's tests |
-| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, `tools/ci/engine_list_test.sh`, `tools/ci/old_games.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
+| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, `tools/ci/engine_list_test.sh`, `tools/ci/old_games.sh`, `tools/ci/defender.ps1`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
 | `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, the rest of `tools/ci/` and `.github/workflows/`, `.github/actions/` | all of the above: it can reach any test |
 | `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
 
 The docs checks are `zig build changelog -- check` and `zig build docs-site`. Several paths add up. A
 path no rule names needs everything, and `bash tools/ci/changes_test.sh` fails until a rule names it;
-run it after you change the table. The scripts' own tests run in the `changes` job: five that read
-files outside `tools/` every time, the others when a script or a workflow changed.
+run it after you change the table. The scripts' own tests (`tools/ci/*_test.sh`, `tools/mac/*_test.sh`)
+run in the `changes` job: seven that read files outside `tools/` every time, the others when a script or
+a workflow changed.
 
 **The tests nearest a change.** `tools/graph plan` orders the test files by how many imports lie
 between them and a changed file: first the tests of the file's own family (for `chat_transcript.zig`,
@@ -3264,7 +3265,8 @@ command (`timeout` stays as a backstop where there is one). No other failure in 
 run again. On
 Windows, Defender's real-time scanning is off for the job when it was on; a runner whose
 Defender is not running, or refuses, goes on with a warning (`bash tools/ci/defender_test.sh`,
-with pwsh).
+with pwsh). The files of a release are looked at with it on (docs/PACKAGING.md → "What signs a
+release").
 
 **Two caches a system.** The packages with Zig's global cache, and the build cache `.zig-cache/`:
 every job restores them, and the system's checks job saves them (`.github/actions/zig-save`), at night

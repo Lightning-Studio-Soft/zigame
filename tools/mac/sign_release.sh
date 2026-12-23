@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# Sign and notarize the macOS downloads of a zigame release, on a Mac, in a
-# logged-in session (a Terminal window: over SSH the login keychain is locked).
+# Sign and notarize the macOS downloads of a zigame release, on a Mac.
 #
 #   tools/mac/sign_release.sh <tag>                             fetch the release's files
 #   tools/mac/sign_release.sh <tag> <zigame-macos-aarch64> [<runtimes.json>]   use these
 #
 # <tag> is the engine's release tag (v1.0.0). Without files, `zigame-macos-aarch64` and
 # `runtimes.json` are downloaded from the tag's GitHub Release (ZIGAME_REPO, default
-# Lightning-Studio-Soft/zigame). The executable must be the one release.yml attached: when a
+# Lightning-Studio-Soft/zigame). The executable must be the one release.yml built: when a
 # runtimes.json is there, its macos-aarch64 SHA-256 must be this file's.
+#
+# release.yml's `mac` job runs it for every version tag, with a keychain that is only that run's
+# (tools/mac/ci_keychain.sh) and the zigame.app its runtime job made (UNSIGNED_APP). By hand it is
+# for a release that came out unsigned, because the run had no certificate or was not the tag's own;
+# then it needs a logged-in session, a Terminal window (over SSH the login keychain is locked).
 #
 # It makes both macOS downloads from that one file and leaves them in OUT_DIR (default
 # dist-mac/<tag>):
@@ -39,6 +43,9 @@
 #   SIGN_KEYCHAIN    default: the login keychain
 #   NOTARY_PROFILE   notarytool's keychain profile (default: camstead-notary, the studio's)
 #   NOTARY_KEYCHAIN  default: the login keychain
+#   UNSIGNED_APP     a zigame.app that `zigame runtimes bundle` made from this same executable.
+#                    Without it this script starts the executable to make one; with it no
+#                    program of the release runs here, beside the certificate's key
 #   OUT_DIR          default: dist-mac/<tag>
 #   NOTARIZE=0       sign and verify only; nothing is sent to Apple, nothing is stapled, and
 #                    Gatekeeper refuses what it leaves (a dry run)
@@ -54,7 +61,7 @@ identifier="dev.zigame"
 here="$(cd "$(dirname "$0")" && pwd)"
 entitlements="$here/zigame.entitlements"
 
-usage() { sed -n '2,12p' "$0" >&2; exit 2; }
+usage() { sed -n '2,10p' "$0" >&2; exit 2; }
 die() { echo "sign_release: $*" >&2; exit 1; }
 
 [ $# -ge 1 ] && [ $# -le 3 ] || usage
@@ -220,14 +227,21 @@ check_signature "$signed" code
 # ── 2. zigame.app, written by the release's own runtime ─────────────────────────────────
 # `runtimes bundle` copies the running executable into zigame.app with Info.plist (dev.zigame,
 # this version), the icon and both licences (src/package/editor_downloads.zig). It runs the
-# pinned file itself, unsigned, so the app's program is exactly the bytes the pin names.
-echo "== zigame.app (zigame runtimes bundle)"
-"$work/$asset" runtimes bundle --out "$work/bundle" >"$work/bundle.log" 2>&1 || {
-    cat "$work/bundle.log" >&2
-    die "the release's $asset could not write zigame.app"
-}
+# unsigned file itself, here or before (UNSIGNED_APP), so the app's program is exactly its bytes.
 app="$work/bundle/zigame.app"
-[ -f "$app/Contents/MacOS/zigame" ] || die "\`$asset runtimes bundle\` wrote no zigame.app"
+if [ -n "${UNSIGNED_APP:-}" ]; then
+    echo "== zigame.app (made before: $UNSIGNED_APP)"
+    [ -d "$UNSIGNED_APP" ] || die "no app $UNSIGNED_APP"
+    mkdir -p "$work/bundle"
+    ditto "$UNSIGNED_APP" "$app"
+else
+    echo "== zigame.app (zigame runtimes bundle)"
+    "$work/$asset" runtimes bundle --out "$work/bundle" >"$work/bundle.log" 2>&1 || {
+        cat "$work/bundle.log" >&2
+        die "the release's $asset could not write zigame.app"
+    }
+fi
+[ -f "$app/Contents/MacOS/zigame" ] || die "there is no zigame.app with a program in it (${UNSIGNED_APP:-\`$asset runtimes bundle\` wrote none})"
 [ "$(shasum -a 256 "$app/Contents/MacOS/zigame" | cut -d' ' -f1)" = "$unsigned_sha" ] \
     || die "zigame.app's program is not the release's $asset"
 [ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "$identifier" ] \

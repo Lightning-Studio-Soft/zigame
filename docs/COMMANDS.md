@@ -184,7 +184,8 @@ zig-out/bin/zigame update new-key <secret-key-file>          # maintainers: make
                                                # the public half printed, for src/package/update_release_key.zig
 zig-out/bin/zigame update sign <downloads-dir> <version> <secret-key-file>   # maintainers: write the release's signed
                                                # zigame-update.json beside its downloads (size, SHA-256, URL of each); it expires
-                                               # 180 days after signing: sign a release that is still the newest again before then
+                                               # 180 days after signing: sign a release that is still the newest again before then.
+                                               # A key whose public half is not the one built into this zigame signs nothing
 zig-out/bin/zigame update sign-engines <pins-dir> <out-dir> <secret-key-file>   # maintainers: write the signed list of every
                                                # release, zigame-engines.json, from one runtimes.json a release (<version>.json);
                                                # tools/release/engine_list.sh gathers them from GitHub and runs this.
