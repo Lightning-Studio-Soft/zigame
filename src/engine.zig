@@ -369,6 +369,8 @@ test {
     // `zigame-server`'s dispatch (`src/server_main.zig` is its own binary): its
     // tests run in this one too, so the reachability scan finds them.
     _ = @import("cli/server_commands.zig");
+    // Whose program plays after an update: named so a filter finds its tests.
+    _ = @import("cli/launched_game.zig");
     // `refAllDecls` references a module's decls but does not pull in its `test`
     // blocks; the HUD's tests need naming here to run.
     _ = @import("gpu/hud.zig");
