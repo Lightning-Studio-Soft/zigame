@@ -36,6 +36,7 @@ const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const crowd = @import("../crowd/crowd.zig");
+const kept_tests = @import("kept_draws_render_tests.zig");
 
 const allocator = std.testing.allocator;
 const max_polls: u32 = 100_000;
@@ -336,6 +337,11 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     const pixels = try headless.renderToPixels(allocator, &renderer, gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
     allocator.free(pixels);
     checker.close("a frame with an outline, a crowd and GPU particles", .{});
+
+    // What lays out the draws that are kept, and leaves out the hidden ones.
+    checker.open();
+    try kept_tests.drawThroughEveryPipeline(&renderer);
+    checker.close("frames of kept draws, some of them hidden", .{});
 
     std.debug.print("FXC: {d} build steps, {d} failed\n", .{ checker.steps, checker.failures });
     try std.testing.expectEqual(@as(usize, 0), checker.failures);

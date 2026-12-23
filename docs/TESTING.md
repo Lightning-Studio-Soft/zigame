@@ -974,6 +974,33 @@ Allocations a frame, by `bench`: 609, 553, 341 and 163 in four script-heavy game
 (`scripting/block_pool.zig`). Opening a project in the editor did not change: a cold driver cache costs 1.4-2.1 s,
 nearly all of it making pipelines, a warm one 0.3-0.5 s.
 
+### Targets
+
+The scenes that drawing and loading are measured on. `zig build fixtures` writes each into a project
+that is there (`zigame new` makes one); none is committed, and the same command writes the same bytes on
+every machine.
+
+| scene | `tools/zig build fixtures --` | what is in it | what it is for |
+| --- | --- | --- | --- |
+| `scenes/scale.json` | `--scale <project> [--static N] [--scripted N] [--asset-mb N]` | 10,000 cubes that stand still, 500 balls moved by a script each, pictures by the megabyte | what an entity costs, and a project's loading |
+| `scenes/dense.json`, `scenes/dense_high.json` | `--dense <project>` | a town in a forest: a few thousand placed models, 36 of them distinct, seen from a street and from a hill | a full picture: the order of a mesh's triangles, detail levels, what is hidden |
+| `scenes/street.json` | `--street <project> [--objects N]` | 100,000 still objects in a town of small houses, and a camera that walks down the street | what stands still, and what a wall hides |
+| `scenes/land.json` | `--land <project> [--side N]` | hills eight kilometres across with a forest, rocks and bushes, and a camera that flies low between them | height maps and what grows on them |
+| `scenes/crowd.json` | `--crowd <project>` | 100,000 units on their way to a fort | docs/SCALE.md |
+
+| at 1080p | draw calls | triangles | the GPU | drawing, on the processor | with everything collected anew |
+| --- | --- | --- | --- | --- | --- |
+| `scale` | 2 | 0.76 M | 0.6 ms | 0.7 ms | 5.0 ms |
+| `street` | 6 | 20.4 M | 5.0 ms | 2.5 ms | 44 ms |
+| `dense` | 119 | 7.8 M | 2.4 ms | 1.5 ms | 6.8 ms |
+| `dense_high` | 132 | 10.1 M | 5.0 ms | 1.4 ms | 8.0 ms |
+| `land` | 59 | 7.5 M | 9.3 ms | 2.6 ms | 4.5 ms |
+
+(ReleaseFast, a Radeon 8060S. Best frames: a light scene runs on a slower clock, and an average moves by
+half. The GPU is its passes together, `bench --render`. Drawing is the time around
+`WorldRenderer.renderWithSettings`, its submissions included; `bench`'s own `render` waits for the GPU as
+well. The last column is the same with `keep_draws` off and `hiding.mode` at `never`.)
+
 ### A timeline: the Chrome trace
 
 ```bash
@@ -1852,6 +1879,13 @@ about a picture does one of two things:
    by 16 steps at most. It is tighter than the tolerance below on purpose: that one would let an
    effect that should be off tint the whole picture by eleven steps. Bytes stay bytes where they
    are the point: an encoder, a file, what a readback copies.
+   A frame that comes to **the same draws another way** (kept, culled, hidden, not posed) is held to
+   the bytes too, by `reference_picture.expectExact(device.repeats, one, other)`: there one draw a hair
+   away is the fault looked for, and a Radeon, lavapipe and WARP draw the same draws to the same bytes
+   every time. An Apple GPU doesn't, so there it lets 96 pixels differ by 32 steps: in a small picture
+   of dense meshes a quarter of the frames an M5 drew twice had a few pixels off, 27 values at most and
+   by 24 at most, and with something hidden a few come out another shade every time, 58 values at most.
+   Never another surface.
    Two *ways* of drawing one thing (a model's triangles in another order) go through
    `expectClose`, at the tolerance below: on the M5 1,422 to 1,441 of 230,400 pixels differ, by 19
    at most, and the count changes from run to run; on a Radeon none do.

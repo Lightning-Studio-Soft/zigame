@@ -23,6 +23,8 @@ const mesh = @import("../scene/mesh/mesh.zig");
 
 pub const max_targets = gltf.max_morph_targets;
 pub const Weights = [max_targets]f32;
+/// What a mesh with no morph targets wears.
+pub const none: Weights = @splat(0);
 
 /// The weights `primitive` wears: the file's defaults, the recipe's
 /// `weights` channels for its node blended by layer weight, then `extra`

@@ -1,16 +1,16 @@
-//! The CPU half of the crowd's occlusion culling (docs/SCALE.md →
-//! "Occlusion"): the pyramid's levels and which draws occlude. What the GPU
-//! does with them is `crowd/render_tests.zig`.
+//! The CPU half of the depth pyramid (docs/RENDERING.md → "What hides what"):
+//! its levels, and which draws may occlude. What the GPU does with them is
+//! `world_occlusion_render_tests.zig` and `crowd/render_tests.zig`.
 const std = @import("std");
 const zm = @import("zmath");
-const hiz = @import("crowd_draw_hiz.zig");
+const depth_pyramid = @import("depth_pyramid.zig");
 const forward = @import("forward_pipeline.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
-test "crowd occlusion: the pyramid halves the screen, rounding up, down to one texel, its levels end to end" {
-    const shape = hiz.Shape.of(1920, 1080);
+test "depth pyramid: the pyramid halves the screen, rounding up, down to one texel, its levels end to end" {
+    const shape = depth_pyramid.Shape.of(1920, 1080);
     try expectEqual([3]u32{ 0, 960, 540 }, shape.levels[0]);
     try expectEqual([3]u32{ 960 * 540, 480, 270 }, shape.levels[1]);
     // 1920 x 1080: 960, 480, 240, 120, 60, 30, 15, 8, 4, 2, 1 across, and
@@ -35,21 +35,21 @@ test "crowd occlusion: the pyramid halves the screen, rounding up, down to one t
     }
 
     // A one-pixel screen is one level of one texel; an odd one rounds up.
-    const tiny = hiz.Shape.of(1, 1);
+    const tiny = depth_pyramid.Shape.of(1, 1);
     try expectEqual(@as(u32, 1), tiny.count);
     try expectEqual([3]u32{ 0, 1, 1 }, tiny.levels[0]);
-    try expectEqual([3]u32{ 0, 81, 61 }, hiz.Shape.of(161, 121).levels[0]);
+    try expectEqual([3]u32{ 0, 81, 61 }, depth_pyramid.Shape.of(161, 121).levels[0]);
 
-    // The cull pass's parameters carry the matrix, the screen and the levels.
+    // A test's parameters carry the matrix, the screen and the levels.
     const params = shape.params(zm.identity());
     try expectEqual([4]u32{ 1920, 1080, 11, 1 }, params.screen);
     try expectEqual([4]u32{ 960 * 540, 480, 270, 0 }, params.levels[1]);
     try expectEqual(@as(f32, 1), params.view_proj[0]);
     try expectEqual(@as(f32, 1), params.view_proj[15]);
-    try expectEqual([4]u32{ 0, 0, 0, 0 }, (hiz.Params{}).screen);
+    try expectEqual([4]u32{ 0, 0, 0, 0 }, (depth_pyramid.Params{}).screen);
 }
 
-test "crowd occlusion: only what the main pass draws opaque, with the standard vertex stage and no discard, occludes" {
+test "depth pyramid: only what the main pass draws opaque, with the standard vertex stage and no discard, occludes" {
     const plain = forward.DrawCommand{
         .vertex_buffer = null,
         .vertex_count = 24,
@@ -66,24 +66,24 @@ test "crowd occlusion: only what the main pass draws opaque, with the standard v
         .skin_vertex_buffer = null,
         .joint_offset = 0,
     };
-    try expect(hiz.isOccluder(&plain));
+    try expect(depth_pyramid.isOccluder(&plain));
     var double_sided = plain;
     double_sided.double_sided = true;
-    try expect(hiz.isOccluder(&double_sided));
+    try expect(depth_pyramid.isOccluder(&double_sided));
     var see_through = plain;
     see_through.translucent = true;
-    try expect(!hiz.isOccluder(&see_through));
+    try expect(!depth_pyramid.isOccluder(&see_through));
     var cutout = plain;
     cutout.alpha_cutoff = 0.5;
-    try expect(!hiz.isOccluder(&cutout));
+    try expect(!depth_pyramid.isOccluder(&cutout));
     var shadow_only = plain;
     shadow_only.shadow_only = true;
-    try expect(!hiz.isOccluder(&shadow_only));
+    try expect(!depth_pyramid.isOccluder(&shadow_only));
     var none = plain;
     none.instance_count = 0;
-    try expect(!hiz.isOccluder(&none));
+    try expect(!depth_pyramid.isOccluder(&none));
     const indirect = forward.IndirectDraw{ .main = .{ null, null }, .main_group = null, .args = null, .main_offset = 0 };
     var crowd = plain;
     crowd.indirect = &indirect;
-    try expect(!hiz.isOccluder(&crowd));
+    try expect(!depth_pyramid.isOccluder(&crowd));
 }

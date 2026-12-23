@@ -18,11 +18,21 @@
 //! `zig build fixtures -- --dense <project>`: write the town and forest drawing is
 //! measured on (`harness/dense_scene.zig`) as `scenes/dense.json` (from a street) and
 //! `scenes/dense_high.json` (from a hill).
+//!
+//! `zig build fixtures -- --street <project> [--objects N]`: write a street of
+//! 100,000 still objects behind the walls of its houses
+//! (`harness/street_scene.zig`) as `scenes/street.json`.
+//!
+//! `zig build fixtures -- --land <project> [--side N]`: write a landscape eight
+//! kilometres across with what grows on it (`harness/land_scene.zig`) as
+//! `scenes/land.json`; its map is 134 MB, or two bytes for each of N x N samples.
 const std = @import("std");
 const core = @import("zigame_core");
 const fixtures = core.assets.fixtures;
 const scale_scene = core.harness.scale_scene;
 const dense_scene = core.harness.dense_scene;
+const street_scene = core.harness.street_scene;
+const land_scene = core.harness.land_scene;
 const crowd_demo = core.crowd.demo;
 
 const usage =
@@ -30,6 +40,8 @@ const usage =
     \\       fixtures --scale <project> [--static N] [--scripted N] [--asset-mb N]
     \\       fixtures --crowd <project>   (writes the 100,000-unit crowd demo as scenes/crowd.json, and the million as scenes/crowd_million.json)
     \\       fixtures --dense <project>   (writes the town and forest drawing is measured on: scenes/dense.json and scenes/dense_high.json)
+    \\       fixtures --street <project> [--objects N]   (writes a street of 100,000 still objects behind walls: scenes/street.json)
+    \\       fixtures --land <project> [--side N]   (writes an 8 km landscape with trees, rocks and bushes: scenes/land.json)
     \\
 ;
 
@@ -43,6 +55,8 @@ pub fn main(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, raw[1], "--scale")) return writeScale(init, raw[2..]);
     if (std.mem.eql(u8, raw[1], "--crowd")) return writeCrowd(init, raw[2..]);
     if (std.mem.eql(u8, raw[1], "--dense")) return writeDense(init, raw[2..]);
+    if (std.mem.eql(u8, raw[1], "--street")) return writeStreet(init, raw[2..]);
+    if (std.mem.eql(u8, raw[1], "--land")) return writeLand(init, raw[2..]);
     const dir = raw[1];
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(init.io, dir);
@@ -84,6 +98,43 @@ fn writeDense(init: std.process.Init, args: []const [:0]const u8) !u8 {
         written.models,
         @as(f64, @floatFromInt(written.bytes)) / 1_000_000.0,
     });
+    return 0;
+}
+
+fn writeStreet(init: std.process.Init, args: []const [:0]const u8) !u8 {
+    var spec: street_scene.Spec = .{};
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--objects")) {
+        spec.objects = std.fmt.parseInt(u32, args[2], 10) catch {
+            std.debug.print("fixtures: --objects {s} is not a number\n", .{args[2]});
+            return 2;
+        };
+    } else if (args.len != 1) {
+        std.debug.print(usage, .{});
+        return 2;
+    }
+    const root = args[0];
+    if (!try isProject(init, root)) return 2;
+    const bytes = try street_scene.writeProject(init.io, init.gpa, root, spec);
+    std.debug.print("{s}/{s}: {d} objects, {d:.1} MB written\n", .{ root, street_scene.scene_path, spec.objects, @as(f64, @floatFromInt(bytes)) / 1_000_000.0 });
+    return 0;
+}
+
+fn writeLand(init: std.process.Init, args: []const [:0]const u8) !u8 {
+    var spec: land_scene.Spec = .{};
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--side")) {
+        spec.side = std.fmt.parseInt(u32, args[2], 10) catch 0;
+        if (spec.side < 2 or spec.side > 8193) {
+            std.debug.print("fixtures: --side {s} is not a number of samples from 2 to 8193\n", .{args[2]});
+            return 2;
+        }
+    } else if (args.len != 1) {
+        std.debug.print(usage, .{});
+        return 2;
+    }
+    const root = args[0];
+    if (!try isProject(init, root)) return 2;
+    const bytes = try land_scene.writeProject(init.io, init.gpa, root, spec);
+    std.debug.print("{s}/{s}: a map of {d} x {d} samples, {d:.1} MB written\n", .{ root, land_scene.scene_path, spec.side, spec.side, @as(f64, @floatFromInt(bytes)) / 1_000_000.0 });
     return 0;
 }
 

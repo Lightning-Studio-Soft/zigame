@@ -137,8 +137,11 @@ const world_terrain = @import("world_terrain.zig");
 const height_terrain = @import("height_terrain.zig");
 const height_ground = @import("height_ground.zig");
 const height_scatter = @import("height_scatter.zig");
+const kept_hide = @import("kept_hide.zig");
 const world_cloth = @import("world_cloth.zig");
 const world_instances = @import("world_instances.zig");
+const world_hiding = @import("world_hiding.zig");
+const world_kept = @import("world_kept.zig");
 const world_particles = @import("world_particles.zig");
 const world_sprites = @import("world_sprites.zig");
 const world_skinning = @import("world_skinning.zig");
@@ -310,7 +313,8 @@ pub const FrameStats = struct {
     /// One per mesh draw, per sprite run and per particle-emitter run. The
     /// shadow and post-processing passes are not counted.
     draw_calls: u32 = 0,
-    /// Triangles the mesh draws covered, instances included.
+    /// Triangles the mesh draws covered, instances included; those the GPU left
+    /// out of them are `hidden`.
     triangles: u64 = 0,
     /// The `MeshRenderer` entity whose meshes had the most triangles, and how
     /// many — what a render budget warning names.
@@ -321,8 +325,12 @@ pub const FrameStats = struct {
     /// the perf overlay's `GPU textures` and `meshes` memory categories.
     texture_bytes: u64 = 0,
     mesh_bytes: u64 = 0,
-    /// Mesh instances the main pass drew (every instance of every counted draw).
+    /// Mesh instances in the picture (every instance of every counted draw).
     instances: u64 = 0,
+    /// How many of them, and of the triangles, the GPU left out behind something
+    /// else (docs/RENDERING.md → "What hides what"), as last read back: a few
+    /// frames behind the picture, and never in a browser.
+    hidden: kept_hide.Hidden = .{},
     /// What frustum culling skipped (docs/RENDERING.md → "Culling").
     culled: culling.Stats = .{},
     /// Every crowd's GPU-driven counts (docs/SCALE.md → "Drawing"), as last
@@ -389,6 +397,16 @@ pub const WorldRenderer = struct {
     translucent_passes: u32 = 0,
     /// Opaque unskinned draws waiting to be batched (`PendingOpaque`).
     opaque_pending: std.ArrayList(PendingOpaque) = .empty,
+    /// On: a draw nothing changed about is kept from the last frame
+    /// (docs/RENDERING.md → "Kept draws"). Off: every draw is collected anew
+    /// every frame, the picture the kept ones are held to, byte for byte
+    /// (`kept_draws_render_tests.zig`).
+    keep_draws: bool = true,
+    kept: world_kept.Keeping = .{},
+    /// What is behind something else is not drawn (docs/RENDERING.md → "What
+    /// hides what"); `hiding.mode` `.never` draws it all, the picture the other
+    /// is held to (`world_occlusion_render_tests.zig`).
+    hiding: world_hiding.Hiding,
     /// How many of `draws` belong to the opaque (main) pass; the rest are the
     /// sorted translucent draws, drawn in their own pass after it
     /// (docs/RENDERING.md → "Transparency").
@@ -537,6 +555,9 @@ pub const WorldRenderer = struct {
     /// world (`previous_frame`, `previous_world`).
     previous_matrices: std.ArrayList(Mat) = .empty,
     previous_covered: std.ArrayList(bool) = .empty,
+    /// The `WorldMatrices.revision` they are of: the next frame copies only
+    /// what moved after it.
+    previous_moves: u64 = 0,
     previous_frame: u64 = 0,
     previous_world: u64 = 0,
     /// The camera the last velocity frame was seen through (unjittered).
@@ -648,14 +669,19 @@ pub const WorldRenderer = struct {
     /// (the w of its clip position): what opaque draws are ordered by.
     /// The same for every position under an orthographic camera.
     view_depth: [4]f32 = .{ 0, 0, 0, 1 },
+    /// How much a metre upwards on the screen adds to the y of a clip position:
+    /// what a width in pixels is in the world is worked out with it.
+    view_up: f32 = 0,
     cull_reach: culling.ShadowReach = .{},
     /// Occlusion culling's buffer (docs/RENDERING.md → "Occlusion culling"),
     /// allocated the first frame a scene has an `Occluder`; `occlusion_active`
     /// says whether this frame filled it.
     occlusion: ?*occlusion_mod.Buffer = null,
     occlusion_active: bool = false,
-    /// Backing store for `cull_reach.points`: the point lights with a cube map.
-    cull_spheres: [constants.MAX_SHADOW_CASTING_LIGHTS]culling.Sphere = undefined,
+    /// What `cull_reach` lists: the sun, and the spot and point lights with a map.
+    cull_lights: [1 + constants.MAX_SPOT_SHADOWS + constants.MAX_SHADOW_CASTING_LIGHTS]culling.ShadowLight = undefined,
+    /// What the maps of the sun and the spots hold.
+    cull_volumes: [constants.MAX_SUN_CASCADES + constants.MAX_SPOT_SHADOWS]culling.Frustum = undefined,
     /// Each primitive's box in its own frame, measured when it is built.
     mesh_bounds: [primitive_count]?culling.Box = @splat(null),
     /// Each glTF primitive's box in its own frame (before its node
@@ -707,9 +733,9 @@ pub const WorldRenderer = struct {
     /// caster in the cascade's light volume — the reference.
     crowd_cascade_slices: bool = true,
     /// On: the crowds' cull passes leave out every instance this frame's
-    /// opaque non-crowd draws hide (a Hi-Z pyramid, `crowd_draw_hiz.zig`;
-    /// docs/SCALE.md → "Occlusion"). Off: the camera's frustum alone — the
-    /// reference its pixel tests compare against.
+    /// occluders hide (`hiding`'s pyramid; docs/SCALE.md → "Occlusion"). Off:
+    /// the camera's frustum alone — the reference its pixel tests compare
+    /// against.
     crowd_hiz: bool = true,
     /// The lowest point of every shadow receiver collected so far this frame
     /// (`noteReceiver`): what the crowds' cascade test lets a shadow travel to.
@@ -794,6 +820,7 @@ pub const WorldRenderer = struct {
             .world_matrices = world_matrices_mod.WorldMatrices.init(allocator),
             .environment_maps = environment_maps_mod.EnvironmentMaps.init(allocator, device, queue),
             .crowd_draw = crowd_draw_mod.CrowdDraw.init(allocator, device, queue),
+            .hiding = .init(device, queue),
         };
     }
 
@@ -810,6 +837,8 @@ pub const WorldRenderer = struct {
         self.translucent.deinit(self.allocator);
         self.translucent_order.deinit(self.allocator);
         self.opaque_pending.deinit(self.allocator);
+        self.kept.deinit(self.allocator);
+        self.hiding.deinit();
         self.translucent_item_draw.deinit(self.allocator);
         self.particle_depths.deinit(self.allocator);
         self.primitive_bounds.deinit(self.allocator);
@@ -904,6 +933,7 @@ pub const WorldRenderer = struct {
     pub fn setAssetRoot(self: *WorldRenderer, root: []const u8) void {
         self.assets.setRoot(root) catch |err| log.err("asset root not set ({s}); assets will not load", .{@errorName(err)});
         // Shaders and LUTs are read from the root too.
+        self.forgetKept();
         self.dropCustomPipelines();
         self.dropLut();
         // An HDRI path now names a file in another project.
@@ -928,6 +958,7 @@ pub const WorldRenderer = struct {
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const key = asset_path.normalize(&buffer, path) orelse return;
         if (self.custom_pipelines.fetchRemove(key)) |removed| {
+            self.forgetKept();
             removed.value.deinit(self.allocator);
             self.allocator.destroy(removed.value);
         }
@@ -997,6 +1028,7 @@ pub const WorldRenderer = struct {
             .draw_calls = @intCast(@min(commands, std.math.maxInt(u32))),
             .triangles = triangles,
             .instances = instances,
+            .hidden = self.hiding.hidden,
             .culled = self.cull_stats,
             .heaviest_entity = self.heaviest_entity,
             .heaviest_triangles = self.heaviest_triangles,
@@ -1053,6 +1085,7 @@ pub const WorldRenderer = struct {
         // here: `environment_maps.prepare` uploads them right before the bind
         // below, since the pipeline names the old ones until then.
         self.assets.pump();
+        if (self.assets.loading == .synchronous) self.assets.finishPending();
         self.environment_maps.pump();
 
         // Locals in the file, worlds in the frame: one pass, before anything
@@ -1141,11 +1174,15 @@ pub const WorldRenderer = struct {
             environment_uniforms.inv_view_proj = math.matToColMajor(zm.inverse(view_proj));
         }
         self.pipeline.uploadEnvironment(&environment_uniforms);
+        // The draws kept from the last frame, brought up to this one
+        // (docs/RENDERING.md → "Kept draws").
+        self.syncKept(arena, world, camera.position());
+        world_visibility.reachForCustom(self, world);
         // Room for every style this frame could make BEFORE any group 0 is
         // handed out (docs/RENDERING.md → "Toon shading"): a grown buffer
         // rebuilds the scene bind group, which every probe group and every
         // collected draw would otherwise name stale.
-        self.pipeline.ensureStyleCapacity(styleBound(world));
+        self.pipeline.ensureStyleCapacity(if (self.kept.ready) self.kept.table.styleBound() else styleBound(world));
         // Every probe's own group 0, current for this frame's buffers and sky.
         if (!self.capturing) try self.prepareProbeGroups(if (environment != null) &environment_uniforms else null);
 
@@ -1192,6 +1229,9 @@ pub const WorldRenderer = struct {
 
         // Instances.
         self.beginDetail(view_proj, camera.position(), target.height);
+        // Through the scene's own view-projection: the matrix the main pass
+        // draws with, TAA's shift included.
+        self.beginHiding(world, .{ data.uniforms.vp_c0, data.uniforms.vp_c1, data.uniforms.vp_c2, data.uniforms.vp_c3 }, view_proj, target.width, target.height);
         try self.collectInstances(arena, world, camera.position());
         // Glass shows a copy of the picture behind it (docs/RENDERING.md →
         // "Surface layers"), which a window's own target cannot give: a frame
@@ -1218,10 +1258,13 @@ pub const WorldRenderer = struct {
         if (self.instances.items.len > self.instance_capacity) {
             var capacity = self.instance_capacity;
             while (capacity < self.instances.items.len) capacity *= 2;
+            const before = self.instance_buffer;
             wgpu.wgpuBufferRelease(self.instance_buffer);
             self.instance_buffer = self.pipeline.createInstanceBuffer(capacity);
             self.instance_capacity = capacity;
-            for (self.draws.items) |*draw| draw.instance_buffer = self.instance_buffer;
+            for (self.draws.items) |*draw| if (draw.instance_buffer == before) {
+                draw.instance_buffer = self.instance_buffer;
+            };
             for (self.outline_draws.items) |*draw| draw.instance_buffer = self.instance_buffer;
         }
         if (self.instances.items.len > 0) {
@@ -1274,20 +1317,13 @@ pub const WorldRenderer = struct {
         const reflects = self.planReflections(post_params, proj, view, target.width, target.height);
         const one_pass = self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass;
         const main_draws = if (one_pass) self.draws.items else self.draws.items[0..self.opaque_count];
-        // The crowds' cull passes, now that every opaque draw and its
-        // instances are uploaded: the occluders' depth and pyramid first
-        // (docs/SCALE.md → "Occlusion"), through the scene's own
-        // view-projection — the matrix the main pass draws them with.
-        const scene_view_proj = Mat{ data.uniforms.vp_c0, data.uniforms.vp_c1, data.uniforms.vp_c2, data.uniforms.vp_c3 };
-        self.crowd_draw.dispatch(if (self.crowd_hiz and self.crowd_cull.enabled) .{
-            .view_proj = scene_view_proj,
-            .draws = self.draws.items[0..self.opaque_count],
-            .depth_view = self.pipeline.depth_view,
-            .depth_generation = self.pipeline.depth_generation,
-            .width = target.width,
-            .height = target.height,
-        } else null);
+        // The kept draws' instances and the crowds, now that every opaque draw
+        // and its instances are uploaded; and first of all what hides them
+        // (docs/RENDERING.md → "What hides what"). The passes are recorded
+        // right behind it: nothing that can fail may stand between the two.
+        try self.layOutOnGpu();
         self.pipeline.renderWithSky(color_view, main_draws, &frame, hdr, environment != null);
+        self.laidOut(self.pipeline.arrived);
 
         // The outlines (docs/RENDERING.md → "Outlines"): every `Outline`'s
         // inverted hull over the opaque picture, before the decals. No
@@ -1378,7 +1414,11 @@ pub const WorldRenderer = struct {
                 var velocity_view: ?wgpu.WGPUTextureView = null;
                 if (self.velocity_frame and self.previous_buffer != null) {
                     if (self.velocity == null) self.velocity = velocity_pass_mod.VelocityPass.init(self.device, self.queue);
-                    velocity_view = self.velocity.?.render(self.draws.items, self.instance_buffer, self.previous_buffer.?, view_proj, previous_view_proj, target.width, target.height);
+                    if (self.kept.told) |told| {
+                        told.clearRetainingCapacity();
+                        try told.appendSlice(self.allocator, try self.keptMovers(arena));
+                    }
+                    velocity_view = self.velocity.?.render(self.draws.items, self.previous_buffer.?, view_proj, previous_view_proj, target.width, target.height);
                 }
                 if (self.effects == null) self.effects = post_effects_mod.PostEffects.init(self.device, self.queue);
                 source = self.effects.?.run(.{
@@ -1413,17 +1453,35 @@ pub const WorldRenderer = struct {
             self.overlay.render(target.view, self.pipeline.depth_view, self.pipeline.depth_generation, batch, view_proj, target.width, target.height);
         }
 
+        if (self.kept.ready) self.kept.table.forgetMoved();
         // What the next velocity frame measures motion from.
         if (self.velocity_frame) {
-            const limit = self.world_matrices.matrices.len;
-            try self.previous_matrices.resize(self.allocator, limit);
-            try self.previous_covered.resize(self.allocator, limit);
-            @memcpy(self.previous_matrices.items, self.world_matrices.matrices);
-            for (self.previous_covered.items, 0..) |*covered, entity| covered.* = self.world_matrices.covers(@intCast(entity));
+            try self.keepMatrices();
             self.previous_frame = self.view_frame;
             self.previous_world = world_identity;
             self.previous_view_proj = view_proj;
         }
+    }
+
+    /// This frame's matrices into `previous_matrices`: those that moved since
+    /// the last velocity frame, or all of them when it was no frame ago.
+    fn keepMatrices(self: *WorldRenderer) !void {
+        const limit = self.world_matrices.matrices.items.len;
+        var moves: @TypeOf(self.world_matrices.movedSince(0)) = if (self.previous_matrices.items.len == limit) self.world_matrices.movedSince(self.previous_moves) else .all;
+        switch (moves) {
+            .none => {},
+            .some => |*moved| while (moved.next()) |entity| {
+                self.previous_matrices.items[entity] = self.world_matrices.matrices.items[entity];
+                self.previous_covered.items[entity] = self.world_matrices.covers(entity);
+            },
+            .all => {
+                try self.previous_matrices.resize(self.allocator, limit);
+                try self.previous_covered.resize(self.allocator, limit);
+                @memcpy(self.previous_matrices.items, self.world_matrices.matrices.items);
+                for (self.previous_covered.items, 0..) |*covered, entity| covered.* = self.world_matrices.covers(@intCast(entity));
+            },
+        }
+        self.previous_moves = self.world_matrices.revision;
     }
 
     /// Where `entity` was drawn on the last velocity frame (`current` when
@@ -1452,7 +1510,7 @@ pub const WorldRenderer = struct {
             }
         }
         const count: u32 = @intCast(self.instance_previous.items.len);
-        if (count == 0) return;
+        // One for no instance as well: where every draw is kept, each brings its own.
         if (self.previous_buffer == null or count > self.previous_capacity) {
             var capacity = @max(self.previous_capacity, initial_instance_capacity);
             while (capacity < count) capacity *= 2;
@@ -1460,12 +1518,13 @@ pub const WorldRenderer = struct {
             self.previous_buffer = wgpu.wgpuDeviceCreateBuffer(self.device, &.{
                 .nextInChain = null,
                 .label = .{ .data = "previous_models", .length = 15 },
-                .usage = wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_CopyDst,
+                .usage = wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst,
                 .size = @as(u64, capacity) * @sizeOf(velocity_pass_mod.PreviousModel),
                 .mappedAtCreation = @intFromBool(false),
             });
             self.previous_capacity = capacity;
         }
+        if (count == 0) return;
         const bytes = std.mem.sliceAsBytes(self.instance_previous.items);
         wgpu.wgpuQueueWriteBuffer(self.queue, self.previous_buffer.?, 0, bytes.ptr, bytes.len);
     }
@@ -1473,6 +1532,7 @@ pub const WorldRenderer = struct {
     // In `world_visibility.zig`; re-declared as methods.
     pub const prepareCulling = world_visibility.prepareCulling;
     pub const visibilityOf = world_visibility.visibilityOf;
+    pub const isUnseen = world_visibility.isUnseen;
     pub const occludedBox = world_visibility.occludedBox;
     pub const prepareOcclusion = world_visibility.prepareOcclusion;
     pub const prepareFades = world_visibility.prepareFades;
@@ -1493,6 +1553,7 @@ pub const WorldRenderer = struct {
     pub const captureProbes = world_lighting.captureProbes;
     pub const prepareProbeGroups = world_lighting.prepareProbeGroups;
     pub const probeGroupFor = world_lighting.probeGroupFor;
+    pub const probeFor = world_lighting.probeFor;
     pub const spriteLighting = world_lighting.spriteLighting;
     pub const collectLights2D = world_lighting.collectLights2D;
     pub const collectLights = world_lighting.collectLights;
@@ -1515,8 +1576,27 @@ pub const WorldRenderer = struct {
     pub const pruneClothMeshes = world_cloth.pruneClothMeshes;
     pub const dropCloths = world_cloth.dropCloths;
 
+    // In `world_kept.zig`; re-declared as methods.
+    pub const syncKept = world_kept.syncKept;
+    pub const forgetKept = world_kept.forgetKept;
+    pub const collectKept = world_kept.collectKept;
+    pub const flushKept = world_kept.flushKept;
+    pub const gatherKept = world_kept.gatherKept;
+    pub const keptMovers = world_kept.keptMovers;
+    pub const casterMark = world_kept.casterMark;
+    pub const castersChangedSince = world_kept.castersChangedSince;
+    // In `world_hiding.zig`; re-declared as methods.
+    pub const beginHiding = world_hiding.beginHiding;
+    pub const chooseAmongPicks = world_hiding.chooseAmongPicks;
+    pub const lookBeside = world_hiding.lookBeside;
+    pub const chooseAmongPending = world_hiding.chooseAmongPending;
+    pub const layOutOnGpu = world_hiding.layOutOnGpu;
+    pub const laidOut = world_hiding.laidOut;
+
     // In `world_instances.zig`; re-declared as methods.
     pub const collectInstances = world_instances.collectInstances;
+    pub const collectEntity = world_instances.collectEntity;
+    pub const madeDraw = world_instances.madeDraw;
     pub const planTranslucent = world_instances.planTranslucent;
     pub const flushTranslucent = world_instances.flushTranslucent;
     pub const translucentDraws = world_instances.translucentDraws;
@@ -1528,6 +1608,7 @@ pub const WorldRenderer = struct {
     pub const collectCrowdsOnCpu = world_instances.collectCrowdsOnCpu;
     pub const noteReceiver = world_instances.noteReceiver;
     pub const pushDraw = world_instances.pushDraw;
+    pub const pushDrawWithin = world_instances.pushDrawWithin;
 
     // In `world_particles.zig`; re-declared as methods.
     pub const renderParticles = world_particles.renderParticles;
@@ -1557,6 +1638,7 @@ pub const WorldRenderer = struct {
 
     // In `world_skinning.zig`; re-declared as methods.
     pub const planFor = world_skinning.planFor;
+    pub const withLine = world_skinning.withLine;
     pub const skinnedJointOffset = world_skinning.skinnedJointOffset;
     pub const morphedBuffer = world_skinning.morphedBuffer;
     pub const pruneMorphBuffers = world_skinning.pruneMorphBuffers;
@@ -1607,6 +1689,12 @@ test {
     _ = @import("gate25b_tests.zig");
     // Opaque draws batched into instanced runs (docs/RENDERING.md -> "Batching").
     _ = @import("batching_tests.zig");
+    // What did not change since the last frame is not collected again (-> "Kept draws").
+    _ = @import("kept_draws.zig");
+    _ = @import("caster_changes.zig");
+    _ = @import("kept_growth.zig");
+    _ = @import("kept_draws_render_tests.zig");
+    _ = @import("kept_draws_random_tests.zig");
     _ = @import("shadow_render_tests.zig");
     _ = @import("skinned_render_tests.zig");
     _ = @import("material_render_tests.zig");
@@ -1645,8 +1733,15 @@ test {
     _ = @import("culling_render_tests.zig");
     // Reflection probes: a mirror ball reflects the room it stands in.
     _ = @import("probe_render_tests.zig");
-    // Occlusion culling: what a marked wall hides leaves the draw lists.
+    // Occlusion culling: what a marked wall hides leaves the draw lists, and
+    // what anything hides is left out with nothing marked.
     _ = @import("occlusion_render_tests.zig");
+    _ = @import("depth_pyramid.zig");
+    _ = @import("occluder_choice.zig");
+    _ = @import("kept_hide.zig");
+    _ = @import("world_hiding.zig");
+    _ = @import("world_occlusion_render_tests.zig");
+    _ = @import("unseen_render_tests.zig");
     // The occluder fade: what stands between the game camera and its target
     // is drawn through a screen door, and nothing else changes.
     _ = @import("occluder_fade_render_tests.zig");

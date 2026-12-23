@@ -65,6 +65,8 @@ tools/zig build docs-site [-- --ref <git ref>]   # README, AGENTS.md, CHANGELOG.
 tools/zig build fixtures -- --scale <project> [--static N] [--scripted N] [--asset-mb N]   # the scale scene (docs/TESTING.md -> "Targets")
 tools/zig build fixtures -- --crowd <project>   # the 100,000-unit crowd demo as scenes/crowd.json (docs/SCALE.md)
 tools/zig build fixtures -- --dense <project>   # a town in a forest: a few thousand placed models, 36 distinct, with pictures (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --street <project> [--objects N]   # a street of 100,000 still objects, nearly all behind the walls of its houses (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --land <project> [--side N]   # an 8 km landscape with a forest, rocks and bushes grown on it; its map is 134 MB (docs/TESTING.md -> "Targets")
 tools/zig build -Dtracy=true -Dtracy-src=../tracy   # the Tracy profiler client in zigame (zones in the tick and the render; free when off) — docs/TESTING.md
 tools/graph show|outline|def|refs|callers|calls|examples|cap|tests|imports|importers|doc <name|path>… [--limit N] [--all] [--full] [--json] [-- <query> …]
                                 # the code in one short answer, from the pinned compiler's own parser: a declaration's source, a
