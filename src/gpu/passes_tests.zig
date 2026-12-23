@@ -63,9 +63,9 @@ test "gpu passes: a rendered bench names each pass, its time and its pixels" {
         try std.testing.expect(pass.best_ms.? <= gpu.ms_per_frame.? * 1.01);
         if (index > 0) try std.testing.expect(gpu.passes[index - 1].ms_per_frame.? >= pass.ms_per_frame.?);
     }
-    // An Apple GPU works on one pass's vertices while it shades another's
-    // pixels, so there they add up to more.
-    if (!builtin.os.tag.isDarwin()) try std.testing.expect(sum <= gpu.ms_per_frame.? * 1.01);
+    // Also on an Apple GPU, which works on one pass's vertices while it shades
+    // another's pixels: what two passes share counts for one of them.
+    try std.testing.expect(sum <= gpu.ms_per_frame.? * 1.01);
 
     // A host's own frame reaches `get_perf` by the door its counts do.
     {
@@ -519,7 +519,11 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     for (expected, frame.owners()) |light, owned| {
         try std.testing.expectEqual(light[0], owned.owner);
         try std.testing.expectEqual(light[1], owned.count);
-        try std.testing.expect(owned.ns > 0);
+        // Nothing went without a time of its own.
+        try std.testing.expectEqual(@as(u32, 0), owned.untimed);
+        // On an Apple GPU a pass can run wholly beside the ones before it, which
+        // have the time then: the spot's one picture may be left with none.
+        if (light[0] != spot or !builtin.os.tag.isDarwin()) try std.testing.expect(owned.ns > 0);
     }
     // What the shadows' names add up to is what the lights do.
     var by_name: u64 = 0;

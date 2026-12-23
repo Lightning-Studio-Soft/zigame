@@ -50,6 +50,7 @@
 161000000000	gpu.culling_render_tests
 157987492829	editor.chat_top_row_tests
 152900000000	gpu.velocity_render_tests
+136000000000	gpu.air_render_tests
 135534719000	gpu.climb_render_tests
 131772531800	editor.settings_scrim_tests
 123302005473	editor.window_keys_tests
@@ -61,6 +62,7 @@
 107644965193	editor.gate10_tests
 104527106516	project.art_styles_tests
 103877692500	ops.examples_tests
+103000000000	gpu.sky_render_tests
 97328853777	editor.approval_card_tests
 95863899100	gpu.d3d12_fxc_pipelines_tests
 94157919900	editor.gate12_tests

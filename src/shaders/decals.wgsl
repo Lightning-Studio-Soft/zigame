@@ -101,6 +101,7 @@ struct Projected {
     color: vec3<f32>,
     alpha: f32,
     fog: f32,
+    world: vec3<f32>,
 };
 
 fn project(in: DecalOut) -> Projected {
@@ -133,7 +134,7 @@ fn project(in: DecalOut) -> Projected {
     let facing = saturate(dot(normal, in.axis) * 2.0);
     let fade = mix(1.0, facing, in.params.x);
     let alpha = select(0.0, in.color.a * texel.a * fade, inside);
-    return Projected(in.color.rgb * texel.rgb, alpha, fog_factor(world));
+    return Projected(in.color.rgb * texel.rgb, alpha, fog_factor(world), world);
 }
 
 // ─── alpha: painted over the surface, unlit ────────────────────────────────
@@ -150,6 +151,7 @@ fn fs_alpha(in: DecalOut) -> @location(0) vec4<f32> {
     if (projected.fog > 0.0) {
         rgb = mix(rgb, aces_filmic(env.fog_color.rgb), projected.fog);
     }
+    rgb = air_over_shown(rgb, projected.world);
     return vec4<f32>(pow(saturate(rgb), vec3<f32>(1.0 / 2.2)), projected.alpha);
 }
 
@@ -163,7 +165,7 @@ fn fs_alpha_hdr(in: DecalOut) -> @location(0) vec4<f32> {
     if (projected.fog > 0.0) {
         rgb = mix(rgb, env.fog_color.rgb, projected.fog);
     }
-    return vec4<f32>(rgb, projected.alpha);
+    return vec4<f32>(air_over(rgb, projected.world), projected.alpha);
 }
 
 // ─── multiply: darkens the lit surface ─────────────────────────────────────
@@ -175,7 +177,7 @@ fn fs_alpha_hdr(in: DecalOut) -> @location(0) vec4<f32> {
 // back toward 1.
 
 fn multiply_factor(projected: Projected) -> vec3<f32> {
-    let strength = projected.alpha * (1.0 - projected.fog);
+    let strength = projected.alpha * (1.0 - projected.fog) * air_through(projected.world);
     return mix(vec3<f32>(1.0), projected.color, strength);
 }
 

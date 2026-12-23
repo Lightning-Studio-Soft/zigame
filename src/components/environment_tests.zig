@@ -44,7 +44,7 @@ test "the HDRI path is a fixed buffer that cuts rather than overflows" {
 }
 
 test "every field is described, with a tooltip, in declaration order" {
-    try std.testing.expectEqual(@as(usize, 24), environment.meta.fields.len);
+    try std.testing.expectEqual(@as(usize, 42), environment.meta.fields.len);
     for (environment.meta.fields) |field| try std.testing.expect(field.tooltip.len > 0);
     try std.testing.expectEqualStrings("Environment", environment.meta.name);
     try std.testing.expectEqualStrings("Rendering", environment.meta.category);

@@ -24,6 +24,7 @@ const pipeline_share = @import("pipeline_share.zig");
 
 const WorldRenderer = world_renderer.WorldRenderer;
 const ColorTarget = world_renderer.ColorTarget;
+const adapter_class = @import("adapter_class.zig");
 const log = @import("../util/log.zig").scoped(.headless);
 const gpu_errors = @import("gpu_errors.zig");
 const submit = @import("submit.zig");
@@ -126,6 +127,7 @@ pub const HeadlessDevice = struct {
             defer wgpu.wgpuAdapterInfoFreeMembers(info);
             software = info.adapterType == wgpu.WGPUAdapterType_CPU;
             repeats = info.backendType != wgpu.WGPUBackendType_Metal;
+            adapter_class.note(info.adapterType);
             log.info("adapter: {s} ({s}), backend {d}{s}", .{
                 info.device.data[0..info.device.length],
                 info.description.data[0..info.description.length],

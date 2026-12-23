@@ -1,4 +1,4 @@
-//! The `Environment` component as the shader reads it: one 400-byte uniform
+//! The `Environment` component as the shader reads it: one 592-byte uniform
 //! block (`EnvUniforms`, `shaders/scene_uniforms.wgsl`'s `EnvUniforms`, group 0
 //! binding 8), plus the CPU mirror of the fog formula the shaders apply.
 //!
@@ -17,6 +17,8 @@ const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const sky = @import("sky.zig");
 const atmosphere = @import("atmosphere.zig");
+const air = @import("air.zig");
+const sky_model = @import("sky_model.zig");
 
 const Environment = components.Environment;
 
@@ -59,16 +61,22 @@ pub const EnvUniforms = extern struct {
     atmosphere_scatter: [4]f32 = @splat(0),
     /// `.xyz` the unit vector toward the sun.
     sun: [4]f32 = @splat(0),
+    /// The air (`Environment.air`), written by `gpu/world_air.zig`.
+    air: air.Lookup = .{},
+    /// The full sky (`Environment.atmosphere_model`).
+    full_sky: sky_model.Lookup = .{},
 };
 
 comptime {
-    std.debug.assert(@sizeOf(EnvUniforms) == 400);
+    std.debug.assert(@sizeOf(EnvUniforms) == 592);
     std.debug.assert(@offsetOf(EnvUniforms, "sky_zenith") == 64);
     std.debug.assert(@offsetOf(EnvUniforms, "lighting") == 128);
     std.debug.assert(@offsetOf(EnvUniforms, "fog_color") == 144);
     std.debug.assert(@offsetOf(EnvUniforms, "sh") == 192);
     std.debug.assert(@offsetOf(EnvUniforms, "atmosphere_camera") == 336);
     std.debug.assert(@offsetOf(EnvUniforms, "sun") == 384);
+    std.debug.assert(@offsetOf(EnvUniforms, "air") == 400);
+    std.debug.assert(@offsetOf(EnvUniforms, "full_sky") == 512);
 }
 
 /// What a scene with no `Environment` uploads.
@@ -89,7 +97,7 @@ pub fn finite(value: f32, fallback: f32) f32 {
 }
 
 /// A colour field (`math.Vec`, alpha ignored) times `scale`, sanitised.
-fn radiance(color: math.Vec, scale: f32) [3]f32 {
+pub fn radiance(color: math.Vec, scale: f32) [3]f32 {
     var out: [3]f32 = undefined;
     const lanes: [4]f32 = color;
     for (0..3) |index| out[index] = std.math.clamp(finite(lanes[index], 0) * scale, 0, max_radiance);

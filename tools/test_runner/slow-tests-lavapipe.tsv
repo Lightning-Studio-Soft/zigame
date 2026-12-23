@@ -96,6 +96,7 @@
 21918071212	editor.gizmo_follow_tests
 21600000000	gpu.post_reflections_render_tests
 21319832271	ops.culprit_tests
+21000000000	gpu.air_render_tests
 21000000000	gpu.frame_past_render_tests
 20969200964	editor.game_screen_picture_tests
 20271852115	ops.tripo_ops_tests
@@ -124,6 +125,7 @@
 16136942682	fuzz.properties_tests
 16038411854	editor.welcome_tests
 16000000000	gpu.culling_render_tests
+16000000000	gpu.sky_render_tests
 15892724990	editor.status_strip_tests
 15440046611	procgen.gate27a_tests
 15203688158	editor.kept_settings_group_tests

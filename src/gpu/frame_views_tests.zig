@@ -436,6 +436,20 @@ fn differing(one: []const u8, other: []const u8) usize {
     return count;
 }
 
+/// How many layers lie over all the pixels of the view `overdraw`.
+fn layersIn(numbers: []const u8) usize {
+    var layers: f32 = 0;
+    for (std.mem.bytesAsSlice([4]f16, numbers)) |number| layers += number[0];
+    return @round(layers);
+}
+
+/// How many pixels are drawn in one of two views and not in the other.
+fn drawnInOne(one: []const u8, other: []const u8) usize {
+    var count: usize = 0;
+    for (std.mem.bytesAsSlice([4]f16, one), std.mem.bytesAsSlice([4]f16, other)) |left, right| count += @intFromBool((left[3] > 0) != (right[3] > 0));
+    return count;
+}
+
 test "frame views: a view of a window stands still while its picture is rebuilt from frames that do not" {
     var world: World = .init(allocator);
     defer world.deinit();
@@ -620,9 +634,18 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
             defer rig.settings = .{};
             const smaller = try rig.take(&world, near_camera, view);
             defer smaller.deinit();
-            const apart = differing(taken.numbers, smaller.numbers);
+            // The card puts a crowd's people in order, not the same twice, and
+            // how often one is drawn over another goes by that (`crowd_cull.wgsl`).
+            const in_any_order = view == .overdraw and kind.isCrowd();
+            const apart = if (in_any_order) drawnInOne(taken.numbers, smaller.numbers) else differing(taken.numbers, smaller.numbers);
             errdefer std.debug.print("{d} pixels have another number where the scene is drawn at half the size\n", .{apart});
             try expectEqual(@as(usize, 0), apart);
+            // By that order a third of the pixels have another number, at one
+            // size too, but all the layers together are no more than a sixth
+            // apart: a crowd drawn twice would be.
+            const layers = [2]usize{ layersIn(taken.numbers), layersIn(smaller.numbers) };
+            errdefer std.debug.print("{d} layers, and {d} at half the size\n", .{ layers[0], layers[1] });
+            if (in_any_order) try expect(2 * @max(layers[0], layers[1]) <= 3 * @min(layers[0], layers[1]));
             if (!there) {
                 try expectEqual(@as(usize, 0), drawn);
                 continue;
@@ -636,4 +659,40 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
             try expect(extra <= drawn / 50);
         }
     }
+}
+
+test "frame views: thick air and the full sky lie over the game, not over a view of it" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    var world: World = .init(allocator);
+    defer world.deinit();
+    _ = try addSun(&world);
+    _ = try addWall(&world, -5, .{});
+    _ = try addMesh(&world, "sphere", .ident);
+    _ = try addLight(&world, math.vec3(2, 2, 3), .{ .kind = .point, .intensity = 9, .range = 9 });
+    const weather = try world.createEntity();
+    try world.setComponent(weather, components.Environment, .{ .sky = .atmosphere });
+    const clear = try rig.picture(&world, camera);
+    defer allocator.free(clear);
+    for (View.all) |view| {
+        errdefer std.debug.print("the view {t}\n", .{view});
+        const environment = world.getComponentMut(weather, components.Environment).?;
+        environment.air = false;
+        environment.atmosphere_model = .simple;
+        const without = try rig.take(&world, camera, view);
+        defer without.deinit();
+        const again = world.getComponentMut(weather, components.Environment).?;
+        again.air = true;
+        again.air_density = 0.5;
+        again.atmosphere_model = .full;
+        const with = try rig.take(&world, camera, view);
+        defer with.deinit();
+        try std.testing.expectEqualSlices(u8, without.numbers, with.numbers);
+        try std.testing.expectEqualSlices(u8, without.pixels, with.pixels);
+        try expectEqual(without.seen, with.seen);
+    }
+    // And the game's own picture has it.
+    const foggy = try rig.picture(&world, camera);
+    defer allocator.free(foggy);
+    try expect(!std.mem.eql(u8, clear, foggy));
 }

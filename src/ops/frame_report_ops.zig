@@ -500,6 +500,9 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
             facts.post_process = .{ .entity = camera, .name = try nameOf(arena, &session.world, camera) };
         }
     }
+    if (components.environment_mod.owner(&session.world)) |entity| {
+        facts.environment = .{ .entity = entity, .name = try nameOf(arena, &session.world, entity) };
+    }
     return facts;
 }
 
@@ -768,6 +771,7 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
             const probe = world.getComponent(entity, components.ReflectionProbe) orelse continue;
             if (probe.realtime) try tally.add(entity, world.getName(entity) orelse "one without a name", 1);
         },
+        .air => if (components.environment_mod.owner(world)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
         .native, .texts, .saving => {},
     }
     return tally.sorted();

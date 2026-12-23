@@ -108,9 +108,8 @@ pub fn writeComponentsFile(writer: *std.Io.Writer, category: []const u8) std.Io.
     try writer.print(
         \\# {s} components
         \\
-        \\Written by the engine (`zigame agent-files` rewrites it). Every built-in of the drawer's
-        \\{s} group, with its description and every field by name (a vector's or colour's JSON
-        \\shape in brackets). `get_schema` answers each field's type, range and default.
+        \\Written by the engine. The drawer's {s} group, every field named (a vector's JSON shape in
+        \\brackets; a name with `color` is `[r,g,b,a]`). `get_schema` answers type, range and default.
         \\
         \\
     , .{ category, category });
@@ -120,7 +119,7 @@ pub fn writeComponentsFile(writer: *std.Io.Writer, category: []const u8) std.Io.
         var written: usize = 0;
         for (meta.fields) |field| {
             try writer.print("{s} `{s}`", .{ if (written == 0) "" else ",", field.name });
-            if (shapeHint(field.field_type)) |shape| try writer.print(" ({s})", .{shape});
+            if (shapeHint(&field)) |shape| try writer.print(" ({s})", .{shape});
             written += 1;
         }
         // A row table is a field too, as far as the scene file is concerned: an
@@ -227,12 +226,12 @@ pub fn parseMcpPort(allocator: std.mem.Allocator, bytes: []const u8) ?u16 {
 /// names every field, and prints only the shapes the name does not give away —
 /// `get_schema` answers every type, range and default, and the list is read on
 /// every turn.
-fn shapeHint(field_type: component_meta.FieldType) ?[]const u8 {
-    return switch (field_type) {
-        .vec2 => "[x, y]",
-        .vec3 => "[x, y, z]",
-        .vec4 => "[x, y, z, w]",
-        .color => "[r, g, b, a]",
+fn shapeHint(field: *const component_meta.FieldDescriptor) ?[]const u8 {
+    return switch (field.field_type) {
+        .vec2 => "[x,y]",
+        .vec3 => "[x,y,z]",
+        .vec4 => "[x,y,z,w]",
+        .color => if (std.mem.indexOf(u8, field.name, "color") != null) null else "[r,g,b,a]",
         .entity => "entity id",
         .float, .int, .bool, .string, .enum_field => null,
     };

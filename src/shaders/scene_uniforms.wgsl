@@ -88,7 +88,7 @@ struct ShadowData {
 
 // The scene's Environment (docs/RENDERING.md → "Environment"): the sky, the
 // light it throws and the fog. Mirrors `environment/uniforms.zig`'s
-// `EnvUniforms` byte for byte (400 bytes). ALL ZERO means the scene has no
+// `EnvUniforms` byte for byte (528 bytes). ALL ZERO means the scene has no
 // Environment, and every shader keeps the path it had before one existed.
 struct EnvUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -119,12 +119,40 @@ struct EnvUniforms {
     atmosphere_scatter: vec4<f32>,
     // .xyz the unit vector toward the sun.
     sun: vec4<f32>,
+    // The air (environment/air.zig's `Lookup`): .x 1 = there is air, .y the
+    // grid's reach, .z its slices, .w the atlas's columns.
+    air_grid: vec4<f32>,
+    // .xy a slice's size in the atlas, in texels.
+    air_tile: vec4<f32>,
+    // .xyz the camera's forward axis, .w the anisotropy.
+    air_forward: vec4<f32>,
+    // .x density, .y height, .z falloff, .w how far a ray to the sky goes.
+    air_medium: vec4<f32>,
+    // .rgb the ambient light the air shows past the grid.
+    air_ambient: vec4<f32>,
+    // .xyz toward the sun; .rgb its light in the air.
+    air_sun: vec4<f32>,
+    air_sun_color: vec4<f32>,
+    // The full sky (environment/sky_model.zig's `Lookup`): .x 1 = on, .y its
+    // first row in the atlas, .z how far its haze reaches, .w how strong it is.
+    sky_model: vec4<f32>,
+    // .rgb ozone's absorption, .w the height it is thickest at.
+    sky_ozone: vec4<f32>,
+    // .xyz toward the moon, .w its light.
+    sky_moon: vec4<f32>,
+    // .x half the discs' width, .y the stars', .z the moon's face's brightness,
+    // .w how much brighter the sun is made once it has set.
+    sky_disc: vec4<f32>,
+    // .xy cos/sin of the stars' turn, .zw of their axis's lean.
+    sky_stars: vec4<f32>,
 };
 
 @group(0) @binding(8) var<uniform> env: EnvUniforms;
 // The prefiltered sky, equirectangular, roughness 0..1 across its mips.
 @group(0) @binding(9) var env_specular: texture_2d<f32>;
-// An HDRI sky as the background shows it (1x1 black for an analytic sky).
+// An HDRI sky as the background shows it (1x1 black for an analytic sky) - or,
+// while there is air, its atlas (`air_at`): only the sky ever shows the HDRI,
+// and then a pass of its own does (`sky_air.wgsl`).
 @group(0) @binding(10) var env_background: texture_2d<f32>;
 // The split sum's scale/bias table, u = N.V, v = roughness.
 @group(0) @binding(11) var env_brdf_lut: texture_2d<f32>;

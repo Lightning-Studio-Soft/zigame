@@ -47,10 +47,9 @@ fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
     let maps = read_maps(in);
     let albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
-    if (in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff) {
-        discard;
-    }
-    if (faded_out(in.fade, in.clip_position.xy)) {
+    // ONE `discard`, as `shade_maps` has it.
+    let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;
+    if (cut_out || faded_out(in.fade, in.clip_position.xy)) {
         discard;
     }
 
@@ -60,7 +59,7 @@ fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let n_dot_v = max(dot(normal, view_dir), 0.0);
     let fresnel = fresnel_schlick_roughness(n_dot_v, f0, roughness);
-    var share = maps.occlusion * (1.0 - fog_factor(in.world_position));
+    var share = maps.occlusion * (1.0 - fog_factor(in.world_position)) * air_through(in.world_position);
     if (translucent) {
         share = share * saturate(alpha);
     }

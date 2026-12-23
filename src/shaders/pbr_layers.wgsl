@@ -287,10 +287,10 @@ fn shade_layers(in: VertexOut) -> Shaded {
     let view_dir = normalize(scene.camera_pos - in.world_position);
     let albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
-    if (LIT_HOLES && in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff) {
-        discard;
-    }
-    if (LIT_HOLES && faded_out(in.fade, in.clip_position.xy)) {
+    let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;
+    // ONE `discard`, as there: with two in a row an Apple GPU wrote the pixels
+    // it was to throw away, black and with their depth.
+    if (LIT_HOLES && (cut_out || faded_out(in.fade, in.clip_position.xy))) {
         discard;
     }
     let emissive = in.emissive.xyz * maps.emissive;
@@ -483,7 +483,7 @@ fn fs_layers(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(
     if (shaded.fog > 0.0) {
         color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(pow(saturate(aces_filmic(color)), vec3<f32>(1.0 / 2.2)), shaded.alpha);
+    return vec4<f32>(pow(saturate(aces_filmic(air_over(color, in.world_position))), vec3<f32>(1.0 / 2.2)), shaded.alpha);
 }
 
 @fragment
@@ -493,8 +493,9 @@ fn fs_layers_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade_layers(surf);
+    var color = shaded.color;
     if (shaded.fog > 0.0) {
-        return vec4<f32>(mix(shaded.color, env.fog_color.rgb, shaded.fog), shaded.alpha);
+        color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(shaded.color, shaded.alpha);
+    return vec4<f32>(air_over(color, in.world_position), shaded.alpha);
 }

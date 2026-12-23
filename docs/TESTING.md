@@ -1010,6 +1010,10 @@ of the budget or more, its next step is there too, for a slower computer than th
   of its frame or more goes by the scene's pixels, a lower `scale` is a step right behind what takes the longest
   (`harness/frame_report_pixels.zig`): with no `resolution`, or one at 1 or above. Not in a flat game, whose
   pixels are its look, nor where a `frame_rate` chooses the scale.
+- **The air and the sky** have rows of their own: "The air that light shines through" is the passes `air_light`
+  and `air_sum`, and its next step begins with a lower `air_quality`; "The full sky" is `sky_tables`. What the
+  processor does for the two, the `FogVolume`s it sorts and the sky's tables it works out, is a part with a time
+  of its own.
 - **A frame that stood out is not what a frame takes.** A new picture is drawn cold: its shaders are
   made and its files read. So the first pictures are in no mean, and nor is one that took 1.75 times
   as long as the middle one and 4 ms longer (`harness/steady.zig`): it is told as a stutter ("The
@@ -1209,7 +1213,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); and "the full sky" |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -1263,10 +1267,9 @@ GPU spent is measured apart, on the GPU's own clock, one time per pass:
   between two of them is not in it. A picture is handed over in parts, the game's screens after the
   scene, and what the processor does before the next part is no work of the GPU's.
 - **On a Mac** a pass's time runs from its first vertex to its last pixel, and an Apple GPU starts
-  a pass's vertices while the one before still shades. So the passes add up to more than the frame,
-  and a small pass behind a big one can read as long as it (on an M5 a HUD of 0.02 ms at best read
-  2.6 ms on average, behind a `main` of 2.8). Go by the frame there, and by `best_ms` for a small
-  pass.
+  a pass's vertices while the one before still shades. The time the two share is the earlier one's,
+  so the passes add up to the frame there too, and a small pass behind a big one reads as small, or
+  as nothing at all.
 - **`best_ms`** is each pass's cheapest frame. ⚠ **A GPU time is only as good as the clock it
   ran at.** A GPU left idle between frames lowers its clock, and another program's load raises
   it again: on a Radeon 8060S the same frame, the same 19.85 M pixels, read 27.2 ms for one
@@ -1289,8 +1292,10 @@ frame waits for them (`FrameClock.finish` does, for a host that waits for its fr
 frame on its way has query sets of its own, and on Metal they are resolved only once the frame is
 done: sent with the frame, the resolve ran while the last pass was still being drawn and read the
 frame before's end (measured on an M5). Metal also writes no time between two passes, so there the
-HUD's is its first pass's, and `not measured` in a frame where dvui began others. A host that never asks makes no query set. Passes with one name add up
-(`point_shadow` is six faces), and past 64 names the rest are `other`. Not timed yet:
+HUD's is its first pass's, and `not measured` in a frame where dvui began others. Nor does Metal run
+a compute pass that dispatches nothing: that pass has no time, and then the whole frame has none. So
+begin one only when there is something to dispatch. A host that never asks makes no query set. Passes
+with one name add up (`point_shadow` is six faces), and past 64 names the rest are `other`. Not timed yet:
 the standalone window, procedural meshing's compute and the copy to the swapchain
 (`gpu/passes_tests.zig`, `harness/gpu_timings_tests.zig`).
 
@@ -1327,6 +1332,7 @@ every machine.
 | `scenes/dense.json`, `scenes/dense_high.json` | `--dense <project>` | a town in a forest: a few thousand placed models, 36 of them distinct, seen from a street and from a hill | a full picture: the order of a mesh's triangles, detail levels, what is hidden |
 | `scenes/street.json` | `--street <project> [--objects N]` | 100,000 still objects in a town of small houses, and a camera that walks down the street | what stands still, and what a wall hides |
 | `scenes/land.json` | `--land <project> [--side N]` | hills eight kilometres across with a forest, rocks and bushes, and a camera that flies low between them | height maps and what grows on them |
+| `scenes/night_street.json`, `scenes/valley.json`, `scenes/church.json`, `scenes/cave.json` | `--air <project>` | a street at night with a hundred lamps in haze, a wide valley with far hills, a church with tall windows, a cave with a torch | the air that light shines through, and the sky |
 | `scenes/crowd.json` | `--crowd <project>` | 100,000 units on their way to a fort | docs/SCALE.md |
 
 | at 1080p | draw calls | triangles | the GPU | drawing, on the processor | with everything collected anew |

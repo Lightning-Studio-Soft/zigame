@@ -31,10 +31,11 @@ fn ask(scene: *Scene, frames: u32, width: u32, height: u32) !api.PerfReport {
 }
 
 /// How wide a test's picture is. The processor fills a software adapter's
-/// pixels as well, and a large picture costs more there than what is slow on
-/// purpose. How large it is changes nothing of a script or a shadow.
+/// pixels as well, and one fills them ten times slower than another: at 320 by
+/// 180 a plain floor took longer than a shadow of 65,000 triangles. How large
+/// the picture is changes nothing of a script, a shadow or a triangle.
 fn pictureWidth(scene: *const Scene) u32 {
-    return if (scene.device.software) 320 else 1280;
+    return if (scene.device.software) 64 else 1280;
 }
 
 /// What costs the graphics card the most. In a Debug build the processor
@@ -147,4 +148,33 @@ test "a real run names a texture nobody shrank first" {
     try testing.expectEqual(harness.frame_report.Kind.texture, dearest.kind);
     try testing.expectEqualStrings("assets/noise.png", dearest.name);
     try testing.expectEqual(@as(?u32, floor), dearest.entity);
+}
+
+test "a real run names the air that light shines through" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    try scene.session.ops().destroy(bindings.findByName(&scene.session.world, "Sun").?);
+    // The finest grid, and lamps all through it. The picture is small: the
+    // grid is as fine as ever, and nothing else takes long.
+    try scene.session.ops().setRenderingSettings("{\"air_quality\":\"high\"}");
+    for (0..48) |index| {
+        var components: [200]u8 = undefined;
+        const across: i32 = @intCast(index % 8);
+        const away: i32 = @intCast(index / 8);
+        _ = try scene.spawn("Lamp", try std.fmt.bufPrint(&components, "{{\"Transform\":{{\"position\":[{d},3,{d}]}},\"Light\":{{\"kind\":\"point\",\"intensity\":4,\"range\":60,\"cast_shadows\":false}}}}", .{ across * 4 - 14, -4 * away }));
+    }
+    const fields = "{\"air\":true,\"air_density\":0.03}";
+    const owner = @import("../components/mod.zig").environment_mod.owner(&scene.session.world);
+    const weather = owner orelse try scene.spawn("Weather", "{\"Environment\":{}}");
+    try scene.session.ops().setComponent(.{ .entity = weather, .component = "Environment", .fields_json = fields });
+    const answer = try ask(&scene, 8, 320, 180);
+    defer answer.deinit();
+    const air = for (answer.report.findings) |*finding| {
+        if (finding.kind == .effect and std.mem.eql(u8, finding.name, "air")) break finding;
+    } else return error.NothingFound;
+    // What the lamps cost is mostly what they cost in the air: which of the two
+    // is the larger by a hair goes by the card.
+    try testing.expect(air.ms * 2 > (try dearestOnTheCard(&answer.report)).ms);
+    try testing.expectEqual(@as(?u32, weather), air.entity);
+    try testing.expect(std.mem.indexOf(u8, air.next, "`air_quality`") != null);
 }

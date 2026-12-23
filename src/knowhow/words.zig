@@ -132,6 +132,7 @@ pub const Synonym = struct { []const u8, []const u8 };
 /// closest first (it counts for more). A left side of two words is the phrase.
 pub const synonyms = [_]Synonym{
     .{ "bullet hole", "decal" },
+    .{ "god rays", "god shafts air environment shines fog" },
     .{ "slow motion", "scale slow" },
     .{ "health bar", "bar health" },
     .{ "frame rate", "performance frame" },
@@ -301,7 +302,14 @@ pub const synonyms = [_]Synonym{
     .{ "skybox", "environment sky" },
     .{ "fog", "environment fog" },
     .{ "mist", "environment fog" },
-    .{ "sunset", "environment preset" },
+    .{ "sunset", "environment preset atmosphere dusk" },
+    .{ "sunrise", "environment preset atmosphere dawn" },
+    .{ "dusk", "environment atmosphere dusk" },
+    .{ "dawn", "environment atmosphere dawn" },
+    .{ "godrays", "god rays environment air shines" },
+    .{ "shaft", "environment air shines shaft" },
+    .{ "volumetric", "environment air fog volume" },
+    .{ "valley", "environment air fog haze" },
     .{ "night", "environment preset night" },
     .{ "daylight", "environment sun light" },
     .{ "lamp", "light" },

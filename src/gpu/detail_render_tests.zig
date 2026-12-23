@@ -40,6 +40,9 @@ const Rig = struct {
             break;
         }
         if (sidecar) |text| try tmp.dir.writeFile(io, .{ .sub_path = "assets/statue.glb.import.json", .data = text });
+        try tmp.dir.createDirPath(io, "assets/shaders");
+        try tmp.dir.writeFile(io, .{ .sub_path = "assets/shaders/lit.wgsl", .data = lit_wgsl });
+        try tmp.dir.writeFile(io, .{ .sub_path = "assets/shaders/own_holes.wgsl", .data = own_holes_wgsl });
         const root = try tmp.dir.realPathFileAlloc(io, ".", allocator);
         defer allocator.free(root);
 
@@ -172,6 +175,26 @@ test "detail: while one level fades into another, each draws its own share of th
 test "detail: the levels of a varnished model share the pixels too" {
     // A surface with layers has a fragment shader of its own.
     try expectSharedPixels(.{ .clearcoat = 1, .clearcoat_roughness = 0.2 });
+}
+
+/// The engine's light, which throws pixels away itself, after the fade has.
+const lit_wgsl = "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), in.alpha); }\n";
+
+/// A surface with holes of its own, none of them on the statue.
+const own_holes_wgsl =
+    \\fn surface(in: Surface) -> vec4<f32> {
+    \\    if (in.world_position.y < -100.0) { discard; }
+    \\    return vec4<f32>(pbr_lighting(in), in.alpha);
+    \\}
+    \\
+;
+
+test "detail: the levels of a model with a shader of its own share the pixels too" {
+    for ([_][]const u8{ "assets/shaders/lit.wgsl", "assets/shaders/own_holes.wgsl" }) |shader| {
+        var worn: components.MaterialComponent = .{};
+        worn.setShader(shader);
+        try expectSharedPixels(worn);
+    }
 }
 
 /// The statue halfway from one level to the next, in a renderer warmed up as a

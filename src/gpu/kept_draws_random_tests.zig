@@ -59,6 +59,9 @@ const Edit = enum {
     sun,
     lamp,
     environment,
+    air,
+    cloud,
+    full_sky,
     edit_picture,
     edit_material,
     edit_model,
@@ -239,6 +242,13 @@ const Run = struct {
         return entity;
     }
 
+    /// The environment of the world that is shown, one made now if it has none.
+    fn weather(self: *Run) !*components.Environment {
+        const world = &self.pair.world;
+        if (world.getComponent(self.yard.eye, components.Environment) == null) try world.setComponent(self.yard.eye, components.Environment, .{});
+        return world.getComponentMut(self.yard.eye, components.Environment).?;
+    }
+
     fn edit(self: *Run, what: Edit) !void {
         const random = self.random;
         const pair = self.pair;
@@ -304,6 +314,21 @@ const Run = struct {
                 world.getComponentMut(yard.lamp, components.LightComponent).?.kind = if (random.boolean()) .point else .spot;
             },
             .environment => if (world.getComponent(yard.eye, components.Environment) == null) try world.setComponent(yard.eye, components.Environment, .{ .fog = .linear }) else world.removeComponent(yard.eye, components.Environment),
+            .air => {
+                const environment = try self.weather();
+                environment.air = !environment.air;
+                environment.air_density = 0.02 + random.float(f32) * 0.2;
+            },
+            .cloud => if (world.entitiesWith(components.FogVolume).len == 0)
+                try world.setComponent(yard.lamp, components.FogVolume, .{ .size = @splat(2 + random.float(f32) * 6), .density = 0.5 })
+            else
+                world.removeComponent(yard.lamp, components.FogVolume),
+            .full_sky => {
+                const environment = try self.weather();
+                environment.sky = .atmosphere;
+                environment.atmosphere_model = if (environment.atmosphere_model == .full) .simple else .full;
+                environment.time_of_day = random.float(f32) * 24;
+            },
             .edit_picture => {
                 self.edition +%= 37;
                 try pair.checker("assets/tiles.png", .{ self.edition, 90, 200, 255 }, .{ 250, 240, self.edition, 255 });
