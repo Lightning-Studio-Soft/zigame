@@ -2006,8 +2006,9 @@ can fail a launch, and both are silent unless something is worth a log line:
    old `game/` waits in `.update/` and goes back when the launcher is refused. A start that is
    stopped anywhere in it leaves the marker, and the next one does the rest. One start at a
    time does this (`.update/swap.lock`): another that comes meanwhile waits for it. A game of one
-   file has nothing of its own beside it: when its next version is a folder and something with
-   the name of one of its parts lies there, nothing is replaced and that copy keeps its version.
+   file has only zigame's two licences beside it, which are replaced: when its next version is a
+   folder and something else with the name of one of its parts lies there, nothing is replaced and
+   that copy keeps its version.
    The re-verification matters because `.update/` sat on disk between the two runs: the marker
    records the `size` and `sha256` of *the file that will be renamed over the running
    executable* (the artefact for a single-file build, the launcher inside the folder for a
@@ -2103,7 +2104,9 @@ engine. So it starts the new build's program with the arguments it was given, an
 plays (`cli/launched_game.playSwapped`): on Linux and macOS the process becomes that program;
 on Windows it waits for it and ends with its exit code. The old one goes on only when that
 program does not start. Up to 1.0.1 it always did, so a copy built with 1.0.0 or 1.0.1 still
-plays the first start after an update with its old engine.
+plays the first start after an update with its old engine. When the new version uses something
+that engine does not know, that one start ends with "cannot start: its first scene could not be
+read. Download the game again."; the next one plays.
 
 ## Signing and what players see
 

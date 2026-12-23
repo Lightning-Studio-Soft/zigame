@@ -980,6 +980,168 @@ test "a start that is stopped while a game of one file becomes a folder is ended
     }
 }
 
+/// The disk under an update, up to a change of it that does not land: that one alone, as Windows
+/// refuses to rename a folder while another program has a file of it open, or that one and every
+/// later one, as when the power goes.
+const Stop = struct {
+    vtable: std.Io.VTable,
+
+    const How = enum { refused, power_gone };
+    var how: How = .refused;
+    /// Changes that still land before it.
+    var left: usize = 0;
+    var stopped = false;
+
+    fn set(self: *Stop, kind: How, after: usize) std.Io {
+        how = kind;
+        left = after;
+        stopped = false;
+        self.vtable = io.vtable.*;
+        self.vtable.dirRename = rename;
+        self.vtable.dirDeleteFile = deleteFile;
+        self.vtable.dirDeleteDir = deleteDir;
+        return .{ .userdata = io.userdata, .vtable = &self.vtable };
+    }
+
+    fn lands() bool {
+        if (stopped) return how == .refused;
+        stopped = left == 0;
+        left -|= 1;
+        return !stopped;
+    }
+
+    fn rename(ctx: ?*anyopaque, old_dir: std.Io.Dir, old: []const u8, new_dir: std.Io.Dir, new: []const u8) std.Io.Dir.RenameError!void {
+        return if (lands()) io.vtable.dirRename(ctx, old_dir, old, new_dir, new) else error.AccessDenied;
+    }
+
+    fn deleteFile(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8) std.Io.Dir.DeleteFileError!void {
+        return if (lands()) io.vtable.dirDeleteFile(ctx, dir, path) else error.AccessDenied;
+    }
+
+    fn deleteDir(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8) std.Io.Dir.DeleteDirError!void {
+        return if (lands()) io.vtable.dirDeleteDir(ctx, dir, path) else error.AccessDenied;
+    }
+};
+
+/// What is wrong with the copy a player is left with; null for one whole version, or an older
+/// number, which fetches the update again.
+fn whatIsBroken(world: *World) !?[]const u8 {
+    if (!world.has(&.{launch.file_name})) return "no launch file, so the editor opens and not the game";
+    if (!world.has(&.{ "game", "project.json" })) return "no game/, so nothing starts";
+    const new_number = std.mem.indexOf(u8, try world.read(&.{launch.file_name}), "\"version\": \"1.2.0\"") != null;
+    const new_launcher = std.mem.eql(u8, new_executable, try world.read(&.{exe_name}));
+    const new_game = std.mem.eql(u8, "{\"name\":\"new\"}", try world.read(&.{ "game", "project.json" }));
+    if (new_number and !new_game) return "the new number on the old game, so this update is never asked for again";
+    if (new_game and !new_launcher) return "the new game under the old launcher, which may not know its files";
+    return null;
+}
+
+test "a folder update that is refused halfway, or loses its power there, is one whole version at the next start" {
+    var wrong: usize = 0;
+    for (std.enums.values(Stop.How)) |how| {
+        var after: usize = 0;
+        while (true) : (after += 1) {
+            var world = try World.init("1.0.0", "1.2.0");
+            defer world.deinit();
+            try world.write(&.{launch.file_name}, "{\"zigame_launch\":1,\"version\": \"1.0.0\",\"project\":\"game\"}");
+            try world.write(&.{ "game", "project.json" }, "{\"name\":\"old\"}");
+            try world.makeBundleArtefact();
+            try expectEqual(update.Outcome.available, world.run());
+
+            var stop: Stop = undefined;
+            const swap = update.applyPendingIn(allocator, stop.set(how, after), world.exeDir(), exe_name);
+            if (!Stop.stopped) {
+                try expect(swap.swapped);
+                break;
+            }
+            // Between the two renames of the launcher there is none, and so nothing that could mend it.
+            if (how == .power_gone and !world.has(&.{exe_name})) continue;
+
+            _ = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+            const broken = try whatIsBroken(&world) orelse continue;
+            std.debug.print("{s} after {d} changes of the disk: {s}\n", .{ @tagName(how), after, broken });
+            wrong += 1;
+        }
+    }
+    try expectEqual(0, wrong);
+}
+
+/// What a start does around the swap: the sweep before the game plays, and its check in the background, which
+/// goes by the number in the launch file. A copy that lost its launcher or its launch file starts nothing.
+fn playedOn(world: *World) !void {
+    update.sweepIn(allocator, io, world.exeDir(), exe_name);
+    if (!world.has(&.{launch.file_name})) return;
+    world.installed_version = if (std.mem.indexOf(u8, try world.read(&.{launch.file_name}), "\"version\": \"1.2.0\"") != null) "1.2.0" else "1.0.0";
+    _ = world.run();
+}
+
+/// How far zigame 1.0.0 came in its own order before the power went: the launcher, the launch file, the game.
+fn cutBy100(world: *World, steps: usize) !void {
+    const staged = try world.join(&staged_parts);
+    defer allocator.free(staged);
+    const moves = [_][2][]const u8{
+        .{ exe_name, exe_name ++ ".old" },
+        .{ "", exe_name },
+        .{ launch.file_name, launch.file_name ++ ".old" },
+        .{ "", launch.file_name },
+        .{ "game", "game.old" },
+        .{ "", "game" },
+    };
+    for (moves[0..steps]) |move| {
+        const from = if (move[0].len > 0) try world.join(&.{move[0]}) else try std.fs.path.join(allocator, &.{ staged, move[1] });
+        defer allocator.free(from);
+        const to = try world.join(&.{move[1]});
+        defer allocator.free(to);
+        try std.Io.Dir.cwd().rename(from, std.Io.Dir.cwd(), to, io);
+    }
+}
+
+test "a folder update that two starts in a row could not finish is one whole version after the third" {
+    var wrong: usize = 0;
+    var tried: usize = 0;
+    // 0: a copy nothing happened to; 2, 4 and 6: one that 1.0.0 left with a launcher, cut after that many of its steps.
+    for ([_]usize{ 0, 2, 4, 6 }) |begun| for (std.enums.values(Stop.How)) |first| for (std.enums.values(Stop.How)) |second| {
+        var after: usize = 0;
+        while (true) : (after += 1) {
+            var ended = false;
+            var then: usize = 0;
+            while (true) : (then += 1) {
+                var world = try stagedFolder();
+                defer world.deinit();
+                try cutBy100(&world, begun);
+                var stop: Stop = undefined;
+                _ = update.applyPendingIn(allocator, stop.set(first, after), world.exeDir(), exe_name);
+                ended = !Stop.stopped;
+                if (first == .refused) try playedOn(&world);
+                if (!world.has(&.{exe_name})) break;
+                _ = update.applyPendingIn(allocator, stop.set(second, then), world.exeDir(), exe_name);
+                const last = !Stop.stopped;
+                if (second == .refused) try playedOn(&world);
+                if (world.has(&.{exe_name})) {
+                    _ = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+                    try playedOn(&world);
+                    _ = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+                    tried += 1;
+                    if (try whatIsBroken(&world) orelse notYetNew(&world)) |broken| {
+                        std.debug.print("begun {d}, {s} after {d}, {s} after {d}: {s}\n", .{ begun, @tagName(first), after, @tagName(second), then, broken });
+                        wrong += 1;
+                    }
+                }
+                if (last) break;
+            }
+            if (ended) break;
+        }
+    };
+    try expect(tried > 100);
+    try expectEqual(0, wrong);
+}
+
+/// Four starts, of which two were left alone with the network there, end in the new version.
+fn notYetNew(world: *World) ?[]const u8 {
+    const number = world.read(&.{launch.file_name}) catch return "no launch file";
+    return if (std.mem.indexOf(u8, number, "\"version\": \"1.2.0\"") == null) "still the old version, after two starts nothing disturbed" else null;
+}
+
 test "a game built as a folder takes the next version, published as a folder" {
     try takesNextVersion("My Game", "zigame.exe");
 }
