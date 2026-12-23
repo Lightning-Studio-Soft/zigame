@@ -40,6 +40,8 @@ pub const sheet_tag = "assets-sheet";
 pub const filter_tag = "assets-filter";
 /// The row a keyboard cursor is on.
 pub const cursor_tag = "assets-cursor-row";
+/// What "Delete unused" asks before it does.
+pub const question_tag = "assets-question";
 
 /// Sheet size, logical pixels. Wider than the snapshot sheet because a row
 /// carries a thumbnail, a path, a size and two counts.
@@ -833,13 +835,14 @@ pub const AssetsSheet = struct {
         });
         defer card.deinit();
 
+        // One line, and what does not fit in it is cut off at the end.
         var question_buffer: [128]u8 = undefined;
-        const question = std.fmt.bufPrint(
-            &question_buffer,
-            "Delete {d} file(s) that nothing points at? A version is saved first, so Undo brings them back.",
-            .{unused},
-        ) catch "Delete the unused files?";
+        const question = if (unused == 1)
+            "Delete the one file that nothing points at? Undo brings it back."
+        else
+            std.fmt.bufPrint(&question_buffer, "Delete {d} files that nothing points at? Undo brings them back.", .{unused}) catch unreachable;
         dvui.labelNoFmt(@src(), question, .{}, .{
+            .tag = question_tag,
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = theme_dvui.onGlass(.primary) },
             .expand = .horizontal,

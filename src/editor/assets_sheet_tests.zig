@@ -3,6 +3,7 @@ const assets_sheet = @import("assets_sheet.zig");
 const preview_pane = @import("preview_pane.zig");
 const ops_mod = @import("../ops/ops.zig");
 const program_path = @import("../util/program_path.zig");
+const ui_dump = @import("ui_dump.zig");
 
 const Project = ops_mod.Project;
 const Session = ops_mod.Session;
@@ -136,6 +137,24 @@ const Unused = struct {
         return true;
     }
 };
+
+test "the question before Delete unused is read to its end" {
+    const allocator = std.testing.allocator;
+    var project: Unused = try .init(false);
+    defer project.deinit();
+    try project.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "proj/assets/sounds/rain.wav", .data = Unused.bytes });
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var run = try ui_dump.Run.open(allocator, project.session, .preview, scale, .rest);
+        defer run.deinit();
+        run.scene.preview.openAssets("");
+        run.scene.preview.assets.confirming = true;
+        try run.settle(ui_dump.Run.settle_frames);
+        const window = run.harness.window();
+        const question = window.tags.get(assets_sheet.question_tag) orelse return error.NoQuestion;
+        const asked = window.min_sizes.get(question.id) orelse return error.NoSize;
+        try std.testing.expect(asked.w <= question.rect.w / scale);
+    }
+}
 
 test "Delete unused saves a version first: a file that was in none is brought back by Undo" {
     const allocator = std.testing.allocator;
