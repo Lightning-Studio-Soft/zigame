@@ -506,6 +506,8 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     defer clock.deinit();
     var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer renderer.deinit();
+    // Two pictures of one film: a picture asked for alone draws every map anew.
+    renderer.film = true;
     var camera = world_renderer.EntityCamera.lookingAt(.{ 0, 0, 5, 1 }, .{ 0, 0, 0, 1 });
     clock.beginFrame();
     const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), 64, 64, 0, null);
