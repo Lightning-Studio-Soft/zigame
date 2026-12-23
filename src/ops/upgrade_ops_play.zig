@@ -279,7 +279,9 @@ pub fn runProgram(arena: Allocator, io: std.Io, argv: []const []const u8, cwd: [
     };
     var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var reader: std.Io.File.MultiReader = undefined;
-    reader.init(arena, io, buffer.toStreams(), &.{ tied.child.stdout.?, tied.child.stderr.? });
+    // Not of the arena: a buffer that grows beside another one is a new one
+    // each time, and an arena keeps them all.
+    reader.init(std.heap.page_allocator, io, buffer.toStreams(), &.{ tied.child.stdout.?, tied.child.stderr.? });
     defer reader.deinit();
     // Before the reader goes: on Windows it waits until each read has ended, and
     // those of a program that prints nothing end with the program.
@@ -299,8 +301,8 @@ pub fn runProgram(arena: Allocator, io: std.Io, argv: []const []const u8, cwd: [
         keepEnd(reader.reader(1), max_stderr);
     }
     const term = tied.wait(io) catch |err| return .{ .ok = false, .problem = try std.fmt.allocPrint(arena, "it could not be waited for: {s}", .{@errorName(err)}) };
-    const stdout = reader.toOwnedSlice(0) catch return error.OutOfMemory;
-    const stderr = reader.toOwnedSlice(1) catch return error.OutOfMemory;
+    const stdout = try arena.dupe(u8, reader.reader(0).buffered());
+    const stderr = try arena.dupe(u8, reader.reader(1).buffered());
     const peak: u64 = tied.child.resource_usage_statistics.getMaxRss() orelse 0;
     const ok = term == .exited and term.exited == 0;
     return .{
