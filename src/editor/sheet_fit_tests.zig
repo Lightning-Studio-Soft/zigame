@@ -6,7 +6,9 @@
 //! fields all start on one line.
 //!
 //! The assets, input, settings, theme, publish and shortcuts sheets are not
-//! here: their size stays put while a person filters or changes the page.
+//! here: their size stays put while a person filters or changes the page. The
+//! merge sheet, which needs a copy of the game to merge, is measured in
+//! `merge_sheet_tests.zig`.
 const std = @import("std");
 const dvui = @import("dvui");
 const theme_dvui = @import("theme_dvui.zig");
@@ -170,10 +172,16 @@ test "sheet_fit: in a low window the list scrolls and the buttons stay in the sh
             const panel = (tags.get(one.tag) orelse return error.NoSheet).rect;
             const foot = (tags.get(button) orelse return error.NoButton).rect;
             const picture = editor.scene.preview.content_rect orelse return error.NoPicture;
-            if (foot.y + foot.h <= panel.y + panel.h and panel.y >= picture.y and panel.y + panel.h <= picture.y + picture.h) continue;
-            std.debug.print("{s} at {d}: the button ends at {d:.0}, the sheet at {d:.0}, the picture at {d:.0}\n", .{ one.name(), scale, foot.y + foot.h, panel.y + panel.h, picture.y + picture.h });
+            // A button pushed out has no height left, and still ends inside the sheet.
+            const whole = foot.h + 1 >= layout.control_height * scale;
+            if (whole and foot.y + foot.h <= panel.y + panel.h and panel.y >= picture.y and panel.y + panel.h <= picture.y + picture.h) continue;
+            std.debug.print("{s} at {d}: the button is {d:.0} tall and ends at {d:.0}, the sheet at {d:.0}, the picture at {d:.0}\n", .{ one.name(), scale, foot.h, foot.y + foot.h, panel.y + panel.h, picture.y + picture.h });
             failed += 1;
         }
     }
     try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test {
+    _ = @import("sheet_fit_frames_tests.zig");
 }

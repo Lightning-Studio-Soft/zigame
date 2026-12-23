@@ -38,7 +38,6 @@ pub const problem_tag = "prefabs.problem";
 
 /// Sheet size, logical pixels.
 pub const sheet_width: f32 = 480;
-pub const sheet_height: f32 = 440;
 
 /// Rows held at once; a project with more says so.
 pub const max_rows: usize = 32;
@@ -350,6 +349,7 @@ pub const PrefabsSheet = struct {
             .expand = .horizontal,
             .min_size_content = .{ .w = 0, .h = height },
             .max_size_content = .{ .w = dvui.max_float_safe, .h = height },
+            .padding = .{ .x = layout.snap(layout.text_inset) },
             .background = self.drag_row == index,
             .color_fill = .{ .color = theme.accentSoft() },
             .corners = dvui.CornerRect.round(theme.radius_sm),
@@ -358,9 +358,11 @@ pub const PrefabsSheet = struct {
         const rect = line.data().borderRectScale().r;
         glyph(index, row.problem_len == 0);
         {
+            // Long words are cut, so that Place keeps its room.
             var words = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .id_extra = index,
                 .expand = .horizontal,
+                .max_size_content = .{ .w = layout.snap(layout.name_least), .h = dvui.max_float_safe },
                 .gravity_y = 0.5,
             });
             defer words.deinit();

@@ -346,14 +346,17 @@ pub fn commitSnapshotField(self: *PreviewPane) void {
 /// and more than the directory walk this used to do could ever say.
 pub fn refreshSnapshotList(self: *PreviewPane) void {
     self.snapshot_row_count = 0;
+    self.snapshots_left_out = 0;
     const summaries = self.scene.session.ops().listSnapshots(self.allocator) catch |err| {
         log.warn("snapshots not listed: {s}", .{@errorName(err)});
         return;
     };
     defer Session.freeSnapshotSummaries(self.allocator, summaries);
     for (summaries) |summary| {
-        if (self.snapshot_row_count == max_snapshot_rows) break;
-        if (summary.name.len == 0 or summary.name.len >= snapshot_name_bytes) continue;
+        if (self.snapshot_row_count == max_snapshot_rows or summary.name.len == 0 or summary.name.len >= snapshot_name_bytes) {
+            self.snapshots_left_out += 1;
+            continue;
+        }
         const row = &self.snapshot_rows[self.snapshot_row_count];
         row.* = .{};
         @memcpy(row.name[0..summary.name.len], summary.name);
@@ -524,7 +527,7 @@ pub fn drawSnapshotField(self: *PreviewPane) void {
 pub fn drawSnapshotSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
     const theme = ds.tokens.current;
     var sheet = ds.glass(@src())
-        .rect(fittedSheetRect(free, .{ .tag = snapshot_sheet_tag, .width = 420, .most = 420 }))
+        .rect(fittedSheetRect(free, .{ .tag = snapshot_sheet_tag, .width = 420 }))
         .scene(scene)
         .tag(snapshot_sheet_tag)
         .gap(theme.space_2xs)
@@ -602,6 +605,7 @@ pub fn drawSnapshotSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
             return;
         }
     }
+    theme_dvui.leftOut(@src(), "Not listed: {d} more in snapshots/ (this list goes by name).", self.snapshots_left_out);
 }
 
 /// **The time menu**, hung from the

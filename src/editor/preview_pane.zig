@@ -595,16 +595,46 @@ pub const Fitted = struct {
     /// `most` pushes nothing out.
     list: ?[]const u8 = null,
     width: f32,
-    /// It never gets taller than this: the list scrolls.
-    most: f32,
+    /// It never gets taller than this, nor than the window: the list scrolls.
+    most: f32 = dvui.max_float_safe,
+};
+
+/// What `fittedSheetRect` gave a sheet in the last frame.
+const Placed = struct {
+    height: f32,
+    /// Its top, from the top of the room it was given, and that room's height.
+    top: f32,
+    room: f32,
 };
 
 /// `sheetRect` for a sheet as tall as what is in it: the height its panel, and
-/// the list in it, asked for in the last frame.
+/// the list in it, asked for in the last frame. It opens in the middle; from
+/// then on its top stays where it is while there is room under it, so what was
+/// clicked stays under the pointer. One on its way out keeps the height it had:
+/// the frame that closes it is cut short.
 pub fn fittedSheetRect(free: dvui.Rect, fitted: Fitted) dvui.Rect {
-    const panel = heightAsked(fitted.tag) orelse return sheetRect(free, fitted.width, layout.control_height);
+    const key = motion.id("fitted-sheet").update(fitted.tag);
+    const placed = dvui.dataGet(null, key, "placed", Placed);
+    const asked = heightFor(fitted) orelse {
+        // Nothing is known of it yet: measured out of sight, and in its place from the next pass on.
+        var hidden = sheetRect(free, fitted.width, layout.control_height);
+        hidden.y -= 2 * (free.y + free.h);
+        return hidden;
+    };
+    const height = if (placed != null and ds.anim.inert()) placed.?.height else asked;
+    var rect = sheetRect(free, fitted.width, height);
+    if (placed) |last| if (last.room == free.h) {
+        const margin = layout.snap(ds.tokens.current.space_md);
+        rect.y = @max(free.y + margin, @min(free.y + last.top, free.y + free.h - margin - rect.h));
+    };
+    dvui.dataSet(null, key, "placed", Placed{ .height = height, .top = rect.y - free.y, .room = free.h });
+    return rect;
+}
+
+fn heightFor(fitted: Fitted) ?f32 {
+    const panel = heightAsked(fitted.tag) orelse return null;
     const list = if (fitted.list) |tag| heightAsked(tag) orelse 0 else 0;
-    return sheetRect(free, fitted.width, @min(fitted.most, panel + @max(0, list - layout.list_viewport)));
+    return @min(fitted.most, panel + @max(0, list - layout.list_viewport));
 }
 
 /// The height the widget tagged `tag` asked for in the last frame.
@@ -918,6 +948,8 @@ pub const PreviewPane = struct {
     perf_overlay: perf_overlay_mod.PerfOverlay = .{},
     snapshot_rows: [max_snapshot_rows]SnapshotRow = @splat(.{}),
     snapshot_row_count: usize = 0,
+    /// Snapshots the sheet has no row for: the last line of its list says how many.
+    snapshots_left_out: usize = 0,
     /// **The `/assets` sheet** (docs/ASSETS.md): every file in the project,
     /// with its kind, size, where-used count and thumbnail. Transient, like
     /// every other sheet — it opens on a command and closes on Esc.
@@ -1549,7 +1581,7 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // The op makes its own checkpoint: nothing to record here.
-            switch (self.style_sheet.draw(self.scene.session, self.allocator, scene, fittedSheetRect(fade.lift(area), .{ .tag = style_sheet_mod.sheet_tag, .width = style_sheet_mod.sheet_width, .most = 600 }))) {
+            switch (self.style_sheet.draw(self.scene.session, self.allocator, scene, fittedSheetRect(fade.lift(area), .{ .tag = style_sheet_mod.sheet_tag, .width = style_sheet_mod.sheet_width }))) {
                 .none => {},
                 .close => self.style_sheet.open = false,
                 .changed => self.still_revision +%= 1,
@@ -1578,10 +1610,8 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             const graph = &self.state_graph_sheet;
-            const rect = if (graph.hasPicture(self.scene.session))
-                sheetRect(fade.lift(area), state_graph_sheet_mod.wanted_width, state_graph_sheet_mod.wanted_height)
-            else
-                fittedSheetRect(fade.lift(area), .{ .tag = state_graph_sheet_mod.sheet_tag, .width = state_graph_sheet_mod.note_width, .most = state_graph_sheet_mod.wanted_height });
+            const width = if (graph.hasPicture(self.scene.session)) state_graph_sheet_mod.wanted_width else state_graph_sheet_mod.note_width;
+            const rect = fittedSheetRect(fade.lift(area), .{ .tag = state_graph_sheet_mod.sheet_tag, .width = width, .most = state_graph_sheet_mod.wanted_height });
             switch (graph.draw(self.scene.session, self.allocator, scene, rect)) {
                 .none => {},
                 .close => self.state_graph_sheet.open = false,
@@ -1590,7 +1620,7 @@ pub const PreviewPane = struct {
         if (motion.present("screens", self.screens_sheet.open, .sheet)) |p| {
             const fade = ds.appear(p);
             defer fade.end();
-            switch (self.screens_sheet.draw(scene, fittedSheetRect(fade.lift(area), .{ .tag = screens_sheet_mod.sheet_tag, .width = 380, .most = 560 }))) {
+            switch (self.screens_sheet.draw(scene, fittedSheetRect(fade.lift(area), .{ .tag = screens_sheet_mod.sheet_tag, .width = 380 }))) {
                 .none => {},
                 .close => self.screens_sheet.open = false,
                 .open => |path| self.openScreenFile(path),
@@ -1761,7 +1791,7 @@ pub const PreviewPane = struct {
         defer merge_fade.restore();
         var merge_area = whole;
         merge_area.y += ds.anim.Appear.offset(merge_phase);
-        self.merge_sheet.draw(views.source, sheetRect(merge_area, merge_sheet_mod.sheet_width, merge_sheet_mod.sheet_height));
+        self.merge_sheet.draw(views.source, fittedSheetRect(merge_area, .{ .tag = merge_sheet_mod.sheet_tag, .list = merge_sheet_mod.list_tag, .width = merge_sheet_mod.sheet_width }));
     }
 
     /// **Open the merge sheet on lane `name`** (one sheet at a time).

@@ -129,7 +129,10 @@ pub const StateGraphSheet = struct {
 
     /// Whether there is a graph to show, and not only a sentence.
     pub fn hasPicture(self: *const StateGraphSheet, session: *Session) bool {
-        return self.fixed != null or self.subjectOf(session) != null;
+        if (self.fixed != null) return true;
+        const entity = self.subjectOf(session) orelse return false;
+        const states = session.world.getComponent(entity, components.AnimationStates) orelse return false;
+        return session.animation_library.machine(states.getMachine()) != null;
     }
 
     /// What to draw: the fixed picture, else the subject's machine and its

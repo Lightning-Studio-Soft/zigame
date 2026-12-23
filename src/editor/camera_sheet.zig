@@ -43,7 +43,6 @@ pub const problem_tag = "camera.problem";
 
 /// Sheet size, logical pixels.
 pub const sheet_width: f32 = 460;
-pub const sheet_height: f32 = 480;
 
 /// One tag per slot for a row's controls: `camera.go.3`, `camera.rename.3`, …
 /// (a dvui tag must be unique in a frame and outlive it, so they are comptime).
@@ -426,7 +425,7 @@ pub const CameraSheet = struct {
         if (renaming) {
             var committed = false;
             {
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = slot, .expand = .horizontal, .gravity_y = 0.5, .tag = name_field_tag });
+                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = slot, .expand = .horizontal, .gravity_y = 0.5, .min_size_content = .{ .w = 0, .h = layout.snap(layout.control_height + 2 * drawer.value_margin) }, .tag = name_field_tag });
                 defer cell.deinit();
                 // Ask for the keyboard until the field has it, with the old
                 // name selected so typing replaces it (see `rename_focused`).
@@ -451,7 +450,16 @@ pub const CameraSheet = struct {
             return .none;
         }
 
-        if (ds.button(@src(), row.name()).idExtra(slot).tag(slotTag("camera.go.", slot)).variant(.ghost).size(.sm).expand(.horizontal).gravityX(0).draw()) return .{ .go = slot };
+        {
+            // A long name is cut, so that the buttons after it keep their room.
+            var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .id_extra = slot,
+                .expand = .horizontal,
+                .max_size_content = .{ .w = layout.snap(layout.name_least), .h = dvui.max_float_safe },
+            });
+            defer cell.deinit();
+            if (ds.button(@src(), row.name()).idExtra(slot).tag(slotTag("camera.go.", slot)).variant(.ghost).size(.sm).expand(.horizontal).gravityX(0).draw()) return .{ .go = slot };
+        }
         if (ds.iconButton(@src(), "camera_rename", ds.icons.pencil).idExtra(slot).tag(slotTag("camera.rename.", slot)).variant(.ghost).size(.sm).draw()) {
             self.startRename(slot);
             return .none;

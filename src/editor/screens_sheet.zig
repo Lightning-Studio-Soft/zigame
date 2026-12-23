@@ -13,6 +13,8 @@ pub const Row = struct {
 };
 /// The sheet's tag.
 pub const sheet_tag = "screens-sheet";
+/// What went wrong, when something did.
+pub const problem_tag = "screens.problem";
 
 pub const Outcome = union(enum) { none, close, open: []const u8 };
 
@@ -79,6 +81,8 @@ pub const ScreensSheet = struct {
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_screens", ds.icons.x).variant(.ghost).draw()) return .close;
         }
+        // Over the list, where it is in sight however long the list is.
+        if (self.problem.len > 0) chrome.words(@src(), self.problem, .{ .tag = problem_tag, .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
         var scroll = ds.scrollArea(@src()).expand(.both).draw();
         defer scroll.deinit();
         var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
@@ -96,8 +100,7 @@ pub const ScreensSheet = struct {
             if (index == 0) button = button.tag("screens.first");
             if (button.draw()) return .{ .open = std.mem.sliceTo(&row.path, 0) };
         }
-        if (self.count == 0) dvui.labelNoFmt(@src(), "No screens declared in this game scene.", .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.muted) } });
-        if (self.problem.len > 0) dvui.labelNoFmt(@src(), self.problem, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
+        if (self.count == 0) chrome.words(@src(), "No screens declared in this game scene.", .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.muted) } });
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
             if (event.evt.key.action == .down and event.evt.key.code == .escape) {

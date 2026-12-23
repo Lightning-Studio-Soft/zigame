@@ -91,6 +91,10 @@ pub const list_viewport: f32 = 25;
 /// so that everything on the sheet starts on one line.
 pub const text_inset: f32 = 6;
 
+/// What a row keeps for a name when its buttons need the room. A name with this
+/// as its most takes whatever is left beside them, and ends in "…" there.
+pub const name_least: f32 = 40;
+
 /// **A design-system button at the editor's control height.**
 ///
 /// `ds.button(...).size(.sm)` is 28 logical pixels tall — it pins its CONTENT

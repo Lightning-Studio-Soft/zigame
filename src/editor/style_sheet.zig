@@ -39,6 +39,8 @@ const plate_height: f32 = 99;
 const columns: usize = 3;
 /// As wide as three plates with the room between and beside them.
 pub const sheet_width: f32 = 596;
+/// A sheet lower than this has no room for all its words beside a row of plates.
+const low_sheet: f32 = 360;
 
 /// Every choice the sheet offers, in the order it shows them: the styles,
 /// then `none`.
@@ -153,34 +155,43 @@ pub const StyleSheet = struct {
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_style", ds.icons.x).variant(.ghost).draw()) return .close;
         }
-        {
-            // Under the swatches, but placed first, from the bottom: in a small
-            // window the swatches scroll and this stays.
+        const words = if (self.wearing) |style| art_styles.look(.{ .style = style }).summary else "No art style yet: every mesh draws its own material. Pick one to dress the whole game; Undo takes it back.";
+        const low = rect.h < low_sheet;
+        if (!low or self.result_len > 0 or self.problem.len > 0) {
+            // Under the swatches, but placed first, from the bottom: the
+            // swatches scroll and this stays. In a low window only what a click
+            // did stays, and what the style is scrolls with the swatches.
             var below = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .gravity_y = 1 });
             defer below.deinit();
-            const words = if (self.wearing) |style| art_styles.look(.{ .style = style }).summary else "No art style yet: every mesh draws its own material. Pick one to dress the whole game; Undo takes it back.";
-            chrome.words(@src(), words, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) } });
+            if (!low) chrome.words(@src(), words, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) } });
             if (self.result_len > 0) {
-                dvui.labelNoFmt(@src(), self.result[0..self.result_len], .{}, .{ .expand = .horizontal, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .tag = result_tag });
+                chrome.words(@src(), self.result[0..self.result_len], .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .tag = result_tag });
             }
-            if (self.problem.len > 0) dvui.labelNoFmt(@src(), self.problem, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
+            if (self.problem.len > 0) chrome.words(@src(), self.problem, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = theme.destructive } });
         }
         {
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
-            var grid = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
-                .expand = .horizontal,
-                .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(theme.space_md) },
-            });
-            defer grid.deinit();
-            comptime var row_start: usize = 0;
-            inline while (row_start < choices.len) : (row_start += columns) {
-                var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .id_extra = row_start, .expand = .horizontal });
-                defer row.deinit();
-                inline for (row_start..@min(row_start + columns, choices.len)) |index| {
+            var all = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
+            defer all.deinit();
+            {
+                var grid = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
+                    .expand = .horizontal,
+                    .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(theme.space_md) },
+                });
+                defer grid.deinit();
+                const fitting = columnsIn(rect.w);
+                var row: ?*dvui.BoxWidget = null;
+                defer if (row) |last| last.deinit();
+                inline for (0..choices.len) |index| {
+                    if (index % fitting == 0) {
+                        if (row) |last| last.deinit();
+                        row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .id_extra = index, .expand = .horizontal });
+                    }
                     if (self.card(session, allocator, index)) outcome = .changed;
                 }
             }
+            if (low) chrome.words(@src(), words, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) } });
         }
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
@@ -190,6 +201,16 @@ pub const StyleSheet = struct {
             }
         }
         return outcome;
+    }
+
+    /// The columns of plates a sheet `width` wide has room for: the area they
+    /// are in scrolls up and down, not sideways.
+    fn columnsIn(width: f32) usize {
+        const theme = ds.tokens.current;
+        const gap = layout.snap(theme.space_sm);
+        const room = width - 2 * layout.snap(theme.space_lg) - layout.snap(layout.text_inset) - layout.snap(theme.space_md);
+        const fitting: usize = @intFromFloat(@max(1, @floor((room + gap) / (layout.snap(plate_width) + gap))));
+        return @min(columns, fitting);
     }
 
     /// One swatch: its picture on a plate, its name on the button that picks

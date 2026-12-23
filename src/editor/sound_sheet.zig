@@ -261,14 +261,15 @@ pub const SoundSheet = struct {
         {
             var section = sectionBox(@src(), 2, layout.text_inset);
             defer section.deinit();
-            var footer = rowBox(@src(), 2);
+            // As tall as a control, or as what it says on more than one line.
+            var footer = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = layout.snap(layout.control_height) } });
             defer footer.deinit();
             if (ds.button(@src(), "Play").tag(play_tag).variant(.outlined).size(.sm).draw()) self.run(session, allocator, true);
             if (ds.button(@src(), "Save").tag(save_tag).variant(.filled).size(.sm).draw()) self.run(session, allocator, false);
             // Beside them, not in a row of its own: that room is a slider's.
-            dvui.labelNoFmt(@src(), if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.", .{}, .{
+            chrome.words(@src(), if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.", .{
                 .tag = status_tag,
-                .expand = .horizontal,
+                .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(layout.text_inset) },
                 .gravity_y = 0.5,
                 .font = ds.font(theme.font_size_md),
                 .color_text = .{ .color = if (self.refused) theme.destructive else chrome.onGlass(.weak) },
