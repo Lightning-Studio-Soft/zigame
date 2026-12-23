@@ -29,6 +29,7 @@ const velocity_pass_mod = @import("velocity_pass.zig");
 const occluder_fade = @import("occluder_fade.zig");
 const cube_lut = @import("../assets/cube_lut.zig");
 const shader_check = @import("../project/shader_check.zig");
+const custom_module = @import("custom_module.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
 const InstanceData = gpu_types.InstanceData;
@@ -551,7 +552,7 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) ?*const 
     if (shader_check.check(source)) |finding| {
         entry.failed = true;
         self.custom_failures += 1;
-        log.err("{s}:{d}: {s}; drawing magenta", .{ entry.path, finding.line, finding.message });
+        log.err("{s}:{d}: {f}; drawing magenta", .{ entry.path, finding.line, finding });
         return null;
     }
     var message: [1024]u8 = undefined;
@@ -569,7 +570,7 @@ pub fn customFor(self: *WorldRenderer, path: []const u8, skinned: bool) ?*const 
         .failed => |text| {
             entry.failed = true;
             self.custom_failures += 1;
-            const where = forward.customErrorLine(text, skinned);
+            const where = custom_module.errorLine(text, skinned);
             var one_line_buffer: [512]u8 = undefined;
             const one_line = firstLine(text, &one_line_buffer);
             if (where) |line| {

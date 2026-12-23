@@ -19,6 +19,7 @@ pub const games = [_]Game{
     .{ .version = "1.0.0", .name = "every_component", .hash = 0xfce41dab436dcaaa },
     .{ .version = "1.0.0", .name = "knockabout", .hash = 0xaddfd017dc96045b },
     .{ .version = "1.0.0", .name = "mushroom_forest", .hash = 0x0dbbc125732658fd },
+    .{ .version = "1.0.0", .name = "own_shaders", .hash = 0xfe97edbdda71b825 },
     .{ .version = "1.0.0", .name = "platformer", .hash = 0x667cabbeb0950ee7 },
     .{ .version = "1.0.0", .name = "platformer_game", .hash = 0x14cabf54f8aac021 },
     .{ .version = "1.0.0", .name = "sandbox3d", .hash = 0x46dbd74e120c4576 },

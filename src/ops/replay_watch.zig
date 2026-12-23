@@ -19,6 +19,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
+const replay_engine = @import("replay_engine.zig");
 const harness = @import("../harness/harness.zig");
 const local_players = @import("../runtime/local_players.zig");
 const player_ops = @import("player_ops.zig");
@@ -34,6 +35,9 @@ pub const Watch = struct {
     /// The project is not as it was when this was recorded, so what happens
     /// may differ from what was played.
     project_changed: bool,
+    /// The zigame that recorded it, when that is another one than this, which
+    /// may differ too; else "". The words are `recording`'s.
+    recorded_on: []const u8,
     /// Every frame has been played.
     over: bool = false,
     progress: gameflow_ops.Kept,
@@ -72,6 +76,7 @@ pub fn start(self: *Session, path: []const u8) api.Error!void {
     var watch: Watch = .{
         .last_frame = recording.lastFrame(),
         .project_changed = recording.header.project_hash != 0 and recording.header.project_hash != hash,
+        .recorded_on = replay_engine.another(recording.header.engine, self.engine_versions_host.ours),
         .recording = recording,
         .progress = gameflow_ops.beginScratch(self),
         .controllers = self.controllers,

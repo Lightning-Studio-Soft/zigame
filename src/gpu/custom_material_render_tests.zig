@@ -3,8 +3,15 @@
 //! a shader that does not compile draws magenta with one failure counted and
 //! no recompile the next frame, a contract breach is refused the same way, a
 //! fixed file reloads through `invalidateAsset`, `pbr_lighting` reproduces
-//! the engine's own PBR within 2/255, and a skinned mesh wears the shader.
+//! the engine's own PBR within 2/255, and a skinned mesh wears the shader. A
+//! file may take the names the engine has got since 1.0.0, and the shaders of
+//! the museum's games still compile.
 const std = @import("std");
+const museum = @import("museum");
+const museum_paths = @import("museum_paths");
+const custom_module = @import("custom_module.zig");
+const wgsl = @import("wgsl.zig");
+const shader_check = @import("../project/shader_check.zig");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
 const render_test_support = @import("render_test_support.zig");
@@ -37,6 +44,7 @@ const ShaderDir = struct {
         try dir.write("assets/shaders/broken.wgsl", toon_fixtures.broken_wgsl);
         try dir.write("assets/shaders/bound.wgsl", "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(1.0); }\n@group(0) @binding(9) var mine: texture_2d<f32>;\n");
         try dir.write("assets/shaders/lit.wgsl", "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(pbr_lighting(in), in.alpha); }\n");
+        try dir.write("assets/shaders/helpers.wgsl", helpers_wgsl);
         const humanoid = try toon_fixtures.humanoidGlb(allocator);
         defer allocator.free(humanoid);
         try dir.write("assets/humanoid.glb", humanoid);
@@ -55,6 +63,17 @@ const ShaderDir = struct {
         self.tmp.cleanup();
     }
 };
+
+/// `stripes_wgsl` by helpers the engine's part has a name of too: `skin_matrix`
+/// and `vs_main`'s structure, and `clamp`, which it calls.
+const helpers_wgsl =
+    \\const clamp = 0.5;
+    \\struct VertexIn { edge: f32 }
+    \\fn skin_matrix(x: f32) -> bool { let stripe = VertexIn(clamp); return fract(x) < stripe.edge; }
+    \\fn surface(in: Surface) -> vec4<f32> {
+    \\    return vec4<f32>(select(vec3<f32>(0.03, 0.03, 0.03), vec3<f32>(1.0, 0.85, 0.05), skin_matrix(in.world_position.x)), 1.0);
+    \\}
+;
 
 /// Above the floor, looking straight down: world X runs across the picture.
 fn floorCamera() world_renderer.EntityCamera {
@@ -208,14 +227,8 @@ test "pbr_lighting from a custom material is the engine's PBR within 2/255" {
     try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
 }
 
-test "a skinned mesh wears a custom material" {
-    const device = try headless.sharedDevice();
-    var shaders = try ShaderDir.init();
-    defer shaders.deinit();
-    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
-    defer renderer.deinit();
-    renderer.setAssetRoot(shaders.root());
-    renderer.setInstance(device.instance);
+/// The humanoid's body in the middle of its wave, wearing `shader`.
+fn renderBody(renderer: *world_renderer.WorldRenderer, device: *headless.HeadlessDevice, shader: []const u8) ![]u8 {
     var world = World.init(allocator);
     defer world.deinit();
     try addSun(&world);
@@ -225,13 +238,24 @@ test "a skinned mesh wears a custom material" {
     mesh.setMesh("assets/humanoid.glb#" ++ toon_fixtures.body_node);
     try world.setComponent(body, components.MeshRenderer, mesh);
     var material = components.MaterialComponent{};
-    material.setShader("assets/shaders/stripes.wgsl");
+    material.setShader(shader);
     try world.setComponent(body, components.MaterialComponent, material);
     var animator = components.Animator{ .playing = false, .time = 0.25 };
     animator.setClip("Wave");
     try world.setComponent(body, components.Animator, animator);
     const camera = world_renderer.EntityCamera.lookingAt(math.vec3(0, 1.2, 3), math.vec3(0, 1.0, 0));
-    const pixels = try headless.renderToPixels(allocator, &renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+    return headless.renderToPixels(allocator, renderer, device.instance, &world, camera.camera(), width, height, 0, null);
+}
+
+test "a skinned mesh wears a custom material" {
+    const device = try headless.sharedDevice();
+    var shaders = try ShaderDir.init();
+    defer shaders.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(shaders.root());
+    renderer.setInstance(device.instance);
+    const pixels = try renderBody(&renderer, device, "assets/shaders/stripes.wgsl");
     defer allocator.free(pixels);
     var yellow: usize = 0;
     var index: usize = 0;
@@ -241,4 +265,104 @@ test "a skinned mesh wears a custom material" {
     std.debug.print("\n[custom] skinned stripes: {d} yellow pixels\n", .{yellow});
     try std.testing.expect(yellow > 100);
     try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
+}
+
+test "a file that calls its helpers what the engine calls its own draws what it says" {
+    const device = try headless.sharedDevice();
+    var shaders = try ShaderDir.init();
+    defer shaders.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setAssetRoot(shaders.root());
+    renderer.setInstance(device.instance);
+    // On the floor and on a skinned mesh, whose modules hold other names.
+    var stripes_world = try floorWorld("assets/shaders/stripes.wgsl");
+    defer stripes_world.deinit();
+    const stripes = try render(&renderer, device, &stripes_world);
+    defer allocator.free(stripes);
+    var helpers_world = try floorWorld("assets/shaders/helpers.wgsl");
+    defer helpers_world.deinit();
+    const helpers = try render(&renderer, device, &helpers_world);
+    defer allocator.free(helpers);
+    try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
+    try reference_picture.expectSame(stripes, helpers);
+
+    const striped_body = try renderBody(&renderer, device, "assets/shaders/stripes.wgsl");
+    defer allocator.free(striped_body);
+    const helped_body = try renderBody(&renderer, device, "assets/shaders/helpers.wgsl");
+    defer allocator.free(helped_body);
+    try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
+    try reference_picture.expectSame(striped_body, helped_body);
+}
+
+/// Fail unless `source` compiles for both kinds of mesh, saying what the compiler does.
+fn expectCompiles(renderer: *world_renderer.WorldRenderer, device: *headless.HeadlessDevice, name: []const u8, source: []const u8) !void {
+    for ([_]bool{ false, true }) |skinned| {
+        var message: [1024]u8 = undefined;
+        var result = try renderer.pipeline.buildCustomPipelines(allocator, source, skinned, device.instance, &message);
+        switch (result) {
+            .built => |*pipelines| pipelines.deinit(),
+            .failed => |text| {
+                std.debug.print("\n[custom] {s} ({s}), line {?d}: {s}\n", .{ name, if (skinned) "skinned" else "not skinned", custom_module.errorLine(text, skinned), text });
+                return error.ShaderDoesNotCompile;
+            },
+        }
+    }
+}
+
+test "the engine's shaders compile with every one of their names changed" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const device = try headless.sharedDevice();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    // A file that takes them all, `Surface` apart, which its one function is
+    // handed: so whatever name we add to a shader, a file may have it.
+    var source: std.ArrayList(u8) = .empty;
+    try source.appendSlice(arena, "fn surface(in: Surface) -> vec4<f32> { return vec4<f32>(in.base_color, PI + clamp); }\nconst clamp = 1.0;\n");
+    var names: std.StringHashMapUnmanaged(void) = .empty;
+    for ([_]bool{ false, true }) |skinned| {
+        const engine: custom_module.Engine = .of(skinned);
+        for ([_][]const u8{ engine.before, engine.after }) |text| {
+            var each: wgsl.Declarations = .{ .tokens = .{ .text = text } };
+            while (each.next()) |one| {
+                if (std.mem.eql(u8, one.name, "Surface") or (try names.getOrPut(arena, one.name)).found_existing) continue;
+                try source.appendSlice(arena, try std.fmt.allocPrint(arena, "const {s} = 1.0;\n", .{one.name}));
+            }
+        }
+    }
+    try std.testing.expect(names.count() > 140);
+    try expectCompiles(&renderer, device, "a file with all of the engine's names", source.items);
+}
+
+test "every shader of the games older versions made still compiles" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    const device = try headless.sharedDevice();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    var found: usize = 0;
+    for (museum.games) |game| {
+        const folder = try std.fs.path.join(arena, &.{ std.fs.path.dirname(museum_paths.games_file).?, game.version, game.name, "assets", "shaders" });
+        var dir = std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer dir.close(io);
+        var files = dir.iterate();
+        while (try files.next(io)) |file| {
+            const name = try std.fmt.allocPrint(arena, "{s}/{s}", .{ game.name, file.name });
+            const source = try dir.readFileAlloc(io, file.name, arena, .limited(shader_check.max_bytes));
+            if (shader_check.check(source)) |finding| {
+                std.debug.print("\n[custom] {s}:{d}: {f}\n", .{ name, finding.line, finding });
+                return error.ShaderRefused;
+            }
+            try expectCompiles(&renderer, device, name, source);
+            found += 1;
+        }
+    }
+    try std.testing.expect(found != 0);
 }

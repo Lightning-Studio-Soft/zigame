@@ -164,7 +164,7 @@ pub fn checkMaterial(
     defer allocator.free(source);
     if (shader_check.check(source)) |finding| {
         const line: ?u32 = if (finding.line == 0) null else @intCast(finding.line);
-        return collector.add(.err, path, line, "{s}", .{finding.message});
+        return collector.add(.err, path, line, "{f}", .{finding});
     }
 }
 

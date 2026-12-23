@@ -1344,6 +1344,10 @@ pub fn drawThroughEveryPipeline(renderer: *WorldRenderer) !void {
         if (moving) try world.setComponent(eye, components.PostProcess, .{ .motion_blur = 1, .taa = true });
         for ([_]world_hiding.Mode{ .never, .always }) |mode| {
             renderer.hiding.mode = mode;
+            // Nothing here waits for the GPU, which may be frames behind, and
+            // only so many answers can be on their way. With those of earlier
+            // frames in, each of the next three can send for its own.
+            world_hiding.hearHidden(renderer, true);
             for (0..3) |step| {
                 world.getComponentMut(ball, Transform).?.position[0] += 0.2;
                 try renderer.renderWithSettings(&world, view.camera(), &target, @as(f32, @floatFromInt(step)) / 60.0, .{});

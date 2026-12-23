@@ -240,7 +240,7 @@ pub fn needed(arena: Allocator, store: *const Store, project_root: ?[]const u8, 
 
 /// Why `started` is started where `wanted` was asked for, as words after its
 /// name (`Store.stand_ins`); "" when it is that one.
-fn inPlaceOf(arena: Allocator, wanted: []const u8, started: []const u8) Allocator.Error![]const u8 {
+pub fn inPlaceOf(arena: Allocator, wanted: []const u8, started: []const u8) Allocator.Error![]const u8 {
     if (std.mem.eql(u8, wanted, started)) return "";
     return std.fmt.allocPrint(arena, " (the same version as {s}, built for every computer)", .{wanted});
 }

@@ -594,6 +594,7 @@ game goes on looking and playing as it was made:
 | --- | --- |
 | an older version that is on this computer | checks it and starts it with the same command line; its answer, its streams and its exit code are the command's |
 | an older version that is not here | opens nothing and downloads nothing; a command ends with exit 1 and the line that fetches it |
+| an older version that doesn't have the command, or a flag of it | doesn't pass it on: exit 1, the version the command came with, and the two ways to use it (move the project, or `--this-engine`) |
 | this version, a newer one, or none | opens it here |
 | a version nobody released, or one with no program for this computer | opens it here, and says so |
 
@@ -723,14 +724,17 @@ whose behaviour the project has:
   something changed between the two; its report lists each change with what it did and what it does.
 - **A change's own name** turns that one on or off, whatever the version says.
 
+In the editor each change has a switch in **Settings → Project details**, under "Kept from an older
+zigame". Only a game that keeps something has them. On the command line:
+
 ```bash
 zigame behaviour <dir>                        # each change: on or off, and what both ways do
 zigame behaviour <dir> on strict_save_keys    # turn one on; `off` turns it back, `all` is all of them
 ```
 
-Turning one is one `edit:` checkpoint, so Undo turns it back. The tools are `get_behaviour` and
-`set_behaviour`, which asks the person. `zigame check` names what it can't use in the block: a
-name nobody has, a version that is none. The project opens without it.
+Turning one is one `edit:` checkpoint, so Undo turns it back, and it is refused while the game plays.
+The tools are `get_behaviour` and `set_behaviour`, which asks the person. `zigame check` names what
+it can't use in the block: a name nobody has, a version that is none. The project opens without it.
 
 | Change | On | Off |
 | --- | --- | --- |
@@ -743,7 +747,8 @@ name nobody has, a version that is none. The project opens without it.
 A crash, a wrong message or a file nothing could read is fixed for every project: no game was built
 on it. **To add a change** (in zigame's own code), add a row to `behaviour.table` and a field to
 `behaviour.Set` (`src/project/behaviour.zig`), and ask `behaviour.of(manifest)` where the code
-goes two ways. The old way stays in the code, and a row is never deleted.
+goes two ways. Its row in Settings, with the row's `title` as its name, comes from the table. The old
+way stays in the code, and a row is never deleted.
 
 ### Sibling order
 
@@ -3491,7 +3496,7 @@ command line or an agent can name. Inside a major version a newer zigame only ad
 what worked keeps working:
 
 - nothing is removed or renamed: a component, a field, a tool or its argument, a command, a
-  flag, a Lua function, a `project.json` key;
+  flag, a Lua function, a `project.json` key, a function a custom shader calls;
 - a default stays what it was, since a file may never have written the field;
 - a type, a word or a range may be widened and never narrowed, and an argument that was
   optional is never required.
@@ -3500,7 +3505,9 @@ what worked keeps working:
 its type, range, words and default, written from that release's own code and never changed
 afterwards. `zig build test` compares this engine with every release of its major version and
 fails on a line that is gone or narrower, naming it (`src/surface/compare.zig` has the rules).
-A thing gets a better name by saying the old one beside it ("When a name changes").
+A thing gets a better name by saying the old one beside it ("When a name changes"); a function of
+the engine's shaders stays, as it was, beside the better one. What a shader could name in 1.0.0 is
+a file of its own, `1.0.0-shaders.txt`: a later zigame wrote it from that release's shaders.
 A pre-release (`1.1.0-rc.1`) promises nothing, so it has no file and no museum games: `surface
 -- release` refuses it, and the release it leads to freezes what that release ships.
 

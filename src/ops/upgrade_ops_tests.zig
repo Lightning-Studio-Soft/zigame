@@ -960,8 +960,8 @@ test "upgrade project: on this version already, it goes on when something is wri
 
 test "upgrade project: what zigame does otherwise since stays as it was, and the report says what turning it on would change" {
     const made_up = [_]behaviour.Change{
-        .{ .name = "soft_landing", .since = "1.1.0", .now = "a fall ends softly", .before = "a fall ends hard" },
-        .{ .name = "loud_rain", .since = "1.3.0", .now = "rain is heard indoors", .before = "rain is heard outside" },
+        .{ .name = "soft_landing", .title = "A soft landing", .since = "1.1.0", .now = "a fall ends softly", .before = "a fall ends hard" },
+        .{ .name = "loud_rain", .title = "Rain indoors", .since = "1.3.0", .now = "rain is heard indoors", .before = "rain is heard outside" },
     };
     behaviour.pretended = &made_up;
     defer behaviour.pretended = &.{};

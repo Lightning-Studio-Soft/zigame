@@ -36,6 +36,8 @@ const Game = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     session: *Session,
+    /// The zigame the next recording says it is from.
+    recorded_on: []const u8 = "",
     /// The state the recorded run ended in, and its last frame.
     ended: u64 = 0,
     last_frame: u64 = 0,
@@ -78,6 +80,7 @@ const Game = struct {
         var recording = try harness.Replay.init(allocator, .{
             .scene = scene,
             .step = Session.fixed_dt,
+            .engine = self.recorded_on,
             .project_hash = harness.replay.hashProject(io, session.project.root, scene),
         });
         defer recording.deinit();
@@ -173,6 +176,18 @@ test "a scene opened while watching ends it, and a recording of another scene op
     try expect(!game.session.controllers.recorded);
     try expect(!game.session.gameflow.scratch);
     try game.session.ops().setPlayState(.stopped);
+}
+
+test "watching knows which zigame recorded it, when that is another one" {
+    var game = try Game.open();
+    defer game.close();
+    for ([_][2][]const u8{ .{ "", "" }, .{ game.session.engine_versions_host.ours, "" }, .{ "1.0.0", "1.0.0" } }) |case| {
+        game.recorded_on = case[0];
+        try game.record(20);
+        try replay_watch.start(game.session, recorded_path);
+        try std.testing.expectEqualStrings(case[1], game.session.watching.?.recorded_on);
+        try game.session.ops().setPlayState(.stopped);
+    }
 }
 
 test "watching says when the project is not as it was, and refuses what is not a recording" {

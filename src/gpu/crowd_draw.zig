@@ -1494,7 +1494,7 @@ const cull_source = common_source ++ @embedFile("../shaders/crowd_rows.wgsl") ++
 const shadow_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_shadow.wgsl");
 const bake_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_bake.wgsl");
 /// The crowd's main stages spliced into the forward pipeline's module, as a
-/// custom material is (`forward_pipeline.custom_prefix`).
+/// custom material is (`custom_module.zig`).
 pub const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
     common_source ++ placed_source ++ @embedFile("../shaders/crowd_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 

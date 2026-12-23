@@ -4023,7 +4023,7 @@ and returns linear radiance and alpha. `Surface` carries `world_position`, `norm
 `occlusion` (baked shading from an ORM picture, 1 without one), `time`,
 `screen_uv`, `clip_position` and `receive_shadows`; three helpers are in scope — `pbr_lighting(in)`
 (the engine's own PBR of that surface, with the metal, roughness and occlusion `in` holds; call it
-once and unconditionally: it samples the maps),
+once and unconditionally: it samples the maps, and Direct3D 12 can refuse it inside a `switch`),
 `direct_light(in)` (every light's radiance × N·L × its shadow) and `ambient_light(in)` — and so is
 everything `pbr.wgsl` defines (`light_radiance`, `light_shadow`, the environment functions). It may
 ask for the shadow of a place far from what it draws, so in a scene that has one no caster is left out
@@ -4034,6 +4034,11 @@ engine's module is concatenated AHEAD of the file (the scene bindings, the light
 (`@group`), entry points (`@vertex`/`@fragment`/`@compute`) or the engine's names; `shader_check`
 finds the first breach with its line and `zigame check` prints it as `<file>:<line>: <message>`.
 
+**The engine's names are those 1.0.0 had** (`src/surface/1.0.0-shaders.txt`): in this major version
+each of them keeps what it takes and gives, and a file may declare any other. Where a newer zigame
+has a function of the name a file gave its own helper, the module that file is compiled in calls one
+of the two something else (`gpu/custom_module.zig`), on the same line.
+
 `WorldRenderer.customFor` reads the file through the asset cache (`readText`), runs the contract
 check, and compiles the module under a validation error scope
 (`ForwardPipeline.buildCustomPipelines`, the `ShaderScope`; the instance the renderer is handed
@@ -4043,7 +4048,7 @@ colours (the attribute slots are full). The pipelines are cached by path and dro
 `invalidateAsset` (the watcher's asset change), so an edited shader shows on the next frame. **A
 shader that fails** — unreadable, a breach, a compile error — draws the surface **unlit magenta**
 (`failed_shader_material`), logs ONE line (`<file>:<line>: <compiler message>`, the line mapped back
-from the composed module by `customErrorLine`) and is not tried again until the file changes.
+from the composed module by `custom_module.errorLine`) and is not tried again until the file changes.
 Measured (`custom_material_render_tests.zig`, 256²): the stripes fixture reads yellow at x = 0.25 and
 dark at 0.75, and the whole frame matches its recorded picture; a broken shader is magenta with `custom_failures` 1 after two frames;
 `pbr_lighting` from a custom material is the engine's PBR within 2/255 over the whole frame; a
@@ -4132,7 +4137,8 @@ does, with the header's screens and local players and every row (controllers, th
 injected as `replay` injects it — and renders every fixed step (every second one at `--fps 30`) into `out/frame_00001.png` …,
 each frame's state digest taken before the step, the same digest the recording's checkpoints hold, so
 a frame's picture is what the game state at that frame is; the result names the first frame that
-disagreed. When ffmpeg is on PATH (`util/program_path.find`) the frames are joined into
+disagreed. A recording from another zigame is drawn by this one, and a `note:` says so
+(docs/TESTING.md → "Who plays a recording"). When ffmpeg is on PATH (`util/program_path.find`) the frames are joined into
 `out/capture.mp4` at `--fps` (`libx264`, `yuv420p`, crf 18); without it the result says `no_ffmpeg`
 and the frames are kept; `--no-video` skips it. A 4K frame is encoded at deflate's fastest level
 (33 MB of pixels a frame). The gate (`gpu/gate22_tests.zig`) captures a two-second replay at 4K: 120
@@ -4467,10 +4473,13 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   Two `discard`s in a row after a texture sample made it answer "internal error: argument
   pulled into unrelated predicate", so `pbr.wgsl`'s `shade_maps` tests the alpha cut-out and
   the occluder fade and throws the pixel away with ONE `discard`. Keep a pixel shader to one
-  `discard` per path. `gpu/d3d12_fxc_pipelines_tests.zig` builds every lit, layered and custom
-  variant, the passes a frame builds on first use, one frame with an outline, a crowd and GPU
-  particles and a few of kept draws with some hidden, on a Direct3D 12 device that compiles with FXC
-  (Windows only; WARP will do).
+  `discard` per path. It refuses `shade_maps` (so `pbr_lighting`) and `shade_toon` inside a
+  `switch`, and a `switch` that calls functions with a `switch` of their own ("no storage type for
+  block output"): an `if` in its place compiles. And each call that goes over the lights costs
+  it time: a custom shader with six took 50 s. `gpu/d3d12_fxc_pipelines_tests.zig` builds every
+  lit, layered and custom variant, the passes a frame builds on first use, one frame with an
+  outline, a crowd and GPU particles and a few of kept draws with some hidden, on a Direct3D 12
+  device that compiles with FXC (Windows only; WARP will do).
 
 ## Runtime camera, animation, particles, and tilemap APIs
 

@@ -17,9 +17,9 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
 const made_up = [_]behaviour.Change{
-    .{ .name = "soft_landing", .since = "1.1.0", .now = "a fall ends softly", .before = "a fall ends hard" },
-    .{ .name = "slow_doors", .since = "1.2.0", .now = "a door takes a second", .before = "a door opens at once" },
-    .{ .name = "loud_rain", .since = "1.2.0", .now = "rain is heard indoors", .before = "rain is heard outside" },
+    .{ .name = "soft_landing", .title = "A soft landing", .since = "1.1.0", .now = "a fall ends softly", .before = "a fall ends hard" },
+    .{ .name = "slow_doors", .title = "Slow doors", .since = "1.2.0", .now = "a door takes a second", .before = "a door opens at once" },
+    .{ .name = "loud_rain", .title = "Rain indoors", .since = "1.2.0", .now = "rain is heard indoors", .before = "rain is heard outside" },
 };
 
 /// The made-up changes, and a place for what is parsed.
@@ -56,6 +56,21 @@ const Bench = struct {
         return std.json.Stringify.valueAlloc(self.arena.allocator(), block orelse return "none", .{});
     }
 };
+
+test "behaviour: every change has a plain name of its own for the page that turns it, and says both ways" {
+    for (behaviour.table, 0..) |change, index| {
+        errdefer std.debug.print("{s}: \"{s}\"\n", .{ change.name, change.title });
+        // As every setting is named: a few words, a capital, no full stop.
+        try expect(change.title.len > 0 and change.title.len <= 48);
+        try expect(std.ascii.isUpper(change.title[0]) and !std.mem.endsWith(u8, change.title, "."));
+        try expect(std.mem.indexOfScalar(u8, change.title, '_') == null);
+        for (behaviour.table[0..index]) |other| try expect(!std.mem.eql(u8, other.title, change.title));
+        // Both ways are put into a sentence, which ends itself.
+        for ([_][]const u8{ change.now, change.before }) |way| {
+            try expect(way.len > 0 and !std.mem.endsWith(u8, way, "."));
+        }
+    }
+}
 
 test "behaviour: a project has what its version brought, one with nothing written the newest" {
     var bench: Bench = .start();

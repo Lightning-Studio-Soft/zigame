@@ -36,6 +36,13 @@ pub const this_engine_env = "ZIGAME_THIS_ENGINE";
 /// The flag for one command.
 pub const this_engine_flag = "--this-engine";
 
+/// `path` as it is typed in a command that a person is told: in quotes when
+/// there is a space in it. In `arena`, or `path` itself.
+pub fn typed(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.indexOfScalar(u8, path, ' ') == null) return path;
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{path});
+}
+
 /// Whether this program is a release: the release workflow builds with
 /// `-Drelease=true`. Any other build is a development build, which opens
 /// every project itself, or a change to the engine could not be tried on one.

@@ -75,7 +75,7 @@ const Bench = struct {
             .ours = "1.2.0",
             .how = .wait,
             .before = .{ .ctx = self, .call = countStart },
-        }, engine_handover.projectOf(invocation).?, &self.said.writer);
+        }, engine_handover.projectOf(invocation).?, words, &self.said.writer);
     }
 
     fn countStart(ctx: *anyopaque) void {
@@ -142,6 +142,57 @@ test "engine_handover: a version that is not here, or is damaged, is said and no
     try bench.expectSaid("runs on zigame 1.0.0, which is not on this computer");
     try bench.expectSaid("zigame engine fetch 1.0.0");
     try bench.expectSaid("open it in zigame 1.2.0 this time:  add --this-engine");
+    try expectEqual(0, bench.started);
+    try expectEqual(0, bench.fixture.net.asked.items.len);
+}
+
+test "engine_handover: a command its version doesn't have is not passed on: it says when it came, and the two ways to use it" {
+    var bench: Bench = undefined;
+    try bench.init();
+    defer bench.deinit();
+    const arena = bench.fixture.arena.allocator();
+    const before = try testing.treeDigest(bench.root);
+    try expectEqual(1, try bench.run(&.{ "checkpoint", bench.root, "before the boss" }));
+    try expectEqualStrings(try std.fmt.allocPrint(arena,
+        \\zigame: `checkpoint` came with zigame 1.1.0, and this project runs on 1.0.0
+        \\  move the project to this zigame:  zigame upgrade {s}
+        \\  use this zigame this time:        add --this-engine
+        \\
+    , .{bench.root}), bench.said.written());
+    try expectEqual(1, try bench.run(&.{ "scene", bench.root, "read" }));
+    try bench.expectSaid("zigame: `scene read` came with zigame 1.1.0");
+    try expectEqual(1, try bench.run(&.{ "rumble", bench.root, "--left", "0.5" }));
+    try bench.expectSaid("zigame: `rumble --left` came with zigame 1.1.0");
+    try expectEqual(0, bench.started);
+
+    // What 1.0.0 has is its to run, and this zigame runs the rest when asked to.
+    try expectEqual(7, try bench.run(&.{ "scene", bench.root, "ls" }));
+    try expectEqual(7, try bench.run(&.{ "rumble", bench.root, "--low", "0.5" }));
+    try expectEqualStrings("", bench.said.written());
+    try expectEqual(null, try bench.run(&.{ "checkpoint", bench.root, "before the boss", "--this-engine" }));
+    try expectEqual(2, bench.started);
+    try expectEqualStrings(&before, &try testing.treeDigest(bench.root));
+}
+
+test "engine_handover: a command its version doesn't have is worth no download, and the folder is one to paste" {
+    var bench: Bench = undefined;
+    try bench.init();
+    defer bench.deinit();
+    const arena = bench.fixture.arena.allocator();
+    bench.store.dir = try bench.path("nothing here");
+    bench.root = try bench.path("my game");
+    try testing.writeFile(try bench.path("my game/project.json"), "{\"name\":\"Game\",\"engine\":\"1.0.0\"}");
+    try expectEqual(1, try bench.run(&.{ "checkpoint", bench.root, "before the boss" }));
+    try bench.expectSaid("`checkpoint` came with zigame 1.1.0, and this project runs on 1.0.0\n");
+    try bench.expectSaid(try std.fmt.allocPrint(arena, "zigame upgrade \"{s}\"\n", .{bench.root}));
+    try expect(std.mem.indexOf(u8, bench.said.written(), "engine fetch") == null);
+
+    // 1.0.1 runs it here, and has no such command either.
+    bench.store.stand_ins = comptime testing.standInOn(testing.own_target);
+    bench.store.pins = &.{ bench.pins[0], try testing.pinFor(arena, "1.0.1", testing.own_target, "a program") };
+    try expectEqual(1, try bench.run(&.{ "checkpoint", bench.root, "before the boss" }));
+    try bench.expectSaid("`checkpoint` came with zigame 1.1.0, and this project runs on 1.0.1\n");
+    try bench.expectSaid("This project names zigame 1.0.0");
     try expectEqual(0, bench.started);
     try expectEqual(0, bench.fixture.net.asked.items.len);
 }

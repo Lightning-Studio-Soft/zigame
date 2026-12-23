@@ -162,6 +162,19 @@ test "engine store: what a CPU has is read by whole words from Linux's own list"
     try expect(!store_mod.hasAll("", &.{"fpu"}));
 }
 
+test "engine store: AVX-512 alone does not make a CPU one that 1.0.0's Linux program runs on" {
+    const avx512 = "avx2 avx512f avx512dq avx512ifma avx512cd avx512bw avx512vl avx512vbmi avx512_vbmi2 gfni " ++
+        "vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq";
+    for (pins_mod.stand_ins) |stand_in| {
+        if (stand_in.target != .linux_x86_64) continue;
+        // An Intel CPU, an AMD one before Zen 5, and one since.
+        try expect(!store_mod.hasAll(avx512, stand_in.needs));
+        try expect(!store_mod.hasAll(avx512 ++ " sse4a", stand_in.needs));
+        return expect(store_mod.hasAll(avx512 ++ " sse4a avx_vnni", stand_in.needs));
+    }
+    return error.NothingStandsInOnLinux;
+}
+
 test "engine store: a release that stands in for another is one this zigame carries" {
     for (pins_mod.stand_ins) |stand_in| {
         for ([_][]const u8{ stand_in.version, stand_in.by }) |version| {

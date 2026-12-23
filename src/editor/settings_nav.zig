@@ -161,10 +161,10 @@ pub const Nav = struct {
 
     /// What the search found, in the page's place, `height` tall. Answers the
     /// setting that was picked.
-    pub fn drawFound(self: *Nav, has_project: bool, height: f32) ?Setting {
+    pub fn drawFound(self: *Nav, open: catalog.Open, height: f32) ?Setting {
         const entered = self.entered;
         self.entered = false;
-        const found = catalog.find(self.text(), has_project);
+        const found = catalog.find(self.text(), open);
         const body = rows.body(@src(), &self.found_scroll, height, "settings.results");
         defer body.end();
         if (self.text().len == 0) {

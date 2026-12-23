@@ -55,6 +55,7 @@ const math = @import("../math/vec.zig");
 const scene_mod = @import("../scene/scene.zig");
 const cluster_mod = @import("cluster.zig");
 const constants = @import("constants.zig");
+const custom_module = @import("custom_module.zig");
 const shadow_system = @import("shadow_system.zig");
 const gltf = @import("../assets/gltf.zig");
 const outline_normals = @import("outline_normals.zig");
@@ -1736,8 +1737,8 @@ pub const ForwardPipeline = struct {
     }
 
     /// Compile a custom material (docs/RENDERING.md → "Custom materials"):
-    /// the engine's module with `source` (the project's `.wgsl`) spliced in
-    /// after `pbr.wgsl`, built into its LDR and HDR pipelines under a
+    /// the engine's module with `source` (the project's `.wgsl`) in it
+    /// (`custom_module.zig`), built into its LDR and HDR pipelines under a
     /// validation error scope. A shader that does not compile answers
     /// `.failed` with the compiler's first message (in `message`), and
     /// nothing is kept. `instance` lets the scope's callback be waited for;
@@ -1751,8 +1752,7 @@ pub const ForwardPipeline = struct {
         instance: ?wgpu.WGPUInstance,
         message: []u8,
     ) error{OutOfMemory}!CustomBuild {
-        const prefix: []const u8 = if (skinned) custom_skin_prefix else custom_prefix;
-        const module_source = try std.mem.concat(allocator, u8, &.{ prefix, source, "\n", custom_suffix });
+        const module_source = try custom_module.compose(allocator, source, skinned);
         defer allocator.free(module_source);
         var scope = ShaderScope.push(self.device, instance);
         const shader = createShaderModule(self.device, "custom_material", module_source);
@@ -1956,33 +1956,6 @@ pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++
 const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
 /// The outline pass (docs/RENDERING.md → "Outlines").
 const outline_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/outline.wgsl");
-/// A custom material's module: the engine's part ahead of the project's
-/// file (`custom_prefix`/`custom_skin_prefix`), the entry points after it
-/// (`custom_suffix`) — docs/RENDERING.md → "Custom materials".
-const custom_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/custom_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
-const custom_skin_prefix = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ "\n";
-const custom_suffix = @embedFile("../shaders/custom_material.wgsl");
-
-/// How many lines of the engine's module come before the project's file in a
-/// custom material's module, so a compiler position maps back to the file.
-fn customPrefixLines(skinned: bool) usize {
-    const prefix: []const u8 = if (skinned) custom_skin_prefix else custom_prefix;
-    return std.mem.count(u8, prefix, "\n");
-}
-
-/// The line IN THE PROJECT'S FILE a compiler message points at, or null.
-/// naga writes positions as `wgsl:<line>:<column>` into the composed module.
-pub fn customErrorLine(message: []const u8, skinned: bool) ?usize {
-    const marker = "wgsl:";
-    const at = std.mem.indexOf(u8, message, marker) orelse return null;
-    var end = at + marker.len;
-    while (end < message.len and std.ascii.isDigit(message[end])) end += 1;
-    const module_line = std.fmt.parseInt(usize, message[at + marker.len .. end], 10) catch return null;
-    const prefix_lines = customPrefixLines(skinned);
-    if (module_line <= prefix_lines) return null;
-    return module_line - prefix_lines;
-}
-
 /// A validation error scope around a shader build: what `compute.ErrorScope`
 /// does, keeping the first message instead of printing it.
 const ShaderScope = struct {

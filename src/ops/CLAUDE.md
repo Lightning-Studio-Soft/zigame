@@ -60,5 +60,5 @@ run by `mcp/agent_recipes_tool_tests.zig`. A new tool that edits the scene or th
 makes no checkpoint of its own joins `CheckpointReminder.edits`;
  a new door that makes an entity for the person
 calls `art_style_ops.styleNew` (docs/RENDERING.md → "Art styles"); a new command gets its
-line in docs/COMMANDS.md.
+line in docs/COMMANDS.md, and it or a new flag its version in `cli/new_commands.zig`.
 

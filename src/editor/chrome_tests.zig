@@ -562,9 +562,6 @@ test "the compact toolbar at 1.75 aligns with the game and leaves a visible gutt
     var fixture = try HudFixture.open();
     defer fixture.deinit();
     try fixture.harness.drawPicture(&fixture.scene);
-    // The game texture is already rendered. Capture just the editor window:
-    // a nested HUD render owns another dvui window and another capture frame.
-    fixture.scene.live_preview_2d = false;
     var measured = try ui_dump.lintUi(allocator, &fixture.harness, &fixture.scene, .{ .pane = .preview, .scale = report_scale });
     defer measured.findings.deinit();
     defer measured.dump.deinit();
@@ -1471,7 +1468,8 @@ test "a glass panel blurs the step behind it, and the fallback does not" {
 /// backdrop capture on or off, read back as pixels.
 const DrawerArm = struct {
     column: []f32,
-    x: u32,
+    /// The drawer's own size, physical.
+    width: u32,
     height: u32,
 
     fn deinit(self: *DrawerArm) void {
@@ -1481,11 +1479,6 @@ const DrawerArm = struct {
 
 /// Draw the drawer over a REAL rendered scene and read one column of pixels
 /// out of the strip of bare glass along its left edge.
-///
-/// The panel's rect comes from the PICTURE rather than from the dump: the
-/// drawer is a `dvui.FloatingWidget` docked to the picture's right edge over
-/// its full height (which is what the geometry test above asserts), and a
-/// dump taken while a backdrop capture is open comes back empty.
 fn drawerArm(session: *Session, capture: bool, scale: f32) !DrawerArm {
     theme_dvui.setBackdropCapture(capture);
     var run = try ui_dump.Run.open(allocator, session, .drawer, scale, .rest);
@@ -1497,24 +1490,21 @@ fn drawerArm(session: *Session, capture: bool, scale: f32) !DrawerArm {
     // backdrop capture (which is empty by construction) to settle.
     try run.settle(ui_dump.Run.settle_frames * 2);
 
+    // The drawer alone (`Run.shot`).
     var shot = try run.shot(allocator);
     defer shot.deinit(allocator);
+    try std.testing.expect(shot.width < run.harness.width / 2);
 
-    const picture = run.scene.preview.content_rect orelse return error.NoPicture;
     // A column in the margin along the drawer's left edge: past the hairline,
     // inside every card's own inset, so what it reads is the SURFACE — the
     // tint over whatever the glass reveals. The scene behind runs from a dark
     // sky at the top to a bright ground plane at the bottom, so a blurred
     // backdrop is a long vertical ramp where an opaque one is a flat wash.
-    const panel_x = picture.x + picture.w - inspect_drawer.width * scale;
-    const inset = @round(8 * scale);
-    const x: u32 = @intFromFloat(panel_x + inset);
-    const from_y: u32 = @intFromFloat(picture.y + inset);
-    const height: u32 = @intFromFloat(picture.h - 2 * inset);
-    const column = try allocator.alloc(f32, height);
+    const inset: u32 = @intFromFloat(@round(8 * scale));
+    const column = try allocator.alloc(f32, shot.height - 2 * inset);
     errdefer allocator.free(column);
-    lumaColumn(column, shot, x, from_y);
-    return .{ .column = column, .x = x, .height = height };
+    lumaColumn(column, shot, inset, inset);
+    return .{ .column = column, .width = shot.width, .height = shot.height };
 }
 
 test "the inspect drawer blurs the picture it is docked over" {
@@ -1545,7 +1535,7 @@ test "the inspect drawer blurs the picture it is docked over" {
     defer flat.deinit();
 
     // Same panel in both arms, or the two columns are not comparable.
-    try std.testing.expectEqual(lit.x, flat.x);
+    try std.testing.expectEqual(lit.width, flat.width);
     try std.testing.expectEqual(lit.height, flat.height);
     try std.testing.expectEqual(lit.column.len, flat.column.len);
 

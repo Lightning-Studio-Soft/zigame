@@ -1,6 +1,7 @@
 //! **Whose behaviour the project has** (docs/PROJECT_FORMAT.md -> "Behaviour"):
-//! what `get_behaviour`, `set_behaviour` and `zigame behaviour` all call. The
-//! changes, and what `project.json` says of them, are `project/behaviour.zig`.
+//! what `get_behaviour`, `set_behaviour`, `zigame behaviour` and Settings all
+//! call. The changes, and what `project.json` says of them, are
+//! `project/behaviour.zig`.
 //!
 //! Turning one writes `project.json` and makes one `edit:` checkpoint, so Undo
 //! turns it back.
@@ -16,6 +17,11 @@ const Session = ops_mod.Session;
 
 /// What `set_behaviour` takes for every change at once.
 pub const every = "all";
+
+/// Why nothing is turned while the game plays, in every door's words.
+pub const while_playing = "the game is playing; stop it first (a run keeps the behaviour it started with)";
+
+const caption_start = "Behaviour: ";
 
 /// What every door shows.
 pub const Answer = struct {
@@ -58,37 +64,11 @@ pub fn answerJson(allocator: Allocator, answer: Answer) error{OutOfMemory}![]u8 
 /// `arena`.
 pub fn act(session: *Session, arena: Allocator, request: api.BehaviourRequest) api.Error!Answer {
     const name = request.turn orelse return listed(session, arena, "");
-    const one: ?[]const u8 = if (std.mem.eql(u8, name, every)) null else name;
-    if (one != null and behaviour.find(name) == null) {
-        log.err("set_behaviour: nothing is called \"{s}\" ({s})", .{ name, try names(arena) });
-        return error.InvalidField;
-    }
-    if (session.play_state != .stopped) {
-        log.err("set_behaviour: the game is playing; stop it first (a run keeps the behaviour it started with)", .{});
-        return error.PlayInProgress;
-    }
-
-    const said: behaviour.Said = .in(session.project.manifest());
-    var differs = false;
-    for (behaviour.rows()) |change| {
-        if (one == null or std.mem.eql(u8, name, change.name)) differs = differs or said.isOn(change) != request.on;
-    }
-    const way = if (request.on) "on" else "off";
-    if (!differs) return listed(session, arena, try std.fmt.allocPrint(arena, "{s} is {s} already", .{ if (one == null) "everything" else name, way }));
-
-    const block = try said.turned(arena, one, request.on);
-    const text = if (block) |value| try std.json.Stringify.valueAlloc(arena, value, .{}) else null;
-    session.project.setManifestKey(session.allocator, behaviour.key, text) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.InvalidManifest, error.InvalidManifestKey => error.InvalidField,
-        else => failed: {
-            log.err("set_behaviour: project.json: {s}", .{@errorName(err)});
-            break :failed error.IoFailed;
-        },
-    };
-
-    const turned = try std.fmt.allocPrint(arena, "{s} is {s}", .{ if (one == null) "every change" else name, way });
-    const caption = try std.fmt.allocPrint(arena, "Behaviour: {s}", .{turned});
+    const caption = try turn(session, arena, name, request.on) orelse return listed(session, arena, try std.fmt.allocPrint(arena, "{s} is {s} already", .{
+        if (std.mem.eql(u8, name, every)) "everything" else name,
+        if (request.on) "on" else "off",
+    }));
+    const turned = caption[caption_start.len..];
     if (session.ops().checkpoint(arena, .{ .summary = caption, .kind = .direct_edit })) |done| {
         var answer = try listed(session, arena, turned);
         if (done.commit.len != 0) answer.checkpoint = .{ .commit = done.commit, .files_changed = done.files_changed };
@@ -98,6 +78,41 @@ pub fn act(session: *Session, arena: Allocator, request: api.BehaviourRequest) a
         log.warn("set_behaviour: no checkpoint ({s}); project.json has it", .{@errorName(err)});
         return listed(session, arena, turned);
     }
+}
+
+/// **The change called `name` on or off**, or every one for `every`, in
+/// `project.json` and nowhere else: the checkpoint is the caller's to make,
+/// under the words this answers. Null when it was so already. For the editor,
+/// which saves an edit once the hands are off it.
+pub fn turn(session: *Session, arena: Allocator, name: []const u8, on: bool) api.Error!?[]const u8 {
+    const one: ?[]const u8 = if (std.mem.eql(u8, name, every)) null else name;
+    if (one != null and behaviour.find(name) == null) {
+        log.err("set_behaviour: nothing is called \"{s}\" ({s})", .{ name, try names(arena) });
+        return error.InvalidField;
+    }
+    if (session.play_state != .stopped) {
+        log.err("set_behaviour: " ++ while_playing, .{});
+        return error.PlayInProgress;
+    }
+
+    const said: behaviour.Said = .in(session.project.manifest());
+    var differs = false;
+    for (behaviour.rows()) |change| {
+        if (one == null or std.mem.eql(u8, name, change.name)) differs = differs or said.isOn(change) != on;
+    }
+    if (!differs) return null;
+
+    const block = try said.turned(arena, one, on);
+    const text = if (block) |value| try std.json.Stringify.valueAlloc(arena, value, .{}) else null;
+    session.project.setManifestKey(session.allocator, behaviour.key, text) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidManifest, error.InvalidManifestKey => error.InvalidField,
+        else => failed: {
+            log.err("set_behaviour: project.json: {s}", .{@errorName(err)});
+            break :failed error.IoFailed;
+        },
+    };
+    return try std.fmt.allocPrint(arena, caption_start ++ "{s} is {s}", .{ if (one == null) "every change" else name, if (on) "on" else "off" });
 }
 
 fn listed(session: *Session, arena: Allocator, what: []const u8) error{OutOfMemory}!Answer {

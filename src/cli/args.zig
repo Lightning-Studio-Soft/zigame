@@ -3017,6 +3017,7 @@ pub fn describeError(err: ParseError) []const u8 {
 test {
     _ = @import("args_tests.zig");
     _ = @import("old_commands.zig");
+    _ = @import("new_commands.zig");
     // `zigame add`, `packages` and `tool`: core tier, like the parser.
     _ = @import("package_commands.zig");
     _ = @import("engine_commands.zig");

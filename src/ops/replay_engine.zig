@@ -32,7 +32,11 @@ const files_mod = @import("../project/upgrade_files.zig");
 const runtimes = @import("../package/runtimes.zig");
 const engine_store = @import("../package/engine_store.zig");
 const engine_release = @import("../package/engine_release.zig");
+const engine_start = @import("../package/engine_store_start.zig");
 const compiler = @import("../native/compiler.zig");
+const replay_file = @import("../harness/replay.zig");
+const output_file = @import("../harness/output_file.zig");
+const player_settings = @import("../runtime/player_settings.zig");
 const scratch_dir = @import("../util/scratch_dir.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -48,6 +52,9 @@ pub const dir_name = "replays";
 const copy_kind = "replay";
 /// How long another version may take over one recording.
 const max_seconds = 600;
+/// The most of a recording that is read for its first line, which also holds
+/// what its players had changed for themselves.
+pub const first_line_bytes = 16 * 1024 + player_settings.max_bytes;
 
 /// **What playing a recording on another version needs of a Session**, copied
 /// from it.
@@ -129,12 +136,49 @@ pub fn choose(place: *const Place, arena: Allocator, made_by: []const u8, this_e
 /// The answer of `choose` when this version plays the recording wherever the
 /// other one is; null when that has to be looked for.
 pub fn playedHere(place: *const Place, made_by: []const u8, this_engine: bool) ?Choice {
-    if (!engine_release.validVersion(made_by) or std.mem.eql(u8, made_by, place.ours)) return .{};
+    if (another(made_by, place.ours).len == 0) return .{};
     if (comptime !possible) return .{ .made_by = made_by };
     if (this_engine) return .{ .made_by = made_by };
     if (!place.released) return .{ .made_by = made_by, .away = "a development build plays every recording itself" };
     if (compiler.hasSource(place.io, place.root)) return .{ .made_by = made_by, .away = "the project has native code, which was built for this version" };
     return null;
+}
+
+/// `made_by` when that is another zigame than `ours`, this one; "" when it is
+/// this one, or nobody.
+pub fn another(made_by: []const u8, ours: []const u8) []const u8 {
+    return if (!engine_release.validVersion(made_by) or std.mem.eql(u8, made_by, ours)) "" else made_by;
+}
+
+/// **The zigame that recorded the file at `absolute`**, when that is another
+/// one than `session`'s; else "", also when the file does not say. It reads the
+/// file, so not in every frame of a window. Lives in `arena`.
+pub fn recorderOf(session: *const Session, arena: Allocator, absolute: []const u8) Allocator.Error![]const u8 {
+    const buffer = try arena.alloc(u8, first_line_bytes);
+    const text = std.Io.Dir.cwd().readFile(session.io, absolute, buffer) catch return "";
+    return another(try replay_file.madeBy(arena, text), session.engine_versions_host.ours);
+}
+
+/// What `zigame capture <dir> --replay <path>` says of the recording, which
+/// this zigame draws whoever made it, with how to see it on the one that did;
+/// "" for one of its own. `dir` and `path` are as they were typed. Lives in
+/// `arena`.
+pub fn drawnHere(session: *Session, arena: Allocator, dir: []const u8, path: []const u8, this_engine: bool) Allocator.Error![]const u8 {
+    const absolute = output_file.resolvePath(arena, session.project.root, path) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else "";
+    const recorder = try recorderOf(session, arena, absolute);
+    if (recorder.len == 0) return "";
+    const place: Place = try .of(session, arena);
+    const choice = try choose(&place, arena, recorder, this_engine);
+    const next = if (choice.engine) |engine|
+        try std.fmt.allocPrint(arena, ": `zigame run {s} --replay {s} --watch` plays it on {s}{s}", .{
+            try engine_start.typed(arena, dir), try engine_start.typed(arena, path),
+            engine.version,                     try engine_versions_ops.inPlaceOf(arena, recorder, engine.version),
+        })
+    else if (choice.away.len > 0)
+        try std.fmt.allocPrint(arena, ": {s}", .{choice.away})
+    else
+        "";
+    return std.fmt.allocPrint(arena, "recorded on zigame {s} and drawn on {s}, where it can come out differently{s}", .{ recorder, place.ours, next });
 }
 
 /// What came of asking another version, in the arena that was given.

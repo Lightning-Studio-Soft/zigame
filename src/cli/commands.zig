@@ -189,6 +189,7 @@ var console_released: bool = false;
 fn handOver(init: std.process.Init, invocation: Invocation, dir: []const u8) !?u8 {
     const arena = init.arena.allocator();
     const store = engine_commands.personStore(init);
+    const argv = try init.minimal.args.toSlice(arena);
     var buffer: [512]u8 = undefined;
     var stderr = std.Io.File.stderr().writerStreaming(init.io, &buffer);
     defer stderr.interface.flush() catch {};
@@ -196,11 +197,11 @@ fn handOver(init: std.process.Init, invocation: Invocation, dir: []const u8) !?u
         .allocator = init.gpa,
         .arena = arena,
         .store = &store,
-        .argv = try init.minimal.args.toSlice(arena),
+        .argv = argv,
         .environ = init.environ_map,
         .this_engine = engine_handover.asksForThisEngine(invocation, init.environ_map),
         .hide_console = console_released,
-    }, dir, &stderr.interface);
+    }, dir, argv[@min(1, argv.len)..], &stderr.interface);
 }
 
 /// Another version takes over this start: for the updater that is an editor

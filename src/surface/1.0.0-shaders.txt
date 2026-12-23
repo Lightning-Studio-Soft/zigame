@@ -1,0 +1,243 @@
+shader ATMOSPHERE_LIGHT_SAMPLES	kind=const	type=u32
+shader ATMOSPHERE_MIE_EXTINCTION	kind=const	type=f32
+shader ATMOSPHERE_MIE_G	kind=const	type=f32
+shader ATMOSPHERE_NIGHT	kind=const	type=vec3<f32>
+shader ATMOSPHERE_VIEW_SAMPLES	kind=const	type=u32
+shader CASCADE_BIAS_TEXELS	kind=const	type=f32
+shader CASCADE_SLOPE_BIAS_TEXELS	kind=const	type=f32
+shader ClusterOffset	kind=struct
+shader ClusterOffset.count	type=u32
+shader ClusterOffset.offset	type=u32
+shader ENV_PI	kind=const	type=f32
+shader EnvUniforms	kind=struct
+shader EnvUniforms.atmosphere_camera	type=vec4<f32>
+shader EnvUniforms.atmosphere_scatter	type=vec4<f32>
+shader EnvUniforms.atmosphere_shape	type=vec4<f32>
+shader EnvUniforms.fog_color	type=vec4<f32>
+shader EnvUniforms.fog_params	type=vec4<f32>
+shader EnvUniforms.fog_params2	type=vec4<f32>
+shader EnvUniforms.inv_view_proj	type=mat4x4<f32>
+shader EnvUniforms.lighting	type=vec4<f32>
+shader EnvUniforms.rotation	type=vec4<f32>
+shader EnvUniforms.sh	type=array<vec4<f32>,9>
+shader EnvUniforms.sky_ground	type=vec4<f32>
+shader EnvUniforms.sky_horizon	type=vec4<f32>
+shader EnvUniforms.sky_zenith	type=vec4<f32>
+shader EnvUniforms.sun	type=vec4<f32>
+shader GpuLight	kind=struct
+shader GpuLight.color_intensity	type=vec4<f32>	required=true
+shader GpuLight.direction_kind	type=vec4<f32>	required=true
+shader GpuLight.params	type=vec4<f32>	required=true
+shader GpuLight.position_range	type=vec4<f32>	required=true
+shader LIT_HOLES	kind=override	type=bool
+shader LIT_OCCLUSION_MAP	kind=override	type=bool
+shader LIT_TOON	kind=override	type=bool
+shader LIT_UV1	kind=override	type=bool
+shader MAX_SHADOW_LIGHTS	kind=const	type=u32
+shader MAX_SPOT_SHADOWS	kind=const	type=u32
+shader Maps	kind=struct
+shader Maps.base	type=vec4<f32>
+shader Maps.dp_dx	type=vec3<f32>
+shader Maps.dp_dy	type=vec3<f32>
+shader Maps.duv_dx	type=vec2<f32>
+shader Maps.duv_dy	type=vec2<f32>
+shader Maps.emissive	type=vec3<f32>
+shader Maps.occlusion	type=f32
+shader Maps.surface	type=vec3<f32>
+shader Maps.tangent_normal	type=vec3<f32>
+shader PCSS_MAX_TEXELS	kind=const	type=f32
+shader PI	kind=const	type=f32
+shader POINT_DEPTH_BIAS	kind=const	type=f32
+shader POINT_SHADOW_NEAR	kind=const	type=f32
+shader SHADOW_TENT_PBR	kind=const	type=i32
+shader SHADOW_TENT_TOON	kind=const	type=i32
+shader SPOT_DEPTH_BIAS	kind=const	type=f32
+shader SPOT_NORMAL_OFFSET_TEXELS	kind=const	type=f32
+shader SPOT_SLOPE_BIAS_TEXELS	kind=const	type=f32
+shader SUN_DEPTH_BIAS	kind=const	type=f32
+shader SUN_NORMAL_OFFSET_TEXELS	kind=const	type=f32
+shader SUN_SLOPE_BIAS	kind=const	type=f32
+shader SceneUniforms	kind=struct
+shader SceneUniforms.ambient	type=f32
+shader SceneUniforms.camera_pos	type=vec3<f32>
+shader SceneUniforms.cluster_log_ratio	type=f32
+shader SceneUniforms.cluster_x	type=u32
+shader SceneUniforms.cluster_y	type=u32
+shader SceneUniforms.cluster_z	type=u32
+shader SceneUniforms.cluster_z_far	type=f32
+shader SceneUniforms.cluster_z_near	type=f32
+shader SceneUniforms.light_count	type=u32
+shader SceneUniforms.orthographic	type=u32
+shader SceneUniforms.screen_height	type=f32
+shader SceneUniforms.screen_width	type=f32
+shader SceneUniforms.shadow_map_size	type=f32
+shader SceneUniforms.time	type=f32
+shader SceneUniforms.view_proj	type=mat4x4<f32>
+shader Shaded	kind=struct
+shader Shaded.alpha	type=f32
+shader Shaded.color	type=vec3<f32>
+shader Shaded.fog	type=f32
+shader Shaded.unlit	type=bool
+shader ShadowData	kind=struct
+shader ShadowData.camera_forward	type=vec4<f32>
+shader ShadowData.cascade_blend	type=f32
+shader ShadowData.cascade_count	type=u32
+shader ShadowData.cascade_params	type=array<vec4<f32>,4>
+shader ShadowData.cascade_splits	type=vec4<f32>
+shader ShadowData.cascade_view_proj	type=array<mat4x4<f32>,4>
+shader ShadowData.light_indices	type=array<vec4<u32>,2>
+shader ShadowData.local_shadow_count	type=u32
+shader ShadowData.spot_count	type=u32
+shader ShadowData.spot_indices	type=array<vec4<u32>,2>
+shader ShadowData.spot_params	type=array<vec4<f32>,8>
+shader ShadowData.spot_view_proj	type=array<mat4x4<f32>,8>
+shader ShadowData.sun_depth_range	type=f32
+shader ShadowData.sun_enabled	type=u32
+shader ShadowData.sun_penumbra	type=f32
+shader ShadowData.sun_texel_world	type=f32
+shader ShadowData.sun_view_proj	type=mat4x4<f32>
+shader StyleParams	kind=struct
+shader StyleParams.face_forward	type=vec4<f32>
+shader StyleParams.face_side	type=vec4<f32>
+shader StyleParams.kind	type=vec4<f32>
+shader StyleParams.rim	type=vec4<f32>
+shader StyleParams.shadow_tint	type=vec4<f32>
+shader StyleParams.softness	type=vec4<f32>
+shader StyleParams.specular	type=vec4<f32>
+shader StyleParams.thresholds	type=vec4<f32>
+shader Surface	kind=struct
+shader Surface.alpha	type=f32
+shader Surface.base_color	type=vec3<f32>
+shader Surface.base_factor	type=vec3<f32>
+shader Surface.clip_position	type=vec4<f32>
+shader Surface.color	type=vec4<f32>
+shader Surface.emissive	type=vec3<f32>
+shader Surface.emissive_factor	type=vec3<f32>
+shader Surface.metallic	type=f32
+shader Surface.normal	type=vec3<f32>
+shader Surface.occlusion	type=f32
+shader Surface.receive_shadows	type=f32
+shader Surface.roughness	type=f32
+shader Surface.screen_uv	type=vec2<f32>
+shader Surface.time	type=f32
+shader Surface.uv	type=vec2<f32>
+shader Surface.view_dir	type=vec3<f32>
+shader Surface.world_position	type=vec3<f32>
+shader TOON_DOT_FROM	kind=const	type=f32
+shader TOON_GLOSS_FULL	kind=const	type=f32
+shader TOON_GLOSS_GONE	kind=const	type=f32
+shader TOON_SHADOW_EDGE	kind=const	type=f32
+shader TOON_SHADOW_EDGE_PIXELS	kind=const	type=f32
+shader TOON_SHADOW_LEAK	kind=const	type=f32
+shader TentAxis	kind=struct
+shader TentAxis.taps	type=vec3<f32>
+shader TentAxis.weights	type=vec3<f32>
+shader UV1_EMISSIVE	kind=const	type=u32
+shader UV1_NORMAL	kind=const	type=u32
+shader UV1_OCCLUSION	kind=const	type=u32
+shader UV1_SURFACE	kind=const	type=u32
+shader VertexOut	kind=struct
+shader VertexOut.alpha_cutoff	type=f32
+shader VertexOut.clip_position	type=vec4<f32>
+shader VertexOut.color	type=vec4<f32>
+shader VertexOut.emissive	type=vec4<f32>
+shader VertexOut.fade	type=f32
+shader VertexOut.material	type=vec4<f32>
+shader VertexOut.pbr	type=vec4<f32>
+shader VertexOut.receive_shadows	type=f32
+shader VertexOut.style	type=f32
+shader VertexOut.unlit	type=f32
+shader VertexOut.uv	type=vec4<f32>
+shader VertexOut.world_normal	type=vec3<f32>
+shader VertexOut.world_position	type=vec3<f32>
+shader aces_filmic	kind=fn	parameters=(vec3<f32>)	result=vec3<f32>
+shader ambient_image_based	kind=fn	parameters=(vec3<f32>, vec3<f32>, vec3<f32>, f32, f32, vec3<f32>)	result=vec3<f32>
+shader ambient_light	kind=fn	parameters=(Surface)	result=vec3<f32>
+shader atmosphere_intersect	kind=fn	parameters=(vec3<f32>, vec3<f32>, f32)	result=vec3<f32>
+shader atmosphere_light_depth	kind=fn	parameters=(vec3<f32>)	result=vec3<f32>
+shader atmosphere_radiance	kind=fn	parameters=(vec3<f32>)	result=vec3<f32>
+shader atmosphere_sky	kind=fn	parameters=(vec3<f32>)	result=vec3<f32>
+shader attenuation	kind=fn	parameters=(f32, f32)	result=f32
+shader base_color_texture	kind=var	type=texture_2d<f32>
+shader bend_normal	kind=fn	parameters=(vec3<f32>, vec3<f32>, vec3<f32>, vec2<f32>, vec2<f32>, vec3<f32>)	result=vec3<f32>
+shader calculate_light_pbr	kind=fn	parameters=(GpuLight, vec3<f32>, vec3<f32>, vec3<f32>, vec3<f32>, f32, f32, vec3<f32>)	result=vec3<f32>
+shader cluster_light_indices	kind=var	type=array<u32>
+shader cluster_offsets	kind=var	type=array<ClusterOffset>
+shader direct_light	kind=fn	parameters=(Surface)	result=vec3<f32>
+shader distribution_ggx	kind=fn	parameters=(f32, f32)	result=f32
+shader emissive_texture	kind=var	type=texture_2d<f32>
+shader env	kind=var	type=EnvUniforms
+shader env_active	kind=fn	parameters=()	result=bool
+shader env_background	kind=var	type=texture_2d<f32>
+shader env_brdf	kind=fn	parameters=(f32, f32)	result=vec2<f32>
+shader env_brdf_lut	kind=var	type=texture_2d<f32>
+shader env_panorama_direction	kind=fn	parameters=(vec3<f32>)	result=vec3<f32>
+shader env_sampler	kind=var	type=sampler
+shader env_specular	kind=var	type=texture_2d<f32>
+shader env_specular_sample	kind=fn	parameters=(vec3<f32>, f32)	result=vec3<f32>
+shader equirect_uv	kind=fn	parameters=(vec3<f32>)	result=vec2<f32>
+shader face_light	kind=fn	parameters=(u32, vec3<f32>, vec2<f32>)	result=f32
+shader face_shadow_texture	kind=var	type=texture_2d<f32>
+shader faded_out	kind=fn	parameters=(f32, vec2<f32>)	result=bool
+shader flags_fade	kind=fn	parameters=(f32)	result=f32
+shader flags_receive_shadows	kind=fn	parameters=(f32)	result=f32
+shader flags_second_uv	kind=fn	parameters=(f32)	result=f32
+shader fog_factor	kind=fn	parameters=(vec3<f32>)	result=f32
+shader fresnel_schlick	kind=fn	parameters=(f32, vec3<f32>)	result=vec3<f32>
+shader fresnel_schlick_roughness	kind=fn	parameters=(f32, vec3<f32>, f32)	result=vec3<f32>
+shader geometry_schlick_ggx	kind=fn	parameters=(f32, f32)	result=f32
+shader geometry_smith	kind=fn	parameters=(f32, f32, f32)	result=f32
+shader get_cluster_index	kind=fn	parameters=(vec4<f32>)	result=u32
+shader get_shadow_index_for_light	kind=fn	parameters=(u32)	result=i32
+shader get_spot_shadow_index	kind=fn	parameters=(u32)	result=i32
+shader light_direction	kind=fn	parameters=(GpuLight, vec3<f32>)	result=vec3<f32>
+shader light_radiance	kind=fn	parameters=(GpuLight, vec3<f32>)	result=vec3<f32>
+shader light_shadow	kind=fn	parameters=(GpuLight, u32, vec3<f32>, vec3<f32>, bool)	result=f32
+shader light_shadow_tent	kind=fn	parameters=(GpuLight, u32, vec3<f32>, vec3<f32>, bool, i32)	result=f32
+shader light_shadow_texel	kind=fn	parameters=(GpuLight, u32, vec3<f32>)	result=f32
+shader lights	kind=var	type=array<GpuLight>
+shader map_uv	kind=fn	parameters=(VertexOut, u32)	result=vec2<f32>
+shader mapped_normal	kind=fn	parameters=(VertexOut, vec3<f32>, Maps)	result=vec3<f32>
+shader material_sampler	kind=var	type=sampler
+shader metallic_roughness_texture	kind=var	type=texture_2d<f32>
+shader normal_map_texture	kind=var	type=texture_2d<f32>
+shader occluder_dither_threshold	kind=fn	parameters=(vec2<f32>)	result=f32
+shader occlusion_texture	kind=var	type=texture_2d<f32>
+shader owned_map	kind=fn	parameters=(array<vec4<u32>,2>, u32, u32)	result=i32
+shader pbr_lighting	kind=fn	parameters=(Surface)	result=vec3<f32>
+shader pcss_filter_taps	kind=fn	parameters=()	result=u32
+shader point_shadow_maps	kind=var	type=texture_depth_cube_array
+shader ramp_texture	kind=var	type=texture_2d<f32>
+shader read_maps	kind=fn	parameters=(VertexOut)	result=Maps
+shader reinhard_tonemap	kind=fn	parameters=(vec3<f32>)	result=vec3<f32>
+shader sample_cascade	kind=fn	parameters=(u32, vec3<f32>, vec3<f32>, f32, i32, bool)	result=f32
+shader sample_point_shadow	kind=fn	parameters=(vec3<f32>, vec3<f32>, f32, i32)	result=f32
+shader sample_spot_shadow	kind=fn	parameters=(vec3<f32>, vec3<f32>, f32, vec3<f32>, i32, i32)	result=f32
+shader sample_sun_shadow	kind=fn	parameters=(vec3<f32>, vec3<f32>, f32)	result=f32
+shader sample_sun_shadow_tent	kind=fn	parameters=(vec3<f32>, vec3<f32>, f32, i32)	result=f32
+shader scene	kind=var	type=SceneUniforms
+shader sh_irradiance	kind=fn	parameters=(vec3<f32>)	result=vec3<f32>
+shader shade	kind=fn	parameters=(VertexOut)	result=Shaded
+shader shade_maps	kind=fn	parameters=(VertexOut, Maps)	result=Shaded
+shader shade_toon	kind=fn	parameters=(VertexOut, u32, ClusterOffset, vec3<f32>, f32, vec3<f32>, vec3<f32>, vec3<f32>, f32, f32, vec3<f32>, bool, f32, vec3<f32>, vec3<f32>)	result=Shaded
+shader shadow_data	kind=var	type=ShadowData
+shader shadow_noise	kind=fn	parameters=(vec3<f32>)	result=f32
+shader shadow_sampler	kind=var	type=sampler_comparison
+shader shadow_texels_per_pixel	kind=fn	parameters=(vec3<f32>, vec3<f32>, vec3<f32>, f32)	result=f32
+shader sky_gradient	kind=fn	parameters=(f32)	result=vec3<f32>
+shader sky_radiance	kind=fn	parameters=(vec3<f32>)	result=vec3<f32>
+shader spot_lit	kind=fn	parameters=(vec2<f32>, i32, f32)	result=f32
+shader spot_pcss	kind=fn	parameters=(i32, vec2<f32>, f32, f32, vec4<f32>, f32)	result=f32
+shader spot_shadow_maps	kind=var	type=texture_depth_2d_array
+shader styles	kind=var	type=array<StyleParams>
+shader sun_lit	kind=fn	parameters=(vec2<f32>, i32, f32)	result=f32
+shader sun_pcss	kind=fn	parameters=(i32, vec2<f32>, f32, vec4<f32>, f32)	result=f32
+shader sun_shadow_map	kind=var	type=texture_depth_2d_array
+shader sun_tent	kind=fn	parameters=(vec2<f32>, i32, f32, i32)	result=f32
+shader tent_axis	kind=fn	parameters=(f32, f32, i32)	result=TentAxis
+shader texel_normal	kind=fn	parameters=(vec3<f32>)	result=vec3<f32>
+shader toon_level	kind=fn	parameters=(u32, f32)	result=f32
+shader toon_shadow	kind=fn	parameters=(u32, f32, f32)	result=f32
+shader vogel_disk	kind=fn	parameters=(u32, u32, f32)	result=vec2<f32>
+shader zg_occluder_fade	kind=fn	parameters=(VertexOut)	result=nothing
+shader zg_surface	kind=fn	parameters=(VertexOut)	result=Surface

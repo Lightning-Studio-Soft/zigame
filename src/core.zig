@@ -500,6 +500,9 @@ test {
     _ = @import("assets/gltf_lights.zig");
     _ = @import("assets/converted_import.zig");
     _ = @import("project/shader_check.zig");
+    // The module such a shader is compiled in: text, and only the renderer (not in this tier) compiles it.
+    _ = @import("gpu/custom_module.zig");
+    _ = @import("gpu/wgsl.zig");
     // The engine's own shaders: a line one graphics driver is known to lose.
     _ = @import("gpu/shader_write_scan_tests.zig");
     _ = @import("ops/environment_ops.zig");

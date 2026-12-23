@@ -24,7 +24,7 @@ const UsageLine = args.UsageLine;
 
 const program = "zigame ";
 /// `input haptics on`: the longest command there is.
-const max_words = 3;
+pub const max_words = 3;
 
 /// Whether any command or flag had another name.
 pub fn any() bool {
@@ -95,7 +95,7 @@ fn commandOf(word: []const u8) []const u8 {
 /// Where the words of `now` go in `found`, when `found` says `was` there: the
 /// first is the command, and the others come after what `syntax` has before
 /// them (`<dir>` is one word, `[dir]` none or one).
-fn placesOf(syntax: []const u8, now: []const []const u8, was: []const []const u8, found: []const []const u8) ?[max_words]usize {
+pub fn placesOf(syntax: []const u8, now: []const []const u8, was: []const []const u8, found: []const []const u8) ?[max_words]usize {
     if (now.len != was.len or !std.mem.eql(u8, found[0], was[0])) return null;
     var places: [max_words]usize = @splat(0);
     var tokens = std.mem.tokenizeScalar(u8, syntax[program.len..], ' ');
@@ -149,7 +149,8 @@ fn has(token: []const u8, word: []const u8) bool {
     return false;
 }
 
-fn split(buffer: *[max_words][]const u8, words: []const u8) []const []const u8 {
+/// The words of a command, in `buffer`.
+pub fn split(buffer: *[max_words][]const u8, words: []const u8) []const []const u8 {
     var parts = std.mem.tokenizeScalar(u8, words, ' ');
     var count: usize = 0;
     while (parts.next()) |part| : (count += 1) {

@@ -41,10 +41,12 @@ pub const StandIn = struct {
 pub const stand_ins = [_]StandIn{
     // 1.0.0's Linux program was built for the CPU of the machine that built
     // it: it stops at once on one without AVX-512, and holds instructions of
-    // each of these.
+    // each of these. With all but the last two it starts, and stops later: on
+    // an Intel CPU, which has no `sse4a`, with the first picture, and on an
+    // AMD one before Zen 5, which has no `avx_vnni`, with the first download.
     .{ .version = "1.0.0", .target = .linux_x86_64, .by = "1.0.1", .needs = &.{
         "avx512f",      "avx512bw",    "avx512dq",         "avx512vl", "avx512ifma", "avx512vbmi",
-        "avx512_vbmi2", "avx512_vnni", "avx512_vpopcntdq", "gfni",
+        "avx512_vbmi2", "avx512_vnni", "avx512_vpopcntdq", "gfni",     "sse4a",      "avx_vnni",
     } },
     // Its Mac program was built on an M5, and holds instructions that no Mac
     // before that one has: there it stops at once.

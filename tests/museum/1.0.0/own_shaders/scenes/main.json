@@ -1,0 +1,806 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 2,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 5.5, 13],
+          "rotation": [-0.16585223, 0, 0, 0.9861506],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "mode": "perspective",
+          "fov": 48,
+          "ortho_size": 10,
+          "near": 0.1,
+          "far": 1000,
+          "priority": 0,
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Sun",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 10, 0],
+          "rotation": [-0.30593404, 0.3233864, 0.11135088, 0.88849694],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "directional",
+          "color": [1, 0.93, 0.82, 1],
+          "intensity": 1.7,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 3,
+          "shadow_distance": 60,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Sky",
+      "parent": null,
+      "components": {
+        "Environment": {
+          "sky": "gradient",
+          "sky_color": [0.3, 0.45, 0.7, 1],
+          "zenith_color": [0.09, 0.2, 0.42, 1],
+          "horizon_color": [0.5, 0.52, 0.52, 1],
+          "ground_color": [0.16, 0.13, 0.1, 1],
+          "hdri": "",
+          "hdri_rotation": 0,
+          "sky_intensity": 1,
+          "ambient_intensity": 1,
+          "reflection_intensity": 1,
+          "fog": "exponential",
+          "fog_color": [0.5, 0.52, 0.52, 1],
+          "fog_start": 10,
+          "fog_end": 80,
+          "fog_density": 0.01,
+          "fog_height": 0,
+          "fog_height_falloff": 0,
+          "shadow_quality": "high",
+          "time_of_day": 12,
+          "day_length": 0,
+          "sun_tilt": 25,
+          "sun_intensity": 20,
+          "atmosphere_height": 0,
+          "atmosphere_density": 1
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Lamp",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4.5, 2.6, 2.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "point",
+          "color": [1, 0.6, 0.3, 1],
+          "intensity": 9,
+          "range": 9,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Beacon",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [5, 6, 3],
+          "rotation": [-0.43654624, 0.20534398, 0.103054576, 0.8698511],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "spot",
+          "color": [0.5, 0.75, 1, 1],
+          "intensity": 26,
+          "range": 16,
+          "inner_cone": 16,
+          "outer_cone": 26,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Sand",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, -0.25, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [26, 0.5, 26]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [13, 0.25, 13],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Material": {
+          "base_color": [0.72, 0.6, 0.42, 1],
+          "metallic": 0,
+          "roughness": 0.9,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 0.5,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [12, 12],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "assets/textures/rock.png",
+          "metallic_roughness_texture": "",
+          "normal_texture": "assets/textures/rock_normal.png",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "assets/shaders/coast.wgsl",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Rock",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5.5, 0.6, -2],
+          "rotation": [0.09625767, 0.21086727, 0.032062855, 0.9722354],
+          "scale": [2.6, 1.8, 2.2]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "assets/materials/rock.json",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "sphere",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 1.1,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "Stack",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [4.6, 1.2, -3.2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.5, 2.4, 1.5]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "assets/materials/rock.json",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.75, 1.2, 0.75],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "Crate 1",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1.6, 1.4, -1],
+          "rotation": [0, 0.104528464, 0, 0.9945219],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Material": {
+          "base_color": [0.4, 0.2, 0.09, 1],
+          "metallic": 0,
+          "roughness": 0.6,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "assets/shaders/coast.wgsl",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Crate 2",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1.9, 3.1, -0.8],
+          "rotation": [0.12881008, 0.25151062, 0.010306951, 0.9591893],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Material": {
+          "base_color": [0.46, 0.26, 0.1, 1],
+          "metallic": 0,
+          "roughness": 0.6,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "assets/shaders/coast.wgsl",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "Crate 3",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1.5, 5.2, -1.2],
+          "rotation": [0.2170772, -0.028765596, 0.2698716, 0.937667],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Material": {
+          "base_color": [0.34, 0.16, 0.07, 1],
+          "metallic": 0,
+          "roughness": 0.6,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "assets/shaders/coast.wgsl",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "Float",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2.2, 4, 1.4],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.6,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "sphere",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.4,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Material": {
+          "base_color": [0.8, 0.2, 0.06, 1],
+          "metallic": 0,
+          "roughness": 0.25,
+          "emissive": [0.12, 0.02, 0.01, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "assets/shaders/coast.wgsl",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Life Ring",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2.4, 2.1, -3],
+          "rotation": [0.57357645, 0, 0, 0.81915206],
+          "scale": [1.3, 1.3, 1.3]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.85, 0.82, 0.76, 1],
+          "metallic": 0.1,
+          "roughness": 0.35,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "assets/shaders/coast.wgsl",
+          "keep_base": false
+        },
+        "Mover": {
+          "mode": "rotate",
+          "enabled": true,
+          "speed": 2,
+          "wait": 0,
+          "loop": "loop",
+          "axis": [0, 0, 1],
+          "amplitude": 1,
+          "period": 2,
+          "degrees_per_second": 70,
+          "target": null,
+          "turn_speed": 180,
+          "points": [],
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "Flag",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [2.8, 0, 2.6],
+          "rotation": [0, -0.17364818, 0, 0.98480785],
+          "scale": [2, 2, 2]
+        },
+        "MeshRenderer": {
+          "mesh": "assets/models/skinned-animated.gltf",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.62, 0.06, 0.08, 1],
+          "metallic": 0,
+          "roughness": 0.7,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": true,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "assets/shaders/coast.wgsl",
+          "keep_base": false
+        },
+        "Animator": {
+          "clip": "Spin",
+          "speed": 0.5,
+          "playing": true,
+          "loop": true,
+          "time": 0,
+          "fade": 0,
+          "root_motion": false,
+          "step_fps": 0
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Walker",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0.95, 3.6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.7, 1.7, 0.7]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "CharacterBody": {
+          "radius": 0.35,
+          "height": 1.7,
+          "max_slope_deg": 45,
+          "step_height": 0.3,
+          "gravity_scale": 1,
+          "mass": 70,
+          "lock_2d": false,
+          "collide_characters": true,
+          "layer": ""
+        },
+        "Material": {
+          "base_color": [0.08, 0.24, 0.44, 1],
+          "metallic": 0,
+          "roughness": 0.45,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "assets/shaders/coast.wgsl",
+          "keep_base": false
+        },
+        "PlayerController": {
+          "preset": "third_person",
+          "speed": 4,
+          "acceleration": 40,
+          "air_control": 0.6,
+          "jump_height": 1.4,
+          "coyote_time": 0.12,
+          "jump_buffer": 0.12,
+          "variable_jump": true,
+          "jump_cut": 0.4,
+          "rotate_to_move": false,
+          "turn_speed": 720,
+          "look_sensitivity": 180,
+          "pitch_min": -80,
+          "pitch_max": 80,
+          "enabled": true,
+          "horizontal_action": "Horizontal",
+          "vertical_action": "Vertical",
+          "jump_action": "jump",
+          "look_x_action": "LookX",
+          "look_y_action": "LookY",
+          "reactions": []
+        }
+      }
+    }
+  ]
+}

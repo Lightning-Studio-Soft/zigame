@@ -254,6 +254,9 @@ else with the same input. So the version its header names plays it (`src/ops/rep
 - The other version's program ends with zigame, also when that crashes or is killed
   (`util/tied_child.zig`).
 - `--watch` shows it in that version's own window, on a copy too.
+- **Watch** in the editor and a video or pictures of it (`zigame capture --replay`) play it on this
+  version, whoever recorded it. The recording's card, the line over the picture and the command each say
+  so when that was another one, and the command says how to see it on that one.
 - A copy that stays because the program was stopped (Ctrl+C) is deleted by a later recording, once it is
   a day old.
 
@@ -1876,7 +1879,8 @@ run's fixed clock with one `Session.advance` a frame, so two runs on one machine
 picture. A test that draws a `ui_dump.Scene` sets `scene.live_preview = true` and settles past
 the preview's 0.12 s resize debounce (`Run.settle_frames` is enough) before reading pixels; a
 `ui_dump.Run` takes `.live_preview = true` in its options; a screenshot from the terminal is
-`zigame ui shots <project> --pane shell --scale 1 --live --out <dir>`. `ui_shots_tests.zig`
+`zigame ui shots <project> --pane shell --scale 1 --live --out <dir>`. A dump or a lint of such a
+frame is the editor's: the game's own HUD, a dvui window of its own, is not in it. `ui_shots_tests.zig`
 checks both halves (the sandbox's sky and ground in the picture's rect with it, the dark
 placeholder without) and writes them to `.zig-cache/ui-review/preview-live@1.00.png` and
 `preview-placeholder@1.00.png`. `tests/ui/drawer_live@1.75.png` is the one recorded fixture
@@ -2749,6 +2753,14 @@ surface is kept without such a game, or a game that lost a field, fails.
 direction is held, by the keyboard and by a controller. The tick a menu closes in is where the
 player's input is read in more than one place.
 
+**One draws everything with its own shaders:** `1.0.0/own_shaders/` has a coast whose materials
+share one shader, and a card of seventy tiles in three (`scenes/card.json`), each tile drawn by
+functions of 1.0.0's shaders. The coast's and one of the card's have helpers called `air_density`,
+`sky_view`, `probe_light` and `lit_vertex`, as a later zigame may call its own (docs/RENDERING.md →
+"Custom materials"). `old_games.sh` compares both pictures, and
+`gpu/custom_material_render_tests.zig` compiles every shader of every game here for both kinds of
+mesh, skinned and not.
+
 **A game that stops matching is a break, not a digest to re-pin.** Keep the old behaviour for
 what an old project can contain. A field added to an existing component is the usual cause:
 mark it `.since` ("The state digest").
@@ -2915,6 +2927,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `old_calls` | `project/old_calls.zig` — old commands in a shell script or a workflow, whose lines go through the CLI's own parser, and old tools in `.claude/settings.json` | a script is never changed; rewritten, the settings are still JSON and name no old tool |
 | `format_steps` | `project/formats.zig` — a file of an earlier format, with made-up steps (docs/PROJECT_FORMAT.md → "Every file's number") | what an upgrade writes says what a reader makes of the old file, has no step left to take, and is the same by way of the version between |
 | `json_rewrite` | `util/json_rewrite.zig` — a JSON file written again after a change to what it says | unchanged it is the same bytes; changed it is JSON that says exactly that |
+| `shader` | `project/shader_check.zig` and `gpu/custom_module.zig` — a custom material's shader and the module it is compiled in (docs/RENDERING.md → "Custom materials"), with a small made-up engine | nothing of the module but a name is changed and no line moves; it declares no name twice that the file declares once; a breach is said on a line the file has |
 
 The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzzed here;
 `node tools/web/page-tests.mjs` covers it.
