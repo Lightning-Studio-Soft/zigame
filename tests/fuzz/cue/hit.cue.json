@@ -1,0 +1,11 @@
+{
+  "effect": "prefabs/sparks.json",
+  "life": 1.5,
+  "follow": true,
+  "sound": "assets/hit.wav",
+  "volume": 0.8,
+  "pitch": 1.1,
+  "pitch_spread": 0.1,
+  "bus": "sfx",
+  "range": 30
+}

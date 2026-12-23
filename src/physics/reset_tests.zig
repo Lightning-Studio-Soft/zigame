@@ -45,7 +45,7 @@ const level_map = "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,"
     "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1\n";
 
 /// The entities a run drives or removes.
-const Actors = struct {
+pub const Actors = struct {
     /// Three characters and the way each walks: two from the left and one
     /// from the right, all into the same crate.
     walkers: [3]Entity,
@@ -74,7 +74,7 @@ fn setText(buffer: []u8, length: *u8, text: []const u8) void {
 
 /// The scene, built the same way into any empty world, so two worlds built by
 /// it hold the same ids.
-fn buildScene(world: *World) !Actors {
+pub fn buildScene(world: *World) !Actors {
     // The floor: a tile map, one compound body in 3D, one body of merged runs
     // in 2D. Sixty metres wide, sixty deep (the car drives along -Z in 3D).
     const level = try world.createNamedEntity("Level");
@@ -212,11 +212,11 @@ fn firstDifference(expected: []const u64, got: []const u64) ?usize {
 }
 
 /// A project directory holding the level's map.
-const LevelProject = struct {
+pub const LevelProject = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
 
-    fn init() !LevelProject {
+    pub fn init() !LevelProject {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         const io = blocking_io.io();
@@ -227,7 +227,7 @@ const LevelProject = struct {
         return .{ .tmp = tmp, .root = try allocator.dupe(u8, buffer[0..length]) };
     }
 
-    fn deinit(self: *LevelProject) void {
+    pub fn deinit(self: *LevelProject) void {
         allocator.free(self.root);
         self.tmp.cleanup();
     }

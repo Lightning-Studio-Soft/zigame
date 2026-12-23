@@ -85,6 +85,15 @@ test "a material file and a Lua script are users too" {
     try std.testing.expectEqual(@as(u32, 1), index.get("assets/sounds/coin.wav"));
 }
 
+test "a sound only a cue plays is in use" {
+    var host = try Sandbox.init();
+    defer host.deinit();
+    try host.project.writeFile("cues/hit.cue.json", "{ \"sound\": \"assets/sounds/hit.wav\", \"effect\": \"prefabs/sparks.json\" }");
+    var index = try usage.ReferenceIndex.build(allocator, &host.project);
+    defer index.deinit();
+    try std.testing.expectEqual(@as(u32, 1), index.get("assets/sounds/hit.wav"));
+}
+
 test "a screen, a theme, a state graph, a moveset, the game's own tables and native code are users too" {
     var host = try Sandbox.init();
     defer host.deinit();

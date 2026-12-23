@@ -500,10 +500,12 @@ pub fn getDebugDraw(ctx: Context, out: *Stringify) CallError!void {
     try writeDebugDraw(ctx, out, current, view);
 }
 
+/// All on one line: every layer says what it draws, and with a line for each
+/// key the answer passes what a lean one may take (`answer_budget.ceiling`).
 fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw, view: api.DebugView) CallError!void {
     const toggles = @import("../debug_draw/toggles.zig");
     var text: std.Io.Writer.Allocating = .init(ctx.arena);
-    var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
+    var json: Stringify = .{ .writer = &text.writer };
     try json.beginObject();
     try json.objectField("on");
     try json.beginArray();

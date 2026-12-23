@@ -8,19 +8,27 @@ const sim_network = @import("sim_network.zig");
 const state_sync = @import("state_sync.zig");
 const bot_mod = @import("bot.zig");
 const sync_project = @import("state_sync_test_project.zig");
+const test_match = @import("test_match.zig");
 const ops_mod = @import("../ops/ops.zig");
+const project_mod = @import("../project/project.zig");
 const components = @import("../components/mod.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const Live = live_mod.Live;
 const Session = ops_mod.Session;
+const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/sparse_set.zig").Entity;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const allocator = std.testing.allocator;
 
 /// The state-sync test project with a fourth player body (slot 4).
 fn fourPlayers() !sync_project.Created {
-    var project = try sync_project.create();
+    return fourPlayersWith(&.{});
+}
+
+fn fourPlayersWith(files: []const [2][]const u8) !sync_project.Created {
+    var project = try sync_project.createWith(.{ .files = files });
     errdefer project.deinit();
     const session = try Session.open(allocator, std.testing.io, project.root);
     defer session.deinit();
@@ -75,13 +83,19 @@ const Streams = struct {
 
 fn run(network: *sim_network.SimNetwork, host: *Session, clients: []const ?*Session, streams: *Streams, count: usize) void {
     for (0..count) |_| {
-        _ = host.advance(1.0 / 60.0);
+        playFrame(host);
         for (clients) |maybe| {
-            if (maybe) |client| _ = client.advance(1.0 / 60.0);
+            if (maybe) |client| playFrame(client);
         }
         network.advanceMicros(16_667);
         streams.check(host, clients);
     }
+}
+
+/// One frame of the program a game runs in, which plays on in another scene.
+fn playFrame(session: *Session) void {
+    _ = session.advance(1.0 / 60.0);
+    if (session.play_state != .playing) session.resumeGameAfterLoad();
 }
 
 test "server_sim: a server with no player of its own takes four at 150 ms and 5 % loss; one leaves, a late one takes the freed slot, and every snapshot read is the one sent" {
@@ -187,6 +201,343 @@ test "server_slots: a slot's copy is what the scene gives it, cleared and filled
     const three = session.findEntityByName("Three").?;
     try expectEqual(@as(u8, 3), session.world.getComponent(three, components.PlayerSlot).?.slot);
     try expect(session.world.getComponent(three, components.Replicated) != null);
+}
+
+/// "Worker 1 Chest on Worker 1 Pelvis", a line for each joint of a worker's.
+fn jointsOf(arena: std.mem.Allocator, session: *Session) ![]const u8 {
+    const world = &session.world;
+    var lines: std.ArrayList([]const u8) = .empty;
+    for (world.entitiesWith(components.Joint)) |entity| {
+        const name = world.getName(entity) orelse continue;
+        if (!std.mem.startsWith(u8, name, "Worker ")) continue;
+        const target = world.getComponent(entity, components.Joint).?.target;
+        const other = if (world.isAlive(target)) world.getName(target) orelse "-" else "nothing";
+        try lines.append(arena, try std.fmt.allocPrint(arena, "{s} on {s}", .{ name, other }));
+    }
+    std.mem.sort([]const u8, lines.items, {}, earlier);
+    return std.mem.join(arena, "\n", lines.items);
+}
+
+fn earlier(_: void, one: []const u8, other: []const u8) bool {
+    return std.mem.lessThan(u8, one, other);
+}
+
+test "server_joints: the workers a server makes for its players hang together as the scene's do" {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(std.testing.io, &buffer);
+    const root = try std.fs.path.join(arena.allocator(), &.{ buffer[0..len], "site" });
+    var project = try project_mod.Project.createWithOptions(allocator, root, "knockabout", "site", .{ .git = false });
+    project.deinit();
+    const session = try open(root);
+    defer session.deinit();
+    const wanted = try jointsOf(arena.allocator(), session);
+    try expect(std.mem.indexOf(u8, wanted, "Worker 1 Chest on Worker 1 Pelvis") != null);
+    var slots = try server.Slots.capture(allocator, session);
+    defer slots.deinit();
+    for (1..5) |slot| _ = slots.clear(session, @intCast(slot));
+    try std.testing.expectEqualStrings("", try jointsOf(arena.allocator(), session));
+    for (1..5) |slot| try slots.fill(session, @intCast(slot));
+    try std.testing.expectEqualStrings(wanted, try jointsOf(arena.allocator(), session));
+}
+
+test "server_roots: what stands above a slot's told things is told to whoever is told of one of them" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const Told = components.Replicated;
+    const Case = struct { parts: []const Told, own: ?Told = null, wanted: ?Told };
+    const cases = [_]Case{
+        .{ .parts = &.{ .{}, .{} }, .wanted = .{} },
+        .{ .parts = &.{}, .wanted = null },
+        .{ .parts = &.{ .{ .relevance = 40 }, .{ .relevance = 60 } }, .wanted = .{ .relevance = 60 } },
+        .{ .parts = &.{ .{ .relevance = 40 }, .{} }, .wanted = .{} },
+        .{ .parts = &.{ .{ .audience = .team, .sight = true }, .{ .audience = .team, .sight = true } }, .wanted = .{ .audience = .team, .sight = true } },
+        .{ .parts = &.{ .{ .audience = .team, .sight = true }, .{ .audience = .owner } }, .wanted = .{} },
+        .{ .parts = &.{ .{}, .{ .always = true, .priority = 4, .rate = 5 } }, .wanted = .{ .always = true } },
+        .{ .parts = &.{.{}}, .own = .{ .rate = 10 }, .wanted = .{ .rate = 10 } },
+    };
+    var roots: [cases.len]Entity = undefined;
+    for (cases, &roots, 1..) |case, *root, slot| {
+        root.* = try world.createNamedEntity("root");
+        try world.setComponent(root.*, components.PlayerSlot, .{ .slot = @intCast(slot) });
+        if (case.own) |own| try world.setComponent(root.*, Told, own);
+        // The parts are under something that nobody is told of either.
+        const middle = try world.createNamedEntity("middle");
+        try world.setParent(middle, root.*);
+        for (case.parts) |part| {
+            const entity = try world.createNamedEntity("part");
+            try world.setParent(entity, middle);
+            try world.setComponent(entity, Told, part);
+        }
+    }
+    try state_sync.tellOfRoots(&world);
+    for (cases, roots) |case, root| {
+        const got: ?Told = if (world.getComponent(root, Told)) |found| found.* else null;
+        try std.testing.expectEqualDeep(case.wanted, got);
+        if (case.parts.len > 0) try expect(!world.hasComponent(world.getChildren(root).?[0], Told));
+    }
+}
+
+/// The players in a match on a server, over a network that only delays.
+const Room = struct {
+    root: []const u8,
+    network: *sim_network.SimNetwork,
+    host: *Session,
+    clients: [4]?*Session = @splat(null),
+    came: u8 = 0,
+    streams: Streams = .{},
+
+    fn play(self: *Room, frames: usize) void {
+        run(self.network, self.host, &self.clients, &self.streams, frames);
+    }
+
+    /// One more comes, in the scene a match begins in.
+    fn join(self: *Room) !*Session {
+        const client = try open(self.root);
+        self.clients[self.came] = client;
+        self.came += 1;
+        client.net_live = try Live.join(allocator, std.testing.io, client, self.network.transport(self.came), null, .{ .hub = 0 }, .{ .model = .state_sync });
+        self.play(60);
+        return client;
+    }
+
+    fn leave(self: *Room, client: *Session) void {
+        for (&self.clients) |*each| {
+            if (each.* == client) each.* = null;
+        }
+        client.net_live.?.destroy(client);
+        client.net_live = null;
+        client.deinit();
+    }
+
+    /// How many of the machines do not have exactly the bodies of `slots`, each
+    /// where the next level puts it. Says which.
+    fn wrong(self: *Room, slots: []const bool) usize {
+        var count: usize = 0;
+        for ([1]?*Session{self.host} ++ self.clients) |maybe| {
+            const machine = maybe orelse continue;
+            for ([_][]const u8{ "One", "Two", "Three", "Four" }, slots) |name, held| {
+                const there = named(machine, name);
+                const at = if (bodyAt(machine, name)) |place| place[2] else 0;
+                if (there == @intFromBool(held) and (!held or @abs(at - next_level_z) < 0.1)) continue;
+                std.debug.print("  {s}, held {}: there {d} times, at z = {d:.2}, on the machine in slot {d}\n", .{ name, held, there, at, machine.net_live.?.net.local_slot });
+                count += 1;
+            }
+        }
+        return count;
+    }
+};
+
+/// Where every player of the next level stands.
+const next_level_z: f32 = 7;
+
+/// A player of sixteen parts under a root that is nothing to draw and has no
+/// `Replicated`. Its script finds the parts as it starts, as scripts do, and
+/// moves the first at its player's key.
+const puppet_script =
+    \\function on_start(self)
+    \\  local slot = self:get("PlayerSlot").slot
+    \\  self.state.slot = slot
+    \\  for index = 1, 16 do
+    \\    local part = self:find_child("Puppet " .. slot .. " Part " .. index)
+    \\    if not part then error("part " .. index .. " of puppet " .. slot .. " is not there") end
+    \\    if index == 1 then self.state.hand = part end
+    \\  end
+    \\end
+    \\function on_update(self, dt)
+    \\  if not zigame.input.player(self.state.slot).action("right") then return end
+    \\  local x, y, z = self.state.hand:position()
+    \\  self.state.hand:set_position(x + 4 * dt, y, z)
+    \\end
+;
+
+const puppet_parts = 16;
+const puppets = blk: {
+    @setEvalBranchQuota(10_000_000);
+    var list: []const sync_project.Extra = &.{};
+    for (1..3) |slot| {
+        const root = std.fmt.comptimePrint("Puppet {d}", .{slot});
+        list = list ++ [_]sync_project.Extra{.{ .name = root, .json = std.fmt.comptimePrint("{{\"Transform\":{{\"position\":[{d},0,2]}},\"PlayerSlot\":{{\"slot\":{d}}},\"Script\":{{\"path\":\"scripts/puppet.lua\"}}}}", .{ slot * 4, slot }) }};
+        for (1..puppet_parts + 1) |index| {
+            list = list ++ [_]sync_project.Extra{.{
+                .name = std.fmt.comptimePrint("{s} Part {d}", .{ root, index }),
+                .json = std.fmt.comptimePrint("{{\"Transform\":{{\"position\":[0,{d},0]}},\"MeshRenderer\":{{\"mesh\":\"cube\",\"material\":\"blue\"}},\"Label\":{{\"text\":\"{s}\"}},\"Replicated\":{{}}}}", .{ index, wordsOf(slot * 100 + index) }),
+                .parent = root,
+            }};
+        }
+    }
+    break :blk list;
+};
+
+/// 240 letters that are nobody else's, so one message has room for only a few
+/// parts.
+fn wordsOf(comptime seed: u32) [240]u8 {
+    var state: u32 = seed;
+    var words: [240]u8 = undefined;
+    for (&words) |*letter| {
+        state = state *% 1_664_525 +% 1_013_904_223;
+        letter.* = 'a' + @as(u8, @intCast((state >> 16) % 26));
+    }
+    return words;
+}
+
+/// How much is wrong with the puppets on the machines of `room`: a slot that is
+/// held has one root there with its eight parts under it, another nothing at
+/// all, and no script found less. Says what.
+fn wrongPuppets(room: *const Room, held: []const bool) usize {
+    var count: usize = 0;
+    for ([1]?*Session{room.host} ++ room.clients) |maybe| {
+        const machine = maybe orelse continue;
+        const at = machine.net_live.?.net.local_slot;
+        for (held, 1..) |is_held, slot| {
+            var name: [32]u8 = undefined;
+            const root_name = std.fmt.bufPrint(&name, "Puppet {d}", .{slot}) catch unreachable;
+            const wanted = @intFromBool(is_held);
+            const there = named(machine, root_name);
+            if (there != wanted) {
+                std.debug.print("  {s} is there {d} times on the machine in slot {d}\n", .{ root_name, there, at });
+                count += 1;
+            }
+            const root = machine.findEntityByName(root_name);
+            for (1..puppet_parts + 1) |index| {
+                var part_name: [48]u8 = undefined;
+                const part = std.fmt.bufPrint(&part_name, "Puppet {d} Part {d}", .{ slot, index }) catch unreachable;
+                const parts = named(machine, part);
+                const above: ?Entity = if (machine.findEntityByName(part)) |entity| machine.world.getParent(entity) else null;
+                if (parts == wanted and (!is_held or (above != null and above == root))) continue;
+                std.debug.print("  {s} is there {d} times on the machine in slot {d}, under {?d} and not {?d}\n", .{ part, parts, at, above, root });
+                count += 1;
+            }
+        }
+        for (machine.scriptErrors()) |failure| {
+            std.debug.print("  on the machine in slot {d}: {s}\n", .{ at, failure.message });
+            count += 1;
+        }
+    }
+    return count;
+}
+
+/// How far the first part of a puppet was moved, here.
+fn reachOf(session: *Session, part: []const u8) f32 {
+    const entity = session.findEntityByName(part) orelse return -1;
+    return session.world.getComponent(entity, components.Transform).?.position[0];
+}
+
+test "server_puppets: a player of many parts comes in one piece and once, under the root its script is on, and answers its key at once, in the next level too" {
+    // A puppet takes several messages, each with a delay of its own, and many
+    // times what a client is told in one tick of what is new.
+    var project = try sync_project.createWith(.{
+        .players = 0,
+        .crates = 2,
+        .dropper = false,
+        .extra = puppets,
+        .files = &.{.{ "scripts/puppet.lua", puppet_script }},
+        .net = "{\"bytes_per_second\":9000}",
+    });
+    defer project.deinit();
+    const level = "scenes/two.json";
+    {
+        const session = try Session.open(allocator, std.testing.io, project.root);
+        defer session.deinit();
+        try session.loadDefaultScene();
+        for (session.world.entitiesWith(components.PlayerSlot)) |entity| session.world.getComponentMut(entity, components.Transform).?.position[2] = next_level_z;
+        try session.ops().saveScene(level);
+    }
+    const network = try sim_network.SimNetwork.create(allocator, 5, .{ .latency_ms = 80, .jitter_ms = 25, .loss_percent = 3 }, 11);
+    defer network.destroy();
+    const host = try open(project.root);
+    defer host.deinit();
+    host.net_live = try Live.host(allocator, std.testing.io, host, network.transport(0), null, .{ .model = .state_sync, .server = true, .max_players = 2 });
+    var room = Room{ .root = project.root, .network = network, .host = host };
+    defer for (room.clients) |maybe| if (maybe) |client| room.leave(client);
+
+    room.play(30);
+    var wrong = wrongPuppets(&room, &.{ false, false });
+    const first = try room.join();
+    room.play(60);
+    wrong += wrongPuppets(&room, &.{ true, false });
+    const second = try room.join();
+    room.play(60);
+    wrong += wrongPuppets(&room, &.{ true, true });
+    try expectEqual(@as(usize, 0), wrong);
+
+    // The key is answered long before the host heard of it.
+    const hand = "Puppet 2 Part 1";
+    try second.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
+    room.play(3);
+    try expect(reachOf(second, hand) > 0.1);
+    try expectEqual(@as(f32, 0), reachOf(host, hand));
+    room.play(27);
+    try second.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .release });
+    room.play(60);
+    const reached = reachOf(host, hand);
+    try expect(reached > 1.5);
+    for ([_]*Session{ first, second }) |client| try std.testing.expectApproxEqAbs(reached, reachOf(client, hand), 0.02);
+
+    // In the next level each has the one that level gives it, whole again.
+    try host.ops().loadScene(level);
+    room.play(6);
+    for ([_]*Session{ first, second }) |client| try client.ops().loadScene(level);
+    room.play(90);
+    wrong += wrongPuppets(&room, &.{ true, true });
+    for ([_]*Session{ host, first, second }) |machine| {
+        const root = machine.findEntityByName("Puppet 1") orelse continue;
+        // As the snapshots round it.
+        try std.testing.expectApproxEqAbs(next_level_z, machine.world.getComponent(root, components.Transform).?.position[2], 0.01);
+        try std.testing.expectApproxEqAbs(@as(f32, 0), reachOf(machine, hand), 0.01);
+    }
+    room.leave(first);
+    room.play(60);
+    wrong += wrongPuppets(&room, &.{ false, true });
+    try expectEqual(@as(usize, 0), wrong);
+    try expect(room.streams.checked > 200);
+    try expectEqual(@as(u64, 0), room.streams.mismatched);
+}
+
+test "server_level: in the next level a slot has a body while somebody holds it, and it is the one that level gives it" {
+    var project = try fourPlayersWith(&.{test_match.still_players});
+    defer project.deinit();
+    const level = "scenes/two.json";
+    {
+        const session = try Session.open(allocator, std.testing.io, project.root);
+        defer session.deinit();
+        try session.loadDefaultScene();
+        for (session.world.entitiesWith(components.PlayerSlot)) |entity| session.world.getComponentMut(entity, components.Transform).?.position[2] = next_level_z;
+        try session.ops().saveScene(level);
+    }
+    const network = try sim_network.SimNetwork.create(allocator, 5, .{ .latency_ms = 40 }, 3);
+    defer network.destroy();
+    const host = try open(project.root);
+    defer host.deinit();
+    host.net_live = try Live.host(allocator, std.testing.io, host, network.transport(0), null, .{ .model = .state_sync, .server = true, .max_players = 4 });
+    var room = Room{ .root = project.root, .network = network, .host = host };
+    defer for (room.clients) |maybe| if (maybe) |client| room.leave(client);
+    const first = try room.join();
+    const second = try room.join();
+
+    try host.ops().loadScene(level);
+    room.play(6);
+    for ([_]*Session{ first, second }) |client| try client.ops().loadScene(level);
+    room.play(60);
+    var wrong = room.wrong(&.{ true, true, false, false });
+    // One who comes now is told of it, and has a body there.
+    const third = try room.join();
+    wrong += room.wrong(&.{ true, true, true, false });
+    try third.ops().loadScene(level);
+    room.play(60);
+    wrong += room.wrong(&.{ true, true, true, false });
+    // One leaves, and the next to take the slot starts where the level begins.
+    room.leave(second);
+    room.play(60);
+    wrong += room.wrong(&.{ true, false, true, false });
+    _ = try room.join();
+    wrong += room.wrong(&.{ true, true, true, false });
+    try expectEqual(@as(usize, 0), wrong);
+    try expect(room.streams.checked > 200);
+    try expectEqual(@as(u64, 0), room.streams.mismatched);
 }
 
 test "server_tick_times: p50 and p99 of the kept ticks" {
@@ -356,7 +707,7 @@ const Settled = struct {
             if (acknowledged.* == null) {
                 const copy = self.host.findEntityByName(body).?;
                 const link = sync_host.linkFor(bot.net_live.?.net.local_slot).?;
-                if (link.known.get(copy) == true) acknowledged.* = client.tick;
+                if (link.roster.isHere(copy)) acknowledged.* = client.tick;
             }
             const since = acknowledged.* orelse {
                 all = false;

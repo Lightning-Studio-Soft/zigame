@@ -978,17 +978,18 @@ pub const all = [_]Recipe{
     .{
         .key = "netcode",
         .title = "Multiplayer: players, and netcode verified with no second machine",
-        .when = "before a second player, or any game played over the network",
+        .when = "before a second player or an online game",
         .intro =
         \\Eight player slots: a script reads its player with `zigame.input.player(n)` (slot 1 is
         \\`zigame.input`); a `PlayerSlot` component says which slot drives an entity. Every
         \\machine runs the same simulation from the same input frames (lockstep waits for every
-        \\input; rollback predicts and re-simulates), so a networked game reads ACTIONS, keeps
-        \\Lua state in plain tables (no coroutines) and, for rollback, has no physics components.
-        \\A physics game runs state sync: the host simulates, `Replicated` marks what it sends,
-        \\each client predicts the entities under its own `PlayerSlot` and draws the rest.
+        \\input; rollback predicts and re-simulates, physics too), so a networked game reads
+        \\ACTIONS and keeps Lua state in plain tables (no coroutines). A match of two to eight
+        \\where every frame counts (fighting, action) runs rollback; a bigger or a long one runs
+        \\state sync: the host simulates, `Replicated` marks what it sends, each client predicts
+        \\the entities under its own `PlayerSlot` and draws the rest.
         ,
-        .tools = &.{ "net_simulate", "net_status", "inject_input" },
+        .tools = &.{ "net_simulate", "who_is_told", "judged_shots", "play_cue", "net_status", "inject_input" },
         .commands = &.{ "zigame net simulate . --peers 2 --model rollback --latency 150 --loss 5", "zigame net simulate . --model state_sync --peers 3 --players 4 --host-idle --latency 150", "zigame net host . --players 2", "zigame net join . 127.0.0.1:4242" },
         .example = &.{
             .{ .tool = "spawn", .args = "{\"name\":\"Two\",\"components\":{\"Transform\":{\"position\":[2,0,0]},\"PlayerSlot\":{\"slot\":2}}}", .note = "a Script on it reads zigame.input.player(self:get(\"PlayerSlot\").slot)" },
@@ -998,10 +999,22 @@ pub const all = [_]Recipe{
             .{ .tool = "stop" },
         },
         .verify = &.{
-            .{ .tool = "net_simulate", .args = "{\"peers\":2,\"model\":\"rollback\",\"latency_ms\":150,\"loss_percent\":5,\"seconds\":2}", .note = "in_sync true; a desync names its tick: a Lua value the save could not carry, or physics" },
+            .{ .tool = "check", .note = "what a state-sync game forgot: a field nobody is sent, a rule on a client, a client's number trusted" },
+            .{ .tool = "net_simulate", .args = "{\"peers\":2,\"model\":\"rollback\",\"latency_ms\":150,\"loss_percent\":5,\"seconds\":2}", .note = "in_sync true; a desync names its tick: a Lua value the save could not carry" },
             .{ .tool = "net_simulate", .args = "{\"peers\":2,\"model\":\"state_sync\",\"latency_ms\":150,\"seconds\":2}", .note = "a physics game: correction_max_cm, client_bytes_per_second, stream_mismatches 0" },
         },
         .outro =
+        \\In state sync, what a player starts (a skill, a pick-up, a shot) goes through
+        \\`zigame.net.act(name, target, data)`: the `zigame.net.on_action(name, fn)` handler runs at once on
+        \\their machine and decides on the host, and a refusal puts everything back. What is only for the
+        \\eye or the ear is `zigame.cue(name)` (`cues/<name>.cue.json`), never an entity that is sent.
+        \\`Replicated.audience`, `Team`, `Room` and project.json's `net` say who is told of what, and
+        \\`who_is_told` answers it (docs/NETWORKING.md). Where players shoot or strike, set
+        \\`"net":{"fair_hits":true}`: a player's `Projectile`, `Hitbox` and rays with `as_seen_by = slot`
+        \\meet the others where that player saw them, and `judged_shots` says how each came out. On a
+        \\client such a ray finds nobody: the hit is the host's. "The arena" in that doc is a small
+        \\game with all of it, to copy.
+        \\
         \\Hosting and joining are the person's (`zigame net host` / `join`); `net_status` reads
         \\their live match. When the game itself hosts or joins in your run, nothing opens: pass the
         \\request the log names to `allow_game_network`, which asks the person.

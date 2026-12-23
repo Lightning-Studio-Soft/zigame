@@ -170,6 +170,8 @@ pub const Live = struct {
     /// row, a peer's message handler): `Session.advance` performs it once
     /// `advance` has returned (`net_ops.leave`), never under the driver.
     leave_requested: bool = false,
+    /// Stop ended the run this match belongs to (`play_ops.opSetPlayState`).
+    run_ended: bool = false,
     /// Why, in a few words, for the status.
     note: [about_mod.max_words]u8 = @splat(0),
     note_len: u8 = 0,
@@ -179,8 +181,9 @@ pub const Live = struct {
     desync_said: bool = false,
     /// The no-answer line was logged (once).
     no_answer_said: bool = false,
-    /// The tick the last digest line was logged at.
+    /// The tick of the last digest line, and the digest it named.
     last_logged: u64 = 0,
+    logged_digest: u64 = 0,
     /// When the match started (`now_ms`) and the bytes sent by then, for the
     /// log's bytes a second.
     started_ms: f64 = 0,
@@ -437,6 +440,17 @@ pub const Live = struct {
         return self.note[0..self.note_len];
     }
 
+    /// What the people who make the game should know of a match that runs, for
+    /// the status alone: no player can do anything about it.
+    fn makersNote(self: *const Live) ?[]const u8 {
+        if (self.stopped) return null;
+        const driver = if (self.driver) |*running| running else return null;
+        // A rollback match some tick of which could not be saved.
+        if (driver.refusal().len > 0) return driver.refusal();
+        // State sync, with more in the game than its host keeps apart.
+        return driver.leftOver();
+    }
+
     /// The net session's clock: this match's milliseconds, from 1. Its
     /// timers take 0 for "never", and a page's first frame is 0 s long: from
     /// 0, that frame's hello did not count as sent, and the next frame sent a
@@ -449,6 +463,15 @@ pub const Live = struct {
     /// is on): pump the wire, settle the handshake, then run the ticks real
     /// time owes through the driver. Answers the ticks run.
     pub fn advance(self: *Live, session: *Session, real_seconds: f64) u32 {
+        // What still arrives would put the match into the scene that is open
+        // again. A program that stops for a file changed on disk plays by now,
+        // and a level the match itself loaded is no Stop.
+        if (self.run_ended and session.play_state == .stopped) {
+            log.info("net: the game was stopped, so this side leaves the match", .{});
+            self.leave_requested = true;
+            return 0;
+        }
+        self.run_ended = false;
         self.advancing = true;
         defer self.advancing = false;
         self.now_ms += real_seconds * 1000;
@@ -458,6 +481,10 @@ pub const Live = struct {
             log.warn("net: update failed ({s})", .{@errorName(err)});
         };
         self.ensureEditSync(session);
+        if (self.server) |server| {
+            // Before a leave is heard of: that clears its slot in this world.
+            if (self.driver) |*driver| server.follow(session, driver, &self.net) catch |err| log.warn("net: server: {s}", .{@errorName(err)});
+        }
         self.settle(session, now_ms);
         self.pumpSideChannels(session, now_ms);
         if (self.net.joining and !self.no_answer_said and self.now_ms >= no_answer_ms) {
@@ -513,22 +540,25 @@ pub const Live = struct {
     }
 
     /// **A line every five seconds of ticks**, so two terminals side by side
-    /// show the same digest at the same tick (the live drive's evidence) —
-    /// logged right after the step that reaches a multiple of
-    /// `digest_log_ticks`, never after a frame that ran past it (until
+    /// show the same digest at the same tick (the live drive's evidence): the
+    /// state at a whole multiple of `digest_log_ticks` and at no other (until
     /// 2026-10-02 a frame of several steps logged at 302, a digest the other
-    /// side never printed).
+    /// side never printed), with no guess in it. A rollback match says it a few
+    /// ticks later, when that is certain.
     fn logDigest(self: *Live, session: *Session, driver: *const Driver) void {
-        const tick = driver.nextTick();
-        if (tick == 0 or tick % digest_log_ticks != 0 or tick == self.last_logged) return;
+        const next = driver.nextTick();
+        const tick = next - next % digest_log_ticks;
+        if (tick == 0 or tick == self.last_logged) return;
+        const digest = driver.settledDigest(session, tick) orelse return;
         self.last_logged = tick;
+        self.logged_digest = digest;
         const stats = driver.stats();
         if (driver.syncModel() == .state_sync) {
             // A client's world is a view (its digest is not the host's): its
             // line says how well it predicts instead.
-            log.info("net: tick {d} digest {x:0>16} (state sync: {d} snapshots, {d} late inputs, corrections {d} max {d:.2} cm mean {d:.2} cm, interpolation {d:.0} ms, rtt {d:.0} ms)", .{ tick, session.stateDigest(), stats.sync.snapshots_sent + stats.sync.snapshots_received, stats.sync.late_inputs, stats.sync.corrections, stats.sync.correction_max_cm, stats.sync.correctionMeanCm(), stats.sync.interpolationMs(), self.net.worstRttMs() });
+            log.info("net: tick {d} digest {x:0>16} (state sync: {d} snapshots, {d} late inputs, corrections {d} max {d:.2} cm mean {d:.2} cm, interpolation {d:.0} ms, rtt {d:.0} ms)", .{ tick, digest, stats.sync.snapshots_sent + stats.sync.snapshots_received, stats.sync.late_inputs, stats.sync.corrections, stats.sync.correction_max_cm, stats.sync.correctionMeanCm(), stats.sync.interpolationMs(), self.net.worstRttMs() });
         } else {
-            log.info("net: tick {d} digest {x:0>16} ({d} rollbacks, {d} stalls, rtt {d:.0} ms, {d:.0} bytes/s sent)", .{ tick, session.stateDigest(), stats.rollbacks, stats.stalls, self.net.worstRttMs(), self.bytesPerSecond() });
+            log.info("net: tick {d} digest {x:0>16} ({d} rollbacks, {d} stalls, rtt {d:.0} ms, {d:.0} bytes/s sent)", .{ tick, digest, stats.rollbacks, stats.stalls, self.net.worstRttMs(), self.bytesPerSecond() });
         }
     }
 
@@ -722,6 +752,7 @@ pub const Live = struct {
             self.net.match_rtt_ms = @intFromFloat(std.math.clamp(@round(self.net.worstRttMs()), 0, std.math.maxInt(u16)));
             self.net.match_drop_in = self.dropIn();
             self.net.match_digest_interval = @intCast(@min(self.options.digest_interval, std.math.maxInt(u16)));
+            self.io.random(std.mem.asBytes(&self.net.match_luck));
             self.net.start(now_ms) catch |err| log.warn("net: could not start ({s})", .{@errorName(err)});
         }
     }
@@ -874,7 +905,7 @@ pub const Live = struct {
             .bytes_sent = self.net.stats.bytes_sent,
             .bytes_received = self.net.stats.bytes_received,
             .desync_tick = if (desync) |found| found.tick else null,
-            .note = try allocator.dupe(u8, self.noteText()),
+            .note = try allocator.dupe(u8, self.makersNote() orelse self.noteText()),
             .peers = peers,
             .corrections = stats.sync.corrections,
             .correction_max_cm = stats.sync.correction_max_cm,
@@ -885,6 +916,7 @@ pub const Live = struct {
             .relevant_max = @max(stats.sync.relevant_max, stats.sync.relevant),
             .rewinds = stats.sync.rewinds,
             .rewinds_per_second = stats.sync.rewindsPerSecond(stats.ticks),
+            .hits = .{ .both = stats.sync.hits.both, .looked_back = stats.sync.hits.looked_back, .covered = stats.sync.hits.covered, .elsewhere = stats.sync.hits.elsewhere },
             .server = self.server != null,
             .max_players = self.net.max_players,
             .sent_per_second = self.bytesPerSecond(),

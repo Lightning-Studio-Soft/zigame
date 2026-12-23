@@ -44,6 +44,7 @@ const toggles_mod = @import("toggles.zig");
 const pen_mod = @import("pen.zig");
 const planet = @import("../procgen/planet.zig");
 const ropes_mod = @import("../physics/ropes.zig");
+const net_layers = @import("net_layers.zig");
 
 const World = world_mod.World;
 const Entity = sparse_set.Entity;
@@ -183,6 +184,9 @@ pub const Input = struct {
     chunks: ?*const planet.Registry = null,
     toggles: Toggles,
     view: View,
+    /// How the project plays over the network (`Session.netView`), for the
+    /// `told` layer; null draws none.
+    net: ?net_layers.NetView = null,
 };
 
 /// What a frame drew, for the tests and the cost bound.
@@ -208,6 +212,8 @@ pub const Builder = struct {
     tile_used: std.ArrayList(bool) = .empty,
     /// Warned once about a truncated frame.
     warned: bool = false,
+    /// What the network layer works with, for one frame.
+    scratch: std.heap.ArenaAllocator,
 
     const TileBoxes = struct {
         signature: u64,
@@ -215,10 +221,11 @@ pub const Builder = struct {
     };
 
     pub fn init(allocator: std.mem.Allocator) Builder {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .scratch = .init(allocator) };
     }
 
     pub fn deinit(self: *Builder) void {
+        self.scratch.deinit();
         var entries = self.tiles.valueIterator();
         while (entries.next()) |entry| entry.boxes.deinit(self.allocator);
         self.tiles.deinit(self.allocator);
@@ -254,6 +261,8 @@ pub const Builder = struct {
         if (toggles.ropes) try frame.ropes();
         if (toggles.flow_field) try frame.flowFields();
         if (toggles.cloth) try frame.cloths();
+        if (toggles.told) try frame.told();
+        if (toggles.shots) try frame.shots();
         stats.vertices = batch.vertexCount() - before;
         if (frame.pen.truncated) stats.truncated = true;
         if (stats.truncated and !self.warned) {
@@ -1021,6 +1030,20 @@ const Frame = struct {
             }
             self.stats.shapes += 1;
         }
+    }
+
+    // ─── The network ───────────────────────────────────────────────────
+
+    /// Who the host tells of what (`net_layers.zig`).
+    fn told(self: *Frame) !void {
+        const view = self.input.net orelse return;
+        _ = self.builder.scratch.reset(.retain_capacity);
+        self.stats.shapes += try net_layers.told(&self.pen, self.builder.scratch.allocator(), self.world(), self.input.physics, view, self.flat);
+    }
+
+    /// How the players' last blows came out.
+    fn shots(self: *Frame) !void {
+        self.stats.shapes += try net_layers.shots(&self.pen, self.input.net orelse return, self.flat);
     }
 
     // ─── Fighting boxes ────────────────────────────────────────────────

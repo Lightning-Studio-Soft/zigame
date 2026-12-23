@@ -627,6 +627,10 @@ fn applyChange(self: *Session, change: watcher_mod.Change) void {
         apply(self, change);
     } else if (std.mem.startsWith(u8, change.path, "assets/")) {
         onAssetChanged(self, change.path, change.kind);
+    } else if (std.mem.startsWith(u8, change.path, "cues/")) {
+        // Read again the next time it is played (docs/NETWORKING.md → "Cues").
+        self.cues.cache.clear(self.allocator);
+        ops_log.info("cue {s}: {s}", .{ @tagName(change.kind), change.path });
     } else if (std.mem.startsWith(u8, change.path, "scripts/")) {
         if (change.kind != .modified) self.noteBehavioursChanged();
         onScriptChanged(self, change.path, change.kind);

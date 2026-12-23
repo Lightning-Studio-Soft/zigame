@@ -7,6 +7,7 @@ const std = @import("std");
 const api = @import("api.zig");
 const harness = @import("../harness/harness.zig");
 const fixtures = @import("../assets/fixtures.zig");
+const state_snapshot = @import("../net/state_snapshot.zig");
 const fixture_mod = @import("frame_report_fixture.zig");
 
 const Fixture = fixture_mod.Fixture;
@@ -295,6 +296,23 @@ test "what the session counts as its own is told once, all of it" {
     }
     try testing.expectEqual(session.counting.live_bytes, beside + triangles);
     _ = try rowOf(found.others, "bodies, their simple shapes and their contacts");
+}
+
+test "the bodies of a rollback match are told, in the memory that goes back with them" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    for (0..30) |_| _ = try fixture.spawn("Crate", "{\"Transform\":{},\"RigidBody\":{},\"Collider\":{}}");
+    try session.ops().setPlayState(.playing);
+    try state_snapshot.begin(session);
+    defer state_snapshot.end(session);
+    try session.ops().step(10);
+    const answer = try ask(&fixture, .{});
+    defer answer.deinit();
+    const in_it = session.physics.?.rewindBytes();
+    try testing.expect(in_it > 30 * 1024);
+    const bodies = try rowOf(answer.report.others, "bodies, their simple shapes and their contacts");
+    try testing.expect(bodies.room.beside >= in_it);
 }
 
 test "without a renderer the report says that the graphics card was not asked" {

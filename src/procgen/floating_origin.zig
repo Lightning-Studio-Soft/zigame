@@ -186,7 +186,7 @@ pub fn bringTo(scene: *World, start: Place, now: Place) void {
 }
 
 /// The cells from one place to another, or null when they are of two sizes (zero has any).
-fn between(start: Place, end: Place) ?Cells {
+pub fn between(start: Place, end: Place) ?Cells {
     if (start.cell != end.cell and !std.mem.eql(i32, &start.cells, &.{ 0, 0, 0 })) return null;
     var cells: Cells = undefined;
     for (&cells, end.cells, start.cells) |*moved, to, from| moved.* = to -% from;

@@ -66,7 +66,8 @@ pub const EntityTable = struct {
     }
 
     /// The alive `entity` counts as born at revision `born` from here on: a
-    /// `WorldSnapshot` put it back on an id that another one had since.
+    /// `WorldSnapshot` put it back on an id that another one had since, or a
+    /// `WorldJournal` did and it is still the one it was.
     pub fn setBirth(self: *EntityTable, entity: Entity, born: u64) void {
         std.debug.assert(self.isAlive(entity));
         const index: usize = entity;

@@ -68,10 +68,14 @@ pub const magic: u32 = 0x544E475A;
 /// digital action and two bytes per axis (24 in 6), both read against the
 /// reader's own map. What a copy says of itself in the handshake since 1.1.0
 /// (`about.zig`) stands past what an earlier reader of 7 reads, so it took no
-/// number of its own.
+/// number of its own. 8 (2026-12-22), all of it state sync's: a client sends
+/// what its player started (`actions.zig`) and the snapshot header answers;
+/// cues ride beside the snapshots (`cues.zig`); what appears and what goes is
+/// one stream (`roster.zig`) in place of a message each; and a number with a
+/// range travels in steps of a power of two (`quantize.boundedStep`).
 /// ⚠ The header and the message framing are what every version since 1
 /// reads alike, and what that answer is written in: keep them.
-pub const protocol_version: u16 = 7;
+pub const protocol_version: u16 = 8;
 /// The fixed header.
 pub const header_len: usize = 24;
 /// A message's own header, at most (kind, channel, id, len).
@@ -281,8 +285,7 @@ pub const Channel = struct {
     /// `flush`, resent until acknowledged.
     pub fn sendReliable(self: *Channel, channel: u8, bytes: []const u8) SendError!void {
         if (bytes.len > max_message_len) return error.MessageTooLarge;
-        if (self.unacked.items.len >= window) return error.WindowFull;
-        if (self.unacked.items.len > 0 and self.reliable_next -% self.unacked.items[0].id >= window) return error.WindowFull;
+        if (self.reliableRoom() == 0) return error.WindowFull;
         const copy = try self.allocator.dupe(u8, bytes);
         errdefer self.allocator.free(copy);
         try self.unacked.append(self.allocator, .{ .id = self.reliable_next, .channel = channel, .bytes = copy });
@@ -292,6 +295,13 @@ pub const Channel = struct {
     /// Reliable messages sent and not yet acknowledged.
     pub fn unackedCount(self: *const Channel) usize {
         return self.unacked.items.len;
+    }
+
+    /// Reliable messages `sendReliable` takes before `window` is full: counted
+    /// from the oldest one still waiting for its ack.
+    pub fn reliableRoom(self: *const Channel) usize {
+        if (self.unacked.items.len == 0) return window;
+        return window -| (self.reliable_next -% self.unacked.items[0].id);
     }
 
     /// How long a reliable message waits before it is sent again.

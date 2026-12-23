@@ -26,6 +26,9 @@ const box2d_world = @import("box2d_world.zig");
 const layers = @import("layers.zig");
 const mesh_shapes = @import("mesh_shapes.zig");
 const jolt_height_field = @import("jolt_height_field.zig");
+const Hold = @import("jolt_hold.zig").Hold;
+const state_block = @import("../util/state_block.zig");
+const StateBlock = state_block.StateBlock;
 const height_map = @import("../terrain/height_map.zig");
 const tile_colliders = @import("tile_colliders.zig");
 const state_mod = @import("state.zig");
@@ -38,10 +41,13 @@ pub const CollisionEvent = types.CollisionEvent;
 pub const ContactPoint = types.ContactPoint;
 pub const max_contact_points = types.max_contact_points;
 pub const RaycastHit = types.RaycastHit;
+pub const BodyBox = types.BodyBox;
 pub const QueryFilter = types.QueryFilter;
 pub const StaticCast = types.StaticCast;
 pub const GroundInfo = types.GroundInfo;
 pub const WallInfo = types.WallInfo;
+pub const Motion = types.Motion;
+pub const Push = types.Push;
 pub const Engine = types.Engine;
 pub const LayerMatrix = layers.Matrix;
 /// The ground of a height map as one collision shape (docs/PHYSICS.md ->
@@ -57,6 +63,10 @@ pub const HeightField = if (has_jolt) jolt_height_field.HeightField else struct 
 
     pub fn destroy(_: *HeightField) void {}
 };
+
+/// The most memory a world that can go back may have: what a save copies is
+/// the part of it in use.
+pub const rewind_capacity = state_block.default_capacity;
 
 /// Largest `project.json` the engine switch will read. The manifest loader uses
 /// the same ceiling.
@@ -174,6 +184,25 @@ pub const PhysicsWorld = struct {
     /// The world's `write_revision` when `sync` last ran: an entity born
     /// after it whose id still has a body is a new entity on a reused id.
     synced_revision: u64 = 0,
+    /// **Told before a call below changes how a body or a character moves**
+    /// (a velocity, an impulse, a jump, a teleport), for whoever may have to
+    /// put it back (`ops/action_undo.zig`), and handed the pushes for the next
+    /// step: no engine says what it was given, so one that may not count waits
+    /// with them. Null: nobody.
+    watch: ?Watch = null,
+    /// Set by `startRewinding`: the memory this world goes back in.
+    rewind: ?*Rewind = null,
+
+    pub const Watch = struct {
+        ctx: *anyopaque,
+        call: *const fn (ctx: *anyopaque, simulation: *PhysicsWorld, entity: Entity) void,
+        /// False: it is not kept, and the body has it at once.
+        hold: *const fn (ctx: *anyopaque, push: types.Push) bool,
+    };
+
+    fn note(self: *PhysicsWorld, entity: Entity) void {
+        if (self.watch) |watch| watch.call(watch.ctx, self, entity);
+    }
 
     pub const StateError = state_mod.Error || error{OutOfMemory};
 
@@ -228,7 +257,7 @@ pub const PhysicsWorld = struct {
     /// with. Idempotent, and safe to call on a world with bodies in it (the
     /// layers of existing bodies are re-read on the next `sync`).
     pub fn configure(self: *PhysicsWorld, project_dir: []const u8, matrix: layers.Matrix) void {
-        switch (self.backend) {
+        switch (self.use()) {
             inline else => |backend| backend.configure(project_dir, matrix),
         }
         if (self.root.len != 0) self.allocator.free(self.root);
@@ -247,7 +276,7 @@ pub const PhysicsWorld = struct {
     /// re-simulates to the same places within the solver's tolerance. The
     /// caller frees it.
     pub fn saveState(self: *PhysicsWorld, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.saveState(allocator),
         };
     }
@@ -255,7 +284,7 @@ pub const PhysicsWorld = struct {
     /// Back to a saved state. `StateMismatch` when the bytes were saved from
     /// a different body set (or the other engine): nothing is touched then.
     pub fn restoreState(self: *PhysicsWorld, bytes: []const u8) StateError!void {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.restoreState(bytes),
         };
     }
@@ -266,10 +295,10 @@ pub const PhysicsWorld = struct {
     /// simulation keep their shape until the next Stop rebuilds them. Only the
     /// 3D engine builds shapes from files; the 2D one has nothing to drop.
     pub fn invalidateAsset(self: *PhysicsWorld, path: []const u8) void {
-        switch (self.backend) {
+        switch (self.use()) {
             .three_d => |backend| {
                 backend.meshes.invalidate(path);
-                backend.built_shapes.invalidate(backend.allocator, path);
+                backend.built_shapes.invalidate(backend.meshes.allocator, path);
             },
             .two_d => {},
         }
@@ -283,7 +312,7 @@ pub const PhysicsWorld = struct {
     /// `entity`. The 2D engine has no mesh bodies: `error.NotSupported`, and
     /// the caller says so once.
     pub fn setStaticMesh(self: *PhysicsWorld, key: u64, entity: Entity, positions: []const [3]f32, indices: []const u32, position: [3]f32, rotation: [4]f32) !void {
-        switch (self.backend) {
+        switch (self.use()) {
             .three_d => |backend| try backend.setStaticMesh(key, entity, positions, indices, position, rotation),
             .two_d => return error.NotSupported,
         }
@@ -291,7 +320,7 @@ pub const PhysicsWorld = struct {
 
     /// Drop the static mesh body `key`, if there is one.
     pub fn removeStaticMesh(self: *PhysicsWorld, key: u64) void {
-        switch (self.backend) {
+        switch (self.use()) {
             .three_d => |backend| backend.removeStaticMesh(key),
             .two_d => {},
         }
@@ -299,7 +328,7 @@ pub const PhysicsWorld = struct {
 
     /// How many static mesh bodies stand in the world (0 in 2D).
     pub fn staticMeshCount(self: *const PhysicsWorld) usize {
-        return switch (self.backend) {
+        return switch (self.use()) {
             .three_d => |backend| backend.staticMeshCount(),
             .two_d => 0,
         };
@@ -311,7 +340,7 @@ pub const PhysicsWorld = struct {
     /// built once, on the calling thread, and kept by the caller, who destroys
     /// it before the last physics world goes.
     pub fn buildHeightField(self: *PhysicsWorld, map: *const height_map.HeightMap, scale: height_map.Scale, stretch: [3]f32) !*HeightField {
-        switch (self.backend) {
+        switch (self.use()) {
             .three_d => return HeightField.build(self.allocator, map, scale, stretch),
             .two_d => return error.NotSupported,
         }
@@ -320,7 +349,7 @@ pub const PhysicsWorld = struct {
     /// Make (or replace) the ground of `entity`: the whole map, every sample,
     /// from this step on. A raycast hit on it names `entity`.
     pub fn setHeightField(self: *PhysicsWorld, entity: Entity, field: *const HeightField, position: [3]f32, rotation: [4]f32) !void {
-        switch (self.backend) {
+        switch (self.use()) {
             .three_d => |backend| try backend.setHeightField(entity, field, position, rotation),
             .two_d => return error.NotSupported,
         }
@@ -328,7 +357,7 @@ pub const PhysicsWorld = struct {
 
     /// Drop the ground of `entity`, if it has any.
     pub fn removeHeightField(self: *PhysicsWorld, entity: Entity) void {
-        switch (self.backend) {
+        switch (self.use()) {
             .three_d => |backend| backend.removeHeightField(entity),
             .two_d => {},
         }
@@ -336,7 +365,7 @@ pub const PhysicsWorld = struct {
 
     /// How many height maps are ground in this world (0 in 2D).
     pub fn heightFieldCount(self: *const PhysicsWorld) usize {
-        return switch (self.backend) {
+        return switch (self.use()) {
             .three_d => |backend| backend.heightFieldCount(),
             .two_d => 0,
         };
@@ -344,7 +373,7 @@ pub const PhysicsWorld = struct {
 
     /// The layer matrix this world is filtering with.
     pub fn layerMatrix(self: *const PhysicsWorld) layers.Matrix {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.layer_matrix,
         };
     }
@@ -352,7 +381,7 @@ pub const PhysicsWorld = struct {
     /// What a character is standing on, or null when the entity has no
     /// `CharacterBody` (docs/PHYSICS.md -> "What am I standing on").
     pub fn groundInfo(self: *const PhysicsWorld, entity: Entity) ?GroundInfo {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.groundInfo(entity),
         };
     }
@@ -360,7 +389,7 @@ pub const PhysicsWorld = struct {
     /// What wall a character is pressing against, or null when the entity has no
     /// `CharacterBody`.
     pub fn wallInfo(self: *const PhysicsWorld, entity: Entity) ?WallInfo {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.wallInfo(entity),
         };
     }
@@ -370,7 +399,7 @@ pub const PhysicsWorld = struct {
     /// the debug draw"). Allocation-free in both engines. Jolt drops the
     /// contacts of a body that falls asleep; Box2D keeps them.
     pub fn contactPoints(self: *const PhysicsWorld, out: []ContactPoint) usize {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.contactPoints(out),
         };
     }
@@ -378,7 +407,7 @@ pub const PhysicsWorld = struct {
     /// How many mesh or convex `ShapeSettings` this world has built from
     /// geometry so far (0 in 2D).
     pub fn shapeBuildCount(self: *const PhysicsWorld) u64 {
-        return switch (self.backend) {
+        return switch (self.use()) {
             .three_d => |backend| backend.built_shapes.builds,
             .two_d => 0,
         };
@@ -389,7 +418,7 @@ pub const PhysicsWorld = struct {
     /// no shape from files (2D) or the file cannot be had — in which case the
     /// collider is its `size` as a box, exactly as the body is.
     pub fn meshGeometry(self: *PhysicsWorld, spec: []const u8) ?*const mesh_shapes.Geometry {
-        return switch (self.backend) {
+        return switch (self.use()) {
             .three_d => |backend| backend.meshes.get(spec),
             .two_d => null,
         };
@@ -398,13 +427,15 @@ pub const PhysicsWorld = struct {
     /// The parsed grid of a `Tilemap.map`, from the same cache the tile
     /// colliders are built from.
     pub fn tileGrid(self: *PhysicsWorld, path: []const u8) ?*const tile_colliders.TileGrid {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.tiles.get(path),
         };
     }
 
     /// The named engine, for tests and for hosts that already know.
     pub fn createWith(allocator: std.mem.Allocator, choice: Engine) InitError!*PhysicsWorld {
+        // The last call may have been into a world that can go back.
+        if (comptime has_jolt) jolt_world.enterMemory(null);
         const self = try allocator.create(PhysicsWorld);
         errdefer allocator.destroy(self);
         self.* = .{
@@ -422,11 +453,282 @@ pub const PhysicsWorld = struct {
 
     pub fn destroy(self: *PhysicsWorld) void {
         const allocator = self.allocator;
-        switch (self.backend) {
+        if (self.rewind) |rewind| self.destroyRewinding(rewind) else switch (self.use()) {
             inline else => |backend| backend.destroy(),
         }
         if (self.root.len != 0) allocator.free(self.root);
         allocator.destroy(self);
+    }
+
+    /// The engine, for a call into it: from here to the next one, what Jolt
+    /// allocates is this world's.
+    inline fn use(self: *const PhysicsWorld) Backend {
+        if (comptime has_jolt) jolt_world.enterMemory(if (self.rewind) |rewind| &rewind.hook else null);
+        return self.backend;
+    }
+
+    // ─── Going back (docs/PHYSICS.md → "Going back a few ticks") ────────
+
+    /// What a world that can go back has beside its engine. All of it outlives
+    /// a `goBack`.
+    const Rewind = struct {
+        /// Which world this is: a moment of another one is none of its.
+        number: u64,
+        /// Something stands in it, or did since it was new.
+        touched: bool = false,
+        /// The match is over: an ordinary world again from the next `reset` on.
+        over: bool = false,
+        /// The Jolt world whole, or the 2D world's tables.
+        block: *StateBlock,
+        hook: if (has_jolt) jolt_world.MemoryHook else void = undefined,
+        hold: if (has_jolt) Hold else void,
+        /// Buffers of saves that are done with (2D).
+        images: std.ArrayList([]u8) = .empty,
+    };
+
+    /// **A world as it was**, whole: every body, joint, character, vehicle and
+    /// contact, bit for bit. Give it back with `forget`.
+    pub const Moment = struct {
+        of: u64,
+        gravity: math.Vec,
+        /// Null while nothing has stood in the world yet: a scene without
+        /// physics copies nothing.
+        memory: ?state_block.Save = null,
+        /// 2D: Box2D's own copy of its world.
+        image: []u8 = &.{},
+        image_len: usize = 0,
+
+        /// Bytes it holds.
+        pub fn bytes(self: *const Moment) usize {
+            const saved = self.memory orelse return 0;
+            return saved.len + self.image_len;
+        }
+    };
+
+    /// The number the next world that can go back gets. (A browser has no
+    /// atomic of 64 bits.)
+    var next_number: std.atomic.Value(usize) = .init(1);
+
+    /// **Make this a world that can go back**, empty as `reset` leaves it: the
+    /// next `sync` makes its bodies, at rest where they stand. It steps to the
+    /// same floats as any other; what changes is where its memory comes from.
+    /// It stays one until `stopRewinding`.
+    pub fn startRewinding(self: *PhysicsWorld) InitError!void {
+        return self.startRewindingIn(rewind_capacity);
+    }
+
+    /// `startRewinding` with `capacity` bytes for the whole of it.
+    pub fn startRewindingIn(self: *PhysicsWorld, capacity: usize) InitError!void {
+        if (self.rewind) |rewind| {
+            if (!rewind.over) return self.reset();
+            try self.becomeOrdinary(rewind);
+        }
+        const allocator = self.allocator;
+        const rewind = try allocator.create(Rewind);
+        errdefer allocator.destroy(rewind);
+        rewind.* = .{
+            .number = next_number.fetchAdd(1, .monotonic),
+            .block = try StateBlock.create(allocator, capacity),
+            .hold = if (has_jolt) .{ .allocator = allocator } else {},
+        };
+        errdefer rewind.block.destroy();
+        switch (self.use()) {
+            .three_d => |old| if (comptime has_jolt) {
+                try jolt_world.warmUp();
+                try rewind.hold.shapes.ensureUnusedCapacity(allocator, old.built_shapes.entries.count());
+                rewind.hook = jolt_world.memoryHook(rewind.block);
+                jolt_world.enterMemory(&rewind.hook);
+                defer jolt_world.enterMemory(null);
+                const fresh = try jolt_world.JoltWorld.createIn(rewind.block.allocator(), allocator);
+                jolt_world.enterMemory(null);
+                fresh.takeOver(old);
+                fresh.built_shapes.holdWith(&rewind.hold);
+                old.destroy();
+                self.backend = .{ .three_d = fresh };
+            },
+            .two_d => |old| {
+                const fresh = try box2d_world.Box2dWorld.createIn(rewind.block.allocator(), allocator);
+                errdefer fresh.destroy();
+                try fresh.startRewinding();
+                fresh.takeOver(old);
+                old.destroy();
+                self.backend = .{ .two_d = fresh };
+            },
+        }
+        self.rewind = rewind;
+    }
+
+    /// **Nobody goes back any more**: the match is over and its moments are
+    /// forgotten, and nothing is kept in `memory` now. What moves goes on as it
+    /// was. A shape made from here on goes with its body, and the next `reset`
+    /// (at once, when nothing stands here) gives the memory back.
+    pub fn stopRewinding(self: *PhysicsWorld) void {
+        const rewind = self.rewind orelse return;
+        rewind.over = true;
+        if (comptime has_jolt) rewind.hold.over = true;
+        self.noteTouched(rewind);
+        if (!rewind.touched) self.reset();
+    }
+
+    /// An ordinary world again, empty as `reset` leaves it. What was read from
+    /// files stays read.
+    fn becomeOrdinary(self: *PhysicsWorld, rewind: *Rewind) InitError!void {
+        switch (self.use()) {
+            .three_d => |old| if (comptime has_jolt) {
+                jolt_world.enterMemory(null);
+                const fresh = try jolt_world.JoltWorld.create(self.allocator);
+                fresh.takeOver(old);
+                self.destroyRewinding(rewind);
+                fresh.built_shapes.hold = null;
+                self.backend = .{ .three_d = fresh };
+            },
+            .two_d => |old| {
+                const fresh = try box2d_world.Box2dWorld.create(self.allocator);
+                fresh.takeOver(old);
+                self.destroyRewinding(rewind);
+                self.backend = .{ .two_d = fresh };
+            },
+        }
+    }
+
+    fn destroyRewinding(self: *PhysicsWorld, rewind: *Rewind) void {
+        const allocator = self.allocator;
+        switch (self.use()) {
+            .three_d => |backend| if (comptime has_jolt) {
+                // Jolt stays until the shapes it made are freed too.
+                jolt_world.holdJolt() catch {};
+                defer jolt_world.letJoltGo();
+                var read = backend.content();
+                backend.putContent(.init(allocator));
+                backend.destroy();
+                jolt_world.enterMemory(null);
+                rewind.hold.deinit();
+                read.built_shapes.hold = null;
+                read.deinit();
+            },
+            .two_d => |backend| {
+                var read = backend.tiles;
+                backend.tiles = .init(allocator);
+                backend.destroy();
+                read.deinit();
+            },
+        }
+        // What is left was made in the block and never given back to it.
+        const left = rewind.block.liveCount();
+        if (builtin.is_test and left != 0) std.debug.panic("physics: {d} allocation(s) still held in the memory of a world that was destroyed", .{left});
+        for (rewind.images.items) |image| allocator.free(image);
+        rewind.images.deinit(allocator);
+        rewind.block.destroy();
+        allocator.destroy(rewind);
+        self.rewind = null;
+    }
+
+    /// Whether `startRewinding` has run, and `stopRewinding` not since.
+    pub fn canGoBack(self: *const PhysicsWorld) bool {
+        return if (self.rewind) |rewind| !rewind.over else false;
+    }
+
+    /// Where a table that has to go back with this world is kept (the
+    /// physics kit's), or null in a world that only goes forward.
+    pub fn memory(self: *const PhysicsWorld) ?std.mem.Allocator {
+        return if (self.rewind) |rewind| rewind.block.allocator() else null;
+    }
+
+    /// What stands in that memory, which no engine counts as its own; 0 in a
+    /// world that only goes forward.
+    pub fn rewindBytes(self: *const PhysicsWorld) u64 {
+        return if (self.rewind) |rewind| rewind.block.used() else 0;
+    }
+
+    /// The world outgrew the memory that goes back with it: a `save` would
+    /// miss a part of it.
+    pub fn outgrown(self: *const PhysicsWorld) bool {
+        return if (self.rewind) |rewind| !rewind.over and rewind.block.spilled else false;
+    }
+
+    /// Remember the simulation as it is. Between two ticks, after
+    /// `startRewinding`, and not when it has `outgrown` its memory.
+    pub fn save(self: *PhysicsWorld, world: *const World) error{OutOfMemory}!Moment {
+        const rewind = self.rewind.?;
+        // A body whose entity died and whose id lives again is dropped now: a
+        // world that is put back no longer knows who was born when.
+        switch (self.use()) {
+            inline else => |backend| backend.forgetReborn(world, self.synced_revision),
+        }
+        self.synced_revision = world.write_revision;
+        var moment = Moment{ .of = rewind.number, .gravity = self.getGravity() };
+        self.noteTouched(rewind);
+        if (!rewind.touched) return moment;
+        const memory_now = try rewind.block.save();
+        errdefer rewind.block.drop(memory_now);
+        moment.memory = memory_now;
+        switch (self.backend) {
+            .three_d => {},
+            .two_d => |backend| {
+                moment.image = rewind.images.pop() orelse &.{};
+                errdefer self.allocator.free(moment.image);
+                moment.image_len = backend.takeImage(moment.image);
+                if (moment.image_len > moment.image.len) {
+                    const roomy = moment.image_len + moment.image_len / 4;
+                    self.allocator.free(moment.image);
+                    moment.image = &.{};
+                    moment.image = try self.allocator.alloc(u8, roomy);
+                    moment.image_len = backend.takeImage(moment.image);
+                }
+            },
+        }
+        return moment;
+    }
+
+    /// Whether something stands in the world now, or did in a step before.
+    fn noteTouched(self: *const PhysicsWorld, rewind: *Rewind) void {
+        if (rewind.touched) return;
+        rewind.touched = self.bodyCount() + self.characterCount() + self.staticMeshCount() + self.heightFieldCount() > 0;
+    }
+
+    /// **The simulation as it was at `moment`**, bit for bit; `world` has been
+    /// put back already. What was read from files since stays read. False when
+    /// the moment held no memory: this is an empty world now, and what others
+    /// keep in `memory` is as it was before the call, theirs to empty.
+    pub fn goBack(self: *PhysicsWorld, moment: *const Moment, world: *const World) bool {
+        const rewind = self.rewind orelse return false;
+        self.synced_revision = world.write_revision;
+        const saved = if (moment.of == rewind.number) moment.memory else null;
+        if (saved == null) {
+            // Empty then, or another world's (the project's engine changed).
+            self.noteTouched(rewind);
+            if (rewind.touched) self.reset();
+            self.setGravity(moment.gravity);
+            return false;
+        }
+        switch (self.use()) {
+            .three_d => |backend| if (comptime has_jolt) {
+                const read = backend.content();
+                rewind.block.restore(&saved.?);
+                backend.putContent(read);
+                rewind.hold.level();
+            },
+            .two_d => |backend| {
+                const read = backend.tiles;
+                rewind.block.restore(&saved.?);
+                backend.tiles = read;
+                backend.putImage(moment.image[0..moment.image_len]);
+            },
+        }
+        rewind.touched = true;
+        return true;
+    }
+
+    /// Nobody goes back to `moment` any more.
+    pub fn forget(self: *PhysicsWorld, moment: Moment) void {
+        const saved = moment.memory orelse return;
+        const rewind = self.rewind orelse {
+            // The world it was a moment of is gone, its buffers are not.
+            self.allocator.free(saved.buffer);
+            return self.allocator.free(moment.image);
+        };
+        rewind.block.drop(saved);
+        if (moment.image.len > 0) rewind.images.append(self.allocator, moment.image) catch self.allocator.free(moment.image);
     }
 
     /// Which engine this world runs, for tests, the status strip and docs.
@@ -441,7 +743,20 @@ pub const PhysicsWorld = struct {
     /// world's, which is what lets a recording of it replay in a second
     /// Session (docs/PHYSICS.md -> "A reset world is a fresh world").
     pub fn reset(self: *PhysicsWorld) void {
-        switch (self.backend) {
+        if (self.rewind) |rewind| if (rewind.over) {
+            // Without room for another one it stays the one it is.
+            if (self.becomeOrdinary(rewind)) |_| return else |_| {}
+        };
+        switch (self.use()) {
+            inline else => |backend| backend.reset(),
+        }
+        const rewind = self.rewind orelse return;
+        rewind.touched = false;
+        if (!rewind.block.spilled) return;
+        // It had outgrown its memory, and the new simulation was made while
+        // the old one still filled that: once more, in the room there is now.
+        rewind.block.spilled = false;
+        switch (self.use()) {
             inline else => |backend| backend.reset(),
         }
     }
@@ -454,7 +769,7 @@ pub const PhysicsWorld = struct {
     /// runs in a frame").
     pub fn sync(self: *PhysicsWorld, world: *World) void {
         const now = world.write_revision;
-        switch (self.backend) {
+        switch (self.use()) {
             inline else => |backend| {
                 backend.forgetReborn(world, self.synced_revision);
                 backend.sync(world);
@@ -465,57 +780,66 @@ pub const PhysicsWorld = struct {
 
     /// Advance the simulation by `dt` seconds.
     pub fn step(self: *PhysicsWorld, dt: f32) void {
-        switch (self.backend) {
+        if (self.rewind) |rewind| self.noteTouched(rewind);
+        switch (self.use()) {
             inline else => |backend| backend.step(dt),
         }
     }
 
     /// Copy simulated transforms back onto entities.
     pub fn writeBack(self: *PhysicsWorld, world: *World) void {
-        switch (self.backend) {
+        switch (self.use()) {
             inline else => |backend| backend.writeBack(world),
         }
     }
 
     /// Collisions from the last `step`, oldest first.
     pub fn events(self: *const PhysicsWorld) []const CollisionEvent {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.events(),
         };
     }
 
     /// Live rigid bodies (characters are counted by `characterCount`).
     pub fn bodyCount(self: *const PhysicsWorld) usize {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.bodyCount(),
         };
     }
 
     /// True when the entity currently has a simulated body.
     pub fn hasBody(self: *const PhysicsWorld, entity: Entity) bool {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.hasBody(entity),
+        };
+    }
+
+    /// The box around the entity's solid body; null when it has none (a
+    /// trigger is not solid, and a character's size is its `CharacterBody`'s).
+    pub fn bodyBox(self: *const PhysicsWorld, entity: Entity) ?BodyBox {
+        return switch (self.use()) {
+            inline else => |backend| backend.bodyBox(entity),
         };
     }
 
     /// Whether the entity's body moves this step and costs its share of it: one
     /// at rest sleeps, and one that never moves is never awake.
     pub fn isAwake(self: *const PhysicsWorld, entity: Entity) bool {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.isAwake(entity),
         };
     }
 
     /// Live characters.
     pub fn characterCount(self: *const PhysicsWorld) usize {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.characterCount(),
         };
     }
 
     /// True when the entity currently has a character.
     pub fn hasCharacter(self: *const PhysicsWorld, entity: Entity) bool {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.hasCharacter(entity),
         };
     }
@@ -524,14 +848,14 @@ pub const PhysicsWorld = struct {
     /// is ignored.
     pub fn setGravity(self: *PhysicsWorld, gravity: math.Vec) void {
         if (!door.sane(gravity)) return;
-        switch (self.backend) {
+        switch (self.use()) {
             inline else => |backend| backend.setGravity(gravity),
         }
     }
 
     /// Current world gravity in m/s².
     pub fn getGravity(self: *const PhysicsWorld) math.Vec {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.getGravity(),
         };
     }
@@ -545,23 +869,46 @@ pub const PhysicsWorld = struct {
     /// Add a continuous force in newtons for the next step.
     pub fn applyForce(self: *PhysicsWorld, entity: Entity, force: math.Vec) bool {
         if (!door.sane(force)) return false;
-        return switch (self.backend) {
-            inline else => |backend| backend.applyForce(entity, force),
-        };
+        return self.push(.{ .entity = entity, .how = .{ .force = force } });
     }
 
     /// Add a force in newtons at a world-space point.
     pub fn applyForceAtPoint(self: *PhysicsWorld, entity: Entity, force: math.Vec, point: math.Vec) bool {
         if (!door.sane(force) or !door.sane(point)) return false;
-        return switch (self.backend) {
-            inline else => |backend| backend.applyForceAtPoint(entity, force, point),
+        return self.push(.{ .entity = entity, .how = .{ .force_at = .{ .force = force, .point = point } } });
+    }
+
+    fn push(self: *PhysicsWorld, one: types.Push) bool {
+        const watch = self.watch orelse return self.give(one);
+        if (self.inverseMassOf(one.entity) == null) return false;
+        self.note(one.entity);
+        return watch.hold(watch.ctx, one) or self.give(one);
+    }
+
+    /// Give a body a push, one that waited (`Watch.hold`) or not. False when
+    /// the entity has no dynamic body.
+    pub fn give(self: *PhysicsWorld, one: types.Push) bool {
+        return switch (self.use()) {
+            inline else => |backend| switch (one.how) {
+                .force => |force| backend.applyForce(one.entity, force),
+                .force_at => |at| backend.applyForceAtPoint(one.entity, at.force, at.point),
+                .torque => |torque| backend.applyTorque(one.entity, torque),
+            },
+        };
+    }
+
+    /// One over the mass of a dynamic body, or null for an entity with none.
+    pub fn inverseMassOf(self: *PhysicsWorld, entity: Entity) ?f32 {
+        return switch (self.use()) {
+            inline else => |backend| backend.inverseMassOf(entity),
         };
     }
 
     /// Add an instantaneous impulse in newton-seconds.
     pub fn applyImpulse(self: *PhysicsWorld, entity: Entity, impulse: math.Vec) bool {
         if (!door.sane(impulse)) return false;
-        return switch (self.backend) {
+        self.note(entity);
+        return switch (self.use()) {
             inline else => |backend| backend.applyImpulse(entity, impulse),
         };
     }
@@ -569,7 +916,8 @@ pub const PhysicsWorld = struct {
     /// Add an instantaneous impulse in newton-seconds at a world-space point.
     pub fn applyImpulseAtPoint(self: *PhysicsWorld, entity: Entity, impulse: math.Vec, point: math.Vec) bool {
         if (!door.sane(impulse) or !door.sane(point)) return false;
-        return switch (self.backend) {
+        self.note(entity);
+        return switch (self.use()) {
             inline else => |backend| backend.applyImpulseAtPoint(entity, impulse, point),
         };
     }
@@ -577,15 +925,14 @@ pub const PhysicsWorld = struct {
     /// Add a continuous torque in newton-metres for the next step.
     pub fn applyTorque(self: *PhysicsWorld, entity: Entity, torque: math.Vec) bool {
         if (!door.sane(torque)) return false;
-        return switch (self.backend) {
-            inline else => |backend| backend.applyTorque(entity, torque),
-        };
+        return self.push(.{ .entity = entity, .how = .{ .torque = torque } });
     }
 
     /// Add an instantaneous angular impulse in newton-metre-seconds.
     pub fn applyAngularImpulse(self: *PhysicsWorld, entity: Entity, impulse: math.Vec) bool {
         if (!door.sane(impulse)) return false;
-        return switch (self.backend) {
+        self.note(entity);
+        return switch (self.use()) {
             inline else => |backend| backend.applyAngularImpulse(entity, impulse),
         };
     }
@@ -593,14 +940,15 @@ pub const PhysicsWorld = struct {
     /// Set angular velocity in rad/s.
     pub fn setAngularVelocity(self: *PhysicsWorld, entity: Entity, velocity: math.Vec) bool {
         if (!door.sane(velocity)) return false;
-        return switch (self.backend) {
+        self.note(entity);
+        return switch (self.use()) {
             inline else => |backend| backend.setAngularVelocity(entity, velocity),
         };
     }
 
     /// Angular velocity in rad/s, or null when the entity has no dynamic body.
     pub fn getAngularVelocity(self: *PhysicsWorld, entity: Entity) ?math.Vec {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.getAngularVelocity(entity),
         };
     }
@@ -612,7 +960,8 @@ pub const PhysicsWorld = struct {
     pub fn teleport(self: *PhysicsWorld, entity: Entity, position: math.Vec, rotation: ?math.Quat) bool {
         if (!door.sane(position)) return false;
         const unit: ?math.Quat = if (rotation) |quat| door.rotation(quat) orelse return false else null;
-        return switch (self.backend) {
+        self.note(entity);
+        return switch (self.use()) {
             inline else => |backend| backend.teleport(entity, position, unit),
         };
     }
@@ -620,8 +969,20 @@ pub const PhysicsWorld = struct {
     /// Set linear velocity in m/s.
     pub fn setVelocity(self: *PhysicsWorld, entity: Entity, velocity: math.Vec) bool {
         if (!door.sane(velocity)) return false;
-        return switch (self.backend) {
+        self.note(entity);
+        return switch (self.use()) {
             inline else => |backend| backend.setVelocity(entity, velocity),
+        };
+    }
+
+    /// **Add to how `entity` moves**, m/s: a correction, as `shiftBody` is. A
+    /// character still does what the game asked of it for the next step
+    /// (`move`, `jump`), which `setVelocity` would put aside. False when
+    /// nothing moving answers to `entity`.
+    pub fn addVelocity(self: *PhysicsWorld, entity: Entity, change: math.Vec) bool {
+        if (!door.sane(change)) return false;
+        return switch (self.use()) {
+            inline else => |backend| backend.addVelocity(entity, change),
         };
     }
 
@@ -633,14 +994,29 @@ pub const PhysicsWorld = struct {
     /// part of it during the step and the doll is left moving wrong.
     pub fn shiftBody(self: *PhysicsWorld, entity: Entity, delta: math.Vec) bool {
         if (!door.sane(delta)) return false;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.shiftBody(entity, delta),
         };
     }
 
+    /// **How `entity` moves now**, null for one with no body: what `putMotion`
+    /// makes it do again after a call that turned out not to count.
+    pub fn motionOf(self: *PhysicsWorld, entity: Entity) ?types.Motion {
+        return switch (self.use()) {
+            inline else => |backend| backend.motionOf(entity),
+        };
+    }
+
+    /// Make `entity` move as `motionOf` found it, right after.
+    pub fn putMotion(self: *PhysicsWorld, entity: Entity, motion: types.Motion) void {
+        switch (self.use()) {
+            inline else => |backend| backend.putMotion(entity, motion),
+        }
+    }
+
     /// Linear velocity in m/s, or null when nothing moving answers to `entity`.
     pub fn getVelocity(self: *PhysicsWorld, entity: Entity) ?math.Vec {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.getVelocity(entity),
         };
     }
@@ -654,7 +1030,7 @@ pub const PhysicsWorld = struct {
     ) ?RaycastHit {
         if (!door.sane(origin) or !door.sane(direction)) return null;
         const distance = door.length(max_distance) orelse return null;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.raycast(origin, direction, distance),
         };
     }
@@ -669,7 +1045,7 @@ pub const PhysicsWorld = struct {
     ) ?RaycastHit {
         if (!door.sane(origin) or !door.sane(direction)) return null;
         const distance = door.length(max_distance) orelse return null;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.raycastFiltered(origin, direction, distance, filter),
         };
     }
@@ -685,7 +1061,7 @@ pub const PhysicsWorld = struct {
     ) usize {
         if (!door.sane(origin) or !door.sane(direction)) return 0;
         const distance = door.length(max_distance) orelse return 0;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.raycastAll(origin, direction, distance, filter, out),
         };
     }
@@ -702,7 +1078,7 @@ pub const PhysicsWorld = struct {
         if (!door.sane(origin) or !door.sane(direction)) return null;
         const size = door.length(radius) orelse return null;
         const distance = door.length(max_distance) orelse return null;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.sphereCast(origin, size, direction, distance, filter),
         };
     }
@@ -717,7 +1093,7 @@ pub const PhysicsWorld = struct {
     ) usize {
         if (!door.sane(center)) return 0;
         const size = door.length(radius) orelse return 0;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.overlapSphere(center, size, filter, out),
         };
     }
@@ -734,7 +1110,7 @@ pub const PhysicsWorld = struct {
         if (!door.sane(center)) return 0;
         const half = door.halfExtents(half_extents) orelse return 0;
         const unit = door.orientation(rotation) orelse return 0;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.overlapBox(center, half, unit, filter, out),
         };
     }
@@ -744,7 +1120,7 @@ pub const PhysicsWorld = struct {
     /// (docs/AUDIO.md -> "Occlusion"). 2D looks in the XY plane.
     pub fn lineBlocked(self: *PhysicsWorld, from: math.Vec, to: math.Vec, first: Entity, second: Entity) bool {
         if (!door.sane(from) or !door.sane(to)) return false;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.lineBlocked(from, to, first, second),
         };
     }
@@ -759,7 +1135,7 @@ pub const PhysicsWorld = struct {
     /// line to stand in.
     pub fn castStatic(self: *PhysicsWorld, from: math.Vec, to: math.Vec, options: StaticCast) ?f32 {
         if (!door.sane(from) or !door.sane(to)) return null;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.castStatic(from, to, options),
         };
     }
@@ -775,7 +1151,7 @@ pub const PhysicsWorld = struct {
     ) ?RaycastHit {
         if (!door.sane(origin) or !door.sane(direction)) return null;
         const distance = door.length(max_distance) orelse return null;
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.raycastWorld(origin, direction, distance),
         };
     }
@@ -783,7 +1159,8 @@ pub const PhysicsWorld = struct {
     /// Ask a character to move horizontally at `velocity` m/s.
     pub fn move(self: *PhysicsWorld, entity: Entity, velocity: math.Vec) bool {
         if (!door.sane(velocity)) return false;
-        return switch (self.backend) {
+        self.note(entity);
+        return switch (self.use()) {
             inline else => |backend| backend.move(entity, velocity),
         };
     }
@@ -791,21 +1168,22 @@ pub const PhysicsWorld = struct {
     /// Leave the ground at `speed` m/s on the next step.
     pub fn jump(self: *PhysicsWorld, entity: Entity, speed: f32) bool {
         if (!door.saneScalar(speed)) return false;
-        return switch (self.backend) {
+        self.note(entity);
+        return switch (self.use()) {
             inline else => |backend| backend.jump(entity, speed),
         };
     }
 
     /// Whether the character is standing on walkable ground.
     pub fn isGrounded(self: *const PhysicsWorld, entity: Entity) ?bool {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.isGrounded(entity),
         };
     }
 
     /// True while the two entities are touching.
     pub fn overlaps(self: *const PhysicsWorld, first: Entity, second: Entity) bool {
-        return switch (self.backend) {
+        return switch (self.use()) {
             inline else => |backend| backend.overlaps(first, second),
         };
     }

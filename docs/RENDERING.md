@@ -747,8 +747,9 @@ one and 0.13 for the other on a Radeon 8060S.
 vectors, TAA and reflections, and at a render scale, and holds the pictures, the lists of draws and
 of what moved, and `frameStats` to a renderer that keeps nothing; a frame before which nothing changed
 makes no row again. `kept_draws_random_tests.zig` holds them to it after whatever a fixed seed picks, in
-any order, and `kept_motion_render_tests.zig` slides one board through a street that stands still and
-holds its motion vectors to how far it went.
+any order, and `net_kept_render_tests.zig` on a client's screen in a match, where the host refuses what
+the player's own action did. `kept_motion_render_tests.zig` slides one board through a street that stands
+still and holds its motion vectors to how far it went.
 
 **Left:** the shadow maps are drawn anew every frame, every kept caster into every cascade.
 
@@ -1886,6 +1887,7 @@ under it, the first row first.
 | `mode` | `override` takes the place of the pose below on those bones; `additive` adds how far the clip has moved from its first frame, or from the first frame of `reference` |
 | `speed`, `loop`, `time`, `playing` | its own clock (`Animator.playing` stops the base alone) |
 | `fade` | seconds to cross-fade when `clip` changes, from and to nothing too: an emptied `clip` hands its bones back gradually |
+| `once` | `clip` plays through a single time, whatever `loop` says, and the layer fades back to what it played before: a hit over a run. While it runs, `back_to` and `back_time` hold that clip and where it was |
 | `root_motion` | this clip's travel moves the entity too, by the layer's weight; off, only the base's does |
 
 *What a clip does not drive stays.* A layer's clip is sampled over the pose below it, not over
@@ -1901,9 +1903,12 @@ entity and then on the children **that have no `Animator`** (a rider's tree is t
 the second tree on an empty child. Each tree's cycle advances once a tick, however many layers
 play it.
 
-*State.* A layer's clock and its running fade (`from_clip`, `from_time`, `from_speed`,
-`from_loop`, `fade_left`) are fields, advanced in `animation.tickWith`: a saved game, a rollback
-and a network snapshot resume in the middle of a fade. They are left out of a scene file while
+*State.* A layer's clock, its running fade (`from_clip`, `from_time`, `from_speed`, `from_loop`,
+`fade_left`) and the way back from a clip played `once` are fields, advanced in
+`animation.tickWith`: a saved game, a rollback and a network snapshot resume in the middle of
+either. Another `clip` written over one played once is a change for good; the same one asked for
+again (`set_layer(self, "Arms", { clip = "Slash", once = true })`, a cue's `animation`) starts
+over and still goes back to what came before. They are left out of a scene file while
 they are at their defaults. What the tick remembers to notice a new clip (`seen_clip`…) is
 runtime state, as `Animator`'s is. A new clip starts from 0 unless the same write sets `time`.
 A layer's one-shot fires `animation_finished` with `layer`, its name. `Animator.step_fps` steps

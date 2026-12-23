@@ -121,6 +121,8 @@ pub const terrain_scatter_mod = @import("terrain_scatter.zig");
 pub const limb_ik_mod = @import("limb_ik.zig");
 pub const input_context_mod = @import("input_context.zig");
 pub const settings_page_mod = @import("settings_page.zig");
+pub const team_mod = @import("team.zig");
+pub const room_mod = @import("room.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -323,6 +325,12 @@ pub const LimbIkMode = limb_ik_mod.LimbMode;
 /// What a player is doing, for the input map's contexts.
 pub const InputContext = input_context_mod.InputContext;
 pub const SettingsPage = settings_page_mod.SettingsPage;
+/// Whose side an entity and everything under it is on, by name.
+pub const Team = team_mod.Team;
+/// A box of the level whose replicated things are told only to who is in it.
+pub const Room = room_mod.Room;
+/// Whom a `Replicated` thing is for.
+pub const Audience = replicated_mod.Audience;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -441,8 +449,16 @@ pub const terrain_scatter_meta = terrain_scatter_mod.meta;
 pub const limb_ik_meta = limb_ik_mod.meta;
 pub const input_context_meta = input_context_mod.meta;
 pub const settings_page_meta = settings_page_mod.meta;
+pub const team_meta = team_mod.meta;
+pub const room_meta = room_mod.meta;
 
-/// Every built-in meta, in registration (and scene file) order.
+/// How many of `builtin_metas` zigame 1.0.0 had: the first ones. No project has
+/// a component of its own by one of those names, and one may have any that came
+/// after, from before it came (`native.zig`, "The game was there first").
+pub const first_release_count: usize = 94;
+
+/// Every built-in meta, in registration (and scene file) order: a new one goes
+/// at the end.
 pub const builtin_metas = [_]ComponentMeta{
     transform_meta,
     mesh_renderer_meta,
@@ -545,6 +561,8 @@ pub const builtin_metas = [_]ComponentMeta{
     limb_ik_meta,
     input_context_meta,
     settings_page_meta,
+    team_meta,
+    room_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -647,4 +665,6 @@ test {
     _ = @import("limb_ik.zig");
     _ = @import("input_context.zig");
     _ = @import("settings_page.zig");
+    _ = @import("team.zig");
+    _ = @import("room.zig");
 }

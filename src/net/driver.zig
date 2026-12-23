@@ -133,6 +133,8 @@ pub const Driver = struct {
     sent: input_frame_mod.Frames(1) = .{},
     inputs: input_frame_mod.Frames(max_players) = .{},
     lockstep_setup: LockstepSetup = .{},
+    /// `NetSession.match_luck`.
+    luck: u32 = 0,
     saves: Saves = .{},
     saves_taken: u64 = 0,
     save_us_max: u64 = 0,
@@ -141,6 +143,8 @@ pub const Driver = struct {
     restore_us_max: u64 = 0,
     snapshot_bytes: usize = 0,
     warnings: u32 = 0,
+    refusal_buffer: [state_snapshot.refusal_len]u8 = undefined,
+    refusal_len: usize = 0,
 
     /// `delay` null: lockstep picks `Lockstep.delayFor` from `latency_ms` and
     /// `jitter_ms`; rollback follows the measured RTT; state sync's host
@@ -159,6 +163,7 @@ pub const Driver = struct {
             .allocator = allocator,
             .io = io,
             .players = players,
+            .luck = net.match_luck,
             .lockstep_setup = .{ .delay = delay, .latency_ms = latency_ms, .jitter_ms = jitter_ms, .hops = hops, .digest_interval = digest_interval, .local_slot = local_slot },
             .which = switch (model) {
                 .lockstep => .{ .lockstep = Lockstep.init(allocator, net, local_slot, players, delay orelse Lockstep.delayFor(latency_ms, jitter_ms, hops, 2), digest_interval) },
@@ -177,6 +182,9 @@ pub const Driver = struct {
             if (save.*) |snapshot| snapshot.destroy(session);
             save.* = null;
         }
+        if (session.audio) |sound| sound.endMatch();
+        session.actions.luck = null;
+        if (self.which == .rollback) state_snapshot.end(session);
         self.pressed_since.deinit();
         self.sent.deinit();
         self.inputs.deinit();
@@ -185,7 +193,7 @@ pub const Driver = struct {
             .rollback => |*model| model.deinit(),
             .state_sync => |*end| switch (end.*) {
                 .host => |*sync_host| sync_host.deinit(),
-                .client => |*sync_client| sync_client.deinit(),
+                .client => |*sync_client| sync_client.deinit(session),
             },
         }
         self.* = undefined;
@@ -208,6 +216,25 @@ pub const Driver = struct {
                 .client => |*sync_client| sync_client.tick,
             },
         };
+    }
+
+    /// **The digest at the start of `tick`, for somebody to hold beside another
+    /// machine's**; null while it is not certain, or no longer known. In
+    /// rollback the newest states stand on guesses about frames still on their
+    /// way, so it is the save's, and only once every player's frames before
+    /// `tick` are in and played: the one the desync check compares. In the
+    /// other models, and in a match that had a tick it could not save (its
+    /// guesses stand), the state counts as it is, at `tick` itself.
+    pub fn settledDigest(self: *const Driver, session: *const Session, tick: u64) ?u64 {
+        switch (self.which) {
+            .rollback => |*roll| if (self.refusal_len == 0) {
+                if (roll.pending_rollback != null or roll.minConfirmed() < tick) return null;
+                const save = self.saves.get(tick) orelse return null;
+                return save.digest;
+            },
+            else => {},
+        }
+        return if (self.nextTick() == tick) session.stateDigest() else null;
     }
 
     /// State sync's host, if this is one.
@@ -305,13 +332,13 @@ pub const Driver = struct {
     }
 
     /// Take the messages still in the session (digests that landed late).
-    pub fn drain(self: *Driver) error{OutOfMemory}!void {
+    pub fn drain(self: *Driver, session: *Session) error{OutOfMemory}!void {
         const result = switch (self.which) {
             .lockstep => |*step| step.update(),
             .rollback => |*roll| roll.update(),
             // A client reads its messages in `frame` (they touch its world).
             .state_sync => |*end| switch (end.*) {
-                .host => |*sync_host| return sync_host.drain(),
+                .host => |*sync_host| return sync_host.drain(session),
                 .client => return,
             },
         };
@@ -354,7 +381,7 @@ pub const Driver = struct {
                     session.setNetworkFrames(inputs[0 .. players * pages], pages);
                 }
                 // The tick's later steps run on the frames it took.
-                session.ops().step(1) catch {};
+                stepAs(session, (step.tick - 1) * self.steps_per_tick + self.step_phase);
                 self.step_phase = (self.step_phase + 1) % self.steps_per_tick;
                 return true;
             },
@@ -372,6 +399,9 @@ pub const Driver = struct {
                         save.restore(session) catch {};
                         self.noteRestore(before);
                         roll.beginRollback(tick);
+                        session.actions.wentBack(tick);
+                        if (session.audio) |sound| sound.goBack(tick);
+                        defer if (session.audio) |sound| sound.caughtUp();
                         session.resimulating = true;
                         defer session.resimulating = false;
                         var again = tick;
@@ -379,7 +409,8 @@ pub const Driver = struct {
                             roll.inputsFor(again, inputs);
                             try self.saveState(session, again);
                             session.setNetworkFrames(inputs[0 .. players * pages], pages);
-                            session.ops().step(1) catch {};
+                            if (session.audio) |sound| sound.beginTick(again);
+                            stepAs(session, again);
                             roll.resimulated();
                         }
                     } else {
@@ -398,7 +429,8 @@ pub const Driver = struct {
                 roll.inputsFor(tick, inputs);
                 try self.saveState(session, tick);
                 session.setNetworkFrames(inputs[0 .. players * pages], pages);
-                session.ops().step(1) catch {};
+                if (session.audio) |sound| sound.beginTick(tick);
+                stepAs(session, tick);
                 roll.advanced();
                 return true;
             },
@@ -410,6 +442,18 @@ pub const Driver = struct {
                 },
             },
         }
+    }
+
+    /// One fixed step, numbered as every machine of the match numbers it (what
+    /// a handler reads as the tick its action was started in).
+    fn stepAs(session: *Session, tick: u64) void {
+        session.actions.tick = tick;
+        defer session.actions.tick = null;
+        session.ops().step(1) catch {};
+        // It loaded another scene, which goes at full speed from its first tick:
+        // that one may be run before the program hears of the load
+        // (`screen_ops.resumeGameAfterLoad`), and on another machine after.
+        if (session.play_state == .stopped) session.time_scale = 1;
     }
 
     fn notePressed(self: *Driver, local: []const InputFrame) void {
@@ -445,6 +489,11 @@ pub const Driver = struct {
     /// in place.
     fn shapeFrames(self: *Driver, session: *Session) error{OutOfMemory}!void {
         if (self.shape != null) return;
+        // Every machine counts the match's actions from its first tick, and
+        // rolls the same for each.
+        session.actions.reset();
+        session.actions.luck = self.luck;
+        if (self.which == .rollback) try state_snapshot.begin(session);
         const whole = input_frame_mod.Shape.of(&session.input_map);
         const shape = whole.network();
         if (!std.meta.eql(whole, shape)) {
@@ -512,7 +561,8 @@ pub const Driver = struct {
         const before = std.Io.Timestamp.now(self.io, .awake).nanoseconds;
         const snapshot = StateSnapshot.capture(self.allocator, session) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return,
+            error.PhysicsInTheScene => return self.sayWhyNot(session, tick),
+            error.SceneChangePending, error.ScriptRunning => return,
         };
         const took: u64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).nanoseconds - before, std.time.ns_per_us));
         self.saves_taken += 1;
@@ -522,6 +572,33 @@ pub const Driver = struct {
         self.warnings = @intCast(@min(snapshot.warnings().len, std.math.maxInt(u32)));
         if (self.saves.put(tick, snapshot)) |old| old.destroy(session);
         self.which.rollback.recordDigest(tick, snapshot.digest);
+    }
+
+    /// This tick cannot be come back to: said once in the log, and in the
+    /// match's status from here on.
+    fn sayWhyNot(self: *Driver, session: *Session, tick: u64) void {
+        if (self.refusal_len > 0) return;
+        const why = state_snapshot.physicsRefusal(session, &self.refusal_buffer) orelse return;
+        self.refusal_len = why.len;
+        log.err("net: tick {d} of the rollback match cannot be saved, so a guess made in it stands: {s}", .{ tick, why });
+    }
+
+    /// What of a state-sync game its host cannot keep apart; null while all of
+    /// it fits, on a client and in the other models.
+    pub fn leftOver(self: *const Driver) ?[]const u8 {
+        return switch (self.which) {
+            .state_sync => |*end| switch (end.*) {
+                .host => |*sync_host| sync_host.leftOver(),
+                .client => null,
+            },
+            else => null,
+        };
+    }
+
+    /// Why a tick of this rollback match could not be saved, or "" while
+    /// every one was.
+    pub fn refusal(self: *const Driver) []const u8 {
+        return self.refusal_buffer[0..self.refusal_len];
     }
 
     /// A digest interval in fixed steps as lockstep ticks of `steps` steps

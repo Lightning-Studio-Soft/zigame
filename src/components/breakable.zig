@@ -82,6 +82,8 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
     _ = dt;
     for (ctx.world.entitiesWith(Breakable)) |entity| {
         const breakable = ctx.world.getComponentMut(entity, Breakable) orelse continue;
+        // Whole again, a break the host refused: the next one is news.
+        if (!breakable.broken) breakable.reported = false;
         if (!breakable.broken or breakable.reported) continue;
         breakable.reported = true;
         var event = event_bus.Event{ .kind = .custom, .source = entity, .other = event_bus.null_entity, .number = breakable.impulse };

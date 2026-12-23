@@ -69,6 +69,28 @@ test "every kind spells its own name, and parses back" {
     try expect(event_bus.Kind.parse("not_an_event") == null);
 }
 
+test "what an action writes is an event of its own, and so is what is written after it was answered" {
+    var bus = Bus.init(std.testing.allocator);
+    defer bus.deinit();
+    bus.noteWritten("score", 4, 1);
+    bus.noteWritten("score", 4, 2);
+    // An action's handler, which writes it twice.
+    bus.action_from = bus.waiting().len;
+    bus.noteWritten("score", 4, 5);
+    bus.noteWritten("score", 4, 6);
+    bus.action_from = 0;
+    bus.next.items[1].answered = true;
+    bus.noteWritten("score", 4, 7);
+    bus.noteWritten("score", 4, 8);
+    // A guess and the host's own are two as well.
+    bus.predicting = true;
+    bus.noteWritten("score", 4, 9);
+    var numbers: [4]f64 = undefined;
+    try expectEqual(numbers.len, bus.waiting().len);
+    for (bus.waiting(), &numbers) |*event, *number| number.* = event.number;
+    try expectEqual([4]f64{ 2, 6, 8, 9 }, numbers);
+}
+
 test "a variable written after the drain waits for the next frame, once however often it was written, and a copy of what waits can be put back" {
     var bus = Bus.init(std.testing.allocator);
     defer bus.deinit();

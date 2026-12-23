@@ -95,6 +95,7 @@ fn colliderHalfExtents(collider: collider_mod.Collider) math.Vec {
 /// Apply every enabled hitbox's damage to what is standing in it.
 pub fn tick(ctx: *reactions.Context, dt: f32) void {
     for (ctx.world.entitiesWith(Hitbox)) |entity| {
+        if (ctx.showsOnly(entity, meta.name)) continue;
         countdown(ctx.world, entity, dt);
         const enabled = (ctx.world.getComponent(entity, Hitbox) orelse continue).enabled;
         if (!enabled) continue;
@@ -110,7 +111,7 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
 
         const box = boxOf(ctx.world, entity) orelse continue;
         var victims: [max_tracked]Entity = undefined;
-        const count = volume.gather(ctx.world, box, filter, entity, &victims);
+        const count = ctx.meet(&.{ .entity = entity, .striker = entity, .box = box, .tag = filter, .from = box.centre, .flies = false }, &victims);
 
         var landed = false;
         for (victims[0..count]) |victim| {

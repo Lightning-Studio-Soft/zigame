@@ -1,5 +1,5 @@
 //! Who uses an asset (docs/ASSETS.md → "Where-used"). One pass over the files
-//! that can name a path — the JSON of the scenes, prefabs, screens and
+//! that can name a path — the JSON of the scenes, prefabs, screens, cues and
 //! snapshots, of the game's own tables, of the packages and of `assets/` itself
 //! (materials, state graphs, movesets), `project.json`, the Lua and the native
 //! code — producing who names each asset, how often and where.
@@ -26,6 +26,7 @@ const import_settings = @import("import_settings.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const gltf = @import("gltf.zig");
+const cue_file = @import("../cues/cue_file.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const mentions = @import("../project/mentions.zig");
 
@@ -42,7 +43,7 @@ const native_dir = "src";
 
 /// Where JSON that names assets is, `assets/` itself among them: a material, a
 /// state graph and a moveset are files there.
-const json_dirs = [_][]const u8{ scenes_dir, prefabs_dir, "ui", asset_path.assets_dir, "data", "snapshots", "packages" };
+const json_dirs = [_][]const u8{ scenes_dir, prefabs_dir, "ui", cue_file.folder, asset_path.assets_dir, "data", "snapshots", "packages" };
 
 /// Largest text file the scan reads (a scene, a material, a script). What a
 /// larger one names, `usesOf` finds.
@@ -194,7 +195,7 @@ pub const ReferenceIndex = struct {
     pub fn build(allocator: Allocator, project: *const project_mod.Project) error{OutOfMemory}!ReferenceIndex {
         var index = ReferenceIndex{ .arena = .init(allocator) };
         errdefer index.deinit();
-        // An asset only a prefab, a screen or a table uses is still in use.
+        // An asset only a prefab, a screen, a cue or a table uses is still in use.
         for (json_dirs) |dir| try index.scanDir(project, dir, ".json");
         try index.scanFile(project, manifest_mod.file_name);
         try index.scanScripts(project);

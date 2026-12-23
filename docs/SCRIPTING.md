@@ -221,7 +221,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `Hitbox` | `size`/`offset` (vec3), `from_collider`, `enabled` (bools) — applies this entity's `Damage` to every `Health` in the box |
 | `Spawner` | `prefab` (entity), `interval`, `count` (int), `max_alive` (int), `lifetime`, `area`/`offset` (vec3), `enabled`, `burst` (int), `layout` (`"box"`, `"grid"`, `"ring"`, `"line"`), `grid`/`spacing`/`to` (vec3), `radius`, `seed` (int) + `reactions`, `variations` — emits `spawned` (docs/PROJECT_FORMAT.md → "Spawners: one entity, many copies") |
 | `Projectile` | `speed`, `direction` (vec3), `lifetime`, `damage`, `radius`, `hit_tag` (string), `gravity`, `destroy_on_hit` (bools) + `reactions` |
-| `Shooter` | `projectile` (entity), `rate`, `muzzle` (vec3), `action` (string), `auto`, `enabled` (bools) + `reactions` — emits `fire` |
+| `Shooter` | `projectile` (entity) or `prefab_path` (a prefab file, string), `rate`, `muzzle` (vec3), `action` (string), `auto`, `enabled` (bools) + `reactions` — emits `fire` |
 | `Checkpoint` | `size`/`offset`/`respawn_offset` (vec3), `filter_tag` (string), `enabled` + `reactions` |
 | `Respawn` | `delay`, `reset_health` (bool), `point` (vec3), `has_point` (bool), `lives` (int) + `reactions` — emits `respawn` |
 | `Door` | `link` (string), `open` (bool), `move` (vec3), `speed`, `enabled` + `reactions` — emits `opened` and `closed` |
@@ -241,6 +241,9 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `PlayerSlot` | `slot` (int, 1…16) — which player drives this entity: the slot `zigame.input.player(n)` reads and a network peer is given (docs/NETWORKING.md → "Players") |
 | `SettingsPage` | `pages` (string: which, commas between), `player`, `rows` (ints), `row_height`, `gap` (numbers), `back_button` (bool), where it is as any widget + `reactions` — the player's own controls and options as a page; emits `click` and `focus` (docs/CONTROLS.md → "The controls page") |
 | `InputContext` | `on`, `off` (strings), `player` (int) — which contexts of the input map are on for a player, by name with commas between (docs/PROJECT_FORMAT.md → "Contexts") |
+| `Team` | `team`, `party` (strings, ≤ 23 bytes) — whose side the entity and what is under it is on; the nearest one above counts, and no name is no team (docs/NETWORKING.md → "Who is told") |
+| `Replicated` | `fields` (string), `velocity`, `sight`, `always` (bools), `priority`, `precision`, `relevance`, `rate`, `audience` (`"everyone"`/`"team"`/`"party"`/`"owner"`) — what a state-sync host sends of the entity, how often and to whom, docs/NETWORKING.md → "`Replicated`" |
+| `Room` | `size` (vec3, half of it), `offset` (vec3), `margin`, `opens_to` (string, the names of rooms, `outside`) — a box whose things are told only to the players in it or in a room that opens to it, docs/NETWORKING.md → "Who is told" |
 | `SaveTrigger` | `slot` (string), `mode` (`"save"`/`"load"`), `size`/`offset` (vec3), `filter_tag` (string), `cooldown`, `now`, `enabled` (bools) + `reactions` — a save point you walk into; emits `saved` / `loaded` |
 | `Prefab` | `source` (string), `root` (entity), `local` (int) — which prefab instance this entity belongs to (docs/PROJECT_FORMAT.md → "Prefabs"). Read it; do not write it — `make_prefab` and `instantiate` do |
 | `AudioSource` | `clip` (string), `bus` (a **name**: `"sfx"`, `"music"`, `"ui"`, `"voice"` or one the project declares), `load` (`"decode"`/`"stream"`), `volume`, `pitch`, `pan`, `looping`, `play_on_start`, `spatial`, `attenuation`, `min_distance`, `max_distance`, `rolloff`, `doppler_factor` — docs/AUDIO.md |
@@ -313,24 +316,18 @@ end
 
 What plays *over* that is `AnimationLayers` (docs/RENDERING.md → "Animation" → "Layers"). Its
 layers are a row table, so a script changes one with `zigame.animation.set_layer`. Give the
-character a layer called `Arms` with `bones` `Spine, -Head`, an empty `clip` and `loop` off; the
-legs keep walking under the swing:
+character a layer called `Arms` with `bones` `Spine, -Head` and an empty `clip`; the legs keep
+walking under the swing, and `once` fades the arms back to the walk at its end:
 
 ```lua
-function on_start(self)
-  zigame.on("animation_finished", function(ev)
-    if ev.entity.id == self.id and ev.layer == "Arms" then
-      zigame.animation.set_layer(self, "Arms", { clip = "" }) -- fades back to the walk
-    end
-  end)
-end
-
 function on_update(self, dt)
   if zigame.input.pressed("fire") then
-    zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })
+    zigame.animation.set_layer(self, "Arms", { clip = "Slash", once = true })
   end
 end
 ```
+
+`zigame.on("animation_finished", …)` tells when: `ev.entity`, `ev.clip` and `ev.layer`.
 
 A character with `AnimationStates` has its clips chosen by a state machine file instead
 (docs/RENDERING.md → "Animation" → "State machines"), and its script only tells it what is
@@ -544,7 +541,7 @@ available if you want to drive one yourself.
 | | |
 | --- | --- |
 | `zigame.emit(name [, payload])` | send a custom event with a payload, delivered at the start of the next frame |
-| `zigame.on(name, fn)` | listen for an event, the game's own or the engine's (`hit`, `collect`, `enter`, `screen_shown`…); `fn` gets its payload |
+| `zigame.on(name, fn [, {predicted = true}])` | listen for an event, the game's own or the engine's (`hit`, `collect`, `enter`, `screen_shown`…); `fn` gets its payload. With `predicted`, on a state-sync client also what its own player did to a coin or a lever before the host has answered (docs/NETWORKING.md → "Predicted actions") |
 
 `zigame.emit(name, payload)` and `zigame.on(name, fn)` are a world-wide bus. Events are
 delivered at the **start of the next frame**, in the order they were emitted, to every
@@ -625,7 +622,8 @@ end
 ```
 
 Every payload carries `source` and `other` as entity handles (`other` is `nil`
-when there is none), `value` as a number, and `event` as the name it was
+when there is none), `value` as a number, `predicted` as `true` when only a
+listener that asked for it hears it, and `event` as the name it was
 delivered under. A script's own `zigame.emit` also reaches the reaction rows, so
 `{ on = custom, event = "boss:down" }` answers it with no Lua at all.
 
@@ -959,7 +957,7 @@ express: a push, a velocity, a ray, and driving a character.
 | `zigame.physics.sphere_cast(origin, radius, direction [, max_distance [, filter]])` | a thick ray: the first thing a moving sphere would touch, `{entity, point, normal, distance}` or `nil` |
 | `zigame.physics.overlap_sphere(center, radius [, filter])` | every body inside a sphere right now, an array of entity handles (an explosion, who is near) |
 | `zigame.physics.overlap_box(center, half_extents [, rotation] [, filter])` | every body inside a box right now, an array of entity handles |
-| `raycast(…, { as_seen_by = slot })`, `overlap_sphere(…, { as_seen_by = slot })` | **lag compensation** (docs/NETWORKING.md → "Lag compensation"): in a state-sync match the host tests the other players where that slot's client drew them when it pressed this frame (rewound up to `rewind_max_ms`), the rest of the world as it is; a client gets `nil` (an empty list) — the hit is the host's. Offline it is the plain query |
+| `raycast(…, { as_seen_by = slot })`, `overlap_sphere(…, { as_seen_by = slot })` | **lag compensation** (docs/NETWORKING.md → "Lag compensation"): in a state-sync match the host tests the other players where that slot's client drew them when it pressed this frame (rewound up to `rewind_max_ms`), the rest of the world as it is; a client gets `nil` (an empty list) — the hit is the host's. Offline it is the plain query. In a project with `net.fair_hits` all five queries take it, and everything that is sent and moves is met where that player saw it, cover respected (docs/NETWORKING.md → "Fair hits") |
 | `zigame.physics.move(entity, {x, y, z})` | the horizontal speed a `CharacterBody` walks at, **relative to what it stands on**: on a moving platform the engine adds the platform's motion itself (docs/PHYSICS.md → "Moving platforms") — never add it |
 | `zigame.physics.jump(entity, speed)` | leave the ground at `speed` m/s above the ground's own speed: a jump off a moving platform keeps the platform's velocity until it lands |
 | `zigame.physics.is_grounded(entity)` | whether it is standing on the ground: `true`/`false`, or `nil` if it is not a character |
@@ -1087,6 +1085,37 @@ Audio runs **last** in the frame, after scripts, so a sound asked for in `on_upd
 in that same frame's mix. In a session with no working audio engine these calls do
 nothing rather than fail the script. The full reference, including spatial sound and the
 device rule, is `docs/AUDIO.md`.
+
+## Cues
+
+A hit's sparks, its thud and the flinch that goes with it are **one cue**: a file,
+`cues/hit.cue.json` (docs/PROJECT_FORMAT.md → "Cues"), played by name. In a match every machine that
+should see it does, once, at the right moment, for a few bytes; a game for one player uses the same
+call.
+
+| | |
+| --- | --- |
+| `zigame.cue(name)` | play it about this script's entity |
+| `zigame.cue(name, entity)` | about another |
+| `zigame.cue(name, { … })` | with `at` (a place), `entity`, `normal` (which way its effect points), `seed`, `scale`, `to` (one player's slot) |
+| `zigame.on("cue", fn)` | one was played on this machine: `{name, at, seed, scale}`, with `entity` and `normal` when it had them |
+
+The answer is the cue's number, or `nil` and why it was not played. `name` may be a sound's or a
+prefab's path, for a cue of that alone.
+
+```lua
+zigame.on("collision", function(event)
+  if event.began then zigame.cue("thud", { at = event.point, normal = event.normal }) end
+end)
+
+-- What only this player feels: the camera shakes when something blows up near it.
+zigame.on("cue", function(cue)
+  if cue.name == "boom" then zigame.camera.shake(0.3, 0.4) end
+end)
+```
+
+A cue is for the eye and the ear: nothing a rule reads may hang on it, and a script changes no game
+state in its `cue` handler, because which cues a machine plays depends on who is looking.
 
 ## Saving the game
 
@@ -1274,6 +1303,8 @@ A `Cloth` garment (docs/CLOTH.md) runs real-time XPBD simulation with zero-inter
 | `zigame.cloth.unpin(cloth, index)` | releases a pinned particle back to dynamic simulation; `bool` (`false` for an index no particle has) |
 | `zigame.cloth.reset(cloth)` | snaps the garment back to its rest pose at the entity's transform; `bool` |
 | `zigame.cloth.particle(cloth, index)` | `{x, y, z, vx, vy, vz, pinned}` for particle `index`, or `nil` (also for an index no particle has) |
+
+In a rollback match cloth is for the eye alone: `stats` and `particle` answer `nil`, `impulse` and `grab` answer 0 (docs/NETWORKING.md → "The save").
 
 A vector, radius, strength or turbulence that is NaN or infinite is an error for the script ("needs finite numbers"): one NaN reaching the solver fills every particle with NaN on the next tick. Each call reads all its arguments before it takes the garment ("The sandbox"). In a read-only line (a watch, the agent's `eval`) the six calls that change a garment raise, and `stats` / `particle` answer `nil` for a garment not built yet rather than build it.
 
@@ -1473,7 +1504,7 @@ docs/RENDERING.md); these ask about it:
 | `zigame.animation.bones(entity)` | an array of the model's bone names, in the file's order |
 | `zigame.animation.duration(entity [, clip])` | a clip's length in seconds, or `nil` |
 | `zigame.animation.is_finished(entity [, layer])` | whether a clip that does not loop reached its end, the `Animator`'s or a layer's (the `animation_finished` event says it once: `{entity, clip}`, and `layer`, its name, for a layer's) |
-| `zigame.animation.set_layer(entity, layer, fields)` | change some fields of one `AnimationLayers` layer, named by its `name` or its number from 1: `{ clip = "Slash", weight = 1 }`. A wrong layer, field, clip or bone is an error that names the nearest real one |
+| `zigame.animation.set_layer(entity, layer, fields)` | change some fields of one `AnimationLayers` layer, named by its `name` or its number from 1: `{ clip = "Slash", weight = 1 }`; with `once = true` the clip plays a single time, from its start, and the layer goes back to what it played. A wrong layer, field, clip or bone is an error that names the nearest real one |
 | `zigame.animation.layer(entity, layer)` | that layer's fields as they stand (`weight`, `clip`, `time`, `fade_left`…), or `nil` |
 | `zigame.animation.set_param(entity, name, value)` | set a parameter of the entity's `AnimationStates` machine: a number, or `true`/`false` (an `int` rounds; a trigger is fired by `true`, dropped by `false`). A name the machine does not declare is an error that names the nearest one |
 | `zigame.animation.fire(entity, trigger)` | fire a trigger: it waits until a transition takes it, then is spent. A parameter that is no trigger is an error |
@@ -1517,6 +1548,22 @@ and join without a script, and who may open a connection are docs/NETWORKING.md:
 | `zigame.net.rtt()` | the round trip to the host, milliseconds |
 | `zigame.net.send(slot, topic [, text])` | a reliable message to one player; they hear the `net_message` event (`{from_slot, peer, topic, data}`) |
 | `zigame.net.broadcast(topic [, text])` | the same to everyone |
+| `zigame.net.on_action(name, fn)` | what an action of this script's player does: `fn(action)` runs on their own machine at once and on the host for good; `return false, "why"` refuses it. A script no player owns answers for every player |
+| `zigame.net.act(name [, target [, data]])` | start one: its number, or `nil` and why not. `data` is any value JSON can hold, 160 bytes at most |
+| `zigame.net.tick()` | the match's tick, which `action.tick` counts in: what a cooldown is measured with |
+
+`action` is `{name, number, slot, target, data, tick, late, seed, predicted, player}`. Whatever
+the handler does goes back when the host refuses it, with what reaction rows make of its events, and
+`action_confirmed` and `action_refused` (with its `reason`) tell the script which it was. Works the
+same offline, so a game made for one player is ready for two. docs/NETWORKING.md → "Predicted
+actions" has a worked example and the four rules that make a handler right on both sides. What an
+action looks and sounds like is a cue ("Cues"): started inside the handler, it is taken back with the
+rest.
+
+`zigame check` reads a networked game's scripts for what they forgot: a write nobody is told of, a
+player's script that changes the game outside `is_host()` and outside an action, a number of the
+player's machine used as it is. A line that is meant says so with `-- net-ok` (docs/NETWORKING.md →
+"What `zigame check` says").
 
 ## Packages
 
@@ -1620,7 +1667,8 @@ Scripts run in a restricted environment, on purpose:
   `(""):rep(1e18)` hung the editor when it opened the project. Pattern
   matching (`string.find`/`match`/`gsub`) still runs in C unbounded: keep patterns simple.
 - **Memory cap:** 64 MB of live Lua memory. Exhaustion becomes a normal Lua error
-  (`not enough memory`), not a crash.
+  (`not enough memory`), not a crash. An action started then is refused (`out of memory`), and a
+  cue is played but no `cue` listener hears of it.
 - Both limits are configurable by the host (`ScriptRuntime.Options`).
 - **A number becomes an integer field only when it fits:** `self:set("Camera", { priority =
   1e19 })` on a field with no declared range is an error for the script — it used to be a
@@ -1789,7 +1837,8 @@ there.
 
 Every call the runtime makes into a script — `on_update`, a timer, an event listener, a
 coroutine's resume, and on its first frame the chunk and `on_start` — is timed and added to
-**that instance's** cost for the frame (`ScriptRuntime.slowest` answers the costliest). The
+**that instance's** cost for the frame (`ScriptRuntime.slowest` answers the costliest). A player's
+action that the engine runs between two updates (docs/NETWORKING.md → "Predicted actions") counts in the next. The
 editor's perf overlay and its budget warning read it: when the game stays over its frame
 budget and scripts took the time, the warning names the entity whose script cost the most
 across the slow frames, with the script's path (docs/TESTING.md → "The perf monitor"). A timer or a coroutine is billed to the script that

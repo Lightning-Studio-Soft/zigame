@@ -321,6 +321,8 @@ test "an exported game behaves as its project does, on the desktop and in a brow
         .strict_save_keys = false,
         .keep_new_variables = false,
         .online_menus = false,
+        .host_runs_every_scene = false,
+        .clients_act_at_once = false,
         .hear_script_variables = false,
         .slow_motion_in_window = false,
         .scenes_follow_origin = false,

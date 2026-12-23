@@ -85,17 +85,50 @@ pub const ComponentRegistry = struct {
     /// registering the new ones. `len` at or past `count()` drops nothing.
     pub fn truncate(self: *ComponentRegistry, len: usize) void {
         if (len >= self.len) return;
-        for (self.metas[len..self.len]) |dropped| {
-            _ = self.id_to_index.remove(dropped.type_id);
-            if (self.name_to_id.get(dropped.name)) |owner| {
-                if (owner == dropped.type_id) _ = self.name_to_id.remove(dropped.name);
-            }
-            for (dropped.was) |old| {
-                const known = self.old_names.get(old.name) orelse continue;
-                if (known.type_id == dropped.type_id) _ = self.old_names.remove(old.name);
-            }
-        }
+        for (self.metas[len..self.len]) |*dropped| self.unlist(dropped);
         self.len = len;
+    }
+
+    /// **Take the registration at `index` out of reach**: nothing finds it by
+    /// name, by id or in the list, and those after it move up one place. A
+    /// pointer to it or to one of those means another component from then on.
+    /// Answers what `putBack` puts back.
+    pub fn takeOut(self: *ComponentRegistry, index: usize) ComponentMeta {
+        const taken = self.metas[index];
+        self.unlist(&taken);
+        std.mem.copyForwards(ComponentMeta, self.metas[index .. self.len - 1], self.metas[index + 1 .. self.len]);
+        self.len -= 1;
+        self.renumber(index);
+        return taken;
+    }
+
+    /// Put one `takeOut` took back at the place it had.
+    pub fn putBack(self: *ComponentRegistry, index: usize, taken: ComponentMeta) !void {
+        if (self.len >= MAX_COMPONENTS) return error.RegistryFull;
+        try self.id_to_index.put(taken.type_id, index);
+        try self.name_to_id.put(taken.name, taken.type_id);
+        for (taken.was) |old| try self.old_names.put(old.name, .{ .type_id = taken.type_id, .since = old.since });
+        std.mem.copyBackwards(ComponentMeta, self.metas[index + 1 .. self.len + 1], self.metas[index..self.len]);
+        self.metas[index] = taken;
+        self.len += 1;
+        self.renumber(index);
+    }
+
+    fn renumber(self: *ComponentRegistry, from: usize) void {
+        for (self.metas[from..self.len], from..) |*meta, index| {
+            if (self.id_to_index.getPtr(meta.type_id)) |place| place.* = index;
+        }
+    }
+
+    fn unlist(self: *ComponentRegistry, dropped: *const ComponentMeta) void {
+        _ = self.id_to_index.remove(dropped.type_id);
+        if (self.name_to_id.get(dropped.name)) |owner| {
+            if (owner == dropped.type_id) _ = self.name_to_id.remove(dropped.name);
+        }
+        for (dropped.was) |old| {
+            const known = self.old_names.get(old.name) orelse continue;
+            if (known.type_id == dropped.type_id) _ = self.old_names.remove(old.name);
+        }
     }
 
     /// Register a component type using comptime type info.

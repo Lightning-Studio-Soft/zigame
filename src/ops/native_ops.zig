@@ -34,7 +34,7 @@ fn from(ctx: *anyopaque) *Session {
 pub fn open(session: *Session, mode: native_mod.Mode, library: ?[]const u8) ?*Native {
     if (library) |path| {
         const native = Native.createFor(session.allocator, session.io, session.project.root, .prebuilt) catch return null;
-        native.swap(null, &session.registry, path, null) catch |err| {
+        native.swap(&session.world, &session.registry, path, null) catch |err| {
             log.warn("native library {s} not loaded ({s})", .{ path, @errorName(err) });
         };
         return native;
@@ -43,7 +43,7 @@ pub fn open(session: *Session, mode: native_mod.Mode, library: ?[]const u8) ?*Na
         log.warn("native code not opened ({s})", .{@errorName(err)});
         return null;
     }) orelse return null;
-    native.start(&session.registry);
+    native.startIn(&session.world, &session.registry);
     exportSchema(session, native);
     return native;
 }

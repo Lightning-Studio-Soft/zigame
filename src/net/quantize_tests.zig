@@ -128,8 +128,30 @@ test "a bounded float is within half a step and a wide range goes whole" {
     const samples = [_]f64{ 0, 0.3, 1.99999, 2, 5, -1 };
     for (samples) |value| {
         const back = quantize.fromBounded(quantize.toBounded(value, 0, 2, bits), 0, 2, bits);
-        try expect(@abs(back - std.math.clamp(value, 0, 2)) <= 2.0 / 65535.0);
+        try expect(@abs(back - std.math.clamp(value, 0, 2)) <= quantize.boundedStep(0, 2, bits) / 2);
     }
+    // The step is within twice the finest the bits could give.
+    try expect(quantize.boundedStep(0, 2, bits) < 2 * 2.0 / 65534.0);
+}
+
+test "a whole number in a range comes out as it went in, and so do both its ends" {
+    const Range = struct { min: f64, max: f64 };
+    // Health, a volume, a rate of fire, a temperature.
+    for ([_]Range{ .{ .min = 0, .max = 1_000_000 }, .{ .min = 0, .max = 1 }, .{ .min = 0.01, .max = 100 }, .{ .min = -40, .max = 60 } }) |range| {
+        const bits = quantize.boundedBits(range.min, range.max);
+        for ([_]f64{ range.min, range.max }) |end| {
+            try expectEqual(end, quantize.fromBounded(quantize.toBounded(end, range.min, range.max, bits), range.min, range.max, bits));
+        }
+        var whole = @ceil(range.min);
+        while (whole <= range.max) : (whole += @max(1, @floor(range.max / 997))) {
+            try expectEqual(whole, quantize.fromBounded(quantize.toBounded(whole, range.min, range.max, bits), range.min, range.max, bits));
+        }
+        // Everything the wire can say is inside the range.
+        const most = quantize.fromBounded((@as(u64, 1) << @intCast(bits)) - 1, range.min, range.max, bits);
+        try expect(most >= range.min and most <= range.max);
+    }
+    // No range to speak of: its own bits.
+    try expectEqual(@as(u7, 0), quantize.boundedBits(5, 5 + 1.0e-300));
 }
 
 test "colour lanes are bytes" {

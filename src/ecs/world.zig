@@ -20,6 +20,7 @@ const erased_store = @import("erased_store.zig");
 const entity_table_mod = @import("entity_table.zig");
 const change_stamps = @import("change_stamps.zig");
 const viewer_mod = @import("viewer.zig");
+const WorldJournal = @import("world_journal.zig").WorldJournal;
 
 pub const Entity = sparse_set_mod.Entity;
 pub const null_entity = sparse_set_mod.null_entity;
@@ -199,6 +200,10 @@ pub const World = struct {
     /// What whoever looks at this world has asked of its picture
     /// (`viewer.zig`): only the hosts' renderers read it.
     viewer: viewer_mod.Viewer = .{},
+    /// **Who writes down what the world held before each write**, while a
+    /// predicted action runs (`world_journal.zig`), so it can be taken back;
+    /// null the rest of the time. Every writing call below tells it first.
+    journal: ?*WorldJournal = null,
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.
@@ -255,6 +260,7 @@ pub const World = struct {
     /// Remove every entity and component but keep the stores and their capacity.
     pub fn clear(self: *World) void {
         self.bump();
+        if (self.journal) |journal| journal.noteCleared();
         for (self.store_list.items) |store| {
             store.clear();
             store.noteAll(self.write_revision);
@@ -341,6 +347,7 @@ pub const World = struct {
         errdefer self.markDead(entity);
         try self.noteNewRoot(entity);
         self.bumpEntity(entity);
+        if (self.journal) |journal| journal.noteCreated(self, entity);
         return entity;
     }
 
@@ -363,6 +370,7 @@ pub const World = struct {
         errdefer self.markDead(entity);
         try self.noteNewRoot(entity);
         self.bumpEntity(entity);
+        if (self.journal) |journal| journal.noteCreated(self, entity);
     }
 
     /// Destroy an entity and remove all its components (no-op when not alive).
@@ -371,6 +379,7 @@ pub const World = struct {
     pub fn destroyEntity(self: *World, entity: Entity) void {
         if (!self.isAlive(entity)) return;
         self.bumpEntity(entity);
+        const held = if (self.journal) |journal| journal.noteDestroyed(self, entity) else false;
 
         // Remove from all component stores
         for (self.store_list.items) |store| {
@@ -399,7 +408,7 @@ pub const World = struct {
         self.parents.remove(entity);
         self.children.remove(entity);
         self.markDead(entity);
-        self.entities.destroy(entity);
+        if (!held) self.entities.destroy(entity);
     }
 
     /// Check if an entity is alive.
@@ -454,6 +463,7 @@ pub const World = struct {
 
     /// Set entity name.
     pub fn setName(self: *World, entity: Entity, name: []const u8) !void {
+        if (self.journal) |journal| journal.noteName(self, entity);
         try self.names.insert(entity, Name.init(name));
         self.bumpEntity(entity);
     }
@@ -461,6 +471,7 @@ pub const World = struct {
     /// Take the entity's name away (no-op when it has none).
     pub fn removeName(self: *World, entity: Entity) void {
         if (!self.names.has(entity)) return;
+        if (self.journal) |journal| journal.noteName(self, entity);
         self.names.remove(entity);
         self.bumpEntity(entity);
     }
@@ -487,6 +498,7 @@ pub const World = struct {
     /// on the roots are in the order they were put in, not by id.
     pub fn setParentAt(self: *World, child: Entity, parent: ?Entity, index: usize) Error!void {
         if (!self.isAlive(child)) return error.EntityNotAlive;
+        if (self.journal) |journal| journal.noteParent(self, child);
         const old_parent = self.getParent(child);
         const new_parent = parent orelse {
             try self.materializeRootOrder();
@@ -542,6 +554,7 @@ pub const World = struct {
     pub fn clearParent(self: *World, child: Entity) void {
         const old_parent = self.getParent(child) orelse return;
         self.bumpEntity(child);
+        if (self.journal) |journal| journal.noteParent(self, child);
         if (self.children.getMut(old_parent)) |list| list.remove(child);
         self.parents.remove(child);
         // Never allocates: see `root_order`.
@@ -601,6 +614,9 @@ pub const World = struct {
         for (order, 0..) |entity, position| {
             if (list.indexOf(entity) == null) return error.NotASibling;
             if (std.mem.indexOfScalar(Entity, order[0..position], entity) != null) return error.DuplicateEntity;
+        }
+        if (self.journal) |journal| {
+            for (list.slice()) |child| journal.noteParent(self, child);
         }
         var result = Children{};
         // Neither add can fail: every entry is one of `list`'s, each once.
@@ -733,6 +749,7 @@ pub const World = struct {
         comptime checkComponentType(T);
         if (!self.isAlive(entity)) return error.EntityNotAlive;
         const store = try self.storeFor(typeId(T), @sizeOf(T), @alignOf(T));
+        if (self.journal) |journal| journal.noteComponent(self, store, entity);
         try store.insertBytes(entity, std.mem.asBytes(&component));
         self.bump();
         store.note(entity, self.write_revision);
@@ -790,6 +807,7 @@ pub const World = struct {
     pub fn ensureComponentByMeta(self: *World, entity: Entity, meta: *const ComponentMeta) Error![*]u8 {
         if (!self.isAlive(entity)) return error.EntityNotAlive;
         const store = try self.storeFor(meta.type_id, meta.size, meta.alignment);
+        if (self.journal) |journal| journal.noteComponent(self, store, entity);
         const bytes = try store.ensure(entity, meta.default_bytes);
         self.bump();
         store.note(entity, self.write_revision);
@@ -800,6 +818,7 @@ pub const World = struct {
     pub fn setComponentByMeta(self: *World, entity: Entity, meta: *const ComponentMeta, bytes: []const u8) Error!void {
         if (!self.isAlive(entity)) return error.EntityNotAlive;
         const store = try self.storeFor(meta.type_id, meta.size, meta.alignment);
+        if (self.journal) |journal| journal.noteComponent(self, store, entity);
         try store.insertBytes(entity, bytes);
         self.bump();
         store.note(entity, self.write_revision);
@@ -825,6 +844,7 @@ pub const World = struct {
     pub fn getInStoreMut(self: *World, store: *ErasedStore, entity: Entity) ?[*]u8 {
         const bytes = store.getPtrNoting(entity, self.write_revision +% 1) orelse return null;
         self.bump();
+        if (self.journal) |journal| journal.noteComponent(self, store, entity);
         return bytes;
     }
 
@@ -836,6 +856,7 @@ pub const World = struct {
 
     fn removeFrom(self: *World, store: *ErasedStore, entity: Entity) void {
         if (!store.has(entity)) return;
+        if (self.journal) |journal| journal.noteComponent(self, store, entity);
         store.remove(entity);
         self.bump();
         store.note(entity, self.write_revision);
@@ -883,5 +904,6 @@ test {
     _ = @import("world_tests.zig");
     _ = @import("world_revision_tests.zig");
     _ = @import("world_changes_tests.zig");
+    _ = @import("world_journal.zig");
     _ = @import("entity_table.zig");
 }

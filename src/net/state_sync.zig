@@ -9,8 +9,8 @@
 //! quantised through the registry (`replication.zig`), the most important
 //! first when there is more than a snapshot may carry (a priority
 //! accumulator: the entity's own `priority`, how near it is to that client's
-//! player, how long since it was last sent). Replicated entities that appear
-//! or go are spawned and despawned on every client, reliably.
+//! player, how long since it was last sent). Of replicated entities that appear
+//! or go every client is told, reliably (`roster.zig`).
 //!
 //! A **client** simulates only its own player — the entities under the
 //! `PlayerSlot` it plays — from its own input at once (prediction), and draws
@@ -43,9 +43,11 @@ const component_registry = @import("../ecs/component_registry.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const math = @import("../math/vec.zig");
+const physics_mod = @import("../physics/physics.zig");
 const input_frame_mod = @import("input_frame.zig");
 const session_mod = @import("session.zig");
 const channel_mod = @import("channel.zig");
+const Shelf = @import("shelf.zig").Shelf;
 
 const World = world_mod.World;
 const ComponentRegistry = component_registry.ComponentRegistry;
@@ -62,6 +64,7 @@ pub const Client = client.Client;
 pub const relevance = @import("relevance.zig");
 /// "Did this hit, as the attacker saw it": the players' pose history.
 pub const lag_comp = @import("lag_comp.zig");
+pub const shot_log = @import("shot_log.zig");
 
 /// A tick, in seconds.
 pub const tick_seconds: f32 = 1.0 / 60.0;
@@ -75,8 +78,12 @@ pub const frame_ring: usize = 256;
 pub const Options = struct {
     /// Ticks between two snapshots to a client: 2 is thirty a second.
     snapshot_interval: u32 = 2,
-    /// Bytes one snapshot may carry; what does not fit waits, by priority.
-    snapshot_budget: usize = 1000,
+    /// Bytes one snapshot may carry (null: a thirtieth of the project's
+    /// `net.bytes_per_second`, 1,000 unless it says so); what does not fit
+    /// waits, by priority. What a client is told of who appeared (`roster.zig`)
+    /// comes out of the same budget, and leaves the snapshot a quarter of it at
+    /// least.
+    snapshot_budget: ?usize = null,
     /// How far in the past a client draws the others, milliseconds.
     interpolation_ms: f32 = 100,
     /// The longest a client carries an entity forward when its snapshots
@@ -86,6 +93,10 @@ pub const Options = struct {
     correction_rate: f32 = 0.2,
     /// The most one tick moves a predicted player to correct it, metres.
     correction_step_max: f32 = 0.05,
+    /// Further off than this, metres, a thing was put elsewhere by the host (a
+    /// respawn, a portal): it is there at once, and does not slide. One drawn
+    /// from the snapshots may go this far and twice what its speed makes.
+    correction_jump: f32 = 3,
     /// Distance from a client's player at which an entity's priority halves.
     priority_distance: f32 = 10,
     /// Ticks of each client's frames the host holds before it starts (null:
@@ -96,8 +107,10 @@ pub const Options = struct {
     prediction_radius: f32 = 1.5,
     /// The furthest a lag-compensated query looks back for a client, ms
     /// (`lag_comp.zig`): its view lag — a round trip, the input buffer and the
-    /// interpolation, about 480 ms at 150 ms each way — is held to this.
-    rewind_max_ms: f32 = 500,
+    /// interpolation, about 540 ms at 150 ms each way — is held to this. Null:
+    /// the project's `net.rewind_max_ms`: 500 unless it says so, 700 with fair
+    /// hits.
+    rewind_max_ms: ?f32 = null,
 };
 
 /// What one end did, in one shape (the host's and a client's numbers).
@@ -113,21 +126,23 @@ pub const Stats = struct {
     input_delay: u32 = 0,
     /// Lag-compensated queries that looked into the past (`lag_comp.zig`).
     rewinds: u64 = 0,
+    /// With `net.fair_hits`: how the players' blows came out (`judge.zig`).
+    hits: shot_log.Tally = .{},
     // ── relevance (`relevance.zig`) ──
     /// Replicated entities a client has: the host's mean over its clients
     /// and the most any one has (at the last snapshot); a client's own.
     relevant: u32 = 0,
     relevant_max: u32 = 0,
-    /// Entities that left a client's relevance (despawned there) and came
-    /// back (spawned whole): the host, sent to every client; a client, received.
+    /// Entities that left a client's relevance and came back: the host, told
+    /// to every client; a client, heard.
     relevance_leaves: u64 = 0,
     relevance_enters: u64 = 0,
     // ── a client ──
     snapshots_received: u64 = 0,
     /// Entity states rebuilt from snapshots.
     entries_decoded: u64 = 0,
-    /// Entries that could not be read (an entity not spawned here yet, a
-    /// baseline gone): the snapshot is then not acknowledged.
+    /// Entries that could not be read: of an entity not told of here yet, or
+    /// against a baseline that is gone (then the snapshot is not acknowledged).
     entries_skipped: u64 = 0,
     /// Corrections of the own player: how many, the largest and their sum, cm.
     corrections: u64 = 0,
@@ -182,19 +197,41 @@ pub const Stats = struct {
 //   | u32 newest fully read snapshot seq + 1 (0: none) | u32 the 32 before it
 //   | count × u8 view lag: how far behind its own tick the client drew the
 //   others when that frame was pressed, quarter ticks (`lag_comp.zig`)
+// actions (client → host, unreliable): what its player started and the host has
+//   not decided yet (`actions.encode`)
 // snapshot (host → client, unreliable): a bit stream
 //   varint seq | varint host tick | varint last applied client tick + 1 (0: none)
+//   | what the host decided of the client's actions (`actions.Inbox.writeAnswers`)
 //   | varint entries | entries: varint host id, varint baseline (0: the
-//   default record, else seq − baseline seq), varint payload bits, payload
-// spawn (host → client, reliable): u32 host id | u32 parent + 1 | u8 name
-//   length | name | the entity's components as JSON
-// despawn: u32 host id [| u8 why: `despawn_relevance` when the entity only left
-//   this client's relevance]
-// spawn_ack: u32 host id
+//   default record; to `host.max_baseline_age`: seq − baseline seq; above, the
+//   default record too, of the thing `host.referenceTo` says), varint payload
+//   bits, payload
+// roster (host → client, reliable): the next bytes of one stream, who appears
+//   and who goes (`roster.zig`, a thing's description in `description.zig`)
+// roster_ack (client → host, reliable): varint, how many entries it has read
+// loaded (client → host, reliable): its game went to another scene, the
+//   `LoadedMessage`
 
-/// A despawn's reason byte: the entity is still in the match, only no longer
-/// relevant to this client (`relevance.zig`); it comes back with a spawn.
-pub const despawn_relevance: u8 = 1;
+/// **A client's game went to another scene** (docs/NETWORKING.md → "The next
+/// level"): the how manieth time, and which scene (`scene_record.keyOf`).
+pub const LoadedMessage = struct {
+    load: u32,
+    key: u64,
+
+    pub const len: usize = 4 + 8;
+
+    pub fn encode(self: LoadedMessage) [len]u8 {
+        var bytes: [len]u8 = undefined;
+        std.mem.writeInt(u32, bytes[0..4], self.load, .little);
+        std.mem.writeInt(u64, bytes[4..12], self.key, .little);
+        return bytes;
+    }
+
+    pub fn decode(bytes: []const u8) ?LoadedMessage {
+        if (bytes.len != len) return null;
+        return .{ .load = std.mem.readInt(u32, bytes[0..4], .little), .key = std.mem.readInt(u64, bytes[4..12], .little) };
+    }
+};
 
 /// The input message's fixed part: tick, count, the two ack words.
 pub const input_header_len: usize = 8 + 1 + 4 + 4;
@@ -286,6 +323,71 @@ pub fn ownerSlot(world: *const World, entity: Entity) u8 {
     return 0;
 }
 
+/// **On a server what stands above a slot's told things is told of too**, though
+/// it has no `Replicated`: a ragdoll's root, which does not move. The server
+/// clears every slot and makes its things anew for who takes it (`server.zig`),
+/// and else no client could know that the scene's root went, or what the new
+/// parts are under. Both ends ask for this as their game enters a scene.
+pub fn tellOfRoots(world: *World) error{OutOfMemory}!void {
+    for (world.entitiesWith(components.PlayerSlot)) |entity| {
+        if (world.getComponent(entity, components.Replicated) != null) continue;
+        if (world.getParent(entity)) |above| if (ownerSlot(world, above) != 0) continue;
+        const told = toldUnder(world, entity, 0) orelse continue;
+        world.setComponent(entity, components.Replicated, told) catch return error.OutOfMemory;
+    }
+}
+
+/// Its place, for whoever is told of any of what is under `entity`; null when
+/// nobody is told of anything there.
+fn toldUnder(world: *const World, entity: Entity, depth: usize) ?components.Replicated {
+    if (depth > 64) return null;
+    var told: ?components.Replicated = null;
+    for (world.getChildren(entity) orelse &.{}) |child| {
+        const one = if (world.getComponent(child, components.Replicated)) |found| found.* else toldUnder(world, child, depth + 1) orelse continue;
+        const other = told orelse one;
+        told = .{
+            .relevance = if (one.relevance > 0 and other.relevance > 0) @max(one.relevance, other.relevance) else 0,
+            .audience = if (one.audience == other.audience) one.audience else .everyone,
+            .sight = one.sight and other.sight,
+            .always = one.always or other.always,
+        };
+    }
+    return told;
+}
+
+/// **How a body moves, as the wire says it**, in m/s; null when nothing moving
+/// answers to `entity`. A character on the ground goes up and down with its
+/// ground: its own velocity still holds the tick of gravity that keeps it there,
+/// and in the tick it lands the whole of its fall, and a client that hears
+/// nothing newer from somebody who stands still would carry them into the floor.
+pub fn wireVelocity(simulation: *physics_mod.PhysicsWorld, entity: Entity) ?[3]f32 {
+    const velocity = simulation.getVelocity(entity) orelse return null;
+    var says: [3]f32 = .{ velocity[0], velocity[1], velocity[2] };
+    const ground = simulation.groundInfo(entity) orelse return says;
+    if (ground.grounded) says[1] = @max(says[1], ground.velocity[1]);
+    return says;
+}
+
+/// Ticks between two snapshots that carry a thing, as its own
+/// `Replicated.rate` asks; 0: every snapshot may.
+pub fn sendInterval(replicated: *const components.Replicated, snapshot_interval: u32) u32 {
+    if (!(replicated.rate > 0)) return 0;
+    const ticks: u32 = @intFromFloat(@round(1 / (tick_seconds * @max(replicated.rate, slowest_rate))));
+    return if (ticks > snapshot_interval) ticks else 0;
+}
+
+/// A rate below this counts as this, times a second.
+const slowest_rate: f32 = 0.1;
+/// The most a thing is drawn behind the others for its own rate, ticks.
+pub const max_later: u32 = 60;
+
+/// **How many ticks behind the others a client draws a thing** that is sent
+/// less often than there are snapshots: so many that one of it is known on
+/// either side of the moment drawn, and it moves as smoothly as they do.
+pub fn drawnLater(replicated: *const components.Replicated, snapshot_interval: u32) u32 {
+    return @min(sendInterval(replicated, snapshot_interval) -| snapshot_interval, max_later);
+}
+
 /// A world point for `local_position` as `entity`'s local position (its
 /// parent's world transform applied).
 pub fn worldPoint(world: *const World, entity: Entity, local_position: [3]f32) [3]f32 {
@@ -316,10 +418,12 @@ const kept_categories = [_][]const u8{ "Transform", "Rendering", "UI", "Audio", 
 /// Physics components a client keeps on an entity that is not its own.
 const kept_physics = [_][]const u8{ "RigidBody", "Collider", "Joint", "Rope", "Breakable" };
 /// Behaviours a client keeps on an entity that is not its own (they drive
-/// nothing another peer owns).
-const kept_behaviours = [_][]const u8{ "PlayerSlot", "FollowCamera", "Tag" };
+/// nothing another peer owns). A `SpriteAnimator` only turns a picture's pages:
+/// every machine does that by itself, `state` is what is worth sending.
+const kept_behaviours = [_][]const u8{ "PlayerSlot", "FollowCamera", "Tag", "SpriteAnimator" };
 
-fn isKept(meta_name: []const u8, category: []const u8) bool {
+/// Whether a client keeps the component on an entity that is not its own.
+pub fn isKept(meta_name: []const u8, category: []const u8) bool {
     for (kept_behaviours) |name| {
         if (std.mem.eql(u8, name, meta_name)) return true;
     }
@@ -351,16 +455,31 @@ pub fn predictedBody(body: *components.RigidBody) void {
 }
 
 /// **The authority rule, on one entity of a client's world** that is not the
-/// client's own: its scripts off, its behaviours and physics drivers gone, a
-/// replicated dynamic body a kinematic trigger (`proxyBody`), a `Breakable`
-/// that no local contact breaks.
-pub fn stripForClient(world: *World, registry: *const ComponentRegistry, entity: Entity, replicated: bool) void {
-    for (registry.allMetas()) |*meta| {
+/// client's own: its scripts off, its behaviours and physics drivers gone (to
+/// `shelf`, when there is one, for the actions that need them), a replicated
+/// dynamic body a kinematic trigger (`proxyBody`), a `Breakable` that no local
+/// contact breaks.
+pub fn stripForClient(world: *World, registry: *const ComponentRegistry, entity: Entity, replicated: bool, shelf: ?*Shelf) void {
+    if (shelf) |kept| kept.put(world, registry, entity) else for (registry.allMetas()) |*meta| {
         if (!world.hasComponentByMeta(entity, meta)) continue;
         if (isKept(meta.name, meta.category)) continue;
         world.removeComponentByMeta(entity, meta);
     }
+    hush(world, entity, replicated);
+}
+
+/// **The half of the rule that is about what a client keeps**: it is here, and
+/// does nothing by itself. Twice is as good as once, so it is said again after
+/// whatever may have woken something (an action that switched a script on).
+pub fn hush(world: *World, entity: Entity, replicated: bool) void {
     if (world.getComponentMut(entity, components.ScriptComponent)) |script| script.enabled = false;
+    if (world.getComponentMut(entity, components.SpriteAnimator)) |animator| {
+        // What follows from the end of a clip is the host's.
+        animator.reaction_count = 0;
+        const sent = if (world.getComponent(entity, components.Replicated)) |spec| spec.sends("Sprite", "frame") else false;
+        // The host turns the pages here: the clips would turn them back.
+        if (sent) world.removeComponent(entity, components.SpriteAnimator);
+    }
     if (replicated) {
         if (world.getComponentMut(entity, components.RigidBody)) |body| {
             if (body.motion == .dynamic) proxyBody(body);
@@ -371,6 +490,7 @@ pub fn stripForClient(world: *World, registry: *const ComponentRegistry, entity:
 
 test {
     _ = @import("state_sync_tests.zig");
+    _ = @import("next_level_tests.zig");
     _ = relevance;
     _ = lag_comp;
 }

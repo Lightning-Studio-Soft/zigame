@@ -399,6 +399,14 @@ pressing Play, and clearing it should stop the sound.
 tick rebuilds from whatever the world holds then — the same contract as the physics
 reset. A looping ambience must not outlive the Stop button.
 
+**A rollback match** runs some ticks twice and the mixer is not in its save, so the mixer keeps who
+started what for the last 16 ticks (`audio/rerun.zig`). A tick that runs again and asks for the
+same clip is given the sound that is already playing, with the handle it would have had; one it asks
+for that was not there before starts now, and a sound that no longer happened is stopped. The same
+holds for `AudioSource` entities that go and come back within those ticks: a hum goes on where it
+was. The mixer itself is synced once a frame, after the last of them. The words of the sounds
+("Subtitles" below) go back with the world, and the ticks that run again say them again.
+
 If miniaudio cannot start, the session still opens, edits and renders: one warning is
 logged and `AudioSource` components are silent.
 
@@ -633,6 +641,10 @@ no working sound device should still play the game.
 One-shots are capped at **64 concurrent** (past that the oldest is dropped) and
 **1024** component-driven sounds per scene, so no script loop can exhaust memory.
 
+⚠ **In a match, `zigame.audio.play` is heard on the machine that ran the line.** A rule that only
+the host runs is silent for everyone else: play a **cue** there (`zigame.cue("hit", target)`,
+docs/NETWORKING.md → "Cues"), whose sound every player near it hears.
+
 ## The third door: `play_sound`
 
 The same fire-and-forget one-shot, reachable without a script and without a
@@ -706,7 +718,7 @@ What a sound says, in words, for players who do not hear it: `subtitles.json` at
 ```
 
 **The words belong to the sound**, so they come up wherever it is played from: an `AudioSource`, a reaction
-row, a script, a level's `Music`. Nothing else has to know of them, and a project without the file has
+row, a script, a cue, a level's `Music`. Nothing else has to know of them, and a project without the file has
 none. As everywhere, `voice/gate.wav` is `assets/voice/gate.wav`; of two names for one sound the first in
 the file counts.
 
@@ -714,7 +726,8 @@ the file counts.
   each `at` so many seconds after it starts. In square brackets is what is heard and not said. `@key` is a
   line of `strings.json`, and `{coins}` and `{action:use}` work as in any text.
 - **A line stays as long as it takes to read**, a second and a half to ten, or its `seconds`. A sound that
-  is stopped takes its line with it.
+  is stopped takes its line with it, and one that did not happen after all does too: an action the host
+  refused, a tick a rollback took back.
 - **Three lines at most**, the oldest goes. What somebody says next takes the place of what they said
   before.
 - **Half of the window stays the game's**, however narrow it is and however large somebody wants the

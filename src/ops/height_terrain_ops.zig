@@ -43,11 +43,20 @@ pub const State = struct {
     loader_failed: bool = !loader_mod.available,
     maps: std.ArrayList(*Map) = .empty,
     /// What is in the physics world, by terrain: its shape and where it stands.
-    grounds: std.AutoHashMapUnmanaged(Entity, Ground) = .empty,
+    grounds: Grounds = .empty,
     last_id: u64 = 0,
     warned_2d: bool = false,
 
     const Ground = struct { shapes: *Shapes, position: [3]f32, rotation: [4]f32 };
+    pub const Grounds = std.AutoHashMapUnmanaged(Entity, Ground);
+
+    /// The grounds as they were; the physics world has gone back already.
+    pub fn rewind(self: *State, session: *Session, to: *const Grounds) error{OutOfMemory}!void {
+        self.grounds.clearRetainingCapacity();
+        try self.grounds.ensureUnusedCapacity(workAllocator(session), to.count());
+        var grounds = to.iterator();
+        while (grounds.next()) |entry| self.grounds.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+    }
 
     /// Before the physics world goes: the shapes are its own.
     pub fn deinit(self: *State, allocator: Allocator) void {
@@ -210,6 +219,13 @@ pub fn prepare(session: *Session) void {
     sweepShapes(state);
 }
 
+/// Whether a match is played that may go back a few ticks: nothing it could
+/// stand on again is freed until it is over.
+pub fn goesBack(session: *const Session) bool {
+    const simulation = session.physics orelse return false;
+    return session.play_state == .playing and simulation.canGoBack();
+}
+
 /// Every map a terrain names is loaded (or refused) when this answers: before
 /// a picture, a script's question, a test.
 pub fn load(session: *Session) void {
@@ -263,6 +279,7 @@ pub fn tick(session: *Session) void {
     }
     // A terrain that went away takes its ground with it.
     while (gone(session, state)) |entity| drop(state, simulation, entity);
+    if (goesBack(session)) return;
     sweepShapes(state);
     // A map whose ground was still standing when `load` looked.
     sweepMaps(state);
@@ -399,7 +416,7 @@ fn match(session: *Session, wait: bool) void {
         world.setComponent(entity, Handle, wanted) catch return;
     }
     while (strayHandle(session, state)) |entity| world.removeComponent(entity, Handle);
-    sweepMaps(state);
+    if (!goesBack(session)) sweepMaps(state);
 }
 
 /// Free the maps no terrain names any more.

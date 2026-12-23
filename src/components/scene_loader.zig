@@ -133,6 +133,7 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
     for (ctx.world.entitiesWith(SceneLoader)) |entity| {
         const settings = (ctx.world.getComponent(entity, SceneLoader) orelse continue).*;
         if (!settings.enabled or settings.scene_len == 0) continue;
+        if (ctx.showsOnly(entity, meta.name)) continue;
 
         if (!settings.fading) {
             var asked = settings.load_now;

@@ -157,6 +157,12 @@ const StubOps = struct {
         _ = request;
         return error.NotSupported;
     }
+    fn playCue(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.PlayCueRequest) api.Error![]u8 {
+        _ = from(ctx);
+        _ = allocator;
+        _ = request;
+        return error.NotSupported;
+    }
     fn importAsset(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.ImportAssetRequest) api.Error!api.ImportResult {
         _ = from(ctx);
         _ = allocator;
@@ -821,6 +827,7 @@ const StubOps = struct {
         .setActiveScene = setActiveScene,
         .screenshot = screenshot,
         .playSound = playSound,
+        .playCue = playCue,
         .setVariable = setVariable,
         .getVariables = getVariables,
         .spawnNow = spawnNow,

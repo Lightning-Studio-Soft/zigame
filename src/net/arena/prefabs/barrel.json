@@ -1,0 +1,23 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Barrel",
+      "parent": null,
+      "components": {
+        "Transform": {},
+        "MeshRenderer": { "mesh": "cube", "material": "red" },
+        "RigidBody": { "motion": "static" },
+        "Collider": { "shape": "box", "size": [0.5, 0.6, 0.5] },
+        "Health": {
+          "max": 30,
+          "current": 30,
+          "invulnerable": 0,
+          "reactions": [{ "on": "death", "do": "cue", "target": "boom" }]
+        },
+        "Replicated": { "fields": "Transform,Health.current" }
+      }
+    }
+  ]
+}

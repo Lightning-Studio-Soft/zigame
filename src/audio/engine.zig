@@ -39,6 +39,8 @@ const buses_mod = @import("buses.zig");
 const nodes = @import("nodes.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const asset_path = @import("../assets/asset_path.zig");
+const rerun_mod = @import("rerun.zig");
+const Rerun = rerun_mod.Rerun;
 pub const Bus = buses_mod.Bus;
 const log = @import("../util/log.zig").scoped(.audio);
 
@@ -365,6 +367,11 @@ pub const AudioEngine = struct {
     one_shots: std.ArrayList(OneShot) = .empty,
     /// Monotonic handle id returned by `playOneShot` (`0` means failed).
     next_handle: u32 = 1,
+    /// What the ticks of a rollback match started, for the ones that run again.
+    rerun: Rerun = .{},
+    /// A rollback has just ended: the sound of an entity that was made again
+    /// is the one it had (`forgetReborn`).
+    keeps_reborn: bool = false,
     /// Per-bus manual pause flags (`setBusPaused`) + global world-pause state.
     bus_paused: [buses_mod.max_buses]bool = @splat(false),
     world_paused: bool = false,
@@ -651,6 +658,12 @@ pub const AudioEngine = struct {
     fn forgetReborn(self: *AudioEngine, world: *const World) void {
         const since = self.synced_revision;
         self.synced_revision = world.write_revision;
+        // Made again by a tick that ran again, with the id and the sound it
+        // had: another clip on the id starts its own (`syncOne`).
+        if (self.keeps_reborn) {
+            self.keeps_reborn = false;
+            return;
+        }
         var reborn: std.ArrayList(Entity) = .empty;
         defer reborn.deinit(self.allocator);
         var sounds = self.sounds.keyIterator();
@@ -1076,6 +1089,7 @@ pub const AudioEngine = struct {
     pub fn playOneShot(self: *AudioEngine, clip: []const u8, options: OneShotOptions) u32 {
         if (clip.len == 0) return 0;
         self.reapOneShots();
+        if (self.rerun.claim(clip, self.next_handle)) |playing| return self.takeUp(playing, options);
         if (self.one_shots.items.len >= max_one_shots) {
             // Steal the oldest rather than refuse: a game that fires more than
             // 64 at once wants the newest ones, and memory must stay bounded.
@@ -1108,10 +1122,84 @@ pub const AudioEngine = struct {
             self.allocator.destroy(sound);
             return 0;
         }
+        const handle = self.takeHandle();
+        self.one_shots.appendAssumeCapacity(.{ .id = handle, .sound = sound, .gain = loaded.gain });
+        self.rerun.note(clip, handle);
+        return handle;
+    }
+
+    fn takeHandle(self: *AudioEngine) u32 {
         const handle = self.next_handle;
         self.next_handle +%= 1;
-        if (self.next_handle == 0) self.next_handle = 1;
-        self.one_shots.appendAssumeCapacity(.{ .id = handle, .sound = sound, .gain = loaded.gain });
+        // The top bit marks a sound a rollback has not asked for again.
+        if (self.next_handle & rerun_mod.waiting_bit != 0) self.next_handle = 1;
+        return handle;
+    }
+
+    // ─── The floating origin ────────────────────────────────────────────
+
+    /// **The world's numbers moved by `offset`, and nothing in it did**
+    /// (docs/PROCGEN.md → "The floating origin"): the ears and all sounds go
+    /// with them at once, so what plays at a place is as near as it was.
+    pub fn shiftOrigin(self: *AudioEngine, offset: math.Vec) void {
+        if (self.has_last_listener) {
+            self.last_listener += offset;
+            const ears = self.last_listener;
+            ma.ma_engine_listener_set_position(self.engine, 0, ears[0], ears[1], ears[2]);
+        }
+        var records = self.sounds.valueIterator();
+        while (records.next()) |record| {
+            if (!record.has_last) continue;
+            record.last_position += offset;
+            const at = record.last_position;
+            ma.ma_sound_set_position(record.sound, at[0], at[1], at[2]);
+        }
+        for (self.one_shots.items) |item| {
+            if (ma.ma_sound_is_spatialization_enabled(item.sound) == 0) continue;
+            const at = ma.ma_sound_get_position(item.sound);
+            ma.ma_sound_set_position(item.sound, at.x + offset[0], at.y + offset[1], at.z + offset[2]);
+        }
+    }
+
+    // ─── A rollback ─────────────────────────────────────────────────────
+
+    /// **A tick begins that may run again** (a rollback match,
+    /// docs/NETWORKING.md → "Rollback"): what it starts is remembered.
+    pub fn beginTick(self: *AudioEngine, tick: u64) void {
+        self.rerun.begin(tick, self.next_handle);
+    }
+
+    /// The match went back to before `tick` and runs again from there: a sound
+    /// it starts again plays on, with the handle it would have had.
+    pub fn goBack(self: *AudioEngine, tick: u64) void {
+        const first = self.rerun.goBack(tick) orelse return;
+        self.next_handle = first;
+        for (self.one_shots.items) |*item| {
+            if (item.id >= first) item.id |= rerun_mod.waiting_bit;
+        }
+        self.keeps_reborn = true;
+    }
+
+    /// Every tick has run again: what did not happen this time is stopped.
+    pub fn caughtUp(self: *AudioEngine) void {
+        while (self.rerun.leftOver()) |handle| _ = self.stopSound(handle);
+    }
+
+    /// The match is over: nothing runs again.
+    pub fn endMatch(self: *AudioEngine) void {
+        self.caughtUp();
+        self.rerun = .{};
+    }
+
+    /// The sound a tick started before it ran again, as it wants it now.
+    fn takeUp(self: *AudioEngine, playing: u32, options: OneShotOptions) u32 {
+        const handle = self.takeHandle();
+        // Over already: it has been heard.
+        const index = self.findOneShot(playing) orelse return handle;
+        self.one_shots.items[index].id = handle;
+        _ = self.setSoundVolume(handle, options.volume);
+        _ = self.setSoundPitch(handle, options.pitch);
+        if (options.position) |position| _ = self.setSoundPosition(handle, position);
         return handle;
     }
 

@@ -24,7 +24,9 @@ const state_snapshot = @import("state_snapshot.zig");
 const game_id_mod = @import("game_id.zig");
 const driver_mod = @import("driver.zig");
 const state_sync = @import("state_sync.zig");
+const shot_log = @import("shot_log.zig");
 const state_sync_host = @import("state_sync_host.zig");
+const host_actions = @import("host_actions.zig");
 
 const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
@@ -41,6 +43,8 @@ pub const Options = struct {
     conditions: sim_network.Conditions = .{},
     /// Ticks to simulate (60 a second).
     ticks: u64 = 3600,
+    /// State sync with `net.fair_hits`: the host's last judged blows to list.
+    shots: usize = 0,
     /// Seeds the network's randomness and every slot's input script.
     seed: u64 = 1,
     digest_interval: u32 = lockstep_mod.default_digest_interval,
@@ -122,6 +126,11 @@ pub const PeerReport = struct {
     ping_bytes: u64 = 0,
     digest_bytes: u64 = 0,
     other_bytes: u64 = 0,
+    /// Of `other_bytes`: what this peer's player started, on its way to the
+    /// host (`actions.zig`).
+    action_bytes: u64 = 0,
+    /// Of `other_bytes`: the cues the host sent, and their names (`cues.zig`).
+    cue_bytes: u64 = 0,
     /// Packets that carried nothing but an ack.
     ack_only_packets: u64 = 0,
     /// Bytes this peer sent a simulated second.
@@ -188,6 +197,31 @@ pub const PeerReport = struct {
     /// many a simulated second.
     rewinds: u64 = 0,
     rewinds_per_second: f64 = 0,
+    /// The host, with `net.fair_hits`: how its clients' blows came out.
+    hits: shot_log.Tally = .{},
+    /// Predicted actions (docs/NETWORKING.md → "Predicted actions"): what this
+    /// peer's player started, what was refused here before anyone else heard
+    /// of it, and what the host confirmed and refused (the host: of every
+    /// client's).
+    actions_started: u64 = 0,
+    actions_turned_down: u64 = 0,
+    actions_confirmed: u64 = 0,
+    actions_refused: u64 = 0,
+    /// The host: run later than the tick they were started in, and the most
+    /// ticks one was.
+    actions_late: u64 = 0,
+    actions_late_max: u32 = 0,
+    /// A client: started and neither confirmed nor refused when the run ended.
+    actions_open: u64 = 0,
+    /// Cues (docs/NETWORKING.md → "Cues"): what this peer's own game played,
+    /// and the host's played here. A client: the host's copies of its own,
+    /// which it did not play again, and those that came too late. The host:
+    /// those one of its clients was never sent, for there were too many at once.
+    cues_played: u64 = 0,
+    cues_shown: u64 = 0,
+    cues_matched: u64 = 0,
+    cues_late: u64 = 0,
+    cues_dropped: u64 = 0,
 };
 
 pub const Report = struct {
@@ -203,7 +237,7 @@ pub const Report = struct {
     desync: ?lockstep_mod.Desync,
     /// No desync, every peer at the last tick, every final digest the same.
     in_sync: bool,
-    /// Why the run did not happen at all (a physics scene under rollback).
+    /// Why the run did not happen at all (a scene rollback cannot save).
     refusal: ?[]u8,
     simulated_seconds: f64,
     wall_ms: u64,
@@ -223,10 +257,13 @@ pub const Report = struct {
     /// frames compared, and the first that differed.
     replay_ticks_compared: u64 = 0,
     replay_first_mismatch: ?u64 = null,
+    /// The host's last judged blows in words (`Options.shots`), null: not asked.
+    shots: ?[]u8 = null,
 
     pub fn deinit(self: *Report, allocator: Allocator) void {
         allocator.free(self.peers);
         if (self.refusal) |text| allocator.free(text);
+        if (self.shots) |text| allocator.free(text);
         self.* = undefined;
     }
 
@@ -275,6 +312,10 @@ pub const Report = struct {
             try json.write(self.replay_ticks_compared);
             try json.objectField("replay_first_mismatch");
             try json.write(self.replay_first_mismatch);
+        }
+        if (self.shots) |text| {
+            try json.objectField("shots");
+            try json.write(text);
         }
         try json.objectField("peers");
         try json.beginArray();
@@ -349,11 +390,32 @@ pub const Report = struct {
                 if (peer.relevance_leaves + peer.relevance_enters + peer.rewinds > 0) try writer.print("  host relevance: a client has {d} replicated entities on average (at most {d}); {d} left a client's relevance, {d} came back; {d} lag-compensated queries ({d:.1} a second)\n", .{
                     peer.relevant, peer.relevant_max, peer.relevance_leaves, peer.relevance_enters, peer.rewinds, peer.rewinds_per_second,
                 });
+                const hits = peer.hits;
+                if (hits.both + hits.looked_back + hits.covered + hits.elsewhere > 0) try writer.print("  host hits: {d} where the target was seen and stood, {d} only where it was seen; not counted: {d} on a player long behind cover, {d} only where it stood\n", .{
+                    hits.both, hits.looked_back, hits.covered, hits.elsewhere,
+                });
+                if (peer.actions_confirmed + peer.actions_refused > 0) try writer.print("  host actions: {d} of the clients' done, {d} refused; {d} came late (at most {d} ticks)\n", .{
+                    peer.actions_confirmed, peer.actions_refused, peer.actions_late, peer.actions_late_max,
+                });
+                if (peer.cues_played > 0) try writer.print("  host cues: {d} played, {d:.0} bytes/s to the clients\n", .{
+                    peer.cues_played, perSecond(peer.cue_bytes, self.simulated_seconds),
+                });
+                if (peer.cues_dropped > 0) try writer.print("  host cues that a client never got, too many at once: {d}\n", .{peer.cues_dropped});
                 continue;
             }
+            if (peer.cues_shown + peer.cues_played + peer.cues_late > 0) try writer.print("  client slot {d} cues: {d} of the host's played, {d} of its own ({d} of them came from the host too, and were not played again), {d} too late\n", .{
+                peer.slot, peer.cues_shown, peer.cues_played, peer.cues_matched, peer.cues_late,
+            });
+            if (peer.actions_started > 0) try writer.print("  client slot {d} actions: {d} started, {d} confirmed, {d} refused and taken back, {d} open at the end, {d:.0} bytes/s to the host\n", .{
+                peer.slot, peer.actions_started, peer.actions_confirmed, peer.actions_refused, peer.actions_open, perSecond(peer.action_bytes, self.simulated_seconds),
+            });
             try writer.print("  client slot {d}: {d:.0} bytes/s from the host, {d} snapshots ({d} checked, {d} differed), {d} entity states, corrections {d} (max {d:.2} cm at tick {d}, mean {d:.2} cm, a part at most {d:.2} cm), interpolation {d:.0} ms, {d} frames carried forward, largest pop {d:.2} cm (a jump of {d:.2} cm smoothed), {d} props predicted (largest correction {d:.2} cm), rtt {d:.0} ms\n", .{
                 peer.slot, peer.bytes_received_per_second, peer.snapshots_received, peer.snapshots_checked, peer.entries_mismatched, peer.entries_decoded, peer.corrections, peer.correction_max_cm, peer.correction_max_tick, peer.correction_mean_cm, peer.part_correction_max_cm, peer.interpolation_ms, peer.extrapolated_frames, peer.pop_max_cm, peer.snap_max_cm, peer.promotions, peer.prop_correction_max_cm, peer.rtt_ms,
             });
+        }
+        if (self.shots) |text| {
+            var lines = std.mem.tokenizeScalar(u8, text, '\n');
+            while (lines.next()) |line| try writer.print("  {s}\n", .{line});
         }
     }
 };
@@ -433,7 +495,7 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
     if (options.model != .state_sync and players > lockstep_mod.max_players) return error.InvalidPeerCount;
     // A scene rollback cannot carry is a refusal, not a desync.
     if (options.model == .rollback) {
-        var sentence: [200]u8 = undefined;
+        var sentence: [state_snapshot.refusal_len]u8 = undefined;
         if (state_snapshot.physicsRefusal(peers[0].session, &sentence)) |why| {
             return .{
                 .model = options.model,
@@ -475,6 +537,7 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
         }
         if (joined == options.peers) break;
     } else return error.JoinFailed;
+    peers[0].net.match_luck = @truncate(std.hash.int(options.seed));
     peers[0].net.start(now_us / 1000) catch return error.JoinFailed;
     try pump(peers, network, &now_us, 700);
     for (peers) |*peer| {
@@ -509,6 +572,12 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
     // …and the view lags its lag-compensated queries rewound by.
     var recorded_lags: std.ArrayList(u8) = .empty;
     defer recorded_lags.deinit(allocator);
+    // …and what its clients' players started, as it came.
+    var recorded_actions: std.ArrayList(Recorded) = .empty;
+    defer recorded_actions.deinit(allocator);
+    if (options.verify_replay) {
+        if (peers[0].driver.syncHost()) |sync_host| sync_host.actions.write_down = true;
+    }
 
     // The run: a 60 Hz frame for every peer, then a tick of the wire.
     var running = true;
@@ -531,6 +600,9 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
             const ticked = try frame(peer, options);
             if (!peer.driver.done(options.ticks)) all_done = false;
             if (options.model == .state_sync and position == 0 and ticked and options.verify_replay) {
+                const offered = &peer.driver.syncHost().?.actions.offered;
+                for (offered.items) |one| try recorded_actions.append(allocator, .{ .at = host_digests.items.len, .offered = one });
+                offered.clearRetainingCapacity();
                 const applied = peer.driver.lastInputs();
                 recorded_pages = peer.driver.inputPages();
                 try recorded.appendSlice(allocator, applied);
@@ -565,7 +637,7 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
     }
     // Take what is still in flight.
     try pump(peers, network, &now_us, 200);
-    for (peers) |*peer| try peer.driver.drain();
+    for (peers) |*peer| try peer.driver.drain(peer.session);
     if (options.model == .state_sync) checkStreams(peers);
 
     // The report.
@@ -578,6 +650,7 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
     const simulated_seconds = @as(f64, @floatFromInt(options.ticks)) / 60.0;
     for (peers, reports) |*peer, *report| {
         const stats = peer.driver.stats();
+        const acted = peer.session.actions.stats;
         const sent = peer.net.traffic();
         traffic.add(sent);
         report.* = .{
@@ -603,7 +676,9 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
             .header_bytes = sent.headers(),
             .ping_bytes = sent.pings,
             .digest_bytes = sent.digests,
-            .other_bytes = sent.other,
+            .other_bytes = sent.other + sent.actions + sent.cues,
+            .action_bytes = sent.actions,
+            .cue_bytes = sent.cues,
             .ack_only_packets = sent.ack_only_packets,
             .bytes_sent_per_second = perSecond(peer.net.stats.bytes_sent, simulated_seconds),
             .rtt_ms = peer.net.worstRttMs(),
@@ -642,6 +717,20 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
             .relevance_enters = stats.sync.relevance_enters,
             .rewinds = stats.sync.rewinds,
             .rewinds_per_second = perSecond(stats.sync.rewinds, simulated_seconds),
+            .hits = stats.sync.hits,
+            .actions_started = acted.started,
+            .actions_turned_down = acted.turned_down,
+            .actions_confirmed = acted.confirmed,
+            .actions_refused = acted.refused,
+            .actions_late = acted.late,
+            .actions_late_max = acted.late_max,
+            // A scene load counts from nothing, the answers under way or not.
+            .actions_open = if (peer.driver.syncClient() != null) acted.started -| acted.confirmed -| acted.refused else 0,
+            .cues_played = if (peer.driver.syncClient()) |client| client.cues.stats.own else peer.session.cues.played,
+            .cues_shown = if (peer.driver.syncClient()) |client| client.cues.stats.shown else 0,
+            .cues_matched = if (peer.driver.syncClient()) |client| client.cues.stats.matched else 0,
+            .cues_late = if (peer.driver.syncClient()) |client| client.cues.stats.late else 0,
+            .cues_dropped = if (peer.driver.syncHost()) |host| host.cues.stats.dropped else 0,
             .bytes_received_per_second = if (options.ticks > 0) @as(f64, @floatFromInt(peer.net.stats.bytes_received)) * 60.0 / @as(f64, @floatFromInt(options.ticks)) else 0,
         };
         if (peer.driver.desync()) |found| {
@@ -660,7 +749,18 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
             if (report.entries_mismatched != 0 or report.final_tick < options.ticks) in_sync = false;
         }
         if (options.verify_replay) {
-            const replayed = try replay(allocator, io, dir, options.scene, options.session_options, players, recorded_pages, recorded.items, recorded_lags.items, host_digests.items);
+            const replayed = try replay(allocator, io, dir, options.scene, options.session_options, .{
+                .players = players,
+                .peers = options.peers,
+                .pages = recorded_pages,
+                .frames = recorded.items,
+                .lags = recorded_lags.items,
+                .actions = recorded_actions.items,
+                .luck = peers[0].net.match_luck,
+                .rewind_cap = peers[0].driver.syncHost().?.actions.rewind_cap,
+                .snapshot_interval = peers[0].driver.syncHost().?.options.snapshot_interval,
+                .digests = host_digests.items,
+            });
             replay_compared = replayed.compared;
             replay_mismatch = replayed.first_mismatch;
             if (replay_mismatch != null or replay_compared != host_digests.items.len) in_sync = false;
@@ -672,7 +772,16 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
     for (reports[1..]) |report| client_max = @max(client_max, report.bytes_sent_per_second);
     const peer_count: f64 = @floatFromInt(peers.len);
     const ended_ns = std.Io.Timestamp.now(io, .awake).nanoseconds;
+    var shots: ?[]u8 = null;
+    if (options.model == .state_sync and options.shots > 0) {
+        var text: std.Io.Writer.Allocating = .init(allocator);
+        defer text.deinit();
+        const host = peers[0].session;
+        shot_log.write(&host.actions.shots, &host.world, .{ .limit = options.shots }, &text.writer) catch return error.OutOfMemory;
+        shots = try text.toOwnedSlice();
+    }
     return .{
+        .shots = shots,
         .model = options.model,
         .peers = reports,
         .ticks = options.ticks,
@@ -688,7 +797,7 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
         .header_bytes_per_second = perSecond(traffic.headers(), simulated_seconds) / peer_count,
         .ping_bytes_per_second = perSecond(traffic.pings, simulated_seconds) / peer_count,
         .digest_bytes_per_second = perSecond(traffic.digests, simulated_seconds) / peer_count,
-        .other_bytes_per_second = perSecond(traffic.other, simulated_seconds) / peer_count,
+        .other_bytes_per_second = perSecond(traffic.other + traffic.actions + traffic.cues, simulated_seconds) / peer_count,
         .host_bytes_per_second = reports[0].bytes_sent_per_second,
         .client_bytes_per_second_max = client_max,
         .replay_ticks_compared = replay_compared,
@@ -720,9 +829,27 @@ fn checkStreams(peers: []Peer) void {
 
 const Replayed = struct { compared: u64, first_mismatch: ?u64 };
 
+/// An action the host took in before the tick at place `at` of the match.
+const Recorded = struct { at: usize, offered: host_actions.Offered };
+
+/// The match as the host ran it: everything its world depends on.
+const Match = struct {
+    players: u8,
+    peers: u8,
+    pages: usize,
+    frames: []const InputFrame,
+    lags: []const u8,
+    actions: []const Recorded,
+    luck: u32,
+    rewind_cap: u8,
+    snapshot_interval: u32,
+    digests: []const u64,
+};
+
 /// **The host's replay**: a fresh Session of the project given the frames the
-/// host applied, tick by tick, and its digest compared after each.
-fn replay(allocator: Allocator, io: std.Io, dir: []const u8, scene: []const u8, session_options: Session.OpenOptions, players: u8, pages: usize, frames: []const InputFrame, lags: []const u8, digests: []const u64) RunError!Replayed {
+/// host applied and the actions it took in, tick by tick, and its digest
+/// compared after each.
+fn replay(allocator: Allocator, io: std.Io, dir: []const u8, scene: []const u8, session_options: Session.OpenOptions, match: Match) RunError!Replayed {
     const session = Session.openWith(allocator, io, dir, session_options) catch return error.ProjectFailed;
     defer session.deinit();
     _ = gameflow_ops.beginScratch(session);
@@ -736,12 +863,27 @@ fn replay(allocator: Allocator, io: std.Io, dir: []const u8, scene: []const u8, 
     // The same pose history the host kept, so its `as_seen_by` answers too.
     var history = state_sync.lag_comp.History.init(allocator);
     defer history.deinit();
+    history.fair = state_sync.lag_comp.Fair.of(&session.project.manifest().netSettings(), match.snapshot_interval);
     try history.record(&session.world, 0);
-    for (digests, 0..) |expected, tick| {
+    var players_actions = host_actions.HostActions.init(allocator, 1);
+    defer players_actions.deinit();
+    players_actions.rewind_cap = match.rewind_cap;
+    var slot: u8 = 2;
+    while (slot <= match.peers) : (slot += 1) try players_actions.join(slot);
+    session.actions.reset();
+    session.actions.luck = match.luck;
+    var next_action: usize = 0;
+    const players = match.players;
+    const pages = match.pages;
+    for (match.digests, 0..) |expected, tick| {
         const start = tick * players;
-        if ((start + players) * pages > frames.len or start + players > lags.len) break;
-        session.setNetworkFrames(frames[start * pages .. (start + players) * pages], pages);
-        try state_sync_host.stepWithHistory(&history, session, lags[start .. start + players], tick);
+        if ((start + players) * pages > match.frames.len or start + players > match.lags.len) break;
+        players_actions.tick = tick;
+        while (next_action < match.actions.len and match.actions[next_action].at == tick) : (next_action += 1) {
+            try players_actions.offerAgain(&session.world, &match.actions[next_action].offered);
+        }
+        session.setNetworkFrames(match.frames[start * pages .. (start + players) * pages], pages);
+        try state_sync_host.stepWithHistory(&history, &players_actions, null, session, match.lags[start .. start + players], tick);
         out.compared += 1;
         if (session.stateDigest() != expected and out.first_mismatch == null) out.first_mismatch = tick;
     }
@@ -795,5 +937,6 @@ test {
     _ = @import("gate21_tests.zig");
     _ = @import("gate26_tests.zig");
     _ = @import("gate28_tests.zig");
+    _ = @import("arena_tests.zig");
     _ = @import("many_actions_net_tests.zig");
 }

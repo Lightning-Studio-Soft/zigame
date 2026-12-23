@@ -8,18 +8,23 @@
 //! starts the server keeps a copy of each slot's entities (their components
 //! as JSON) and clears the slots nobody holds — at the start that is all of
 //! them. A player who joins gets their slot's copy spawned (the clients hear
-//! of it as any spawn); one who leaves takes their slot's entities with them,
-//! so the next to take the slot starts afresh.
+//! of it as any spawn, and of what stands above its parts:
+//! `state_sync.tellOfRoots`); one who leaves takes their slot's entities with
+//! them, so the next to take the slot starts afresh. In another scene the
+//! copies are that one's, and who is in keeps the body it has there.
 //!
 //! **Tick time**: the microseconds each host tick took, kept for the last
 //! `tick_window` ticks, so `net_status` and the soak can say p50 and p99.
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
+const entity_remap = @import("../scene/entity_remap.zig");
 const serialization = @import("../scene/serialization.zig");
 const components = @import("../components/mod.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const input = @import("../scripting/input.zig");
+const scene_record = @import("scene_record.zig");
 const Driver = @import("driver.zig").Driver;
+const NetSession = @import("session.zig").NetSession;
 
 const log = @import("../util/log.zig").scoped(.net);
 
@@ -30,15 +35,19 @@ const Entity = sparse_set.Entity;
 /// The slots a server hands out: a joiner's slot is 1 … this.
 pub const max_slots: u8 = input.max_players;
 
+const SlotSet = std.bit_set.Integer(max_slots + 1);
+
 /// What `Live` keeps for a server (`Live.Options.server`): the slots'
 /// copies, the slots waiting for a body, and the tick times.
 pub const Server = struct {
     allocator: Allocator,
     slots: ?Slots = null,
+    /// The world the copies are of (`scene_record.epochOf`).
+    epoch: u64 = 0,
     /// Slots taken since the last tick: their bodies come after the next one,
     /// so a body that left and one that came never share an id in a tick
     /// (the host tells its clients of the first's going before the second).
-    pending: std.bit_set.Integer(max_slots + 1) = .empty,
+    pending: SlotSet = .empty,
     ticks: TickTimes = .{},
 
     pub fn create(allocator: Allocator) error{OutOfMemory}!*Server {
@@ -52,15 +61,37 @@ pub const Server = struct {
         self.allocator.destroy(self);
     }
 
-    /// **The match started**: the host takes the scene's replicated entities
-    /// as the clients load them (a frame that runs no tick), then the server
-    /// keeps each slot's copy and clears every slot. A player already in gets
+    /// **The match started**: every slot is cleared. A player already in gets
     /// their body back after the first tick.
     pub fn begin(self: *Server, session: *Session, driver: *Driver) error{OutOfMemory}!void {
+        try self.readSlots(session, driver, .empty);
+    }
+
+    /// **The game may have gone to another scene** (docs/NETWORKING.md → "The
+    /// next level"): its slots are cleared too, before its first tick, but for
+    /// those of the players who are in.
+    pub fn follow(self: *Server, session: *Session, driver: *Driver, net: *const NetSession) error{OutOfMemory}!void {
+        if (scene_record.epochOf(&session.world) == self.epoch) return;
+        var held: SlotSet = .empty;
+        for (net.peers.items) |*peer| {
+            if (peer.joined and peer.slot <= max_slots) held.set(peer.slot);
+        }
+        try self.readSlots(session, driver, held);
+    }
+
+    /// The host takes the scene's replicated entities as the clients load them
+    /// (a frame that runs no tick), then the server keeps each slot's copy and
+    /// clears the slots that are not `held`.
+    fn readSlots(self: *Server, session: *Session, driver: *Driver, held: SlotSet) error{OutOfMemory}!void {
         _ = try driver.frame(session, .{}, false);
-        self.slots = try Slots.capture(self.allocator, session);
+        const slots = try Slots.capture(self.allocator, session);
+        if (self.slots) |*before| before.deinit();
+        self.slots = slots;
+        self.epoch = scene_record.epochOf(&session.world);
         var slot: u8 = 1;
-        while (slot <= max_slots) : (slot += 1) _ = self.slots.?.clear(session, slot);
+        while (slot <= max_slots) : (slot += 1) {
+            if (!held.isSet(slot)) _ = self.slots.?.clear(session, slot);
+        }
     }
 
     /// A player took `slot`: their body comes after the next tick.
@@ -87,6 +118,8 @@ pub const Server = struct {
 
 /// One entity of a slot's copy.
 const Part = struct {
+    /// Its id when it was copied: what the others name it by (a joint's target).
+    was: Entity,
     name: []u8,
     /// Its components, as `spawn` takes them.
     json: []u8,
@@ -190,6 +223,19 @@ pub const Slots = struct {
             };
             try made.append(self.allocator, entity);
         }
+        try self.belong(session, copy, made.items);
+    }
+
+    /// **What was made belongs together as what was copied did**: each names the
+    /// one that came for the one it named, a joint the part it holds.
+    fn belong(self: *Slots, session: *Session, copy: []const Part, made: []const Entity) error{OutOfMemory}!void {
+        const world = &session.world;
+        var ids = entity_remap.Map.init(self.allocator);
+        defer ids.deinit();
+        for (copy, made) |part, entity| if (world.isAlive(entity)) try ids.put(part.was, entity);
+        for (made) |entity| {
+            if (world.isAlive(entity)) entity_remap.entity(world, &session.registry, entity, &ids, .keep) catch {};
+        }
     }
 
     fn copyTree(self: *Slots, session: *Session, copy: *std.ArrayList(Part), entity: Entity, parent: Parent) error{OutOfMemory}!void {
@@ -202,7 +248,7 @@ pub const Slots = struct {
         errdefer self.allocator.free(name);
         const text = try out.toOwnedSlice();
         errdefer self.allocator.free(text);
-        try copy.append(self.allocator, .{ .name = name, .json = text, .parent = parent });
+        try copy.append(self.allocator, .{ .was = entity, .name = name, .json = text, .parent = parent });
         const index: u32 = @intCast(copy.items.len - 1);
         // Copy the list: nothing here edits it, but a child's copy may grow
         // the world's stores.

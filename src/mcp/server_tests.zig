@@ -720,6 +720,20 @@ test "tools/call play_sound reports what it started and refuses an unknown bus" 
     try std.testing.expectEqual(@as(i64, -32602), try bad_position.errorCode());
 }
 
+test "tools/call play_cue says what it started, and refuses what is not a place or a seed" {
+    var harness = try Harness.start();
+    defer harness.stop();
+    const reply = try harness.callTool("play_cue", "{\"name\":\"hit\",\"at\":[1,2,3],\"normal\":[0,1,0],\"seed\":7,\"scale\":2}");
+    try std.testing.expect((try reply.field(&.{"result"})).object.get("isError") == null);
+    try std.testing.expect(std.mem.startsWith(u8, (try reply.field(&.{ "result", "content", "0", "text" })).string, "hit:"));
+    const nameless = try harness.callTool("play_cue", "{}");
+    try std.testing.expectEqual(@as(i64, -32602), try nameless.errorCode());
+    const flat = try harness.callTool("play_cue", "{\"name\":\"hit\",\"at\":[1,2]}");
+    try std.testing.expectEqual(@as(i64, -32602), try flat.errorCode());
+    const long_seed = try harness.callTool("play_cue", "{\"name\":\"hit\",\"seed\":5000000000}");
+    try std.testing.expectEqual(@as(i64, -32602), try long_seed.errorCode());
+}
+
 test "resources/list matches api.resources and resources/read serves each one" {
     var harness = try Harness.start();
     defer harness.stop();

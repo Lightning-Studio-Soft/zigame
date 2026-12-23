@@ -101,9 +101,7 @@ pub fn adoptWorld(self: *Session, fresh: World) void {
     audio_ops.stopAudio(self);
     self.world.deinit();
     self.world = fresh;
-    if (self.snapshot) |snapshot| self.allocator.free(snapshot);
-    self.snapshot = null;
-    play_ops.dropSceneSetSnapshot(self);
+    play_ops.dropSnapshot(self);
     // One world, one scene: whatever `scene_path` names is its base, with
     // its file ids as the live ids.
     if (self.scene_path) |path| self.scene_set.reset(path) else self.scene_set.clear();
@@ -299,7 +297,7 @@ pub fn opSaveScene(ctx: *anyopaque, path: []const u8) api.Error!void {
 /// y = 0.98 for a ball that starts at 3).
 fn sceneWorld(self: *Session, scratch: *World) api.Error!*World {
     if (self.play_state == .stopped) return &self.world;
-    const json = self.snapshot orelse return &self.world;
+    const json = self.snapshot orelse return fail("save_scene", "a rollback match took a change of level back, and the scene as it was at Play went with it: press Stop first (a save never writes the running frame)", error.PlayInProgress);
     scratch.* = World.init(self.allocator);
     errdefer scratch.deinit();
     var diag = serialization.Diag{};

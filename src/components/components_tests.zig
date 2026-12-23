@@ -1,6 +1,8 @@
 /// Tests for built-in components.
 const std = @import("std");
+const component_meta = @import("../ecs/component_meta.zig");
 const components = @import("mod.zig");
+const world_journal = @import("../ecs/world_journal.zig");
 const ComponentRegistry = @import("../ecs/component_registry.zig").ComponentRegistry;
 
 test "registerBuiltins succeeds" {
@@ -8,7 +10,57 @@ test "registerBuiltins succeeds" {
     defer reg.deinit();
 
     try components.registerBuiltins(&reg);
-    try std.testing.expectEqual(@as(usize, 101), reg.count());
+    try std.testing.expectEqual(@as(usize, 103), reg.count());
+}
+
+/// What a scene, a script or a project's own code could name in 1.0.0.
+const first_names = "Transform MeshRenderer Camera Light Tag Script Spinner RigidBody Collider AudioSource AudioListener Label " ++
+    "CharacterBody Material Animator ParticleEmitter Sprite Tilemap PostProcess Variables Timer Lifetime Trigger Collectible Mover " ++
+    "FollowCamera Health Damage Hitbox Spawner Projectile Shooter Checkpoint Respawn Door Switch SceneLoader SpriteAnimator Music " ++
+    "PlayerController Persist SaveTrigger Panel Bar Image Button Text Screen Screens SaveSlots Prefab Environment SubScenes Joint " ++
+    "Buoyancy Vehicle ReverbZone AudioOcclusion BlendTree FootIk Morph Lod Decal Light2D SpriteLighting Terrain Water " ++
+    "ReflectionProbe Occluder Planet TerrainVolume Outline FaceShading HitFlash PlayerSlot Fighter FightStage FightCamera " ++
+    "ActiveRagdoll Grab Breakable Rope ImpactSound FloatingOrigin Crowd CrowdWaves Replicated Levels LevelSelect Setting Credits " ++
+    "BoneAttachment Cloth ClothCollider";
+
+test "the components 1.0.0 had come first, in the order they had: a newer one goes at the end, and makes way for a project's own" {
+    var names = std.mem.tokenizeScalar(u8, first_names, ' ');
+    var count: usize = 0;
+    while (names.next()) |name| : (count += 1) try std.testing.expectEqualStrings(name, components.builtin_metas[count].name);
+    try std.testing.expectEqual(count, components.first_release_count);
+}
+
+/// Whether a descriptor of `meta` names this byte.
+fn isNamed(meta: *const component_meta.ComponentMeta, byte: usize) bool {
+    for (meta.fields) |*field| {
+        if (byte >= field.offset and byte < field.offset + field.size) return true;
+        if (field.len_offset == byte) return true;
+    }
+    for (meta.rows) |*rows| {
+        if (byte >= rows.offset and byte < rows.offset + rows.stride * rows.capacity) return true;
+        if (byte == rows.count_offset) return true;
+    }
+    return false;
+}
+
+test "whatever a component keeps beside its settings goes back when a change is taken back" {
+    const allocator = std.testing.allocator;
+    for (&components.builtin_metas) |*meta| {
+        const before = meta.default_bytes orelse continue;
+        const after = try allocator.alignedAlloc(u8, .@"16", meta.size);
+        defer allocator.free(after);
+        const now = try allocator.alignedAlloc(u8, .@"16", meta.size);
+        defer allocator.free(now);
+        // Every byte no descriptor names, as if a handler had written it.
+        for (after, before, 0..) |*byte, was, at| byte.* = if (isNamed(meta, at)) was else ~was;
+        @memcpy(now, after);
+        world_journal.shiftComponent(meta, now.ptr, after, before, .if_unchanged);
+        for (now, before, 0..) |byte, was, at| {
+            if (byte == was) continue;
+            std.debug.print("{s}: byte {d} stays as the change made it\n", .{ meta.name, at });
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 test "MeshRenderer get/set mesh" {

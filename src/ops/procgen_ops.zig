@@ -22,6 +22,7 @@ const std = @import("std");
 const zm = @import("zmath");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const cue_ops = @import("cue_ops.zig");
 const planet = @import("../procgen/planet.zig");
 const terrain_gen = @import("../procgen/terrain.zig");
 const edits_mod = @import("../procgen/edits.zig");
@@ -97,7 +98,9 @@ pub fn update(session: *Session) void {
     terrain_ground_ops.update(session);
     syncInstances(session);
     if (session.procgen.registry.count() == 0) {
-        syncPhysics(session);
+        // In a match that can go back the tick alone does this: what is added
+        // between two ticks is there in another order than in a tick run again.
+        if (!height_terrain_ops.goesBack(session)) syncPhysics(session);
         return;
     }
     const focus = streamingFocus(session);
@@ -180,6 +183,15 @@ pub fn moveOriginTo(session: *Session, place: floating_origin.Place) void {
     followOrigin(session, cells, place.cell);
 }
 
+/// **A rollback took the world back**, from when its origin was at `left`: what no save has goes
+/// with it, this machine's garments and sounds and the place it streams around.
+pub fn originWentBack(session: *Session, left: ?floating_origin.Place) void {
+    const start = left orelse return;
+    const now = floating_origin.placeOf(&session.world) orelse return;
+    const cells = floating_origin.between(start, now) orelse return;
+    if (!std.mem.eql(i32, &cells, &.{ 0, 0, 0 })) shiftUnsaved(session, cells, now.cell);
+}
+
 /// **Where the scene files are counted from**: the `FloatingOrigin` of the scene that is open, as
 /// its file has it. Called when that file has been read, and as a run begins, for what was edited.
 pub fn noteFilesOrigin(session: *Session) void {
@@ -199,14 +211,18 @@ pub fn bringScene(session: *Session, scene: *world_mod.World) void {
     floating_origin.bringTo(scene, session.procgen.files_origin, now);
 }
 
-/// Move what the Session keeps in the world's numbers outside its components.
+/// Move what is kept in the world's numbers outside its `Transform`s.
 fn followOrigin(session: *Session, cells: floating_origin.Cells, cell: f32) void {
-    if (session.cloths.instances.count() > 0) {
-        const delta_x = floating_origin.shifted(0, cells[0], cell);
-        const delta_y = floating_origin.shifted(0, cells[1], cell);
-        const delta_z = floating_origin.shifted(0, cells[2], cell);
-        session.cloths.shiftOrigin(.{ delta_x, delta_y, delta_z });
-    }
+    cue_ops.shiftOrigin(session, cells, cell);
+    shiftUnsaved(session, cells, cell);
+}
+
+/// Of that, what a rollback's save does not have (`originWentBack`).
+fn shiftUnsaved(session: *Session, cells: floating_origin.Cells, cell: f32) void {
+    var offset: [3]f32 = undefined;
+    for (&offset, cells) |*moved, count| moved.* = floating_origin.shifted(0, count, cell);
+    if (session.cloths.instances.count() > 0) session.cloths.shiftOrigin(offset);
+    if (session.audio) |sound| sound.shiftOrigin(math.vec3(offset[0], offset[1], offset[2]));
     // The host's focus (the camera it last drew from) moved with the world,
     // or the next streaming pass would look for chunks a whole shift away.
     if (session.procgen.focus) |focus| {
@@ -685,6 +701,8 @@ fn syncTerrainPhysics(session: *Session) void {
         if (wanted.contains(entity.*)) continue;
         doomed.append(allocator, entity.*) catch break;
     }
+    // Two that go in one tick go in the same order on every machine.
+    std.mem.sort(Entity, doomed.items, {}, std.sort.asc(Entity));
     for (doomed.items) |entity| {
         simulation.removeStaticMesh(terrainBodyKey(entity));
         _ = state.terrain_bodies.remove(entity);
@@ -1155,6 +1173,41 @@ pub fn rewindEdits(session: *Session, marks: *const EditMarks) void {
         const instance = session.procgen.registry.get(entity) orelse continue;
         _ = instance.world.truncateEdits(count) catch |err| log.warn("entity {d}: rewinding the edit log failed ({s})", .{ entity, @errorName(err) });
     }
+}
+
+/// **Which ground stands in the physics world**, for a rollback save: the
+/// bodies go back with the engine, and this is how the session knows them.
+pub const GroundMarks = struct {
+    noise: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
+    mapped: height_terrain_ops.State.Grounds = .empty,
+    stale: bool = false,
+
+    pub fn deinit(self: *GroundMarks, allocator: Allocator) void {
+        self.noise.deinit(allocator);
+        self.mapped.deinit(allocator);
+    }
+};
+
+/// The ground that stands now.
+pub fn groundMarks(session: *Session, allocator: Allocator) error{OutOfMemory}!GroundMarks {
+    const state = &session.procgen;
+    var marks = GroundMarks{ .stale = state.bodies_stale };
+    errdefer marks.deinit(allocator);
+    marks.noise = try state.terrain_bodies.clone(allocator);
+    marks.mapped = try state.height_maps.grounds.clone(allocator);
+    return marks;
+}
+
+/// The ground as it stood; the physics world has gone back already.
+pub fn rewindGround(session: *Session, marks: *const GroundMarks) error{OutOfMemory}!void {
+    const state = &session.procgen;
+    const allocator = session.allocator;
+    state.bodies_stale = marks.stale;
+    state.terrain_bodies.clearRetainingCapacity();
+    try state.terrain_bodies.ensureUnusedCapacity(allocator, marks.noise.count());
+    var noise = marks.noise.iterator();
+    while (noise.next()) |entry| state.terrain_bodies.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+    try state.height_maps.rewind(session, &marks.mapped);
 }
 
 /// `zigame.planet.ground`: the (edited) ground under or over a world point,

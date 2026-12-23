@@ -98,7 +98,7 @@ pub fn decide(invocation: Invocation) Decision {
         .editor => if (invocation.implicit and invocation.dir == null) .usage else .refused,
         .check => .check,
         .net => switch (invocation.net_action.?) {
-            .serve, .simulate => .net,
+            .serve, .simulate, .told => .net,
             .host, .join => if (invocation.headless) .net else .needs_window,
         },
         else => .refused,

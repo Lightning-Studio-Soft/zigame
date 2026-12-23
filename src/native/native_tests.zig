@@ -436,6 +436,91 @@ test "a native component may not take a built-in's name; the registry and the wo
     try expect(std.mem.indexOf(u8, holder.build_diagnostics[0].message, "built-in") != null);
 }
 
+/// A side of a match, as a game had it before zigame had a `Team`.
+const OwnTeam = struct {
+    side: i32 = 1,
+    /// The built-in one has a field of this name too.
+    team: [32]u8 = @splat(0),
+    team_len: u8 = 0,
+
+    pub const component = sdk.describe(@This(), .{ .name = "Team" }, &.{
+        .{ .name = "side", .field_type = .int, .tooltip = "1 or 2." },
+        .{ .name = "team", .field_type = .string, .len_field = "team_len", .tooltip = "What it is called." },
+    });
+};
+
+const OwnTeamProject = struct {
+    pub const components = .{ Bob, OwnTeam };
+};
+
+test "a project's own component keeps a name that a later built-in has: the built-in is out of reach, and check says what to rename" {
+    const allocator = std.testing.allocator;
+    var rig = try Rig.init(OwnTeamProject);
+    defer rig.deinit();
+    // One Team in every list, the project's, after the built-ins as any of its.
+    const all = rig.registry.allMetas();
+    try expectEqual(components.builtin_metas.len + 1, all.len);
+    var seen: usize = 0;
+    for (all) |*meta| seen += @intFromBool(std.mem.eql(u8, meta.name, "Team"));
+    try expectEqual(@as(usize, 1), seen);
+    try std.testing.expectEqualStrings("Bob", all[all.len - 2].name);
+    const own = rig.registry.getMetaByName("Team").?;
+    try expectEqual(&all[all.len - 1], own);
+    try expect(own.field("side") != null);
+    try expect(rig.registry.getMeta(components.team_meta.type_id) == null);
+    // Every other built-in is where it was, and found by its name and its id.
+    var place: usize = 0;
+    for (&components.builtin_metas) |*meta| {
+        if (std.mem.eql(u8, meta.name, "Team")) continue;
+        try std.testing.expectEqualStrings(meta.name, all[place].name);
+        try expectEqual(&all[place], rig.registry.getMetaByName(meta.name).?);
+        try expectEqual(&all[place], rig.registry.getMeta(meta.type_id).?);
+        place += 1;
+    }
+
+    // A scene keeps what the game wrote into it.
+    const scene = "{\"zigame_scene\":1,\"entities\":[{\"id\":3,\"name\":\"Knight\",\"parent\":null,\"components\":{\"Transform\":{},\"Team\":{\"side\":2}}}]}";
+    try serialization.worldFromJson(allocator, &rig.world, &rig.registry, scene);
+    try expectEqual(@as(i64, 2), field_access.readInt(rig.world.getComponentByMeta(3, own).?, own.field("side").?));
+    const json = try serialization.worldToJson(allocator, &rig.world, &rig.registry);
+    defer allocator.free(json);
+    try expect(std.mem.indexOf(u8, json, "\"side\": 2") != null or std.mem.indexOf(u8, json, "\"side\":2") != null);
+
+    const said = try rig.native.diagnose(allocator);
+    defer native.diagnostics.free(allocator, said);
+    try expectEqual(@as(usize, 1), said.len);
+    try expectEqual(.info, said[0].severity);
+    try expect(std.mem.indexOf(u8, said[0].message, "\"Team\"") != null and std.mem.indexOf(u8, said[0].message, "rename") != null);
+
+    // Renamed, the built-in is back where it was.
+    try rig.native.installLinked(&rig.world, &rig.registry, sdk.moduleEntry(BobProject));
+    for (&components.builtin_metas, rig.registry.allMetas()[0..components.builtin_metas.len]) |*meta, *now| {
+        try std.testing.expectEqualStrings(meta.name, now.name);
+        try expectEqual(now, rig.registry.getMeta(meta.type_id).?);
+    }
+    try expectEqual(components.team_meta.type_id, rig.registry.getMetaByName("Team").?.type_id);
+    const quiet = try rig.native.diagnose(allocator);
+    defer native.diagnostics.free(allocator, quiet);
+    try expectEqual(@as(usize, 0), quiet.len);
+}
+
+test "a scene read before the project's own code was there gives its Team to the project's" {
+    // An untrusted project's scene opens when every field of it is one the
+    // built-in has too; its code is loaded when the person trusts it.
+    var rig = try Rig.init(BobProject);
+    defer rig.deinit();
+    const entity = try rig.world.createEntity();
+    var side = components.Team{};
+    side.setTeam("red");
+    try rig.world.setComponent(entity, components.Team, side);
+    try rig.native.installLinked(&rig.world, &rig.registry, sdk.moduleEntry(OwnTeamProject));
+    const own = rig.registry.getMetaByName("Team").?;
+    const bytes = rig.world.getComponentByMeta(entity, own).?;
+    try std.testing.expectEqualStrings("red", field_access.readString(bytes, own.field("team").?));
+    try expectEqual(@as(i64, 1), field_access.readInt(bytes, own.field("side").?));
+    try expect(!rig.world.hasComponent(entity, components.Team));
+}
+
 test "a system's get looks each kind of component up once a frame, reading two kinds in turn" {
     const allocator = std.testing.allocator;
     var registry = ComponentRegistry.init(allocator);

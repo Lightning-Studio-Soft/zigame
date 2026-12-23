@@ -4,18 +4,27 @@
 //! (the edges `pressed` and `released` are made of), and the scripts
 //! (`scripting/snapshot.zig`: `self.state`, environments, upvalues, timers,
 //! listeners, queued events, `math.random`), the events waiting for the next
-//! frame's reaction rows, and every crowd's rows and clock
-//! (`crowd.Crowds.serialize`: a crowd lives outside the ECS, so the world's
-//! bytes alone left a taken-back frame's units walking on until 2026-10-01).
+//! frame's reaction rows, which scenes are loaded and the level being played
+//! (`gameflow_ops.Moment`), the words on the screen (`subtitle_ops.Moment`:
+//! for the eye, but gone with the tick that said them), and every crowd's
+//! rows and clock (`crowd.Crowds.serialize`: a crowd lives outside the ECS, so
+//! the world's bytes alone left a taken-back frame's units walking on until
+//! 2026-10-01).
 //! Rollback takes one every tick and
 //! puts one back when a remote input turns out to differ from the guess.
 //!
-//! **Physics-free scenes only, in this phase.** Jolt and Box2D keep their
-//! state on their own heaps and a body's velocity is not in any component;
-//! Jolt's state recorder is Phase 26. `capture` refuses a scene carrying a
-//! physics component with a sentence naming it and how many
-//! (`physicsRefusal`), so a project that cannot roll back learns it on the
-//! first tick, not from a desync.
+//! **Physics goes back too** (docs/PHYSICS.md → "Going back a few ticks").
+//! `begin`, at the match's first tick, puts the scene's simulation in memory
+//! of its own, and every capture copies it: bodies, contacts, joints,
+//! characters, vehicles, ropes, and which ground stands in it. A scene that
+//! has made no body yet copies none of it. What cannot be carried is refused
+//! with a sentence (`physicsRefusal`), so a project learns it on the first
+//! tick and not from a desync.
+//!
+//! **Cloth stays behind.** It is for the eye: each machine moves its own,
+//! once a tick and never again for a tick that is run again, and a rule that
+//! asks where a garment is gets no answer (`Cloths.for_show`). Only a floating
+//! origin that goes back takes it along (`procgen_ops.originWentBack`).
 //!
 //! Not carried, and said so here: the screens stack (a screen the game shows
 //! or hides, which both peers do from the same inputs, or a menu of this
@@ -29,8 +38,15 @@ const scripting = @import("../scripting/scripting.zig");
 const input_snapshot = @import("../scripting/input.zig");
 const harness = @import("../harness/harness.zig");
 const event_bus = @import("../components/event_bus.zig");
+const action_ops = @import("../ops/action_ops.zig");
+const physics = @import("../physics/physics.zig");
+const components = @import("../components/mod.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
+const log = @import("../util/log.zig").scoped(.net);
 const procgen_ops = @import("../ops/procgen_ops.zig");
+const gameflow_ops = @import("../ops/gameflow_ops.zig");
 const crowd_ops = @import("../ops/crowd_ops.zig");
+const subtitle_ops = @import("../ops/subtitle_ops.zig");
 const input_ops = @import("../ops/input_ops.zig");
 
 const Allocator = std.mem.Allocator;
@@ -39,14 +55,9 @@ const WorldSnapshot = world_snapshot.WorldSnapshot;
 const LuaSnapshot = scripting.snapshot.Snapshot;
 const InputSnapshot = input_snapshot.InputSnapshot;
 
-/// The components a rollback cannot carry (their state lives in a physics
-/// engine's own heap, or for a `Cloth` in the cloth side table, which a
-/// restored frame would point into after it was freed).
-pub const physics_components = [_][]const u8{ "RigidBody", "Collider", "CharacterBody", "Joint", "Vehicle", "Buoyancy", "Cloth" };
-
 pub const CaptureError = error{
     OutOfMemory,
-    /// The scene carries a physics component (`physicsRefusal` says which).
+    /// The scene's physics cannot be put back (`physicsRefusal` says why).
     PhysicsInTheScene,
     /// A scene change is queued for the end of the frame: not a state one
     /// can come back to.
@@ -68,6 +79,12 @@ pub const StateSnapshot = struct {
     frame: u64,
     elapsed: f32,
     scene_fade: ops_mod.SceneFade,
+    /// What a script turns that is no component: how fast the game goes (it can
+    /// ask), the mouse, and that the game ends.
+    time_scale: f32,
+    cursor_locked: bool,
+    cursor_visible: bool,
+    quit_requested: bool,
     /// Every slot's input snapshot, 1 … `max_players`.
     inputs: [input_snapshot.max_players]InputSnapshot,
     /// What the rows a map of many actions lends those snapshots held
@@ -84,14 +101,33 @@ pub const StateSnapshot = struct {
     /// Every crowd's rows and clock (`Crowds.serialize`), or null when the
     /// scene has none.
     crowds: ?[]u8 = null,
+    /// The scenes that are loaded, the level being played and its clock.
+    level: gameflow_ops.Moment,
+    /// What was on the screen in words, and still to come.
+    words: subtitle_ops.Moment,
     /// What this frame said and the next frame's reaction rows hear.
     waiting: []event_bus.Event = &.{},
+    /// The number each slot's next action takes: it is in its seed.
+    next_actions: [action_ops.max_slots]u32 = @splat(1),
+    /// How many cues had been played.
+    cues_played: u64 = 0,
+    /// The simulation, or null in a session without one.
+    simulation: ?Simulation = null,
+
+    /// What moves bodies, all of it.
+    const Simulation = struct {
+        world: physics.PhysicsWorld.Moment,
+        kit: ?physics.kit.Kit.Moment,
+        ground: procgen_ops.GroundMarks,
+    };
 
     /// Capture `session`'s state. Between ticks only.
     pub fn capture(allocator: Allocator, session: *Session) CaptureError!*StateSnapshot {
-        var refusal_buffer: [160]u8 = undefined;
+        var refusal_buffer: [refusal_len]u8 = undefined;
         if (physicsRefusal(session, &refusal_buffer) != null) return error.PhysicsInTheScene;
         if (session.pending_scene_count != 0) return error.SceneChangePending;
+        const simulation = simulationOf(session);
+        if (simulation != null and !simulation.?.canGoBack()) try begin(session);
         const self = try allocator.create(StateSnapshot);
         errdefer allocator.destroy(self);
         self.* = .{
@@ -100,12 +136,24 @@ pub const StateSnapshot = struct {
             .frame = session.frame,
             .elapsed = session.elapsed,
             .scene_fade = session.scene_fade,
+            .time_scale = session.time_scale,
+            .cursor_locked = session.cursor_locked,
+            .cursor_visible = session.cursor_visible,
+            .quit_requested = session.quit_requested,
             .inputs = undefined,
             .lua = null,
             .digest = session.stateDigest(),
             .edit_marks = procgen_ops.editMarks(session),
+            .level = undefined,
+            .words = undefined,
+            .next_actions = session.actions.next,
+            .cues_played = session.cues.played,
         };
         errdefer self.world.deinit(allocator);
+        self.level = try .of(allocator, session);
+        errdefer self.level.deinit(allocator);
+        self.words = try .of(allocator, session);
+        errdefer self.words.deinit(allocator);
         if (session.crowds.count() > 0) {
             self.crowds = session.crowds.serialize(allocator) catch return error.OutOfMemory;
         }
@@ -118,6 +166,19 @@ pub const StateSnapshot = struct {
         }
         if (session.input_rows.shape.any()) self.rows = try session.input_rows.clone(allocator);
         errdefer if (self.rows) |*rows| rows.deinit(allocator);
+        if (simulation) |bodies| {
+            var ground = try procgen_ops.groundMarks(session, allocator);
+            errdefer ground.deinit(allocator);
+            self.simulation = .{
+                .world = try bodies.save(&session.world),
+                .kit = if (session.kit) |*kit| kit.save() else null,
+                .ground = ground,
+            };
+        }
+        errdefer if (self.simulation) |*saved| {
+            session.physics.?.forget(saved.world);
+            saved.ground.deinit(allocator);
+        };
         if (session.scripts) |scripts| {
             self.lua = LuaSnapshot.capture(allocator, scripts) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -131,23 +192,32 @@ pub const StateSnapshot = struct {
     pub fn destroy(self: *StateSnapshot, session: *Session) void {
         const allocator = self.allocator;
         self.world.deinit(allocator);
+        self.level.deinit(allocator);
+        self.words.deinit(allocator);
         if (self.lua) |*lua| {
             if (session.scripts) |scripts| lua.deinit(scripts);
         }
         if (self.rows) |*rows| rows.deinit(allocator);
         if (self.crowds) |crowd_bytes| allocator.free(crowd_bytes);
+        if (self.simulation) |*saved| {
+            if (session.physics) |simulation| simulation.forget(saved.world);
+            saved.ground.deinit(allocator);
+        }
         allocator.free(self.waiting);
         allocator.destroy(self);
     }
 
     /// Put the session back as captured: the world first (the scripts and the
-    /// crowds find their entities in it), then the scripts, the crowds' rows,
-    /// then the counters and inputs.
+    /// crowds find their entities in it) and the scenes it is made of, then the
+    /// scripts, the crowds' rows, then the counters and inputs.
     pub fn restore(self: *const StateSnapshot, session: *Session) RestoreError!void {
+        const origin = floating_origin.placeOf(&session.world);
         self.world.restore(&session.world) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Malformed,
         };
+        try gameflow_ops.goBack(session, &self.level);
+        try subtitle_ops.goBack(session, &self.words);
         if (self.lua) |*lua| {
             if (session.scripts) |scripts| try lua.restore(scripts);
         }
@@ -161,9 +231,22 @@ pub const StateSnapshot = struct {
             };
         }
         procgen_ops.rewindEdits(session, &self.edit_marks);
+        if (self.simulation) |*saved| {
+            const whole = if (session.physics) |simulation| simulation.goBack(&saved.world, &session.world) else false;
+            if (session.kit) |*kit| if (saved.kit) |moment| kit.goBack(moment, whole);
+            try procgen_ops.rewindGround(session, &saved.ground);
+        }
+        session.cloths.wentBack(&session.world);
+        procgen_ops.originWentBack(session, origin);
         session.frame = self.frame;
+        session.actions.next = self.next_actions;
+        session.cues.wentBackTo(self.cues_played);
         session.elapsed = self.elapsed;
         session.scene_fade = self.scene_fade;
+        session.time_scale = self.time_scale;
+        session.cursor_locked = self.cursor_locked;
+        session.cursor_visible = self.cursor_visible;
+        session.quit_requested = self.quit_requested;
         var slot: u8 = 1;
         while (slot <= input_snapshot.max_players) : (slot += 1) {
             if (session.playerInput(slot)) |live| live.* = self.inputs[slot - 1];
@@ -182,29 +265,82 @@ pub const StateSnapshot = struct {
         return lua.warnings;
     }
 
-    /// Bytes the capture holds (the world's, the scripts' and the crowds').
+    /// Bytes the capture holds (the world's, the scripts', the crowds' and
+    /// the simulation's).
     pub fn bytes(self: *const StateSnapshot) usize {
-        return self.world.len() + (if (self.lua) |lua| lua.len() else 0) + (if (self.crowds) |crowd_bytes| crowd_bytes.len else 0) + std.mem.sliceAsBytes(self.waiting).len;
+        return self.world.len() + (if (self.lua) |lua| lua.len() else 0) + (if (self.crowds) |crowd_bytes| crowd_bytes.len else 0) +
+            std.mem.sliceAsBytes(self.waiting).len + self.physicsBytes();
+    }
+
+    /// Of those, the simulation's.
+    pub fn physicsBytes(self: *const StateSnapshot) usize {
+        const saved = &(self.simulation orelse return 0);
+        return saved.world.bytes();
     }
 };
 
-/// Why this scene cannot roll back, or null when it can: "the scene carries
-/// 3 RigidBody and 2 Collider components: rollback needs a physics-free
-/// scene (Jolt's state is Phase 26)". Written into `buffer`.
+/// **A match that can go back starts**: at its first tick, on every machine.
+/// The simulation is a new one there, its bodies at rest where their
+/// `Transform`s say, whatever this machine did before; and cloth is for the
+/// eye from here on.
+pub fn begin(session: *Session) error{OutOfMemory}!void {
+    session.cloths.for_show = true;
+    const simulation = simulationOf(session) orelse return;
+    simulation.startRewinding() catch |err| {
+        if (err != error.OutOfMemory) log.err("net: the physics engine did not start again ({s})", .{@errorName(err)});
+        return error.OutOfMemory;
+    };
+    session.procgen.bodies_stale = true;
+    if (session.kit) |*kit| try kit.ropes.standIn(simulation.memory().?);
+}
+
+/// The simulation a save carries, or null: a scene on streamed ground has no
+/// bodies (`physicsRefusal`), and that ground is not the same everywhere.
+fn simulationOf(session: *Session) ?*physics.PhysicsWorld {
+    return if (streamedGround(session) == null) session.physics else null;
+}
+
+/// The match is over, and its saves are gone: a rule may read cloth again, and
+/// from the next level or Stop on the simulation is an ordinary one.
+pub fn end(session: *Session) void {
+    session.cloths.for_show = false;
+    const simulation = session.physics orelse return;
+    if (!simulation.canGoBack()) return;
+    // Without room for the ropes' table elsewhere it stays as it is.
+    if (session.kit) |*kit| kit.ropes.standIn(session.allocator) catch return;
+    simulation.stopRewinding();
+}
+
+/// Room for the longest sentence of `physicsRefusal`.
+pub const refusal_len = 240;
+
+/// Why this scene cannot roll back, or null when it can. Written into
+/// `buffer`.
 pub fn physicsRefusal(session: *Session, buffer: []u8) ?[]const u8 {
-    var writer = std.Io.Writer.fixed(buffer);
-    var found: usize = 0;
-    for (physics_components) |name| {
-        const meta = session.registry.getMetaByName(name) orelse continue;
-        const store = session.world.getStore(meta.type_id) orelse continue;
-        const count = store.len();
-        if (count == 0) continue;
-        writer.print("{s}{d} {s}", .{ if (found == 0) "the scene carries " else " and ", count, name }) catch break;
-        found += 1;
+    const simulation = session.physics orelse return null;
+    if (simulation.outgrown()) {
+        const megabytes = comptime std.math.divCeil(usize, physics.rewind_capacity, 1024 * 1024) catch unreachable;
+        return std.fmt.bufPrint(buffer, "the physics simulation outgrew the {d} MB a rollback match copies every tick: fewer bodies, or host with the state_sync model", .{megabytes}) catch buffer[0..0];
     }
-    if (found == 0) return null;
-    writer.writeAll(" components: rollback needs a physics-free scene (Jolt's state is Phase 26)") catch {};
-    return writer.buffered();
+    const world = &session.world;
+    if (world.entitiesWith(components.RigidBody).len + world.entitiesWith(components.CharacterBody).len == 0) return null;
+    const ground = streamedGround(session) orelse return null;
+    return std.fmt.bufPrint(buffer, "bodies stand on a {s}, whose ground each machine builds around its own camera: turn its collision off, or host with the state_sync model", .{ground}) catch buffer[0..0];
+}
+
+/// The component whose ground is built around each machine's own camera and
+/// is solid, if the scene has one.
+fn streamedGround(session: *const Session) ?[]const u8 {
+    const simulation = session.physics orelse return null;
+    if (simulation.engine() == .two_d) return null;
+    const world = &session.world;
+    inline for (.{ components.Planet, components.TerrainVolume }, .{ "Planet", "TerrainVolume" }) |Ground, name| {
+        for (world.entitiesWith(Ground)) |entity| {
+            const ground = world.getComponent(entity, Ground) orelse continue;
+            if (ground.collision) return name;
+        }
+    }
+    return null;
 }
 
 /// The world digest of the live session, as the netcode compares them.
@@ -214,4 +350,6 @@ pub fn liveDigest(session: *Session) u64 {
 
 test {
     _ = @import("state_snapshot_tests.zig");
+    _ = @import("rollback_level_tests.zig");
+    _ = @import("rollback_tour_tests.zig");
 }

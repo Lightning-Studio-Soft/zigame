@@ -1,11 +1,14 @@
 //! The Session seams the netcode stands on: network input frames drive every
 //! slot the same way and shut the local input out; a state captured mid-play
-//! restores and re-simulates to the digest the first run reached; a scene
-//! with physics is refused in a sentence.
+//! restores and re-simulates to the digest the first run reached, its bodies
+//! included; ground that each machine builds for itself is refused in a
+//! sentence.
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
+const cue_ops = @import("../ops/cue_ops.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
 const state_snapshot = @import("state_snapshot.zig");
 const input_frame = @import("input_frame.zig");
 
@@ -172,6 +175,89 @@ test "a state captured mid-play restores, and the frames after it re-simulate to
     try expect(restore_ns < std.time.ns_per_s);
 }
 
+test "the speed a script turned, the mouse it took and the end it asked for go back with their tick, and come again with it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    const ops = session.ops();
+    // Every fourth tick it goes at the other of two speeds, which it asks for;
+    // what it walks a tick is the speed.
+    try writeFile(fixture.root, "scripts/turner.lua",
+        \\local tick = 0
+        \\function on_update(self)
+        \\  tick = tick + 1
+        \\  if tick % 4 == 0 then zigame.time.set_scale(zigame.time.scale() == 1 and 0.5 or 1) end
+        \\  if tick == 14 then
+        \\    zigame.input.set_cursor_locked(true)
+        \\    zigame.input.set_cursor_visible(false)
+        \\    zigame.app.quit()
+        \\  end
+        \\  local x, y, z = self:position()
+        \\  self:set_position(x + zigame.time.scale(), y, z)
+        \\end
+    );
+    const turner = try ops.spawn(.{ .name = "Turner", .components_json = "{\"Transform\":{},\"Script\":{\"path\":\"scripts/turner.lua\"}}" });
+    try ops.setPlayState(.playing);
+    session.setNetworkInputs(&.{ InputFrame.empty, InputFrame.empty });
+    try ops.step(10);
+    const snapshot = try StateSnapshot.capture(allocator, session);
+    defer snapshot.destroy(session);
+    // Three ticks at 1, four at 0.5, three at 1.
+    try expectEqual(@as(f32, 8), fixture.x(turner));
+
+    try ops.step(5);
+    const first_digest = session.stateDigest();
+    for (0..2) |_| {
+        // Tick 11 at 1, the four from 12 on at 0.5.
+        try expectEqual(@as(f32, 11), fixture.x(turner));
+        try expectEqual(first_digest, session.stateDigest());
+        try expectEqual(@as(f32, 0.5), session.time_scale);
+        try expect(session.cursor_locked and !session.cursor_visible and session.quit_requested);
+
+        try snapshot.restore(session);
+        try expectEqual(@as(f32, 1), session.time_scale);
+        try expect(!session.cursor_locked and session.cursor_visible and !session.quit_requested);
+        try ops.step(5);
+    }
+}
+
+test "a cue played again after going back is the same cue, however many were played since: its number and its dice" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    const ops = session.ops();
+    try writeFile(fixture.root, "cues/spark.cue.json", "{ \"life\": 0.5 }");
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    const dice = struct {
+        /// The seeds of three cues a tick, over a hundred ticks.
+        fn play(of: *Session, out: *[300]u32) !void {
+            for (out, 1..) |*seed, index| {
+                try expect(cue_ops.play(of, .{ .name = "spark", .at = @splat(0) }) == .number);
+                seed.* = of.cues.last(0).?.seed;
+                if (index % 3 == 0) try of.ops().step(1);
+            }
+        }
+    };
+    for (0..5) |_| _ = cue_ops.play(session, .{ .name = "spark", .at = @splat(0) });
+    // A match goes back to between two ticks.
+    try ops.step(1);
+    const snapshot = try StateSnapshot.capture(allocator, session);
+    defer snapshot.destroy(session);
+    var once: [300]u32 = undefined;
+    try dice.play(session, &once);
+    const played = session.cues.played;
+    try expect(played > 2 * cue_ops.recent_len);
+    try snapshot.restore(session);
+    // What was taken back is not remembered any more.
+    try expectEqual(@as(u64, 5), session.cues.played);
+    try expect(session.cues.last(5) == null);
+    var again: [300]u32 = undefined;
+    try dice.play(session, &again);
+    try std.testing.expectEqualSlices(u32, &once, &again);
+    try expectEqual(played, session.cues.played);
+}
+
 test "a crowd rolls back with the rest: its rows are in the capture, so a taken-back frame re-simulates to the same digest" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
@@ -197,23 +283,157 @@ test "a crowd rolls back with the rest: its rows are in the capture, so a taken-
     try expectEqual(first_digest, session.stateDigest());
 }
 
-test "a scene with physics is refused with a sentence naming the components" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const len = try tmp.dir.realPath(std.testing.io, &buffer);
-    const root = try std.fs.path.join(allocator, &.{ buffer[0..len], "proj" });
-    defer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "top_down_2d", "proj", .{ .git = false });
-    project.deinit();
-    const session = try Session.open(allocator, std.testing.io, root);
-    defer session.deinit();
-    try session.loadDefaultScene();
-    var sentence: [160]u8 = undefined;
+/// A project of its own, from `template`, played from its default scene.
+const Played = struct {
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    session: *Session,
+
+    fn init(template: []const u8) !Played {
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const len = try tmp.dir.realPath(std.testing.io, &buffer);
+        const root = try std.fs.path.join(allocator, &.{ buffer[0..len], "proj" });
+        errdefer allocator.free(root);
+        var project = try Project.createWithOptions(allocator, root, template, "proj", .{ .git = false });
+        project.deinit();
+        const session = try Session.open(allocator, std.testing.io, root);
+        errdefer session.deinit();
+        try session.loadDefaultScene();
+        return .{ .tmp = tmp, .root = root, .session = session };
+    }
+
+    fn deinit(self: *Played) void {
+        self.session.deinit();
+        allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+};
+
+test "a scene's bodies go back with it and step on to the digests of the first time" {
+    var played = try Played.init("top_down_2d");
+    defer played.deinit();
+    const session = played.session;
+    var sentence: [state_snapshot.refusal_len]u8 = undefined;
+    try expect(state_snapshot.physicsRefusal(session, &sentence) == null);
+    try session.ops().setPlayState(.playing);
+    try state_snapshot.begin(session);
+    try session.ops().step(40);
+    try expect(session.physics.?.bodyCount() > 0);
+    const snapshot = try StateSnapshot.capture(allocator, session);
+    defer snapshot.destroy(session);
+    try expect(snapshot.physicsBytes() > 0);
+
+    var first: [60]u64 = undefined;
+    for (&first, 0..) |*digest, tick| {
+        const bodies = session.world.entitiesWith(components.RigidBody);
+        _ = session.physics.?.applyImpulse(bodies[tick % bodies.len], .{ 3, 1, 0, 0 });
+        try session.ops().step(1);
+        digest.* = session.stateDigest();
+    }
+    try expect(first[0] != first[59]);
+    try snapshot.restore(session);
+    try expectEqual(snapshot.digest, session.stateDigest());
+    for (first, 0..) |digest, tick| {
+        const bodies = session.world.entitiesWith(components.RigidBody);
+        _ = session.physics.?.applyImpulse(bodies[tick % bodies.len], .{ 3, 1, 0, 0 });
+        try session.ops().step(1);
+        try expectEqual(digest, session.stateDigest());
+    }
+}
+
+test "a scene without a body copies none of the simulation, and one that comes late is right after going back" {
+    var played = try Played.init("empty");
+    defer played.deinit();
+    const session = played.session;
+    try session.ops().setPlayState(.playing);
+    try state_snapshot.begin(session);
+    try session.ops().step(5);
+    const before = try StateSnapshot.capture(allocator, session);
+    defer before.destroy(session);
+    try expectEqual(@as(usize, 0), before.physicsBytes());
+
+    var ends: [2]u64 = undefined;
+    for (&ends) |*end| {
+        const ball = try session.world.createNamedEntity("Ball");
+        try session.world.setComponent(ball, Transform, .{ .position = .{ 0, 4, 0, 0 } });
+        try session.world.setComponent(ball, components.RigidBody, .{});
+        try session.world.setComponent(ball, components.Collider, .{ .shape = .sphere });
+        session.physics.?.setGravity(.{ 0, -3, 0, 0 });
+        try session.ops().step(30);
+        try expect(session.physics.?.hasBody(ball));
+        end.* = session.stateDigest();
+        try before.restore(session);
+        try expectEqual(before.digest, session.stateDigest());
+        try expectEqual(@as(usize, 0), session.physics.?.bodyCount());
+        try expect(session.physics.?.getGravity()[1] < -9);
+    }
+    try expectEqual(ends[0], ends[1]);
+}
+
+test "an origin that moved in a tick taken back moves again with it: the bodies step on to the same digest, and a garment stays on its wearer" {
+    var played = try Played.init("empty");
+    defer played.deinit();
+    const session = played.session;
+    const world = &session.world;
+    const ops = session.ops();
+    const wearer = try ops.spawn(.{ .name = "Wearer", .components_json = "{\"Transform\":{\"position\":[15.5,1,0]},\"Cloth\":{\"cols\":4,\"rows\":4}}" });
+    _ = try ops.spawn(.{ .name = "Ball", .components_json = "{\"Transform\":{\"position\":[0,90,9]},\"RigidBody\":{},\"Collider\":{\"shape\":\"sphere\"}}" });
+    const origin = try world.createNamedEntity("Origin");
+    try world.setComponent(origin, components.FloatingOrigin, .{ .focus = wearer, .threshold = 16, .cell = 16 });
+    try ops.setPlayState(.playing);
+    try state_snapshot.begin(session);
+    try ops.step(10);
+    session.procgen.focus = .{ 12, 3, 0 };
+
+    const expectAt = struct {
+        fn call(of: *Session, who: api.Entity, cells: i32) !void {
+            try expectEqual(cells, floating_origin.stateOf(&of.world).?.origin[0]);
+            const at = of.world.getComponent(who, Transform).?.position[0];
+            for (of.cloths.instanceOf(who).?.sim.positions) |place| try expect(@abs(place[0] - at) < 4);
+            try expectEqual(12 - 16 * @as(f32, @floatFromInt(cells)), of.procgen.focus.?[0]);
+        }
+    }.call;
+    try expectAt(session, wearer, 0);
+    const before = try StateSnapshot.capture(allocator, session);
+    defer before.destroy(session);
+    var digests: [2]u64 = undefined;
+    for (&digests, [_]bool{ false, true }) |*digest, again| {
+        session.resimulating = again;
+        defer session.resimulating = false;
+        world.getComponentMut(wearer, Transform).?.position[0] += 1;
+        try ops.step(3);
+        try expectAt(session, wearer, 1);
+        digest.* = session.stateDigest();
+        try before.restore(session);
+        try expectAt(session, wearer, 0);
+    }
+    try expectEqual(digests[0], digests[1]);
+    // The step they took was guessed wrong: the origin stays.
+    try ops.step(3);
+    try expectAt(session, wearer, 0);
+}
+
+test "bodies on ground that each machine builds around its own camera are refused in a sentence" {
+    var played = try Played.init("empty");
+    defer played.deinit();
+    const session = played.session;
+    const planet = try session.world.createNamedEntity("Planet");
+    try session.world.setComponent(planet, Transform, .{});
+    try session.world.setComponent(planet, components.Planet, .{});
+    var sentence: [state_snapshot.refusal_len]u8 = undefined;
+    try expect(state_snapshot.physicsRefusal(session, &sentence) == null);
+
+    const walker = try session.world.createNamedEntity("Walker");
+    try session.world.setComponent(walker, Transform, .{});
+    try session.world.setComponent(walker, components.CharacterBody, .{});
     const refusal = state_snapshot.physicsRefusal(session, &sentence) orelse return error.ExpectedARefusal;
-    try expect(std.mem.indexOf(u8, refusal, "RigidBody") != null);
-    try expect(std.mem.indexOf(u8, refusal, "physics-free") != null);
+    try expect(std.mem.indexOf(u8, refusal, "Planet") != null);
+    try expect(std.mem.indexOf(u8, refusal, "state_sync") != null);
     try expectError(error.PhysicsInTheScene, StateSnapshot.capture(allocator, session));
+    session.world.getComponentMut(planet, components.Planet).?.collision = false;
+    try expect(state_snapshot.physicsRefusal(session, &sentence) == null);
 }
 
 test "an event a script raised on the captured frame is still delivered after the restore, so a taken-back frame ends on the same digest" {

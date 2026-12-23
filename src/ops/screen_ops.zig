@@ -17,6 +17,7 @@ const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const pad_ops = @import("pad_ops.zig");
 const player_ops = @import("player_ops.zig");
+const cue_ops = @import("cue_ops.zig");
 const controller_ops = @import("controller_ops.zig");
 const join_ops = @import("join_ops.zig");
 const lost_pad_ops = @import("lost_pad_ops.zig");
@@ -681,6 +682,7 @@ pub fn tickScreens(self: *Session) void {
         .sound = .{ .ctx = self, .call = audio_ops.playReactionSound },
         .rumble = .{ .ctx = self, .call = input_ops.reactionRumble },
         .pad_light = .{ .ctx = self, .call = pad_ops.reactionLight },
+        .cue = .{ .ctx = self, .call = cue_ops.playRow },
     } };
     for (self.screens.shown()) |instance| {
         // Begin, emit, drain — in that order, always (`ui.stack.beginFrame`

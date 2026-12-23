@@ -21,6 +21,8 @@ const zm = @import("zmath");
 const core = @import("../core.zig");
 const physics_mod = @import("../physics/physics.zig");
 const runtime_mod = @import("runtime.zig");
+const action_calls = @import("action_calls.zig");
+const cue_calls = @import("cue_calls.zig");
 
 const Lua = zlua.Lua;
 const ScriptRuntime = runtime_mod.ScriptRuntime;
@@ -198,6 +200,7 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "on", luaOn);
     setFn(lua, "fields", luaFields);
     setFn(lua, "require", luaRequire);
+    setFn(lua, "cue", cue_calls.luaCue);
 
     lua.newTable();
     setFn(lua, "find", luaWorldFind);
@@ -471,6 +474,9 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "host", luaNetHost);
     setFn(lua, "join", luaNetJoin);
     setFn(lua, "leave", luaNetLeave);
+    setFn(lua, "act", action_calls.luaAct);
+    setFn(lua, "on_action", action_calls.luaOnAction);
+    setFn(lua, "tick", action_calls.luaTick);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "net");
 
@@ -655,6 +661,29 @@ pub const Handover = struct {
     }
 };
 
+/// **What an event of the engine's tells the scripts**, as a registry ref, when
+/// a script's own call may have brought it about (the `cue` of its
+/// `zigame.cue`). `push` leaves the table on the stack, called with `context`
+/// as by `Handover.from`: at the script's memory cap it raises, and an error
+/// would jump out of whatever the engine is in the middle of. Null then: the
+/// event is not told.
+pub fn payloadOf(self: *ScriptRuntime, context: anytype, comptime push: fn (*Lua, @TypeOf(context)) void) ?i32 {
+    const Making = struct {
+        context: @TypeOf(context),
+        ref: i32 = zlua.no_ref,
+
+        fn make(state: *Lua, making: *@This()) i32 {
+            push(state, making.context);
+            making.ref = takeRefOn(state);
+            return 0;
+        }
+    };
+    var making = Making{ .context = context };
+    const handover = Handover.from(self.lua, &making, Making.make);
+    self.lua.setTop(handover.before);
+    return if (handover.failed) null else making.ref;
+}
+
 fn readOnlyError(lua: *Lua) i32 {
     raise(lua, "the zigame API is read-only", .{});
 }
@@ -670,14 +699,14 @@ pub fn refuseReadOnly(lua: *Lua, what: []const u8) void {
 
 /// Take a registry reference to the value on top of *this* state's stack (the
 /// registry is shared by every thread, so a coroutine may do this too).
-fn takeRefOn(lua: *Lua) i32 {
+pub fn takeRefOn(lua: *Lua) i32 {
     return lua.ref(zlua.registry_index);
 }
 
 /// Push a registry reference onto *this* state's stack. Bindings must use this
 /// rather than `ScriptRuntime.pushRef`: inside `zigame.spawn` the running state
 /// is the coroutine, not the main one.
-fn pushRefOn(lua: *Lua, ref: i32) void {
+pub fn pushRefOn(lua: *Lua, ref: i32) void {
     if (ref == zlua.no_ref) {
         lua.pushNil();
         return;
@@ -685,7 +714,7 @@ fn pushRefOn(lua: *Lua, ref: i32) void {
     _ = lua.getIndexRaw(zlua.registry_index, ref);
 }
 
-fn currentInstance(self: *ScriptRuntime, lua: *Lua) *Instance {
+pub fn currentInstance(self: *ScriptRuntime, lua: *Lua) *Instance {
     return self.current orelse raise(lua, "this function only works inside a script", .{});
 }
 
@@ -793,7 +822,7 @@ fn handleId(lua: *Lua, index: i32) u32 {
 /// `self.fields` — the values of what this script declared, as a plain table:
 /// `self.fields.speed`. A snapshot, like `self:get(…)`: the values live in the
 /// `Script` component (and so in the scene file), and the way to change one is
-/// the drawer, `set_component`, or `self:set("Script", { speed = 9 })`.
+/// the drawer, the scene file or `set_component`, not a script.
 fn pushScriptFields(self: *ScriptRuntime, lua: *Lua, entity: Entity) void {
     const script = self.world.getComponent(entity, core.components.ScriptComponent) orelse {
         lua.newTable();
@@ -1556,7 +1585,7 @@ fn tableIndexNumber(lua: *Lua, table: i32, index: i64) ?f64 {
 /// a value no i64 holds. `@intFromFloat` panics on those in a Debug build and
 /// is undefined in a release one, and a script picks the number: every float
 /// a binding turns into an integer goes through here.
-fn intPart(value: f64) ?i64 {
+pub fn intPart(value: f64) ?i64 {
     if (!std.math.isFinite(value)) return null;
     const whole = @trunc(value);
     // 2^63 is exact in an f64: at or past it, or below -2^63, no i64 holds it.
@@ -1710,8 +1739,19 @@ fn luaOn(lua: *Lua) i32 {
         self.dropRef(fn_ref);
         raise(lua, "out of memory registering a listener", .{});
     };
+    self.listeners.items[self.listeners.items.len - 1].predicted = asksForGuesses(lua, 3);
     pushHandle(self, lua, id);
     return 1;
+}
+
+/// `{ predicted = true }`. Whatever else a script passes there is ignored, as
+/// it was before this meant anything: nothing of it runs or raises.
+fn asksForGuesses(lua: *Lua, index: i32) bool {
+    if (lua.isNoneOrNil(index) or lua.typeOf(index) != .table) return false;
+    _ = lua.pushString("predicted");
+    const found = lua.getTableRaw(index);
+    defer lua.pop(1);
+    return found == .boolean and lua.toBoolean(-1);
 }
 
 // ─── zigame.world.* ─────────────────────────────────────────────────────────
@@ -3305,7 +3345,7 @@ pub fn vec3Arg(lua: *Lua, index: i32) core.math.Vec {
 
 /// Push a plain `{x, y, z}` table that also answers to `[1]`, `[2]`, `[3]` —
 /// the same shape a vector component field returns.
-fn pushVec3(lua: *Lua, value: core.math.Vec) void {
+pub fn pushVec3(lua: *Lua, value: core.math.Vec) void {
     // A `math.Vec` is a `@Vector`, which only takes comptime indices, so the
     // lanes go through an array before the loop reads them.
     const lanes: [4]f32 = value;
@@ -3452,6 +3492,7 @@ fn pushRaycastHit(self: *ScriptRuntime, lua: *Lua, hit: physics_mod.RaycastHit) 
 // ─── Lag compensation: `as_seen_by` (docs/NETWORKING.md → "Lag compensation") ──
 
 const lag_comp = core.net.state_sync.lag_comp;
+const Judge = @import("../net/judge.zig").Judge;
 
 /// `as_seen_by = slot` in the query's filter table at `index`, or null.
 fn seenBy(lua: *Lua, index: i32) ?u8 {
@@ -3492,6 +3533,22 @@ const SeenFilter = struct {
         return true;
     }
 };
+
+/// The judge of a query as seen by `seen`, in a project with fair hits
+/// (docs/NETWORKING.md → "Fair hits"); null: nothing to look back to, or a
+/// project without them, where only the players are asked of the past.
+fn judgeOf(self: *ScriptRuntime, lua: *Lua, world: *PhysicsWorld, seen: ?u8) ?Judge {
+    const slot = seen orelse return null;
+    return Judge.open(self.lag_comp, self.world, world, slot) catch raise(lua, "out of memory", .{});
+}
+
+/// A client never decides a hit as seen by anyone: the host does. Without fair
+/// hits three of the queries do not know `as_seen_by` (`only_fair`).
+fn hostDecides(self: *const ScriptRuntime, seen: ?u8, only_fair: bool) bool {
+    if (seen == null) return false;
+    const history = self.lag_comp orelse return false;
+    return history.view_only and (!only_fair or history.fair != null);
+}
 
 /// Whether a physics hit is on a player other than the attacker (those are
 /// asked of the past instead).
@@ -3671,12 +3728,14 @@ fn luaPhysicsRaycast(lua: *Lua) i32 {
     var ignore_buf: [32]Entity = undefined;
     const filter = parseQueryFilter(lua, 4, world.layerMatrix(), &ignore_buf);
     const seen = seenBy(lua, 4);
-    // A client never decides a hit as seen by anyone: the host does.
-    if (seen != null and self.lag_comp != null and self.lag_comp.?.view_only) {
+    if (hostDecides(self, seen, false)) {
         lua.pushNil();
         return 1;
     }
-    const found = if (seen) |slot|
+    var judge = judgeOf(self, lua, world, seen);
+    const found = if (judge) |*fair|
+        fair.cast(origin, direction, max_distance, 0, filter)
+    else if (seen) |slot|
         seenRaycast(self, world, slot, origin, direction, max_distance, filter) catch raise(lua, "out of memory", .{})
     else
         world.raycastFiltered(origin, direction, max_distance, filter);
@@ -3702,7 +3761,16 @@ fn luaPhysicsRaycastAll(lua: *Lua) i32 {
     var ignore_buf: [32]Entity = undefined;
     const filter = parseQueryFilter(lua, 4, world.layerMatrix(), &ignore_buf);
     var hits: [64]physics_mod.RaycastHit = undefined;
-    const count = world.raycastAll(origin, direction, max_distance, filter, &hits);
+    const seen = seenBy(lua, 4);
+    if (hostDecides(self, seen, true)) {
+        lua.createTable(0, 0);
+        return 1;
+    }
+    var judge = judgeOf(self, lua, world, seen);
+    const count = if (judge) |*fair|
+        fair.castAll(origin, direction, max_distance, filter, &hits)
+    else
+        world.raycastAll(origin, direction, max_distance, filter, &hits);
     lua.createTable(@intCast(count), 0);
     for (hits[0..count], 1..) |hit, index| {
         pushRaycastHit(self, lua, hit);
@@ -3725,7 +3793,17 @@ fn luaPhysicsSphereCast(lua: *Lua) i32 {
         @floatCast(lua.checkNumber(4));
     var ignore_buf: [32]Entity = undefined;
     const filter = parseQueryFilter(lua, 5, world.layerMatrix(), &ignore_buf);
-    const hit = world.sphereCast(origin, radius, direction, max_distance, filter) orelse {
+    const seen = seenBy(lua, 5);
+    if (hostDecides(self, seen, true)) {
+        lua.pushNil();
+        return 1;
+    }
+    var judge = judgeOf(self, lua, world, seen);
+    const found = if (judge) |*fair|
+        fair.cast(origin, direction, max_distance, radius, filter)
+    else
+        world.sphereCast(origin, radius, direction, max_distance, filter);
+    const hit = found orelse {
         lua.pushNil();
         return 1;
     };
@@ -3742,14 +3820,15 @@ fn luaPhysicsOverlapSphere(lua: *Lua) i32 {
     var ignore_buf: [32]Entity = undefined;
     const filter = parseQueryFilter(lua, 3, world.layerMatrix(), &ignore_buf);
     var entities: [128]Entity = undefined;
-    var count = world.overlapSphere(center, radius, filter, &entities);
-    if (seenBy(lua, 3)) |slot| {
-        // A client never decides a hit as seen by anyone: the host does.
-        if (self.lag_comp != null and self.lag_comp.?.view_only) {
-            lua.createTable(0, 0);
-            return 1;
-        }
-        count = seenOverlap(self, world, slot, center, radius, filter, &entities, count) catch raise(lua, "out of memory", .{});
+    const seen = seenBy(lua, 3);
+    if (hostDecides(self, seen, false)) {
+        lua.createTable(0, 0);
+        return 1;
+    }
+    var judge = judgeOf(self, lua, world, seen);
+    var count = if (judge) |*fair| fair.sphere(center, radius, filter, &entities) else world.overlapSphere(center, radius, filter, &entities);
+    if (seen != null and judge == null) {
+        count = seenOverlap(self, world, seen.?, center, radius, filter, &entities, count) catch raise(lua, "out of memory", .{});
     }
     lua.createTable(@intCast(count), 0);
     for (entities[0..count], 1..) |entity, index| {
@@ -3782,7 +3861,16 @@ fn luaPhysicsOverlapBox(lua: *Lua) i32 {
     var ignore_buf: [32]Entity = undefined;
     const filter = parseQueryFilter(lua, filter_arg, world.layerMatrix(), &ignore_buf);
     var entities: [128]Entity = undefined;
-    const count = world.overlapBox(center, half_extents, rotation, filter, &entities);
+    const seen = seenBy(lua, filter_arg);
+    if (hostDecides(self, seen, true)) {
+        lua.createTable(0, 0);
+        return 1;
+    }
+    var judge = judgeOf(self, lua, world, seen);
+    const count = if (judge) |*fair|
+        fair.box(center, half_extents, rotation, filter, &entities)
+    else
+        world.overlapBox(center, half_extents, rotation, filter, &entities);
     lua.createTable(@intCast(count), 0);
     for (entities[0..count], 1..) |entity, index| {
         pushEntityHandle(self, lua, entity);
@@ -5233,6 +5321,10 @@ pub fn pushGameEventPayload(self: *ScriptRuntime, lua: *Lua, event: *const game_
     lua.setField(-2, "value");
     _ = lua.pushString(event.topic());
     lua.setField(-2, "event");
+    if (event.predicted) {
+        lua.pushBoolean(true);
+        lua.setField(-2, "predicted");
+    }
 }
 
 pub fn pushCollisionPayload(self: *ScriptRuntime, lua: *Lua, event: CollisionEvent) void {
@@ -6060,8 +6152,11 @@ fn luaAnimationSetLayer(lua: *Lua) i32 {
     const stack: *core.components.AnimationLayers = @ptrCast(@alignCast(&staging.bytes));
     const index = layerIndex(lua, 2, stack) orelse raiseLayers(lua, entity, stack);
     const layer = &stack.layers[index];
+    const before = layer.*;
     var sets_clip = false;
     var sets_bones = false;
+    var asks_once = false;
+    var names_back = false;
     lua.pushNil();
     while (lua.next(3)) {
         if (lua.typeOf(-2) != .string) raise(lua, "set_layer: field names must be strings", .{});
@@ -6072,7 +6167,18 @@ fn luaAnimationSetLayer(lua: *Lua) i32 {
         applyField(lua, meta, descriptor, field_access.rowPtrMut(&staging.bytes, table, index), lua.getTop());
         if (std.mem.eql(u8, key, "clip")) sets_clip = true;
         if (std.mem.eql(u8, key, "bones")) sets_bones = true;
+        if (std.mem.eql(u8, key, "once")) asks_once = layer.once;
+        if (std.mem.eql(u8, key, "back_to")) names_back = true;
         lua.pop(1);
+    }
+    if (asks_once) {
+        const written = layer.*;
+        layer.askOnce(&before);
+        if (names_back) {
+            layer.back_to = written.back_to;
+            layer.back_to_len = written.back_to_len;
+            layer.back_time = written.back_time;
+        }
     }
     if (animationModelOf(self, entity)) |entry| {
         const names = core.animation.layer_names;
@@ -6797,11 +6903,24 @@ fn clothInstanceFor(self: *ScriptRuntime, entity: Entity) ?*core.cloth.Instance 
     return cloths.instanceOf(entity);
 }
 
+/// The garment a rule asks about, or null: in a rollback match every machine
+/// has its own, and none is told of (docs/NETWORKING.md -> "Rollback").
+fn clothAskedAbout(self: *ScriptRuntime, entity: Entity, what: []const u8) ?*core.cloth.Instance {
+    const cloths = self.cloths orelse return null;
+    if (!cloths.answers(what)) return null;
+    return clothInstanceFor(self, entity);
+}
+
+/// How many particles a push reached, as a rule is told it.
+fn clothReached(self: *ScriptRuntime, affected: usize) i64 {
+    return if (self.cloths.?.for_show) 0 else @intCast(affected);
+}
+
 /// `zigame.cloth.stats(entity)` -> table of live garment diagnostics, or nil.
 fn luaClothStats(lua: *Lua) i32 {
     const self = ScriptRuntime.fromState(lua);
     const entity = entityArg(lua, 1);
-    const inst = clothInstanceFor(self, entity) orelse {
+    const inst = clothAskedAbout(self, entity, "zigame.cloth.stats") orelse {
         lua.pushNil();
         return 1;
     };
@@ -6880,8 +6999,9 @@ fn luaClothImpulse(lua: *Lua) i32 {
         lua.pushInteger(0);
         return 1;
     };
-    const affected = inst.sim.applyImpulse(.{ center[0], center[1], center[2] }, radius, .{ imp[0], imp[1], imp[2] });
-    lua.pushInteger(@intCast(affected));
+    // In a tick that is run again the push has been given already.
+    const affected = if (self.cloths.?.again) 0 else inst.sim.applyImpulse(.{ center[0], center[1], center[2] }, radius, .{ imp[0], imp[1], imp[2] });
+    lua.pushInteger(clothReached(self, affected));
     return 1;
 }
 
@@ -6902,8 +7022,8 @@ fn luaClothGrab(lua: *Lua) i32 {
         lua.pushInteger(0);
         return 1;
     };
-    const affected = inst.sim.grab(.{ pos[0], pos[1], pos[2] }, radius, .{ target[0], target[1], target[2] }, strength);
-    lua.pushInteger(@intCast(affected));
+    const affected = if (self.cloths.?.again) 0 else inst.sim.grab(.{ pos[0], pos[1], pos[2] }, radius, .{ target[0], target[1], target[2] }, strength);
+    lua.pushInteger(clothReached(self, affected));
     return 1;
 }
 
@@ -6953,7 +7073,8 @@ fn luaClothReset(lua: *Lua) i32 {
         return 1;
     };
     const entity = entityArg(lua, 1);
-    lua.pushBoolean(cloths.resetEntity(self.world, entity));
+    const had_one = cloths.resetEntity(self.world, entity);
+    lua.pushBoolean(had_one or (cloths.for_show and self.world.getComponent(entity, core.components.Cloth) != null));
     return 1;
 }
 
@@ -6961,7 +7082,7 @@ fn luaClothReset(lua: *Lua) i32 {
 fn luaClothParticle(lua: *Lua) i32 {
     const self = ScriptRuntime.fromState(lua);
     const entity = entityArg(lua, 1);
-    const inst = clothInstanceFor(self, entity) orelse {
+    const inst = clothAskedAbout(self, entity, "zigame.cloth.particle") orelse {
         lua.pushNil();
         return 1;
     };

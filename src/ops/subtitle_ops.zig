@@ -126,7 +126,7 @@ fn stepsASecond() f32 {
 /// **A sound started.** Its words come up, if the file has some.
 pub fn heard(self: *Session, clip: []const u8, from: subtitles.From, source: ?Entity) void {
     const state = &self.subtitles;
-    if (self.play_state == .stopped or self.resimulating) return;
+    if (self.play_state == .stopped) return;
     const book = if (state.book) |*held| held else return;
     const sound = book.find(clip) orelse return;
     const number = (@intFromPtr(sound) - @intFromPtr(book.sounds.ptr)) / @sizeOf(file.Sound);
@@ -140,7 +140,7 @@ pub fn heard(self: *Session, clip: []const u8, from: subtitles.From, source: ?En
 
 /// **Somebody says a line**: it comes up, and is a row in the trace.
 pub fn say(self: *Session, line: subtitles.Said) void {
-    if (self.play_state == .stopped or self.resimulating or line.text.len == 0) return;
+    if (self.play_state == .stopped or line.text.len == 0) return;
     const state = &self.subtitles;
     state.used = true;
     state.now.say(line, stepsASecond());
@@ -181,7 +181,6 @@ fn resolved(self: *Session, line: []const u8, buffer: []u8) []const u8 {
 /// One step of the world: lines get older, those of a playing sound come, and
 /// a source that was switched on says its own.
 pub fn tick(self: *Session) void {
-    if (self.resimulating) return;
     const state = &self.subtitles;
     state.now.step();
     while (state.now.due()) |waiting| {
@@ -250,12 +249,45 @@ fn scriptHeard(ctx: *anyopaque, clip: []const u8, at: ?[3]f32) void {
 }
 
 fn scriptSay(ctx: *anyopaque, line: subtitles.Said) void {
-    say(@ptrCast(@alignCast(ctx)), line);
+    const self: *Session = @ptrCast(@alignCast(ctx));
+    var said = line;
+    // A run of its own, so an action the host refuses takes it back.
+    said.run = self.subtitles.now.newRun();
+    say(self, said);
 }
 
 fn scriptClear(ctx: *anyopaque) void {
     const self: *Session = @ptrCast(@alignCast(ctx));
     self.subtitles.now.clear();
+}
+
+// ─── A match that goes back ────────────────────────────────────────────────
+
+/// **The words before a tick**, as the save of a match that can go back keeps
+/// them (`net/state_snapshot.zig`). A tick that runs again says its own again,
+/// so what did not happen is not up, and what it had taken the place of is.
+pub const Moment = struct {
+    now: subtitles.Subtitles,
+    sources: @FieldType(State, "sources"),
+
+    pub fn of(allocator: Allocator, session: *const Session) error{OutOfMemory}!Moment {
+        const state = &session.subtitles;
+        return .{ .now = state.now, .sources = try state.sources.clone(allocator) };
+    }
+
+    pub fn deinit(self: *Moment, allocator: Allocator) void {
+        self.sources.deinit(allocator);
+        self.* = undefined;
+    }
+};
+
+/// The words as they were then.
+pub fn goBack(self: *Session, moment: *const Moment) error{OutOfMemory}!void {
+    const state = &self.subtitles;
+    state.now = moment.now;
+    state.sources.clearRetainingCapacity();
+    try state.sources.ensureTotalCapacity(self.allocator, moment.sources.count());
+    for (moment.sources.keys(), moment.sources.values()) |entity, source| state.sources.putAssumeCapacity(entity, source);
 }
 
 // ─── What they look like ───────────────────────────────────────────────────

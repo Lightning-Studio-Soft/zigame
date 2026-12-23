@@ -447,7 +447,9 @@ zig-out/bin/zigame perf <dir> ls|set <json-object>          # the budgets (proje
                                                # default), which check and a build warn past. A bench holds a run to all three
 zig-out/bin/zigame network <dir> ls|set <json-object>       # how the game plays over the network (project.json net): tick_rate, lockstep's
                                                # ticks a second (60 by default; 30, 20, 15 send fewer frames while the game still
-                                               # steps at 60 Hz) — get_net_settings / set_net_settings; refused while a match is live
+                                               # steps at 60 Hz); for state sync relevance (metres a thing is told from, 0 everywhere),
+                                               # sight (only what a player could see), bytes_per_second (30000 for each client)
+                                               # — get_net_settings / set_net_settings; refused while a match is live
 zig-out/bin/zigame progress <dir> ls [--json] | reset   # the start scene's Levels with what the player earned in each (open, completed,
                                                # best time, best score) and their options (volumes, full screen) — saves/progress.json;
                                                # reset forgets it (a first launch). The get_progress / reset_progress tools; start_level
@@ -537,7 +539,7 @@ zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor
                                                # --view draws what the picture costs in its place, and says what that shows
                                                # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
-                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth —):
+                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots —):
                                                # how you SEE a collider that is missing, thin, grey (no
                                                # body), on the wrong layer or beside its mesh. The live layers have no CLI
                                                # door; the editor's bug chip and the MCP `set_debug_draw` / `get_debug_draw`
@@ -566,13 +568,19 @@ zig-out/bin/zigame limbs <dir> [--seconds N] [--json]  # every LimbIk limb in th
                                                # sole angle to the surface and the contact's distance from it — the limb_stats op /
                                                # `/limb_stats` (docs/RENDERING.md → "Limb IK"). --seconds N plays that long headless
                                                # first; without it the limbs are listed as the scene has them, nothing measured
-zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]
+zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--shots N] [--json]
                                                # N sessions of the project in THIS process through a simulated network (one seed: the same run
                                                # everywhere), random inputs per player, in lockstep or rollback: in sync, or the first desync
                                                # tick; rollbacks, stalls, bytes/s; exit 1 out of sync. state_sync: per client bytes/s, corrections
-                                               # (max, mean cm), interpolation delay, pops, and the host-replay + stream checks; --players adds bot
-                                               # slots, --host-idle leaves the host's own slot to a bot. The `net_simulate` tool and `/net_simulate`
+                                               # (max, mean cm), interpolation delay, pops, the actions its player started (confirmed, taken back,
+                                               # still open), and the host-replay + stream checks; --players adds bot
+                                               # slots, --host-idle leaves the host's own slot to a bot. --shots N lists the host's last judged
+                                               # blows (net.fair_hits; `judged_shots` for a live host). The `net_simulate` tool and `/net_simulate`
                                                # are the same op — how the agent verifies netcode with no second machine (docs/NETWORKING.md)
+zig-out/bin/zigame net told <dir> [--player N] [--entity ID] [--max N] [--seconds N]   # state sync: which player is told of which
+                                               # Replicated thing, and why not of the rest (others', too far, another room, out of sight);
+                                               # --seconds N plays that long first (lines of sight count only while it plays). The
+                                               # `who_is_told` tool and `/who_is_told` (docs/NETWORKING.md → "Who is told")
 zig-out/bin/zigame net host <dir> [--port N] [--ws-port N] [--model M] [--players N] [--delay N] [--headless] [--seconds N]   # host a match over UDP
                                                # (4242); --ws-port N also takes WebSocket joiners (a browser page, ?join=ws://<host>:N) into
                                                # the same match, plain ws:// (wss:// through a TLS proxy); 0 picks a free port, both are printed.
@@ -784,6 +792,9 @@ node tools/web/net_check.mjs [--example afterimage|--template <t>] [--model lock
                                                # a page joins a native host over WebSocket, offline under `unshare -rn` (its header): the page's side against fakes,
                                                # then `zigame net host --headless --ws-port 0` + headless Chromium `?join=ws://127.0.0.1:<port>`: join time, equal
                                                # digests both sides, the page's message when the host stops — docs/WEB.md -> "Joining a match"
+node tools/web/net_check.mjs --module [--serve] [--bots <n>] [--ticks 660] [--again <ticks>] [--project <dir>]
+                                               # the same without a browser: Node plays the page's module (net_module.mjs) in a whole match; its digests are the
+                                               # host's and the bots', no DESYNC, and how much memory it took; --again: the game begins its level again that often
 node tools/web/embed_check.mjs [--wasm <module>] [--zip <-web.zip>] [--only run,focus,keys,saves,allow,profiles]
                                                # the game as itch.io serves it: the ZIP `zigame build --web` writes, unpacked in memory onto a CDN-like origin, embedded
                                                # by a game page on ANOTHER site in a 960x600 iframe behind "Run game" (itch's allow= list, its 100 ms focus, its

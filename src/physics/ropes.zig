@@ -85,6 +85,16 @@ pub const State = struct {
         self.built.deinit(self.allocator);
     }
 
+    /// Keep the table in `memory` from here on: where a physics world that can
+    /// go back keeps what goes back with it (`PhysicsWorld.memory`). What is in
+    /// it moves along.
+    pub fn standIn(self: *State, memory: std.mem.Allocator) error{OutOfMemory}!void {
+        const moved = try self.built.clone(memory);
+        self.built.deinit(self.allocator);
+        self.built = moved;
+        self.allocator = memory;
+    }
+
     /// Stop and a scene load drop the links with the world; forget them.
     pub fn reset(self: *State) void {
         self.built.clearRetainingCapacity();

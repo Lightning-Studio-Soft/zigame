@@ -639,7 +639,8 @@ says both); `src/ops/physics_kit_ops_tests.zig` is the same kit ticked by a real
 ### Saving and restoring the simulation
 
 `PhysicsWorld.saveState(allocator)` answers the whole simulation as bytes and
-`restoreState(bytes)` puts it back — the pair a netcode's rollback and a state sync call
+`restoreState(bytes)` puts it back, over the same bodies (a match that goes back a few
+ticks, bodies made and destroyed since included, uses the next section's)
 (`physics/state.zig`: a `ZGPS` header naming the engine, then everything in a fixed
 order, entity ids sorted, so two saves of one simulation are the same bytes). It is not
 a file format: it lives in memory between a save and a restore in one process, and a
@@ -661,7 +662,50 @@ on an older build is refused rather than misread (`review_phys_p8`).
   the last step's contact impulses — so a restored run lands **within the solver's
   tolerance, not bit for bit**: within 3.2 cm after 100 frames of a stacked pile, and
   within 6.7e-7 m after 8 frames (a rollback's size), measured. A 2D game that needs
-  exact rollback keeps its windows short.
+  the same floats goes back the way the next section does.
+
+### Going back a few ticks
+
+A rollback match guesses the other players' input, and when it guessed wrong it goes
+back and runs those ticks again (docs/NETWORKING.md → "Rollback"). The physics has to
+come back whole: every body that was made or destroyed since, every contact, what the
+solver starts its next step from. Five calls do it, in both engines:
+
+```zig
+try simulation.startRewinding();       // once: empty from here on, and able to go back
+const moment = try simulation.save(&world);   // between two ticks
+const whole = simulation.goBack(&moment, &world);    // `world` was put back first
+simulation.forget(moment);             // nobody goes back there any more
+simulation.stopRewinding();            // the match is over: an ordinary world from its next `reset` on
+```
+
+`goBack` answers whether the world's memory came back. A moment in which nothing had stood in it yet
+holds none: the world is empty again then, and what is kept beside it starts anew too (a rope's strands).
+
+**To the bit.** From there the world steps to the same floats, contacts and events as one
+that never went anywhere (`rewind_tests.zig`: the same story told to two worlds, one of
+which hears wrong versions of it first, for up to eight ticks at a time; bodies, joints,
+ropes, characters, a car, a doll, water, meshes and height fields).
+
+- **3D**: Jolt cannot save which bodies there are, so its whole world is saved as memory.
+  All it allocates, and the tables `jolt_world.zig` keeps beside it, come from one block at
+  an address that never changes (`util/state_block.zig`); a save copies the part in use and
+  going back copies it over. Memory is handed out blank, so a field Jolt never set is the
+  same in both runs.
+- **2D**: Box2D 3.2 writes and reads a snapshot of its own (`b2World_Snapshot`); our tables
+  beside it are in a block like the one above.
+- **What came from files stays outside**, once and for all moments: the triangles of a mesh,
+  a height field's samples, a tile map. They are kept until the match is over, and going back
+  only puts right how many bodies use each (`jolt_hold.zig`); after it, ground that is built anew lets
+  go of what stood there before, as in any other game.
+- **A budget**: 64 MB for the block (16 in the browser). A world that outgrows it steps on
+  as before, but no tick of it can be saved whole any more (`outgrown`): the match plays on,
+  its guesses stand, and `net_status` says why.
+
+A save of a match with 200 bodies (the world and the scripts with them) is 2.4 MB and takes 0.4 ms
+in 3D, 0.5 MB and 0.3 ms in 2D; going back takes 0.7 ms and 0.2 ms at most (a release build, the
+best of three runs). In 3D 2 MB of it is what an empty Jolt world holds. A world nobody asks to go
+back uses none of this: it allocates from Jolt's ordinary heap and costs nothing more.
 
 ### Active ragdolls
 

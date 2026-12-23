@@ -441,7 +441,10 @@ collected ("Pickups: 1 / 3"). `zig build web` builds it in (4.6 MB, +1.2 MB);
 | `-ffp-contract=off`, native and web (PORTING.md #12) | the digests parted at frame 151: native Jolt fused multiply-adds on the host's FMA; docs/PHYSICS.md → "Determinism" |
 
 `web-test` runs Jolt's own physics tests as wasm when the build has it (bodies falling and
-colliding, the character standing, walking, jumping, stepping, teleported): 99/99.
+colliding, the character standing, walking, jumping, stepping, teleported): 99/99. Physics
+that goes back a few ticks runs there as well, in both engines (`physics/rewind_tests.zig`): a
+rollback match in a page stands on it (docs/PHYSICS.md → "Going back a few ticks"). The
+match keeps 16 MB of the page's memory for this, and up to nine copies of the part in use.
 `-include` has to name the shim relative to the build root: found through `-I`, the
 depfile keeps a bare name and Zig's C cache fails every file ("CacheCheckFailed").
 
@@ -701,7 +704,9 @@ page logging "the host plays lockstep" / "the host plays rollback"; page open to
 432 ms and to playing 564 / 535 ms; the digests equal at ticks 300 and 600 (lockstep
 `4e5e5eeb4f229ccd`, `8c816da3363a3c85`); the page said the host had left 3 / 5 ms after its
 process ended. Headless Firefox 157 under rollback: **27/27**, joined 380 ms, playing 1,105 ms,
-the host gone 44 ms.
+the host gone 44 ms. Rollback with physics in the scene, measured 2026-12-23 (Chrome 159
+headless on a machine that draws in software): `--example knockabout`, whose workers are
+ragdolls, and `--example swarmfall`, **27/27** each.
 
 With `--serve` the second part is a dedicated server instead: `zigame serve <game> --bind
 127.0.0.1 --port 0 --ws-port 0`, a bot joined over UDP and one over `ws://` (neither naming a
@@ -716,7 +721,17 @@ Measured 2026-12-08, the page in Chromium 156 and in Firefox 157: **28/28** each
 playing 367 / 469 ms, again 133 / 220 ms; the page's body from x 1 to 12.84 / 12.94 m on the
 server for two seconds of D held (6 m/s: D is the `right` action and the Horizontal axis); its
 corrections at most 0.06 cm (mean 0.01–0.02 cm, 279 / 241 snapshots by tick 600), the bots' at
-most 0.11 cm; the page said the host had left 2 ms after the server's process ended.
+most 0.11 cm; the page said the host had left 2 ms after the server's process ended. Where a
+machine draws in software the page can fall behind the server's clock and jumps forward while the
+key is held: its corrections are a metre or two then, and that check fails (Chrome 159, 2026-12-23).
+
+With `--module` there is no browser: Node plays the page's module (`tools/web/net_module.mjs`, over
+wasi_game.mjs and the page's own `web/zigame-net.js`), pressing keys all the while, against a native
+host and `--bots <n>` bots, or on a dedicated server (`--serve`). It checks that the match reaches
+tick 660 (`--ticks`), that nobody says DESYNC, and in lockstep and rollback that the module's digests
+are the host's and every bot's, and it prints how much memory the module took. `--project <dir>`
+plays a copy of your own game: the quick way to see whether it has room in a page. `--again <ticks>`
+has the game begin its level again that often, as one with several levels does.
 
 ### The same game: digests across targets
 

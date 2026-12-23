@@ -21,6 +21,13 @@
 //! | `quantize.zig` | quantisation and the bit stream: positions to the millimetre, smallest-three rotations, bounded floats, varints |
 //! | `replication.zig` | what a `Replicated` entity sends, from the registry's field descriptions: layouts, records, deltas against a baseline, applying a record (blended) to a world |
 //! | `state_sync.zig` | host-authoritative state sync: snapshots by priority to each client, interpolation and extrapolation of the others, the own player predicted and corrected (`state_sync_host.zig`, `state_sync_client.zig`) |
+//! | `roster.zig` | what appears and what goes, told to one client: a stream over the reliable messages, packed against what it was told before |
+//! | `description.zig`, `host_roster.zig`, `client_roster.zig` | what is told of one thing, its parts included; what the host holds for what a client has; a client's things, there when the picture gets to them |
+//! | `cues.zig`, `host_cues.zig`, `client_cues.zig` | an effect, a sound or an animation in a few bytes: on the wire, who is sent it, and when it plays |
+//! | `actions.zig` | what a player starts, numbered, on the wire: run at once on the player's machine, once on the host, confirmed or refused (`ops/action_ops.zig` runs them) |
+//! | `client_actions.zig`, `host_actions.zig` | the two ends of it: what a client shows before it is decided and takes back when it is refused; what the host runs, each once, in the tick it was started in |
+//! | `done_once.zig` | a gun, plate, lever or coin that a rule of the host's works and an action asks for: done by whichever is first, once |
+//! | `shelf.zig` | the components a client's world does without, for a handler to find |
 //! | `live.zig` | a live session on a Session: host/join over UDP (or any transport), the match started when everyone is in, `Session.advance` runs the frames |
 //! | `game_id.zig` | which game a peer plays: the manifest (its `name` left out) and the open scene, so two copies of one example meet |
 const std = @import("std");
@@ -36,6 +43,7 @@ pub const state_snapshot = @import("state_snapshot.zig");
 pub const quantize = @import("quantize.zig");
 pub const replication = @import("replication.zig");
 pub const state_sync = @import("state_sync.zig");
+pub const actions = @import("actions.zig");
 pub const about = @import("about.zig");
 pub const session = @import("session.zig");
 pub const lockstep = @import("lockstep.zig");
@@ -74,6 +82,7 @@ test {
     _ = quantize;
     _ = replication;
     _ = state_sync;
+    _ = actions;
     _ = about;
     _ = session;
     _ = lockstep;

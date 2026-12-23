@@ -13,12 +13,11 @@
 //! acknowledged: the client's own player always, then the rest by the
 //! priority accumulator until the budget is spent. A snapshot remembers what
 //! it carried, so the client's acknowledgement turns exactly those records
-//! into the baselines of the next deltas. Replicated entities that appear or
-//! go are spawned and despawned on every client, reliably; a client hears of
-//! a new entity in snapshots only after it said it has it.
+//! into the baselines of the next deltas. Every client is told of the
+//! replicated entities that appear and go (`host_roster.zig`), out of the same
+//! budget.
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
-const serialization = @import("../scene/serialization.zig");
 const components = @import("../components/mod.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
@@ -27,7 +26,20 @@ const input_frame_mod = @import("input_frame.zig");
 const replication = @import("replication.zig");
 const quantize = @import("quantize.zig");
 const sync = @import("state_sync.zig");
+const World = @import("../ecs/world.zig").World;
 const relevance = @import("relevance.zig");
+const rooms_mod = @import("rooms.zig");
+const sight = @import("sight.zig");
+const sight_turns = @import("sight_turns.zig");
+const net_settings = @import("../project/net_settings.zig");
+const description = @import("description.zig");
+const roster = @import("roster.zig");
+const HostRoster = @import("host_roster.zig").HostRoster;
+const scene_record = @import("scene_record.zig");
+const SceneRecord = scene_record.SceneRecord;
+const actions = @import("actions.zig");
+const host_actions = @import("host_actions.zig");
+const host_cues = @import("host_cues.zig");
 
 const log = @import("../util/log.zig").scoped(.net);
 
@@ -36,9 +48,9 @@ const Session = ops_mod.Session;
 const NetSession = session_mod.NetSession;
 const InputFrame = input_frame_mod.InputFrame;
 const Entity = sparse_set.Entity;
+const EntityRef = @import("../ecs/entity_ref.zig").EntityRef;
 const Record = replication.Record;
 const Layout = replication.Layout;
-const despawn_relevance = sync.despawn_relevance;
 const lag_comp = sync.lag_comp;
 
 /// Snapshots a link remembers until acknowledged.
@@ -51,9 +63,35 @@ pub const max_players: usize = session_mod.max_peers;
 /// per-entity history is shorter).
 pub const max_baseline_age: u32 = 30;
 
+/// What an entry says in place of a baseline's age while the client has not
+/// said that it has the thing: a full state, and of which thing it is, the
+/// `number`th of what this client was told. One the client was not told of yet
+/// is then never taken for the one before it on the same id.
+pub fn referenceTo(number: u32) u64 {
+    std.debug.assert(number != 0);
+    return max_baseline_age + 1 + (number - 1) % 90;
+}
+/// Of the budget, what the client may be told of who appeared.
+const roster_share: usize = 750;
+/// How much later than its ping, its input buffer and the interpolation explain
+/// a client may say it saw the others, milliseconds: the time between two
+/// snapshots, one or two that were lost.
+const unexplained_ms: f32 = 100;
+/// The distance of what is the client's own player's, before all the rest.
+const own_first: f32 = -1;
+/// Reliable messages of a link the roster leaves to everything else.
+const roster_leaves: usize = @import("channel.zig").window / 2;
+/// Bytes told that wait for a link to take them, past which its client is told
+/// of nothing new: twice what a link takes in one round trip.
+const roster_waits: usize = 2 * roster_leaves * message_limit;
+
 const Entry = struct {
     entity: Entity,
     record: Record,
+    /// The client had the entity when this was sent, as the `number`th of what
+    /// it was told: what it acknowledges is a baseline.
+    sure: bool,
+    number: u32,
 };
 
 /// One snapshot as sent: what it carried, for the acknowledgement.
@@ -76,10 +114,27 @@ const Baseline = struct {
     record: Record,
 };
 
+/// When a thing with a `Replicated.rate` was sent last, and in which snapshot.
+const Rated = struct { tick: u64, seq: u32 };
+
+/// Ticks between two scenes a client is taken into: each costs the host a word
+/// on everything that is not as the scene came.
+const scene_ticks: u64 = 60;
+
 /// The host's view of one client.
 pub const Link = struct {
     peer: u8,
     slot: u8,
+    /// What the host's world had at this `write_revision` this client has too,
+    /// on the same ids: it came with the scene they both loaded.
+    began: u64 = 0,
+    /// How often it said that its game went to another scene.
+    loads: u32 = 0,
+    /// The scene it is in (`scene_record.keyOf`), as long as that is not taken
+    /// for the host's: until then it is told of nothing.
+    elsewhere: ?u64 = null,
+    /// The first tick it may be taken into another at.
+    next_scene: u64 = 0,
     /// Ticks of slack the host waited for at the start.
     buffer: u32,
     /// The client's frames by tick, as they came (`input_frame.Shape.encode`).
@@ -93,16 +148,15 @@ pub const Link = struct {
     sent: [sent_ring]Sent = @splat(.{}),
     acked: std.AutoHashMapUnmanaged(Entity, Baseline) = .empty,
     accumulators: std.AutoHashMapUnmanaged(Entity, f32) = .empty,
-    /// Entities the client has: true once acknowledged (scene entities at
-    /// the start, a spawn once its `spawn_ack` came), false while pending.
-    known: std.AutoHashMapUnmanaged(Entity, bool) = .empty,
+    rated: std.AutoHashMapUnmanaged(Entity, Rated) = .empty,
+    /// What it has of the world, and what it is told of it.
+    roster: HostRoster,
+    /// Where its player is and what they see: who is told of what (`relevance.zig`).
+    viewer: relevance.Viewer,
     /// The digest of every snapshot sent, by seq (the stream check).
     digests: [digest_ring]u64 = @splat(0),
     digest_seqs: [digest_ring]u32 = @splat(std.math.maxInt(u32)),
     bytes: u64 = 0,
-    /// Replicated entities kept from this client by relevance: it does not
-    /// have them (never in `known`), and gets them spawned when they are near.
-    out: std.AutoHashMapUnmanaged(Entity, void) = .empty,
     /// The view lag that came with each ring slot's frame, quarter ticks
     /// (`sync.InputMessage.view_lags`), and the last one applied.
     view_lags: [sync.frame_ring]u8 = @splat(0),
@@ -117,8 +171,9 @@ pub const Link = struct {
         while (baselines.next()) |baseline| baseline.record.deinit(allocator);
         self.acked.deinit(allocator);
         self.accumulators.deinit(allocator);
-        self.known.deinit(allocator);
-        self.out.deinit(allocator);
+        self.rated.deinit(allocator);
+        self.roster.deinit();
+        self.viewer.deinit(allocator);
         self.frames.deinit();
         self.last.deinit();
     }
@@ -143,20 +198,37 @@ pub const Link = struct {
         return self.digests[index];
     }
 
+    /// The client has `entity` no more: nothing it said of it holds.
     fn forget(self: *Link, allocator: Allocator, entity: Entity) void {
         if (self.acked.fetchRemove(entity)) |removed| {
             var record = removed.value.record;
             record.deinit(allocator);
         }
         _ = self.accumulators.remove(entity);
-        _ = self.known.remove(entity);
-        _ = self.out.remove(entity);
+        _ = self.rated.remove(entity);
+    }
+
+    /// Its game went to another scene: it has nothing of what it had.
+    fn startAgain(self: *Link, allocator: Allocator) void {
+        for (&self.sent) |*sent| sent.clear(allocator);
+        var baselines = self.acked.valueIterator();
+        while (baselines.next()) |baseline| baseline.record.deinit(allocator);
+        self.acked.clearRetainingCapacity();
+        self.accumulators.clearRetainingCapacity();
+        self.rated.clearRetainingCapacity();
+        self.roster.startAgain();
+        self.began = 0;
+    }
+
+    /// The client as its cues are decided and sent.
+    fn hearer(self: *Link) host_cues.Client {
+        return .{ .peer = self.peer, .slot = self.slot, .has = &self.roster, .viewer = &self.viewer, .began = self.began };
     }
 
     /// Replicated entities this client has (or is being sent): what is
     /// relevant to it.
     pub fn relevantCount(self: *const Link) usize {
-        return self.known.count();
+        return self.roster.count();
     }
 };
 
@@ -168,6 +240,8 @@ const Current = struct {
     owner: u8,
     position: [3]f32,
     priority: f32,
+    /// Ticks between two sendings of it; 0 is every snapshot.
+    interval: u32,
 };
 
 pub const Host = struct {
@@ -182,15 +256,17 @@ pub const Host = struct {
     /// Ticks run.
     tick: u64 = 0,
     links: std.ArrayList(Link) = .empty,
-    /// The replicated entities as last seen (spawns and despawns).
-    replicated: std.AutoHashMapUnmanaged(Entity, void) = .empty,
-    /// Replicated entities present when the match started (clients load these
-    /// with the scene, so late joiners already have them).
-    initial_replicated: std.AutoHashMapUnmanaged(Entity, void) = .empty,
-    /// Scene entities gone since the start: a late joiner loaded them with
-    /// the scene, so it is told to despawn each (before any spawn, so an id
-    /// the world handed out again arrives as the new entity).
-    initial_gone: std.AutoHashMapUnmanaged(Entity, void) = .empty,
+    /// The replicated entities as last seen, and when each was born: an id the
+    /// world hands out again in the same tick is another thing.
+    replicated: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
+    /// The scene the match began in: whoever joins has loaded it.
+    first: SceneRecord = .{},
+    /// The scene the host's game went to since, null while it is in the first.
+    now: ?SceneRecord = null,
+    /// The one it went to since the last tick, `now` after the next.
+    next: ?SceneRecord = null,
+    /// Which world the game is in (`scene_record.epochOf`).
+    epoch: u64 = 0,
     /// Input buffer ticks given to newly added links (including late joiners).
     link_buffer: u32 = 2,
     started: bool = false,
@@ -206,6 +282,22 @@ pub const Host = struct {
     applied_lags: [max_players]u8 = @splat(0),
     /// Every player collider's pose, one entry a tick (`lag_comp.zig`).
     history: lag_comp.History,
+    /// What the clients' players start (`host_actions.zig`).
+    actions: host_actions.HostActions,
+    /// What the clients see and hear of it (`host_cues.zig`).
+    cues: host_cues.HostCues,
+    /// It was said once that a thing or its parts are too much to tell of.
+    warned: bool = false,
+    /// What `leftOver` said last, so the log has each of it once.
+    said_left_over: ?[]const u8 = null,
+    /// What the project says of everything (`project.json` → `net`), as the
+    /// match began.
+    project: net_settings.Settings = .{},
+    /// The level's rooms at the last snapshot, and what they are kept in.
+    rooms: rooms_mod.Rooms = .{},
+    rooms_arena: std.heap.ArenaAllocator,
+    /// Whose turn it is to look (`sight_turns.zig`).
+    turns: sight_turns.Turns,
     stats: sync.Stats = .{},
 
     /// The slack a client's frames need for their jitter: both ways' of it,
@@ -225,6 +317,10 @@ pub const Host = struct {
             .local_slot = local_slot,
             .layouts = replication.LayoutCache.init(allocator),
             .history = lag_comp.History.init(allocator),
+            .actions = host_actions.HostActions.init(allocator, local_slot),
+            .cues = host_cues.HostCues.init(allocator),
+            .rooms_arena = .init(allocator),
+            .turns = .init(allocator),
         };
         errdefer self.deinit();
         _ = latency_ms;
@@ -233,7 +329,7 @@ pub const Host = struct {
         self.stats.input_delay = buffer;
         for (net.peers.items) |peer| {
             if (!peer.joined) continue;
-            try self.addLink(.{ .peer = peer.id, .slot = peer.slot, .buffer = buffer });
+            try self.addLink(peer.id, peer.slot, buffer);
             self.players = @max(self.players, peer.slot);
         }
         return self;
@@ -247,10 +343,15 @@ pub const Host = struct {
         while (defaults.next()) |record| record.deinit(self.allocator);
         self.defaults.deinit(self.allocator);
         self.replicated.deinit(self.allocator);
-        self.initial_replicated.deinit(self.allocator);
-        self.initial_gone.deinit(self.allocator);
+        self.first.deinit(self.allocator);
+        if (self.now) |*record| record.deinit(self.allocator);
+        if (self.next) |*record| record.deinit(self.allocator);
         self.layouts.deinit();
         self.history.deinit();
+        self.actions.deinit();
+        self.cues.deinit();
+        self.rooms_arena.deinit();
+        self.turns.deinit();
     }
 
     /// **Frames of `shape`** (the match's map), before the first tick: every
@@ -261,51 +362,97 @@ pub const Host = struct {
         for (self.links.items) |*link| try link.widen(self.allocator, shape);
     }
 
-    fn addLink(self: *Host, link: Link) error{OutOfMemory}!void {
-        try self.links.append(self.allocator, link);
+    fn addLink(self: *Host, peer: u8, slot: u8, buffer: u32) error{OutOfMemory}!void {
+        try self.links.append(self.allocator, .{ .peer = peer, .slot = slot, .buffer = buffer, .roster = .init(self.allocator), .viewer = .{ .slot = slot } });
         const added = &self.links.items[self.links.items.len - 1];
         added.widen(self.allocator, self.shape) catch |err| {
             added.deinit(self.allocator);
             self.links.items.len -= 1;
             return err;
         };
+        try self.actions.join(slot);
+        self.cues.changeOver(slot);
     }
 
-    /// Admit a client that joined after the match started: create its link, mark
-    /// scene-initial replicated entities as known, and let `scanSpawns` send any
-    /// dynamic spawns plus full baselines on the next snapshot tick.
+    /// Admit a client that joined after the match started. It has loaded the
+    /// scene the match began in, wherever the host is by now.
     pub fn addLatePeer(self: *Host, session: *Session, peer_id: u8, slot: u8) error{OutOfMemory}!void {
         for (self.links.items) |*existing| {
             if (existing.peer == peer_id) return;
         }
-        try self.addLink(.{ .peer = peer_id, .slot = slot, .buffer = self.link_buffer });
+        try self.addLink(peer_id, slot, self.link_buffer);
         self.players = @max(self.players, slot);
         const link = &self.links.items[self.links.items.len - 1];
+        const here = self.sceneNow();
+        if (here.key == self.first.key) return self.takeIn(session, link, here);
+        try self.takeIn(session, link, &self.first);
+        try link.roster.away(self.tick);
+    }
+
+    /// The scene the host is in.
+    fn sceneNow(self: *Host) *SceneRecord {
+        return if (self.now) |*record| record else &self.first;
+    }
+
+    /// **`link`'s client has loaded `record`'s scene as it was**: it is told what
+    /// of that is gone, however much, and then of everything that appeared since
+    /// (`tellWanted`).
+    fn takeIn(self: *Host, session: *Session, link: *Link, record: *const SceneRecord) error{OutOfMemory}!void {
+        link.began = record.began;
         var gone: std.ArrayList(Entity) = .empty;
         defer gone.deinit(self.allocator);
-        var gone_keys = self.initial_gone.keyIterator();
+        var gone_keys = record.gone.keyIterator();
         while (gone_keys.next()) |entity| try gone.append(self.allocator, entity.*);
         std.mem.sort(Entity, gone.items, {}, std.sort.asc(Entity));
+        const world = &session.world;
         for (gone.items) |entity| {
-            var body: [4]u8 = undefined;
-            std.mem.writeInt(u32, &body, entity, .little);
-            self.net.send(peer_id, .despawn, &body, true) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+            // Its birth is forgotten, and nobody asks for it any more.
+            try link.roster.fromScene(.{ .entity = entity, .born = 0 }, record.partsOf(entity));
+            try link.roster.gone(world, entity, self.tick);
         }
-        var initial = self.initial_replicated.keyIterator();
-        while (initial.next()) |entity| {
-            if (session.world.isAlive(entity.*) and session.world.getComponent(entity.*, components.Replicated) != null) {
-                try link.known.put(self.allocator, entity.*, true);
-            }
+        link.viewer.look(&self.sceneOf(session));
+        for (world.entitiesWith(components.Replicated)) |entity| {
+            // One that appeared since the last tick is `scanWorld`'s to find.
+            const born = self.replicated.get(entity) orelse continue;
+            if (born != world.entity_table.birth(entity)) continue;
+            if (record.here.get(entity) == born) {
+                try link.roster.fromScene(.{ .entity = entity, .born = born }, record.partsOf(entity));
+            } else try self.wantOrKeepOut(session, link, entity);
         }
-        // Any dynamically spawned entity since `begin` is absent from `link.known`,
-        // so `scanSpawns` will reliably transmit it (parents before children).
-        try self.scanSpawns(session);
+    }
+
+    /// **Another scene** (docs/NETWORKING.md → "The next level"): what it came
+    /// with is written down before the first tick in it, for the clients that
+    /// load it too. What was there before goes with that tick, for all of them
+    /// (`scanWorld`).
+    fn turn(self: *Host, session: *Session) error{OutOfMemory}!void {
+        if (self.local_slot == 0) try sync.tellOfRoots(&session.world);
+        const record = try SceneRecord.of(self.allocator, session);
+        if (self.next) |*skipped| skipped.deinit(self.allocator);
+        self.next = record;
+        self.epoch = scene_record.epochOf(&session.world);
+    }
+
+    /// **Who loaded another scene is taken into it once the host is in it too**,
+    /// as one who joined late.
+    fn takeInThose(self: *Host, session: *Session) error{OutOfMemory}!void {
+        for (self.links.items) |*link| {
+            const record = self.sceneNow();
+            const key = link.elsewhere orelse continue;
+            if (key != record.key or self.tick < link.next_scene) continue;
+            link.elsewhere = null;
+            link.next_scene = self.tick + scene_ticks;
+            try link.roster.scene(link.loads, self.tick);
+            try self.takeIn(session, link, record);
+        }
     }
 
     /// Drop a disconnected client's link cleanly so remaining peers keep playing.
     pub fn removePeer(self: *Host, peer_id: u8) void {
         for (self.links.items, 0..) |*link, index| {
             if (link.peer != peer_id) continue;
+            self.actions.leave(link.slot);
+            self.cues.changeOver(link.slot);
             link.deinit(self.allocator);
             _ = self.links.orderedRemove(index);
             return;
@@ -323,8 +470,8 @@ pub const Host = struct {
     /// **One frame**: take the clients' messages; with `run_tick`, run one
     /// tick on the frames and, on a snapshot tick, send the snapshots.
     pub fn frame(self: *Host, session: *Session, local: []const InputFrame, run_tick: bool) error{OutOfMemory}!bool {
-        if (!self.started) try self.begin(session);
-        try self.receive();
+        if (!self.started) try self.begin(session) else if (scene_record.epochOf(&session.world) != self.epoch) try self.turn(session);
+        try self.receive(&session.world);
         if (!run_tick) return false;
         if (self.waiting) {
             for (self.links.items) |*link| {
@@ -351,14 +498,26 @@ pub const Host = struct {
         }
         session.setNetworkFrames(frames[0 .. @as(usize, self.players) * pages], pages);
         try self.runStep(session);
-        try self.scanSpawns(session);
-        if (self.tick % @max(self.options.snapshot_interval, 1) == 0) try self.sendSnapshots(session);
+        try self.scanWorld(session);
+        try self.takeInThose(session);
+        const due = self.tick % @max(self.options.snapshot_interval, 1) == 0;
+        if (due) try self.lookAround(session);
+        var written: Descriptions = .{};
+        defer written.deinit(self.allocator);
+        for (self.links.items) |*link| {
+            if (due) {
+                try self.updateRelevance(session, link);
+                try self.tellWanted(session, link, &written);
+            }
+            try self.passOn(link);
+        }
+        if (due) try self.sendSnapshots(session);
         return true;
     }
 
     /// Take what the clients sent without running a tick (the run is over).
-    pub fn drain(self: *Host) error{OutOfMemory}!void {
-        try self.receive();
+    pub fn drain(self: *Host, session: *Session) error{OutOfMemory}!void {
+        try self.receive(&session.world);
     }
 
     /// The client tick whose frame the last host tick applied (the same
@@ -372,16 +531,43 @@ pub const Host = struct {
     /// ask as seen by a slot (`zigame.physics.raycast{as_seen_by=}`), then
     /// the new poses are written down as the next tick.
     fn runStep(self: *Host, session: *Session) error{OutOfMemory}!void {
-        try stepWithHistory(&self.history, session, self.applied_lags[0..self.players], self.tick);
+        self.actions.rewind_cap = self.rewindCap();
+        var clients: [session_mod.max_peers]host_cues.Client = undefined;
+        var hearing: usize = 0;
+        for (self.links.items) |*link| {
+            if (link.elsewhere != null) continue;
+            clients[hearing] = link.hearer();
+            hearing += 1;
+        }
+        self.cues.audience = .{ .scene = self.sceneOf(session), .clients = clients[0..hearing], .known = &self.replicated };
+        defer self.cues.audience = null;
+        try stepWithHistory(&self.history, &self.actions, &self.cues, session, self.applied_lags[0..self.players], self.tick);
         self.tick += 1;
         self.stats.rewinds = self.history.rewinds;
+        self.stats.hits = session.actions.shots.tally;
     }
 
     /// The furthest back a query looks, quarter ticks.
     fn rewindCap(self: *const Host) u8 {
-        const quarters = @as(f64, self.options.rewind_max_ms) / (@as(f64, sync.tick_seconds) * 1000) * lag_comp.lag_steps_per_tick;
+        return quarterTicks(self.options.rewind_max_ms orelse self.project.lookBackMs());
+    }
+
+    fn quarterTicks(milliseconds: f32) u8 {
+        const quarters = @as(f64, milliseconds) / (@as(f64, sync.tick_seconds) * 1000) * lag_comp.lag_steps_per_tick;
         if (!(quarters > 0)) return 0;
         return @intFromFloat(@min(@floor(quarters), 255));
+    }
+
+    /// **How late a client saw the others**, as far as its ping can explain
+    /// what it says: with fair hits a client that claims more is not let shoot
+    /// at where everybody was half a second ago.
+    fn believed(self: *Host, link: *const Link, said: u8) u8 {
+        if (!self.project.fair_hits) return said;
+        const peer = self.net.peerById(link.peer) orelse return said;
+        // One that answers no ping has none to explain anything with.
+        const ping = if (peer.pongs == 0) 0 else @max(peer.rtt_ms, 0);
+        const buffered = @as(f32, @floatFromInt(link.buffer)) * sync.tick_seconds * 1000;
+        return @min(said, quarterTicks(ping + buffered + self.options.interpolation_ms + unexplained_ms));
     }
 
     /// The client's frame for this tick into `out`, or its last one again
@@ -401,15 +587,23 @@ pub const Host = struct {
     /// with the scene.
     fn begin(self: *Host, session: *Session) error{OutOfMemory}!void {
         self.started = true;
+        self.project = session.project.manifest().netSettings();
+        self.history.fair = lag_comp.Fair.of(&self.project, self.options.snapshot_interval);
+        self.cues.radius = self.project.relevance;
+        self.epoch = scene_record.epochOf(&session.world);
+        if (self.local_slot == 0) try sync.tellOfRoots(&session.world);
+        try self.lookAround(session);
         try self.history.record(&session.world, self.tick);
+        self.first = try .of(self.allocator, session);
+        for (self.links.items) |*link| link.began = self.first.began;
         for (session.world.entitiesWith(components.Replicated)) |entity| {
-            try self.replicated.put(self.allocator, entity, {});
-            try self.initial_replicated.put(self.allocator, entity, {});
-            for (self.links.items) |*link| try link.known.put(self.allocator, entity, true);
+            try self.replicated.put(self.allocator, entity, session.world.entity_table.birth(entity));
+            for (self.links.items) |*link| try link.roster.fromScene(.of(&session.world, entity), self.first.partsOf(entity));
         }
     }
 
-    fn receive(self: *Host) error{OutOfMemory}!void {
+    fn receive(self: *Host, world: *const World) error{OutOfMemory}!void {
+        self.actions.tick = self.tick;
         while (self.net.nextMessage()) |message| {
             const link = blk: {
                 for (self.links.items) |*candidate| {
@@ -426,7 +620,7 @@ pub const Host = struct {
                         if (tick >= self.tick +| sync.frame_ring or tick +| sync.frame_ring <= self.tick) continue;
                         const index: usize = @intCast(tick % sync.frame_ring);
                         @memcpy(link.frames.at(index), input.frameBytes(offset));
-                        link.view_lags[index] = input.view_lags[offset];
+                        link.view_lags[index] = self.believed(link, input.view_lags[offset]);
                         link.known_ticks[index] = tick + 1;
                     }
                     if (input.ack_newest) |newest| {
@@ -438,14 +632,50 @@ pub const Host = struct {
                         }
                     }
                 },
-                .spawn_ack => {
-                    if (message.bytes.len < 4) continue;
-                    const entity = std.mem.readInt(u32, message.bytes[0..4], .little);
-                    if (link.known.getPtr(entity)) |known| known.* = true;
+                .actions => try self.takeActions(world, link, message.bytes),
+                .roster_ack => {
+                    var reader = roster.Reader{ .bytes = message.bytes };
+                    link.roster.heard(std.math.cast(u32, reader.varint() catch continue) orelse continue);
+                },
+                .loaded => {
+                    const loaded = sync.LoadedMessage.decode(message.bytes) orelse continue;
+                    if (loaded.load <= link.loads) continue;
+                    link.loads = loaded.load;
+                    link.elsewhere = loaded.key;
+                    link.startAgain(self.allocator);
+                    self.cues.hush(link.slot);
                 },
                 else => {},
             }
         }
+    }
+
+    /// What `link`'s client says its player started, with the host's own words
+    /// on it: whom it is about, and how far back that player may have seen.
+    fn takeActions(self: *Host, world: *const World, link: *Link, bytes: []const u8) error{OutOfMemory}!void {
+        var list: [actions.max_undecided]actions.Incoming = undefined;
+        for (actions.decode(bytes, &list) orelse return) |*action| {
+            if (!self.actions.isNew(link.slot, action)) continue;
+            action.view_lag = link.view_lags[@intCast(action.tick % link.view_lags.len)];
+            action.view_most = self.believed(link, std.math.maxInt(u8));
+            if (action.target) |id| action.who = self.meant(world, link, id, action.told);
+            try self.actions.offer(world, link.slot, action.*);
+        }
+    }
+
+    /// **Whom `link`'s client means by `id`** (docs/NETWORKING.md → "Predicted
+    /// actions"): what its roster told it of, or what came with the scene both
+    /// loaded. Null for anything else, a thing kept from it above all: it gets
+    /// the answer an id nobody has gets.
+    fn meant(self: *const Host, world: *const World, link: *const Link, id: Entity, told: u32) ?EntityRef {
+        if (link.roster.meant(id, told)) |who| return who;
+        if (told != 0) return null;
+        // The scene's, and not `Replicated` itself: it goes by what holds it.
+        const who = EntityRef.of(world, id);
+        if (who.born > link.began) return null;
+        const holder = relevance.holderOf(world, id) orelse return if (self.replicated.contains(id)) null else who;
+        const thing = link.roster.things.get(holder) orelse return null;
+        return if (thing.number == 0) who else null;
     }
 
     /// The client read snapshot `seq` whole: what it carried becomes the
@@ -454,8 +684,12 @@ pub const Host = struct {
         const sent = &link.sent[seq % sent_ring];
         if (!sent.set or sent.seq != seq or sent.acked) return;
         sent.acked = true;
+        self.actions.acknowledged(link.slot, seq);
         for (sent.entries.items) |*entry| {
-            if (link.known.get(entry.entity) != true) continue;
+            // Sent before the client had it, or of the thing before it on this id.
+            const thing = link.roster.things.getPtr(entry.entity) orelse continue;
+            if (!entry.sure or entry.number != thing.number) continue;
+            thing.forgetState(self.allocator);
             if (link.acked.getPtr(entry.entity)) |baseline| {
                 // A newer baseline stays (acknowledgements arrive out of order).
                 if (@as(i32, @bitCast(seq -% baseline.seq)) <= 0) continue;
@@ -470,83 +704,204 @@ pub const Host = struct {
         }
     }
 
-    fn scanSpawns(self: *Host, session: *Session) error{OutOfMemory}!void {
+    // ─── Who is there ───────────────────────────────────────────────────────
+
+    /// **Who appeared and who went this tick.** Of what is gone every client
+    /// that had it is told; what appeared waits to be told of (`tellWanted`), or
+    /// is kept from those it is not relevant to.
+    fn scanWorld(self: *Host, session: *Session) error{OutOfMemory}!void {
         const world = &session.world;
-        // Gone: every replicated entity no longer there.
-        var gone: std.ArrayList(Entity) = .empty;
-        defer gone.deinit(self.allocator);
-        var seen = self.replicated.keyIterator();
-        while (seen.next()) |entity| {
-            if (!world.isAlive(entity.*) or world.getComponent(entity.*, components.Replicated) == null) try gone.append(self.allocator, entity.*);
+        var changed: std.ArrayList(Entity) = .empty;
+        defer changed.deinit(self.allocator);
+        var seen = self.replicated.iterator();
+        while (seen.next()) |entry| {
+            const entity = entry.key_ptr.*;
+            const same = world.isAlive(entity) and world.entity_table.birth(entity) == entry.value_ptr.*;
+            if (!same or world.getComponent(entity, components.Replicated) == null) try changed.append(self.allocator, entity);
         }
-        std.mem.sort(Entity, gone.items, {}, std.sort.asc(Entity));
-        for (gone.items) |entity| {
-            _ = self.replicated.remove(entity);
-            if (self.initial_replicated.remove(entity)) try self.initial_gone.put(self.allocator, entity, {});
-            var body: [4]u8 = undefined;
-            std.mem.writeInt(u32, &body, entity, .little);
+        std.mem.sort(Entity, changed.items, {}, std.sort.asc(Entity));
+        for (changed.items) |entity| {
+            const birth = self.replicated.fetchRemove(entity).?.value;
+            try self.first.lose(self.allocator, entity, birth);
+            if (self.now) |*record| try record.lose(self.allocator, entity, birth);
             for (self.links.items) |*link| {
                 link.forget(self.allocator, entity);
-                self.net.send(link.peer, .despawn, &body, true) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+                link.viewer.sight.forget(entity);
+                try link.roster.gone(world, entity, self.tick);
             }
             self.stats.despawns_sent += 1;
         }
-        // New or still-unsent spawns (late joiners or previous WindowFull retry),
-        // ordered parents before children so parent references resolve on arrival.
-        const PendingSpawn = struct { entity: Entity, depth: u32 };
-        var to_spawn: std.ArrayList(PendingSpawn) = .empty;
-        defer to_spawn.deinit(self.allocator);
-        for (world.entitiesWith(components.Replicated)) |entity| {
-            const is_new = !self.replicated.contains(entity);
-            if (is_new) try self.replicated.put(self.allocator, entity, {});
-            if (is_new) try self.keepFromFar(session, entity);
-            var any_missing = false;
+        // Nobody has anything of the scene before now, nor its parts.
+        if (self.next) |*record| {
+            if (self.now) |*before| before.deinit(self.allocator);
+            self.now = record.*;
+            self.next = null;
+            try self.now.?.review(self.allocator, world);
             for (self.links.items) |*link| {
-                if (!link.known.contains(entity) and !link.out.contains(entity)) {
-                    any_missing = true;
-                    break;
-                }
+                if (link.elsewhere == null) try link.roster.away(self.tick);
             }
-            if (!any_missing) continue;
-            var depth: u32 = 0;
-            var cursor = entity;
-            while (world.getParent(cursor)) |parent| {
-                depth += 1;
-                cursor = parent;
-                if (depth >= 64) break;
-            }
-            try to_spawn.append(self.allocator, .{ .entity = entity, .depth = depth });
         }
-        const orderSpawn = struct {
-            fn lessThan(_: void, lhs: PendingSpawn, rhs: PendingSpawn) bool {
-                if (lhs.depth != rhs.depth) return lhs.depth < rhs.depth;
-                return lhs.entity < rhs.entity;
+        changed.clearRetainingCapacity();
+        for (world.entitiesWith(components.Replicated)) |entity| {
+            const found = try self.replicated.getOrPut(self.allocator, entity);
+            if (found.found_existing) continue;
+            found.value_ptr.* = world.entity_table.birth(entity);
+            self.stats.spawns_sent += 1;
+            try changed.append(self.allocator, entity);
+        }
+        if (changed.items.len == 0) return;
+        for (self.links.items) |*link| {
+            if (link.elsewhere != null) continue;
+            for (changed.items) |entity| {
+                try self.wantOrKeepOut(session, link, entity);
             }
-        }.lessThan;
-        std.mem.sort(PendingSpawn, to_spawn.items, {}, orderSpawn);
+        }
+    }
 
-        for (to_spawn.items) |item| {
-            const entity = item.entity;
-            const message = try spawnMessage(self.allocator, session, entity);
-            defer self.allocator.free(message);
-            var sent_any = false;
-            for (self.links.items) |*link| {
-                if (link.known.contains(entity) or link.out.contains(entity)) continue;
-                self.net.send(link.peer, .spawn, message, true) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    // Reliable window temporarily full: leave absent from `link.known`
-                    // so the next tick retries instead of permanently dropping the spawn.
-                    error.WindowFull => continue,
-                    else => {
-                        log.warn("net: entity {d} is too big to spawn on a client ({d} bytes)", .{ entity, message.len });
-                        try link.known.put(self.allocator, entity, true);
-                        continue;
-                    },
-                };
-                try link.known.put(self.allocator, entity, false);
-                sent_any = true;
+    /// One it was never told of: wanted, unless something is known to keep it
+    /// from them.
+    fn wantOrKeepOut(self: *Host, session: *Session, link: *Link, entity: Entity) error{OutOfMemory}!void {
+        const kept = self.keptFrom(session, link, entity) orelse .unasked;
+        if (kept == .unasked) try link.roster.want(entity, false) else try link.roster.keepOut(entity);
+    }
+
+    /// Where the rooms are and what each client's player sees, before a
+    /// snapshot decides who is told of what.
+    fn lookAround(self: *Host, session: *Session) error{OutOfMemory}!void {
+        self.rooms = .{};
+        _ = self.rooms_arena.reset(.retain_capacity);
+        self.rooms = try .gather(self.rooms_arena.allocator(), &session.world);
+        if (self.leftOver()) |what| {
+            const said = if (self.said_left_over) |before| before.ptr == what.ptr else false;
+            if (!said) log.warn("net: {s}", .{what});
+            self.said_left_over = what;
+        }
+        const scene = self.sceneOf(session);
+        const viewers = try self.rooms_arena.allocator().alloc(*relevance.Viewer, self.links.items.len);
+        for (self.links.items, viewers) |*link, *viewer| {
+            link.viewer.lead = sight.leadFor(self.rttOf(link) orelse 0);
+            link.viewer.look(&scene);
+            viewer.* = &link.viewer;
+        }
+        try self.turns.take(&scene, viewers, sight_turns.rays_a_snapshot);
+    }
+
+    /// What of the game is more than the host keeps apart, as of the last
+    /// snapshot; null when all of it fits. The match plays on without.
+    pub fn leftOver(self: *const Host) ?[]const u8 {
+        if (self.rooms.rest.len > 0) return std.fmt.comptimePrint("more than {d} Rooms: what stands in the others is told to everyone", .{rooms_mod.max_rooms});
+        if (self.history.left_out > 0) return std.fmt.comptimePrint("more than {d} things that can be hit: fair hits judge the others where they stand", .{lag_comp.max_poses});
+        return null;
+    }
+
+    fn sceneOf(self: *Host, session: *Session) relevance.Scene {
+        return .{
+            .allocator = self.allocator,
+            .world = &session.world,
+            .physics = session.physics,
+            .rooms = &self.rooms,
+            .radius = self.project.relevance,
+            .sight = self.project.sight,
+            .tick = self.tick,
+        };
+    }
+
+    /// What keeps `entity` from `link`'s client; null: it is told of it.
+    pub fn keptFrom(self: *Host, session: *Session, link: *Link, entity: Entity) ?relevance.Kept {
+        const scene = self.sceneOf(session);
+        return relevance.decide(&scene, &link.viewer, entity, link.roster.has(relevance.rootOf(&session.world, entity)));
+    }
+
+    /// Bytes a snapshot may carry.
+    fn budget(self: *const Host) usize {
+        return self.options.snapshot_budget orelse self.project.snapshotBudget();
+    }
+
+    /// **Tell a client of what it should have and was not told of**, the
+    /// nearest first and a thing before what is under it, as far as its share
+    /// of the budget goes. On a snapshot's tick, just before it: the state a
+    /// thing is told with is the snapshot's. A client that takes in nothing of
+    /// it is told no more until it does: what it was not told waits in the
+    /// world, not in memory for it.
+    ///
+    /// What is its own player's comes before all of it and in one piece, though
+    /// that is more than the share: a script that looks for its parts as it
+    /// starts runs there.
+    fn tellWanted(self: *Host, session: *Session, link: *Link, written: *Descriptions) error{OutOfMemory}!void {
+        const world = &session.world;
+        const list = &link.roster;
+        const share: isize = @intCast(@max(self.budget() * roster_share / 1000, 1));
+        list.allowance = @min(list.allowance +| share, share);
+        if (list.wanted.items.len == 0 or list.allowance <= 0 or list.teller.unsent() > roster_waits) return;
+        for (list.wanted.items) |*one| {
+            const own = link.slot != 0 and sync.ownerSlot(world, one.entity) == link.slot;
+            one.distance = if (own) own_first else if (link.viewer.place) |at| relevance.distanceTo(world, relevance.rootOf(world, one.entity), at) else 0;
+            one.depth = relevance.depthOf(world, one.entity);
+        }
+        std.mem.sort(HostRoster.Wanted, list.wanted.items, {}, HostRoster.Wanted.nearest);
+        var kept: usize = 0;
+        var together = false;
+        for (list.wanted.items) |one| {
+            const own = one.distance == own_first;
+            if (together and !own) {
+                try list.together(false, self.tick);
+                together = false;
             }
-            if (sent_any) self.stats.spawns_sent += 1;
+            // What it is under comes first, if it comes.
+            const waits = if (relevance.holderOf(world, one.entity)) |holder| !list.has(holder) and !list.out.contains(holder) else false;
+            if ((list.allowance <= 0 and !own) or waits) {
+                list.wanted.items[kept] = one;
+                kept += 1;
+                continue;
+            }
+            if (self.keptFrom(session, link, one.entity)) |why| {
+                // Nobody looked yet, or it moved off since it was wanted.
+                if (why == .unasked) {
+                    list.wanted.items[kept] = one;
+                    kept += 1;
+                } else try list.keepOut(one.entity);
+                continue;
+            }
+            const told = try written.of(self.allocator, session, &self.actions, one.entity);
+            if (told.bytes.len > roster.max_description or told.left_out) self.warnTooMuch(world, one.entity, told);
+            if (told.bytes.len > roster.max_description) {
+                // As if it had it, or it would be wanted again and again.
+                try list.fromScene(.of(world, one.entity), &.{});
+                continue;
+            }
+            if (own and !together) {
+                try list.together(true, self.tick);
+                together = true;
+            }
+            try list.spawn(.of(world, one.entity), told, self.tick, one.back);
+            if (one.back) self.stats.relevance_enters += 1;
+        }
+        if (together) try list.together(false, self.tick);
+        list.wanted.shrinkRetainingCapacity(kept);
+    }
+
+    /// Pass on what `link`'s client is told, as much of it as its connection
+    /// takes now.
+    fn passOn(self: *Host, link: *Link) error{OutOfMemory}!void {
+        const teller = &link.roster.teller;
+        while (teller.unsent() > 0 and self.net.reliableRoom(link.peer) > roster_leaves) {
+            const message = teller.front(message_limit);
+            self.net.send(link.peer, .roster, message, true) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                return;
+            };
+            teller.took(message.len);
+        }
+    }
+
+    fn warnTooMuch(self: *Host, world: *const World, entity: Entity, told: *const description.Written) void {
+        if (self.warned) return;
+        self.warned = true;
+        const name = world.getName(entity) orelse "";
+        if (told.bytes.len > roster.max_description) {
+            log.warn("net: entity {d} (\"{s}\") is too much to tell a client of ({d} bytes): the clients do without it", .{ entity, name, told.bytes.len });
+        } else {
+            log.warn("net: entity {d} (\"{s}\") has more parts than a client is told of with it ({d}): give some of them a Replicated", .{ entity, name, told.parts.len });
         }
     }
 
@@ -568,10 +923,7 @@ pub const Host = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => continue,
             };
-            const velocity: ?[3]f32 = if (session.physics) |simulation| blk: {
-                const found = simulation.getVelocity(entity) orelse break :blk null;
-                break :blk .{ found[0], found[1], found[2] };
-            } else null;
+            const velocity: ?[3]f32 = if (session.physics) |simulation| sync.wireVelocity(simulation, entity) else null;
             var record = try replication.capture(self.allocator, layout, world, entity, velocity, .{});
             errdefer record.deinit(self.allocator);
             const position = world_matrices.positionOf(world, entity);
@@ -582,111 +934,52 @@ pub const Host = struct {
                 .owner = sync.ownerSlot(world, entity),
                 .position = .{ position[0], position[1], position[2] },
                 .priority = replicated.priority,
+                .interval = sync.sendInterval(replicated, self.options.snapshot_interval),
             });
         }
-        var spawns: SpawnCache = .{};
-        defer spawns.deinit(self.allocator);
         for (self.links.items) |*link| {
-            try self.updateRelevance(session, link, ordered.items, &spawns);
             try self.sendSnapshot(session, link, current.items);
+            try self.cues.send(session, self.net, link.hearer(), self.tick);
         }
+        self.cues.sweep(self.tick);
         self.noteRelevant();
     }
 
     // ─── Relevance (`relevance.zig`) ────────────────────────────────────────
 
-    /// A replicated entity that just appeared is kept from every client it
-    /// is not relevant to: `scanSpawns` spawns it only where it is.
-    fn keepFromFar(self: *Host, session: *Session, entity: Entity) error{OutOfMemory}!void {
+    /// **What this client has, once a snapshot**: what is not for it any more
+    /// leaves (`relevance.decide`: it is too far, in another room, hidden, for
+    /// others), its baselines forgotten, and what is for it again is told of
+    /// anew (`tellWanted`). Its first snapshot entry is then its full state.
+    fn updateRelevance(self: *Host, session: *Session, link: *Link) error{OutOfMemory}!void {
         const world = &session.world;
-        if (relevance.radiusOf(world, relevance.rootOf(world, entity)) == null) return;
-        for (self.links.items) |*link| {
-            const root = relevance.rootOf(world, entity);
-            const was_in = root != entity and link.known.contains(root);
-            if (!relevance.decide(world, entity, link.slot, relevance.anchorOf(world, link.slot), was_in)) try link.out.put(self.allocator, entity, {});
-        }
-    }
-
-    /// **What this client has, once a snapshot**: a tree farther than its
-    /// radius (× `relevance.leave_factor` once in) leaves — despawned on the
-    /// client, reliably, its baselines forgotten — and one that came near
-    /// again is spawned whole, the nearest first and parents before
-    /// children, at most a snapshot's budget of spawn bytes a snapshot (the
-    /// rest the next one). Its first snapshot entry is then its full state.
-    fn updateRelevance(self: *Host, session: *Session, link: *Link, ordered: []const Entity, spawns: *SpawnCache) error{OutOfMemory}!void {
-        const world = &session.world;
-        const anchor = relevance.anchorOf(world, link.slot);
-        const Change = struct {
+        const Leaving = struct {
             entity: Entity,
-            distance: f32,
             depth: u32,
 
-            fn nearest(_: void, a: @This(), b: @This()) bool {
-                if (a.distance != b.distance) return a.distance < b.distance;
-                if (a.depth != b.depth) return a.depth < b.depth;
-                return a.entity < b.entity;
-            }
             fn deepest(_: void, a: @This(), b: @This()) bool {
                 if (a.depth != b.depth) return a.depth > b.depth;
                 return a.entity < b.entity;
             }
         };
-        var leaving: std.ArrayList(Change) = .empty;
+        var leaving: std.ArrayList(Leaving) = .empty;
         defer leaving.deinit(self.allocator);
-        var entering: std.ArrayList(Change) = .empty;
-        defer entering.deinit(self.allocator);
-        for (ordered) |entity| {
-            if (!world.isAlive(entity) or world.getComponent(entity, components.Replicated) == null) continue;
-            const has = link.known.contains(entity);
-            const was_out = link.out.contains(entity);
-            // Neither: a new entity `scanSpawns` has not sent yet.
-            if (!has and !was_out) continue;
-            const root = relevance.rootOf(world, entity);
-            const was_in = if (root == entity) has else link.known.contains(root);
-            const want = relevance.decide(world, entity, link.slot, anchor, was_in);
+        for (world.entitiesWith(components.Replicated)) |entity| {
+            const has = link.roster.has(entity);
+            // Neither: it is wanted already.
+            if (!has and !link.roster.out.contains(entity)) continue;
+            const why = self.keptFrom(session, link, entity);
+            // Nobody looked yet: it keeps what it has, and does without the rest.
+            if (why == .unasked) continue;
+            const want = why == null;
             if (has == want) continue;
-            const change = Change{
-                .entity = entity,
-                .distance = if (anchor) |at| relevance.distanceTo(world, root, at) else 0,
-                .depth = relevance.depthOf(world, entity),
-            };
-            try (if (has) &leaving else &entering).append(self.allocator, change);
+            if (want) try link.roster.want(entity, true) else try leaving.append(self.allocator, .{ .entity = entity, .depth = relevance.depthOf(world, entity) });
         }
-        std.mem.sort(Change, leaving.items, {}, Change.deepest);
-        for (leaving.items) |change| {
-            var body: [5]u8 = undefined;
-            std.mem.writeInt(u32, body[0..4], change.entity, .little);
-            body[4] = despawn_relevance;
-            self.net.send(link.peer, .despawn, &body, true) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                // The reliable window is full: it leaves at a later snapshot.
-                else => break,
-            };
-            link.forget(self.allocator, change.entity);
-            try link.out.put(self.allocator, change.entity, {});
+        std.mem.sort(Leaving, leaving.items, {}, Leaving.deepest);
+        for (leaving.items) |one| {
+            link.forget(self.allocator, one.entity);
+            try link.roster.left(one.entity, self.tick);
             self.stats.relevance_leaves += 1;
-        }
-        std.mem.sort(Change, entering.items, {}, Change.nearest);
-        var spent: usize = 0;
-        for (entering.items) |change| {
-            if (spent >= self.options.snapshot_budget) break;
-            // Parents first: a child waits until its parent is on the client.
-            if (world.getParent(change.entity)) |parent| {
-                if (world.getComponent(parent, components.Replicated) != null and !link.known.contains(parent)) continue;
-            }
-            const message = try spawns.get(self.allocator, session, change.entity);
-            self.net.send(link.peer, .spawn, message, true) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.WindowFull => break,
-                else => {
-                    log.warn("net: entity {d} is too big to spawn on a client ({d} bytes)", .{ change.entity, message.len });
-                    continue;
-                },
-            };
-            _ = link.out.remove(change.entity);
-            try link.known.put(self.allocator, change.entity, false);
-            spent += message.len;
-            self.stats.relevance_enters += 1;
         }
     }
 
@@ -731,6 +1024,29 @@ pub const Host = struct {
         }
     };
 
+    /// Whether a thing with a rate of its own goes with this snapshot: it is
+    /// its turn, or the one it went with last was lost.
+    fn isDue(self: *const Host, link: *const Link, entry: *const Current, answered_within: u64) bool {
+        const last = link.rated.get(entry.entity) orelse return true;
+        const since = self.tick - last.tick;
+        if (since >= entry.interval) return true;
+        const heard = if (link.acked.getPtr(entry.entity)) |known| @as(i32, @bitCast(known.seq -% last.seq)) >= 0 else false;
+        return !heard and since >= answered_within;
+    }
+
+    /// Ticks after which a snapshot that `link`'s client read has been
+    /// answered.
+    fn answeredWithin(self: *Host, link: *const Link) u64 {
+        const rtt_ms = self.rttOf(link) orelse return 60;
+        return @as(u64, @intFromFloat(@ceil(rtt_ms / (sync.tick_seconds * 1000)))) + 8;
+    }
+
+    /// How long a message to `link`'s client and its answer take.
+    fn rttOf(self: *Host, link: *const Link) ?f32 {
+        const peer = self.net.peerById(link.peer) orelse return null;
+        return std.math.clamp(if (peer.pongs > 0) peer.rtt_ms else peer.channel.rtt_ms, 0, 10_000);
+    }
+
     fn defaultFor(self: *Host, layout: *const Layout) error{OutOfMemory}!*const Record {
         const found = try self.defaults.getOrPut(self.allocator, layout.key);
         if (!found.found_existing) {
@@ -746,19 +1062,23 @@ pub const Host = struct {
         const seq = link.seq;
         link.seq +%= 1;
         const anchor = anchorOf(session, link.slot, current);
+        const answered_within = self.answeredWithin(link);
         var candidates: std.ArrayList(Candidate) = .empty;
         defer candidates.deinit(self.allocator);
         for (current, 0..) |*entry, index| {
-            if (link.known.get(entry.entity) != true) continue;
+            const thing = link.roster.things.getPtr(entry.entity) orelse continue;
             const forced = entry.owner == link.slot;
             const baseline = link.acked.getPtr(entry.entity);
-            if (!forced) {
-                if (baseline) |known| {
-                    if (known.record.eql(&entry.record)) {
-                        try link.accumulators.put(self.allocator, entry.entity, 0);
-                        continue;
-                    }
+            if (!forced or !thing.here) {
+                // What it knows of it: what it acknowledged, else what it was
+                // told of it.
+                if (baseline == null and thing.number != 0 and thing.state == null) thing.state = try entry.record.clone(self.allocator);
+                const known: ?*const Record = if (baseline) |found| &found.record else if (thing.state) |*told| told else null;
+                if (known != null and known.?.eql(&entry.record)) {
+                    try link.accumulators.put(self.allocator, entry.entity, 0);
+                    continue;
                 }
+                if (entry.interval > 0 and !self.isDue(link, entry, answered_within)) continue;
             }
             var factor: f32 = 1;
             if (anchor) |at| {
@@ -777,10 +1097,20 @@ pub const Host = struct {
         sent.seq = seq;
         sent.set = true;
 
+        // What the host decided of this client's actions goes first: it is
+        // what the state below is to be read with.
+        var answers_buffer: [actions.max_answer_len]u8 = undefined;
+        var answers = quantize.BitWriter.init(&answers_buffer);
+        self.actions.writeAnswers(link.slot, &answers, seq, link.roster.teller.count);
+        const room = message_limit - header_room - answers.byteLen();
+
         // The entries go into one stream, the header into another, then both
-        // into the message (the count is only known at the end).
-        const budget: usize = @min(self.options.snapshot_budget, message_limit - header_room);
-        const budget_bits = budget * 8;
+        // into the message (the count is only known at the end). What it was
+        // told of the world since the last one is of the same budget.
+        const whole = self.budget();
+        const left: usize = @min(@max(whole / 4, whole -| link.roster.spent), room);
+        link.roster.spent = 0;
+        const budget_bits = left * 8;
         var body_buffer: [message_limit]u8 = undefined;
         var body = quantize.BitWriter.init(&body_buffer);
         var scratch_buffer: [message_limit]u8 = undefined;
@@ -788,7 +1118,9 @@ pub const Host = struct {
         var digest = std.hash.Wyhash.init(seq);
         for (candidates.items) |candidate| {
             const entry = &current[candidate.index];
-            var reference: u64 = 0;
+            const thing = link.roster.things.get(entry.entity) orelse continue;
+            // Not said to be there yet: it says which one told of it is meant.
+            var reference: u64 = if (thing.here) 0 else referenceTo(thing.number);
             var baseline: *const Record = try self.defaultFor(entry.layout);
             if (link.acked.getPtr(entry.entity)) |known| {
                 const age = seq -% known.seq;
@@ -805,7 +1137,7 @@ pub const Host = struct {
             body.varint(reference);
             body.varint(payload.bit);
             appendBits(&body, &scratch_buffer, payload.bit);
-            const over = body.bit > (if (candidate.forced) (message_limit - header_room) * 8 else budget_bits);
+            const over = body.bit > (if (candidate.forced) room * 8 else budget_bits);
             if (body.overflow or over) {
                 // Undo it: this entry waits for the next snapshot.
                 body = truncated(&body_buffer, mark);
@@ -813,9 +1145,10 @@ pub const Host = struct {
             }
             count += 1;
             try link.accumulators.put(self.allocator, entry.entity, 0);
+            if (entry.interval > 0) try link.rated.put(self.allocator, entry.entity, .{ .tick = self.tick, .seq = seq });
             var copy = try entry.record.clone(self.allocator);
             errdefer copy.deinit(self.allocator);
-            try sent.entries.append(self.allocator, .{ .entity = entry.entity, .record = copy });
+            try sent.entries.append(self.allocator, .{ .entity = entry.entity, .record = copy, .sure = thing.here, .number = thing.number });
             digest.update(std.mem.asBytes(&entry.entity));
             const record_digest = entry.record.digest();
             digest.update(std.mem.asBytes(&record_digest));
@@ -826,6 +1159,7 @@ pub const Host = struct {
         message.varint(seq);
         message.varint(self.tick);
         message.varint(if (self.lastApplied()) |tick| tick + 1 else 0);
+        appendBits(&message, &answers_buffer, answers.bit);
         message.varint(count);
         appendBits(&message, &body_buffer, body.bit);
         if (message.overflow) return;
@@ -868,57 +1202,66 @@ fn truncated(buffer: []u8, bits: usize) quantize.BitWriter {
 /// **One step with the players' pose history reachable from the scripts**
 /// (`ScriptRuntime.lag_comp`, only for the step: the pointer never outlives
 /// it), on this step's view lags (one a slot from 1, quarter ticks); then the
-/// world's new poses are written down as tick `tick + 1`. The host and its
-/// replay (`sim_harness`) run it alike, so their hits are the same.
-pub fn stepWithHistory(history: *lag_comp.History, session: *Session, lags: []const u8, tick: u64) error{OutOfMemory}!void {
+/// world's new poses are written down as tick `tick + 1`. `players_actions`
+/// is what the clients' players started: it answers `zigame.net.act` in the
+/// step, and runs what is due. `cues` passes on what the step plays (null: a
+/// replay has nobody to tell). The host and its replay (`sim_harness`) run it
+/// alike, so their hits are the same.
+pub fn stepWithHistory(
+    history: *lag_comp.History,
+    players_actions: *host_actions.HostActions,
+    cues: ?*host_cues.HostCues,
+    session: *Session,
+    lags: []const u8,
+    tick: u64,
+) error{OutOfMemory}!void {
     history.setLags(lags);
+    history.log = &session.actions.shots;
+    defer history.log = null;
+    session.actions.shots.now = tick;
     const scripts = session.scripts;
     if (scripts) |runtime| runtime.lag_comp = history;
+    players_actions.tick = tick;
+    players_actions.history = history;
+    session.actions.side = .{ .host = players_actions };
+    session.actions.tick = tick;
+    session.cues.local = players_actions.slot;
+    if (cues) |passed_on| {
+        passed_on.makers = players_actions;
+        session.cues.sink = passed_on.sink();
+    }
     session.ops().step(1) catch {};
+    session.cues.local = null;
+    session.cues.sink = null;
+    if (cues) |passed_on| passed_on.makers = null;
+    session.actions.side = .alone;
+    session.actions.tick = null;
+    players_actions.history = null;
     if (scripts) |runtime| runtime.lag_comp = null;
     if (session.scripts) |runtime| runtime.lag_comp = null;
     try history.record(&session.world, tick + 1);
 }
 
-/// Spawn messages made once a snapshot and shared by every link that needs
-/// one (entities coming back into relevance).
-const SpawnCache = struct {
-    messages: std.AutoHashMapUnmanaged(Entity, []u8) = .empty,
+/// What the clients are told of the things of one tick, written once and shared
+/// by every link that needs it.
+const Descriptions = struct {
+    written: std.AutoHashMapUnmanaged(Entity, description.Written) = .empty,
 
-    fn get(self: *SpawnCache, allocator: Allocator, session: *Session, entity: Entity) error{OutOfMemory}![]const u8 {
-        const found = try self.messages.getOrPut(allocator, entity);
+    /// Good until the next call.
+    fn of(self: *Descriptions, allocator: Allocator, session: *Session, made: *const host_actions.HostActions, entity: Entity) error{OutOfMemory}!*const description.Written {
+        const found = try self.written.getOrPut(allocator, entity);
         if (!found.found_existing) {
-            found.value_ptr.* = spawnMessage(allocator, session, entity) catch |err| {
-                _ = self.messages.remove(entity);
+            found.value_ptr.* = description.write(allocator, session, made.madeBy(&session.world, entity), entity) catch |err| {
+                _ = self.written.remove(entity);
                 return err;
             };
         }
-        return found.value_ptr.*;
+        return found.value_ptr;
     }
 
-    fn deinit(self: *SpawnCache, allocator: Allocator) void {
-        var messages = self.messages.valueIterator();
-        while (messages.next()) |message| allocator.free(message.*);
-        self.messages.deinit(allocator);
+    fn deinit(self: *Descriptions, allocator: Allocator) void {
+        var written = self.written.valueIterator();
+        while (written.next()) |one| one.deinit(allocator);
+        self.written.deinit(allocator);
     }
 };
-
-/// The spawn message of `entity`: its id, its parent, its name and every
-/// component as compact JSON.
-pub fn spawnMessage(allocator: Allocator, session: *Session, entity: Entity) error{OutOfMemory}![]u8 {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    defer out.deinit();
-    const world = &session.world;
-    var head: [9]u8 = undefined;
-    std.mem.writeInt(u32, head[0..4], entity, .little);
-    const parent: u32 = if (world.getParent(entity)) |found| found + 1 else 0;
-    std.mem.writeInt(u32, head[4..8], parent, .little);
-    const name = world.getName(entity) orelse "";
-    const name_len: usize = @min(name.len, 255);
-    head[8] = @intCast(name_len);
-    out.writer.writeAll(&head) catch return error.OutOfMemory;
-    out.writer.writeAll(name[0..name_len]) catch return error.OutOfMemory;
-    var json: std.json.Stringify = .{ .writer = &out.writer };
-    serialization.writeComponents(&json, world, &session.registry, entity) catch return error.OutOfMemory;
-    return out.toOwnedSlice();
-}

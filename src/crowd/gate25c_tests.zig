@@ -195,7 +195,7 @@ test "gate 25c: two lockstep peers PLAY Swarmfall at 150 ms / 5 % loss — waves
         now_us += net.session.tick_us;
     }
     try pumpAll(&peers, network, &now_us, 200);
-    for (&peers) |*peer| try peer.driver.drain();
+    for (&peers) |*peer| try peer.driver.drain(peer.session);
     const wall_ms = @divTrunc(std.Io.Timestamp.now(io, .awake).nanoseconds - clock, std.time.ns_per_ms);
 
     // In sync: every exchanged digest agreed, and the final worlds are one.

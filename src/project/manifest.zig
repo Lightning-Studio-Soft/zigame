@@ -339,7 +339,7 @@ pub fn diagnose(allocator: std.mem.Allocator, written: []const u8) error{OutOfMe
     if (value.audio) |audio| audio.validate() catch |err| return try keyProblem(allocator, json, "audio", "the audio buses are not valid", err);
     if (value.rendering) |rendering| rendering.validate() catch |err| return try keyProblem(allocator, json, "rendering", "the rendering settings are out of range", err);
     if (value.perf) |perf| perf.validate() catch |err| return try keyProblem(allocator, json, "perf", perf_settings.limits_text, err);
-    if (value.net) |net| net.validate() catch |err| return try keyProblem(allocator, json, "net", "the lockstep tick rate is 60, 30, 20 or 15", err);
+    if (value.net) |net| net.validate() catch |err| return try keyProblem(allocator, json, "net", net.problem() orelse "a network setting is not valid", err);
     if (value.publish) |publish| publish.validate() catch |err| return try keyProblem(allocator, json, "publish", "the publish settings are not valid (targets, an itch.io user/game page, channels, an https:// update URL)", err);
     _ = value.metadataSettings() catch |err| {
         const key = if (value.icon != null) "icon" else if (value.version != null) "version" else "author";

@@ -62,6 +62,25 @@ pub const Kit = struct {
         self.ropes.deinit();
     }
 
+    /// **What the kit knows between two ticks**: the rope links and the
+    /// impacts' clock (a break gives its pieces their speed in the same tick).
+    /// Good for as long as the physics world it was taken beside has that
+    /// moment (`ropes.State.standIn`).
+    pub const Moment = struct { ropes: ropes.State, clock: f32 };
+
+    pub fn save(self: *const Kit) Moment {
+        return .{ .ropes = self.ropes, .clock = self.clock };
+    }
+
+    /// Back to `moment`; the physics world has gone back already, and `whole` is
+    /// what it said of it. If its memory did not come back no rope hung then, and
+    /// the table of now is emptied: the moment's would lie over the links of
+    /// ticks that never were.
+    pub fn goBack(self: *Kit, moment: Moment, whole: bool) void {
+        if (whole) self.ropes = moment.ropes else self.ropes.reset();
+        self.clock = moment.clock;
+    }
+
     /// Stop and a scene load: the world is new, so is everything here but
     /// the piece layouts (content, like the mesh cache).
     pub fn reset(self: *Kit) void {

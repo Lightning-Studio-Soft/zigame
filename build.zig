@@ -133,7 +133,7 @@ pub fn build(b: *std.Build) void {
         .zlua = zlua.module("zlua"),
         .zphysics = zphysics.module("root"),
         .joltc = zphysics.artifact("joltc"),
-        .box2d = box2d.module("box2d"),
+        .box2d = box2dModule(b, box2d),
         .miniaudio = audio.translated,
         .miniaudio_lib = audio.library,
         .scripting_reference = b.path("docs/SCRIPTING.md"),
@@ -412,7 +412,7 @@ pub fn build(b: *std.Build) void {
         mac_deps.zlua = mac_zlua.module("zlua");
         mac_deps.zphysics = mac_zphysics.module("root");
         mac_deps.joltc = mac_zphysics.artifact("joltc");
-        mac_deps.box2d = mac_box2d.module("box2d");
+        mac_deps.box2d = box2dModule(b, mac_box2d);
         mac_deps.miniaudio = mac_audio.translated;
         mac_deps.miniaudio_lib = mac_audio.library;
         const mac_mod = b.createModule(.{
@@ -458,7 +458,7 @@ pub fn build(b: *std.Build) void {
             web_deps.zlua = web_zlua;
             web_deps.zphysics = null;
             web_deps.joltc = null;
-            web_deps.box2d = web_box2d.module("box2d");
+            web_deps.box2d = box2dModule(b, web_box2d);
             web_deps.miniaudio = web_audio.translated;
             web_deps.miniaudio_lib = web_audio.library;
             // Jolt on the web (docs/WEB.md -> "Jolt on the web"): the vendored
@@ -1140,6 +1140,18 @@ fn luaPatched(b: *std.Build, zlua_dep: *std.Build.Dependency) ?std.Build.LazyPat
     return lua_patched_dir;
 }
 
+/// Box2D's bindings. A Debug build checks its C for undefined behaviour, but for
+/// one thing: putting a world back (docs/PHYSICS.md -> "Going back a few ticks")
+/// clears an empty list, zero bytes at a null pointer.
+fn box2dModule(b: *std.Build, box2d: *std.Build.Dependency) *std.Build.Module {
+    for (box2d.module("box2dc").link_objects.items) |object| {
+        if (object != .c_source_files) continue;
+        const sources = object.c_source_files;
+        sources.flags = std.mem.concat(b.allocator, []const u8, &.{ sources.flags, &.{"-fno-sanitize=nonnull-attribute"} }) catch @panic("OOM");
+    }
+    return box2d.module("box2d");
+}
+
 /// zlua's own Lua library for its target, patched. zlua adds that library
 /// only once the tarball is fetched.
 fn patchZlua(b: *std.Build, zlua_dep: *std.Build.Dependency) void {
@@ -1246,7 +1258,7 @@ fn webJolt(
 
 /// What `web-test` runs as wasm (`src/core_wasi_tests.zig`): each file's own
 /// tests, and none of the rest of the core suite they would pull in.
-const web_test_filters = [_][]const u8{ "web.lua_wasi_tests", "web.keys_tests", "web.pads_tests", "harness.digest_tests", "save.paths", "package.web_wasm_tests", "util.span_tests", "image.png_wasm32_tests", "assets.gltf_wasm32_tests", "native.native_tests", "fighting.", "procgen.golden_tests", "util.jobs_tests", "crowd.golden_tests", "sound_design.golden_tests", "scripting.lua_patch_tests", "web.download_tests", "image.jpeg_wasm32_tests" };
+const web_test_filters = [_][]const u8{ "web.lua_wasi_tests", "web.keys_tests", "web.pads_tests", "harness.digest_tests", "save.paths", "package.web_wasm_tests", "util.span_tests", "image.png_wasm32_tests", "assets.gltf_wasm32_tests", "native.native_tests", "fighting.", "procgen.golden_tests", "util.jobs_tests", "crowd.golden_tests", "sound_design.golden_tests", "scripting.lua_patch_tests", "web.download_tests", "image.jpeg_wasm32_tests", "util.state_block" };
 
 /// …and with Jolt in the web build, Jolt itself as wasm: bodies falling and
 /// colliding, and the character (whose settings struct is where wasm32's
@@ -1261,6 +1273,9 @@ const web_jolt_test_filters = [_][]const u8{
     // Joints, buoyancy and a vehicle in both engines, hashed and PINNED to the
     // native run's floats: native == browser, bit for bit (Phase 17).
     "physics.cross_platform_tests",
+    // Physics that goes back a few ticks, which a rollback match does every
+    // tick: one block of memory, its books and Jolt's pointers 32 bits wide.
+    "physics.rewind_tests",
 };
 
 /// Jolt 5.3.1's sources as vendor/zphysics/build.zig compiles them, minus

@@ -177,7 +177,7 @@ pub fn runPerfSettings(init: std.process.Init, invocation: Invocation, out: *Wri
     return exit_ok;
 }
 
-/// `zigame network <dir> ls|set` — the lockstep tick rate (`get_net_settings`,
+/// `zigame network <dir> ls|set` — the network settings (`get_net_settings`,
 /// `set_net_settings`).
 pub fn runNetworkSettings(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;

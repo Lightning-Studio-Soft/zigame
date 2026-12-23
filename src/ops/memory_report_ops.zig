@@ -369,7 +369,8 @@ fn addPhysics(list: *std.ArrayList(Held), arena: Allocator, session: *Session, o
     try addOwn(list, arena, .physics, "the ground to stand on", ground);
     const bodies = "bodies, their simple shapes and their contacts";
     if (held_shapes.heapBytes()) |held| {
-        try addOwn(list, arena, .physics, bodies, held -| others -| made -| ground);
+        // A match that can go back a few ticks has its bodies in memory of its own.
+        try addOwn(list, arena, .physics, bodies, (held -| others -| made -| ground) + simulation.rewindBytes());
     } else try list.append(arena, .{ .kind = .physics, .name = bodies, .is_file = false, .room = .{}, .about = .not_counted });
     return read;
 }

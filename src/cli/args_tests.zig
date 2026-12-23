@@ -167,6 +167,10 @@ test "net simulate, host and join take the action first, then the project, and t
     try expectEqual(@as(f32, 5), simulate.loss_percent.?);
     try expectEqual(@as(f64, 600), simulate.seconds.?);
     try expectEqual(@as(u64, 7), simulate.seed.?);
+    try std.testing.expect(simulate.shots == null);
+    const judged = try parse(&.{ "net", "simulate", "demo", "--shots", "12" });
+    try expectEqual(@as(u32, 12), judged.shots.?);
+    try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--shots", "33" }));
     try std.testing.expect(simulate.json);
     try std.testing.expect(!simulate.audible());
 
@@ -198,6 +202,20 @@ test "net simulate, host and join take the action first, then the project, and t
     try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--peers", "1" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--loss", "101" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--model", "snapshot" }));
+}
+
+test "net told asks about every player or one, every thing or one, and is not heard" {
+    const all = try parse(&.{ "net", "told", "demo" });
+    try expectEqual(args.NetAction.told, all.net_action.?);
+    try expectEqualStrings("demo", all.dir.?);
+    try std.testing.expect(all.player == null and all.entity == null and all.max == null and !all.audible());
+    const one = try parse(&.{ "net", "told", "demo", "--player", "2", "--entity", "14", "--max", "5", "--seconds", "3" });
+    try expectEqual(@as(u8, 2), one.player.?);
+    try expectEqual(@as(u32, 14), one.entity.?);
+    try expectEqual(@as(u32, 5), one.max.?);
+    try expectEqual(@as(f64, 3), one.seconds.?);
+    try expectError(error.TooManyArguments, parse(&.{ "net", "told", "demo", "extra" }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "net", "told", "demo", "--player", "17" }));
 }
 
 test "serve is net serve: a project, a port, an interface and a player cap, and nothing heard; a bot joins with a seed" {

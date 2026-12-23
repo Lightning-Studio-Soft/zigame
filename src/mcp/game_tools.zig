@@ -43,6 +43,24 @@ pub fn playSound(ctx: Context, args: Args, out: *Stringify) CallError!void {
     });
 }
 
+/// `play_cue`: a cue in the running game. The reply says what was started and
+/// what of it could not be shown (docs/NETWORKING.md → "Cues").
+pub fn playCue(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const defaults: api.PlayCueRequest = .{ .name = "" };
+    const seed = try args.optionalU64("seed");
+    if (seed != null and seed.? > std.math.maxInt(u32)) return args.fail("argument \"seed\" is 0 to {d}", .{std.math.maxInt(u32)});
+    const request: api.PlayCueRequest = .{
+        .name = try args.requiredString("name"),
+        .entity = try args.optionalEntity("entity"),
+        .at = try args.optionalVec3("at"),
+        .normal = try args.optionalVec3("normal"),
+        .seed = if (seed) |value| @intCast(value) else null,
+        .scale = try args.optionalF32("scale", defaults.scale),
+    };
+    const text = ctx.ops.playCue(ctx.arena, request) catch |err| return writeRefusal(ctx, out, "play_cue", err);
+    try writeTextResult(out, text);
+}
+
 /// `set_variable`: write one of the game's numbers. The reply says what it is
 /// now, because the next thing the agent does is usually read it back.
 pub fn setVariable(ctx: Context, args: Args, out: *Stringify) CallError!void {

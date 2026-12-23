@@ -1,6 +1,6 @@
 //! The harness itself: two real Sessions on a loopback agree in lockstep and
-//! in rollback; a scene with physics is refused under rollback and allowed
-//! under lockstep; the report says what happened, in JSON and in words.
+//! in rollback; a scene with physics plays under both; the report says what
+//! happened, in JSON and in words.
 const std = @import("std");
 const sim_harness = @import("sim_harness.zig");
 const test_project = @import("test_project.zig");
@@ -175,7 +175,7 @@ test "two sessions through latency and loss stay in sync in rollback, with rollb
     try expectEqual(@as(u32, 0), report.peers[0].warnings);
 }
 
-test "a scene with physics is refused under rollback and runs under lockstep" {
+test "a scene with physics runs under rollback and under lockstep" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -184,10 +184,11 @@ test "a scene with physics is refused under rollback and runs under lockstep" {
     defer allocator.free(root);
     var project = try ops_mod.Project.createWithOptions(allocator, root, "top_down_2d", "phys", .{ .git = false });
     project.deinit();
-    var refused = try sim_harness.run(allocator, std.testing.io, root, .{ .model = .rollback, .ticks = 10 });
-    defer refused.deinit(allocator);
-    try expect(!refused.in_sync);
-    try expect(std.mem.indexOf(u8, refused.refusal.?, "RigidBody") != null);
+    var rollback = try sim_harness.run(allocator, std.testing.io, root, .{ .model = .rollback, .ticks = 60, .digest_interval = 20, .conditions = .{ .latency_ms = 50 }, .input_delay = 1 });
+    defer rollback.deinit(allocator);
+    try expect(rollback.refusal == null);
+    try expect(rollback.in_sync);
+    try expect(rollback.peers[0].resimulated > 0);
     var lockstep = try sim_harness.run(allocator, std.testing.io, root, .{ .model = .lockstep, .ticks = 60, .digest_interval = 20 });
     defer lockstep.deinit(allocator);
     try expect(lockstep.refusal == null);

@@ -1,9 +1,10 @@
 //! **Which debug-draw layers are on**:
-//! fourteen switches over the picture — colliders, triggers,
+//! sixteen switches over the picture — colliders, triggers,
 //! character probes, the camera frustum, light and audio ranges, waypoints,
 //! the physics contact points, the procedural worlds' chunks, a fight's boxes,
-//! the physics kit's ragdoll motors and ropes, a crowd's flow field, and cloth
-//! garments + anatomical colliders.
+//! the physics kit's ragdoll motors and ropes, a crowd's flow field, cloth
+//! garments + anatomical colliders, who a network game tells of what, and where
+//! its host judged a shot.
 //!
 //! One value, spelled three ways, so every door says it the same:
 //!
@@ -33,6 +34,8 @@ pub const Layer = enum {
     ropes,
     flow_field,
     cloth,
+    told,
+    shots,
 
     /// What the menu row says.
     pub fn label(self: Layer) []const u8 {
@@ -51,6 +54,8 @@ pub const Layer = enum {
             .ropes => "Ropes",
             .flow_field => "Crowd flow field",
             .cloth => "Cloth",
+            .told => "Who is told",
+            .shots => "Judged shots",
         };
     }
 
@@ -72,6 +77,8 @@ pub const Layer = enum {
             .ropes => "each Rope's anchor and a line per link out to what it holds (the winch's slack dashed, a ring for the links wound in); before Play, a dashed grey line to where it will hold its target",
             .flow_field => "each Crowd's region and flow field: an arrow per cell toward its target (teal), blocked cells crossed (red) and target cells ringed (white)",
             .cloth => "each Cloth garment's structural wireframe (soft violet), pinned anchors (gold), and anatomical ClothCollider tapered capsules / spheres / boxes (cyan)",
+            .told => "a network game: each Replicated thing boxed green when the player the camera follows (else the lowest slot) is told of it, dashed when not: grey too far, blue another room, red out of sight, violet for others; the Rooms, net.relevance's reach and the lines of sight (docs/NETWORKING.md)",
+            .shots => "a host with net.fair_hits: each blow of the last three seconds as a line, green when it counted, orange when cover saved the target, red when that player did not see it there, grey when it met nobody; the target solid where they saw it, dashed white where the host had it",
         };
     }
 };
@@ -101,6 +108,8 @@ pub const Toggles = struct {
     ropes: bool = false,
     flow_field: bool = false,
     cloth: bool = false,
+    told: bool = false,
+    shots: bool = false,
 
     /// Every layer on.
     pub const all: Toggles = .{
@@ -118,6 +127,8 @@ pub const Toggles = struct {
         .ropes = true,
         .flow_field = true,
         .cloth = true,
+        .told = true,
+        .shots = true,
     };
 
     /// Nothing on — the default everywhere, so a host that never heard of

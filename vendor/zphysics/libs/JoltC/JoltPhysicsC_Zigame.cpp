@@ -1011,6 +1011,9 @@ typedef bool (*JPC_ZG_CharValidateFn)(void *ctx, uint32_t body_id, const float c
 class ZgCharacterListener final : public JPH::CharacterContactListener
 {
 public:
+    // Part of the simulation, so it stands where Jolt's own objects do.
+    JPH_OVERRIDE_NEW_DELETE
+
     ZgCharacterListener(JPC_ZG_CharValidateFn in_cb, void *in_ctx) : mCb(in_cb), mCtx(in_ctx) {}
 
     bool OnContactValidate(const JPH::CharacterVirtual *inCharacter, const JPH::BodyID &inBodyID2, const JPH::SubShapeID &) override
@@ -1047,6 +1050,13 @@ private:
     JPC_ZG_BodyAcceptFn mCb;
     void *mCtx;
 };
+
+template <class Counted>
+static void SetRefCount(const Counted *in_counted, uint32_t in_count)
+{
+    uint8_t *start = reinterpret_cast<uint8_t *>(const_cast<Counted *>(in_counted));
+    reinterpret_cast<std::atomic<uint32_t> *>(start + Counted::sInternalGetRefCountOffset())->store(in_count, std::memory_order_relaxed);
+}
 
 extern "C" {
 
@@ -1424,6 +1434,20 @@ JPC_API uint64_t JPC_ZG_Shape_SizeBytes(const JPC_Shape *in_shape)
 {
     if (in_shape == nullptr) return 0;
     return uint64_t(reinterpret_cast<const JPH::Shape *>(in_shape)->GetStats().mSizeBytes);
+}
+
+/// Tell a shape how many references it has. For one that stands outside the
+/// memory a physics world goes back in: the bodies that hold it come back with
+/// that memory, their counting does not (`src/physics/jolt_hold.zig`).
+JPC_API void JPC_ZG_Shape_SetRefCount(const JPC_Shape *in_shape, uint32_t in_count)
+{
+    SetRefCount(reinterpret_cast<const JPH::Shape *>(in_shape), in_count);
+}
+
+/// The same for the one material every character has a reference to.
+JPC_API void JPC_ZG_DefaultMaterial_SetRefCount(uint32_t in_count)
+{
+    SetRefCount(JPH::PhysicsMaterial::sDefault.GetPtr(), in_count);
 }
 
 } // extern "C"

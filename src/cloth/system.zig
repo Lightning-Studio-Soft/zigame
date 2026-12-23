@@ -151,6 +151,13 @@ pub const Cloths = struct {
     body_entities: std.ArrayList(Entity) = .empty,
     /// Monotonic frame counter for pruning stale cached mesh colliders.
     frame_counter: u64 = 0,
+    /// A rollback match (docs/NETWORKING.md → "Rollback"): every machine moves
+    /// its own garments, for the eye. They are in no digest and no save, and a
+    /// rule that asks where one is gets no answer (`answers`).
+    for_show: bool = false,
+    /// This tick is run again: whatever touches a garment in it already did.
+    again: bool = false,
+    warned_for_show: bool = false,
 
     pub fn init(allocator: Allocator, io: std.Io) Cloths {
         return .{ .allocator = allocator, .io = io };
@@ -184,6 +191,27 @@ pub const Cloths = struct {
         self.dropAllMeshColliders();
         self.clearLayerPairs();
         self.frame_counter = 0;
+    }
+
+    /// The world went back a few ticks and the garments did not: every handle
+    /// names the garment its entity wears now, or goes.
+    pub fn wentBack(self: *Cloths, world: *World) void {
+        self.dropped.clearRetainingCapacity();
+        for (world.entitiesWith(Handle)) |entity| {
+            if (self.instances.get(entity)) |instance| {
+                const handle = world.getComponentMut(entity, Handle) orelse continue;
+                handle.instance = instance;
+            } else self.dropped.append(self.allocator, entity) catch break;
+        }
+        for (self.dropped.items) |entity| world.removeComponent(entity, Handle);
+    }
+
+    /// Whether a rule may be told how a garment is. Says once why not.
+    pub fn answers(self: *Cloths, asked: []const u8) bool {
+        if (!self.for_show) return true;
+        if (!self.warned_for_show) log.warn("{s} has no answer in a rollback match: each machine moves its own cloth, so a rule that reads one would part them", .{asked});
+        self.warned_for_show = true;
+        return false;
     }
 
     /// Look up the live `Instance` for `entity`, if present.
