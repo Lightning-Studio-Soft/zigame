@@ -1,0 +1,14 @@
+{
+  "first_scene": "scenes/one.json",
+  "opening_scene": "scenes/two.json",
+  "default_scene": "scenes/three.json",
+  "name": "Renamed",
+  "engine": "1.0.0",
+  "behaviour": { "as": "1.0.0", "keep_new_variables": true, "a change of a later zigame": 3 },
+  "screen": { "breadth": 640, "height": 480 },
+  "editor": {
+    "cameras": [
+      { "slot": 1, "name": "Top", "position": [0, 20, 0], "yaw": 0, "pitch": -90, "kind": "orthographic", "ortho_size": 12 }
+    ]
+  }
+}

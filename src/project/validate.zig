@@ -5,6 +5,7 @@
 const std = @import("std");
 const project_mod = @import("project.zig");
 const manifest_mod = @import("manifest.zig");
+const behaviour = @import("behaviour.zig");
 const serialization = @import("../scene/serialization.zig");
 const prefab = @import("../scene/prefab.zig");
 const world_mod = @import("../ecs/world.zig");
@@ -22,8 +23,12 @@ const asset_usage = @import("../assets/usage.zig");
 const collision_layers = @import("../physics/layers.zig");
 const save_format = @import("../save/save.zig");
 const action_map = @import("../runtime/action_map.zig");
+const action_context = @import("../runtime/action_context.zig");
+const input_check = @import("input_check.zig");
 const touch_layout = @import("touch_layout.zig");
 const haptics = @import("../runtime/haptics.zig");
+const pad_light = @import("../runtime/pad_light.zig");
+const rumble_patterns = @import("../runtime/rumble_patterns.zig");
 const environment_check = @import("environment_check.zig");
 const render_check = @import("render_check.zig");
 const skin_check = @import("skin_check.zig");
@@ -35,6 +40,7 @@ const fight_check = @import("fight_check.zig");
 const agent_files = @import("agent_files.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const prompts = @import("prompts.zig");
+const button_prompt = @import("../ui/button_prompt.zig");
 const templates = @import("templates.zig");
 
 pub const Project = project_mod.Project;
@@ -65,6 +71,11 @@ const Collector = struct {
     base_variables: ?components.Variables = null,
     /// The start scene's `Levels`, copied: what a `start_level` row names.
     base_levels: ?components.Levels = null,
+    /// `input.contexts`: what an `InputContext` and an `enter_context` row name.
+    contexts: action_context.Contexts = .{},
+    /// `input` itself: what `{action:jump}` in a text names. Null when
+    /// `project.json` does not read.
+    map: ?action_map.ActionMap = null,
 
     /// Whether `rel` is loaded under another scene somewhere.
     pub fn isLevel(self: *const Collector, rel: []const u8) bool {
@@ -80,6 +91,14 @@ const Collector = struct {
         const owned_path: ?[]const u8 = if (path) |text| try self.allocator.dupe(u8, text) else null;
         errdefer if (owned_path) |text| self.allocator.free(text);
         try self.list.append(self.allocator, .{ .severity = severity, .message = message, .path = owned_path, .line = line });
+    }
+
+    /// Whether something was said of the file at `path` that has `words` in it.
+    pub fn says(self: *const Collector, path: []const u8, words: []const u8) bool {
+        for (self.list.items) |item| {
+            if (std.mem.eql(u8, item.path orelse "", path) and std.mem.indexOf(u8, item.message, words) != null) return true;
+        }
+        return false;
     }
 
     fn finish(self: *Collector) error{OutOfMemory}![]Diagnostic {
@@ -116,6 +135,7 @@ pub fn isOk(diagnostics: []const Diagnostic) bool {
 pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}![]Diagnostic {
     var collector = Collector{ .allocator = allocator };
     errdefer collector.abandon();
+    defer if (collector.map) |*map| map.deinit();
 
     collector.layers = readLayers(allocator, project);
     try checkManifest(&collector, project);
@@ -128,6 +148,8 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     try checkRecipes(allocator, &collector, project);
     // Where each asset came from and on what terms (docs/ASSETS.md -> "Credits and licences").
     try @import("../assets/credits.zig").checkProject(allocator, project, &collector);
+    // The words of its sounds (docs/AUDIO.md -> "Subtitles").
+    try @import("subtitle_check.zig").checkProject(allocator, project, &collector);
     // A compressed model put in by hand (docs/ASSETS.md -> "Compressed models").
     try @import("packed_check.zig").checkProject(allocator, project, &collector);
     // The game's own files against `perf.download_budget_mb`.
@@ -137,6 +159,8 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     try checkPrefabs(allocator, &collector, project, registry);
     try checkPrompts(allocator, &collector, project);
     try checkPackages(allocator, &collector, project);
+    try @import("old_ways.zig").checkProject(allocator, &collector, project, registry);
+    try @import("newer_file.zig").checkProject(allocator, &collector, project);
 
     return collector.finish();
 }
@@ -181,7 +205,7 @@ fn checkPrompts(allocator: std.mem.Allocator, collector: *Collector, project: *c
     var found: [8]prompts.Problem = undefined;
     const count = try prompts.diagnose(allocator, bytes, &found);
     for (found[0..count]) |problem| {
-        var line: [192]u8 = undefined;
+        var line: [256]u8 = undefined;
         try collector.add(.warn, prompts.file_name, null, "{s}", .{problem.describe(&line)});
     }
     // The template's three in a game that has become something else: the
@@ -268,12 +292,12 @@ fn checkInputMap(allocator: std.mem.Allocator, collector: *Collector, project: *
     const path = manifest_mod.file_name;
     const bytes = project.readFile(allocator, path, 1 << 20) catch return;
     defer allocator.free(bytes);
-    var map = action_map.fromManifestJson(allocator, bytes) catch |err| switch (err) {
+    collector.map = action_map.fromManifestJson(allocator, bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // A manifest that is not JSON is `checkManifest`'s to report.
         error.Malformed => return,
     };
-    defer map.deinit();
+    const map = &collector.map.?;
 
     // The rumble switch is a flag; anything else leaves it on and is said.
     if (map.haptics_invalid) {
@@ -291,7 +315,13 @@ fn checkInputMap(allocator: std.mem.Allocator, collector: *Collector, project: *
     } else if (map.join_minimum > map.local_players) {
         try collector.add(.warn, path, null, "input.join_minimum is {d} but only {d} play at this machine (input.local_players): the join screen waits for all of them", .{ map.join_minimum, map.local_players });
     }
-    try checkJoinInput(collector, path, &map);
+    try checkJoinInput(collector, path, map);
+    if (map.pads.drop_in and map.local_players < 2 and !map.local_players_invalid) {
+        try collector.add(.warn, path, null, "input.drop_in lets people join as the game runs, but it is a game for one (input.local_players): nobody can, unless a script makes it more with zigame.input.local_players(n)", .{});
+    }
+    collector.contexts = map.contexts;
+    try input_check.actions(collector, path, map);
+    try input_check.unreached(allocator, collector, path, project, &map.contexts);
     for (map.slice()) |*action| {
         const name = action.getName();
         if (name.len == 0) {
@@ -310,19 +340,19 @@ fn checkInputMap(allocator: std.mem.Allocator, collector: *Collector, project: *
         if (!std.math.isFinite(action.scale) or action.scale == 0) {
             try collector.add(.err, path, null, "input \"{s}\": scale must be a number other than 0 (got {d})", .{ name, action.scale });
         }
-        if (action.binding_count == 0) {
+        if (action.binding_count == 0 and action.trigger != .combo) {
             try collector.add(.warn, path, null, "input \"{s}\" has nothing bound to it, so nothing can ever press it", .{name});
         }
         for (action.slice()) |binding| {
             switch (binding.source) {
-                .axis => if (!action_map.isKnownAxis(binding.getName())) {
-                    try collector.add(.err, path, null, "input \"{s}\": there is no axis called \"{s}\" (leftx, lefty, rightx, righty, lefttrigger, righttrigger, mousedx, mousedy)", .{ name, binding.getName() });
+                .axis => if (!action_map.isKnownAxis(binding.main())) {
+                    try collector.add(.err, path, null, "input \"{s}\": there is no axis called \"{s}\" (leftx, lefty, rightx, righty, lefttrigger, righttrigger, mousedx, mousedy, gyrox, gyroy)", .{ name, binding.main() });
                 },
-                .button => if (!action_map.isKnownButton(binding.getName())) {
-                    try collector.add(.err, path, null, "input \"{s}\": there is no gamepad button called \"{s}\" (south, east, west, north, back, guide, start, leftstick, rightstick, leftshoulder, rightshoulder, dpup, dpdown, dpleft, dpright)", .{ name, binding.getName() });
+                .button => if (!action_map.isKnownButton(binding.main())) {
+                    try collector.add(.err, path, null, "input \"{s}\": there is no gamepad button called \"{s}\" ({s})", .{ name, binding.main(), action_map.gamepad_button_list });
                 },
-                .mouse => if (!action_map.isKnownMouse(binding.getName())) {
-                    try collector.add(.err, path, null, "input \"{s}\": there is no mouse button called \"{s}\" (left, right, middle)", .{ name, binding.getName() });
+                .mouse => if (!action_map.isKnownMouse(binding.main())) {
+                    try collector.add(.err, path, null, "input \"{s}\": there is no mouse button called \"{s}\" (left, right, middle)", .{ name, binding.main() });
                 },
                 .key => if (binding.name_len == 0) {
                     try collector.add(.err, path, null, "input \"{s}\" is bound to an empty key name", .{name});
@@ -344,14 +374,27 @@ fn checkInputMap(allocator: std.mem.Allocator, collector: *Collector, project: *
     }
 }
 
+/// Whether `text`, a project.json that was read, says `key` itself.
+fn hasKey(arena: std.mem.Allocator, text: []const u8, key: []const u8) error{OutOfMemory}!bool {
+    const said = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{ .duplicate_field_behavior = .use_last }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => true,
+    };
+    return said != .object or said.object.contains(key);
+}
+
 fn checkManifest(collector: *Collector, project: *const Project) error{OutOfMemory}!void {
     const manifest = project.manifest();
     const path = manifest_mod.file_name;
+    var arena: std.heap.ArenaAllocator = .init(collector.allocator);
+    defer arena.deinit();
     if (manifest.name.len == 0) try collector.add(.err, path, null, "\"name\" is empty", .{});
     if (manifest.engine.len == 0) {
         try collector.add(.err, path, null, "\"engine\" is empty (expected \"{s}\")", .{manifest_mod.engine_version});
     } else if (!std.mem.eql(u8, manifest.engine, manifest_mod.engine_version)) {
         try collector.add(.warn, path, null, "project targets engine {s}; this engine is {s}", .{ manifest.engine, manifest_mod.engine_version });
+    } else if (!try hasKey(arena.allocator(), project.manifest_text, "engine")) {
+        try collector.add(.warn, path, null, "\"engine\" is missing, so the project counts as made with this zigame, {s}. If an older one made it, write that version, such as \"engine\": \"1.0.0\", and it goes on as it did there", .{manifest_mod.engine_version});
     }
     if (!std.mem.endsWith(u8, manifest.default_scene, ".json")) {
         try collector.add(.err, path, null, "\"default_scene\" must be a .json file (got \"{s}\")", .{manifest.default_scene});
@@ -366,6 +409,10 @@ fn checkManifest(collector: *Collector, project: *const Project) error{OutOfMemo
     // (docs/RENDERING.md -> "Art styles").
     if (@import("art_styles.zig").manifestProblem(collector.allocator, project.manifest_text)) |problem| {
         try collector.add(.warn, path, null, "{s}", .{problem});
+    }
+    // What of its `behaviour` counts for nothing: the project opens without it.
+    for (try behaviour.Said.in(manifest).problems(arena.allocator())) |problem| {
+        try collector.add(.warn, path, std.math.lossyCast(u32, manifest_mod.keyPlace(project.manifest_text, behaviour.key).line), "{s}", .{problem});
     }
     if (manifest.icon) |icon_path| {
         if (icon_path.len > 0) {
@@ -845,6 +892,9 @@ fn checkBehaviours(collector: *Collector, project: *const Project, registry: *co
         if (world.getComponent(entity, components.CharacterBody)) |character| {
             try checkLayerName(collector, rel, label, "CharacterBody", character.getLayer());
         }
+        if (world.getComponent(entity, components.InputContext)) |found| {
+            try input_check.component(collector, rel, label, &collector.contexts, found);
+        }
         // `Spinner` still works, but `Mover` in `rotate` mode is where it lives
         // now (docs/PROJECT_FORMAT.md). One warning per entity, naming the swap.
         if (world.getComponent(entity, components.Spinner) != null and
@@ -856,6 +906,10 @@ fn checkBehaviours(collector: *Collector, project: *const Project, registry: *co
             var binding = BindingCheck{ .collector = collector, .rel = rel, .label = label, .variables = variables };
             components.variables_mod.forEachBinding(text.getTemplate(), &binding, BindingCheck.visit);
             if (binding.failure) |err| return err;
+            if (collector.map) |*map| if (button_prompt.unanswered(map, text.getTemplate())) |wrong| {
+                var hint: [96]u8 = undefined;
+                try collector.add(.err, rel, null, "{s}: the label shows {{action:{s}}}, and project.json's input has no action called \"{s}\"{s}", .{ label, wrong.name, wrong.name, wrong.hint(&hint) });
+            };
         }
         for (registry.allMetas()) |*meta| {
             const table = meta.rowTable(components.reactions.table_name) orelse continue;
@@ -957,6 +1011,8 @@ const BindingCheck = struct {
         if (self.variables) |table| {
             if (table.get(name) != null) return;
         }
+        // An action's button is judged with the line it is in.
+        if (button_prompt.isPrompt(name)) return;
         self.collector.add(.err, self.rel, null, "{s}: the label shows {{{s}}}, but this scene has no variable called \"{s}\" (add it to a Variables component)", .{ self.label, name, name }) catch |err| {
             self.failure = err;
         };
@@ -983,6 +1039,8 @@ fn checkReactionRow(
         .world = world,
         .variables = variables,
         .levels = level_list,
+        .contexts = &collector.contexts,
+        .rumbles = if (collector.map) |*map| &map.pads.rumbles else null,
     }, row, &found);
     for (found[0..count]) |problem| {
         var buffer: [max_problem_bytes]u8 = undefined;
@@ -1057,11 +1115,19 @@ pub const RowProblem = struct {
         bad_slot,
         /// An entity name nothing in this scene is called.
         unknown_entity,
-        /// A `rumble` value that is not up to three numbers in range; `reason`
+        /// A `rumble` value that is no pattern and no numbers in range; `reason`
         /// says which rule (`runtime/haptics.zig`).
         bad_rumble,
+        /// A `pad_light` value that is no colour and time.
+        bad_light,
         /// A `start_level` target the game's `Levels` list has no level for.
         unknown_level,
+        /// `enter_context` or `leave_context` with no context.
+        no_context,
+        /// A context `input.contexts` has not.
+        unknown_context,
+        /// A player that is not 1 to 16.
+        bad_player,
     };
 
     pub fn write(self: RowProblem, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -1080,7 +1146,11 @@ pub const RowProblem = struct {
             .bad_slot => try writer.print("names the save slot \"{s}\", which is not a slot name (letters, digits, . - and _)", .{self.subject}),
             .unknown_entity => try writer.print("names \"{s}\", and nothing in this scene is called that", .{self.subject}),
             .bad_rumble => try writer.print("rumbles with \"{s}\": {s}", .{ self.subject, self.reason }),
+            .bad_light => try writer.print("lights the controller with \"{s}\": {s}", .{ self.subject, pad_light.what_it_is }),
             .unknown_level => try writer.print("starts \"{s}\", which the game's Levels list has no level for (a name, a number from 1, next, current, or empty to continue)", .{self.subject}),
+            .no_context => try writer.print("({s}) names no context", .{@tagName(self.action)}),
+            .unknown_context => try writer.print("({s}) names \"{s}\", which input.contexts in project.json does not have", .{ @tagName(self.action), self.subject }),
+            .bad_player => try writer.print("({s}) is for player \"{s}\", and a player is 1 to {d}", .{ @tagName(self.action), self.subject, components.input_context_mod.max_players }),
         }
     }
 };
@@ -1095,7 +1165,15 @@ pub const RowContext = struct {
     /// The game's level list (the start scene's), for a `start_level` row's
     /// target; null judges no level name.
     levels: ?*const components.Levels = null,
+    /// The input map's contexts, for an `enter_context` row's target; null
+    /// judges no context's name.
+    contexts: ?*const action_context.Contexts = null,
+    /// The project's rumble patterns, for a `rumble` row's value; null judges
+    /// no pattern's name.
+    rumbles: ?*const rumble_patterns.Table = null,
 };
+
+const no_pattern = "no pattern has this name: " ++ rumble_patterns.ready_names ++ ", or one of input.rumbles";
 
 /// Judge one row. Returns how many of `out` were filled, most important first;
 /// zero means the row is fine.
@@ -1222,19 +1300,26 @@ pub fn diagnoseReactionRow(
         // that can be wrong here beyond an empty name, which `hide_screen` and
         // `toggle_screen` read as "the screen this row is on" (docs/UI.md).
         .show_screen, .hide_screen, .toggle_screen, .quit_game => {},
-        // A rumble's value is `low, high, seconds`, judged by the rule the op
-        // and `zigame.input.rumble` use; a row that breaks it would be skipped
-        // at run time with only a log line to say why.
+        // A rumble's value is a pattern or `low, high, seconds`, judged by the
+        // rule the op and `zigame.input.rumble` use; a row that breaks it would
+        // be skipped at run time with only a log line to say why.
         .rumble => {
             const value = row.getValue();
             const parsed = haptics.parseText(value) catch {
-                out[count] = .{ .severity = .err, .kind = .bad_rumble, .action = row.do, .subject = value, .reason = "the value is up to three numbers: low, high, seconds" };
+                out[count] = .{ .severity = .err, .kind = .bad_rumble, .action = row.do, .subject = value, .reason = haptics.not_a_value };
                 return count + 1;
             };
             if (parsed.problem()) |problem| {
                 out[count] = .{ .severity = .err, .kind = .bad_rumble, .action = row.do, .subject = value, .reason = problem.describe() };
                 count += 1;
-            }
+            } else if (parsed.pattern.len != 0) if (ctx.rumbles) |rumbles| if (rumbles.find(parsed.pattern.slice()) == null) {
+                out[count] = .{ .severity = .err, .kind = .bad_rumble, .action = row.do, .subject = value, .reason = no_pattern };
+                count += 1;
+            };
+        },
+        .pad_light => if (pad_light.parseAsk(row.getValue()) == null) {
+            out[count] = .{ .severity = .err, .kind = .bad_light, .action = row.do, .subject = row.getValue() };
+            count += 1;
         },
         // A level is named in the start scene's `Levels` list; the words
         // (`next`, `current`, empty) depend on what is playing and are always
@@ -1248,6 +1333,23 @@ pub fn diagnoseReactionRow(
             }
         },
         .complete_level, .leave_level, .host_game, .join_game, .leave_game => {},
+        .enter_context, .leave_context => {
+            if (target.len == 0) {
+                out[count] = .{ .severity = .err, .kind = .no_context, .action = row.do };
+                count += 1;
+            } else if (ctx.contexts) |contexts| {
+                if (contexts.find(target) == null) {
+                    out[count] = .{ .severity = .err, .kind = .unknown_context, .action = row.do, .subject = target };
+                    count += 1;
+                }
+            }
+            const value = std.mem.trim(u8, row.getValue(), " ");
+            const player = std.fmt.parseFloat(f32, if (value.len == 0) "1" else value) catch 0;
+            if (!(player >= 1 and player <= components.input_context_mod.max_players)) {
+                out[count] = .{ .severity = .err, .kind = .bad_player, .action = row.do, .subject = value };
+                count += 1;
+            }
+        },
         .save_game, .load_game => {
             // An empty slot is `quick`, which is a real answer; a slot that is
             // a path is not, and would be refused at run time with nothing on

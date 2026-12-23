@@ -46,7 +46,8 @@ pub const Harness = struct {
     target: ColorTarget,
     width: u32,
     height: u32,
-    /// Set between `open` and `close`; the pass the frame renders into.
+    /// Set between `open` and `close`; the pass a drawn frame renders into, null
+    /// in a measured one.
     encoder: wgpu.WGPUCommandEncoder = null,
     pass: wgpu.WGPURenderPassEncoder = null,
     /// False when the device belongs to somebody else (`initOn`): a shared
@@ -94,12 +95,31 @@ pub const Harness = struct {
     /// leaves motion on for the next; a test of a transition sets this, and
     /// `fixed_clock` so frame N is always the same point of it.
     motion: bool = false,
-    /// **Drawn (true, the default) or only measured.** A test that asks where
-    /// things are and never reads a pixel sets it false: a frame is laid out and
-    /// answers its input as ever, and its drawing is let go before the queue takes
-    /// it. A scroll test of a thousand frames spends most of its time on the
-    /// drawing, and where the GPU is the CPU it spends everybody's.
-    drawn: bool = true,
+    /// **Only measured (false, the default) or drawn.** A measured frame is the
+    /// editor's own layout pass (`openSettle`): it is laid out, answers its input
+    /// and uploads its glyphs and textures, and every draw call does nothing. Most
+    /// tests ask where things are, and where the GPU is the CPU the drawing costs
+    /// ten times all the rest. A test that looks at pixels, or at what drawing
+    /// leaves behind (a blur, GPU objects, a GPU error), sets this true before the
+    /// frames it needs, or takes its picture with `drawPicture`. After measured
+    /// frames the second drawn one is whole, not the first: a blur is captured in
+    /// one frame and shown from the next (`glass_capture.zig`). `readback` fails
+    /// on any other.
+    drawn: bool = false,
+    /// This test asks for pixels it must not get: `readback` refuses in silence.
+    /// What is printed shows up under the next test that fails, and would send
+    /// its reader to the wrong one.
+    refusal_expected: bool = false,
+    /// What the last frame closed left in the target (`readback`).
+    picture: enum {
+        /// No frame yet.
+        nothing,
+        /// The frame was only measured.
+        measured,
+        /// Drawn, right after a measured one: a blur may be missing.
+        first,
+        whole,
+    } = .nothing,
     /// The queue's indices of the last two frames this harness submitted, the
     /// older first: `close` waits for the older (pacing, as a present does).
     in_flight: [2]?wgpu.WGPUSubmissionIndex = .{ null, null },
@@ -192,6 +212,15 @@ pub const Harness = struct {
             .nextInChain = null,
             .label = .{ .data = "pane-test", .length = 9 },
         }) orelse return error.FrameFailed;
+        if (self.drawn) self.beginPass() else {
+            self.overlay.renderer.current_pass = null;
+            self.overlay.renderer.command_encoder = null;
+        }
+        try self.beginWindow();
+    }
+
+    /// The pass a drawn frame renders into: the target, cleared.
+    fn beginPass(self: *Harness) void {
         const attachment = wgpu.WGPURenderPassColorAttachment{
             .view = self.target.view,
             .depthSlice = wgpu.WGPU_DEPTH_SLICE_UNDEFINED,
@@ -220,7 +249,6 @@ pub const Harness = struct {
         });
         self.overlay.renderer.setRenderPass(self.pass);
         self.overlay.renderer.setCommandEncoder(self.encoder, self.target.view);
-        try self.beginWindow();
     }
 
     /// `dvui.Window.begin`, and the window told what the target is.
@@ -305,6 +333,21 @@ pub const Harness = struct {
         _ = self.overlay.win.end(.{ .manage_backend = false }) catch return error.FrameFailed;
     }
 
+    /// **The last frame's pixels**, tightly packed RGBA8, rows top to bottom.
+    /// The caller frees them. The one way a test reads this harness's target
+    /// (`pane_test_harness_scan_tests.zig` looks for any other): a frame that
+    /// was not drawn left an older picture there, or none, so asking for it
+    /// fails, and so does asking for the first one drawn after it (`drawn`).
+    pub fn readback(self: *const Harness, allocator: std.mem.Allocator) (headless.ReadbackError || error{FrameNotDrawn})![]u8 {
+        const refusal = switch (self.picture) {
+            .whole => return headless.readback(allocator, self.device.instance, self.device.device, self.device.queue, &self.target),
+            .nothing, .measured => "the last frame was not drawn; this test looks at pixels: set harness.drawn = true",
+            .first => "only the last frame was drawn, and a blur shows from the second on; this test looks at pixels: set harness.drawn = true a frame earlier",
+        };
+        if (!self.refusal_expected) std.debug.print("{s}\n", .{refusal});
+        return error.FrameNotDrawn;
+    }
+
     /// The timestamp this frame is drawn at: the platform's clock, or the
     /// synthetic one (`fixed_clock`).
     fn frameTime(self: *Harness) i128 {
@@ -316,23 +359,17 @@ pub const Harness = struct {
     /// Finish the frame: dvui renders, the pass ends, the queue takes it.
     pub fn close(self: *Harness) Error!void {
         _ = self.overlay.win.end(.{ .manage_backend = false }) catch return error.FrameFailed;
-        if (self.overlay.renderer.current_pass) |active| {
+        self.picture = if (self.pass == null) .measured else if (self.picture == .measured) .first else .whole;
+        // Drawing into a texture may have put another pass in this one's place.
+        if (self.pass != null) {
+            const active = self.overlay.renderer.current_pass orelse self.pass;
             wgpu.wgpuRenderPassEncoderEnd(active);
             wgpu.wgpuRenderPassEncoderRelease(active);
-            self.overlay.renderer.current_pass = null;
-        } else {
-            wgpu.wgpuRenderPassEncoderEnd(self.pass);
-            wgpu.wgpuRenderPassEncoderRelease(self.pass);
         }
+        self.overlay.renderer.current_pass = null;
         self.overlay.renderer.command_encoder = null;
-        if (!self.drawn) {
-            // An empty one in its place: what the frame uploaded still goes with it.
-            wgpu.wgpuCommandEncoderRelease(self.encoder);
-            self.encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device.device, &wgpu.WGPUCommandEncoderDescriptor{
-                .nextInChain = null,
-                .label = .{ .data = "pane-test", .length = 9 },
-            }) orelse return error.FrameFailed;
-        }
+        // A measured frame's encoder is empty, and submitted all the same: what
+        // the frame uploaded goes with it.
         const submitted = submit.submitEncoderForIndex(self.device.queue, self.encoder, "pane-test");
         self.pass = null;
         self.encoder = null;
@@ -370,6 +407,14 @@ pub const Harness = struct {
         try self.open();
         body.draw();
         try self.close();
+    }
+
+    /// **Draw from here on, so the next frame is whole** (`drawn`): one more
+    /// frame of `body` if the last was only measured. For what draws the frame it
+    /// looks at itself; it puts `drawn` back after.
+    pub fn drawPicture(self: *Harness, body: anytype) Error!void {
+        self.drawn = true;
+        if (self.picture == .measured) try self.frame(body);
     }
 
     /// Draw `frames` frames so dvui's two-pass layout settles (a widget's rect
@@ -769,6 +814,7 @@ pub fn openShared(allocator: std.mem.Allocator, width: u32, height: u32) !Harnes
 
 test {
     _ = @import("pane_test_harness_tests.zig");
+    _ = @import("pane_test_harness_scan_tests.zig");
     // The UI dump and the layout lint are driven through this harness, and a
     // plain `@import` never pulls in a file's test block â name them here or
     // `ui_lint_tests.zig`, `ui_dump_tests.zig`, the ratchet and the fixture

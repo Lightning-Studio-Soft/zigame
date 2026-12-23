@@ -85,7 +85,18 @@ function pinnedHash(zonFile, name) {
   return match[1];
 }
 
-/** Every `wgpu.wgpuX` the engine and dvui's wgpu render backend call (the brief's grep). */
+/**
+ * What only a native build calls, behind `builtin.cpu.arch != .wasm32`: the GPU's clock and counters
+ * (`gpu/passes.zig`) and a submission with an index (`gpu/submit.zig`). A program that did call one
+ * in a browser fails the check of its own imports.
+ */
+const nativeOnly = new Set([
+  "wgpuRenderPassEncoderBeginPipelineStatisticsQuery", "wgpuRenderPassEncoderEndPipelineStatisticsQuery",
+  "wgpuCommandEncoderWriteTimestamp", "wgpuQueueGetTimestampPeriod", "wgpuDeviceCreateQuerySet", "wgpuQuerySetRelease",
+  "wgpuCommandEncoderResolveQuerySet", "wgpuQueueSubmitForIndex",
+]);
+
+/** Every `wgpu.wgpuX` the engine and dvui's wgpu render backend call in a browser (the brief's grep). */
 function engineCalls() {
   const files = [];
   const walk = (dir) => {
@@ -102,7 +113,7 @@ function engineCalls() {
   files.push(path.join(pkg, dvui, "src", "backends", "render", "wgpu.zig"));
   const names = new Set();
   for (const file of files) for (const match of fs.readFileSync(file, "utf8").matchAll(/\bwgpu\.(wgpu[A-Z][A-Za-z]+)/g)) names.add(match[1]);
-  return names;
+  return names.difference(nativeOnly);
 }
 
 async function importChecks() {
@@ -178,6 +189,33 @@ function prepareProject() {
   fs.writeFileSync(scenePath, text);
   fs.writeFileSync(path.join(outDir, "scene.json"), text);
   return { project, entities: scene.entities.length };
+}
+
+/**
+ * A wall across the view, 2,400 boxes on the ground behind it and a row of them before it: most of
+ * the scene is hidden, and nothing says so but the wall itself. Written beside the other scene.
+ */
+function prepareWall() {
+  const entities = [];
+  const place = (name, components) => entities.push({ id: entities.length, name, parent: null, components });
+  const still = (position, scale) => ({ position, rotation: [0, 0, 0, 1], scale });
+  place("Camera", { Transform: still([0, 3, 13], [1, 1, 1]), Camera: { mode: "perspective", fov: 60, near: 0.1, far: 200, active: true } });
+  place("Sun", { Transform: { position: [0, 10, 0], rotation: [-0.4, 0.3, 0.1, 0.86] }, Light: { kind: "directional", color: [1, 0.95, 0.85, 1], intensity: 2, cast_shadows: true } });
+  place("Ground", { Transform: still([0, 0, -20], [120, 1, 120]), MeshRenderer: { mesh: "plane", material: "#7d8a6a" } });
+  place("Wall", { Transform: still([0, 4, 0], [15, 8, 0.6]), MeshRenderer: { mesh: "cube", material: "#b0674a" } });
+  const colours = ["#d9b44a", "#4a7fd9", "#c95f8a", "#58b07a"];
+  for (let row = 0; row < 40; row++) for (let column = 0; column < 60; column++) {
+    const height = 0.5 + ((row * 7 + column * 13) % 10) * 0.12;
+    place(`Box ${row} ${column}`, {
+      Transform: still([(column - 29.5) * 1.2, height / 2, -3 - row * 1.2], [0.7, height, 0.7]),
+      MeshRenderer: { mesh: "cube", material: colours[(row + column) % colours.length] },
+    });
+  }
+  for (let column = 0; column < 9; column++) {
+    place(`Ball ${column}`, { Transform: still([(column - 4) * 1.6, 0.5, 4], [1, 1, 1]), MeshRenderer: { mesh: "sphere", material: colours[column % colours.length] } });
+  }
+  fs.writeFileSync(path.join(outDir, "wall.json"), JSON.stringify({ zigame_scene: 1, entities }));
+  return entities.length;
 }
 
 function nativeReference(project) {
@@ -353,10 +391,11 @@ async function main() {
   build();
   await importChecks();
   const { project, entities } = prepareProject();
+  const wallEntities = prepareWall();
   const native = nativeReference(project);
   const constants = { WGPUBackendType_WebGPU: all.WGPUBackendType_WebGPU, WGPUErrorType_Validation: all.WGPUErrorType_Validation };
   const formats = { rgba8unorm: all.WGPUTextureFormat_RGBA8Unorm, bgra8unorm: all.WGPUTextureFormat_BGRA8Unorm };
-  const page = await browser({ ...size, entities, constants, formats });
+  const page = await browser({ ...size, entities, wallEntities, constants, formats });
   fs.writeFileSync(path.join(outDir, "page-result.json"), JSON.stringify({ ...page, images: Object.keys(page.images) }, null, 2));
   for (const item of page.checks) check(`browser ${item.name}`, item.ok, item.detail);
   for (const [name, entry] of Object.entries(page.images)) {

@@ -46,6 +46,10 @@ the settings and the first commits, the template keeps every file in memory, and
 gets the same bytes in its own scratch folder with no `git` started. `project/test_project.zig`'s
 `createWithGit` does that for a project `Project.create` makes with git. A test that holds a path
 to a number of `git` processes counts them with `git_process.spawnCount()`.
+A test that starts a program in the place of one that isn't zigame's own, such as an older zigame,
+starts the stand-in, `tests/stand_in/main.zig` (`util/stand_in_testing.zig` says where it is). It is
+built with the tests and does what its first argument says, the same on every system. A shell script
+there would leave the test out on Windows.
 Never set an environment variable on the build's test Run step instead: that freezes the
 WHOLE environment at configure time, and a cached configuration then runs the suite with
 another shell's `LD_LIBRARY_PATH` — the GPU tier skipped ~800 tests that way ("no headless
@@ -159,13 +163,16 @@ are allowed) is a perfectly good regression test.
 
 | Field | Meaning |
 | --- | --- |
-| `zigame_replay` | format version; a newer one is refused |
+| `zigame_replay` | the format's number: an older one is read, a newer one is refused in words (docs/PROJECT_FORMAT.md → "Every file's number"). 2 has `actions`; a recording without them is still written as 1 |
+| `engine` | the zigame that recorded it, which also plays it when it can ("Who plays a recording" below) |
+| `actions` | `true` in a recording of a person's play: it has the game's actions beside the keys behind them (`action_state` and `action_axis` rows), and those are what the replay runs on. What is bound to what today has no say in it, so changing the map, or a player changing their own controls, leaves every recording as good as it was |
 | `project_hash` | hash of `project.json` + the scene when it was recorded. A mismatch is a **warning**, never a refusal — a replay of an older build is still the best evidence there is |
 | `seed` | the project seed the run used |
 | `step` | the fixed simulation step, in seconds |
 | `viewport` | physical `[width,height]` in the header and on resize rows; omitted in older files means 1280×720 |
 | `screens` | header list of screens shown before frame 0, in stack order; omitted means none |
-| `kind` | `key`, `action`, `mouse_move`, `mouse_button`, `gamepad_axis`, `gamepad_button`; and `controller`, one that came, changed hands or left (`value` its number, `name`, `player`, `phase` `hold` or `release`; `value` 0 named `Keyboard` is the seat the keyboard took, named by a prefix such as `p2_` the seat that hand of a split keyboard took), so a replay needs none attached; and `join`, the join screen (`phase` `hold` up, with `value` its minimum, `release` down; `name` `people` says people held the controllers in that run, so a game that becomes two players goes to it on the same step; a play test's `press` is device `value` pressing `name`) |
+| `player_settings` | what the players had changed for themselves when it began (docs/CONTROLS.md): a script may read an option. The replay plays with these, whatever the settings of whoever runs it; omitted means nothing |
+| `kind` | `key`, `action`, `mouse_move`, `mouse_button`, `gamepad_axis`, `gamepad_button`; `action_state`, an action itself down (`hold`) or up (`release`) whatever its keys do, and `action_axis`, an axis action's `value`; and `controller`, one that came, changed hands or left (`value` its number, `name`, `player`, `phase` `hold` or `release`; `value` 0 named `Keyboard` is the seat the keyboard took, named by a prefix such as `p2_` the seat that hand of a split keyboard took), so a replay needs none attached; and `join`, the join screen (`phase` `hold` up, with `value` its minimum, `release` down; `name` `people` says people held the controllers in that run, so a game that becomes two players goes to it on the same step; a play test's `press` is device `value` pressing `name`) |
 | `value` | an axis value: usually −1 … 1 for a controller, physical pixels for `MouseX`/`MouseY` |
 | `phase` | `press` (down for `frames` frames), `hold` (until released), `release` |
 | `player` | which player slot the input is for, 1 … 16 (docs/NETWORKING.md → "Players"); written only when it is not 1, so a one-player recording is the file it always was, and a file from before players existed reads as player 1. A slot the engine does not have is `Malformed` |
@@ -196,6 +203,14 @@ number `--replay` alone prints for the same file (`standalone_tests.zig` holds t
 It is what a person sees of a bug report, and how a change to frame pacing is measured on a
 real playthrough with nobody at the keyboard (its pacing line, "The pacing line" below).
 
+**Every way to play a recording shows the same game**: `--replay`, `--watch`, `zigame capture
+--replay`, the videos and the editor's **Watch** all begin it with `player_ops.playAsRecorded`,
+which takes the number of players, the actions and the player settings from the header. The
+controllers are the ones the rows name: what is plugged in where it is watched has no say in
+it, and the editor's Watch gives them back at Stop as they were. In a window the colours, the
+shaking, the flashing, the subtitles, the voice and the rumble are as whoever watches set them
+(`player_ops.onlooker`): nothing in the game's world goes by them.
+
 **Paths are project-relative.** `--record out.replay` and `--replay in.replay` resolve
 against the **project directory**, not the shell's working directory, exactly like a scene
 path — so `zigame run some/project --replay bug.replay` reads
@@ -211,6 +226,37 @@ screenshot or a pixel assertion needs one. Every
 it), say which frame the bug happens on, and paste the two lines `--digest` printed around
 it. That is enough for anyone to reproduce it in one command.
 
+### Who plays a recording
+
+A recording is input and the digests it led to, and another version of zigame may lead somewhere
+else with the same input. So the version its header names plays it (`src/ops/replay_engine.zig`):
+
+| The recording is from | Who plays it, and what is said |
+| --- | --- |
+| this version, or it names none | this one, without a word |
+| another version that is on this computer | that one, in a copy of the project that is deleted after: `recorded on zigame 1.0.0, which played it, in a copy of the project` |
+| another version that is not here | this one: `recorded on zigame 1.0.0 and played on 1.1.0, where it can come out differently: …`, with the command that gets the other (`zigame engine fetch 1.0.0`). When every digest matched, it says that instead |
+| a newer version whose recordings this one can't read | that version when it is here; else it is refused, with the version's name |
+
+- The line is a `note:` of `zigame run --replay`, and `note` in the tool's answer, with
+  `recorded_on` and `played_on`. `zigame replay <dir> ls` names the version of each that is not
+  this one's.
+- `--this-engine` (the tool's `this_engine`) plays it on this version.
+- A development build plays every recording itself, and so does a project with native code, whose
+  library was built for this version: a replay starts no build.
+- A project with a link to a folder in it plays its recordings here too: a copy would be without that
+  folder, and the game would come out differently for it. The answer names the link. A link to a file is
+  copied as that file.
+- In the editor another version plays a recording off the frame (`ops/replay_background.zig`), for
+  you and for the agent: the window and a game that plays go on. The button at the end of the
+  recording's card stops it until it is done, a typed `/replay` shows that card too, and one plays at
+  a time. A recording of this version's own still holds the window while it plays.
+- The other version's program ends with zigame, also when that crashes or is killed
+  (`util/tied_child.zig`).
+- `--watch` shows it in that version's own window, on a copy too.
+- A copy that stays because the program was stopped (Ctrl+C) is deleted by a later recording, once it is
+  a day old.
+
 ### The `replay` op runs in a SECOND session
 
 `zigame run --replay`, the `replay` MCP tool and the editor's Replay button are all one
@@ -218,7 +264,9 @@ it. That is enough for anyone to reproduce it in one command.
 world you are looking at is not touched by it: not one component, not the play state, not
 the frame counter, not even the accumulating frame timings. That is deliberate and it is
 the whole reason an agent can be told *reproduce before you fix* — finding out what the bug
-does must not cost you the state you were in, mid-play, with something half-tuned.
+does must not cost you the state you were in, mid-play, with something half-tuned. Nor a saved
+game: the replay finds the project's `saves/`, and what the game saves meanwhile goes to a copy
+of it that is deleted after, so the same recording plays the same twice.
 
 The answer is a handful of numbers rather than a stream: how many frames ran, the final
 digest, and — the useful one — the **first** frame whose digest disagreed with the
@@ -229,8 +277,9 @@ hundred numbers are for a `diff`, not for a reader.
 Two things it reports and does not refuse over: a recording made against different
 `project.json`/scene bytes (a warning — a replay of an older build is still the best
 evidence there is), and rows the injector no longer understands (counted, and each one
-named in the log). The event trace goes wherever this host's trace goes, so
-`zigame run --replay` still fills `.zigame/events.jsonl` with what the *replay* did.
+named in the log). The event trace goes wherever this host's trace goes, whichever version
+played the recording, so `zigame run --replay` still fills `.zigame/events.jsonl` with what the
+*replay* did.
 
 ### What is on disk
 
@@ -299,13 +348,13 @@ every standard library: a test file could write any file or run any command the 
 | `t.gamepad(axis, value)` | hold a named analogue axis at a value |
 | `t.player(n)` | the same `press`, `hold`, `release`, `key`, `mouse` and `gamepad`, bound to player slot `n` (1 … 16): `t.player(2).press("right", 0.5)` drives the second player (docs/NETWORKING.md → "Players") |
 | `t.plug_in(name)` / `t.unplug(number)` | a controller is plugged in, or pulled out: the game seats it as it would a real one, numbered from 1 in the order they came (docs/PROJECT_FORMAT.md → "Gamepads"). What is held on it is `t.player(n)`'s |
-| `t.join_screen([minimum])` / `t.join_press(device[, button])` | a play test is dealt its seats; these put the join screen up (every seat empty; `minimum` seats before Start plays, else the project's) and press on it as a person would: `device` 0 is the keyboard, else a controller's number; left out, `button` takes the next free seat (A, Space; on a keyboard split into hands, the next hand's join key), `start` or `Return` plays, `east` or `Escape` gives the seat back, or with nobody seated leaves (`join_cancelled`); `t.join_press(0, "J")` is the hand that owns J (docs/PROJECT_FORMAT.md → "The join screen"). `t.screen("join")` says whether it is up; in a game for one, `t.join_screen` fails saying so |
+| `t.join_screen([minimum])` / `t.join_press(device[, button])` | a play test is dealt its seats; these put the join screen up (every seat empty; `minimum` seats before Start plays, else the project's) and press on it as a person would: `device` 0 is the keyboard, else a controller's number; left out, `button` takes the next free seat (A, Space; on a keyboard split into hands, the next hand's join key), `start` or `Return` plays, `east` or `Escape` gives the seat back, or with nobody seated leaves (`join_cancelled`); `t.join_press(0, "J")` is the hand that owns J (docs/PROJECT_FORMAT.md → "The join screen"). `t.screen("join")` says whether it is up; in a game for one, `t.join_screen` fails saying so. With no screen up, in a game people join as it runs (`"drop_in": true`), `t.join_press(device)` is that device's press: the first one is player 1's, each other takes a place |
 | `t.step(frames)` / `t.wait(seconds)` | advance the simulation: steps of 1/60 s, never scaled by slow motion. Behind a screen that pauses the world the world stays frozen, the scripts that `runs_while_paused` run and every listener hears its events (docs/SCRIPTING.md → "While the world is paused") |
 | `t.entity(name)` | `{ id, name, x, y, z }`, or nil |
 | `t.component(entity, component)` | the component's fields as a JSON string |
 | `t.var(name)` | a game variable (the scene's `Variables` component) |
 | `t.events{ kind =, since =, max = }` | an array of `{ frame, kind, entity, name, detail }` |
-| `t.rumbles{ since = }` | every `rumble` row as numbers: `{ frame, low, high, seconds, player, pad, from, muted, entity, name }` (below, "Rumble") |
+| `t.rumbles{ since = }` | every `rumble` row as numbers: `{ frame, low, high, seconds, player, pad, from, muted, entity, name, pattern, strength, left, right }` (below, "Rumble") |
 | `t.expect(cond, message)` | fail with `message` when false |
 | `t.expect_near(actual, expected, eps, message)` | fail with **both numbers** in the message |
 | `t.expect_event(kind [, within_frames])` | fail unless such an event happened; returns its frame |
@@ -434,7 +483,9 @@ A ring of what the game did, with frame numbers. Kinds:
 `input` · `collision_begin` · `collision_end` · `trigger_enter` · `trigger_exit` ·
 `script_error` · `script_event` (a `zigame.emit`) · `variable_changed` · `audio_play` ·
 `scene_load` · `checkpoint` · `undo` · `play_state` · `spawn` · `destroy` · `nan_guard` ·
-`budget` · `test_assert` · `rumble` · `net_request` (the game asked to host or join: opened, failed,
+`budget` · `test_assert` · `rumble` · `pad` (a controller's triggers and its light) · `subtitle` (a line
+that came up, docs/AUDIO.md → "Subtitles") · `read_aloud` (what a player who has the menus read aloud
+hears, docs/CONTROLS.md → "Read aloud") · `net_request` (the game asked to host or join: opened, failed,
 asks the person or refused, docs/NETWORKING.md)
 
 Every row carries the frame, a monotonic `seq` (so a reader can see the ring wrapped and how
@@ -514,7 +565,11 @@ asked for, with the values it asked for (docs/PROJECT_FORMAT.md → "Rumble"):
 
 ```
     30  rumble            Game  {"low":0.8,"high":0.4,"seconds":0.3,"pad":null,"from":"reaction","muted":false}
+    96  rumble            Hero  {"low":0.4,"high":0.35,"seconds":0.19,"pad":null,"pattern":"hit","strength":0.5,"from":"script","muted":false}
 ```
+
+A pattern is one row, whatever its beats: `low` and `high` are then the most either motor
+gets and `seconds` the whole of it.
 
 A play test reads them as numbers with `t.rumbles()`:
 
@@ -528,6 +583,14 @@ test("getting hit shakes the pad", function(t)
   t.expect_near(rows[1].low, 0.8, 0.001, "heavy motor")
   t.expect(rows[1].frame == hit, "on the frame of the hit")
 end)
+```
+
+A trigger that starts to push back and a light that is asked for are **`pad`** rows, in the
+same way (docs/PROJECT_FORMAT.md → "Triggers", "The light"): `t.events{ kind = "pad" }`, or
+
+```
+    12  pad                     {"player":1,"left":"none","right":"weapon"}
+    30  pad               Hero  {"player":1,"light":"#ff3300","seconds":0.3,"from":"reaction"}
 ```
 
 **It is not in any digest and never feeds back.** A rumble changes no component,
@@ -744,9 +807,12 @@ state digest after the same number of frames** as a run at 1x, fast-forward like
 frame after frame in a second session). What that rules out is `tick(dt * scale)`: a
 quarter-length step would change every physics contact and every digest.
 
-- The one place the scale is applied is **`Session.advance(real_seconds)`**, the call a
-  host makes once per rendered frame (`game.runEditorWith`, and `ui_dump.Scene` in the
-  pane tests). It folds the frame's wall time into the steps owed — counted in *steps*,
+- The one place that says the scale is **`Session.stepScale`**, with the player's own
+  `game.speed` in it (docs/CONTROLS.md). The game's window asks it where it counts the steps it
+  owes (`runtime/frame_steps.zig`); the editor and the browser do through
+  **`Session.advance(real_seconds)`**, the call a host makes once per rendered frame
+  (`game.runEditorWith`, and `ui_dump.Scene` in the pane tests). `advance` folds the frame's
+  wall time into the steps owed — counted in *steps*,
   because an f32 `fixed_dt` is a hair over 1/60 and a seconds accumulator turns sixty
   quarter-speed frames into 14 steps instead of 15 — caps a stall at 0.25 s, and runs the
   whole steps. Stopped or paused it ticks at real time (the audio preview, the bindings),
@@ -899,8 +965,8 @@ zigame perf <dir> [--frames N | --replay R] [--scene S] [--render WxH] [--json]
 
 One answer for a person and for an agent: `zigame perf`, the `get_perf` tool and the **Why** page
 of the editor's performance panel are one op (`perfReport`, `ops/frame_report_ops.zig`). It begins
-with the verdict, then names what costs the most, on whom, and the next step. The numbers come
-after that:
+with the verdict, then names what costs the most, on whom, and the next step (`/get_perf` in the chat
+is these sentences alone). The numbers come after that:
 
 ```
 Too slow: a frame takes 32.6 ms on the CPU, and 60 pictures a second leave 16.6 ms.
@@ -924,6 +990,11 @@ of the budget or more, its next step is there too, for a slower computer than th
 - **The game's screens** have the time to draw them too, on a clock of their own, and the one with the most on
   it is named. It is not in what making the picture takes. With fewer than 50 things on them it is not
   their number that takes long, and the advice is to hide a part and ask again.
+- **What the processor makes for a picture beside its models** has a time of its own as well
+  (`harness/picture_work.zig`): the waves of a `Water`, the particles it moves and turns to the camera, the pose
+  of each animated model, the ground's pieces and what grows on them, cloth, `Sprite`s and tiles, crowds, decals,
+  and the pictures a `ReflectionProbe` takes. The report says whose the most of it is and which field to set. What
+  is left is told as "the rest of the picture", its models and its lights, and which of them was not measured.
 - **The GPU:** every pass's own time ("GPU time, pass by pass"). A light's shadow passes carry the
   light (`gpu/passes.zig`, `setLights`), so a lamp's shadows are the lamp's and not the models'.
   What is drawn and is no model has a row too (`gpu/frame_others.zig`): the ground of a `Planet` or a
@@ -955,9 +1026,10 @@ page beside it has the names.
 
 **As it plays, or a run.** Without `frames` or `replay`, `get_perf` answers for the last second of the
 game that is playing, and nothing is run. When the performance panel is not open, nobody is timing
-the graphics card: the moment is then drawn out of sight until its pictures stop getting quicker,
-twelve times at most, and the quickest is the answer. When nobody knows yet which line the script that
-leads spends its time on, its next calls are watched, for as much of its work as it does in a frame.
+the graphics card: the moment is then drawn out of sight until its pictures stop getting quicker, for
+a quarter of a second at most, and the quickest is the answer. When nobody knows yet which line the script
+that leads spends its time on (a frame that stood out and other programs do not count), its next calls are
+watched, for as much of its work as it does in a frame.
 No other script is slowed, and what was watched is in none of the numbers, no stutter and no budget
 warning. Asked again a moment later, the report names the line, and nothing is watched any more until
 a script changes.
@@ -974,13 +1046,23 @@ touched.
 **What it costs.** While nobody asks, one thing: each script's time is added to its file's, 17
 instructions for every entity with a script. In a frame with a thousand of them that is 0.4% more,
 about four microseconds. The times by system and by pass are the ones the panel and `bench` already
-read, the hooks are off, and no test picture is drawn.
+read, the hooks are off, and no test picture is drawn. What is made for a picture is timed in the
+editor and in the game's window, and only where the scene has any of it: two looks at the clock for
+each kind, and for each model that is posed.
 
 **The proof** is three games slowed on purpose, for one reason each: a script, a light and a
 texture. `ops/frame_report_ops_tests.zig` has them on a graphics card whose times are exact, and
 `gpu/frame_report_scene_tests.zig` on the real one. The report names the culprit first each time. And
 every template, asked once right after its start, keeps its budget (`frame_report_template_tests.zig`,
 in both folders).
+
+**A new part of the engine has to be told apart**, or the report gives its time to a neighbour or to nobody.
+Something drawn that is no `MeshRenderer` gets its owner in `gpu/frame_others.zig` (`ownersOf`), a pass over the
+whole picture its row in `harness/frame_report_words.zig` (`effects`), work inside another system's slice of the
+step a kind in `harness/parts.zig` with a `timing.begin` and `end` round it, work of the processor for each picture
+such a kind with `WorldRenderer.work`'s `begin` and `end`, a texture or a buffer that is kept its name in
+`gpu/held_memory.zig` (a test says so when it has none), and a kind of file that names other files
+its reader in `assets/usage.zig`.
 
 #### On a busy computer
 
@@ -991,13 +1073,21 @@ the game was ready to go on and was not let is counted apart (`harness/work_cloc
 - **A run is timed without it.** The report says how much it was, and in the JSON it is
   `other_programs_ms`: "Other programs had the processor for 23.1 ms of each frame meanwhile. None of these
   times has that in it."
+- **A run plays the frames that stood out again**, and those that are slow again once more. That finds what is
+  not counted: another thread that waited, the graphics card. A run is the same every time, so a frame that is
+  quick then was *held up*: "the same frame took 1.6 ms when it was played again". It is listed as that, and is
+  in no verdict and no advice. A frame in which something was made or read for the first time is quick then for
+  that reason, and is not asked.
 - **A game that goes on is timed as its player sees it**, with that wait in it, and other programs are named
   beside what is dear in the game. When it would keep its budget without them they come first, nothing in the
   game has to change, and no budget warning is raised: "Slowed down by other programs: a frame takes 45.0 ms
   on the CPU, …"
 - **In the last ten minutes** a frame is *held up* when what the game took of it would not have stood out.
   Those come after the game's own, and are not called its stutters: "Smooth, but for what else this
-  computer does: that held it up 3 times in the last 40 seconds, for up to 82.1 ms."
+  computer does: that held it up 3 times in the last 40 seconds, for up to 82.1 ms." While you play there is
+  no second time: physics that waits for another thread looks as if it took long. So a frame that stood out
+  *alone*, with nothing made or read in it, says "physics took 70.0 ms of it, or the computer was busy", and
+  the next step is a run, which plays such a frame again. What came back in another frame is the game's.
 - **A bench** stays a wall clock's, as its baseline is. It says how much of each frame was other programs',
   and holds the frame's budget against the rest.
 
@@ -1039,7 +1129,7 @@ whatever was played after it; any other number is the newest frame that has it.
 
 | Where | |
 | --- | --- |
-| the panel's **10 min** page | a bar for each two seconds, as high as the slowest moment in it; the ones the game stuttered in are red. Under them the worst, the game's own first: what happened in a few words, how long ago and how long it took; how many more there are is counted. Press a bar or a row to open it: then all of it is told, with what to do and what took the time |
+| the panel's **10 min** page | a bar for each two seconds, as high as the slowest moment in it; the ones the game stuttered in are red. A game that is slow in every frame is told so: none stands out there. Under them the worst, the game's own first: what happened in a few words, how long ago and how long it took; how many more there are is counted. Press a bar or a row to open it: then all of it is told, with what to do and what took the time |
 | `get_perf` | `hitches`: how many (`more`: maybe others before them), how many of them the game had no part in (`held_up`), and the numbers of the worst; with `detail`, what happened in the worst 20. Asked for one by its number, it opens it |
 | `zigame perf <dir> --replay bug.replay` | the stutters of that recording, found again |
 | `zigame run` | says it at the end, in the terminal |
@@ -1050,7 +1140,7 @@ the player pressed, and this is what they saw, on their machine, from Record on.
 same in both. It names the machine, so no checkpoint takes it (docs/PRIVACY.md → "What a recording holds").
 
 The last ten minutes outlive a Stop and a scene load, and go when the project is closed. They are a
-clock's numbers: nothing of them is in the event trace, a digest or a `.replay`. They take 1.2 MB, and
+clock's numbers: nothing of them is in the event trace, a digest or a `.replay`. They take 1.3 MB, and
 to note a frame takes 27 nanoseconds; on Linux it is up to 1.4 microseconds more, for asking four times
 how long other programs had the processor. A packaged game, a play test, `bench` and the runs of `perf` keep
 none; `zigame run` does, with `--headless` too.
@@ -1062,18 +1152,18 @@ zigame perf <dir> --memory [--frames N | --replay R] [--scene S] [--render WxH] 
 # the agent, of the game that is open: get_perf {"memory": true}
 ```
 
-The same shape of answer, of the memory: the verdict, what holds the most or goes on growing (a leak),
-and the next step; then everything by kind (textures, models, sounds, scripts, physics, entities, the
+The same shape of answer, of the memory: the verdict, what holds the most or grew the whole time, and
+the next step; then everything by kind (textures, models, sounds, scripts, physics, entities, the
 picture itself) on the graphics card and in RAM, everything by file, and what grew. A `?` is what this
 build does not count.
 
 ```
-It keeps growing: 12 MB more every minute. It holds 296 MB: 215 MB on the graphics card and 82 MB of RAM.
-The script scripts/player.lua on Player keeps 2.0 MB, and 12 MB more every minute: 2.0 MB of it in `self.trail`, which has 12,000 entries.
-Next: In scripts/player.lua, take out of `self.trail` what is not needed any more: it is added to and never emptied.
+It grew the whole time, by 1.8 MB in 9 seconds. It holds 296 MB: 215 MB on the graphics card and 82 MB of RAM.
+The script scripts/player.lua on Player keeps 2.0 MB, 1.8 MB more than 9 seconds earlier: 2.0 MB of it in `self.trail`, which has 12,000 entries.
+Next: If `self.trail` should have stopped growing by now, take out of it what is not needed any more, in scripts/player.lua. To find out whether it stops, play longer: `zigame perf <dir> --memory --frames 2400` (`get_perf` with `memory` and `frames`).
 
 After that:
-  The texture assets/cliffs.png takes 85 MB of the graphics card's memory: 4096 x 4096 pixels, not compressed, never more than 1080 pixels tall in the picture.
+  The texture assets/cliffs.png takes 85 MB of the graphics card's memory: 4096 x 4096 pixels, not compressed, never more than 1080 pixels tall in this run.
   The sound assets/music/village.wav takes 73 MB: 3 minutes 20 seconds of it, unpacked to be played at once.
 
            GPU            RAM    grew in 9 s
@@ -1101,19 +1191,21 @@ By file:
 
 | | |
 | --- | --- |
-| a texture or a model | its size on the graphics card by its file, whether it is compressed, and how large it is in the picture: one drawn 200 pixels tall needs no 4096 |
+| a texture or a model | its size on the graphics card by its file, whether it is compressed, and how large it is in the picture: one drawn 200 pixels tall needs no 4096. A run says how tall it was at most, by up to 60 of its pictures; a player who gets nearer than the run did needs more |
 | what is made for an entity | a terrain, a planet, water, cloth, particles or a crowd is as large as a setting says, and the setting is named |
 | a sound | what it takes unpacked, how long it is and which AudioSource plays it |
-| a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
+| a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
 | the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
-megabyte a minute or more, goes on growing and is told first: it is a memory leak. A run of under four
-seconds tells what grew and claims no more. Of the game that is open, a look is made when somebody asks:
-what grew since the first is told, and three looks some seconds apart tell what goes on. A Stop or a
+megabyte a minute or more and no slower in the later half, is told first. It is a memory leak, or it is
+meant to fill up (a map that is built, the last minute of a race): the report cannot tell, so it says what
+to do if it should have stopped, and which longer run finds that out. A run of under four seconds tells
+what grew and claims no more. Of the game that is open, a look is made when somebody asks: what grew since
+the first is told, and three looks some seconds apart tell what goes on. A Stop or a
 scene load begins again, so a level that was loaded is not called growing.
 
 **In the editor** the performance panel's **Memory** page has the same report. It looks once when it is
@@ -1210,6 +1302,33 @@ in turn, the fastest of nine runs (four for the long ones). "Large" is a finishe
 Allocations a frame, by `bench`: 609, 553, 341 and 163 in four script-heavy games, now 3 or fewer
 (`scripting/block_pool.zig`). Opening a project in the editor did not change: a cold driver cache costs 1.4-2.1 s,
 nearly all of it making pipelines, a warm one 0.3-0.5 s.
+
+### Targets
+
+The scenes that drawing and loading are measured on. `zig build fixtures` writes each into a project
+that is there (`zigame new` makes one); none is committed, and the same command writes the same bytes on
+every machine.
+
+| scene | `tools/zig build fixtures --` | what is in it | what it is for |
+| --- | --- | --- | --- |
+| `scenes/scale.json` | `--scale <project> [--static N] [--scripted N] [--asset-mb N]` | 10,000 cubes that stand still, 500 balls moved by a script each, pictures by the megabyte | what an entity costs, and a project's loading |
+| `scenes/dense.json`, `scenes/dense_high.json` | `--dense <project>` | a town in a forest: a few thousand placed models, 36 of them distinct, seen from a street and from a hill | a full picture: the order of a mesh's triangles, detail levels, what is hidden |
+| `scenes/street.json` | `--street <project> [--objects N]` | 100,000 still objects in a town of small houses, and a camera that walks down the street | what stands still, and what a wall hides |
+| `scenes/land.json` | `--land <project> [--side N]` | hills eight kilometres across with a forest, rocks and bushes, and a camera that flies low between them | height maps and what grows on them |
+| `scenes/crowd.json` | `--crowd <project>` | 100,000 units on their way to a fort | docs/SCALE.md |
+
+| at 1080p | draw calls | triangles | the GPU | drawing, on the processor | with everything collected anew |
+| --- | --- | --- | --- | --- | --- |
+| `scale` | 2 | 0.76 M | 0.6 ms | 0.7 ms | 5.0 ms |
+| `street` | 6 | 20.4 M | 5.0 ms | 2.5 ms | 44 ms |
+| `dense` | 119 | 7.8 M | 2.4 ms | 1.5 ms | 6.8 ms |
+| `dense_high` | 132 | 10.1 M | 5.0 ms | 1.4 ms | 8.0 ms |
+| `land` | 59 | 7.5 M | 9.3 ms | 2.6 ms | 4.5 ms |
+
+(ReleaseFast, a Radeon 8060S. Best frames: a light scene runs on a slower clock, and an average moves by
+half. The GPU is its passes together, `bench --render`. Drawing is the time around
+`WorldRenderer.renderWithSettings`, its submissions included; `bench`'s own `render` waits for the GPU as
+well. The last column is the same with `keep_draws` off and `hiding.mode` at `never`.)
 
 ### A timeline: the Chrome trace
 
@@ -1489,14 +1608,13 @@ editor's loop (`editor/frame_phases.zig`).
 **A frame's cost is the tick plus the render.** The render runs outside the tick, so the
 hosts time it on the session's clock — the editor's preview in `PreviewPane.renderScene`,
 `zigame run` around its `renderFrame` — and hand it over with `Session.noteRender`, which
-bills it to the next frame the tick closes (`SystemTimings.addRender`, the `render`
-bucket every report already had). **Only while playing**: a stopped or paused editor
-renders every display frame and ticks none, and those renders would otherwise all land on
-the first frame after Play. It is the render's CPU time — encoding and submitting the
-frame — not the GPU's execution, which runs asynchronously and is `get_perf`'s `gpu`
-("GPU time, pass by pass"). `noteRender` also keeps the
-renderer's draw calls (one per mesh draw, sprite run and particle-emitter run) and
-triangles. The tick's length is the whole step: from before the motion record copies the
+bills it to the frame that is open, or without one to the next the tick closes
+(`SystemTimings.addRender`, the `render` bucket every report already had). **Only while
+playing**: a stopped or paused editor renders every display frame and ticks none, and those
+renders would otherwise all land on the first frame after Play. It is the render's CPU time —
+encoding and submitting the frame — not the GPU's execution, which runs asynchronously and is
+`get_perf`'s `gpu` ("GPU time, pass by pass"). `noteRender` also keeps the renderer's draw calls
+(one per mesh draw, sprite run and particle-emitter run) and triangles. The tick's length is the whole step: from before the motion record copies the
 world (a window host draws between steps, docs/RENDERING.md → "Smooth motion") to after it
 copies it again, the NaN walk included (`frame_steps_tests.zig`; until 2026-12-08 both
 copies of a 100,000-sprite world went untimed).
@@ -1508,7 +1626,11 @@ steps a frame as real time owes, and hands the monitor the frame between two pic
 steps, its draw and its present, not the wait for a swapchain image) and of its render. Four
 5 ms steps in a frame are one 20 ms frame, over a 16.6 ms budget; a 100,000-sprite game read
 "38 ms a frame" while its pictures came 400 ms apart, because the monitor judged each step
-(`frame_steps_tests.zig`). The editor's preview steps once per display frame and is unchanged.
+(`frame_steps_tests.zig`). The editor does the same for its preview (`PreviewPane.advanceFrame` and
+`drawFrame`): a frame is the steps the game was owed, with a level they loaded, and the picture of
+them. The rest of the editor's window is not in it. At ten pictures a second the 10 min page so has the
+picture and six steps in each frame, as long as a person waits for it. The Why page asks what a picture
+takes at the game's budget, with the one step it owes at 60 a second.
 
 **A single hitch is not a warning**. The monitor looks at the last **60** frames and
 raises a warning when **45** of them are over the budget; then it is **latched** and says
@@ -1532,7 +1654,9 @@ window's over-budget frames; the Session asks the world who is behind it
 
 A warning is logged once (`perf: scripts went over the 16.6 ms budget on 45 of the last 60
 frames (20.0 ms a frame, scripts 20.0 ms) — Tower · scripts/slow.lua · 20.0 ms a frame`),
-kept for `get_perf` until the next Stop or scene load, and turned into ONE chat card by the
+kept for `get_perf` until the next Stop or scene load (its short answer has the newest that fit into it,
+and how many `older_warnings` there are, and of many passes the dearest and how many `cheaper_passes`;
+`detail` has them all), and turned into ONE chat card by the
 editor. It is deliberately **not** an event in the trace: the trace is the deterministic
 record a replay and a play test compare, and a wall clock is not. `bench` and `run_tests`
 switch the monitor off while they measure, so neither fills the overlay nor leaves a
@@ -2092,6 +2216,13 @@ about a picture does one of two things:
    by 16 steps at most. It is tighter than the tolerance below on purpose: that one would let an
    effect that should be off tint the whole picture by eleven steps. Bytes stay bytes where they
    are the point: an encoder, a file, what a readback copies.
+   A frame that comes to **the same draws another way** (kept, culled, hidden, not posed) is held to
+   the bytes too, by `reference_picture.expectExact(device.repeats, one, other)`: there one draw a hair
+   away is the fault looked for, and a Radeon, lavapipe and WARP draw the same draws to the same bytes
+   every time. An Apple GPU doesn't, so there it lets 96 pixels differ by 32 steps: in a small picture
+   of dense meshes a quarter of the frames an M5 drew twice had a few pixels off, 27 values at most and
+   by 24 at most, and with something hidden a few come out another shade every time, 58 values at most.
+   Never another surface.
    Two *ways* of drawing one thing (a model's triangles in another order) go through
    `expectClose`, at the tolerance below: on the M5 1,422 to 1,441 of 230,400 pixels differ, by 19
    at most, and the count changes from run to run; on a Radeon none do.
@@ -2232,7 +2363,7 @@ docs/COMMANDS.md.
 | --- | --- |
 | `show Session.advance` | its source with the doc comment, and `file:first-last`; a name that means several things shows the one the code uses most and lists the others. A type longer than 60 lines is shown as its fields and signatures, a longer fn is cut there (`--full` for all of it) |
 | `show src/ops/ops.zig:2100` | the declaration that holds the line (a compiler error's `file:line:column` works); `file:100-160` is those lines |
-| `outline <file>…` | what the file declares, in order: lines, signature, first doc line; nested types indented, tests by name; about 60 lines for any file, smaller members folded to their names |
+| `outline <file>…` | what the file declares, in order: lines, signature, first doc line; nested types indented, tests by name; about 60 lines for any file, smaller members folded to their names, and in the largest the imports to their number |
 | `def Session.advance` | `file:line`, signature, first doc line; an alias (`pub const advance = tick_ops.advance`) is followed to the fn |
 | `refs <name>` | every mention, one line each, code and tests apart (`--tests`, `--no-tests`) |
 | `refs Session.trusted` | the field's uses through any variable, sorted by the receiver's type (below) |
@@ -2586,8 +2717,24 @@ engine:
 - loading and saving its scenes changes no byte;
 - the files are still the ones that were frozen (`tests/museum/museum.zig` keeps a hash of each).
 
+`tests/museum/files/<version>/` holds what a game's folder does not: one file of each other kind
+that release wrote (a save, a player's progress, a snapshot, a bench baseline, import settings, a
+Tripo job), and three small games with players' saves in them. `keys` is loaded by an entity's id
+where the saves have no `Persist` key, and `gained` has a variable its first save does not know. A
+behaviour switch keeps each as it was for a game from 1.0.0, so both ways of the two switches are
+tested on what that release wrote (docs/PROJECT_FORMAT.md → "Behaviour"). `coins` is the first
+version of a game whose next one calls them gold: the example in docs/SCRIPTING.md → "A save from an
+older version of the game" is run on its save.
+
 It covers what the public surface cannot (docs/PROJECT_FORMAT.md → "What a version promises"):
 a name that is still there and behaves differently.
+
+**With the version that made them:** `tools/ci/old_games.sh <zigame>` downloads the released 1.0.0,
+lets `zigame upgrade --try` play each of these games on both, and fails when a picture, a screen, a
+test or a recording differs. It also checks that a command on an old project is handed to its own
+version, that a killed zigame takes the older one with it, and that a game's tests pass once it is
+upgraded. The release's nightly trial runs it on Windows, Linux and macOS, as only a build made with
+`-Drelease=true` hands a project over.
 
 **One game per release holds the whole surface:** `<version>/every_component/` has every component
 and every field of `src/surface/<version>.txt`, each away from its default on some entity, and
@@ -2597,6 +2744,10 @@ use a few components each; with this one, a field whose digest moves on any comp
 release is a game that stops matching. A test opens it and names each component no entity has
 and each field held only at its default (rows of a row table count), so a release whose
 surface is kept without such a game, or a game that lost a field, fails.
+
+**One plays the menus:** `1.0.0/top_down_2d_paused/` opens and closes the pause menu while a
+direction is held, by the keyboard and by a controller. The tick a menu closes in is where the
+player's input is read in more than one place.
 
 **A game that stops matching is a break, not a digest to re-pin.** Keep the old behaviour for
 what an old project can contain. A field added to an existing component is the usual cause:
@@ -2727,15 +2878,16 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `prefab_file` | the same passes over a prefab FILE, instanced twice by a fixed scene | as above |
 | `tilemap` | `assets/tilemap.zig` | auto-tiled |
 | `update_manifest` | `package/update.zig` — `latest.json`, parsed before its signature is checked | the signature check, the targets table, the version compare |
-| `replay` | `harness/replay.zig` | written back and read again: the same bytes |
-| `project_json` | `project/manifest.zig` and every other reader of `project.json` (input map, theme, editor block) | `zigame check`'s diagnosis agrees with the loader; re-encoded, it reads back |
+| `replay` | `harness/replay.zig` | written back and read again: the same bytes; the zigame it was made on, read alone, is the same one |
+| `project_json` | `project/manifest.zig` and every other reader of `project.json` (input map, theme, editor block) | `zigame check`'s diagnosis agrees with the loader; re-encoded, it reads back; rewritten in today's keys it says no old one; turning one behaviour moves no other (docs/PROJECT_FORMAT.md → "Behaviour") |
 | `import_sidecar` | `assets/import_settings.zig` | encoded and read again |
 | `material` | `assets/material_file.zig` | encoded and read again |
 | `strings` | `ui/strings.zig` | written and read again |
-| `save` | `save/save.zig`, through `readWith` with its extras (`script_states`, `procgen`, `crowds`) | applied to a scene, its `crowds` restored by the load's ids and stepped, saved with its extras, applied to a fresh copy: the same save |
+| `subtitles` | `project/subtitles.zig` — `subtitles.json` (docs/AUDIO.md → "Subtitles") | every line is whole letters inside its limits, in the sound's order; a line put in is there when the file is read again, one taken out is gone, and the same change twice writes the same bytes |
+| `save` | `save/save.zig`, through `readWith` with its extras (`script_states`, `procgen`, `crowds`) | applied to a scene, its `crowds` restored by the load's ids and stepped, saved with its extras, applied to a fresh copy: the same save; as a sample save (docs/PROJECT_FORMAT.md → "Sample saves") it has lost nothing; put back as a check does it, everything the load takes away is lost or named |
 | `tar` | `package/archive.zig` — the single-file payload and a downloaded update | every entry's path is one the extractor would write |
 | `pe_header` | `package/pe_subsystem.zig` — the launcher header `zigame build` makes a GUI program (docs/PACKAGING.md → "The launcher is a GUI program") | a refusal writes nothing; an acceptance changes only the subsystem's two bytes, leaves them saying GUI, and a second patch is a no-op |
-| `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit` |
+| `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit`; what a copy of another version says of itself makes sentences of plain text, and it can read why it is turned away |
 | `zip` | `assets/zip_reader.zig` — a kit's archive, from `import_assets` or a `fetch_asset` download (docs/ASSETS.md → "Importing a kit") | every entry it lists has a name the reader's own rule accepts (none climbs out), and reads back exactly the size it declared |
 | `credits` | `assets/credits.zig` — `credits.json` (docs/ASSETS.md → "Credits and licences") | every kept path is canonical and covers itself; `CREDITS.md` renders; encoded and read again: the same bytes |
 | `moves` | `fighting/frame_data.zig` — `*.moves.json` (docs/FIGHTING.md) | `order`, `find`, button bits, action names, startup/active/recovery/advantage and combo scaling |
@@ -2743,7 +2895,8 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `wfc` | `procgen/wfc.zig` — `*.wfc.json` (docs/PROCGEN.md) | `deadSide` and `solve`: every solved cell is in bounds, borders and adjacent sockets match, and solving twice gives the same digest |
 | `procgen_edits` | `procgen/edits.zig` — `*.edits.json` (docs/PROCGEN.md) | every loaded edit passes `problem()`, `shapeDistance`, `bounds`; re-encoded and reloaded: the same bytes |
 | `sound_recipe` | `sound_design/recipe.zig` — `*.recipe.json` (docs/AUDIO.md) | written back, parsed again and written again: the same bytes |
-| `progress` | `save/progress.zig` — `progress.json` (docs/PROJECT_FORMAT.md) | records, volumes, `formatTime`; written back, parsed again and written again: the same bytes |
+| `progress` | `save/progress.zig` — `progress.json` (docs/PROJECT_FORMAT.md) | records, volumes, `formatTime`; written back, parsed again and written again: the same bytes; as a sample it has lost nothing |
+| `player_settings` | `runtime/player_settings.zig` — `player settings.json` (docs/CONTROLS.md) | every player's map keeps the game's actions in the game's order, a button prompt on any device is whole characters; written back, parsed again and written again: the same bytes |
 | `cube_lut` | `assets/cube_lut.zig` — `.cube` 3D LUTs (docs/RENDERING.md) | `rgb.len == size³ × 3`, `sample` stays finite on edge and extreme probes, `toRgba8` produces `size³ × 4` bytes |
 | `model_picture` | `assets/fbx_textures.zig` — the TGA and BMP textures an FBX or OBJ names (docs/ASSETS.md → "FBX and OBJ") | written again as PNG, which the engine's reader must load; a size the file can't hold is refused before its memory is asked for |
 | `draco` | `assets/compressed/draco.zig` — a mesh packed by Draco (docs/ASSETS.md → "Compressed models") | every triangle names a vertex that is there, every vertex has a value of every attribute |
@@ -2756,6 +2909,12 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `engine_release` | `package/engine_release.zig` — the latest release's `runtimes.json` as the editor's version check reads it off GitHub, and the `update_check` block of `editor.json` | a release is believed only with a plain version and a page under the repository; a kept block, sanitized, only ever opens a page under the repository and round-trips |
 | `engine_list` | `package/engine_store_list.zig` — `zigame-engines.json`, the signed list of releases, read off GitHub, from the store and from beside an engine kept in a project | as it arrives nothing in it is believed; signed with the target's own key, every release it lists has a plain version, an https address and a whole digest |
 | `animation_states` | `animation/states_machine.zig` — `*.states.json`, an animation state machine (docs/RENDERING.md → "Animation") | each layer has a first state; every state and parameter is found by its own name; every transition's and event's state, and every `when`, is looked up as the step and `zigame check` look them up; encoded and read again: the same bytes |
+| `old_names` | `scene/old_names.zig` — the old names in a scene, a prefab or a screen (docs/PROJECT_FORMAT.md → "When a name changes"), with made-up renames | every place it finds is in the text, each after the one before; rewritten, the file says no old name but those it lists to stay, and is the same scene |
+| `old_script` | `scripting/lua_old_names.zig` — the same in a project's Lua | as above; a script that Lua takes can be read, and still compiles |
+| `old_script_play` | the same — a script that the bytes choose, which says old names in the ways a game's does | it prints the same where the names are the old ones, where they are today's, and there once more rewritten |
+| `old_calls` | `project/old_calls.zig` — old commands in a shell script or a workflow, whose lines go through the CLI's own parser, and old tools in `.claude/settings.json` | a script is never changed; rewritten, the settings are still JSON and name no old tool |
+| `format_steps` | `project/formats.zig` — a file of an earlier format, with made-up steps (docs/PROJECT_FORMAT.md → "Every file's number") | what an upgrade writes says what a reader makes of the old file, has no step left to take, and is the same by way of the version between |
+| `json_rewrite` | `util/json_rewrite.zig` — a JSON file written again after a change to what it says | unchanged it is the same bytes; changed it is JSON that says exactly that |
 
 The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzzed here;
 `node tools/web/page-tests.mjs` covers it.
@@ -2783,10 +2942,11 @@ The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzz
 `runCorpus` runs every seed under `tests/fuzz/<target>/` as it is, then N variants made by the
 mutator (`mutator.zig`) from a `std.Random` seeded once: stacked byte edits (bit flips, the
 integers that break length fields in both byte orders, inserted and deleted runs, a splice with
-another seed, a truncation, a run of 2,000 open brackets) and, for JSON, edits of the parsed
-**document** — a value swapped for a number no field can hold, a key renamed to a component or
-field name, an element duplicated three hundred times — re-serialised, so the variant still
-parses and reaches the loader's own checks. Two targets bring their own structure: `png` repairs
+another seed, a truncation, up to 2,000 arrays inside each other in a number's place) and, for
+JSON, edits of the parsed **document** — a value swapped for a number no field can hold, a key
+renamed to a component or field name, an element duplicated three hundred times — re-serialised,
+so the variant still parses and reaches the loader's own checks. A seed that nests more than 64
+levels gets byte edits only. Two targets bring their own structure: `png` repairs
 every chunk's CRC after an edit and edits the inflated pixel stream (recompressed), and `gltf`
 edits a `.glb`'s JSON chunk and rebuilds the container.
 
@@ -2878,6 +3038,8 @@ a structure-aware `mutate`), a line in `targets.zig`'s `all`, a folder of seeds 
 `tests/fuzz/` listed in `corpus.zig`, its two tests in `fuzz_tests.zig`, and its number of
 coverage-guided inputs in `tools/ci/fuzz_budgets.txt` (`bash tools/ci/fuzz_test.sh` fails without
 one). Seeds should be small (a few KiB) and should each reach a different part of the parser.
+The coverage-guided fuzzer hands over up to 64 KiB, whatever `max_input_bytes` says: a target that
+can't take that much reads only the start of it, and a test gives every target one that long.
 
 ### What it does not cover
 
@@ -2938,7 +3100,7 @@ base, and `tools/ci/changes.sh` says which checks they need. The first rule a pa
 | `web/` | `zig build web-check` and the tests that read it |
 | `tools/web/` | `zig build web-check` |
 | `tools/perf_check/` | `zig build test:rest`: the tools', perf-check's and the server's tests |
-| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
+| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, `tools/ci/engine_list_test.sh`, `tools/ci/old_games.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
 | `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, the rest of `tools/ci/` and `.github/workflows/`, `.github/actions/` | all of the above: it can reach any test |
 | `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
 
@@ -3036,8 +3198,8 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_own_test.sh`
   checks every word names a module or a test file). The nightly run runs all of the tier there in
   ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
-  `-f windows_full=true`. Its slowest jobs hold `editor.gate16_tests` and `editor.chrome_tests`,
-  single files of nearly two hours on WARP.
+  `-f windows_full=true`. A file is never split, so a job takes at least as long as its heaviest one
+  (`tools/test_runner/slow-tests-warp.tsv` has them in order).
 - `-j4` runs a Linux job's four shards at once (unasked, `zig build` runs one step fewer than the
   machine's cores); the nightly Windows jobs pass `-j3`, since four shards at once on WARP ran a
   runner out of memory.
@@ -3045,13 +3207,16 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   `close`), as a window's present does with two frames in flight: on a software adapter nothing
   else holds a test back, and a test that recorded frames faster than they were drawn kept every
   frame's capture targets alive until the runner ran out of memory.
-- A pane test that asks where things are and never reads a pixel sets `Harness.drawn = false`: the
-  frame is laid out and answers its input as ever, and its drawing never reaches the GPU. The
-  chat's scroll tests, thousands of frames each, do.
+- A pane test's frames are only measured unless it asks (`Harness.drawn`, false by default): laid
+  out, answering input, every draw call a no-op. A test that looks at pixels, or counts what drawing
+  makes, sets `harness.drawn = true` a frame before the one it needs (a blur shows a frame late);
+  `Harness.readback`, the one way to the pixels, fails on a frame that was not drawn.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
-  The two window-icon tests and the window-surface test skip under it, since it has no window
-  icons and gives a window no native handles; the Windows set runs them.
+  On macOS it is `SDL_VIDEO_DRIVER=dummy`: SDL gives an offscreen window an OpenGL context there,
+  which fails, so every pane test skips. The two window-icon tests and the window-surface test skip
+  under both, which have no window icons and give a window no native handles
+  (`platform/window_test_support.zig`); the Windows set runs them.
 - Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s summary
   even after a time-out (each shard finished or the test it stopped in, each test whose process
   ended in it, the slowest, then each shard's peak memory and the tests that added to it or raised

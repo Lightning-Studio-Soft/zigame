@@ -36,7 +36,7 @@ pub fn ofFrame(arena: std.mem.Allocator, opened: *const Opened) error{OutOfMemor
             .side = hitch.side,
             .ms = cost,
             .name = try std.fmt.allocPrint(arena, "frame {d}", .{opened.number}),
-            .what = try history_words.openedCause(arena, hitch),
+            .what = try history_words.openedCause(arena, opened.number, hitch),
             .next = hitch.next,
         };
     } else if (dearest(opened.systems)) |system| {

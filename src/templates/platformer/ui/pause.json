@@ -142,6 +142,72 @@
     },
     {
       "id": 5,
+      "name": "ControlsButton",
+      "parent": 1,
+      "components": {
+        "Button": {
+          "label": "Controls",
+          "text_size": 0,
+          "text_color": "",
+          "color": "",
+          "radius": -1,
+          "enabled": true,
+          "focusable": true,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [260, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": [
+            {
+              "on": "click",
+              "event": "",
+              "do": "show_screen",
+              "target": "controls",
+              "value": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "AccessibilityButton",
+      "parent": 1,
+      "components": {
+        "Button": {
+          "label": "Accessibility",
+          "text_size": 0,
+          "text_color": "",
+          "color": "",
+          "radius": -1,
+          "enabled": true,
+          "focusable": true,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [260, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": [
+            {
+              "on": "click",
+              "event": "",
+              "do": "show_screen",
+              "target": "accessibility",
+              "value": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 7,
       "name": "QuitButton",
       "parent": 1,
       "components": {

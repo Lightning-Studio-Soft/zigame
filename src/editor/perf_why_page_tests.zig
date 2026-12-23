@@ -170,6 +170,37 @@ test "with more to tell than there is room for, the Why page measures clean at 1
     }
 }
 
+test "a row of the Why page keeps its number and its button, however long its name is" {
+    const long_names: frame_report.Facts = .{
+        .budget_ms = 16.6,
+        .frames = 60,
+        .tick_ms = 40,
+        .scripts = &.{
+            .{ .path = perf_fixture.long_path, .ms = 20, .who = .{ .entity = 3, .name = "Archer" }, .dearest_ms = 20 },
+            .{ .path = perf_fixture.wide_path, .ms = 12, .who = .{ .entity = 4, .name = "Gate" }, .dearest_ms = 12 },
+        },
+        .gpu_ms = 9,
+        .emitters = &.{.{ .who = .{ .entity = 5, .name = perf_fixture.long_entity }, .alive = 90_000, .ms = 7 }},
+    };
+    var goes_on = look;
+    goes_on.all_shown = false;
+    for ([_]f32{ 1, 1.75, 2 }) |scale| {
+        const fixture = try openPanel(scale);
+        defer fixture.deinit();
+        try fixture.clickTag(perf_overlay.Page.why.tagName());
+        try show(fixture, &long_names);
+        try fixture.hoverPicture();
+        try fixture.settle(8);
+        var dump = try fixture.capture();
+        defer dump.deinit();
+        try expectEqualStrings(perf_fixture.long_entity, perf_fixture.tagged(&dump, why_page.nameTag(2)).?.text);
+        for (0..3) |index| try expect(perf_fixture.tagged(&dump, why_page.selectTag(index)) != null);
+        try perf_fixture.expectPageLook(&dump, scale, goes_on);
+        try perf_fixture.expectSaysWhichFile(&dump, why_page.nameTag(0), perf_fixture.long_path, "");
+        try perf_fixture.expectSaysWhichFile(&dump, why_page.nameTag(1), perf_fixture.wide_path, "");
+    }
+}
+
 test "opened again, the panel is as tall as what the Why page has now, and in no frame lower" {
     const fixture = try openPanel(1);
     defer fixture.deinit();

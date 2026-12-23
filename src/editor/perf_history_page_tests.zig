@@ -97,6 +97,83 @@ test "a row says how long ago its frame was" {
     try expectStarts(fixture, history_page.whenTag(0), "2 s ago");
 }
 
+/// Two milliseconds of Lua in every step.
+const steady_source =
+    \\function on_update(self, dt)
+    \\  local total = 0
+    \\  for step = 1, 20000 do total = total + step end
+    \\end
+    \\
+;
+
+/// The Lua a frame ran, a hundred and eighty milliseconds for each picture of
+/// the preview, and fifty for a level that was loaded.
+const SlowPictures = struct {
+    lua: *perf_fixture.LuaClock,
+    passed_ns: i96 = 0,
+    in_picture: bool = false,
+    frame: u64 = 0,
+
+    fn read(ctx: *anyopaque) i96 {
+        const self: *SlowPictures = @ptrCast(@alignCast(ctx));
+        const session = self.lua.session;
+        const in_picture = session.frame_history.?.picture_began != null;
+        if (in_picture and !self.in_picture) self.passed_ns += 180 * std.time.ns_per_ms;
+        self.in_picture = in_picture;
+        if (session.frame < self.frame) self.passed_ns += 50 * std.time.ns_per_ms;
+        self.frame = session.frame;
+        return perf_fixture.LuaClock.read(self.lua) + self.passed_ns;
+    }
+};
+
+test "a frame of the editor is a picture with the steps it owes: at ten pictures a second nothing stands out" {
+    const fixture = try openPage(1);
+    defer fixture.deinit();
+    const session = fixture.session;
+    session.setRenderer(fixture.run.scene.preview.scene.sessionRenderer());
+    fixture.run.scene.live_preview = true;
+    var clock: SlowPictures = .{ .lua = fixture.clock };
+    session.setPerfClock(.{ .virtual = .{ .ctx = &clock, .read = SlowPictures.read } });
+    try session.project.writeFile("scripts/once.lua", steady_source);
+    // Between two frames, as a press does in the window.
+    try session.ops().setPlayState(.playing);
+    fixture.run.scene.frame_seconds = 0.1;
+    try fixture.window(20);
+
+    const newest = session.perf.latest().?;
+    try expectEqual(6, newest.steps);
+    const history = session.frame_history.?;
+    try std.testing.expectApproxEqAbs(180 + 6 * 2, history.at(history.total - 1).?.ms(), 1);
+    // They all take that long, from the first after Play on.
+    try expectEqual(1, history.hitch_total);
+    try expect(history.hitches[0].atStart());
+    // Nor is that smooth.
+    try expectStarts(fixture, history_page.verdict_tag, "Slow in every frame: 19");
+    const verdict = (try textOf(fixture, history_page.verdict_tag)).?;
+    defer allocator.free(verdict);
+    try expect(std.mem.endsWith(u8, verdict, "and 200 pictures a second leave 5.0 ms. But for the first after Play, none in the last 4 seconds stood out by much."));
+}
+
+test "a level that a frame of the editor loads is a part of that frame" {
+    const fixture = try openPage(1);
+    defer fixture.deinit();
+    const session = fixture.session;
+    var clock: SlowPictures = .{ .lua = fixture.clock };
+    session.setPerfClock(.{ .virtual = .{ .ctx = &clock, .read = SlowPictures.read } });
+    try session.ops().saveScene("scenes/next.json");
+    try session.project.writeFile("scripts/once.lua", "function on_update(self, dt) self.t = (self.t or 0) + 1 if self.t == 60 then zigame.scene.load(\"scenes/next.json\") end end\n");
+    try fixture.clickTag(preview_pane.Tool.play.tagName().?);
+    try fixture.window(70);
+    // The editor stops the game there, and what it has played stays to be read.
+    try expectEqual(.stopped, session.play_state);
+    const loaded = session.frame_history.?.hitchBack(0) orelse return error.NothingStoodOut;
+    try expectEqual(59, loaded.number);
+    try std.testing.expectApproxEqAbs(50, loaded.ms, 1);
+    try expectStarts(fixture, history_page.causeTag(0), "scenes/next.json was loaded");
+    // The next game begins with nothing measured.
+    try expectEqual(null, session.perf.latest());
+}
+
 test "the budget's words over the graph stand clear of the newest bars" {
     const fixture = try openPage(1);
     defer fixture.deinit();
@@ -221,6 +298,27 @@ test "the rows of the 10 min page are whole, with a frame open and without" {
                 // With a frame open fewer fit, and its row is one of them.
                 row = @min(index, rowsShown(&dump) - 1);
             }
+        }
+    }
+}
+
+test "a row of the 10 min page says which script it was, however long its path is" {
+    for ([_]f32{ 1, 1.75, 2 }) |scale| {
+        for ([_][]const u8{ perf_fixture.long_path, perf_fixture.wide_path }) |path| {
+            const fixture = try openPage(scale);
+            defer fixture.deinit();
+            try fixture.session.project.writeFile(path, once_source);
+            const json = try std.fmt.allocPrint(allocator, "{{\"path\":\"{s}\"}}", .{path});
+            defer allocator.free(json);
+            try fixture.session.ops().setComponent(.{ .entity = fixture.tower, .component = "Script", .fields_json = json });
+            try fixture.clickTag(preview_pane.Tool.play.tagName().?);
+            try fixture.play(50);
+            try fixture.hoverPicture();
+            try fixture.settle(8);
+            var dump = try fixture.capture();
+            defer dump.deinit();
+            try perf_fixture.expectSaysWhichFile(&dump, history_page.causeTag(0), path, " on Tower");
+            try perf_fixture.expectPageLook(&dump, scale, .{ .at_edge = &.{history_page.verdict_tag}, .paragraphs = &.{history_page.verdict_tag} });
         }
     }
 }

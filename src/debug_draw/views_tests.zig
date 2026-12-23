@@ -155,7 +155,7 @@ test "views: hidden says what was left out, or that nothing here can hide anythi
     var seen = picture(.hidden, &.{.{ 0, 1000 }});
     try expectSays("Nothing hides another thing here: no Occluder is in view.", views.advice.hidden, seen);
     seen.can_hide = true;
-    try expectSays("Nothing is hidden: all that is in view is drawn.", "", seen);
+    try expectSays("The Occluders in view hide nothing here.", "", seen);
     seen.hidden = 1;
     try expectSays("1 thing is hidden and not drawn: the orange box.", "", seen);
     seen.hidden = 55;

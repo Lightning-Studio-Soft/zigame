@@ -30,6 +30,7 @@ const std = @import("std");
 const sdl3 = @import("sdl3");
 const wgpu = @import("wgpu");
 const platform = @import("../platform/window_sdl3.zig");
+const system_voice = @import("../platform/system_voice.zig");
 const device_mod = @import("../gpu/device.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const frame_costs = @import("../gpu/frame_costs.zig");
@@ -38,6 +39,7 @@ const surface_present = @import("../gpu/surface_present.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
 const ops_mod = @import("../ops/ops.zig");
 const gameflow_ops = @import("../ops/gameflow_ops.zig");
+const player_ops = @import("../ops/player_ops.zig");
 const input_map = @import("input_map.zig");
 const local_players = @import("local_players.zig");
 const harness = @import("../harness/harness.zig");
@@ -379,6 +381,12 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     // -> "Rumble"); the headless loop has none, so its requests are only rows.
     session.setHaptics(sdl_keys.hapticsDevice());
     defer session.setHaptics(null);
+    // …and the system's voice reads its menus to a player who asks for it
+    // (docs/CONTROLS.md -> "Read aloud"); nothing is started until then.
+    var voice = system_voice.SystemVoice.init(options.allocator, options.io);
+    defer voice.deinit();
+    session.setVoice(voice.voice());
+    defer session.setVoice(null);
     // A person watches this window: every frame is drawn between the last
     // two fixed steps (docs/RENDERING.md -> "Smooth motion").
     session.present_smoothly = true;
@@ -413,9 +421,10 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     // input is recorded once when it goes down and once when it comes up rather
     // than every frame it is held.
     var recorded = local_players.Recorded{};
-    // Keys whose `key_down` arrived this frame; merged into `held` so a tap
-    // that is already back up by the time the state is polled is not lost.
-    var tapped = input_map.HostInput{};
+    // Keys whose `key_down` arrived this frame, and the wheel's notches; merged
+    // into `held` so a tap that is already back up by the time the state is
+    // polled is not lost.
+    var quick = input_map.Quick{};
     var summary = Summary{};
     var accumulator: f64 = 0;
     // The time each frame is told passed: one refresh, however unevenly the
@@ -443,21 +452,20 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         // 1. Events. The held set is polled below; a key that goes down and up
         //    inside one frame is caught here so a tap is never lost.
         var quit = false;
-        var wheel_y: f32 = 0;
         while (sdl3.events.poll()) |event| switch (event) {
             .quit, .terminating, .window_close_requested => quit = true,
             .key_down => |key| {
                 if (key.key == .escape and escapeQuits(session)) quit = true;
-                sdl_keys.noteDown(&tapped, key.scancode);
+                sdl_keys.noteDown(&quick.down, key.scancode);
             },
             .mouse_button_down => |mouse| switch (mouse.button) {
-                .left => tapped.add("Mouse1"),
-                .right => tapped.add("Mouse2"),
-                .middle => tapped.add("Mouse3"),
+                .left => quick.down.add("Mouse1"),
+                .right => quick.down.add("Mouse2"),
+                .middle => quick.down.add("Mouse3"),
                 else => {},
             },
             .mouse_wheel => |wheel| {
-                wheel_y += wheel.scroll_y;
+                quick.wheel += wheel.scroll_y;
             },
             else => {},
         };
@@ -489,14 +497,13 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             .others = &others,
             .match = session.matchPlayer() != null,
         }) else held.clear();
-        for (0..tapped.count) |index| held.add(tapped.get(index));
+        quick.into(&held);
         const mouse = sdl3.mouse.getState();
         const logical = window.handle.getSize() catch .{ 1, 1 };
         const physical = window.framebufferSize();
         if (logical[0] > 0 and logical[1] > 0) {
             held.pointer(mouse[1] * @as(f32, @floatFromInt(physical.width)) / @as(f32, @floatFromInt(logical[0])), mouse[2] * @as(f32, @floatFromInt(physical.height)) / @as(f32, @floatFromInt(logical[1])), .{ mouse[0].left, mouse[0].right, mouse[0].middle });
         }
-        if (wheel_y != 0) held.setAxis(input_map.mouse_wheel_axis, wheel_y);
         session.ui_width = physical.width;
         session.ui_height = physical.height;
         addMouseLook(&held);
@@ -519,13 +526,14 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         // 3. Fixed simulation steps from the real elapsed time.
         const now = window.getTime();
         const interval = now - last_time;
-        accumulator += frame_clock.next(@min(interval, max_frame_seconds));
+        const real_seconds = frame_clock.next(@min(interval, max_frame_seconds));
         last_time = now;
         lap = lapPart(&parts, .input, &window, lap);
         var over_time = false;
         const steps_before = summary.steps;
         var frame_dropped: u32 = 0;
         if (options.watch) |recording| {
+            frame_steps_mod.owe(session, &accumulator, real_seconds);
             while (accumulator >= Session.fixed_dt) {
                 if (session.frame > recording.lastFrame()) {
                     watched_all = true;
@@ -546,6 +554,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             // The live driver decides how many ticks the peers allow; the
             // seconds count the loop's own (a match waiting for a player
             // still ends when asked).
+            accumulator += real_seconds;
             summary.steps += session.advance(accumulator);
             summary.simulated_seconds += accumulator;
             accumulator = 0;
@@ -556,13 +565,13 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             // As many steps as it owes, until they have cost a step's worth
             // of real time: a game whose steps cost more slows down rather
             // than owing every frame more (`frame_steps.zig`).
-            const stepped = frame_steps_mod.run(session, &accumulator, &summary.simulated_seconds, options.seconds);
+            const stepped = frame_steps_mod.run(session, real_seconds, &accumulator, &summary.simulated_seconds, options.seconds);
             summary.steps += stepped.steps;
             summary.dropped_steps += stepped.dropped;
             frame_dropped = stepped.dropped;
             if (stepped.over_time) over_time = true;
         }
-        if (summary.steps > steps_before) tapped.clear();
+        quick.stepped(summary.steps - steps_before);
 
         // 4. Hot reload: a saved script re-runs in place; a saved scene file
         //    replaces the world (which stops play, so play again).
@@ -598,6 +607,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         const render_started = render_clock.now();
         const waited_before = parts[@backingInt(FramePart.wait)];
         var render_ns: u64 = 0;
+        graphics.renderer.work = .{ .clock = if (session.perf.enabled) render_clock else null };
         if (renderFrame(session, &graphics, &gpu, &window, &parts, presentation)) {
             summary.frames += 1;
             if (summary.frames == 1) {
@@ -616,6 +626,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             session.noteRender(.{
                 .ns = render_ns,
                 .made = frame_costs.madeBy(&graphics.renderer),
+                .work = graphics.renderer.work.times,
                 .draw_calls = stats.draw_calls,
                 .triangles = stats.triangles,
                 .heaviest_entity = stats.heaviest_entity,
@@ -633,6 +644,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
                 .steps = frame_steps,
                 .dropped = frame_dropped,
                 .shown_ns = session.shownNanoseconds(presentation),
+                .time_scale = session.windowScale(),
                 .parts_ns = parts,
             };
             pacing_window.note(frame);
@@ -692,9 +704,10 @@ pub fn startWatching(session: *Session, recording: *const harness.Replay) !void 
     } else {
         try session.loadDefaultScene();
     }
+    session.players.watched = true;
     try session.ops().setPlayState(.playing);
     for (recording.header.screens) |name| if (name.len != 0) try session.showScreenNamed(name, false);
-    if (recording.header.local_players != 0) session.controllers.setPlayers(recording.header.local_players);
+    player_ops.playAsRecorded(session, &recording.header);
 }
 
 /// A recording's rows for one frame, as the editor's Watch hands them.
@@ -793,6 +806,7 @@ pub fn drawFrame(session: *Session, graphics: *Graphics, surface: world_renderer
 /// (`Session.presentationAt`, docs/RENDERING.md -> "Smooth motion"); null
 /// draws them exactly as the last step left them.
 pub fn drawFrameAt(session: *Session, graphics: *Graphics, surface: world_renderer.ColorTarget, presentation: ?smooth_motion.Presentation) bool {
+    graphics.presenter.readBack(player_ops.colorChange(session) != null);
     const frame = graphics.presenter.target(surface) catch |err| {
         log.err("frame target not created: {s}", .{@errorName(err)});
         return false;

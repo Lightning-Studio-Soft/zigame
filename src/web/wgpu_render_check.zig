@@ -101,6 +101,35 @@ export fn render_check_render(width: u32, height: u32) u32 {
     return @intCast(@intFromPtr(target.texture));
 }
 
+/// With `hide`, the frames from now on keep what does not change on the GPU and leave out there
+/// what stands behind something, however little that saves (docs/RENDERING.md → "What hides
+/// what"); without, nothing is kept and nothing hidden.
+export fn render_check_hide(hide: u32) void {
+    const drawn = &renderer.?;
+    drawn.keep_draws = hide != 0;
+    drawn.kept.patient = false;
+    drawn.kept.gather_from = 0;
+    drawn.hiding.mode = if (hide != 0) .always else .never;
+}
+
+/// How many mesh instances the last frame would have drawn with nothing hidden.
+export fn render_check_instances() u32 {
+    return @intCast(renderer.?.frameStats().instances);
+}
+
+/// The buffer the GPU wrote the last frame's draws into, five words each and the second how many
+/// instances of it are seen, for the page to read; 0 when that frame hid nothing.
+export fn render_check_seen() u32 {
+    if (!renderer.?.hiding.testing) return 0;
+    const hider = &renderer.?.kept.gather.?.hider.?;
+    return @intCast(@intFromPtr(hider.arguments.handle));
+}
+
+/// How many draws are in `render_check_seen`'s buffer.
+export fn render_check_seen_draws() u32 {
+    return @intCast(renderer.?.hiding.runs.len);
+}
+
 /// Release a texture the page has read back.
 export fn render_check_release(texture: u32) void {
     const handle: wgpu.WGPUTexture = @ptrFromInt(texture);

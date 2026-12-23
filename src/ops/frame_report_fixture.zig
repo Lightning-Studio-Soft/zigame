@@ -7,6 +7,7 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
+const particles = @import("../particles/particles.zig");
 const harness = @import("../harness/harness.zig");
 const World = @import("../ecs/world.zig").World;
 const frame_trial = @import("frame_trial.zig");
@@ -29,8 +30,16 @@ pub const glass_ns = 3 * std.time.ns_per_ms;
 pub const shadow_ns = 200 * std.time.ns_per_us;
 /// What each lamp adds to the scene it lights.
 pub const shine_ns = 50 * std.time.ns_per_us;
+/// One of `small_passes`.
+const small_pass_ns = 9 * std.time.ns_per_us;
 /// Painting one thing of a screen, or a Label, on the CPU.
 pub const thing_ns = 80 * std.time.ns_per_us;
+/// What the CPU makes for a picture beside that: a point of a Water, a
+/// particle, a Sprite, and the pose of a model with an Animator.
+const point_ns = 100;
+const particle_ns = 10 * std.time.ns_per_us;
+const sprite_ns = 40 * std.time.ns_per_us;
+const pose_ns = 200 * std.time.ns_per_us;
 
 /// What a picture takes of its memory, as large as they are here.
 pub const picture_bytes = 64 * 1024 * 1024;
@@ -38,6 +47,10 @@ const picture_side = 4096;
 
 /// Nanoseconds per Lua instruction.
 const ns_per_instruction = 50;
+
+/// The picture of `frame` takes `ns` longer: the first `times` it is drawn, for
+/// something else the computer does, or `every_time`, for what the game does.
+pub const Busy = struct { frame: u64, ns: u64, times: u32 = 1, every_time: bool = false };
 
 pub const Card = struct {
     frame: gpu_timings.Frame = .{},
@@ -58,17 +71,24 @@ pub const Card = struct {
     held_ns: u64 = 0,
     sharing: u32 = 1,
     waited_ns: i96 = 0,
+    /// One picture takes this much longer.
+    busy: ?Busy = null,
     /// It saves power: every picture takes twice as long, until a model is
     /// first drawn in the plain colour a trial puts on it.
     asleep: bool = false,
     /// Every picture takes this, whatever is in it. Null: what is in it says.
     plain_ns: ?u64 = null,
+    /// So many passes more in every picture, each of next to nothing.
+    small_passes: u8 = 0,
     /// What one look at the clock takes, and how many there were: with a
     /// script's lines watched it is looked at several times a line.
     look_ns: u64 = 0,
     looks: u64 = 0,
-    /// How wide and high the pictures are that Materials wear.
+    /// How wide and high the pictures are that Materials wear, and how tall
+    /// they are drawn: nearer than usual in the frames of `near`.
     side: u32 = picture_side,
+    drawn_px: u32 = 0,
+    near: ?struct { from: u64, until: u64, px: u32 } = null,
     /// The Material this entity last wore in a picture, when it wore one.
     watch: ?api.Entity = null,
     watched: ?components.MaterialComponent = null,
@@ -165,15 +185,27 @@ pub const Card = struct {
         if (self.pictures <= self.cold_ns.len) main_ns += self.cold_ns[self.pictures - 1];
         self.frame.add(.of("main"), main_ns, 0);
         total_ns += main_ns;
+        for (0..self.small_passes) |index| {
+            var name: [24]u8 = undefined;
+            self.frame.add(.of(std.fmt.bufPrint(&name, "bloom_down{d}", .{index}) catch unreachable), small_pass_ns, 0);
+            total_ns += small_pass_ns;
+        }
         self.frame.span_ns = total_ns;
         const reading = session.workClock();
         const began = reading.now();
         self.holdUp(self.held_ns);
         self.spent_ns += encode_ns;
+        if (self.busy) |*busy| if (session.frame == busy.frame + 1) {
+            self.spent_ns += busy.ns;
+            if (!busy.every_time) busy.times -= 1;
+            if (busy.times == 0) self.busy = null;
+        };
         var things: u64 = world.entitiesWith(components.Label).len;
         for (session.screens.shown()) |screen| things += screen.world.entityCount();
         session.screens_drawn_ns = things * thing_ns;
         self.spent_ns += session.screens_drawn_ns;
+        const work = workOf(world);
+        for (work.values) |ns| self.spent_ns += ns;
         const encoded = reading.now() - began;
         self.spent_ns += total_ns;
         // This game's Lua is read from here on, and what it took before is not
@@ -181,7 +213,23 @@ pub const Card = struct {
         self.spent_ns -= luaOf(session) * self.sharing;
         self.waited_ns -= luaOf(session) * (self.sharing - 1);
         self.session = session;
-        return .{ .encode_ns = @intCast(encoded), .gpu = &self.frame, .draw_calls = @intCast(world.entitiesWith(components.MeshRenderer).len) };
+        return .{ .encode_ns = @intCast(encoded), .gpu = &self.frame, .work = work, .draw_calls = @intCast(world.entitiesWith(components.MeshRenderer).len) };
+    }
+
+    fn workOf(world: *const World) harness.picture_work.Times {
+        var work: harness.picture_work.Times = .initFill(0);
+        for (world.entitiesWith(components.Water)) |entity| {
+            const side: u64 = world.getComponent(entity, components.Water).?.resolution;
+            work.getPtr(.waves).* += side * side * point_ns;
+        }
+        for (world.entitiesWith(components.ParticleEmitter)) |entity| {
+            work.getPtr(.drawn_particles).* += particles.system.aliveCount(world, entity) * particle_ns;
+        }
+        work.set(.sprites, world.entitiesWith(components.Sprite).len * sprite_ns);
+        for (world.entitiesWith(components.Animator)) |entity| {
+            if (world.getComponent(entity, components.MeshRenderer) != null) work.getPtr(.poses).* += pose_ns;
+        }
+        return work;
     }
 
     /// Every model and every light by itself. The models fill the picture.
@@ -220,12 +268,14 @@ pub const Card = struct {
     fn describeMemory(ctx: *anyopaque, arena: std.mem.Allocator, session: *Session, _: u32, _: u32) anyerror![]const harness.memory_report.Held {
         const self: *Card = @ptrCast(@alignCast(ctx));
         const bytes = @as(u64, picture_bytes / picture_side / picture_side) * self.side * self.side;
+        const is_near = if (self.near) |near| session.frame >= near.from and session.frame < near.until else false;
+        const drawn_px = if (is_near) self.near.?.px else self.drawn_px;
         var pictures: std.StringArrayHashMapUnmanaged(harness.memory_report.Held) = .empty;
         for (session.world.entitiesWith(components.MaterialComponent)) |entity| {
             const file = session.world.getComponent(entity, components.MaterialComponent).?.getBaseColorTexture();
             if (file.len == 0) continue;
             const name = try arena.dupe(u8, file);
-            try pictures.put(arena, name, .{ .kind = .textures, .name = name, .room = .{ .card = bytes }, .about = .{ .texture = .{ .width = self.side, .height = self.side } } });
+            try pictures.put(arena, name, .{ .kind = .textures, .name = name, .room = .{ .card = bytes }, .about = .{ .texture = .{ .width = self.side, .height = self.side, .drawn_px = drawn_px } } });
         }
         return pictures.values();
     }

@@ -1,0 +1,38 @@
+{
+  "zigame_save": 1,
+  "engine": "1.0.0",
+  "project": "Gained",
+  "scene": "scenes/main.json",
+  "playtime": 0.05000000447034836,
+  "variables": {
+    "vars": [
+      {
+        "name": "coins",
+        "kind": "number",
+        "number": 7,
+        "text": "",
+        "flag": false,
+        "description": ""
+      }
+    ]
+  },
+  "entities": [
+    {
+      "id": 2,
+      "key": "hero",
+      "name": "Hero",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Persist": {
+          "key": "hero",
+          "active": true
+        }
+      }
+    }
+  ]
+}

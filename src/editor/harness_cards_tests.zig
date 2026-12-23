@@ -237,6 +237,30 @@ test "a run that reproduced says so in one line and has no detail to fold open" 
     try expectEqualStrings("", detail.buffered());
 }
 
+test "a recording of another zigame's says who made it and who played it, in the verdict and in what Fix it sends" {
+    var elsewhere: api.ReplayResult = .{
+        .frames = 600,
+        .diverged_frame = null,
+        .diverged_digest = null,
+        .expected_digest = null,
+        .final_digest = 1,
+        .digests = &.{},
+        .project_changed = false,
+        .skipped_inputs = 0,
+        .recorded_on = "1.0.0",
+        .played_on = "1.1.0",
+        .note = "recorded on zigame 1.0.0 and played on 1.1.0, where it can come out differently: zigame 1.0.0 is not on this computer",
+    };
+    var buffer: [768]u8 = undefined;
+    var verdict = std.Io.Writer.fixed(&buffer);
+    try cards.writeReplayVerdict(&verdict, "replays/x.replay", elsewhere);
+    try expectEqualStrings("replays/x.replay reproduced: 600 frames, every digest matched · recorded on zigame 1.0.0, played on 1.1.0", verdict.buffered());
+    elsewhere.diverged_frame = 3;
+    var prompt = std.Io.Writer.fixed(&buffer);
+    try cards.writeReplayPrompt(&prompt, "replays/x.replay", elsewhere);
+    try expect(std.mem.indexOf(u8, prompt.buffered(), "note: recorded on zigame 1.0.0 and played on 1.1.0, where it can come out differently: zigame 1.0.0 is not on this computer\n") != null);
+}
+
 test "a replay path is a UTC timestamp under replays/" {
     const path = try cards.replayPath(std.testing.allocator, 1_757_000_000_000);
     defer std.testing.allocator.free(path);

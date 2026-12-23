@@ -4,6 +4,7 @@
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
+const component_meta = @import("../ecs/component_meta.zig");
 const hierarchy = @import("hierarchy.zig");
 const world_matrices = @import("world_matrices.zig");
 const smooth_motion = @import("smooth_motion.zig");
@@ -396,4 +397,77 @@ test "a layer's clock is drawn between the step's two ends, row by row, and a ne
     // A character with no layers has nothing to sample.
     const plain = try animated(&world, "Run");
     try expect(!motion.presentation(0.5).?.layers(plain, &.{}, &shown));
+}
+
+test "through a long random run, a step's record is what comparing the whole world would decide" {
+    const id_count = 700;
+    var world = World.init(allocator);
+    defer world.deinit();
+    var prng = std.Random.DefaultPrng.init(0x5107);
+    const random = prng.random();
+    var motion = smooth_motion.Motion.init(allocator);
+    defer motion.deinit();
+    // The rule applied to every entity from two whole snapshots.
+    var before: [id_count]Pose = @splat(.{});
+    var after: [id_count]Pose = @splat(.{});
+    var distance: [id_count]f32 = @splat(0);
+    for (0..200) |round| {
+        // Written between two steps (the gizmo, an op): no step of its own.
+        for (0..random.uintLessThan(usize, 4)) |_| try scramble(&world, random, id_count);
+        world_matrices.snapshotRows(&world, &before);
+        motion.beginStep(&world);
+        for (0..random.uintLessThan(usize, 40)) |_| try scramble(&world, random, id_count);
+        // Whoever holds the whole store may have written any of it.
+        if (round % 50 == 49) _ = try world.ensureStore(component_meta.typeId(Transform), @sizeOf(Transform), @alignOf(Transform));
+        if (round == 120) world.clear();
+        world_matrices.snapshotRows(&world, &after);
+        motion.endStep(&world);
+        var smooth: std.ArrayList(Entity) = .empty;
+        defer smooth.deinit(allocator);
+        for (0..id_count) |index| {
+            var moved: f32 = 0;
+            const alive = before[index].alive != 0 and after[index].alive != 0;
+            if (alive and before[index].parent == after[index].parent and !smooth_motion.samePose(before[index], after[index])) {
+                var sum: f32 = 0;
+                for (before[index].position, after[index].position) |from, to| sum += (to - from) * (to - from);
+                moved = @sqrt(sum);
+                if (smooth_motion.isTeleport(moved, distance[index])) moved = 0 else try smooth.append(allocator, @intCast(index));
+            }
+            distance[index] = moved;
+        }
+        errdefer std.debug.print("round {d}\n", .{round});
+        try std.testing.expectEqualSlices(Entity, smooth.items, motion.moving.items);
+        const view = motion.presentation(0.3).?;
+        for (0..id_count) |index| {
+            const entity: Entity = @intCast(index);
+            const current = smooth_motion.currentPose(&world, entity);
+            try expect(smooth_motion.samePose(current, after[index]));
+            const slides = std.mem.indexOfScalar(Entity, smooth.items, entity) != null;
+            const wanted = if (slides) smooth_motion.blend(before[index], after[index], 0.3) else current;
+            try expect(smooth_motion.samePose(wanted, view.pose(entity, current)));
+        }
+    }
+}
+
+/// One random edit of a world of ids below `id_count`.
+fn scramble(world: *World, random: std.Random, id_count: u32) !void {
+    const entity = random.uintLessThan(u32, id_count);
+    if (!world.isAlive(entity)) {
+        try world.createEntityWithId(entity);
+        if (random.boolean()) try world.setComponent(entity, Transform, .{ .position = math.vec3(random.float(f32), 0, 0) });
+        return;
+    }
+    switch (random.uintLessThan(u32, 10)) {
+        0 => world.destroyEntity(entity),
+        1 => try world.setComponent(entity, Transform, .{ .position = math.vec3(random.float(f32) * 30, 0, 0) }),
+        2 => world.removeComponent(entity, Transform),
+        3 => world.setParent(entity, random.uintLessThan(u32, id_count)) catch |err| switch (err) {
+            error.EntityNotAlive, error.HierarchyCycle, error.TooManyChildren => {},
+            else => return err,
+        },
+        4 => world.clearParent(entity),
+        else => if (world.getComponentMut(entity, Transform)) |local| {
+            local.position += math.vec3(0.1, 0.02, 0);
+        },
+    }
 }

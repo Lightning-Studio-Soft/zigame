@@ -6,6 +6,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
+const welcome_pages = @import("welcome_pages.zig");
 
 /// From a page's edge to its words. A button begins at the edge and has as
 /// much before its own word (`choice`), so every word begins at one x.
@@ -77,7 +78,7 @@ pub fn wordOptions(color: dvui.Color, tag: ?[]const u8, id_extra: usize) dvui.Op
 }
 
 /// One of a few words to choose from, side by side. True when it was pressed.
-pub fn choice(src: std.builtin.SourceLocation, label: []const u8, is_on: bool, tag: []const u8, index: usize) bool {
+fn choice(src: std.builtin.SourceLocation, label: []const u8, is_on: bool, tag: []const u8, index: usize) bool {
     var cell = layout.snappedCell(src, index);
     defer cell.deinit();
     return layout.button(@src(), label, if (is_on) .accent_ghost else .ghost).padding(sides()).tag(tag).draw();
@@ -85,9 +86,117 @@ pub fn choice(src: std.builtin.SourceLocation, label: []const u8, is_on: bool, t
 
 /// The gap between two choices: with what each has around its word, as far
 /// apart as the words of the editor's other buttons.
-pub fn choiceGap() f32 {
+fn choiceGap() f32 {
     return layout.snap(ds.tokens.current.space_md);
 }
+
+/// How many of the words of `Choice`, from the one at `from` on, stand side by
+/// side in `width`.
+fn sideBySide(comptime Choice: type, from: usize, width: f32) usize {
+    const left = std.enums.values(Choice)[from..];
+    var used: f32 = 0;
+    for (left, 0..) |value, index| {
+        // The font of the button that `choice` draws.
+        const word = ds.fontBold(ds.tokens.current.font_size_sm).textSize(value.label()).w;
+        used += layout.snapUp(word + 2 * inset()) + if (index == 0) 0 else choiceGap();
+        // The first has no other place to go.
+        if (index != 0 and used > width + 0.01) return index;
+    }
+    return left.len;
+}
+
+/// On how many lines the words of `Choice` stand in `width`.
+pub fn choiceLines(comptime Choice: type, width: f32) usize {
+    var lines: usize = 0;
+    var from: usize = 0;
+    while (from < std.enums.values(Choice).len) : (lines += 1) from += sideBySide(Choice, from, width);
+    return lines;
+}
+
+/// **A few words to choose from** (the `label` of each value of `Choice`), side
+/// by side, and on a line under them those that have no room beside the others:
+/// what the edge of the panel cuts off cannot be pressed. `tagOf` names a
+/// button. The one that was pressed, or null.
+pub fn choices(
+    src: std.builtin.SourceLocation,
+    comptime Choice: type,
+    on: Choice,
+    comptime tagOf: fn (Choice) []const u8,
+    column: ?*Column,
+) ?Choice {
+    const all = std.enums.values(Choice);
+    var pressed: ?Choice = null;
+    // The lines are as close as the buttons' own height makes them.
+    var group = dvui.box(src, .{ .dir = .vertical }, .{ .expand = .horizontal });
+    defer group.deinit();
+    const width = group.data().contentRect().w;
+    const height = layout.snap(layout.control_height);
+    var from: usize = 0;
+    while (from < all.len) {
+        const count = sideBySide(Choice, from, width);
+        var line = dvui.box(@src(), .{}, .{
+            .id_extra = from,
+            .expand = .horizontal,
+            .min_size_content = .{ .w = 0, .h = height },
+            .max_size_content = .{ .w = dvui.max_float_safe, .h = height },
+        });
+        defer line.deinit();
+        if (column) |drawn_in| drawn_in.drew(line.data());
+        // One group of buttons, not a row of a table over the next one.
+        var side = dvui.box(@src(), .{ .dir = .horizontal, .gap = choiceGap() }, .{ .expand = .vertical });
+        defer side.deinit();
+        for (all[from..][0..count], from..) |value, index| {
+            if (choice(@src(), value.label(), value == on, tagOf(value), index)) pressed = value;
+        }
+        from += count;
+    }
+    return pressed;
+}
+
+/// **A name on one line, and what is said after it**, in what a row has left
+/// for them: drawn last, so that no number and no button gives way to it. A
+/// file's name is cut at its front, folder by folder, for its end says which
+/// file it is; any other name, and what is said after one, at its end. True
+/// when something was cut.
+pub fn oneLineName(src: std.builtin.SourceLocation, name: []const u8, after: []const u8, options: dvui.Options) bool {
+    var room = dvui.box(src, .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
+    defer room.deinit();
+    const shown = shownIn(dvui.currentWindow().arena(), name, after, room.data().contentRect().w, .{ .font = options.fontGet() });
+    chrome.oneLine(@src(), shown.text, .{}, options.override(.{
+        .expand = .horizontal,
+        .padding = dvui.Rect.all(0),
+        .margin = dvui.Rect.all(0),
+        .gravity_y = 0.5,
+    }));
+    return shown.cut;
+}
+
+const Shown = struct { text: []const u8, cut: bool = true };
+
+fn shownIn(arena: std.mem.Allocator, name: []const u8, after: []const u8, width: f32, measure: TextWidth) Shown {
+    const whole = std.mem.concat(arena, u8, &.{ name, after }) catch return .{ .text = name };
+    if (measure.of(whole) <= width) return .{ .text = whole, .cut = false };
+    var file = name;
+    var shown = whole;
+    while (std.mem.findScalarPos(u8, file, 1, '/')) |folder| {
+        file = file[folder..];
+        shown = std.mem.concat(arena, u8, &.{ welcome_pages.ellipsis, file, after }) catch return .{ .text = whole };
+        if (measure.of(shown) <= width) return .{ .text = shown };
+    }
+    if (file.len == name.len or after.len != 0) return .{ .text = shown };
+    // Not even the file's own name has the room.
+    const buffer = arena.alloc(u8, shown.len + welcome_pages.ellipsis.len) catch return .{ .text = shown };
+    return .{ .text = welcome_pages.elideMiddle(buffer, file[1..], 0, width, measure) };
+}
+
+/// A text's width as dvui's label measures it.
+const TextWidth = struct {
+    font: dvui.Font,
+
+    pub fn of(self: TextWidth, text: []const u8) f32 {
+        return self.font.textSize(text).w;
+    }
+};
 
 /// A name and a number, the head of a paragraph. One to a parent, or its ids
 /// are its neighbour's.
@@ -113,27 +222,36 @@ pub const NameRow = struct {
             .padding = sides(),
         });
         defer row.deinit();
-        chrome.oneLine(@src(), self.name, .{}, .{
-            .expand = .horizontal,
-            .font = ds.fontMedium(theme.font_size_md),
-            .color_text = .{ .color = chrome.onGlass(.primary) },
-            .padding = dvui.Rect.all(0),
-            .margin = dvui.Rect.all(0),
-            .gravity_y = 0.5,
-            .tag = self.tag,
-        });
+        // From the right: the button, the number, and the name what is left.
+        const pressed = self.drawButton();
         if (self.value.len != 0) dvui.labelNoFmt(@src(), self.value, .{}, .{
             .font = ds.fontMono(theme.font_size_sm),
             .color_text = .{ .color = chrome.onGlass(.secondary) },
             .padding = dvui.Rect.all(0),
             .margin = dvui.Rect.all(0),
+            .gravity_x = 1,
             .gravity_y = 0.5,
         });
+        const beside = row.data().contentRectScale();
+        const is_cut = oneLineName(@src(), self.name, "", .{
+            .font = ds.fontMedium(theme.font_size_md),
+            .color_text = .{ .color = chrome.onGlass(.primary) },
+            .tag = self.tag,
+        });
+        if (is_cut) {
+            // Not over the button, which has its own words.
+            const left = beside.r.w - layout.snap(layout.control_height) * beside.s;
+            ds.tooltip(@src(), .{ .x = beside.r.x, .y = beside.r.y, .w = @max(0, left), .h = beside.r.h }).text(self.name).draw();
+        }
+        return pressed;
+    }
+
+    fn drawButton(self: *const NameRow) bool {
         const select_tag = self.select_tag orelse {
-            if (self.buttons_beside) _ = dvui.spacer(@src(), .{ .min_size_content = .{ .w = layout.snap(layout.control_height), .h = 0 } });
+            if (self.buttons_beside) _ = dvui.spacer(@src(), .{ .gravity_x = 1, .min_size_content = .{ .w = layout.snap(layout.control_height), .h = 0 } });
             return false;
         };
-        var cell = dvui.box(@src(), .{}, .{ .gravity_y = 0.5 });
+        var cell = dvui.box(@src(), .{}, .{ .gravity_x = 1, .gravity_y = 0.5 });
         const rect = cell.data().borderRectScale().r;
         const pressed = ds.iconButton(@src(), "perf_select", ds.icons.crosshair).variant(.ghost).tag(select_tag).draw();
         cell.deinit();

@@ -1,0 +1,14 @@
+{
+  "zigame_progress": 1,
+  "levels": [
+    {
+      "scene": "scenes/level1.json",
+      "completed": true,
+      "best_time": 1.0000000521540642,
+      "best_score": 0
+    }
+  ],
+  "settings": {
+    "volume": {}
+  }
+}

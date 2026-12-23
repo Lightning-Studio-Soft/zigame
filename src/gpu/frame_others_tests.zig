@@ -18,6 +18,12 @@ const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/world.zig").Entity;
 const Transform = @import("../math/transform.zig").Transform;
 
+const parts = @import("../harness/parts.zig");
+const bench = @import("../harness/bench.zig");
+const particles = @import("../particles/particles.zig");
+const png = @import("../image/png.zig");
+const WalkerDir = @import("pose_cache_render_tests.zig").WalkerDir;
+
 const testing = std.testing;
 const allocator = testing.allocator;
 const width = 160;
@@ -26,9 +32,25 @@ const whole = width * height;
 /// A cube's.
 const crate_triangles = 12;
 
+/// Every look at it takes a millisecond: what is timed has some.
+const Looked = struct {
+    looks: i96 = 0,
+
+    fn clock(self: *Looked) bench.Clock {
+        return .{ .virtual = .{ .ctx = self, .read = read } };
+    }
+
+    fn read(ctx: *anyopaque) i96 {
+        const self: *Looked = @ptrCast(@alignCast(ctx));
+        self.looks += 1;
+        return self.looks * std.time.ns_per_ms;
+    }
+};
+
 /// A world, a renderer on the device every test shares, and what the last
 /// picture was made of.
 const Rig = struct {
+    looked: Looked = .{},
     world: World,
     renderer: world_renderer.WorldRenderer,
     device: *headless.HeadlessDevice,
@@ -71,7 +93,16 @@ const Rig = struct {
         try self.world.setComponent(entity, components.LightComponent, .{ .kind = .directional });
     }
 
+    /// What the processor made for the last picture: `kinds`, and no other.
+    fn expectMade(self: *const Rig, kinds: []const parts.Kind) !void {
+        var made: std.EnumSet(parts.Kind) = .empty;
+        for (std.enums.values(parts.Kind)) |kind| if (self.renderer.work.times.get(kind) != 0) made.insert(kind);
+        try testing.expectEqual(std.EnumSet(parts.Kind).initMany(kinds), made);
+    }
+
     fn draw(self: *Rig) !void {
+        self.renderer.work = .{ .clock = self.looked.clock() };
+        defer self.renderer.work.clock = null;
         allocator.free(try headless.renderToPixels(allocator, &self.renderer, self.device.instance, &self.world, self.camera.camera(), width, height, 0, null));
     }
 
@@ -143,6 +174,8 @@ test "a picture's ground, water and cloth are rows with their names, and a crate
     for ([3]*const report.Drawn{ water, flags, crates }) |small| try testing.expect(small.pixels > 20 and small.pixels < ground.pixels / 2);
     try testing.expectEqualStrings("Hills", picture.caster.?.name);
 
+    try rig.expectMade(&.{ .waves, .drawn_ground, .drawn_cloth });
+
     // Of ten milliseconds, the crates are told their own part and no more.
     _ = share(&picture, 10);
     try testing.expect(ground.ms > crates.ms * 5);
@@ -182,6 +215,7 @@ test "a planet's ground is a row with the planet's name, however many pieces it 
     try testing.expectEqual(rig.renderer.frameStats().triangles - crate_triangles, ground.triangles);
     try testing.expect(ground.triangles > 500);
     try testing.expect(ground.pixels > whole / 2 and ground.pixels <= whole);
+    try rig.expectMade(&.{.drawn_ground});
 
     _ = share(&picture, 10);
     try testing.expect((try find(&picture, "Rover")).ms < 1);
@@ -209,6 +243,7 @@ test "a crowd is a row with its name, its units' triangles and what they take of
     try testing.expectEqual(@as(?u32, swarm), units.who.entity);
     try testing.expect(units.triangles >= counts.mesh * crate_triangles);
     const barrel = try find(&picture, "Barrel");
+    try rig.expectMade(&.{.drawn_crowds});
     // Forty of them, each about as large as the barrel.
     try testing.expect(units.pixels > barrel.pixels * 5 and units.pixels <= whole);
     _ = share(&picture, 10);
@@ -243,9 +278,71 @@ test "what grows on a ground is a row, though none of it is an entity" {
     try testing.expectEqual(report.Sort.scattered, grown.sort);
     try testing.expectEqual(@as(?u32, land), grown.who.entity);
     try testing.expect(grown.triangles > 500);
+    try rig.expectMade(&.{.drawn_ground});
     // It stands on ground that has a row: the barrel is not told it either.
     try testing.expectEqual(crate_triangles, (try find(&picture, "Barrel")).triangles);
     try testing.expectEqual(rig.renderer.frameStats().triangles, trianglesIn(&picture));
+}
+
+test "whatever else the processor makes for a picture has a time of its own, and models and lights have none" {
+    var project = try WalkerDir.init();
+    defer project.deinit();
+    const sheet = try png.encodeRgba(allocator, 16, 8, &@as([16 * 8 * 4]u8, @splat(200)));
+    defer allocator.free(sheet);
+    try project.tmp.dir.writeFile(testing.io, .{ .sub_path = "assets/tiles.png", .data = sheet });
+    try project.tmp.dir.writeFile(testing.io, .{ .sub_path = "assets/level.tiles.txt", .data = "0,1,0,1\n1,0,1,0\n" });
+
+    const Thing = enum { crate, smoke, trail, walker, coin, level, stain, mirror };
+    for (std.enums.values(Thing)) |thing| {
+        var rig: Rig = try .init(.{ 0, 3, 8 }, .{ 0, 0, 0 });
+        defer rig.deinit();
+        rig.renderer.setAssetRoot(project.root());
+        try rig.sun();
+        try rig.crate("Crate", .{ 2, 0, 0 });
+        const it = try rig.put(@tagName(thing), .{ 0, 0, 0 });
+        const world = &rig.world;
+        switch (thing) {
+            .crate => {},
+            .smoke, .trail => {
+                try world.setComponent(it, components.ParticleEmitter, .{ .burst = 20, .lifetime = 5, .render = if (thing == .trail) .trail else .billboard });
+                for (0..3) |_| particles.tick(world, 1.0 / 60.0);
+            },
+            .walker => {
+                var model = components.MeshRenderer{};
+                model.setMesh("assets/walker.glb");
+                try world.setComponent(it, components.MeshRenderer, model);
+                var animator = components.Animator{ .time = 0.25 };
+                animator.setClip("Idle");
+                try world.setComponent(it, components.Animator, animator);
+            },
+            .coin => try world.setComponent(it, components.Sprite, .{}),
+            .level => {
+                var map = components.Tilemap{ .tile_size = .{ 8, 8, 0, 0 }, .columns = 2, .width = 4, .height = 2 };
+                map.setTileset("assets/tiles.png");
+                map.setMap("assets/level.tiles.txt");
+                try world.setComponent(it, components.Tilemap, map);
+            },
+            .stain => try world.setComponent(it, components.Decal, .{ .size = .{ 2, 2, 2, 0 } }),
+            .mirror => try world.setComponent(it, components.ReflectionProbe, .{ .resolution = 16, .realtime = true }),
+        }
+        errdefer std.debug.print("\n{t}:\n", .{thing});
+        const picture = try rig.look();
+        try rig.expectMade(switch (thing) {
+            .crate => &.{},
+            .smoke, .trail => &.{.drawn_particles},
+            .walker => &.{.poses},
+            .coin, .level => &.{.sprites},
+            .stain => &.{.decals},
+            .mirror => &.{.probes},
+        });
+        // A map's tiles are counted, so that it can be the one with the most.
+        try testing.expectEqual(@intFromBool(thing == .level), picture.tiles.len);
+        for (picture.tiles) |*tiles| try testing.expectEqual(report.Named{ .entity = it, .name = tiles.name, .copies = 8 }, tiles.*);
+        // Nobody asks: no clock is looked at.
+        const looks = rig.looked.looks;
+        allocator.free(try headless.renderToPixels(allocator, &rig.renderer, rig.device.instance, &rig.world, rig.camera.camera(), width, height, 0, null));
+        try testing.expectEqual(looks, rig.looked.looks);
+    }
 }
 
 test "of what the card shaded, a model has what it covers, and the rest is told to be nobody's" {

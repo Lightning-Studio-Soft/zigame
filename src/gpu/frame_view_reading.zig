@@ -32,6 +32,8 @@ pub const Shot = struct {
         // from the frame before, and none left behind for the next.
         shot.was_still = !renderer.detail.on;
         if (shot.was_still) renderer.setAssetUse(.viewed);
+        // The kept draws give theirs back first (`gpu/kept_draws.zig`).
+        renderer.forgetKept();
         shot.choices = renderer.detail.choices;
         renderer.detail.choices = .{};
         return shot;
@@ -40,6 +42,7 @@ pub const Shot = struct {
     pub fn end(self: *Shot) void {
         const renderer = self.renderer;
         if (self.choices) |choices| {
+            renderer.forgetKept();
             renderer.detail.choices.deinit(renderer.allocator);
             renderer.detail.choices = choices;
         }

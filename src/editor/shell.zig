@@ -192,9 +192,14 @@ pub const Shell = struct {
         self.chat.update(dt);
     }
 
+    /// The steps a frame of the window owes the game, before their picture.
+    pub fn stepPreview(self: *Shell, seconds: f64) u32 {
+        return self.preview.advanceFrame(seconds);
+    }
+
     /// Render the preview into its texture (between the settle and the visible pass).
     pub fn renderPreview(self: *Shell, ctx: *Context) !void {
-        try self.preview.renderScene(ctx);
+        try self.preview.drawFrame(ctx);
     }
 
     /// Draw the whole window, and over it the question a close may ask.

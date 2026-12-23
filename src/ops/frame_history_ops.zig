@@ -25,7 +25,7 @@ const frame_history = harness.frame_history;
 const History = frame_history.History;
 const Hitch = frame_history.Hitch;
 
-/// Keep the last ten minutes from here on: 1.2 MB until the session closes,
+/// Keep the last ten minutes from here on: 1.3 MB until the session closes,
 /// the host's own and no part of what the game holds.
 pub fn keep(self: *Session) error{OutOfMemory}!void {
     if (self.frame_history == null) self.frame_history = try History.create(self.host_allocator);
@@ -90,6 +90,7 @@ pub fn stepEnded(self: *Session, sample: *const perf.Sample, after_ns: u64) void
 /// A window's frame ended: its steps, its picture and all between them.
 pub fn hostFrameEnded(self: *Session) void {
     const history = self.frame_history orelse return;
+    if (!self.perf.enabled) return;
     const sample = self.perf.latest() orelse return;
     note(self, history, sample, 0, self.host_times_gpu);
 }
@@ -130,16 +131,17 @@ fn note(self: *Session, history: *History, sample: *const perf.Sample, after_ns:
     for (self.parts.rows.items) |*part| if (part.frame_ns != 0) history.parts.insert(part.kind);
     const stood_out = hitch orelse return;
     nameScript(self, stood_out);
+    if (stood_out.system == .render) return namePart(&self.picture_parts, stood_out);
     // Those are the last step's, and a frame may have had none.
-    if (sample.steps != 0) namePart(self, stood_out);
+    if (sample.steps != 0) namePart(&self.parts, stood_out);
 }
 
 /// What of the system that took the most is timed for itself.
-fn namePart(self: *const Session, hitch: *Hitch) void {
-    for (self.parts.rows.items) |*part| {
+fn namePart(timed: *const harness.parts.Parts, hitch: *Hitch) void {
+    for (timed.rows.items) |*part| {
         if (part.kind.system() == hitch.system and part.frame_ns != 0) hitch.parts.insert(part.kind);
     }
-    const dearest = self.parts.dearest(hitch.system) orelse return;
+    const dearest = timed.dearest(hitch.system) orelse return;
     const ms = perf.nsToMs(dearest.frame_ns);
     if (ms * 2 < hitch.system_ms) return;
     hitch.part = dearest.kind;
@@ -153,7 +155,7 @@ fn nameScript(self: *const Session, hitch: *Hitch) void {
     const entity = hitch.script orelse return;
     for (hitch.what()) |*happened| if (happened.kind == .scene) return;
     const script = self.world.getComponent(entity, components.ScriptComponent) orelse return;
-    hitch.script_path = .of(script.getPath());
+    hitch.script_path = .ofFile(script.getPath());
     hitch.script_name = .of(self.world.getName(entity) orelse "");
 }
 
@@ -196,11 +198,29 @@ pub fn tellSince(arena: Allocator, history: *const History, place: u64) error{Ou
         .list = told,
         .more = history.moreHitches(place),
         .seconds = history.secondsSince(place),
+        .usual_ms = usualNow(history, place),
         .of_run = if (history.by_hand) history.total else null,
     };
 }
 
+/// What a frame takes as a rule by now: the middle one of the last hundred or
+/// so. `History.usualMs`, which finds what stands out, begins at the budget and
+/// follows slowly.
+fn usualNow(history: *const History, place: u64) f64 {
+    var last: [121]f64 = undefined;
+    var count: usize = 0;
+    var next = history.total;
+    while (next > place and count < last.len) : (count += 1) {
+        next -= 1;
+        last[count] = (history.at(next) orelse break).ms();
+    }
+    if (count == 0) return 0;
+    std.mem.sort(f64, last[0..count], {}, std.sort.asc(f64));
+    return last[count / 2];
+}
+
 fn hitchOf(arena: Allocator, history: *const History, hitch: *const Hitch) error{OutOfMemory}!report.Hitch {
+    const around: words.Around = .{ .in_run = history.by_hand, .alone = isAlone(history, hitch) };
     return .{
         .frame = hitch.number,
         .ms = hitch.ms,
@@ -208,11 +228,22 @@ fn hitchOf(arena: Allocator, history: *const History, hitch: *const Hitch) error
         .side = if (hitch.on_gpu) .gpu else .cpu,
         .seconds_ago = secondsAgo(history, hitch.place),
         .cause = try words.cause(arena, hitch),
-        .next = try words.hitchNext(arena, hitch, history.by_hand),
+        .unsure = around.unsure(hitch),
+        .next = try words.hitchNext(arena, hitch, around),
         .at_start = hitch.atStart(),
         .ours = words.ours(hitch),
         .others_ms = hitch.others_ms,
     };
+}
+
+/// Whether no other frame that is kept had the same behind it. A game that
+/// stops for something of its own does it again.
+fn isAlone(history: *const History, hitch: *const Hitch) bool {
+    var back: u64 = 0;
+    while (history.hitchBack(back)) |other| : (back += 1) {
+        if (other != hitch and !other.held_up and words.sameBehind(hitch, other)) return false;
+    }
+    return true;
 }
 
 /// A run is over in moments: when a frame of it was played says nothing.
@@ -238,13 +269,17 @@ pub fn reportOf(arena: Allocator, history: *const History, place: u64, budget_ms
         .seconds_ago = secondsAgo(history, place),
         .cpu_ms = frame.cpuMs(),
         .gpu_ms = frame.gpuMs(),
-        .usual_ms = if (hitch) |found| found.usual_ms else history.usualMs(),
+        .usual_ms = if (hitch) |found| found.usual_ms else history.usualMs(frame.drawn()),
         .budget_ms = budget_ms,
         .systems = systems[0..count],
         .parts = history.parts,
         .hitch = if (hitch) |found| try hitchOf(arena, history, found) else null,
     });
 }
+
+/// What a request for a frame that is gone is told: its number, and how many
+/// are kept.
+pub const not_kept = "perf: frame {d} is not kept: the last {d} are. `hitches` has the numbers of those that stood out, and any other opens in a run (`frames` with `frame`)";
 
 /// The answer to a request for one frame (`PerfReportRequest.frame`).
 pub fn openFrame(arena: Allocator, kept: ?*const History, number: u64, budget_ms: f64) api.Error!report.Report {
@@ -253,7 +288,7 @@ pub fn openFrame(arena: Allocator, kept: ?*const History, number: u64, budget_ms
         return error.NotFound;
     };
     const place = history.placeOf(number) orelse {
-        log.err("perf: frame {d} is not among the last {d} that are kept", .{ number, history.total - history.first() });
+        log.err(not_kept, .{ number, history.total - history.first() });
         return error.NotFound;
     };
     return (try reportOf(arena, history, place, budget_ms)).?;
@@ -330,7 +365,7 @@ pub fn sayStutters(self: *Session, arena: Allocator, out: *std.Io.Writer) (error
     const hitches = try tell(arena, history);
     const seen = report.seenHitches(&hitches, self.perf.budget_ms);
     const first = seen.worst orelse {
-        if (seen.held_up != 0) try out.print("{s}\n", .{try words.smooth(arena, &hitches, &seen)});
+        if (seen.held_up != 0) try out.print("{s}\n", .{try words.smooth(arena, &hitches, &seen, self.perf.budget_ms)});
         return;
     };
     try out.print("{s}\n{s}\nNext: {s}\n", .{ try words.stutters(arena, &hitches, seen.times, first), try words.hitchWhat(arena, first), first.next });

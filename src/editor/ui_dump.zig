@@ -61,7 +61,6 @@ const keyboard_focus = @import("keyboard_focus.zig");
 const title_bar = @import("title_bar.zig");
 const host_look = @import("host_look.zig");
 const ops_mod = @import("../ops/ops.zig");
-const headless = @import("../gpu/headless.zig");
 const png = @import("../image/png.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
@@ -740,6 +739,9 @@ pub const Scene = struct {
     ctx: context_mod.Context,
     ratio: f32 = split_ratio,
     now: f64 = 1.0,
+    /// Between two pictures of the window. A slow computer owes the game more
+    /// than one step in it.
+    frame_seconds: f64 = Session.fixed_dt,
     /// **Render the 3-D scene into the preview's texture**, the way
     /// `Shell.renderPreview` does between the settle and the visible pass. Off
     /// by default: most fixtures want the cheap "preparing preview…"
@@ -866,7 +868,13 @@ pub const Scene = struct {
         // placeholder and the picture appears once the target exists.
         if (self.live_preview_2d) self.preview.scene.active_camera = .game;
         if (self.pass != .only) self.ctx.settle_pass = self.pass == .settle;
-        if (self.pass != .settle and (self.live_preview or self.live_preview_2d)) self.preview.renderScene(&self.ctx) catch {};
+        const draws_world = self.live_preview or self.live_preview_2d;
+        switch (self.pass) {
+            .settle => {},
+            // In the one pass the picture comes before the steps (`endFrame`).
+            .only => if (draws_world) self.preview.renderScene(&self.ctx) catch {},
+            .visible => if (draws_world) self.preview.drawFrame(&self.ctx) catch {} else self.preview.endFrame(),
+        }
         var root = title_bar.windowRoot(@src(), true, title_bar.edgeFor(host_look.system, true, false));
         if (self.claim_window_keys) window_keys.claim(&self.ctx, &self.chat, &self.preview, root.data());
         self.tour.claimKeys(&self.ctx);
@@ -931,8 +939,9 @@ pub const Scene = struct {
     fn endFrame(self: *Scene) void {
         // The world steps between the two passes, never after the second.
         if (self.pass == .visible) return;
-        _ = self.session.advance(Session.fixed_dt);
-        self.now += Session.fixed_dt;
+        _ = self.preview.advanceFrame(self.frame_seconds);
+        if (self.pass == .only) self.preview.endFrame();
+        self.now += self.frame_seconds;
         self.ctx.now = self.now;
     }
 };
@@ -1054,6 +1063,8 @@ pub const Run = struct {
         /// before the run settles, which outlasts the preview's resize
         /// debounce, so the first frame a caller captures has the picture.
         live_preview: bool = false,
+        /// The window, in logical pixels.
+        window: [2]u32 = .{ window_width, window_height },
     };
 
     pub fn open(
@@ -1075,8 +1086,8 @@ pub const Run = struct {
     ) !Run {
         const scale = options.scale;
         const state = options.state;
-        const width: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(window_width)) * scale));
-        const height: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(window_height)) * scale));
+        const width: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(options.window[0])) * scale));
+        const height: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(options.window[1])) * scale));
         var harness = try harness_mod.openShared(allocator, width, height);
         errdefer harness.deinit();
         harness.scale = scale;
@@ -1203,15 +1214,13 @@ pub const Run = struct {
     /// The crop comes from the same capture the dump does, so the picture and
     /// the numbers are the same frame.
     pub fn shot(self: *Run, allocator: std.mem.Allocator) !Shot {
+        const drawn = self.harness.drawn;
+        defer self.harness.drawn = drawn;
+        const live = self.body();
+        try self.harness.drawPicture(live);
         var dump = try self.capture(allocator);
         defer dump.deinit();
-        const full = try headless.readback(
-            allocator,
-            self.harness.device.instance,
-            self.harness.device.device,
-            self.harness.device.queue,
-            &self.harness.target,
-        );
+        const full = try self.harness.readback(allocator);
         errdefer allocator.free(full);
         // The whole window for the shell, and NOT its root widget's rect: dvui
         // registers the window root inside `Window.begin`, before the harness

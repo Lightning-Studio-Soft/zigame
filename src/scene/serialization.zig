@@ -42,10 +42,12 @@
 const std = @import("std");
 const world_mod = @import("../ecs/world.zig");
 const component_meta = @import("../ecs/component_meta.zig");
+const old_name = @import("../ecs/old_name.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const field_access = @import("../ecs/field_access.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const formats = @import("../project/formats.zig");
 
 pub const World = world_mod.World;
 pub const Entity = sparse_set.Entity;
@@ -57,8 +59,9 @@ pub const RowsDescriptor = component_meta.RowsDescriptor;
 pub const Stringify = std.json.Stringify;
 pub const Value = std.json.Value;
 
-/// The `"zigame_scene"` value this engine writes and reads.
-pub const scene_version: i64 = 1;
+/// The `"zigame_scene"` value this engine writes. An older one is brought to it
+/// as it is read (`project/formats.zig`).
+pub const scene_version: i64 = formats.released(.scene);
 
 /// Largest scene file `loadScene` reads.
 pub const max_scene_bytes: usize = 64 * 1024 * 1024;
@@ -165,8 +168,7 @@ pub fn entityComponentsToJson(allocator: std.mem.Allocator, world: *const World,
 /// Stream the scene document into an open `Stringify` (for embedding).
 pub fn writeWorld(jws: *Stringify, world: *const World, registry: *const ComponentRegistry) Stringify.Error!void {
     try jws.beginObject();
-    try jws.objectField("zigame_scene");
-    try jws.write(scene_version);
+    try formats.write(jws, .scene);
     // Only when somebody put the roots in an order that is not by id: a file
     // that never needed the list never grows one (see "Sibling order" above).
     if (!world.rootsAscending()) {
@@ -401,11 +403,29 @@ pub fn worldFromJsonDiag(allocator: std.mem.Allocator, world: *World, registry: 
 
 /// `worldFromJsonDiag` for an already-parsed document (`std.json.Value`).
 pub fn worldFromValueDiag(world: *World, registry: *const ComponentRegistry, root: Value, diag: *Diag) LoadError!void {
+    var arena: std.heap.ArenaAllocator = .init(world.allocator);
+    defer arena.deinit();
+    const document = try sceneOfToday(arena.allocator(), root, diag);
     var loaded = World.init(world.allocator);
     errdefer loaded.deinit();
-    try loadInto(&loaded, registry, root, diag);
+    try loadInto(&loaded, registry, document, diag);
     world.deinit();
     world.* = loaded;
+}
+
+/// A parsed scene, screen or prefab as this zigame would have written it
+/// (`project/formats.zig`): itself, or a copy in `arena`. Anything that looks
+/// into a scene before `worldFromValueDiag` does calls this first.
+pub fn sceneOfToday(arena: std.mem.Allocator, root: Value, diag: *Diag) LoadError!Value {
+    return formats.today(arena, .scene, root) catch |err| {
+        var words: [256]u8 = undefined;
+        if (err != error.OutOfMemory) diag.set("{s}", .{formats.why(&words, .scene, root, err)});
+        return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NewerFile => error.UnsupportedVersion,
+            error.NoNumber => error.InvalidJson,
+        };
+    };
 }
 
 const top_level_keys = [_][]const u8{ "zigame_scene", "roots", "entities", "$schema" };
@@ -431,20 +451,6 @@ fn loadInto(world: *World, registry: *const ComponentRegistry, root: Value, diag
             diag.set("unknown top-level key \"{s}\" (expected zigame_scene, roots, entities)", .{key});
             return error.InvalidJson;
         }
-    }
-    const version_value = object.get("zigame_scene") orelse {
-        diag.set("missing \"zigame_scene\" version (expected {d})", .{scene_version});
-        return error.InvalidJson;
-    };
-    switch (version_value) {
-        .integer => |version| if (version != scene_version) {
-            diag.set("unsupported scene version {d} (this engine reads {d})", .{ version, scene_version });
-            return error.UnsupportedVersion;
-        },
-        else => {
-            diag.set("\"zigame_scene\" must be the integer {d}", .{scene_version});
-            return error.InvalidJson;
-        },
     }
     const entities_value = object.get("entities") orelse {
         diag.set("missing \"entities\" array", .{});
@@ -512,6 +518,7 @@ fn loadInto(world: *World, registry: *const ComponentRegistry, root: Value, diag
                     diag.set("entity {d}: unknown component \"{s}\"", .{ id, entry.key_ptr.* });
                     return error.UnknownComponent;
                 };
+                if (saidAnew(components, entry.key_ptr.*, meta)) continue;
                 diag.component = meta.name;
                 const ptr = world.ensureComponentByMeta(id, meta) catch return error.OutOfMemory;
                 try applyComponentJsonRegistryDiag(registry, meta, ptr, entry.value_ptr.*, diag);
@@ -699,6 +706,7 @@ pub fn applyComponentJsonDiag(meta: *const ComponentMeta, ptr: [*]u8, value: Val
         var iter = object.iterator();
         while (iter.next()) |entry| {
             if (meta.field(entry.key_ptr.*)) |descriptor| {
+                if (saidAnew(object, entry.key_ptr.*, descriptor)) continue;
                 diag.field = descriptor.name;
                 try applyField(meta, descriptor, ptr, entry.value_ptr.*, diag, dry_run);
                 diag.field = null;
@@ -708,6 +716,7 @@ pub fn applyComponentJsonDiag(meta: *const ComponentMeta, ptr: [*]u8, value: Val
                 diag.set("{s} has no field \"{s}\"", .{ meta.name, entry.key_ptr.* });
                 return error.UnknownField;
             };
+            if (saidAnew(object, entry.key_ptr.*, table)) continue;
             diag.field = table.name;
             try applyRows(meta, table, ptr, entry.value_ptr.*, diag, dry_run);
             diag.field = null;
@@ -717,10 +726,14 @@ pub fn applyComponentJsonDiag(meta: *const ComponentMeta, ptr: [*]u8, value: Val
 
 /// One row field by name.
 pub fn rowField(table: *const RowsDescriptor, name: []const u8) ?*const FieldDescriptor {
-    for (table.fields) |*candidate| {
-        if (std.mem.eql(u8, candidate.name, name)) return candidate;
-    }
-    return null;
+    return table.field(name);
+}
+
+/// Whether the member `key` of `object`, an old name of `what` (a component, a
+/// field, a table), says nothing: a newer name of it is there too
+/// (`old_name.isSaidAnew`).
+pub inline fn saidAnew(object: std.json.ObjectMap, key: []const u8, what: anytype) bool {
+    return old_name.isSaidAnew(object, key, what.name, what.was);
 }
 
 /// Longest row a scene file may carry, in bytes. The dry run validates into a
@@ -777,6 +790,7 @@ fn applyRows(
                 diag.set("{s}.{s}[{d}] has no field \"{s}\"", .{ meta.name, table.name, index, entry.key_ptr.* });
                 return error.UnknownField;
             };
+            if (saidAnew(row_object, entry.key_ptr.*, field_descriptor)) continue;
             diag.field = field_descriptor.name;
             applyField(meta, field_descriptor, row, entry.value_ptr.*, diag, false) catch |err| {
                 nameRow(diag, meta.name, table.name, index, field_descriptor.name);
@@ -845,10 +859,12 @@ pub fn applyComponentJsonRegistryDiag(
         var iter = object.iterator();
         while (iter.next()) |entry| {
             if (meta.field(entry.key_ptr.*)) |descriptor| {
+                if (saidAnew(object, entry.key_ptr.*, descriptor)) continue;
                 diag.field = descriptor.name;
                 try applyField(meta, descriptor, copy, entry.value_ptr.*, diag, dry_run);
                 diag.field = null;
             } else if (meta.rowTable(entry.key_ptr.*)) |table| {
+                if (saidAnew(object, entry.key_ptr.*, table)) continue;
                 diag.field = table.name;
                 try applyRows(meta, table, copy, entry.value_ptr.*, diag, dry_run);
                 diag.field = null;
@@ -1018,11 +1034,7 @@ fn applyField(meta: *const ComponentMeta, descriptor: *const FieldDescriptor, pt
                     return error.InvalidValue;
                 },
             };
-            var found = false;
-            for (descriptor.enum_names) |candidate| {
-                if (std.mem.eql(u8, candidate, name)) found = true;
-            }
-            if (!found) {
+            if (descriptor.word(name) == null) {
                 diag.set("{s}.{s}: unknown variant \"{s}\" (expected one of: ", .{ meta.name, descriptor.name, name });
                 appendVariants(diag, descriptor);
                 return error.InvalidValue;

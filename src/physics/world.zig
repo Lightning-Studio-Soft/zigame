@@ -819,12 +819,13 @@ pub const PhysicsWorld = struct {
 fn readManifest(allocator: std.mem.Allocator, project_dir: []const u8) ?[]u8 {
     const path = std.fs.path.join(allocator, &.{ project_dir, "project.json" }) catch return null;
     defer allocator.free(path);
-    return std.Io.Dir.cwd().readFileAlloc(
+    const bytes = std.Io.Dir.cwd().readFileAlloc(
         blocking_io.io(),
         path,
         allocator,
         .limited(max_manifest_bytes),
-    ) catch null;
+    ) catch return null;
+    return @import("../project/manifest.zig").ownedToday(allocator, bytes) catch null;
 }
 
 /// The engine `project_dir`'s manifest asks for (tests read it directly).

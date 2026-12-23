@@ -160,7 +160,28 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
     picture.drawn = drawn;
     picture.lights = try lights(arena, world);
     picture.textures = try textures(&walk);
+    picture.tiles = try tiles(&walk);
     return picture;
+}
+
+/// How many tiles each `Tilemap` had in the picture: of a large one only the
+/// pieces in view.
+fn tiles(walk: *const Walk) ![]const report.Named {
+    const self = walk.self;
+    var out: std.ArrayList(report.Named) = .empty;
+    for (walk.world.entitiesWith(components.Tilemap)) |entity| {
+        var count: usize = if (self.tilemap_builds.get(entity)) |build| build.entries.len else 0;
+        if (self.tilemap_streams.getPtr(entity)) |stream| {
+            var pieces = stream.resident.chunks.valueIterator();
+            while (pieces.next()) |piece| if (piece.used == self.frame_index) {
+                count += piece.entries.len;
+            };
+        }
+        if (count == 0) continue;
+        const name = try walk.arena.dupe(u8, walk.world.getName(entity) orelse "a Tilemap without a name");
+        try out.append(walk.arena, .{ .entity = entity, .name = name, .copies = @intCast(@min(count, std.math.maxInt(u32))) });
+    }
+    return out.items;
 }
 
 fn addModel(walk: *Walk, entity: Entity) !void {

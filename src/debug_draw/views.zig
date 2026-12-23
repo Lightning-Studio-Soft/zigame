@@ -72,7 +72,7 @@ pub const View = enum {
             .detail => "which detail level each model is drawn at, and which dense models have none",
             .shadows => "how many triangles each mesh, with all its copies, adds to the shadows of a frame",
             .textures => "how many texels of its base colour picture lie under each pixel, along one side",
-            .hidden => "the boxes of what stands behind an Occluder and is not drawn",
+            .hidden => "the boxes of what stands behind an Occluder and is not drawn (what the graphics card leaves out by itself has none)",
         };
     }
 
@@ -304,7 +304,7 @@ pub const Seen = struct {
             },
             .hidden => {
                 if (self.hidden == 0 and self.hidden_of_crowd == 0) return writer.writeAll(if (self.can_hide)
-                    "Nothing is hidden: all that is in view is drawn."
+                    "The Occluders in view hide nothing here."
                 else
                     "Nothing hides another thing here: no Occluder is in view.");
                 if (self.hidden != 0) try writer.print("{d} {s} hidden and not drawn: the orange {s}.", .{ self.hidden, if (self.hidden == 1) "thing is" else "things are", if (self.hidden == 1) "box" else "boxes" });

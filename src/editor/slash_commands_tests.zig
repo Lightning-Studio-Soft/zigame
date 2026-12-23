@@ -490,6 +490,24 @@ test "a result row is what was typed and the answer, JSON lists one item a line,
     try expect(std.mem.endsWith(u8, capped, "\n11\n… 8 more lines"));
 }
 
+test "a report is shown in its own two sentences, and no other answer is" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try expectEqualStrings(
+        "/get_perf →\nToo slow: a frame takes 20 ms.\nNext: Do less in scripts/slow.lua every frame.",
+        try slash.row(arena, "/get_perf", "{\"why\":\"Too slow: a frame takes 20 ms.\",\"next\":\"Do less in scripts/slow.lua every frame.\",\"frame_ms\":20.0,\"findings\":[]}"),
+    );
+    try expectEqualStrings(
+        "/get_perf →\nFast enough: a frame takes 2 ms.\nNothing has to be done.",
+        try slash.row(arena, "/get_perf", "{\"why\":\"Fast enough: a frame takes 2 ms.\",\"next\":\"Nothing has to be done.\"}"),
+    );
+    // Half of it is no report.
+    try expectEqualStrings("/x → {\"why\":\"a\"}", try slash.row(arena, "/x", "{\"why\": \"a\"}"));
+    try expectEqualStrings("/x → {\"why\":1,\"next\":2}", try slash.row(arena, "/x", "{\"why\": 1, \"next\": 2}"));
+}
+
 test "the popup's one line is the tool's own first sentence" {
     try expectEqualStrings("Destroy an entity and its children.", slash.oneLine(slash.find("destroy").?));
     try expectEqualStrings("Set some fields of one component (set_component).", slash.oneLine(slash.find("set").?));

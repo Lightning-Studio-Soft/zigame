@@ -19,6 +19,7 @@ const log_buffer = @import("../ops/log_buffer.zig");
 const art_styles = @import("../project/art_styles.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const frame_report_fixture = @import("../ops/frame_report_fixture.zig");
+const perf_mod = @import("../harness/perf.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -702,8 +703,10 @@ test "upgrade_report answers the worst differences of a long report within the c
             try changed.append(scratch, .{ .path = scene, .how = .modified });
         }
         const steps = [_]upgrade.Step{.{ .from = "1.0.0", .to = "1.2.0", .changed = changed.items }};
+        // And ten changes the project was kept from, each a long sentence twice.
+        const kept: [10]upgrade.Kept = @splat(.{ .name = "slow_doors", .since = "1.1.0", .now = said.items, .before = said.items });
         const state: upgrade_ops.State = .{ .project = fixture.root, .from = "1.0.0", .to = "1.2.0", .steps = &steps };
-        const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.2.0", .differences = differences.items, .steps = &steps, .fixed = changed.items };
+        const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.2.0", .differences = differences.items, .steps = &steps, .fixed = changed.items, .kept = &kept };
         for ([_]struct { []const u8, []const u8 }{
             .{ upgrade_ops.state_file, try std.json.Stringify.valueAlloc(scratch, state, .{}) },
             .{ upgrade_ops.report_file, try std.json.Stringify.valueAlloc(scratch, report, .{}) },
@@ -720,12 +723,45 @@ test "upgrade_report answers the worst differences of a long report within the c
         // The worst comes first, and the answer says how to read the rest.
         try expect(contains(lean.text, "\"name\": \"jumps\""));
         try expect(contains(lean.text, "detail: true"));
+        try expectEqual(3, rows(answer.get("report").?.object, "kept").len);
 
         const whole = try fixture.json((try fixture.call("upgrade_report", "{\"detail\":true}")).text);
         const all = whole.get("report").?.object;
         try expectEqual(81, rows(all, "differences").len);
         try expectEqual(80, rows(all, "fixed").len);
+        try expectEqual(10, rows(all, "kept").len);
     }
+}
+
+test "check_saves answers what 30 samples lost within the ceiling, the ones that do not load whole first, and all of it on request" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const scratch = fixture.arena();
+    // A save of a game that is gone but for its name: 40 entities, each with a
+    // component of its own that this one has not, and a scene it has not.
+    var entities: std.ArrayList(u8) = .empty;
+    for (0..40) |index| try entities.appendSlice(scratch, try std.fmt.allocPrint(scratch, "{s}{{ \"id\": {d}, \"key\": \"\", \"name\": \"Somebody the player met {d}\", \"parent\": null, \"components\": {{ \"Weather{d}\": {{}}, \"Persist\": {{ \"key\": \"\", \"active\": true }} }} }}", .{ if (index == 0) "" else ", ", index + 1, index, index }));
+    const whole = "{ \"zigame_save\": 1, \"scene\": \"\", \"variables\": null, \"entities\": [] }";
+    const lossy = try std.fmt.allocPrint(scratch, "{{ \"zigame_save\": 1, \"scene\": \"scenes/gone.json\", \"variables\": null, \"entities\": [{s}] }}", .{entities.items});
+    const folder = try std.fs.path.join(scratch, &.{ fixture.root, "tests", "saves" });
+    try std.Io.Dir.cwd().createDirPath(std.testing.io, folder);
+    for (0..30) |index| {
+        const path = try std.fs.path.join(scratch, &.{ folder, try std.fmt.allocPrint(scratch, "v{d:0>2}.json", .{index}) });
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = if (index % 6 == 5) lossy else whole });
+    }
+
+    const lean = try fixture.call("check_saves", "{}");
+    try holdsBudget("check_saves", lean.text, answer_budget.ceiling);
+    const answer = try fixture.json(lean.text);
+    try expectEqual(5, integer(answer, "not_whole"));
+    try expect(contains(rows(answer, "samples")[0].object.get("file").?.string, "v05"));
+    try expect(contains(lean.text, "`detail` true"));
+
+    const all = try fixture.json((try fixture.call("check_saves", "{\"detail\":true}")).text);
+    try expectEqual(30, rows(all, "samples").len);
+    try expectEqual(41, rows(rows(all, "samples")[5].object, "lost").len);
+    const one = try fixture.json((try fixture.call("check_saves", "{\"name\":\"v05\",\"detail\":true}")).text);
+    try expectEqual(1, rows(one, "samples").len);
 }
 
 test "limb_stats answers 40 climbers' 160 limbs as a page and a count, and every row through a filter or detail" {
@@ -843,7 +879,75 @@ test "get_perf tells a game that stutters so, with the frames it stopped at, and
     try expect(std.mem.indexOf(u8, opened.get("why").?.string, "scripts/enemies/behaviour_of_the_guard.lua on Guard of the northern gate took ") != null);
     try expectEqual(1, rows(opened.get("tables").?.object, "cpu").len);
     try expect(!opened.contains("playing"));
-    try expect((try callOn(session, fixture.root, scratch, "get_perf", "{\"frame\":4000}")).failed);
+    // One that is not kept is refused with what is. A test build prints an op's
+    // error line and does not keep it, so the line that a real build keeps is
+    // put there from the same words.
+    const line = try std.fmt.allocPrint(scratch, @import("../ops/frame_history_ops.zig").not_kept, .{ 4000, 400 });
+    try expect(line.len <= log_buffer.max_line_len);
+    log_buffer.push(.err, line);
+    const gone = try callOn(session, fixture.root, scratch, "get_perf", "{\"frame\":4000}");
+    try expect(gone.failed);
+    try expect(contains(gone.text, "frame 4000 is not kept"));
+    try expect(contains(gone.text, "in a run"));
+}
+
+test "get_perf stays inside its budget with every warning a long play leaves and with many passes: the rest are a count" {
+    var fixture = try frame_report_fixture.Fixture.init();
+    defer fixture.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const scratch = arena_state.allocator();
+    try buildSlowGame(&fixture, scratch);
+    const session = fixture.session;
+    fixture.card.session = session;
+    fixture.card.small_passes = 20;
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(120);
+    session.perf.warning_count = 0;
+    for (0..perf_mod.max_warnings) |index| {
+        var warning: perf_mod.Warning = .{ .verdict = .{
+            .system = .render,
+            .over = 60,
+            .window = 60,
+            .frame_ms = 21.0 + 1.0 / 3.0,
+            .system_ms = 20.0 + 1.0 / 7.0,
+            .budget_ms = 16.6,
+            .frame = 1000 * (index + 1),
+        } };
+        warning.setName("The watchtower of the northern gate");
+        warning.setDetail("assets/models/buildings/northern_gate/watchtower.glb");
+        _ = session.perf.record(warning);
+    }
+
+    const lean = try callOn(session, fixture.root, scratch, "get_perf", "{}");
+    errdefer std.debug.print("\nget_perf answered {d} characters:\n{s}\n", .{ lean.text.len, lean.text });
+    try holdsBudget("get_perf", lean.text, answer_budget.ceiling);
+    const answer = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, lean.text, .{})).object;
+    try expect(std.mem.startsWith(u8, answer.get("why").?.string, "Too slow: a frame takes "));
+    const told = rows(answer, "warnings");
+    try expect(told.len > 0);
+    try expectEqual(perf_mod.max_warnings, told.len + @as(usize, @intCast(integer(answer, "older_warnings"))));
+    try expectEqual(@as(i64, 1000 * perf_mod.max_warnings), integer(told[told.len - 1].object, "frame"));
+    // A pass of next to nothing gives way before a finding does.
+    try expectEqual(3, rows(answer, "findings").len);
+    const passes = rows(answer.get("gpu").?.object, "passes");
+    try expect(passes.len >= 3);
+    for ([_][]const u8{ "point_shadow", "main", "sun_shadow" }, passes[0..3]) |name, *pass| {
+        try std.testing.expectEqualStrings(name, pass.object.get("name").?.string);
+    }
+    try expectEqual(23, passes.len + @as(usize, @intCast(integer(answer, "cheaper_passes"))));
+    // No number has more than four digits behind the point.
+    var digits: usize = 0;
+    for (lean.text, 0..) |byte, index| {
+        digits = if (!std.ascii.isDigit(byte)) @intFromBool(byte == '.' and index > 0 and std.ascii.isDigit(lean.text[index - 1])) else if (digits > 0) digits + 1 else 0;
+        try expect(digits <= 5);
+    }
+
+    const whole = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, (try callOn(session, fixture.root, scratch, "get_perf", "{\"detail\":true}")).text, .{})).object;
+    try expectEqual(perf_mod.max_warnings, rows(whole, "warnings").len);
+    try expect(!whole.contains("older_warnings"));
+    try expectEqual(23, rows(whole.get("gpu").?.object, "passes").len);
+    try expect(!whole.contains("cheaper_passes"));
 }
 
 test "get_perf says why it is slow and what to do before any number, inside the budget, with every field it had" {
@@ -948,10 +1052,10 @@ test "get_perf with memory says what holds it and what to do before any number, 
     const answer = (try std.json.parseFromSliceLeaky(std.json.Value, scratch, lean.text, .{})).object;
     try std.testing.expectEqualStrings("why", answer.keys()[0]);
     try std.testing.expectEqualStrings("next", answer.keys()[1]);
-    try expect(std.mem.startsWith(u8, answer.get("why").?.string, "It keeps growing: "));
+    try expect(std.mem.startsWith(u8, answer.get("why").?.string, "It grew the whole time, by "));
     try expect(contains(answer.get("why").?.string, "The script scripts/enemies/behaviour_of_the_guard_8.lua on Guard of the northern gate 8 keeps "));
-    try expect(std.mem.startsWith(u8, answer.get("next").?.string, "In scripts/enemies/behaviour_of_the_guard_8.lua, take out of `self.everything_it_has_seen`"));
-    try expect(answer.get("keeps_growing").?.bool and !answer.get("over_budget").?.bool);
+    try expect(std.mem.startsWith(u8, answer.get("next").?.string, "If `self.everything_it_has_seen` should have stopped growing by now, take out of it what is not needed any more, in scripts/enemies/behaviour_of_the_guard_8.lua."));
+    try expect(answer.get("grew_at_every_look").?.bool and !answer.get("over_budget").?.bool);
     try expect(rows(answer, "kinds").len > 3);
     const told: i64 = @intCast(rows(answer, "files").len);
     try expectEqual(9 + 24, told + integer(answer, "more_files"));
@@ -968,6 +1072,9 @@ test "get_perf with memory says what holds it and what to do before any number, 
     const run = try callOn(session, fixture.root, scratch, "get_perf", "{\"memory\":true,\"frames\":300,\"width\":640,\"height\":360}");
     try expect(!run.failed);
     try holdsBudget("get_perf", run.text, answer_budget.ceiling);
-    try expect(contains(run.text, "\"keeps_growing\":true"));
+    try expect(contains(run.text, "\"grew_at_every_look\":true"));
     try expect((try callOn(session, fixture.root, scratch, "get_perf", "{\"memory\":true,\"replay\":\"replays/none.replay\"}")).failed);
+    log_buffer.push(.err, "perf: at most 36000 frames");
+    const long = try callOn(session, fixture.root, scratch, "get_perf", "{\"memory\":true,\"frames\":40000}");
+    try expect(long.failed and contains(long.text, "at most 36000 frames"));
 }

@@ -69,7 +69,7 @@ pub const Page = enum {
     memory,
     views,
 
-    fn label(self: Page) []const u8 {
+    pub fn label(self: Page) []const u8 {
         return switch (self) {
             .frames => "Frames",
             .history => "10 min",
@@ -287,9 +287,10 @@ pub fn formatSummary(buffer: []u8, model: *const Model) []const u8 {
 
 /// The count lines: `draw calls 3 · triangles 36`, `entities 4 · 0.0
 /// allocations/frame`, the GPU's — `GPU 8.31 ms · 14 passes`, `main 4.10 ·
-/// composite 1.02`, `bloom 0.61 · fxaa 0.55` — then the memory budget's — `memory 812.4 MB of 1024.0 MB`
-/// (or `· no budget`), `GPU: textures 540.0 MB · meshes 12.0 MB`, `CPU: ECS
-/// 3.1 MB · Lua 1.2 MB · audio 4.0 MB`.
+/// composite 1.02`, `bloom 0.61 · fxaa 0.55` — then the memory budget's — `the
+/// game's own memory 812.4 MB of 1024.0 MB` (or `· no budget`), `GPU: textures
+/// 540.0 MB · meshes 12.0 MB`, `CPU: ECS 3.1 MB · Lua 1.2 MB · audio 4.0 MB`.
+/// What the picture and the physics take beside it is on the Memory page.
 pub fn formatCounts(buffers: *[count_lines][64]u8, model: *const Model) [count_lines][]const u8 {
     var total: [16]u8 = undefined;
     var budget: [16]u8 = undefined;
@@ -305,12 +306,12 @@ pub fn formatCounts(buffers: *[count_lines][64]u8, model: *const Model) [count_l
         formatPasses(&buffers[3], model.gpu_passes[0..2]),
         formatPasses(&buffers[4], model.gpu_passes[2..4]),
         if (model.memory_budget_bytes > 0)
-            std.fmt.bufPrint(&buffers[5], "memory {s} of {s}", .{
+            std.fmt.bufPrint(&buffers[5], "the game's own memory {s} of {s}", .{
                 formatBytes(&total, usage.total()),
                 formatBytes(&budget, model.memory_budget_bytes),
             }) catch ""
         else
-            std.fmt.bufPrint(&buffers[5], "memory {s} · no budget", .{formatBytes(&total, usage.total())}) catch "",
+            std.fmt.bufPrint(&buffers[5], "the game's own memory {s} · no budget", .{formatBytes(&total, usage.total())}) catch "",
         std.fmt.bufPrint(&buffers[6], "GPU: textures {s} · meshes {s}", .{
             formatBytes(&cells[0], usage.of(.gpu_textures)),
             formatBytes(&cells[1], usage.of(.meshes)),
@@ -407,8 +408,13 @@ pub const PerfOverlay = struct {
         const scale = dvui.windowNaturalScale();
         // The picture minus the drawer, a margin in: its top-left corner.
         const margin = layout.snapAt(theme.space_md, scale);
-        const around = aroundPage(scale);
-        const room = layout.snapAt(@max(0, @min(panelHeight(scale), free.h - 2 * margin) - around), scale);
+        const width = layout.snapAt(@max(0, @min(panel_width, free.w - 2 * margin)), scale);
+        // In a small window the pages' names stand on more lines than one.
+        const inside = width - 2 * layout.snapAt(ds.tokens.current.space_2xs, scale) - chrome_edges(scale);
+        const lines: f32 = @floatFromInt(page_rows.choiceLines(Page, inside));
+        const more = (lines - 1) * layout.snapAt(layout.control_height, scale);
+        const around = aroundPage(scale) + more;
+        const room = layout.snapAt(@max(0, @min(panelHeight(scale) + more, free.h - 2 * margin) - around), scale);
         self.on_screen = true;
         // It fades out as tall as it was, whatever its page has left to say.
         if (self.open) self.fit.begin(self.page, room);
@@ -416,7 +422,7 @@ pub const PerfOverlay = struct {
             .rect(.{
                 .x = layout.snapAt(free.x + margin, scale),
                 .y = layout.snapAt(free.y + margin, scale),
-                .w = layout.snapAt(@max(0, @min(panel_width, free.w - 2 * margin)), scale),
+                .w = width,
                 .h = layout.snapAt(around + self.fit.height, scale),
             })
             .scene(scene)
@@ -443,7 +449,7 @@ pub const PerfOverlay = struct {
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_perf", ds.icons.x).variant(.ghost).tag(close_tag).draw()) outcome = .close;
         }
-        self.drawPages();
+        if (page_rows.choices(@src(), Page, self.page, Page.tagName, null)) |page| self.page = page;
 
         // What is seen of the page. A scroll area reports all of its content as
         // its minimum, so what it may take is said here.
@@ -486,19 +492,6 @@ pub const PerfOverlay = struct {
             },
         };
         return if (pressed == .none) outcome else pressed;
-    }
-
-    /// The row of the pages' buttons.
-    fn drawPages(self: *PerfOverlay) void {
-        var row = dvui.box(@src(), .{}, fixedRow(layout.control_height));
-        defer row.deinit();
-        // One group of buttons, not a label and a value under the title's.
-        var group = dvui.box(@src(), .{ .dir = .horizontal, .gap = page_rows.choiceGap() }, .{ .expand = .vertical });
-        defer group.deinit();
-        const shown = self.page;
-        for (std.enums.values(Page), 0..) |page, index| {
-            if (page_rows.choice(@src(), page.label(), page == shown, page.tagName(), index)) self.page = page;
-        }
     }
 
     /// The first page: the last two seconds of frames, by system.
@@ -545,8 +538,10 @@ pub const PerfOverlay = struct {
             var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, pageRow(layout.control_height, 0));
             defer row.deinit();
             column.drew(row.data());
+            // In a small window the word gives way to the buttons.
+            const left = row.data().contentRect().w - presetsWidth(layout.snap(theme.space_2xs));
             dvui.labelNoFmt(@src(), "Budget", .{}, cellOptions(.{
-                .width = name_width,
+                .width = layout.snapDown(std.math.clamp(left, 0, name_width)),
                 .color = chrome.onGlass(.muted),
             }));
             for (presets, 0..) |preset, index| {
@@ -563,6 +558,18 @@ pub const PerfOverlay = struct {
         return outcome;
     }
 };
+
+/// What the buttons of the budget take side by side, `gap` before each.
+fn presetsWidth(gap: f32) f32 {
+    const theme = ds.tokens.current;
+    var width: f32 = 0;
+    for (presets) |preset| {
+        // The font and the padding of a small button (`layout.button`).
+        const word = ds.fontBold(theme.font_size_sm).textSize(preset.label).w;
+        width += gap + layout.snapUp(word + 2 * layout.snap(theme.space_md));
+    }
+    return width;
+}
 
 /// The panel's height on its first page at `scale`: what `draw` lays out, top
 /// to bottom, so the rect is sized to its content rather than guessed. No page

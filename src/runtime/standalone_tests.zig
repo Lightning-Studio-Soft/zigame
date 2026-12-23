@@ -8,6 +8,7 @@
 //! through the harness, because "the game plays standalone with a controller"
 //! is a claim about that loop and not about the op.
 const std = @import("std");
+const player_ops = @import("../ops/player_ops.zig");
 const standalone = @import("standalone.zig");
 const sdl_keys = @import("sdl_keys.zig");
 const ops_mod = @import("../ops/ops.zig");
@@ -34,12 +35,7 @@ test "project metadata installs the saved icon on a hidden native game window" {
     // down the video subsystem `headless.sharedDevice` holds for the whole test
     // binary (see `platform/gamepad_tests.zig`).
     defer sdl3.quit(.{ .video = true });
-    // SDL's offscreen driver (CI's software-GPU jobs: docs/TESTING.md -> "CI") has no
-    // window icon to set; this needs a real window.
-    if (std.mem.eql(u8, sdl3.video.getCurrentDriverName() orelse "", "offscreen")) {
-        std.debug.print("SDL's offscreen video driver has no window icons; skipping the game icon test\n", .{});
-        return error.SkipZigTest;
-    }
+    try @import("../platform/window_test_support.zig").needRealWindow("window icons");
     const window = try sdl3.video.Window.init("Icon regression", 100, 100, .{ .hidden = true });
     defer window.deinit();
     try standalone.applyWindowIcon(allocator, &game.session.project, window);
@@ -144,7 +140,10 @@ test "a watched recording steps the same game the replay op re-runs, to the same
     defer Session.freeReplayResult(allocator, result);
 
     // What the window does with --watch, tick by tick (`runWindowed`): the
-    // recording's scene and screens, then each frame's rows and one step.
+    // recording's scene and screens, then each frame's rows and one step. It
+    // flashes as much as whoever looks at it wants.
+    const theirs = try game.session.ops().playerSettings(allocator, .{ .option = "flash", .value = "0" });
+    theirs.deinit();
     try standalone.startWatching(game.session, &recording);
     const start_x = try game.playerX();
     while (game.session.frame <= recording.lastFrame()) {
@@ -153,8 +152,50 @@ test "a watched recording steps the same game the replay op re-runs, to the same
     }
     try std.testing.expectEqual(result.frames, game.session.frame);
     try std.testing.expectEqual(result.final_digest, game.session.stateDigest());
+    try std.testing.expectEqual(@as(f32, 0), game.session.world.viewer.flash);
     // …and the recording moved the player: two idle worlds would agree too.
     try expect(@abs(try game.playerX() - start_x) > 0.5);
+}
+
+test "a watched recording is played with the keys and the options its player had" {
+    var game = try Game.init();
+    defer game.deinit();
+    sdl_keys.poll_gamepads = false;
+    defer sdl_keys.poll_gamepads = true;
+    const session = game.session;
+    const ops = session.ops();
+    try ops.setPlayState(.playing);
+    // They walk right with K, so D, the game's own key for it, does nothing.
+    for ([_]api.PlayerSettingsRequest{ .{ .control = "Horizontal", .input = "K" }, .{ .option = "text.size", .value = "1.5" } }) |wish| {
+        const settings = try ops.playerSettings(allocator, wish);
+        settings.deinit();
+    }
+    const replay_mod = @import("../harness/replay.zig");
+    var recording = try replay_mod.Replay.init(allocator, .{ .scene = "scenes/main.json", .seed = session.seed, .actions = true });
+    defer recording.deinit();
+    session.setRecorder(&recording);
+    var keys: @import("../ops/action_play_tests.zig").HostKeys = .{ .session = session };
+    const start_x = try game.playerX();
+    for (0..90) |frame| {
+        keys.held.clear();
+        if (frame >= 5 and frame < 35) keys.held.add("K");
+        if (frame >= 50 and frame < 85) keys.held.add("D");
+        try keys.feed(&recording);
+        try ops.step(1);
+    }
+    session.setRecorder(null);
+    const walked = try game.playerX() - start_x;
+    const digest = session.stateDigest();
+    try expect(walked > 0.5);
+
+    try standalone.startWatching(session, &recording);
+    while (session.frame < 90) {
+        standalone.injectRecorded(session, &recording, session.frame);
+        try ops.step(1);
+    }
+    try std.testing.expectApproxEqAbs(walked, try game.playerX() - start_x, 1e-4);
+    try std.testing.expectEqual(digest, session.stateDigest());
+    try std.testing.expectEqual(@as(f32, 1.5), player_ops.optionOf(session, 1, .text_size));
 }
 
 /// A throwaway top-down project whose player is a `PlayerController` on a

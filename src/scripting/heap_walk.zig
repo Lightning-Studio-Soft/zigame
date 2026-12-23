@@ -1,6 +1,7 @@
 //! **What the scripts keep** (docs/TESTING.md → "What holds the memory?"): the
 //! bytes of every table, string and function a script can still reach, under
-//! the file that holds them, and of each file the one table most of it is in.
+//! the file that holds them, and of each file the one table or text most of it
+//! is in.
 //! A script that never forgets is named by the list it never empties:
 //! `self.trail` in `scripts/player.lua`, 61,000 entries.
 //!
@@ -8,6 +9,12 @@
 //! collection. It changes nothing: no metamethod runs and nothing is made in
 //! Lua. Lua's own stack is the way down, so a list a hundred thousand tables
 //! deep is walked like any other.
+//!
+//! ⚠ **Never ask a table for its length**, not even past its metamethods
+//! (`lenRaw`). In a list with holes Lua's `#` starts to look from where it
+//! last found an end and keeps the new one, so the script's next `#` answers
+//! otherwise: a match in which one side asked what holds the memory went out
+//! of sync.
 //!
 //! Lua tells nobody what a table takes, so the bytes are worked out from its
 //! entries, by Lua 5.4's own layout on a 64-bit machine: a few percent off.
@@ -34,6 +41,10 @@ const always_named_depth = 2;
 
 /// The one table that has this much of what is around it is where to look.
 const most_of_it = 0.6;
+/// One with less than this of all a script keeps is no answer.
+const least_of_it = 0.1;
+/// A text this long has a name as a table has: a log that is one string.
+const named_text_bytes = 4096;
 
 // Lua 5.4's own sizes (`lobject.h`, `lfunc.h`, `lstate.h`).
 const table_bytes = 56;
@@ -66,6 +77,8 @@ pub const Kept = struct {
     table: []const u8 = "",
     table_bytes: u64 = 0,
     entries: u64 = 0,
+    /// It is one long text, and no table.
+    is_text: bool = false,
 };
 
 pub const Found = struct {
@@ -131,6 +144,7 @@ const Node = struct {
     depth: u8,
     key: Key,
     entries: u64 = 0,
+    is_text: bool = false,
     /// Its own, and once the walk is over that of all below it.
     bytes: u64 = 0,
     /// The one right below it with the most.
@@ -148,10 +162,28 @@ const Frame = struct {
     stage: enum { metatable, first, entries, captured },
     /// Of a table: it is `node`'s own, and not a part of it.
     named: bool = false,
-    /// Entries of the array, and all entries so far; of a function, how many
-    /// of what it captured were looked at.
-    array: u64 = 0,
+    /// All entries so far; of a function, how many of what it captured were
+    /// looked at.
     seen: u64 = 0,
+    /// Of a table: how many of them are its list's, and that list's last place.
+    listed: u64 = 0,
+    list_end: u64 = 0,
+
+    /// One entry more, at `place` where its key is a whole number. `next` goes
+    /// through a table's list first, in order, and through the rest after it.
+    fn count(self: *Frame, place: ?i64) void {
+        self.seen += 1;
+        const at = std.math.cast(u64, place orelse return) orelse return;
+        if (self.listed + 1 != self.seen or at <= self.list_end) return;
+        self.list_end = at;
+        self.listed += 1;
+    }
+
+    /// What it takes. Lua keeps no list with more empty places than full ones.
+    fn tableRoom(self: *const Frame) u64 {
+        const has_list = self.list_end <= 2 * self.listed;
+        return if (has_list) tableBytes(self.list_end, self.seen - self.listed) else tableBytes(0, self.seen);
+    }
 };
 
 const Walk = struct {
@@ -201,13 +233,23 @@ const Walk = struct {
         self.charge(node, string_bytes + len + @as(u64, if (len <= short_string) short_string_bytes else 0));
     }
 
+    /// The text on top. A long one has a name, as a table has.
+    fn takeText(self: *Walk, parent: u32, key: *const Key) error{OutOfMemory}!void {
+        const len: u64 = self.lua.lenRaw(-1);
+        if (len < named_text_bytes) return self.string(-1, parent);
+        if (!try self.first(self.lua.toPointer(-1))) return;
+        const node = try self.nodeOf(parent, key);
+        if (node != parent) self.nodes.items[node].is_text = true;
+        self.charge(node, string_bytes + len);
+    }
+
     /// Take the value on top of the stack, called `key` in `parent`: what has
     /// no inside is charged and gone, and anything else stays there for
     /// `drain` to walk.
     fn take(self: *Walk, parent: u32, key: *const Key) error{OutOfMemory}!void {
         const lua = self.lua;
         switch (lua.typeOf(-1)) {
-            .string => try self.string(-1, parent),
+            .string => try self.takeText(parent, key),
             .userdata => if (try self.first(lua.toPointer(-1))) self.charge(parent, userdata_bytes + @as(u64, lua.lenRaw(-1))),
             .thread => if (try self.first(lua.toPointer(-1))) self.charge(parent, thread_bytes),
             .table, .function => if (try self.first(lua.toPointer(-1))) return self.enter(parent, key),
@@ -231,7 +273,6 @@ const Walk = struct {
             .node = node,
             .stage = if (is_table) .metatable else .captured,
             .named = node != parent,
-            .array = if (is_table) lua.lenRaw(-1) else 0,
         });
     }
 
@@ -252,13 +293,12 @@ const Walk = struct {
                 },
                 .entries => {
                     if (!lua.next(frame.at)) {
-                        const listed = @min(frame.array, frame.seen);
-                        self.charge(frame.node, tableBytes(listed, frame.seen - listed));
+                        self.charge(frame.node, frame.tableRoom());
                         if (frame.named) self.nodes.items[frame.node].entries = frame.seen;
                         self.leave();
                         continue;
                     }
-                    frame.seen += 1;
+                    frame.count(if (lua.isInteger(-2)) lua.toInteger(-2) catch null else null);
                     const key = try self.keyOf(frame.node);
                     try self.take(frame.node, if (frame.seen <= named_entries) &key else &.{});
                 },
@@ -371,19 +411,26 @@ const Walk = struct {
         }
     }
 
-    /// The table to look at in `root`: the largest it has, and down from there
-    /// while one has most of that. Null: it has none.
+    /// The table, or the long text, to look at in `root`: the largest it has,
+    /// and down from there while one has most of that. Null: none of them has
+    /// a good part of it.
     fn heart(self: *const Walk, root: u32) ?u32 {
         const nodes = self.nodes.items;
         var at = root;
         while (nodes[at].heaviest != 0) {
             const next = nodes[at].heaviest;
-            // `self` is where everything is: no answer.
+            if (!self.has(next, least_of_it, root)) break;
+            // `self` is where everything is: no answer, while there is a better one.
             const is_self = nodes[at].parent == root and std.mem.eql(u8, nodes[at].key.slice(), "self");
-            if (at != root and !is_self and @as(f64, @floatFromInt(nodes[next].bytes)) < most_of_it * @as(f64, @floatFromInt(nodes[at].bytes))) return at;
+            if (at != root and !is_self and !self.has(next, most_of_it, at)) break;
             at = next;
         }
         return if (at == root) null else at;
+    }
+
+    /// Whether `node` has this part of what `of` comes to.
+    fn has(self: *const Walk, node: u32, part: f64, of: u32) bool {
+        return @as(f64, @floatFromInt(self.nodes.items[node].bytes)) >= part * @as(f64, @floatFromInt(self.nodes.items[of].bytes));
     }
 
     /// `self.state.rooms[12]`, or nothing for a root.
@@ -534,15 +581,17 @@ const File = struct {
         }
         const heart = walk.heart(root) orelse return;
         const name = try walk.pathOf(walk.scratch, heart);
-        if (walk.nodes.items[heart].entries == 0) return;
+        const found = &walk.nodes.items[heart];
+        if (found.entries == 0 and !found.is_text) return;
         const slot = try self.tables.getOrPut(walk.scratch, name);
         if (!slot.found_existing) slot.value_ptr.* = .{ .bytes = 0, .entries = 0 };
-        slot.value_ptr.bytes += walk.nodes.items[heart].bytes;
-        slot.value_ptr.entries += walk.nodes.items[heart].entries;
+        slot.value_ptr.bytes += found.bytes;
+        slot.value_ptr.entries += found.entries;
         if (slot.value_ptr.bytes <= self.kept.table_bytes) return;
         self.kept.table = slot.key_ptr.*;
         self.kept.table_bytes = slot.value_ptr.bytes;
         self.kept.entries = slot.value_ptr.entries;
+        self.kept.is_text = slot.value_ptr.entries == 0;
     }
 };
 

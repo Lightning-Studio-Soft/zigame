@@ -118,7 +118,6 @@ test "chat_scroll_hand: the thumb dragged up from the end leaves the transcript 
         defer harness.deinit();
         harness.motion = true;
         harness.fixed_clock = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try longTurn(&harness, 60);
         defer fixture.deinit();
@@ -148,7 +147,6 @@ test "chat_scroll_hand: the thumb dragged to the bottom, held there and let go: 
         defer harness.deinit();
         harness.motion = true;
         harness.fixed_clock = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try longTurn(&harness, 60);
         defer fixture.deinit();
@@ -192,7 +190,6 @@ test "chat_scroll_hand: the scroll bar's thumb rests at the end of its track whi
         defer harness.deinit();
         harness.motion = true;
         harness.fixed_clock = true;
-        harness.drawn = false;
         harness.scale = scale;
         const fixture = try longTurn(&harness, 40);
         defer fixture.deinit();

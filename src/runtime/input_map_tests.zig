@@ -103,6 +103,30 @@ test "a host reports a stick as a raw axis, and the map makes it Horizontal" {
     try expect(!snapshot.actionDown("jump"));
 }
 
+test "a quick tap and the wheel's notches wait for the game's next step, however many pictures come before it" {
+    var snapshot = input.InputSnapshot{};
+    var feed = input_map.KeyFeed{};
+    var quick = input_map.Quick{};
+    quick.down.add("Space");
+    // Three pictures of a game that runs slower than the screen, a notch in each.
+    for (1..4) |notches| {
+        quick.wheel += 1;
+        var host = input_map.HostInput{};
+        quick.into(&host);
+        feedAndMap(&feed, &snapshot, &host);
+        try expectApproxEqAbs(@as(f32, @floatFromInt(notches)), axis(&snapshot, input_map.mouse_wheel_axis), 0.0001);
+        try expect(snapshot.actionDown("jump"));
+        quick.stepped(0);
+    }
+    // A step had them: once is enough.
+    quick.stepped(1);
+    var host = input_map.HostInput{};
+    quick.into(&host);
+    feedAndMap(&feed, &snapshot, &host);
+    try expectApproxEqAbs(@as(f32, 0), axis(&snapshot, input_map.mouse_wheel_axis), 0.0001);
+    try expect(!snapshot.actionDown("jump"));
+}
+
 test "two controllers reporting the same axis do not fight: the bigger one wins" {
     var pad = input_map.HostInput{};
     pad.setAxis("leftx", 0.2);

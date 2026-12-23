@@ -103,6 +103,11 @@ pub const InputKind = enum {
     gamepad_axis,
     /// A gamepad button by name, treated like a key.
     gamepad_button,
+    /// A named action itself, whatever its buttons, its trigger and its
+    /// contexts.
+    action_state,
+    /// A named axis action held at `value`, the same way.
+    action_axis,
 };
 
 /// How long an injection lasts.
@@ -130,6 +135,14 @@ pub const RumbleRequest = struct {
     /// Whose controllers, when `pad` does not say; null is player 1 (all of
     /// them in a one-player game).
     player: ?u8 = null,
+    /// The small motors in the triggers, 0 … 1, on a controller that has them.
+    left: f32 = 0,
+    right: f32 = 0,
+    /// A pattern by its name (`runtime/rumble_patterns.zig`, or one of
+    /// `input.rumbles`), in place of the numbers above; empty is none.
+    pattern: []const u8 = "",
+    /// How much of the pattern: 0 … 1.
+    strength: f32 = 1,
 };
 
 /// `controllers`: which controller drives which of the people at this machine
@@ -217,7 +230,8 @@ pub const InjectInputRequest = struct {
     /// Pointer position in preview pixels (`mouse_move`, `mouse_button`).
     x: f32 = 0,
     y: f32 = 0,
-    /// Axis value for `gamepad_axis`, conventionally -1 … 1.
+    /// The value of a `gamepad_axis` or an `action_axis`, conventionally
+    /// -1 … 1.
     value: f32 = 0,
     /// Which player slot takes it, from 1 (docs/NETWORKING.md → "Players");
     /// `InvalidField` past the session's slots.
@@ -651,6 +665,9 @@ pub const ReplayRequest = struct {
     /// Also return the state digest of every frame (`zigame run --digest`).
     /// Off by default: 600 numbers are for a diff, not for a reader.
     digests: bool = false,
+    /// Play it on this zigame, whatever version recorded it. Otherwise the
+    /// version that did plays it, when it is on this machine.
+    this_engine: bool = false,
 };
 
 /// What a replay run found. Free with `Session.freeReplayResult`.
@@ -677,6 +694,14 @@ pub const ReplayResult = struct {
     /// Rows the injector refused (an action this build no longer has). Named
     /// in the log, one line each.
     skipped_inputs: u32,
+    /// The zigame that made the recording, when that is another one than this;
+    /// "" when it is this one, or the file does not say.
+    recorded_on: []const u8 = "",
+    /// With `recorded_on`: the zigame that played it now.
+    played_on: []const u8 = "",
+    /// With `recorded_on`: the two in words, and what fetches the version that
+    /// plays it as it was recorded when that is not here.
+    note: []const u8 = "",
 
     /// True when every digest checkpoint in the file matched.
     pub fn reproduced(self: ReplayResult) bool {
@@ -716,6 +741,8 @@ pub const ReplaySummary = struct {
     written_at: i64,
     /// Why the file could not be read, or "" when it is a good replay.
     reason: []const u8,
+    /// The zigame that recorded it, when that is another one than this.
+    recorded_on: []const u8 = "",
 };
 
 /// **One line of Lua against the live world** — a watch expression

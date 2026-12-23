@@ -7,6 +7,7 @@ const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const hierarchy = @import("hierarchy.zig");
 const world_matrices = @import("world_matrices.zig");
+const smooth_motion = @import("smooth_motion.zig");
 const serialization = @import("serialization.zig");
 const bench = @import("../harness/bench.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
@@ -419,4 +420,202 @@ test "a scene round-trip keeps the locals while the pass reports the worlds" {
     _ = try pass.update(&restored);
     try std.testing.expectApproxEqAbs(@as(f32, 1.35), pass.positionOf(crate)[0], 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), pass.positionOf(crate)[1], 1e-6);
+}
+
+/// The entities `changes` names, ascending; `error.Everything` for `.all`.
+fn named(changes: world_mod.Changes, into: *std.ArrayList(Entity)) ![]const Entity {
+    into.clearRetainingCapacity();
+    var asked = changes;
+    switch (asked) {
+        .none => {},
+        .all => return error.Everything,
+        .some => |*some| while (some.next()) |entity| try into.append(allocator, entity),
+    }
+    return into.items;
+}
+
+test "one thing moved composes that one and what hangs from it, and says who" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    var found: std.ArrayList(Entity) = .empty;
+    defer found.deinit(allocator);
+    // Three hundred still things around an arm with a hand and a finger.
+    for (0..150) |index| _ = try spawn(&world, "Still", .{ .position = math.vec3(@floatFromInt(index), 0, 0) }, null);
+    const arm = try spawn(&world, "Arm", .{ .position = math.vec3(0, 1, 0) }, null);
+    const hand = try spawn(&world, "Hand", .{ .position = math.vec3(1, 0, 0) }, arm);
+    const finger = try spawn(&world, "Finger", .{ .position = math.vec3(0.1, 0, 0) }, hand);
+    for (0..150) |index| _ = try spawn(&world, "Still", .{ .position = math.vec3(@floatFromInt(index), 0, 5) }, null);
+
+    var pass = world_matrices.WorldMatrices.init(allocator);
+    defer pass.deinit();
+    try std.testing.expect(try pass.update(&world));
+    try std.testing.expectEqual(@as(u64, 303), pass.composed);
+
+    // The leaf: one matrix.
+    var revision = pass.revision;
+    world.getComponentMut(finger, Transform).?.position = math.vec3(0.2, 0, 0);
+    try std.testing.expect(try pass.update(&world));
+    try std.testing.expectEqual(@as(u64, 304), pass.composed);
+    try std.testing.expectEqualSlices(Entity, &.{finger}, try named(pass.movedSince(revision), &found));
+
+    // The arm: itself, the hand and the finger, and each of them once though
+    // the finger was written as well.
+    revision = pass.revision;
+    world.getComponentMut(arm, Transform).?.position = math.vec3(0, 2, 0);
+    world.getComponentMut(finger, Transform).?.position = math.vec3(0.3, 0, 0);
+    try std.testing.expect(try pass.update(&world));
+    try std.testing.expectEqual(@as(u64, 307), pass.composed);
+    try std.testing.expectEqualSlices(Entity, &.{ arm, hand, finger }, try named(pass.movedSince(revision), &found));
+    try std.testing.expectApproxEqAbs(@as(f32, 1.3), pass.positionOf(finger)[0], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 2), pass.positionOf(finger)[1], 1e-6);
+
+    // Asked for and left alone, or renamed: nobody moved.
+    revision = pass.revision;
+    _ = world.getComponentMut(arm, Transform).?;
+    try world.setName(hand, "Glove");
+    try std.testing.expect(!(try pass.update(&world)));
+    try std.testing.expect(pass.movedSince(revision) == .none);
+    try std.testing.expectEqual(@as(u64, 307), pass.composed);
+
+    // The hand gone: it is named, and so is the finger it let go of.
+    world.destroyEntity(hand);
+    try std.testing.expect(try pass.update(&world));
+    try std.testing.expectEqualSlices(Entity, &.{ hand, finger }, try named(pass.movedSince(revision), &found));
+    try std.testing.expect(!pass.covers(hand));
+    try std.testing.expectApproxEqAbs(@as(f32, 0.3), pass.positionOf(finger)[0], 1e-6);
+
+    // A pass told to forget has no list to give.
+    revision = pass.revision;
+    pass.invalidate();
+    try std.testing.expect(pass.movedSince(revision) == .all);
+}
+
+test "what keeps moving is looked at once a frame, and what stopped once more" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    for (0..200) |index| _ = try spawn(&world, "Still", .{ .position = math.vec3(@floatFromInt(index), 0, 0) }, null);
+    var movers: [40]Entity = undefined;
+    for (&movers, 0..) |*mover, index| mover.* = try spawn(&world, "Mover", .{ .position = math.vec3(0, 0, @floatFromInt(index)) }, null);
+
+    var pass = world_matrices.WorldMatrices.init(allocator);
+    defer pass.deinit();
+    var motion = smooth_motion.Motion.init(allocator);
+    defer motion.deinit();
+    _ = try pass.update(&world);
+    for (0..7) |step| {
+        // From the sixth step on only ten of them go on.
+        const going = movers[0..if (step < 5) 40 else 10];
+        motion.beginStep(&world);
+        for (going) |mover| world.getComponentMut(mover, Transform).?.position += math.vec3(0.1, 0, 0);
+        motion.endStep(&world);
+        // Two frames of one step, then the next.
+        for ([_]f32{ 0.25, 0.75 }) |alpha| {
+            const before = pass.looked;
+            _ = try pass.updateWith(&world, motion.presentation(alpha));
+            const stopped: u64 = if (step == 5 and alpha == 0.25) 30 else 0;
+            try std.testing.expectEqual(going.len + stopped, pass.looked - before);
+            const drawn = @as(f32, @floatFromInt(step)) * 0.1 + alpha * 0.1;
+            try std.testing.expectApproxEqAbs(drawn, pass.positionOf(movers[0])[0], 1e-5);
+        }
+        try std.testing.expectApproxEqAbs(@as(f32, if (step < 5) @as(f32, @floatFromInt(step)) * 0.1 + 0.075 else 0.5), pass.positionOf(movers[39])[0], 1e-5);
+    }
+}
+
+test "through a long random run, the pass is to the bit what composing everything from scratch gives" {
+    const id_count = 900;
+    var world = World.init(allocator);
+    defer world.deinit();
+    var prng = std.Random.DefaultPrng.init(0x3a7e);
+    const random = prng.random();
+    var motion = smooth_motion.Motion.init(allocator);
+    defer motion.deinit();
+    var pass = world_matrices.WorldMatrices.init(allocator);
+    defer pass.deinit();
+    var before: [id_count]Mat = @splat(math.identity());
+    var covered: [id_count]bool = @splat(false);
+    var moved = try std.DynamicBitSetUnmanaged.initEmpty(allocator, id_count);
+    defer moved.deinit(allocator);
+    for (0..160) |round| {
+        const revision = pass.revision;
+        const stepped = random.boolean();
+        if (stepped) motion.beginStep(&world);
+        for (0..random.uintLessThan(usize, 60)) |_| {
+            const entity = random.uintLessThan(u32, id_count);
+            if (!world.isAlive(entity)) {
+                try world.createEntityWithId(entity);
+                if (random.uintLessThan(u32, 4) != 0) try world.setComponent(entity, Transform, randomTransform(random));
+                continue;
+            }
+            switch (random.uintLessThan(u32, 8)) {
+                0 => world.destroyEntity(entity),
+                1 => try world.setComponent(entity, Transform, randomTransform(random)),
+                2, 3 => if (world.getComponentMut(entity, Transform)) |local| {
+                    local.position += math.vec3(0.05, 0, 0.01);
+                },
+                4 => world.removeComponent(entity, Transform),
+                5, 6 => world.setParent(entity, random.uintLessThan(u32, id_count)) catch |err| switch (err) {
+                    error.EntityNotAlive, error.HierarchyCycle, error.TooManyChildren => {},
+                    else => return err,
+                },
+                else => world.clearParent(entity),
+            }
+        }
+        if (round == 90) world.clear();
+        if (stepped) motion.endStep(&world);
+        const view = if (random.boolean()) motion.presentation(random.float(f32)) else null;
+        _ = try pass.updateWith(&world, view);
+
+        var fresh = world_matrices.WorldMatrices.init(allocator);
+        defer fresh.deinit();
+        _ = try fresh.updateWith(&world, view);
+        moved.unsetAll();
+        var changes = pass.movedSince(revision);
+        switch (changes) {
+            .none => {},
+            .all => moved.setAll(),
+            .some => |*some| while (some.next()) |entity| moved.set(entity),
+        }
+        for (0..id_count) |index| {
+            const entity: Entity = @intCast(index);
+            errdefer std.debug.print("round {d}, entity {d}\n", .{ round, entity });
+            try std.testing.expectEqual(fresh.covers(entity), pass.covers(entity));
+            const matrix = pass.worldOf(entity);
+            try std.testing.expectEqualSlices(u8, std.mem.asBytes(&fresh.worldOf(entity)), std.mem.asBytes(&matrix));
+            // Whoever's answer is another than last time was named.
+            if (pass.covers(entity) != covered[index] or !std.mem.eql(u8, std.mem.asBytes(&before[index]), std.mem.asBytes(&matrix))) {
+                try std.testing.expect(moved.isSet(index));
+            }
+            before[index] = matrix;
+            covered[index] = pass.covers(entity);
+        }
+    }
+}
+
+fn randomTransform(random: std.Random) Transform {
+    return .{
+        .position = math.vec3(random.float(f32) * 20 - 10, random.float(f32) * 4, random.float(f32) * 20 - 10),
+        .rotation = rotated(random.float(f32) * 360, math.vec3_up),
+        .scale = math.vec3(0.5 + random.float(f32), 0.5 + random.float(f32), 0.5 + random.float(f32)),
+    };
+}
+
+test "a look that runs out of memory starts over, it does not keep half a world" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    for (0..40) |index| _ = try spawn(&world, "Thing", .{ .position = math.vec3(@floatFromInt(index), 0, 0) }, null);
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        var pass = world_matrices.WorldMatrices.init(failing.allocator());
+        defer pass.deinit();
+        _ = pass.update(&world) catch {
+            // The memory is back: the next look has everything.
+            failing.fail_index = std.math.maxInt(usize);
+            _ = try pass.update(&world);
+            for (0..40) |index| try std.testing.expectEqual(@as(f32, @floatFromInt(index)), pass.positionOf(@intCast(index))[0]);
+            continue;
+        };
+        break;
+    }
+    try std.testing.expect(fail_index > 3);
 }

@@ -64,6 +64,8 @@ fn workOf(system: perf.System) []const u8 {
 /// A system with all that ran in its time: nobody knows how much of it was
 /// whose.
 fn workOfAll(arena: Allocator, system: perf.System, ran: std.EnumSet(parts.Kind)) Text {
+    // Whatever is in a picture is a part of making it.
+    if (system == .render) return workOf(system);
     var with: std.ArrayList([]const u8) = .empty;
     try with.append(arena, workOf(system));
     var kinds = ran.iterator();
@@ -76,10 +78,34 @@ fn workOfAll(arena: Allocator, system: perf.System, ran: std.EnumSet(parts.Kind)
     return out.items;
 }
 
+/// What is known of a hitch beside what was measured in it.
+pub const Around = struct {
+    /// It is a run's, which plays it again and has every frame to be opened.
+    in_run: bool = false,
+    /// No other frame that is kept had the same behind it.
+    alone: bool = false,
+
+    /// Whether the computer may have been behind it. While a person plays there
+    /// is no second time, and what waits for a worker or for the graphics card
+    /// looks as if it took long itself.
+    pub fn unsure(self: Around, hitch: *const Hitch) bool {
+        return self.alone and !self.in_run and hitch.what().len == 0 and ours(hitch);
+    }
+};
+
+/// Whether the same took the time in both.
+pub fn sameBehind(left: *const Hitch, right: *const Hitch) bool {
+    if (left.on_gpu != right.on_gpu) return false;
+    if (left.on_gpu) return std.mem.eql(u8, left.pass.slice(), right.pass.slice());
+    return left.system == right.system and left.part == right.part and
+        std.mem.eql(u8, left.script_path.slice(), right.script_path.slice());
+}
+
 /// What happened in a hitch, the likeliest cause first: "scenes/level2.json
 /// was loaded and 14 shaders were made". When nothing did, who took the time.
 pub fn cause(arena: Allocator, hitch: *const Hitch) Text {
     const others = "other programs had the processor for {f} ms of it";
+    if (hitch.again_ms) |ms| return print(arena, "the same frame took {f} ms when it was played again", .{words.ms(ms)});
     if (hitch.held_up and hitch.on_gpu) return print(arena, "the graphics card took that long over a picture that usually takes {f} ms", .{words.ms(hitch.usual_picture_ms orelse hitch.usual_ms)});
     if (hitch.held_up) return print(arena, others, .{words.ms(hitch.others_ms)});
     const why = try ownCause(arena, hitch);
@@ -89,6 +115,7 @@ pub fn cause(arena: Allocator, hitch: *const Hitch) Text {
 /// What was behind it in a few words, for a row with its time beside it: the
 /// likeliest cause alone, or who took the time.
 pub fn causeShort(arena: Allocator, hitch: *const Hitch) Text {
+    if (hitch.again_ms != null) return "the computer, not the game";
     if (hitch.held_up) return if (hitch.on_gpu) "the graphics card, not the game" else "other programs";
     if (hitch.what().len != 0) return happenedShort(arena, &hitch.what()[0]);
     if (hitch.on_gpu) return if (hitch.pass.len == 0) "the graphics card" else print(arena, "drawing {s}", .{try words.passName(arena, hitch.pass.slice())});
@@ -154,10 +181,16 @@ fn times(arena: Allocator, count: u64, hitches: *const report.Hitches) Text {
     return print(arena, "{s}{d} times", .{ if (hitches.more) "at least " else "", count });
 }
 
-/// No frame a person saw it stop at, or none that the game was behind.
-pub fn smooth(arena: Allocator, hitches: *const report.Hitches, seen: *const report.Seen) Text {
+/// No frame a person saw it stop at, or none that the game was behind. A game
+/// that is slow in every frame is told so: it has none that stands out.
+pub fn smooth(arena: Allocator, hitches: *const report.Hitches, seen: *const report.Seen, budget_ms: f64) Text {
+    const slow = hitches.usual_ms > budget_ms;
     const kept = try span(arena, hitches);
-    if (seen.held_up != 0) return print(arena, "Smooth, but for what else this computer does: that held it up {s} in {s}, for {s}{f} ms.", .{
+    const lead: []const u8 = if (slow) try print(arena, "Slow in every frame: {f} ms is usual, and {d} pictures a second leave {f} ms.", .{ words.ms(hitches.usual_ms), words.rateOf(budget_ms), words.ms(budget_ms) }) else "Smooth";
+    if (seen.held_up != 0) return print(arena, "{s}{s} what else this computer does{s} held it up {s} in {s}, for {s}{f} ms.", .{
+        lead,
+        if (slow) " And" else ", but for",
+        if (slow) "" else ": that",
         try times(arena, seen.held_up, hitches),
         kept,
         if (seen.held_up == 1) "" else "up to ",
@@ -171,7 +204,9 @@ pub fn smooth(arena: Allocator, hitches: *const report.Hitches, seen: *const rep
     } else {
         others = true;
     };
-    return print(arena, "Smooth{s} in {s} took {s}.", .{
+    if (slow) return print(arena, "{s} {s} in {s} stood out by much.", .{ lead, if (first) "But for the first after Play, none" else "None", kept });
+    return print(arena, "{s}{s} in {s} took {s}.", .{
+        lead,
         if (first) ", but for the first frame after Play: no other" else ": no frame",
         kept,
         if (others) "long enough to be seen" else "much longer than the rest",
@@ -186,7 +221,17 @@ pub fn stutters(arena: Allocator, hitches: *const report.Hitches, count: u64, wo
 
 pub fn hitchWhat(arena: Allocator, hitch: *const report.Hitch) Text {
     const when = if (hitch.seconds_ago) |seconds| try print(arena, ", {s},", .{try ago(arena, seconds)}) else "";
-    return print(arena, "Frame {d}{s} took {f} ms where {f} is usual: {s}.", .{ hitch.frame, when, words.ms(hitch.ms), words.ms(hitch.usual_ms), hitch.cause });
+    const usual = if (hasUsual(hitch)) try print(arena, " where {f} is usual", .{words.ms(hitch.usual_ms)}) else "";
+    return print(arena, "Frame {d}{s} took {f} ms{s}: {s}{s}.", .{ hitch.frame, when, words.ms(hitch.ms), usual, hitch.cause, doubt(hitch) });
+}
+
+/// The first frame of all has none before it.
+fn hasUsual(hitch: *const report.Hitch) bool {
+    return !hitch.at_start or hitch.usual_ms != 0;
+}
+
+fn doubt(hitch: *const report.Hitch) []const u8 {
+    return if (hitch.unsure and !words.othersMatter(hitch.others_ms, hitch.ms)) ", or the computer was busy" else "";
 }
 
 /// One frame opened (`opened_frame.zig`): what it took, against the usual.
@@ -195,8 +240,13 @@ pub fn openedVerdict(arena: Allocator, opened: *const report.Opened) Text {
     const cost = @max(opened.cpu_ms, gpu_ms);
     const when = if (opened.seconds_ago) |seconds| try print(arena, ", {s},", .{try ago(arena, seconds)}) else "";
     const side = if (gpu_ms > opened.cpu_ms) "GPU" else "CPU";
-    const usual = if (cost > opened.usual_ms * 1.25) try print(arena, "where {f} is usual", .{words.ms(opened.usual_ms)}) else "about as long as most";
-    return print(arena, "Frame {d}{s} took {f} ms on the {s}, {s}.", .{ opened.number, when, words.ms(cost), side, usual });
+    const usual = if (opened.hitch != null and !hasUsual(&opened.hitch.?))
+        ""
+    else if (cost > opened.usual_ms * 1.25)
+        try print(arena, ", where {f} is usual", .{words.ms(opened.usual_ms)})
+    else
+        ", about as long as most";
+    return print(arena, "Frame {d}{s} took {f} ms on the {s}{s}.", .{ opened.number, when, words.ms(cost), side, usual });
 }
 
 /// What was in it when nothing stood out: its dearest system.
@@ -204,21 +254,27 @@ pub fn openedWhat(arena: Allocator, system: *const report.System, ran: std.EnumS
     return print(arena, "The most of it went to {s}: {f} ms.", .{ try workOfAll(arena, system.system, ran), words.ms(system.ms) });
 }
 
-/// An opened frame that something happened in.
-pub fn openedCause(arena: Allocator, hitch: *const report.Hitch) Text {
-    return print(arena, "What happened: {s}.", .{hitch.cause});
+/// What happened in the opened frame `number`, or in the slowest of those it
+/// is one of: what is known is of that one.
+pub fn openedCause(arena: Allocator, number: u64, hitch: *const report.Hitch) Text {
+    const lead = if (number == hitch.frame) "What happened" else try print(arena, "It goes with frame {d}, which took {f} ms", .{ hitch.frame, words.ms(hitch.ms) });
+    return print(arena, "{s}: {s}{s}.", .{ lead, hitch.cause, doubt(hitch) });
 }
 
 pub const ask_for_all = "Ask for a report of the game (`get_perf` or `zigame perf`): it says who is behind each part.";
 
-/// What to do about it: the likeliest cause's. `in_run`: it is a run's, which
-/// has every frame of it to be opened.
-pub fn hitchNext(arena: Allocator, hitch: *const Hitch, in_run: bool) Text {
+/// What to do about it: the likeliest cause's.
+pub fn hitchNext(arena: Allocator, hitch: *const Hitch, around: Around) Text {
     const what = hitch.what();
     if (what.len == 0 or hitch.held_up) {
         if (!ours(hitch)) return "Nothing in the game: the computer was busy with something else.";
-        if (hitch.system == .scripts and hitch.script_path.len != 0) return print(arena, "Spread what {s} did in that frame over several, or do it before it is needed.", .{hitch.script_path.slice()});
-        if (in_run) return print(arena, "Open that frame: the same run with `frame` {d} says what each system took of it.", .{hitch.number});
+        const unsure = around.unsure(hitch);
+        if (hitch.system == .scripts and !hitch.on_gpu and hitch.script_path.len != 0) {
+            const first = if (unsure) "Ask for a run (`zigame perf`, `get_perf` with `frames`). If it is slow there too, s" else "S";
+            return print(arena, "{s}pread what {s} did in that frame over several, or do it before it is needed.", .{ first, hitch.script_path.slice() });
+        }
+        if (unsure) return "Ask for a run (`zigame perf`, `get_perf` with `frames`): it plays such a frame again, and only the game's own is slow there too.";
+        if (around.in_run) return print(arena, "Open that frame: the same run with `frame` {d} says what each system took of it.", .{hitch.number});
         return "Ask for a run of it (`frames` or `replay`): it says what each system and each pass of the picture did.";
     }
     const name = what[0].name.slice();

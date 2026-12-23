@@ -59,7 +59,7 @@ pub fn runPerf(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
     return commands.exit_ok;
 }
 
-/// `zigame perf <dir> --memory`: what the game keeps, and what goes on growing.
+/// `zigame perf <dir> --memory`: what the game keeps, and what grew at every look.
 fn runMemory(ops: api.Ops, arena: std.mem.Allocator, invocation: Invocation, out: *Writer) !u8 {
     const answer = ops.memoryReport(arena, .{
         .frames = invocation.frames orelse if (invocation.replay != null) 0 else api.default_memory_frames,

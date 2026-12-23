@@ -123,6 +123,18 @@ const plain = [_]Mined{
     .{ .ask = "climb a wall with hands and feet", .hits = &.{ "LimbIk", "zigame.animation.find", "zigame.animation.reach" } },
     .{ .ask = "make the head look at the player", .hits = &.{ "zigame.animation.look_at", "LimbIk" } },
     .{ .ask = "put a hand on a ledge", .hits = &.{ "LimbIk", "zigame.animation.find", "zigame.animation.reach" } },
+    // What the people who play it need.
+    .{ .ask = "let the player change the keys", .hits = &.{ "The controls page", "SettingsPage", "zigame.player.controls", "player_settings" } },
+    .{ .ask = "show which button to press", .hits = &.{ "Button prompts", "zigame.input.device" } },
+    .{ .ask = "subtitles for what a voice says", .hits = &.{ "Subtitles", "subtitles", "zigame.subtitles.say" } },
+    .{ .ask = "colors for color blind players", .hits = &.{ "Colours", "check_colorblind" } },
+    .{ .ask = "can a colour blind person play it", .hits = &.{ "Colours", "check_colorblind" } },
+    .{ .ask = "play the game with one hand", .hits = &.{"One hand"} },
+    .{ .ask = "read the menu aloud to a blind player", .hits = &.{ "Read aloud", "zigame.player.read_aloud" } },
+    .{ .ask = "double tap to dodge", .hits = &.{ "Input map", "set_input_map" } },
+    .{ .ask = "different buttons while driving a car", .hits = &.{ "Input map", "zigame.input.enter_context" } },
+    .{ .ask = "pause when the controller loses its battery", .hits = &.{ "Input map", "The screen of a lost controller" } },
+    .{ .ask = "aim by tilting the controller", .hits = &.{"Input map"} },
 };
 
 const Found = struct {

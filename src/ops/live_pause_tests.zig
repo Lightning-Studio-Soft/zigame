@@ -265,6 +265,32 @@ test "a pause screen answers at the person's speed under slow motion" {
     try expectEqual(@as(f32, 0.25), game.session.stepScale());
 }
 
+test "a player who wants more time gets fewer steps a second, with the pause screen at its own speed" {
+    var game = try Game.open();
+    defer game.close();
+    const session = game.session;
+    try game.play();
+    const half = try session.ops().playerSettings(allocator, .{ .option = "game.speed", .value = "0.5" });
+    defer half.deinit();
+    try std.testing.expectEqualStrings("", half.refused);
+    var steps: u32 = 0;
+    for (0..60) |_| steps += session.advance(1.0 / 60.0);
+    try expectEqual(@as(u32, 30), steps);
+    // It is a share of the game's own slow motion, which stays the game's.
+    try session.ops().setTimeControls(.{ .scale = 0.5 });
+    steps = 0;
+    for (0..60) |_| steps += session.advance(1.0 / 60.0);
+    try expectEqual(@as(u32, 15), steps);
+    try expectEqual(@as(f32, 0.5), session.time_scale);
+    try game.pause();
+    steps = 0;
+    for (0..60) |_| steps += session.advance(1.0 / 60.0);
+    try expectEqual(@as(u32, 60), steps);
+    // Stopped, the editor's own clock is nobody's option.
+    try session.ops().setPlayState(.stopped);
+    try expectEqual(@as(f32, 1), session.stepScale());
+}
+
 test "a replay of a pause whose menu script runs reproduces every digest" {
     var game = try Game.open();
     defer game.close();

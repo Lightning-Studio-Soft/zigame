@@ -78,12 +78,14 @@ fn inOneBreath(arena: Allocator, found: *const report.Report) Text {
         return print(arena, "Too much memory: the game holds {f}, and the project's budget is {f}.{s}", .{ size(found.counted_bytes), size(found.budget_bytes.?), beside });
     }
     if (found.grows) {
-        var rate: f64 = 0;
-        for (found.findings) |*finding| rate += finding.grows_a_minute orelse 0;
-        return print(arena, "It keeps growing: {f} more every minute. It holds {s}.", .{ size(@intFromFloat(rate)), where });
+        var bytes: u64 = 0;
+        for (found.findings) |*finding| bytes +|= if (finding.growth) |growth| growth.bytes else 0;
+        return print(arena, "It grew the whole time, by {f} in {s}. It holds {s}.", .{ size(bytes), try spanText(arena, found.findings[0].growth.?.seconds), where });
     }
-    const budget = if (found.budget_bytes) |bytes| try print(arena, ", within the project's budget of {f}", .{size(bytes)}) else "";
-    return print(arena, "It holds {s}{s}.", .{ where, budget });
+    const bytes = found.budget_bytes orelse return print(arena, "It holds {s}.", .{where});
+    if (found.room.total() <= bytes) return print(arena, "It holds {s}, within the project's budget of {f}.", .{ where, size(bytes) });
+    // The picture's own memory and the physics are in the whole and in no budget.
+    return print(arena, "It holds {s}. The project's budget of {f} counts {f} of it.", .{ where, size(bytes), size(found.counted_bytes) });
 }
 
 /// "812 MB: 780 MB on the graphics card and 32 MB of RAM".
@@ -100,25 +102,43 @@ fn takes(arena: Allocator, room: report.Room) Text {
     return print(arena, "{f}, {f} of it on the graphics card", .{ size(room.total()), size(room.card) });
 }
 
-/// ", and 2.4 MB more every minute".
-fn growing(arena: Allocator, a_minute: ?f64) Text {
-    const rate = a_minute orelse return "";
-    return print(arena, ", and {f} more every minute", .{size(@intFromFloat(rate))});
+/// ", 2.4 MB more than 9 seconds earlier".
+fn growing(arena: Allocator, growth: ?report.Growth) Text {
+    const grown = growth orelse return "";
+    return print(arena, ", {f} more than {s} earlier", .{ size(grown.bytes), try spanText(arena, grown.seconds) });
+}
+
+/// "9 seconds", "4 minutes".
+fn spanText(arena: Allocator, seconds: f64) Text {
+    if (seconds >= 100) return print(arena, "{d:.0} minutes", .{seconds / 60});
+    const whole: u64 = @intFromFloat(@round(@max(seconds, 1)));
+    return print(arena, "{d} second{s}", .{ whole, plural(whole) });
 }
 
 fn plural(number: u64) []const u8 {
     return if (number == 1) "" else "s";
 }
 
+/// Whether `the chunks of Cave` are many: what is made for an entity is called
+/// by what it is, then by whose.
+fn isMany(held: *const report.Held) bool {
+    if (held.is_file or !std.mem.startsWith(u8, held.name, "the ")) return false;
+    var words = std.mem.tokenizeScalar(u8, held.name["the ".len..], ' ');
+    return std.mem.endsWith(u8, words.next() orelse return false, "s");
+}
+
 /// What a thing takes and why, as one sentence or two.
-pub fn what(arena: Allocator, held: *const report.Held, a_minute: ?f64) Text {
+pub fn what(arena: Allocator, held: *const report.Held, growth: ?report.Growth, of_run: bool) Text {
     const room = try takes(arena, held.room);
-    const more = try growing(arena, a_minute);
+    const more = try growing(arena, growth);
     switch (held.about) {
         .none, .entities, .setting, .not_counted => {},
         .texture => |texture| {
             const shape = try pictureText(arena, &texture);
-            const drawn = if (texture.drawn_px == 0) "" else try print(arena, ", never more than {d} pixels tall in the picture", .{texture.drawn_px});
+            const drawn = if (texture.drawn_px == 0) "" else if (of_run)
+                try print(arena, ", never more than {d} pixels tall in this run", .{texture.drawn_px})
+            else
+                try print(arena, ", {d} pixels tall in the picture", .{texture.drawn_px});
             if (texture.pictures > 1) return print(arena, "The {d} pictures inside {s} take {s}{s}: the largest is {s}.", .{ texture.pictures, held.name, room, more, shape });
             return print(arena, "The texture {s} takes {s}{s}: {s}{s}.", .{ held.name, room, more, shape, drawn });
         },
@@ -128,13 +148,15 @@ pub fn what(arena: Allocator, held: *const report.Held, a_minute: ?f64) Text {
         .script => |script| {
             const on = if (script.who.len == 0) "" else if (script.copies > 1) try print(arena, " on {f} entities", .{count(script.copies)}) else try print(arena, " on {s}", .{script.who});
             const start = try print(arena, "The script {s}{s} keeps {s}{s}", .{ held.name, on, room, more });
-            if (script.table.len == 0) return print(arena, "{s}, in many small tables.", .{start});
+            if (script.table.len == 0) return print(arena, "{s}, in many small tables and texts.", .{start});
             const most = if (script.copies > 1 and script.who.len != 0) try print(arena, " of {s}", .{script.who}) else "";
+            if (script.is_text) return print(arena, "{s}: {f} of it in `{s}`{s}, which is text.", .{ start, size(script.table_bytes), script.table, most });
             return print(arena, "{s}: {f} of it in `{s}`{s}, which has {f} entr{s}.", .{ start, size(script.table_bytes), script.table, most, count(script.entries), if (script.entries == 1) "y" else "ies" });
         },
     }
     if (held.kind == .entities) return print(arena, "{f} entit{s} called {s} take{s} {s}{s}.", .{ count(held.count), if (held.count == 1) "y" else "ies", held.name, if (held.count == 1) "s" else "", room, more });
-    return print(arena, "{c}{s} takes {s}{s}.", .{ if (held.is_file) held.name[0] else std.ascii.toUpper(held.name[0]), held.name[1..], room, more });
+    const takes_or_take = if (isMany(held)) "take" else "takes";
+    return print(arena, "{c}{s} {s} {s}{s}.", .{ if (held.is_file) held.name[0] else std.ascii.toUpper(held.name[0]), held.name[1..], takes_or_take, room, more });
 }
 
 /// "8192 x 8192 pixels, not compressed".
@@ -149,8 +171,36 @@ fn lengthText(arena: Allocator, seconds: f64) Text {
     return print(arena, "{d} minute{s} {d} seconds", .{ whole / 60, plural(whole / 60), whole % 60 });
 }
 
-/// What to do about it.
-pub fn next(arena: Allocator, held: *const report.Held, leaks: bool) Text {
+/// What to do about it. What grew the whole time may be meant to: a map that
+/// is built, the last minute of a race. So it is asked, and how to find out.
+pub fn next(arena: Allocator, held: *const report.Held, growth: ?report.Growth, longer: report.Longer) Text {
+    if (growth == null) return smaller(arena, held);
+    return print(arena, "{s}{s}", .{ try stopping(arena, held), try findingOut(arena, longer) });
+}
+
+/// What to do about something that grew, if it should have stopped.
+fn stopping(arena: Allocator, held: *const report.Held) Text {
+    switch (held.about) {
+        .script => |script| {
+            if (script.table.len == 0) return print(arena, "If it should have stopped growing by now, keep less in {s}: what can be worked out again need not be kept.", .{held.name});
+            return print(arena, "If `{s}` should have stopped growing by now, take out of it what is not needed any more, in {s}.", .{ script.table, held.name });
+        },
+        .entities => return print(arena, "If their number should have stopped growing by now, destroy {s} when it is done with: give it a Lifetime, or call `zigame.world.destroy`.", .{held.name}),
+        else => return smaller(arena, held),
+    }
+}
+
+fn findingOut(arena: Allocator, longer: report.Longer) Text {
+    return switch (longer) {
+        .look_again => " To find out whether it stops, look again in a minute.",
+        .run => |frames| print(arena, " To find out whether it stops, play longer: `zigame perf <dir> --memory --frames {d}` (`get_perf` with `memory` and `frames`).", .{frames}),
+        .recording => " A longer recording tells whether it stops.",
+        .none => "",
+    };
+}
+
+/// How to have less of it.
+fn smaller(arena: Allocator, held: *const report.Held) Text {
     switch (held.about) {
         .none, .not_counted => {},
         .texture => |texture| {
@@ -158,7 +208,7 @@ pub fn next(arena: Allocator, held: *const report.Held, leaks: bool) Text {
             if (texture.compress_off and !texture.compressed) return print(arena, "Set `compress` to true in {s}.import.json: where a material wears it, it then takes a quarter, {f}.", .{ held.name, size(held.room.card / 4) });
             const largest = @max(texture.width, texture.height);
             const enough = fittingSize(texture.drawn_px);
-            if (texture.drawn_px != 0 and enough < largest) return print(arena, "Make {s} {d} pixels wide or tall at most: it looks the same from there and takes {f}.", .{ held.name, enough, size(scaled(held.room.card, enough, largest)) });
+            if (texture.drawn_px != 0 and enough < largest) return print(arena, "Make {s} {d} pixels wide or tall at most, unless a player gets nearer to it: from this far it looks the same, and it takes {f}.", .{ held.name, enough, size(scaled(held.room.card, enough, largest)) });
             if (largest > large_side) return print(arena, "Make {s} smaller: half the width and height is a quarter of the memory.", .{held.name});
             return print(arena, "Use {s} in fewer places, or leave it out of the scenes that do not show it.", .{held.name});
         },
@@ -170,13 +220,9 @@ pub fn next(arena: Allocator, held: *const report.Held, leaks: bool) Text {
         .shape => return print(arena, "Point the Collider's `mesh` at a simpler model than {s}, or make its `shape` convex or a box.", .{held.name}),
         .script => |script| {
             if (script.table.len == 0) return print(arena, "Keep less in {s}: what can be worked out again need not be kept.", .{held.name});
-            if (leaks) return print(arena, "In {s}, take out of `{s}` what is not needed any more: it is added to and never emptied.", .{ held.name, script.table });
             return print(arena, "In {s}, keep less in `{s}`: what can be worked out again need not be kept.", .{ held.name, script.table });
         },
-        .entities => {
-            if (leaks) return print(arena, "Destroy {s} when it is done with: give it a Lifetime, or call `zigame.world.destroy`.", .{held.name});
-            return print(arena, "Have fewer of {s}: a ParticleEmitter or a Crowd draws many of one thing without an entity for each.", .{held.name});
-        },
+        .entities => return print(arena, "Have fewer of {s}: a ParticleEmitter or a Crowd draws many of one thing without an entity for each.", .{held.name}),
         .setting => |setting| return print(arena, "Lower {s}: it is made as large as that says.", .{setting}),
     }
     return print(arena, "Make it smaller: {s}.", .{held.name});
@@ -212,6 +258,6 @@ pub fn note(arena: Allocator, held: *const report.Held) Text {
         .model => |model| print(arena, "{f} triangles", .{count(model.triangles)}),
         .sound => |sound| lengthText(arena, sound.seconds),
         .shape => |shape| print(arena, "{f} triangles to bump into", .{count(shape.triangles)}),
-        .script => |script| if (script.table.len == 0) "" else print(arena, "`{s}`: {f} entr{s}", .{ script.table, count(script.entries), if (script.entries == 1) "y" else "ies" }),
+        .script => |script| if (script.table.len == 0) "" else if (script.is_text) print(arena, "`{s}`: text", .{script.table}) else print(arena, "`{s}`: {f} entr{s}", .{ script.table, count(script.entries), if (script.entries == 1) "y" else "ies" }),
     };
 }

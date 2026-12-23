@@ -218,6 +218,89 @@ test "the libraries' functions cost nothing beside the entry they are in, so no 
     }
 }
 
+/// The length a script is told of a list in which places are emptied by
+/// themselves; `look`: somebody asks what the scripts keep after each frame.
+fn lengthOfHoled(look: bool) !f32 {
+    var harness: Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    try harness.write("scripts/waves.lua",
+        \\function on_start(self)
+        \\  self.frame, self.enemies = 0, { 1, 2, 3, 4, 5, 6, 7, 8 }
+        \\end
+        \\function on_update(self, dt)
+        \\  self.frame = self.frame + 1
+        \\  local enemies = self.enemies
+        \\  if self.frame == 1 then enemies[4], enemies[8] = nil, nil end
+        \\  if self.frame == 2 then enemies[7] = nil end
+        \\  if self.frame == 3 then self:set_position(#enemies, 0, 0) end
+        \\end
+        \\
+    );
+    const waves = try harness.spawnScript("Waves", "scripts/waves.lua");
+    try harness.world.setComponent(waves, support.Transform, support.Transform.ident);
+    for (0..3) |_| {
+        try play(&harness, 1);
+        if (!look) continue;
+        var looked = try Looked.at(&harness);
+        looked.deinit();
+    }
+    return (harness.world.getComponent(waves, support.Transform) orelse return error.NoTransform).position[0];
+}
+
+test "a script with a list that has holes plays the same, whenever somebody looks" {
+    // 3 and 6 are both a length of what is left, and Lua's answer goes by
+    // where `#` found an end before.
+    const alone = try lengthOfHoled(false);
+    try expect(alone == 3 or alone == 6);
+    try expectEqual(alone, try lengthOfHoled(true));
+}
+
+test "a list with holes takes what its whole length does" {
+    var harness: Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    try harness.write("scripts/pool.lua",
+        \\function on_start(self)
+        \\  self.pool = {}
+        \\  for i = 1, 20000 do self.pool[i] = i end
+        \\  for i = 1, 20000, 3 do self.pool[i] = nil end
+        \\end
+        \\
+    );
+    _ = try harness.spawnScript("Pool", "scripts/pool.lua");
+    try play(&harness, 1);
+    var looked = try Looked.at(&harness);
+    defer looked.deinit();
+    const pool = try looked.of("scripts/pool.lua");
+    try expectEqualStrings("self.pool", pool.table);
+    try expectEqual(13_333, pool.entries);
+    // Lua's list grew by doubling and stays: 32,768 places of 16 bytes.
+    try std.testing.expectApproxEqRel(@as(f64, 32_768 * 16), @as(f64, @floatFromInt(pool.table_bytes)), 0.02);
+}
+
+test "a script that keeps one long text is told by the name of that" {
+    var harness: Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    try harness.write("scripts/diary.lua",
+        \\function on_start(self)
+        \\  self.state.log = string.rep("he came, he saw, he went home again. ", 20000)
+        \\  self.state.name = "Ada"
+        \\end
+        \\
+    );
+    _ = try harness.spawnScript("Diary", "scripts/diary.lua");
+    try play(&harness, 1);
+    var looked = try Looked.at(&harness);
+    defer looked.deinit();
+    const diary = try looked.of("scripts/diary.lua");
+    try expectEqualStrings("self.state.log", diary.table);
+    try expect(diary.is_text);
+    try expectEqual(0, diary.entries);
+    try expect(diary.table_bytes > 37 * 20_000 and diary.table_bytes < 37 * 20_000 + 100);
+}
+
 test "a chain as deep as it is long is walked to its end, and nothing of the script's runs" {
     var harness: Harness = undefined;
     try harness.start(.{});

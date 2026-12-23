@@ -1,0 +1,18 @@
+{
+  "zigame_player_settings": 99,
+  "cloud": {"id": 7, "when": 1.7e9},
+  "players": [
+    {
+      "avatar": "fox",
+      "controls": {
+        "glide": {"hum": true},
+        "horn": {"pad": ["paddle9"]},
+        "fly": 7,
+        "jump": {"keyboard": ["K"], "pad": ["south", "paddle9"], "paddles": ["left"], "once": "sometimes"}
+      },
+      "options": {"colors": "sunset", "text.size": 2.5, "game.speed": 1.5, "wind.sound": 0.25}
+    },
+    {}, {}, {}, {}, {}, {}, {},
+    {"options": {"text.size": 1.5}}
+  ]
+}

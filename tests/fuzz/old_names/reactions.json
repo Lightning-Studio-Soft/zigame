@@ -1,0 +1,22 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Lever",
+      "parent": null,
+      "components": {
+        "Grip": {
+          "shows": "Clasp",
+          "reactions": [
+            { "on": "enter", "do": "set_field", "target": "Door/Clasp.shape", "value": "cube" },
+            { "value": "2", "target": "Clasp.range", "do": "set_field" },
+            { "do": "disable", "target": "Clasp" },
+            { "do": "show_text", "target": "Clasp", "value": "cube" }
+          ]
+        }
+      }
+    },
+    { "id": 1, "name": "Door", "parent": null, "components": { "Clasp": { "shape": "cube" } } }
+  ]
+}

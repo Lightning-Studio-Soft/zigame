@@ -92,7 +92,7 @@ pub fn plain(arena: Allocator, text: []const u8) []const u8 {
 }
 
 /// Pictures a second the budget leaves room for.
-fn rateOf(budget_ms: f64) f64 {
+pub fn rateOf(budget_ms: f64) f64 {
     return @round(1000.0 / budget_ms);
 }
 
@@ -176,7 +176,7 @@ pub fn scriptNext(arena: Allocator, script: *const report.Script, of_run: bool) 
     const line = script.line orelse return if (of_run)
         print(arena, "Do less in {s} every frame: keep an answer that does not change, or do a part of the work each frame.", .{script.path})
     else
-        print(arena, "Do less in {s} every frame; `zigame perf` names the line its time goes to.", .{script.path});
+        print(arena, "Do less in {s} every frame. To learn which line takes the time, ask again as it plays or run `zigame perf`.", .{script.path});
     return print(arena, "Open {s}:{d} and do less there every frame: keep an answer that does not change, or do a part of the work each frame.", .{ line.path, line.line });
 }
 
@@ -219,6 +219,15 @@ pub fn partTitle(kind: parts.Kind) []const u8 {
         .saving => "writing the saved game",
         .cloth => "the cloth",
         .spinners => "the Spinners",
+        .drawn_particles => "drawing the particles",
+        .waves => "the waves of the water",
+        .drawn_ground => "drawing the ground",
+        .drawn_cloth => "drawing the cloth",
+        .poses => "posing the models",
+        .sprites => "the sprites",
+        .drawn_crowds => "drawing the crowds",
+        .decals => "the decals",
+        .probes => "the reflection probes",
     };
 }
 
@@ -240,7 +249,15 @@ fn partNouns(kind: parts.Kind) ?[2][]const u8 {
         .movers => .{ "Mover", "Movers" },
         .cloth => .{ "Cloth", "Cloths" },
         .spinners => .{ "Spinner", "Spinners" },
-        .native, .ground, .texts, .saving => null,
+        .drawn_particles => .{ "particle", "particles" },
+        .waves => .{ "point", "points" },
+        .drawn_cloth => .{ "Cloth", "Cloths" },
+        .poses => .{ "model", "models" },
+        .sprites => .{ "sprite or tile", "sprites and tiles" },
+        .drawn_crowds => .{ "unit", "units" },
+        .decals => .{ "Decal", "Decals" },
+        .probes => .{ "`realtime` ReflectionProbe", "`realtime` ReflectionProbes" },
+        .native, .ground, .drawn_ground, .texts, .saving => null,
     };
 }
 
@@ -261,10 +278,12 @@ pub fn partNote(arena: Allocator, part: *const report.Part) Text {
 pub fn partWhat(arena: Allocator, part: *const report.Part) Text {
     const name = try partName(arena, part.kind, part.name);
     const takes = switch (part.kind) {
-        .fights, .movers, .spinners => "take",
-        .native, .ground, .texts, .saving, .cloth => "takes",
+        .fights, .movers, .spinners, .waves, .sprites, .decals, .probes => "take",
+        .native, .ground, .texts, .saving, .cloth, .drawn_particles, .drawn_ground, .drawn_cloth, .poses, .drawn_crowds => "takes",
     };
-    const start = try print(arena, "{c}{s} {s} {f} ms a frame", .{ std.ascii.toUpper(name[0]), name[1..], takes, ms(part.ms) });
+    // The graphics card may have a time for the same thing.
+    const of_picture = if (part.kind.system() == .render) " of the CPU" else "";
+    const start = try print(arena, "{c}{s} {s} {f} ms{s} a frame", .{ std.ascii.toUpper(name[0]), name[1..], takes, ms(part.ms), of_picture });
     if (part.named.len == 0) return print(arena, "{s}.", .{start});
     const all = copiesOf(part.named);
     const noun = partNouns(part.kind) orelse return if (all == 1)
@@ -299,6 +318,44 @@ pub fn partNext(arena: Allocator, part: *const report.Part) Text {
         else
             print(arena, "Lower `cols`, `rows` or `substeps` on the Cloth of {s}, or set its `enabled` to false while nobody sees it.", .{who}),
         .spinners => "Take out the Spinners that are far away: each one is turned every frame.",
+        .drawn_particles => if (part.named.len == 0)
+            "Have fewer ParticleEmitters: each one is made ready for every picture."
+        else if (who.len == 0)
+            "Lower `rate` or `max_particles` on the ParticleEmitters, or set `simulation` to gpu: then the graphics card moves and draws them."
+        else
+            print(arena, "Lower `rate` or `max_particles` on the ParticleEmitter of {s}, or set its `simulation` to gpu: then the graphics card moves and draws them.", .{who}),
+        .waves => if (who.len == 0)
+            "Lower `resolution` on the Waters: half of it is a quarter of the points."
+        else
+            print(arena, "Lower `resolution` on the Water of {s}: half of it is a quarter of the points.", .{who}),
+        .drawn_ground => if (who.len == 0)
+            "Lower `density` or `draw_distance` in the TerrainScatters, and `detail` or `lod_distance` on what makes the ground: fewer pieces are in each picture."
+        else
+            print(arena, "Lower `density` or `draw_distance` in the TerrainScatter of {s} where it has one, else its `detail` or `lod_distance`: fewer pieces are in each picture.", .{who}),
+        .drawn_cloth => if (who.len == 0)
+            "Lower `cols` or `rows` on the Cloths: all of each one is sent again for every picture it is in."
+        else
+            print(arena, "Lower `cols` or `rows` on the Cloth of {s}: all of it is sent again for every picture it is in.", .{who}),
+        .poses => if (who.len == 0)
+            "Hide the animated models that are far away (a Lod with `cull_distance`), or give them fewer bones: each one is posed again for every picture it is in."
+        else
+            print(arena, "Hide {s} while far away (a Lod with `cull_distance`), or give the model fewer bones: each one is posed again for every picture it is in.", .{who}),
+        .sprites => if (who.len == 0)
+            "Have fewer of them in the picture: take out what is far away or done, or bring the camera nearer."
+        else
+            print(arena, "Have less of {s} in the picture: take out what is far away or done, or bring the camera nearer.", .{who}),
+        .drawn_crowds => if (who.len == 0)
+            "Lower `capacity` on the Crowds: every unit is sent for each picture."
+        else
+            print(arena, "Lower `capacity` on the Crowd of {s}: every unit is sent for each picture.", .{who}),
+        .decals => if (who.len == 0)
+            "Take out the Decals that are old or far away: each one is sorted and sent for every picture."
+        else
+            print(arena, "Take out the Decals of {s} that are old or far away: each one is sorted and sent for every picture.", .{who}),
+        .probes => if (who.len == 0)
+            "Turn `realtime` off on the ReflectionProbes: with it, each takes six pictures of the scene for every one you see."
+        else
+            print(arena, "Turn `realtime` off on the ReflectionProbe of {s}: with it, it takes six pictures of the scene for every one you see.", .{who}),
     };
 }
 
@@ -437,12 +494,17 @@ pub fn drawsNote(arena: Allocator, draws: u32) Text {
 const long_drawing_ms = 2;
 /// Fewer lights than this are not what a picture is made of.
 const many_lights = 16;
+/// What is told beside the picture, and is this much of it, is said not to be
+/// in it.
+const told_share = 0.1;
 
-/// `draw_ms`: without the game's screens. `many`: the model whose copies it
-/// goes to. Null: what it goes to is not known.
+/// `draw_ms`: without the game's screens and all that is timed for itself.
+/// `many`: the model whose copies it goes to. Null: what it goes to is not
+/// known.
 pub fn drawingWhat(arena: Allocator, facts: *const report.Facts, draw_ms: f64, many: ?*const report.Drawn) Text {
-    const start = try print(arena, "Making the picture takes {f} ms of the CPU a frame", .{ms(draw_ms)});
-    const unknown = if (many == null and draw_ms >= long_drawing_ms) " What of it takes so long was not measured." else "";
+    const rest = if (report.drawnParts(facts) >= draw_ms * told_share) "the rest of " else "";
+    const start = try print(arena, "Making {s}the picture takes {f} ms of the CPU a frame", .{ rest, ms(draw_ms) });
+    const unknown = if (many == null and draw_ms >= long_drawing_ms) " Which of the models or the lights takes so long was not measured." else "";
     if (facts.draw_calls == 0) return print(arena, "{s}.{s}", .{ start, unknown });
     var shadows: u32 = 0;
     var lights: u32 = 0;
@@ -785,6 +847,7 @@ pub fn passNext(pass: []const u8) []const u8 {
     if (std.mem.startsWith(u8, pass, "crowd")) return "Lower `capacity` on the Crowds, or set `impostor_distance`.";
     if (std.mem.startsWith(u8, pass, "probe")) return "Keep the sky still: every change of it makes the reflections again.";
     if (std.mem.startsWith(u8, pass, "overlay")) return "Turn the debug drawing off.";
+    if (std.mem.startsWith(u8, pass, "postprocess_")) return "It goes by the size of the picture, whatever is in it: a smaller window or fewer pixels take less.";
     return "`zigame perf` finds which lights and models are behind it.";
 }
 

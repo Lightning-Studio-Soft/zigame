@@ -60,6 +60,13 @@ pub fn isSkipped(entry_name: []const u8, depth: usize) bool {
     return false;
 }
 
+/// Whether this entry of `folder` is `tests/saves/`: players' saved games the
+/// project is checked against (`save/sample.zig`). What one player's file says
+/// goes to no other player.
+pub fn isSampleSaves(folder: []const u8, entry_name: []const u8, depth: usize) bool {
+    return depth == 1 and sameName(entry_name, "saves") and sameName(std.fs.path.basename(folder), "tests");
+}
+
 /// A Blender file, or one of its backups: `hero.blend1`, `hero.blend2`, …
 pub fn isBlend(entry_name: []const u8) bool {
     const extension = std.fs.path.extension(entry_name);
@@ -103,7 +110,7 @@ pub fn list(arena: Allocator, io: std.Io, root: []const u8) error{OutOfMemory}![
 fn gather(arena: Allocator, io: std.Io, dir: Dir, folder: []const u8, depth: usize, found: *std.ArrayList(File)) error{OutOfMemory}!void {
     var entries = dir.iterate();
     while (entries.next(io) catch null) |entry| {
-        if (isSkipped(entry.name, depth)) continue;
+        if (isSkipped(entry.name, depth) or isSampleSaves(folder, entry.name, depth)) continue;
         const path = if (folder.len == 0) try arena.dupe(u8, entry.name) else try std.fmt.allocPrint(arena, "{s}/{s}", .{ folder, entry.name });
         switch (entry.kind) {
             .directory => {

@@ -10,6 +10,7 @@ const hot_reload_ops = @import("hot_reload_ops.zig");
 const bundled_font_ops = @import("bundled_font_ops.zig");
 const editor_settings = @import("../project/editor_settings.zig");
 const tag_colors = @import("../project/tag_colors.zig");
+const newer_file = @import("../project/newer_file.zig");
 const entity_filter = @import("../scene/entity_filter.zig");
 const signing = @import("../package/signing.zig");
 const ui = @import("../ui/mod.zig");
@@ -471,7 +472,8 @@ fn checkStringsReadable(self: *Session) api.Error!void {
     if (std.mem.trim(u8, bytes, " \t\r\n").len == 0) return;
     var held = ui.strings.fromJson(self.allocator, bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return fail("set_string: not written: the file does not load, and writing it would lose its other lines. Fix it first", ui.strings.file_name, error.InvalidJson),
+        error.NewerFile => return newer_file.refused(self.allocator, "set_string", .strings, ui.strings.file_name, bytes),
+        error.NotJson => return fail("set_string: not written: the file does not load, and writing it would lose its other lines. Fix it first", ui.strings.file_name, error.InvalidJson),
     };
     held.deinit();
 }

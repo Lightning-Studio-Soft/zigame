@@ -4,6 +4,9 @@
 //! messages travel through the host's relay.
 const std = @import("std");
 const session_mod = @import("session.zig");
+const channel_mod = @import("channel.zig");
+const transport_mod = @import("transport.zig");
+const About = @import("about.zig").About;
 const sim_network = @import("sim_network.zig");
 
 const NetSession = session_mod.NetSession;
@@ -305,7 +308,6 @@ test "when the host goes away a client hears host_lost, and a bye is a clean lea
 }
 
 test "adversarial: unjoined packets without hello do not hold peer slots or block real joiners" {
-    const channel_mod = @import("channel.zig");
     const network = try SimNetwork.create(allocator, 12, .{}, 5);
     defer network.destroy();
     var host = session_mod.NetSession.host(allocator, network.transport(0), game_id, 4);
@@ -412,7 +414,6 @@ test "a joiner that names no sync model is welcomed with the host's, and start b
 /// The first packet a peer on protocol `version` sends: the header, then a
 /// reliable `hello` naming lockstep — the framing every version since 1 shares.
 fn helloOn(version: u16, game: u64) [34]u8 {
-    const channel_mod = @import("channel.zig");
     var packet: [34]u8 = @splat(0);
     std.mem.writeInt(u32, packet[0..4], channel_mod.magic, .little);
     std.mem.writeInt(u16, packet[4..6], version, .little);
@@ -427,8 +428,6 @@ fn helloOn(version: u16, game: u64) [34]u8 {
 }
 
 test "a joiner on an older protocol is answered in its own version: refused for the version, the host's named, and the host says whom it turned away" {
-    const channel_mod = @import("channel.zig");
-    const transport_mod = @import("transport.zig");
     const network = try SimNetwork.create(allocator, 2, .{}, 5);
     defer network.destroy();
     var host = NetSession.host(allocator, network.transport(0), game_id, 4);
@@ -470,13 +469,16 @@ test "a joiner on an older protocol is answered in its own version: refused for 
         else => {},
     };
     try expectEqual(@as(?u16, older), turned);
-    // Another game's packet, or one that is not a hello, gets no word back
-    // (a host refuses another game without a word).
-    const other_game = helloOn(older, game_id + 1);
-    try old.send(.{ .hub = 0 }, &other_game);
-    var not_hello = helloOn(older, game_id);
-    not_hello[25] = @backingInt(session_mod.Kind.ping);
-    try old.send(.{ .hub = 0 }, &not_hello);
+    // What is not a whole hello gets no word back, whatever its version or
+    // its game.
+    for ([_]u16{ older, channel_mod.protocol_version }) |version| for ([_]u64{ game_id, game_id + 1 }) |game| {
+        var not_hello = helloOn(version, game);
+        not_hello[25] = @backingInt(session_mod.Kind.ping);
+        try old.send(.{ .hub = 0 }, &not_hello);
+        var cut_short = helloOn(version, game + 1);
+        std.mem.writeInt(u16, cut_short[30..32], 3, .little);
+        try old.send(.{ .hub = 0 }, &cut_short);
+    };
     network.advance(1);
     try host.update(2);
     network.advance(1);
@@ -484,23 +486,138 @@ test "a joiner on an older protocol is answered in its own version: refused for 
     try expectEqual(@as(usize, 0), host.peers.items.len);
 }
 
+/// What one side says of itself.
+fn copy(engine: []const u8, version: []const u8, name: []const u8) About {
+    return .{ .engine = .of(engine), .version = .of(version), .name = .of(name) };
+}
+
+test "1.0.0 joins a host whose copy of the game is a newer one: it is answered in what it reads, where it heard nothing" {
+    const network = try SimNetwork.create(allocator, 2, .{}, 5);
+    defer network.destroy();
+    var host = NetSession.host(allocator, network.transport(0), game_id, 4);
+    defer host.deinit();
+    host.about = copy("1.1.0", "1.2.0", "Night Race");
+    // Its hello has 1.0.0's protocol, which is this one's, and says nothing
+    // of its copy; its identity is another one, as `project.json` changed.
+    const old = network.transport(1);
+    const hello = helloOn(7, game_id + 1);
+    try old.send(.{ .hub = 0 }, &hello);
+    network.advance(1);
+    try host.update(1);
+    network.advance(1);
+    var buffer: [transport_mod.max_datagram]u8 = undefined;
+    const reply = (old.receive(&buffer) orelse return error.NoAnswer).bytes;
+    // For ITS game, or it would drop the answer unread.
+    try expectEqual(game_id + 1, std.mem.readInt(u64, reply[8..16], .little));
+    try expectEqual(@as(u16, 7), std.mem.readInt(u16, reply[4..6], .little));
+    // The reason and the protocol, the three bytes 1.0.0 reads and no more:
+    // a forged address gets one byte more than was sent.
+    try expectEqual(@as(usize, channel_mod.header_len + 8 + 3), reply.len);
+    try expectEqual(hello.len + 1, reply.len);
+    try expectEqual(@backingInt(session_mod.RefuseReason.wrong_version), reply[channel_mod.header_len + 8]);
+    try expectEqual(@as(usize, 0), host.peers.items.len);
+    const event = host.nextEvent() orelse return error.HostHeardNothing;
+    try expectEqual(@as(u16, 7), event.turned_away.version);
+    try expect(event.turned_away.about == null and !event.turned_away.other_game);
+    try expect(host.nextEvent() == null);
+}
+
+/// A joiner and a host that do not have the same copy of a game, on one
+/// network, after the joiner's answer came.
+const Meeting = struct {
+    network: *SimNetwork,
+    host: NetSession,
+    joiner: NetSession,
+
+    fn init(host_says: About, joiner_says: About) !Meeting {
+        const network = try SimNetwork.create(allocator, 2, .{}, 5);
+        errdefer network.destroy();
+        var self: Meeting = .{
+            .network = network,
+            .host = NetSession.host(allocator, network.transport(0), game_id, 4),
+            .joiner = try NetSession.join(allocator, network.transport(1), game_id + 1, .{ .hub = 0 }),
+        };
+        self.host.about = host_says;
+        self.joiner.about = joiner_says;
+        for (1..4) |now_ms| {
+            try self.joiner.update(now_ms);
+            network.advance(1);
+            try self.host.update(now_ms);
+            network.advance(1);
+        }
+        return self;
+    }
+
+    fn deinit(self: *Meeting) void {
+        self.host.deinit();
+        self.joiner.deinit();
+        self.network.destroy();
+    }
+};
+
+test "two copies of a game that are not the same version each hear which one the other has" {
+    var meeting = try Meeting.init(copy("1.1.0", "1.2.0", "Night Race"), copy("1.1.0", "1.1.0", "Night Race"));
+    defer meeting.deinit();
+    const refused = meeting.joiner.nextEvent() orelse return error.NoAnswer;
+    try expectEqual(session_mod.RefuseReason.wrong_version, refused.refused);
+    try expect(!meeting.joiner.joining and !meeting.joiner.isJoined());
+    const theirs = meeting.joiner.refused_about orelse return error.HostSaidNothing;
+    try expectEqualStrings("1.2.0", theirs.version.get());
+    try expectEqualStrings("1.1.0", theirs.engine.get());
+    // The host compared the names; its own does not go out.
+    try expectEqualStrings("", theirs.name.get());
+    const turned = (meeting.host.nextEvent() orelse return error.HostHeardNothing).turned_away;
+    try expectEqualStrings("1.1.0", (turned.about orelse return error.JoinerSaidNothing).version.get());
+    try expect(!turned.other_game);
+    try expectEqual(@as(usize, 0), meeting.host.peers.items.len);
+    // One answer to one hello.
+    try expect(meeting.host.nextEvent() == null);
+    try expectEqual(@as(u64, 1), meeting.host.stats.packets_sent);
+}
+
+test "a copy of another name is told so, and may still be the same game" {
+    var meeting = try Meeting.init(copy("1.1.0", "1.2.0", "Night Race"), copy("1.1.0", "1.2.0", "Farm"));
+    defer meeting.deinit();
+    try expectEqual(session_mod.RefuseReason.other_game, (meeting.joiner.nextEvent() orelse return error.NoAnswer).refused);
+    try expect((meeting.host.nextEvent() orelse return error.HostHeardNothing).turned_away.other_game);
+    try expectEqualStrings("the host plays another game, or another version of this one", session_mod.refuseText(.other_game));
+}
+
+test "two that join know which copy the other has, and one that says nothing of itself is known as such" {
+    var table = try Table.init(2, .{}, 4);
+    defer table.deinit();
+    table.sessions[0].about = copy("1.1.0", "1.2.0", "Night Race");
+    table.sessions[1].about = copy("1.1.1", "1.2.0", "My Night Race");
+    try table.run(50);
+    const host = &table.sessions[0];
+    const joiner = &table.sessions[1];
+    const plain = &table.sessions[2];
+    try expect(joiner.isJoined() and plain.isJoined());
+    const of_host = joiner.peerById(1).?.about orelse return error.HostSaidNothing;
+    try expectEqualStrings("Night Race", of_host.name.get());
+    const of_joiner = host.peerById(joiner.local_id).?.about orelse return error.JoinerSaidNothing;
+    try expectEqualStrings("1.1.1", of_joiner.engine.get());
+    try expect(host.peerById(plain.local_id).?.about == null);
+}
+
 test "a joiner a newer host answers for its protocol version hears it refused, and the host's version" {
-    const channel_mod = @import("channel.zig");
-    const transport_mod = @import("transport.zig");
     const network = try SimNetwork.create(allocator, 2, .{}, 5);
     defer network.destroy();
     var client = try NetSession.join(allocator, network.transport(1), game_id, .{ .hub = 0 });
     defer client.deinit();
+    client.about = copy("1.1.0", "", "Night Race");
     try client.update(1);
     network.advance(1);
     const raw = network.transport(0);
     var buffer: [transport_mod.max_datagram]u8 = undefined;
     const hello = (raw.receive(&buffer) orelse return error.NoHello).bytes;
     // The host on the next protocol answers in this joiner's version.
-    var answer: [session_mod.other_version_answer_len]u8 = undefined;
-    try expect(session_mod.answerOtherVersion(&answer, hello, game_id, channel_mod.protocol_version) == null);
-    const reply = session_mod.answerOtherVersion(&answer, hello, game_id, channel_mod.protocol_version + 1) orelse return error.NoAnswer;
-    try raw.send(.{ .hub = 1 }, reply);
+    var answer: [session_mod.other_answer_len]u8 = undefined;
+    const newer = copy("1.2.0", "", "Night Race");
+    try expect(session_mod.answerOther(&answer, hello, game_id, channel_mod.protocol_version, &newer) == null);
+    const reply = session_mod.answerOther(&answer, hello, game_id, channel_mod.protocol_version + 1, &newer) orelse return error.NoAnswer;
+    try expectEqualStrings("1.1.0", reply.about.?.engine.get());
+    try raw.send(.{ .hub = 1 }, reply.bytes);
     network.advance(1);
     try client.update(2);
     var refused: ?session_mod.RefuseReason = null;
@@ -510,6 +627,7 @@ test "a joiner a newer host answers for its protocol version hears it refused, a
     };
     try expectEqual(@as(?session_mod.RefuseReason, .wrong_version), refused);
     try expectEqual(channel_mod.protocol_version + 1, client.refused_version);
+    try expectEqualStrings("1.2.0", client.refused_about.?.engine.get());
     try expect(!client.joining and !client.isJoined());
-    try expectEqualStrings("the host runs another version of zigame", session_mod.refuseText(.wrong_version));
+    try expectEqualStrings("the host has another version of the game", session_mod.refuseText(.wrong_version));
 }

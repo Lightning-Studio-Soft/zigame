@@ -1,11 +1,12 @@
-//! `zigame update apply | rollback | channel | finish-msi | new-key | sign`: zigame
-//! updating itself, and the maintainer's half, the release's signed list
-//! (docs/PACKAGING.md → "zigame updates itself"). `update check` is in
-//! `commands.zig`.
+//! `zigame update apply | rollback | channel | finish-msi | new-key | sign |
+//! sign-engines`: zigame updating itself, and the maintainer's half, the
+//! release's signed lists (docs/PACKAGING.md → "zigame updates itself").
+//! `update check` is in `commands.zig`.
 const std = @import("std");
 const args_mod = @import("args.zig");
 const commands = @import("commands.zig");
 const package = @import("../package/package.zig");
+const permissions_command = @import("permissions_command.zig");
 const updater_window = @import("../updater/window.zig");
 const editor_settings = @import("../editor/settings.zig");
 
@@ -17,6 +18,7 @@ const engine = package.update_engine;
 const run_mod = package.update_engine_run;
 const msi = package.update_engine_msi;
 const publish = package.update_engine_publish;
+const list_publish = package.engine_list_publish;
 const engine_release = package.engine_release;
 const swap = package.update_engine_swap;
 
@@ -93,7 +95,51 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
             try out.writeAll("\nA kind whose download is missing from the folder keeps the Download link.\n");
             return if (signed.kinds.count() > 0) exit_ok else exit_failure;
         },
+        .@"sign-engines" => {
+            const arena = init.arena.allocator();
+            // Each was checked as it was parsed.
+            const replaced = if (invocation.replaced) |text| (try list_publish.namedIn(arena, text)).? else &.{};
+            const result = list_publish.signPins(arena, .{ .io = init.io, .pins = rest[0], .folder = rest[1], .key_path = rest[2], .replaced = replaced }) catch |err| {
+                try out.print("zigame: {s} was not written: {s}\n", .{ list_publish.file_name, @errorName(err) });
+                return exit_failure;
+            };
+            return writeSignedList(result, out);
+        },
     }
+}
+
+/// What `update sign-engines` did: the releases the list names and for which
+/// platforms, and what it left out.
+pub fn writeSignedList(result: list_publish.Result, out: *Writer) !u8 {
+    const signed = switch (result) {
+        .signed => |signed| signed,
+        .refused => |why| {
+            try out.print("zigame: nothing was signed: {s}\n", .{why});
+            return exit_failure;
+        },
+    };
+    try out.print("wrote {s}, signed, ", .{signed.path});
+    if (signed.past_usual) {
+        var buffer: [32]u8 = undefined;
+        try out.print("good until {s}", .{when(&buffer, signed.expires)});
+    } else try out.print("good for {d} days", .{publish.default_valid_days});
+    try out.print(", with {d} release{s}:\n", .{ signed.releases.len, if (signed.releases.len == 1) "" else "s" });
+    for (signed.releases) |release| {
+        try out.print("  {s}:", .{release.version});
+        for (std.enums.values(package.runtimes.Target)) |target| {
+            if (release.targets.get(target) != null) try out.print(" {s}", .{target.key()});
+        }
+        try out.writeByte('\n');
+    }
+    for (signed.replaced) |one| try out.print("zigame {s} for {s} was replaced: it was {d} bytes, SHA-256 {s}, and is now {d} bytes, SHA-256 {s}\n", .{ one.version, one.target.key(), one.was.size, one.was.sha256, one.is.size, one.is.sha256 });
+    for (signed.empty) |version| try out.print("zigame {s} is not in it: its pin names no program (tools/release/engine_list.sh reads the published one)\n", .{version});
+    if (signed.past_usual) try out.print("That is past the usual {d} days: the list published before was signed by a clock that was ahead, and a zigame that has it takes only one that ends later.\n", .{publish.default_valid_days});
+    return exit_ok;
+}
+
+/// `seconds` as `2026-09-27 14:05 UTC`; a clock's nonsense as the last such day.
+fn when(buffer: *[32]u8, seconds: i64) []const u8 {
+    return permissions_command.when(buffer, @min(seconds, 253_402_300_799));
 }
 
 const Found = engine.Found;
@@ -140,4 +186,8 @@ fn writeChannel(out: *Writer, channel: engine_release.Channel) !void {
         .stable => "full releases only",
         .pre_release => "betas and release candidates too",
     } });
+}
+
+test {
+    _ = @import("update_commands_tests.zig");
 }

@@ -21,8 +21,11 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const action_play_tests = @import("action_play_tests.zig");
 const components = @import("../components/mod.zig");
 const events_mod = @import("../harness/events.zig");
+const harness = @import("../harness/harness.zig");
+const input_ops = @import("input_ops.zig");
 const navigation = @import("../ui/navigation.zig");
 
 const Session = ops_mod.Session;
@@ -338,6 +341,104 @@ test "an action held through a menu reads as up until it is let go" {
     try game.inject(.{ .kind = .gamepad_button, .name = "south", .frames = 3 });
     try game.step(1);
     try expect(snapshot.actionDown("jump"));
+}
+
+test "a direction held through a menu moves the player in the very tick the menu goes" {
+    // As it was before an action had a trigger or a context, so a recording
+    // that pauses while moving is still the same game.
+    var game = try Game.init();
+    defer game.deinit();
+    try game.startPlaying();
+    const session = game.session;
+    const snapshot = session.scriptInput().?;
+    try game.inject(.{ .kind = .key, .name = "D", .phase = .hold });
+    try game.step(20);
+    const before = playerX(session);
+    try game.step(1);
+    const stride = playerX(session) - before;
+    try expect(stride > 0.01);
+    try game.inject(.{ .kind = .action, .name = "pause", .frames = 1 });
+    try game.step(3);
+    try expect(game.shown("pause"));
+    try expectEqual(@as(f32, 0), input_ops.actionValue(session, "Horizontal"));
+    const still = playerX(session);
+    try game.inject(.{ .kind = .gamepad_button, .name = "south", .frames = 1 });
+    for (0..10) |_| {
+        try expectEqual(still, playerX(session));
+        try game.step(1);
+        if (!game.shown("pause")) break;
+    }
+    try expect(!game.shown("pause"));
+    // A script reads the menu's 0 in that tick, and the direction in the next.
+    try expectEqual(@as(f32, 0), snapshot.axis("Horizontal"));
+    const gone = playerX(session);
+    try game.step(1);
+    try expectEqual(@as(f32, 1), snapshot.axis("Horizontal"));
+    // A whole stride in both: the speed of the second was set in the first.
+    const after = playerX(session) - gone;
+    errdefer std.debug.print("a stride is {d:.4}: {d:.4} as the menu went, {d:.4} in the tick after it\n", .{ stride, gone - still, after });
+    try std.testing.expectApproxEqAbs(stride, gone - still, stride * 0.01);
+    try std.testing.expectApproxEqAbs(stride, after, stride * 0.01);
+}
+
+fn playerX(session: *Session) f32 {
+    const player = session.findEntityByName("Player").?;
+    return session.world.getComponent(player, components.Transform).?.position[0];
+}
+
+test "a recording that pauses while a direction is held is the same play, run again and watched" {
+    var game = try Game.init();
+    defer game.deinit();
+    const session = game.session;
+    const ops = session.ops();
+    // Without the title, which a Stop leaves up: a recording's header would
+    // have to name it. And with a script that adds up what it is told.
+    try ops.setPlayState(.stopped);
+    session.screens.clear();
+    try session.project.writeFile("scripts/told.lua",
+        \\function on_update(self, dt)
+        \\  local at = self:get("Transform").position
+        \\  at.y = at.y + zigame.input.axis("Horizontal")
+        \\  self:set("Transform", { position = at })
+        \\end
+    );
+    _ = try ops.spawn(.{ .name = "Told", .components_json = "{\"Transform\":{},\"Script\":{\"path\":\"scripts/told.lua\"}}" });
+    try ops.saveScene("scenes/main.json");
+    try ops.setPlayState(.playing);
+    var recording = try harness.Replay.init(allocator, .{ .project = "Presses", .scene = "scenes/main.json", .seed = session.seed, .actions = true });
+    defer recording.deinit();
+    session.recorder = &recording;
+    defer session.recorder = null;
+    var keys: action_play_tests.HostKeys = .{ .session = session };
+    // The first and the last frame the menu was up in.
+    var paused: [2]usize = .{ 0, 0 };
+    for (0..160) |frame| {
+        keys.held.clear();
+        if (frame >= 60 and frame < 140) keys.held.add("D");
+        if (frame >= 80 and frame < 84) keys.held.add("Escape");
+        if (frame >= 100 and frame < 104) keys.held.add("Return");
+        try keys.feed(&recording);
+        try recording.addDigest(session.frame, session.stateDigest());
+        try ops.step(1);
+        if (!game.shown("pause")) continue;
+        if (paused[0] == 0) paused[0] = frame;
+        paused[1] = frame;
+    }
+    try expectEqual([2]usize{ 80, 99 }, paused);
+    // The 20 ticks before the menu and the 39 after the one it went in.
+    const told = session.world.getComponent(session.findEntityByName("Told").?, components.Transform).?.position[1];
+    try expectEqual(@as(f32, 59), told);
+    try recording.addDigest(session.frame, session.stateDigest());
+    session.recorder = null;
+    const text = try recording.toOwnedText(allocator);
+    defer allocator.free(text);
+    try session.project.writeFile("replays/paused.replay", text);
+    const again = try ops.replay(allocator, .{ .path = "replays/paused.replay" });
+    defer Session.freeReplayResult(allocator, again);
+    try expectEqual(@as(?u64, null), again.diverged_frame);
+    try ops.setPlayState(.stopped);
+    try ops.loadScene("scenes/main.json");
+    try action_play_tests.expectSameSeen(session, "replays/paused.replay", again.final_digest);
 }
 
 test "the pause action does nothing while another menu has the input" {

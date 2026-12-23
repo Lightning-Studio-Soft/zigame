@@ -20,22 +20,25 @@ pub const Names = struct {
     at: usize = 0,
     buffer: [max_len]u8 = undefined,
     len: usize = 0,
+    /// Where the last one begins.
+    from: usize = 0,
 
     /// The next one, good until the next call.
     pub fn next(self: *Names) ?[]const u8 {
         var part = quotedFrom(self.line, self.at) orelse return null;
         self.len = 0;
-        if (joinsWhatFollows(self.line[self.at..part.start])) self.hole();
+        self.from = part.from;
+        if (joinsWhatFollows(self.line[self.at..part.from])) self.hole();
         while (true) {
-            self.add(self.line[part.start + 1 .. part.end]);
-            self.at = part.end + 1;
+            self.add(part.text);
+            self.at = part.until;
             if (!joinsWhatIsBefore(self.line[self.at..])) break;
             const following = quotedFrom(self.line, self.at) orelse {
                 self.hole();
                 self.at = self.line.len;
                 break;
             };
-            const between = self.line[self.at..following.start];
+            const between = self.line[self.at..following.from];
             if (!joinsWhatFollows(between) or std.mem.indexOfAny(u8, between, ",;=") != null) {
                 self.hole();
                 break;
@@ -43,7 +46,45 @@ pub const Names = struct {
             if (std.mem.trim(u8, between, " \t.+").len != 0) self.hole();
             part = following;
         }
-        return self.buffer[0..self.len];
+        return self.name();
+    }
+
+    /// Whether the last one is what a text is compared with or looked for in
+    /// it: `if path:sub(1, 7) == "assets/"` has no file in mind.
+    pub fn isTest(self: *const Names) bool {
+        const before = std.mem.trimEnd(u8, self.line[0..self.from], " \t(");
+        const after = std.mem.trimStart(u8, self.line[self.at..], " \t)");
+        for ([_][]const u8{ "==", "~=", "!=" }) |sign| {
+            if (std.mem.endsWith(u8, before, sign) or std.mem.startsWith(u8, after, sign)) return true;
+        }
+        const called = calledWith(self.line[0..self.from]);
+        for (searches) |search| if (std.mem.eql(u8, called, search)) return true;
+        return false;
+    }
+
+    /// The texts the last one is joined from, each as a name of its own.
+    pub fn parts(self: *const Names) Parts {
+        return .{ .line = self.line[0..self.at], .at = self.from };
+    }
+
+    pub const Parts = struct {
+        line: []const u8,
+        at: usize,
+        name: Names = undefined,
+
+        /// The next one, good until the next call.
+        pub fn next(self: *Parts) ?[]const u8 {
+            const part = quotedFrom(self.line, self.at) orelse return null;
+            self.at = part.until;
+            return read(&self.name, part.text);
+        }
+    };
+
+    /// What was put together. The `./` before a name says nothing.
+    fn name(self: *const Names) []const u8 {
+        var start: usize = 0;
+        while (std.mem.startsWith(u8, self.buffer[start..self.len], "./")) start += 2;
+        return self.buffer[start..self.len];
     }
 
     fn put(self: *Names, byte: u8) void {
@@ -83,21 +124,111 @@ pub const Names = struct {
 pub fn read(names: *Names, text: []const u8) []const u8 {
     names.* = .{ .line = text, .at = text.len };
     names.add(text);
-    return names.buffer[0..names.len];
+    return names.name();
 }
 
-const Quoted = struct { start: usize, end: usize };
+/// The files a text names that is no file's name itself, and those names with
+/// a part put in as the game runs: `Take <img src=assets/key_*.png> along`.
+pub const Words = struct {
+    parts: std.mem.TokenIterator(u8, .any),
+    /// The text can be a file's name itself: the `crate.png` of `assets/my
+    /// crate.png` is none.
+    with_folder: bool,
 
-/// The first text in quotes from `from` on. An apostrophe that nothing
-/// closes opens none.
+    pub fn next(self: *Words) ?[]const u8 {
+        while (self.parts.next()) |part| {
+            const word = std.mem.trimEnd(u8, part, ".:!?");
+            if (self.with_folder and std.mem.indexOfScalar(u8, word, '/') == null) continue;
+            if (isWhole(word) or (isPattern(word) and isFile(word))) return word;
+        }
+        return null;
+    }
+};
+
+/// What stands between two words of a text.
+const between_words = " \t\r\n\"'`<>=()[]{},;|";
+
+/// The words of `text`, or none where it is a single one.
+pub fn wordsOf(text: []const u8) Words {
+    const several = std.mem.indexOfAny(u8, text, between_words) != null;
+    return .{ .parts = std.mem.tokenizeAny(u8, if (several) text else "", between_words), .with_folder = isFile(text) };
+}
+
+/// A text of a line of code, and where its quotes begin and end.
+const Quoted = struct { from: usize, text: []const u8, until: usize };
+
+/// The first text in quotes, or in Lua's long brackets, from `from` on. An
+/// apostrophe that nothing closes opens none, and neither does an escaped
+/// quote: a line of nothing else would be read to its end once for each.
 fn quotedFrom(line: []const u8, from: usize) ?Quoted {
     var start = from;
-    while (std.mem.indexOfAnyPos(u8, line, start, "\"'")) |open| : (start = open + 1) {
+    while (std.mem.indexOfAnyPos(u8, line, start, "\"'[")) |open| : (start = open + 1) {
+        if (line[open] == '[') {
+            return longFrom(line, open) orelse continue;
+        }
+        if (open != 0 and line[open - 1] == '\\') continue;
         var end = open + 1;
         while (end < line.len and line[end] != line[open]) end += if (line[end] == '\\') 2 else 1;
-        if (end < line.len) return .{ .start = open, .end = end };
+        if (end < line.len) return .{ .from = open, .text = line[open + 1 .. end], .until = end + 1 };
     }
     return null;
+}
+
+/// The longest text in long brackets that is looked for, for the same reason.
+const most_in_brackets = 2 * max_len;
+
+/// `[[text]]` or `[==[text]==]` at `open`, closed on the same line.
+fn longFrom(line: []const u8, open: usize) ?Quoted {
+    const signs = (std.mem.indexOfNonePos(u8, line, open + 1, "=") orelse return null) - (open + 1);
+    const start = open + 2 + signs;
+    if (start > line.len or line[start - 1] != '[') return null;
+    const near = line[0..@min(line.len, start + most_in_brackets)];
+    var end = start;
+    while (std.mem.indexOfScalarPos(u8, near, end, ']')) |close| : (end = close + 1) {
+        const until = close + 2 + signs;
+        if (until > line.len or line[until - 1] != ']') continue;
+        if (std.mem.indexOfNone(u8, line[close + 1 .. until - 1], "=") != null) continue;
+        return .{ .from = open, .text = line[start..close], .until = until };
+    }
+    return null;
+}
+
+/// The functions that look for a text in another, in Lua and in Zig.
+const searches = [_][]const u8{
+    "find",       "match",       "gmatch",   "gsub",      "startsWith", "endsWith",
+    "startswith", "starts_with", "endswith", "ends_with", "eql",        "indexOf",
+    "cutPrefix",  "cutSuffix",
+};
+
+/// How far back a function's name is looked for.
+const near_call = 256;
+
+/// The name of the function that a text after `before` is handed to, or "".
+fn calledWith(before: []const u8) []const u8 {
+    const near = before[before.len -| near_call..];
+    var at = std.mem.trimEnd(u8, near, " \t").len;
+    // `path:find "assets/"` has no brackets.
+    if (at != 0 and !isNameByte(near[at - 1])) {
+        var closed: usize = 0;
+        at = while (at != 0) {
+            at -= 1;
+            switch (near[at]) {
+                ')' => closed += 1,
+                '(' => if (closed == 0) break at else {
+                    closed -= 1;
+                },
+                else => {},
+            }
+        } else return "";
+    }
+    const end = std.mem.trimEnd(u8, near[0..at], " \t").len;
+    var start = end;
+    while (start != 0 and isNameByte(near[start - 1])) start -= 1;
+    return near[start..end];
+}
+
+fn isNameByte(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '_';
 }
 
 fn joinsWhatIsBefore(text: []const u8) bool {
@@ -110,11 +241,15 @@ fn joinsWhatFollows(text: []const u8) bool {
     return std.mem.endsWith(u8, before, "..") or std.mem.endsWith(u8, before, "+");
 }
 
+/// The longest value between braces that is looked for: a line of braces that
+/// nothing closes would be read to its end once for each.
+const most_between_braces = 256;
+
 /// How long the place of a value is that `text` begins with, or null.
 fn valueAt(text: []const u8) ?usize {
     switch (text[0]) {
         '$' => return if (text.len > 1 and text[1] == '{') 1 + (valueAt(text[1..]) orelse return null) else null,
-        '{' => return if (std.mem.indexOfScalar(u8, text, '}')) |end| end + 1 else null,
+        '{' => return if (std.mem.indexOfScalar(u8, text[0..@min(text.len, most_between_braces)], '}')) |end| end + 1 else null,
         '%' => {
             const kind = std.mem.indexOfNonePos(u8, text, 1, "0123456789.-+# ") orelse return null;
             return if (std.mem.indexOfScalar(u8, "diouxXeEfgGqscaA", text[kind]) != null) kind + 1 else null;
@@ -139,6 +274,12 @@ pub fn isFile(name: []const u8) bool {
         if (letters >= 3) return true;
     }
     return false;
+}
+
+/// Whether `name` is a file's from its beginning to its end: no part of it is
+/// put in as the game runs, and none is written elsewhere.
+pub fn isWhole(name: []const u8) bool {
+    return isFile(name) and !isPattern(name) and std.fs.path.extension(asset_path.parseRef(name).path).len != 0;
 }
 
 pub fn isPattern(name: []const u8) bool {

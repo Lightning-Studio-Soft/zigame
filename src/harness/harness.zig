@@ -36,6 +36,7 @@
 //! | `perf.zig` | the perf monitor: recent frames, the budget line, the sustained window and its warning |
 //! | `pacing.zig` | how evenly a window host's frames reach the screen: interval percentiles, steps per frame, judder |
 //! | `scale_scene.zig` | the generated 10,000 + 500 entity project Phase 18's targets are measured on |
+//! | `street_scene.zig` | the generated street of 100,000 still objects behind its walls |
 //! | `dense_scene.zig` | the generated town and forest (36 models, 3,900 placed) that drawing is measured on |
 //! | `patience.zig` | how a test waits for another thread: no deadline, a line every minute naming the wait |
 const std = @import("std");
@@ -60,9 +61,12 @@ pub const gpu_timings = @import("gpu_timings.zig");
 pub const steady = @import("steady.zig");
 pub const work_clock = @import("work_clock.zig");
 pub const parts = @import("parts.zig");
+pub const picture_work = @import("picture_work.zig");
 pub const pacing = @import("pacing.zig");
 pub const scale_scene = @import("scale_scene.zig");
+pub const street_scene = @import("street_scene.zig");
 pub const dense_scene = @import("dense_scene.zig");
+pub const land_scene = @import("land_scene.zig");
 pub const patience = @import("patience.zig");
 
 pub const EventLog = events.EventLog;
@@ -94,6 +98,7 @@ test {
     _ = chrome_trace;
     _ = perf;
     _ = parts;
+    _ = picture_work;
     _ = frame_report;
     _ = frame_history;
     _ = memory_report;
@@ -103,5 +108,6 @@ test {
     _ = work_clock;
     _ = pacing;
     _ = scale_scene;
+    _ = street_scene;
     _ = dense_scene;
 }

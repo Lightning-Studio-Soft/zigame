@@ -27,6 +27,7 @@ const png = @import("../image/png.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const tripo = @import("../tripo/mod.zig");
 const tripo_background = @import("tripo_background.zig");
+const formats = @import("../project/formats.zig");
 const log = @import("../util/log.zig").scoped(.assets);
 
 const key_mod = tripo.key;
@@ -375,12 +376,16 @@ fn plan(session: *Session, arena: Allocator, request: api.TripoPicturesRequest, 
         .sentence = try std.fmt.allocPrint(arena, "job {s} is being sent to Tripo right now (the Tripo card in the chat shows it): name this one with job, or wait for it", .{name}),
     });
 
-    const jobs = try loadJobs(session, arena);
-    const budget = try readBudget(session, arena);
-    const left = @as(f64, @floatFromInt(budget)) - job_mod.charged(jobs) - session.tripo_jobs.heldCredits();
+    const money = try readMoney(session, arena);
+    const budget = money.budget;
+    const left = if (money.unread.len > 0) 0 else @as(f64, @floatFromInt(budget)) - job_mod.charged(money.jobs) - session.tripo_jobs.heldCredits();
     var expected_source: []const u8 = "";
-    const expected = job_mod.expectedCredits(jobs, preset, &expected_source);
-    if (@as(f64, @floatFromInt(expected)) > left) try findings.append(arena, .{
+    const expected = job_mod.expectedCredits(money.jobs, preset, &expected_source);
+    if (money.unread.len > 0) try findings.append(arena, .{
+        .severity = .problem,
+        .about = "budget",
+        .sentence = try std.fmt.allocPrint(arena, "nothing is sent to Tripo while what was spent, or may be, cannot be read. {s}", .{money.unread}),
+    }) else if (@as(f64, @floatFromInt(expected)) > left) try findings.append(arena, .{
         .severity = .problem,
         .about = "budget",
         .sentence = try std.fmt.allocPrint(arena, "this job is expected to cost about {d} credits and the project's Tripo budget has {d} of {d} left: the person raises it with `zigame tripo <dir> budget <credits>` (no tool can), or a cheaper preset is picked", .{ expected, wholeCredits(left), budget }),
@@ -714,9 +719,9 @@ pub fn opTripoJobs(ctx: *anyopaque, allocator: Allocator) api.Error!api.TripoJob
     var result = api.TripoJobsResult{ .arena = try api.newArena(allocator) };
     errdefer api.freeArena(result.arena);
     const arena = result.arena.allocator();
-    const jobs = try loadJobs(session, arena);
-    const rows = try arena.alloc(api.TripoJobRow, jobs.len);
-    for (jobs, rows) |record, *row| row.* = .{
+    const money = try readMoney(session, arena);
+    const rows = try arena.alloc(api.TripoJobRow, money.jobs.len);
+    for (money.jobs, rows) |record, *row| row.* = .{
         .job = record.name,
         .preset = record.preset,
         .status = record.status,
@@ -740,8 +745,9 @@ pub fn opTripoJobs(ctx: *anyopaque, allocator: Allocator) api.Error!api.TripoJob
         };
     }
     result.key_set = (try readKey(session, arena)) == .key;
-    result.budget = try readBudget(session, arena);
-    result.charged = job_mod.charged(jobs);
+    result.budget = money.budget;
+    result.unread = money.unread;
+    result.charged = job_mod.charged(money.jobs);
     result.jobs = rows;
     result.presets = preset_rows;
     return result;
@@ -808,7 +814,7 @@ pub fn loadJob(session: *Session, arena: Allocator, wanted: []const u8, result: 
     const record = job_mod.parse(arena, text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            result.refused = try std.fmt.allocPrint(arena, "{s} is not a job file zigame wrote, or its task id is not one: nothing was asked of Tripo", .{path});
+            result.refused = try std.fmt.allocPrint(arena, "{s}: {s}: nothing was asked of Tripo", .{ path, try whyNoJob(arena, text) });
             return null;
         },
     };
@@ -817,16 +823,64 @@ pub fn loadJob(session: *Session, arena: Allocator, wanted: []const u8, result: 
     return named;
 }
 
-/// Every job under `art/tripo/` whose `job.json` reads, oldest first. A
-/// folder without one, or with a file that is not ours, is skipped.
-fn loadJobs(session: *Session, arena: Allocator) error{OutOfMemory}![]job_mod.Job {
+/// Why `job_mod.parse` makes nothing of a `job.json`.
+fn whyNoJob(arena: Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    return try formats.whyNot(arena, .tripo_job, text) orelse "not a job file zigame wrote, or its task id is not one";
+}
+
+/// What a project's files say of its Tripo money.
+const Money = struct {
+    jobs: []const job_mod.Job = &.{},
+    budget: u32 = 0,
+    /// The first file that cannot be read, and why ("" when all of them can).
+    /// What was spent, or may be, is not known then, and `budget` is 0.
+    unread: []const u8 = "",
+    unread_count: u32 = 0,
+
+    fn note(self: *Money, arena: Allocator, path: []const u8, why: []const u8) error{OutOfMemory}!void {
+        if (self.unread_count == 0) self.unread = try std.fmt.allocPrint(arena, "{s}: {s}", .{ path, why });
+        self.unread_count += 1;
+    }
+};
+
+/// **What was spent, and what may be**: every job and the budget.
+fn readMoney(session: *Session, arena: Allocator) error{OutOfMemory}!Money {
+    var money: Money = .{};
+    const text = session.project.readFile(arena, job_mod.budget_path, 4096) catch |err| text: {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.FileNotFound, error.NotDir => {},
+            else => try money.note(arena, job_mod.budget_path, try std.fmt.allocPrint(arena, "it could not be read ({s})", .{@errorName(err)})),
+        }
+        break :text null;
+    };
+    switch (try job_mod.readBudget(arena, text)) {
+        .credits => |credits| money.budget = credits,
+        .unread => |why| try money.note(arena, job_mod.budget_path, why),
+    }
+    money.jobs = try loadJobs(session, arena, &money);
+    if (money.unread_count == 0) return money;
+    money.budget = 0;
+    if (money.unread_count > 1) money.unread = try std.fmt.allocPrint(arena, "{s} ({d} more such file{s}: `zigame check` names them)", .{ money.unread, money.unread_count - 1, if (money.unread_count == 2) "" else "s" });
+    return money;
+}
+
+/// Every job under `art/tripo/`, oldest first. A folder without a `job.json`
+/// is no job; one whose `job.json` cannot be read is noted in `money`.
+fn loadJobs(session: *Session, arena: Allocator, money: *Money) error{OutOfMemory}![]job_mod.Job {
     var jobs: std.ArrayList(job_mod.Job) = .empty;
     const root = session.project.resolve(arena, job_mod.root_dir) catch return jobs.items;
     const io = blocking_io.io();
-    var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return jobs.items;
+    var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| {
+        if (err != error.FileNotFound and err != error.NotDir) try money.note(arena, job_mod.root_dir, try std.fmt.allocPrint(arena, "it could not be read ({s})", .{@errorName(err)}));
+        return jobs.items;
+    };
     defer dir.close(io);
     var walker = dir.iterate();
-    while (walker.next(io) catch null) |entry| {
+    while (walker.next(io) catch |err| {
+        try money.note(arena, job_mod.root_dir, try std.fmt.allocPrint(arena, "it could not be read ({s})", .{@errorName(err)}));
+        return jobs.items;
+    }) |entry| {
         if (entry.kind != .directory) continue;
         var buffer: [64]u8 = undefined;
         const name = job_mod.cleanName(&buffer, entry.name) orelse continue;
@@ -834,11 +888,18 @@ fn loadJobs(session: *Session, arena: Allocator) error{OutOfMemory}![]job_mod.Jo
         const path = try job_mod.pathOf(arena, name);
         const text = session.project.readFile(arena, path, job_mod.max_file_bytes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => continue,
+            error.FileNotFound => continue,
+            else => {
+                try money.note(arena, path, try std.fmt.allocPrint(arena, "it could not be read ({s})", .{@errorName(err)}));
+                continue;
+            },
         };
         var record = job_mod.parse(arena, text) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => continue,
+            else => {
+                try money.note(arena, path, try whyNoJob(arena, text));
+                continue;
+            },
         };
         record.name = try arena.dupe(u8, name);
         try jobs.append(arena, record);
@@ -850,14 +911,6 @@ fn loadJobs(session: *Session, arena: Allocator) error{OutOfMemory}![]job_mod.Jo
         }
     }.lessThan);
     return jobs.items;
-}
-
-fn readBudget(session: *Session, arena: Allocator) error{OutOfMemory}!u32 {
-    const text = session.project.readFile(arena, job_mod.budget_path, 4096) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return job_mod.parseBudget(arena, null),
-    };
-    return job_mod.parseBudget(arena, text);
 }
 
 /// The person's key file: the host's, else the per-user one beside

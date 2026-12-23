@@ -60,7 +60,9 @@ test "a frame that stood out is told with the script behind it, and opens by its
         try testing.expectEqualStrings("frame 100", found.culprit().?.name);
         try expectSays(found.culprit().?.what, "Frame 100, just now, took ");
         try expectSays(found.culprit().?.what, " is usual: scripts/tower.lua on Tower took ");
-        try expectSays(found.next(), "Spread what scripts/tower.lua did in that frame over several");
+        // It was the only one, and nobody can play it again to be sure.
+        try expectSays(found.culprit().?.what, " ms of it, or the computer was busy.");
+        try expectSays(found.next(), "Ask for a run (`zigame perf`, `get_perf` with `frames`). If it is slow there too, spread what scripts/tower.lua did in that frame over several");
         try testing.expectEqual(1, found.hitches.list.len);
     }
     // Stop is no reason to forget it: that is when a person asks.
@@ -157,7 +159,7 @@ test "beside a recording is what the player saw: every stutter by its frame, and
     var out: std.Io.Writer.Allocating = .init(arena);
     try frame_history_ops.sayStutters(session, arena, &out.writer);
     try expectSays(out.written(), "It stuttered once in the last ");
-    try expectSays(out.written(), "\nNext: Spread what scripts/tower.lua did");
+    try expectSays(out.written(), " ms of it, or the computer was busy.\nNext: Ask for a run (`zigame perf`, ");
 }
 
 test "a stutter opens by its number after Stop and another play, which has a frame of that number too" {
@@ -246,6 +248,12 @@ test "a window's frame is kept once, whole, however many steps it ran" {
     try testing.expectEqual(1, history.total);
     try testing.expectEqual(30, history.latest().?.cpuMs());
     try testing.expectEqual(5, history.latest().?.systemMs(.render));
+    // With the monitor off nothing is measured, and the last one is not kept again.
+    session.perf.enabled = false;
+    session.beginHostFrame();
+    try session.ops().step(1);
+    session.endHostFrame(30 * std.time.ns_per_ms, 5 * std.time.ns_per_ms);
+    try testing.expectEqual(1, history.total);
 }
 
 test "a window's frame in which a script's lines were watched is not kept, nor is what came with it the next one's" {
@@ -271,6 +279,41 @@ test "a window's frame in which a script's lines were watched is not kept, nor i
     // The three shaders were made in the frame before it.
     try testing.expectEqual(1, history.hitch_total);
     try testing.expectEqual(0, history.hitchBack(0).?.what().len);
+}
+
+test "of a picture that took long, what of it did is told" {
+    const ms = std.time.ns_per_ms;
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    try session.keepFrames();
+    try play(&fixture, 0);
+    for (0..40) |_| try windowFrame(session, 1, 2 * ms);
+    // The first has the waves of a lake in it, the second a bit of them, and
+    // the third as many as the first.
+    for ([_]u64{ 90, 20, 90 }) |waves_ms| {
+        var stats: harness.perf.RenderStats = .{ .ns = 100 * ms };
+        stats.work.set(.waves, waves_ms * ms);
+        session.noteRender(stats);
+        session.beginHostFrame();
+        try session.ops().step(1);
+        session.endHostFrame(103 * ms, 100 * ms);
+        for (0..40) |_| {
+            session.noteRender(.{ .ns = ms });
+            try windowFrame(session, 1, 2 * ms);
+        }
+    }
+    const answer = try session.ops().perfReport(allocator, .{ .only_look = true });
+    defer answer.deinit();
+    const told = answer.report.hitches.list;
+    // They took as long as each other: the newest comes first. What stood out
+    // alone may have been the computer's; what came back is the game's.
+    const waves = "the waves of the water took 90.0 ms of it";
+    try testing.expectEqual(3, told.len);
+    for ([_][]const u8{ waves, "making the picture took 100.0 ms of it", waves }, [_]bool{ false, true, false }, told) |said, unsure, hitch| {
+        try testing.expectEqualStrings(said, hitch.cause);
+        try testing.expectEqual(unsure, hitch.unsure);
+    }
 }
 
 fn windowFrame(session: *@import("ops.zig").Session, steps: u32, frame_ns: u64) !void {

@@ -1,0 +1,12 @@
+name: check
+on: [push]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: zigame picture . --out shot.png
+      - name: move it
+        run: |
+          zigame scene . shift 1 0 1 0 --fixed
+          zigame check .

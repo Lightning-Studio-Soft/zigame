@@ -1,5 +1,6 @@
 //! **Whether any file of the project still speaks of another**: the last look
-//! before anybody is told that nothing names it (`download_check.zig`). The
+//! before anybody is told that nothing names it (`download_check.zig`, and
+//! `assets/usage.zig` for the list of the assets and their deletion). The
 //! where-used index (`assets/usage.zig`) reads the files the engine reads. A
 //! person's notes, a table in columns, a list for a tool of their own or a
 //! file in the game's own format can name one too, and then it is not for us
@@ -7,7 +8,8 @@
 //!
 //! Every file is searched, for a name wherever its folder is written
 //! (`boss.glb`), and for the name without its ending as a word by itself
-//! (`boss`), in large or small letters. Not searched: pictures, models, sounds
+//! (`boss`), in large or small letters. Whoever wants the surer half asks for
+//! `named`. Not searched: pictures, models, sounds
 //! and fonts; the engine's folder, git's and the builds; and what only lists
 //! the files there are, which is no use of them: the credits, an import
 //! sidecar, a made sound's recipe, what a recording's frames took, the
@@ -30,6 +32,16 @@ pub const Mention = struct {
     file: []const u8,
     /// What it calls it. Null: that file could not be read, and may.
     word: ?[]const u8,
+    /// The line, from 1 on.
+    line: u32 = 0,
+};
+
+/// What it takes to speak of a file.
+pub const How = enum {
+    /// Its name, whatever is before it, or its name without the ending.
+    spoken_of,
+    /// Its whole name, with none before it or its own folder, or a part of it.
+    named,
 };
 
 /// A name without its ending is a word to look for from this length on: a
@@ -45,13 +57,16 @@ const most_binary_bytes = 64 << 20;
 /// For each of `paths` (project-relative files, each with an ending), the
 /// first file found that speaks of it, or null when none does. Everything in
 /// the answer is `arena`'s.
-pub fn find(arena: Allocator, io: std.Io, root: []const u8, paths: []const []const u8) error{OutOfMemory}![]const ?Mention {
-    var search: Search = .{ .arena = arena, .io = io, .paths = paths, .found = try arena.alloc(?Mention, paths.len), .left = paths.len };
+pub fn find(arena: Allocator, io: std.Io, root: []const u8, paths: []const []const u8, how: How) error{OutOfMemory}![]const ?Mention {
+    var search: Search = .{ .arena = arena, .io = io, .how = how, .paths = paths, .found = try arena.alloc(?Mention, paths.len), .left = paths.len };
     @memset(search.found, null);
     const names = try arena.alloc([]const u8, paths.len);
-    for (paths, names, 0..) |path, *name, place| {
-        name.* = try std.ascii.allocLowerString(arena, std.fs.path.basenamePosix(path));
-        search.longest = @max(search.longest, name.len);
+    const folders = try arena.alloc([]const u8, paths.len);
+    for (paths, names, folders, 0..) |path, *name, *folder, place| {
+        const small = try std.ascii.allocLowerString(arena, path);
+        name.* = std.fs.path.basenamePosix(small);
+        folder.* = small[0 .. small.len - name.len];
+        search.longest = @max(search.longest, small.len);
         if (name.len < shortest_word) continue;
         const beginning = name.*[0..shortest_word].*;
         search.beginnings.set(slotOf(beginning));
@@ -60,6 +75,7 @@ pub fn find(arena: Allocator, io: std.Io, root: []const u8, paths: []const []con
         try slot.value_ptr.append(arena, place);
     }
     search.names = names;
+    search.folders = folders;
     if (paths.len == 0) return search.found;
     search.buffer = try arena.alloc(u8, chunk_bytes + 2 * (search.longest + 1));
     if (Dir.cwd().openDir(io, root, .{ .iterate = true })) |opened| {
@@ -83,10 +99,16 @@ fn slotOf(beginning: Beginning) u16 {
 const Search = struct {
     arena: Allocator,
     io: std.Io,
+    how: How,
     paths: []const []const u8,
-    /// In small letters, as the text is made before it is searched.
+    /// In small letters, as the text is made before it is searched; and what
+    /// each path has before its name.
     names: []const []const u8 = &.{},
+    folders: []const []const u8 = &.{},
+    /// The longest of the paths.
     longest: usize = 0,
+    /// Lines that ended before the text that is searched.
+    lines: u32 = 0,
     found: []?Mention,
     left: usize,
     /// The first file or folder that could not be read.
@@ -139,6 +161,7 @@ const Search = struct {
     }
 
     fn file(self: *Search, dir: Dir, name: []const u8, path: []const u8) error{ OutOfMemory, Unreadable }!void {
+        self.lines = 0;
         if (isGuide(path)) {
             const text = dir.readFileAlloc(self.io, name, self.arena, .limited(chunk_bytes)) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -147,6 +170,7 @@ const Search = struct {
             const ours = agent_files.locate(text);
             _ = std.ascii.lowerString(text, text);
             self.look(text[0..ours.start], 0, ours.start, path);
+            self.lines = linesIn(text[0..ours.end]);
             self.look(text[ours.end..], 0, text.len - ours.end, path);
             return;
         }
@@ -154,7 +178,7 @@ const Search = struct {
         defer opened.close(self.io);
         var reading: [4096]u8 = undefined;
         var reader = opened.reader(self.io, &reading);
-        // Where a name may begin that was not looked at yet, with the letter
+        // Where a name may begin that was not looked at yet, with the folders
         // before it.
         var from: usize = 0;
         var filled: usize = 0;
@@ -170,13 +194,14 @@ const Search = struct {
             _ = std.ascii.lowerString(room[0..got], room[0..got]);
             filled += got;
             const ended = got < room.len;
-            const until = if (ended) filled else filled - (self.longest + 1);
+            const until = if (ended) filled else filled - (self.longest + name_ends_within);
             self.look(self.buffer[0..filled], from, until, path);
             if (ended) return;
-            const kept = self.buffer[until - 1 .. filled];
+            from = @min(until, self.longest + name_ends_within);
+            const kept = self.buffer[until - from .. filled];
+            self.lines += linesIn(self.buffer[0 .. until - from]);
             @memmove(self.buffer[0..kept.len], kept);
             filled = kept.len;
-            from = 1;
         }
     }
 
@@ -192,8 +217,10 @@ const Search = struct {
             while (index != 0) {
                 index -= 1;
                 const place = places.items[index];
-                const word = wordAt(text[at..], self.names[place]) orelse continue;
-                self.found[place] = .{ .file = path, .word = std.fs.path.basenamePosix(self.paths[place])[0..word.len] };
+                const name = self.names[place];
+                const word = wordAt(text[at..], name) orelse continue;
+                if (self.how == .named and (word.len != name.len or !isIn(text[0..at], self.folders[place], name))) continue;
+                self.found[place] = .{ .file = path, .word = std.fs.path.basenamePosix(self.paths[place])[0..word.len], .line = self.lines + linesIn(text[0..at]) + 1 };
                 _ = places.swapRemove(index);
                 self.left -= 1;
             }
@@ -201,10 +228,44 @@ const Search = struct {
     }
 };
 
+fn linesIn(text: []const u8) u32 {
+    return @intCast(std.mem.countScalar(u8, text, '\n'));
+}
+
+/// Whether the file that is named after `before` can be `name` in `folder`
+/// (`assets/kit/`). `kit/`, `./assets/kit/` and what is put in as the game
+/// runs, `%s/`, can be that folder; `other/` is not.
+fn isIn(before: []const u8, folder: []const u8, name: []const u8) bool {
+    var left = before.len;
+    var rest = folder.len;
+    while (left != 0 and rest != 0) {
+        const byte = if (before[left - 1] == '\\') '/' else before[left - 1];
+        if (byte != folder[rest - 1]) break;
+        left -= 1;
+        rest -= 1;
+    }
+    // Without an ending it is a word like another, `license`.
+    if (rest == folder.len) return std.fs.path.extension(name).len != 0;
+    if (left == 0 or !isWordByte(before[left - 1])) return true;
+    // `%02d/`
+    return std.mem.indexOfScalar(u8, before[left -| 5..left], '%') != null;
+}
+
+/// The bytes after a name that say whether it ends there.
+const name_ends_within = 2;
+
+/// Whether a name ends before `rest`: `crate.png.old` is another file than
+/// `crate.png`, which can end a sentence.
+fn endsBefore(rest: []const u8) bool {
+    if (rest.len == 0) return true;
+    if (isWordByte(rest[0])) return false;
+    return rest[0] != '.' or rest.len == 1 or !isWordByte(rest[1]);
+}
+
 /// The part of `name` that `text` begins with: all of it, or without its
 /// ending, as a word by itself.
 fn wordAt(text: []const u8, name: []const u8) ?[]const u8 {
-    if (std.mem.startsWith(u8, text, name) and (text.len == name.len or !isWordByte(text[name.len]))) return name;
+    if (std.mem.startsWith(u8, text, name) and endsBefore(text[name.len..])) return name;
     const stem = std.fs.path.stem(name);
     if (stem.len < shortest_word or std.mem.indexOfAny(u8, stem, "abcdefghijklmnopqrstuvwxyz") == null) return null;
     if (!std.mem.startsWith(u8, text, stem)) return null;

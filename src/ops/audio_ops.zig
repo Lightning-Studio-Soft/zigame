@@ -11,6 +11,8 @@ const World = world_mod.World;
 const physics = @import("../physics/physics.zig");
 const audio_mod = @import("../audio/audio.zig");
 const audio_buses = @import("../audio/buses.zig");
+const read_aloud_ops = @import("read_aloud_ops.zig");
+const subtitle_ops = @import("subtitle_ops.zig");
 const Entity = api.Entity;
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
@@ -34,6 +36,8 @@ fn fail(comptime what: []const u8, detail: anytype, mapped: api.Error) api.Error
 /// looping ambience outlives the Stop button.
 pub fn stopAudio(self: *Session) void {
     if (self.audio) |sound| sound.stopAll();
+    subtitle_ops.clear(self);
+    read_aloud_ops.clear(self);
 }
 
 /// **Audio occlusion's question, answered by physics** (docs/AUDIO.md ->
@@ -55,7 +59,8 @@ fn occlusionBlocked(ctx: *anyopaque, start: math.Vec, end: math.Vec, source: Ent
 /// component's bus.
 pub fn playKitSound(ctx: *anyopaque, request: physics.kit.SoundRequest) void {
     const self = from(ctx);
-    self.ops().playSound(.{
+    subtitle_ops.heard(self, request.clip, .{ .at = .{ request.position[0], request.position[1], request.position[2] } }, null);
+    startSound(self, .{
         .clip = request.clip,
         .volume = request.volume,
         .pitch = request.pitch,
@@ -70,7 +75,8 @@ pub fn playKitSound(ctx: *anyopaque, request: physics.kit.SoundRequest) void {
 /// `zigame.audio.play` and the CLI's `zigame sound` take.
 pub fn playReactionSound(ctx: *anyopaque, clip: []const u8, volume: f32) void {
     const self = from(ctx);
-    self.ops().playSound(.{ .clip = clip, .volume = volume }) catch |err| {
+    subtitle_ops.heard(self, clip, .nowhere, null);
+    startSound(self, .{ .clip = clip, .volume = volume }) catch |err| {
         log.warn("reaction: cannot play \"{s}\" ({s})", .{ clip, @errorName(err) });
     };
 }
@@ -85,6 +91,7 @@ pub fn noteMusicStarted(ctx: *anyopaque, world: *const World, entity: Entity, tr
     self.event_log.recordFmt(.audio_play, entity, name, "{{\"clip\":{f},\"bus\":{f},\"music\":true}}", .{
         std.json.fmt(track, .{}), std.json.fmt(bus, .{}),
     });
+    subtitle_ops.heard(self, track, .nowhere, entity);
 }
 
 /// A script's one-shot as an `audio_play` row about its entity — the
@@ -187,6 +194,11 @@ pub fn installAudio(self: *Session, replacement: *audio_mod.AudioEngine) void {
 /// is really there.
 pub fn opPlaySound(ctx: *anyopaque, request: api.PlaySoundRequest) api.Error!void {
     const self = from(ctx);
+    try startSound(self, request);
+    subtitle_ops.heard(self, request.clip, if (request.position) |at| .{ .at = at } else .nowhere, null);
+}
+
+fn startSound(self: *Session, request: api.PlaySoundRequest) api.Error!void {
     const sound = self.audio orelse return fail("play_sound", "this session has no audio engine", error.NotSupported);
     if (request.clip.len == 0) return fail("play_sound", "clip is empty", error.InvalidField);
     if (sound.busVolume(request.bus) == null) {

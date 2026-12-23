@@ -396,14 +396,46 @@ pub fn followRecordings(self: *ChatPane, shelf: *@import("recordings.zig").Shelf
 /// nothing they had open. It blocks the owner thread for the run, exactly
 /// as `bench` does; a recording is a few hundred headless frames.
 ///
+/// One that another zigame made plays on that version, off the frame
+/// (`ops/replay_background.zig`): its verdict comes when it is done
+/// (`pumpReplay`), and until then the button on its card stops it.
+///
 /// This used to spawn `zigame run . --replay <file> --digest` in a console
 /// card and read `DIVERGED at frame N` back out of its stdout. The op
 /// answers with the frame and both digests, so there is no child process,
 /// no parse, and nothing that can drift between what the CLI prints and
 /// what the card says.
-pub fn runReplay(self: *ChatPane, path: []const u8) !void {
+pub fn runReplay(self: *ChatPane, request: api.ReplayRequest) !void {
     self.stick_to_bottom = true;
-    const result = self.session.ops().replay(self.allocator, .{ .path = path }) catch |err| {
+    switch (self.session.replays.startForPerson(self.session, request)) {
+        .started => try self.convo.appendSystemFmt("Playing {s} on the zigame that recorded it…", .{request.path}),
+        .busy => try self.convo.appendSystem("Another recording is still being played: wait for it, or stop it on its card."),
+        .in_line => {
+            const answer = self.session.ops().replay(self.allocator, request);
+            defer if (answer) |result| Session.freeReplayResult(self.allocator, result) else |_| {};
+            try showReplay(self, request.path, answer);
+        },
+    }
+}
+
+/// `/replay` of a recording that another version plays: its card, whose
+/// button is the way to stop it.
+pub fn replayElsewhere(self: *ChatPane, request: api.ReplayRequest, frames: u64) !void {
+    self.offerRecording(frames, 0, request.path);
+    try self.runReplay(request);
+}
+
+/// Each frame: the verdict of a recording another version has played.
+pub fn pumpReplay(self: *ChatPane) void {
+    const answer = self.session.replays.takePerson() orelse return;
+    defer answer.deinit(self.session);
+    self.stick_to_bottom = true;
+    const result = answer.result orelse return self.convo.appendSystemFmt("Stopped playing {s}.", .{answer.path}) catch {};
+    showReplay(self, answer.path, result) catch |err| log.err("could not show a replay's verdict: {s}", .{@errorName(err)});
+}
+
+fn showReplay(self: *ChatPane, path: []const u8, answer: api.Error!api.ReplayResult) !void {
+    const result = answer catch |err| {
         const reason: []const u8 = switch (err) {
             error.NotFound => "there is no such .replay file in this project",
             error.InvalidJson => "that .replay file is not one this build can read",
@@ -413,7 +445,6 @@ pub fn runReplay(self: *ChatPane, path: []const u8) !void {
         try self.convo.appendSystemFmt("could not replay {s}: {s}", .{ path, reason });
         return;
     };
-    defer Session.freeReplayResult(self.allocator, result);
     try self.convo.appendReplay(path, result);
 }
 
@@ -488,6 +519,7 @@ pub fn runSlash(self: *ChatPane, line: []const u8, confirmed: bool) bool {
             .publish_sheet => self.sheet_request = .{ .which = .publish },
             .permissions_page => self.sheet_request = .{ .which = .permissions },
             .blender_card => self.openBlenderCard(),
+            .replay_elsewhere => |replay| self.replayElsewhere(replay.request, replay.frames) catch |err| log.err("could not show the replay: {s}", .{@errorName(err)}),
             .turn_off_bypass => turnOffBypass(self),
             .turbo => |name| if (std.ascii.eqlIgnoreCase(name, chat_turbo.off_word)) chat_turbo.turnOff(self) else {
                 _ = chat_turbo.turnOn(self, if (name.len == 0) chat_turbo.default_policy else name);

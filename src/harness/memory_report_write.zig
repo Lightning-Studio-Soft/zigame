@@ -108,7 +108,7 @@ pub fn writeJson(out: *std.json.Stringify, arena: std.mem.Allocator, found: *con
     try out.write(found.next());
     try out.objectField("over_budget");
     try out.write(found.over);
-    try out.objectField("keeps_growing");
+    try out.objectField("grew_at_every_look");
     try out.write(found.grows);
     if (found.no_card) {
         try out.objectField("graphics_card_not_asked");

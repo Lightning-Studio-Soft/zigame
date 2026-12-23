@@ -28,6 +28,7 @@ const editor_settings = @import("../project/editor_settings.zig");
 const program_path = @import("../util/program_path.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
+const player_ops = @import("player_ops.zig");
 const video_capture = @import("video_capture.zig");
 
 const Session = ops_mod.Session;
@@ -220,7 +221,7 @@ pub const Run = struct {
         runner.ui_width = recording.header.viewport[0];
         runner.ui_height = recording.header.viewport[1];
         for (recording.header.screens) |name| if (name.len != 0) try runner.showScreenNamed(name, false);
-        if (recording.header.local_players != 0) runner.controllers.setPlayers(recording.header.local_players);
+        player_ops.playAsRecorded(runner, &recording.header);
         const pose: ?api.CameraPose = if (request.bookmark) |key| try bookmarkPose(session, key) else null;
         const step_rate: f64 = if (recording.header.step > 0) 1.0 / recording.header.step else 60.0;
         return .{

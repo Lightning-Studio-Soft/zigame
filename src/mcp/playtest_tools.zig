@@ -11,6 +11,7 @@ const tool_args = @import("tool_args.zig");
 const answer_budget = @import("answer_budget.zig");
 const perf_mod = @import("../harness/perf.zig");
 const frame_report = @import("../harness/frame_report.zig");
+const max_passes = @import("../harness/gpu_timings.zig").max_passes;
 const memory_report = @import("../harness/memory_report.zig");
 const gpu_times = @import("../ops/gpu_times.zig");
 const budget_readings = @import("../ops/budget_readings.zig");
@@ -22,14 +23,33 @@ const Args = tool_args.Args;
 const writeTextBlock = tool_args.writeTextBlock;
 const writeTextResult = tool_args.writeTextResult;
 const writeOpsError = tool_args.writeOpsError;
+const writeRefusal = tool_args.writeRefusal;
 const writeSentence = tool_args.writeSentence;
 const layer_names = tool_args.layer_names;
 const readProjectFile = tools.readProjectFile;
 
-/// Findings `get_perf` tells without `detail`: above the panel's numbers, and
-/// of a run, whose answer is the report alone.
-const live_findings = 3;
-const run_findings = 6;
+/// How much `get_perf` tells: the findings, the dearest first, the budget
+/// warnings, the newest first, and the graphics card's passes, the dearest
+/// first.
+const Most = struct { findings: usize, warnings: usize = 0, passes: usize = max_passes };
+
+/// Without `detail` an answer stays inside its budget (`answer_budget`): the
+/// first of these that does is given. The older warnings go first, for the
+/// report has said what they say, then the passes that take next to nothing,
+/// and a finding last.
+const live_most = [_]Most{
+    .{ .findings = 3, .warnings = perf_mod.max_warnings },
+    .{ .findings = 3, .warnings = 3 },
+    .{ .findings = 3, .warnings = 1 },
+    .{ .findings = 3, .warnings = 1, .passes = 6 },
+    .{ .findings = 3, .warnings = 1, .passes = 3 },
+    .{ .findings = 2, .warnings = 1, .passes = 3 },
+    .{ .findings = 1, .warnings = 1, .passes = 3 },
+    .{ .findings = 1, .warnings = 0, .passes = 3 },
+};
+/// Of a run and of one frame the report is all there is.
+const run_most = [_]Most{ .{ .findings = 6 }, .{ .findings = 3 }, .{ .findings = 1 } };
+const all_most = [_]Most{.{ .findings = frame_report.max_findings, .warnings = perf_mod.max_warnings }};
 
 /// `capture`: one full-resolution still (docs/RENDERING.md → "Capture"). The
 /// sequence and the video are the person's command line, so the tool has no
@@ -342,7 +362,7 @@ pub fn readInjection(args: Args) CallError!api.InjectInputRequest {
     const defaults: api.InjectInputRequest = .{};
     const kind_text = (try args.optionalString("kind")) orelse "action";
     const kind = std.meta.stringToEnum(api.InputKind, kind_text) orelse
-        return args.fail("argument \"kind\" must be key, action, mouse_move, mouse_button, gamepad_axis or gamepad_button", .{});
+        return args.fail("argument \"kind\" must be key, action, mouse_move, mouse_button, gamepad_axis, gamepad_button, action_state or action_axis", .{});
     const phase_text = (try args.optionalString("phase")) orelse "press";
     const phase = std.meta.stringToEnum(api.InputPhase, phase_text) orelse
         return args.fail("argument \"phase\" must be press, hold or release", .{});
@@ -384,6 +404,10 @@ pub fn rumble(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .low = try args.optionalF32("low", defaults.low),
         .high = try args.optionalF32("high", defaults.high),
         .seconds = try args.optionalF32("seconds", defaults.seconds),
+        .left = try args.optionalF32("left", defaults.left),
+        .right = try args.optionalF32("right", defaults.right),
+        .pattern = try args.optionalString("pattern") orelse "",
+        .strength = try args.optionalF32("strength", defaults.strength),
     };
     const pad_given = if (args.get("pad")) |value| value != .null else false;
     if (pad_given) {
@@ -705,7 +729,7 @@ pub fn bench(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .runs = try args.optionalU32("runs", 0),
         .reason = (try args.optionalString("reason")) orelse "",
     };
-    const result = ctx.ops.bench(ctx.arena, request) catch |err| return writeOpsError(out, err);
+    const result = ctx.ops.bench(ctx.arena, request) catch |err| return writeRefusal(ctx, out, "bench", err);
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
     try json.beginObject();
@@ -788,14 +812,14 @@ pub fn bench(ctx: Context, args: Args, out: *Stringify) CallError!void {
 /// The `snapshot` tool.
 pub fn snapshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const name = try args.requiredString("name");
-    ctx.ops.snapshot(.{ .name = name }) catch |err| return writeOpsError(out, err);
+    ctx.ops.snapshot(.{ .name = name }) catch |err| return writeRefusal(ctx, out, "snapshot", err);
     try writeSentence(ctx, out, "Snapshot written to snapshots/{s}.json.", .{name});
 }
 
 /// The `load_snapshot` tool.
 pub fn loadSnapshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const name = try args.requiredString("name");
-    ctx.ops.loadSnapshot(name) catch |err| return writeOpsError(out, err);
+    ctx.ops.loadSnapshot(name) catch |err| return writeRefusal(ctx, out, "load_snapshot", err);
     try writeSentence(ctx, out, "Snapshot \"{s}\" is now the world and the starting state of the next Play.", .{name});
 }
 
@@ -809,8 +833,9 @@ pub fn replay(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const request: api.ReplayRequest = .{
         .path = path,
         .until = until,
+        .this_engine = try args.optionalBool("this_engine") orelse false,
     };
-    const result = ctx.ops.replay(ctx.arena, request) catch |err| return writeOpsError(out, err);
+    const result = ctx.ops.replay(ctx.arena, request) catch |err| return writeRefusal(ctx, out, "replay", err);
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
     try json.beginObject();
@@ -837,6 +862,14 @@ pub fn replay(ctx: Context, args: Args, out: *Stringify) CallError!void {
     if (result.skipped_inputs != 0) {
         try json.objectField("skipped_inputs");
         try json.write(result.skipped_inputs);
+    }
+    if (result.recorded_on.len != 0) {
+        try json.objectField("recorded_on");
+        try json.write(result.recorded_on);
+        try json.objectField("played_on");
+        try json.write(result.played_on);
+        try json.objectField("note");
+        try json.write(result.note);
     }
     try json.endObject();
     try writeTextResult(out, document.written());
@@ -892,6 +925,10 @@ pub fn listReplays(ctx: Context, out: *Stringify) CallError!void {
             try json.objectField("seed");
             try json.write(summary.seed);
         }
+        if (summary.recorded_on.len != 0) {
+            try json.objectField("recorded_on");
+            try json.write(summary.recorded_on);
+        }
         try json.objectField("written_at");
         try json.write(summary.written_at);
         try json.endObject();
@@ -946,7 +983,7 @@ fn getMemory(ctx: Context, args: Args, detail: bool, out: *Stringify) CallError!
         .width = try args.optionalU32("width", 0),
         .height = try args.optionalU32("height", 0),
         .from_here = (try args.optionalBool("from_here")) orelse false,
-    }) catch |err| return writeOpsError(out, err);
+    }) catch |err| return writeRefusal(ctx, out, "perf", err);
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
     try json.beginObject();
@@ -974,27 +1011,32 @@ pub fn getPerf(ctx: Context, args: Args, out: *Stringify) CallError!void {
     };
     // The report alone: a run's, or one frame's. Neither is about now.
     const alone = request.frames != 0 or request.replay.len != 0 or request.frame != null;
-    const answer = ctx.ops.perfReport(ctx.arena, request) catch |err| return writeOpsError(out, err);
-    var document: std.Io.Writer.Allocating = .init(ctx.arena);
-    var json: Stringify = .{ .writer = &document.writer };
-    try json.beginObject();
-    const findings: usize = if (detail) frame_report.max_findings else if (alone) run_findings else live_findings;
-    try frame_report.writeJson(&json, ctx.arena, &answer.report, .{ .findings = findings, .tables = detail or request.frame != null });
-    if (alone) {
+    const answer = ctx.ops.perfReport(ctx.arena, request) catch |err| return writeRefusal(ctx, out, "perf", err);
+    const result: ?api.PerfResult = if (alone) null else ctx.ops.getPerf(ctx.arena) catch |err| return writeOpsError(out, err);
+    var text: []const u8 = "";
+    for (if (detail) @as([]const Most, &all_most) else if (alone) &run_most else &live_most) |most| {
+        var document: std.Io.Writer.Allocating = .init(ctx.arena);
+        var json: Stringify = .{ .writer = &document.writer };
+        try json.beginObject();
+        try frame_report.writeJson(&json, ctx.arena, &answer.report, .{ .findings = most.findings, .tables = detail or request.frame != null });
+        if (result) |*numbers| try writePerfNumbers(&json, ctx.arena, numbers, most);
         try json.endObject();
-        return writeTextResult(out, document.written());
+        text = document.written();
+        if (text.len < answer_budget.ceiling) break;
     }
-    const result = ctx.ops.getPerf(ctx.arena) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, text);
+}
+
+/// The numbers the editor's perf overlay draws, and as many warnings and passes
+/// as `most` has, with how many more of each there are.
+fn writePerfNumbers(json: *Stringify, arena: std.mem.Allocator, result: *const api.PerfResult, most: Most) CallError!void {
     try json.objectField("playing");
     try json.write(result.playing);
     try json.objectField("frames");
     try json.write(result.frames);
-    try json.objectField("ms_per_frame");
-    try json.write(result.ms_per_frame);
-    try json.objectField("worst_frame_ms");
-    try json.write(result.worst_frame_ms);
-    try json.objectField("last_frame_ms");
-    try json.write(result.last_frame_ms);
+    try writeRounded(json, "ms_per_frame", result.ms_per_frame);
+    try writeRounded(json, "worst_frame_ms", result.worst_frame_ms);
+    try writeRounded(json, "last_frame_ms", result.last_frame_ms);
     try json.objectField("window_frames");
     try json.write(result.window_frames);
     try json.objectField("over_budget_frames");
@@ -1016,8 +1058,7 @@ pub fn getPerf(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.write(result.crowd_culled);
     try json.objectField("crowd_occluded");
     try json.write(result.crowd_occluded);
-    try json.objectField("allocations_per_frame");
-    try json.write(result.allocations_per_frame);
+    try writeRounded(json, "allocations_per_frame", result.allocations_per_frame);
     try json.objectField("memory_bytes");
     try json.write(result.memory_bytes);
     try json.objectField("peak_memory_bytes");
@@ -1036,24 +1077,31 @@ pub fn getPerf(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.objectField("memory_over_budget_frames");
     try json.write(result.memory_over_frames);
     // The GPU's own clock, pass by pass (null: nothing is timing it).
-    try gpu_times.writeField(&json, result.gpu);
+    try gpu_times.writeField(json, try roundedTimes(arena, result.gpu, most.passes));
+    const cheaper = if (result.gpu) |*gpu| gpu.passes.len -| most.passes else 0;
+    if (cheaper != 0) {
+        try json.objectField("cheaper_passes");
+        try json.write(cheaper);
+    }
     try json.objectField("systems");
     try json.beginObject();
     for (result.systems) |system| {
         try json.objectField(system.name);
         try json.beginObject();
-        try json.objectField("ms_per_frame");
-        try json.write(system.ms_per_frame);
-        try json.objectField("last_ms");
-        try json.write(system.last_ms);
-        try json.objectField("window_ms");
-        try json.write(system.window_ms);
+        try writeRounded(json, "ms_per_frame", system.ms_per_frame);
+        try writeRounded(json, "last_ms", system.last_ms);
+        try writeRounded(json, "window_ms", system.window_ms);
         try json.endObject();
     }
     try json.endObject();
+    const older = result.warnings.len -| most.warnings;
+    if (older != 0) {
+        try json.objectField("older_warnings");
+        try json.write(older);
+    }
     try json.objectField("warnings");
     try json.beginArray();
-    for (result.warnings) |warning| {
+    for (result.warnings[older..]) |warning| {
         try json.beginObject();
         try json.objectField("seq");
         try json.write(warning.seq);
@@ -1063,10 +1111,8 @@ pub fn getPerf(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.write(warning.system);
         try json.objectField("summary");
         try json.write(warning.summary);
-        try json.objectField("frame_ms");
-        try json.write(warning.frame_ms);
-        try json.objectField("system_ms");
-        try json.write(warning.system_ms);
+        try writeRounded(json, "frame_ms", warning.frame_ms);
+        try writeRounded(json, "system_ms", warning.system_ms);
         try json.objectField("budget_ms");
         try json.write(warning.budget_ms);
         try json.objectField("over_frames");
@@ -1082,8 +1128,29 @@ pub fn getPerf(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.endObject();
     }
     try json.endArray();
-    try json.endObject();
-    try writeTextResult(out, document.written());
+}
+
+/// Behind the tenth of a microsecond is noise, and seventeen digits of it.
+fn rounded(value: f64) f64 {
+    return @round(value * 10_000) / 10_000;
+}
+
+fn writeRounded(json: *Stringify, name: []const u8, value: f64) Stringify.Error!void {
+    try json.objectField(name);
+    try json.write(rounded(value));
+}
+
+fn roundedTimes(arena: std.mem.Allocator, times: ?api.GpuTimes, most_passes: usize) error{OutOfMemory}!?api.GpuTimes {
+    var gpu = times orelse return null;
+    const passes = try arena.dupe(api.GpuPassTime, gpu.passes[0..@min(gpu.passes.len, most_passes)]);
+    for (passes) |*pass| for ([_]*?f64{ &pass.ms_per_frame, &pass.best_ms, &pass.recent_ms }) |ms| {
+        if (ms.*) |value| ms.* = rounded(value);
+    };
+    for ([_]*?f64{ &gpu.ms_per_frame, &gpu.best_ms, &gpu.recent_ms }) |ms| if (ms.*) |value| {
+        ms.* = rounded(value);
+    };
+    gpu.passes = passes;
+    return gpu;
 }
 
 /// `eval`: one Lua expression against the live world, **read-only whatever

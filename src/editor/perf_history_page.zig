@@ -102,14 +102,24 @@ pub const HistoryPage = struct {
         const seen = frame_report.seenHitches(&hitches, budget_ms);
         column.words(
             @src(),
-            if (seen.worst) |worst| try history_words.stutters(arena, &hitches, seen.times, worst) else try history_words.smooth(arena, &hitches, &seen),
-            wordOptions(if (seen.worst == null) chrome.onGlass(.secondary) else theme.destructive, verdict_tag, 0),
+            if (seen.worst) |worst| try history_words.stutters(arena, &hitches, seen.times, worst) else try history_words.smooth(arena, &hitches, &seen, budget_ms),
+            wordOptions(if (seen.worst == null and hitches.usual_ms <= budget_ms) chrome.onGlass(.secondary) else theme.destructive, verdict_tag, 0),
         );
         if (self.drawBars(column, history, budget_ms)) |place| self.open(place);
         if (self.opened) |place| {
-            if (try frame_history_ops.reportOf(arena, history, place, budget_ms)) |found| try drawOpened(arena, column, &found) else self.opened = null;
+            if (try frame_history_ops.reportOf(arena, history, place, budget_ms)) |found| {
+                try drawOpened(arena, column, &found, self.leastRows(hitches.list.len));
+            } else self.opened = null;
         }
         if (hitches.list.len != 0) try self.drawRows(arena, column, try frame_history_ops.worst(arena, history), hitches.list);
+    }
+
+    /// What the rows take at the least while a frame is open: its own, which
+    /// says all of what happened, and the line that counts the others.
+    fn leastRows(self: *const HistoryPage, count: usize) f32 {
+        const id = self.open_row orelse return layout.snap(layout.control_height);
+        const own = dvui.minSizeGet(id) orelse dvui.Size{};
+        return own.h + if (count > 1) layout.snap(more_height) else 0;
     }
 
     /// As many rows as there is room for under the rest of the page, and how
@@ -219,20 +229,24 @@ pub fn rowsIn(room: f32, all: usize, row_height: f32, count_height: f32) usize {
 }
 
 /// The opened frame: what it took and what was in it, what to do, and its time
-/// system by system.
-fn drawOpened(arena: Allocator, column: *Column, found: *const frame_report.Report) error{OutOfMemory}!void {
+/// system by system: as many of them as the words leave room for over the
+/// `below` that the rows take.
+fn drawOpened(arena: Allocator, column: *Column, found: *const frame_report.Report, below: f32) error{OutOfMemory}!void {
     const first = found.culprit() orelse return column.words(@src(), found.verdict, wordOptions(chrome.onGlass(.primary), opened_tag, 0));
     const told = try std.fmt.allocPrint(arena, "{s} {s}", .{ found.verdict, plain(arena, first.what) });
     column.words(@src(), told, wordOptions(chrome.onGlass(.secondary), opened_tag, 1));
     if (found.slow()) column.words(@src(), plain(arena, first.next), wordOptions(chrome.onGlass(.primary), next_tag, 2));
 
+    const lines = (column.left() - below - page_rows.paragraphGap()) / layout.snap(system_height);
+    // One line is the rest's.
+    const most = std.math.clamp(@floor(lines + 0.01) - 1, 1, most_systems);
     var box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
     defer box.deinit();
     var rest_ms: f64 = 0;
     // The dearest first.
     for (found.systems, 0..) |*row, index| {
         const ms = row.ms orelse 0;
-        if (index == 0 or (index < most_systems and ms >= found.cpu_ms * worth_a_line)) {
+        if (index == 0 or (@as(f32, @floatFromInt(index)) < most and ms >= found.cpu_ms * worth_a_line)) {
             try drawSystem(arena, column, index, perf.System.parse(row.name), row.name, ms);
         } else rest_ms += ms;
     }
@@ -324,8 +338,14 @@ const Row = struct {
         var options = wordOptions(color, causeTag(self.slot), 0).override(.{ .expand = .horizontal, .gravity_y = 0.5 });
         options.padding = dvui.Rect.all(0);
         options.margin = dvui.Rect.all(0);
-        // A script's path is as long as somebody made it; opened, it is whole.
-        if (self.is_open) chrome.words(@src(), self.told.cause, options) else chrome.oneLine(@src(), try history_words.causeShort(arena, self.hitch), .{}, options);
+        if (self.is_open) {
+            chrome.words(@src(), self.told.cause, options);
+        } else {
+            // A file's path is as long as somebody made it; opened, it is whole.
+            const short = try history_words.causeShort(arena, self.hitch);
+            const first = std.mem.indexOfScalar(u8, short, ' ') orelse short.len;
+            _ = page_rows.oneLineName(@src(), short[0..first], short[first..], options);
+        }
         return .{ .pressed = pressed, .id = row.data().id };
     }
 };

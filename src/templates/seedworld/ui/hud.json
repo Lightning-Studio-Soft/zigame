@@ -154,7 +154,7 @@
       "parent": 0,
       "components": {
         "Text": {
-          "text": "W / S walk   A / D turn   E dig",
+          "text": "{action:Vertical} walk   {action:Horizontal} turn   {action:dig} dig   {action:pause} menu",
           "text_size": 20,
           "color": "text",
           "text_align": "center",
@@ -171,7 +171,7 @@
             -20
           ],
           "size": [
-            420,
+            640,
             30
           ],
           "width_mode": "pixels",

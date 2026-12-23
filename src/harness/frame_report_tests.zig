@@ -4,6 +4,7 @@
 const std = @import("std");
 const report = @import("frame_report.zig");
 const words = @import("frame_report_words.zig");
+const parts = @import("parts.zig");
 const memory_report = @import("memory_report.zig");
 const perf = @import("perf.zig");
 
@@ -449,7 +450,7 @@ test "frame report: the tables follow the words, with who is behind each system 
         \\     1.5  point_shadow  12 times
         \\           1.5  Lamp x 2  point, 12 shadow pictures, 24,000 triangles
         \\
-        \\Memory 64 MB
+        \\Memory 64 MB for textures, models, sounds, scripts and entities; `--memory` counts the rest too
         \\
     , tables);
 }
@@ -471,7 +472,7 @@ test "frame report: the JSON starts with why and next, then the numbers" {
     try report.writeJson(&out, arena, &found, .{});
     try out.endObject();
     try testing.expectEqualStrings(
-        \\{"why":"Too slow: a frame takes 20.0 ms on the CPU, and 60 pictures a second leave 16.6 ms. The script scripts/slow.lua on Tower takes 19.9 ms a frame.","next":"Do less in scripts/slow.lua every frame; `zigame perf` names the line its time goes to.","over_budget":true,"budget_ms":16.6,"frame_ms":20,"cpu_ms":20,"gpu_ms":1.23,"findings":[{"kind":"script","side":"cpu","ms":19.88,"entity":3,"name":"scripts/slow.lua","what":"The script scripts/slow.lua on Tower takes 19.9 ms a frame.","next":"Do less in scripts/slow.lua every frame; `zigame perf` names the line its time goes to."}]}
+        \\{"why":"Too slow: a frame takes 20.0 ms on the CPU, and 60 pictures a second leave 16.6 ms. The script scripts/slow.lua on Tower takes 19.9 ms a frame.","next":"Do less in scripts/slow.lua every frame. To learn which line takes the time, ask again as it plays or run `zigame perf`.","over_budget":true,"budget_ms":16.6,"frame_ms":20,"cpu_ms":20,"gpu_ms":1.23,"findings":[{"kind":"script","side":"cpu","ms":19.88,"entity":3,"name":"scripts/slow.lua","what":"The script scripts/slow.lua on Tower takes 19.9 ms a frame.","next":"Do less in scripts/slow.lua every frame. To learn which line takes the time, ask again as it plays or run `zigame perf`."}]}
     , text.written());
 
     var whole: std.Io.Writer.Allocating = .init(arena);
@@ -521,7 +522,7 @@ test "frame report: what the other side spends comes before the culprit's own cr
     try testing.expectEqualSlices(report.Kind, &.{ .draw_calls, .light, .physics, .script }, order[0..found.findings.len]);
     // Its shadows are pictures too, of things that need not be in this one.
     // Three draws are not 14.5 ms, so the statues are not what it goes to.
-    try testing.expectEqualStrings("Making the picture takes 14.5 ms of the CPU a frame: 3 draws and 6 pictures for shadows. What of it takes so long was not measured.", found.findings[0].what);
+    try testing.expectEqualStrings("Making the picture takes 14.5 ms of the CPU a frame: 3 draws and 6 pictures for shadows. Which of the models or the lights takes so long was not measured.", found.findings[0].what);
 }
 
 test "frame report: a game both slow and too big is told both" {
@@ -574,6 +575,18 @@ test "frame report: a light that costs more to shine than to cast its shadow say
     );
 }
 
+test "frame report: what is done to the whole picture goes by its size, and no model is looked for" {
+    for ([_][]const u8{ "postprocess_composite", "postprocess_fxaa" }) |pass| {
+        var buffer: [96]u8 = undefined;
+        try expectFirst(
+            .pass,
+            try std.fmt.bufPrint(&buffer, "The pass `{s}` takes 19.0 ms of the GPU a frame.", .{pass}),
+            "It goes by the size of the picture, whatever is in it: a smaller window or fewer pixels take less.",
+            &.{ .budget_ms = 16.6, .gpu_ms = 24, .passes = &.{.{ .name = pass, .ms = 19 }} },
+        );
+    }
+}
+
 test "frame report: a see-through material is told to be drawn over itself less, not to be plainer" {
     const banner = report.Drawn{ .who = .{ .entity = 3, .name = "Banner", .copies = 12 }, .mesh = "plane", .triangles = 24, .ms = 20, .how = .without, .material_ms = 19, .see_through = true };
     try expectFirst(
@@ -590,7 +603,7 @@ test "frame report: when nobody knows what making the picture takes long over, n
     const facts = report.Facts{ .budget_ms = 16.6, .draw_ms = 60, .draw_calls = 1, .gpu_ms = 1, .drawn = &.{floor}, .lights = &.{lamps} };
     try expectFirst(
         .draw_calls,
-        "Making the picture takes 60.0 ms of the CPU a frame: 1 draw and 12,000 lights. What of it takes so long was not measured.",
+        "Making the picture takes 60.0 ms of the CPU a frame: 1 draw and 12,000 lights. Which of the models or the lights takes so long was not measured.",
         "Leave a part of the scene out and ask again (`visible` off on a MeshRenderer, `intensity` 0 on a Light): what makes it quicker is what to have less of.",
         &facts,
     );
@@ -602,7 +615,7 @@ test "frame report: when nobody knows what making the picture takes long over, n
     // Eighty crates are not what sixty milliseconds go to either.
     const crates = report.Drawn{ .who = .{ .entity = 3, .name = "Crate", .copies = 80 }, .mesh = "cube", .triangles = 960, .ms = 0.1 };
     const few = try report.judge(arena_state.allocator(), &.{ .budget_ms = 16.6, .draw_ms = 60, .draw_calls = 80, .gpu_ms = 1, .drawn = &.{crates} });
-    try testing.expectEqualStrings("Making the picture takes 60.0 ms of the CPU a frame: 80 draws. What of it takes so long was not measured.", few.culprit().?.what);
+    try testing.expectEqualStrings("Making the picture takes 60.0 ms of the CPU a frame: 80 draws. Which of the models or the lights takes so long was not measured.", few.culprit().?.what);
     // Eight thousand are.
     const many = try report.judge(arena_state.allocator(), &.{ .budget_ms = 16.6, .draw_ms = 60, .draw_calls = 8000, .gpu_ms = 1, .drawn = &.{.{
         .who = .{ .entity = 3, .name = "Crate", .copies = 8000 },
@@ -719,6 +732,40 @@ test "frame report: who is one of many is not told to be what a system takes lon
     }
 }
 
+test "frame report: each thing made for a picture says what to do about it, with a name and without" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const alone = [_]report.Named{.{ .entity = 7, .name = "Home", .copies = 12_000 }};
+    const several = [_]report.Named{ .{ .entity = 7, .name = "Home" }, .{ .entity = 8, .name = "Moon" } };
+    const expected = [_]struct { parts.Kind, []const u8, []const u8 }{
+        .{ .drawn_particles, "Drawing the particles takes 9.0 ms of the CPU a frame: 12,000 particles, all of Home.", "`max_particles`" },
+        .{ .waves, "The waves of the water take 9.0 ms of the CPU a frame: 12,000 points, all of Home.", "`resolution`" },
+        .{ .drawn_ground, "Drawing the ground takes 9.0 ms of the CPU a frame: there are 12,000 grounds, and which of them takes the most was not measured.", "`draw_distance`" },
+        .{ .drawn_cloth, "Drawing the cloth takes 9.0 ms of the CPU a frame: 12,000 Cloths, all of Home.", "is sent again for every picture it is in." },
+        .{ .poses, "Posing the models takes 9.0 ms of the CPU a frame: 12,000 models, all of Home.", "is posed again for every picture it is in." },
+        .{ .sprites, "The sprites take 9.0 ms of the CPU a frame: 12,000 sprites and tiles, all of Home.", "bring the camera nearer" },
+        .{ .drawn_crowds, "Drawing the crowds takes 9.0 ms of the CPU a frame: 12,000 units, all of Home.", "`capacity`" },
+        .{ .decals, "The decals take 9.0 ms of the CPU a frame: 12,000 Decals, all of Home.", "Take out the Decals" },
+        .{ .probes, "The reflection probes take 9.0 ms of the CPU a frame: 12,000 `realtime` ReflectionProbes, all of Home.", "Turn `realtime` off" },
+    };
+    var told: std.EnumSet(parts.Kind) = .empty;
+    for (expected) |one| {
+        const kind, const what, const next = one;
+        told.insert(kind);
+        const part = report.Part{ .kind = kind, .ms = 9, .named = &alone };
+        try testing.expectEqualStrings(what, try words.partWhat(arena, &part));
+        for ([_][]const report.Named{ &alone, &several, &.{} }) |named| {
+            const says = try words.partNext(arena, &.{ .kind = kind, .ms = 9, .named = named });
+            errdefer std.debug.print("{t}: {s}\n", .{ kind, says });
+            // A name leads only when the greater part is that one's.
+            try testing.expectEqual(named.len == 1, std.mem.indexOf(u8, says, "Home") != null);
+            if (named.len != 0) try testing.expect(std.mem.indexOf(u8, says, next) != null);
+        }
+    }
+    for (std.enums.values(parts.Kind)) |kind| if (kind.system() == .render) try testing.expect(told.contains(kind));
+}
+
 test "frame report: a run that found no line does not send its reader to a run" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -735,7 +782,7 @@ test "frame report: a budget that has several steps of the game in a frame says 
     try expectStart(
         \\Too slow: a frame, which is 2 steps of the game, takes 46.4 ms on the CPU, and 30 pictures a second leave 33.3 ms.
         \\The script scripts/crowd.lua on Crowd takes 45.4 ms a frame.
-        \\Next: Do less in scripts/crowd.lua every frame; `zigame perf` names the line its time goes to.
+        \\Next: Do less in scripts/crowd.lua every frame. To learn which line takes the time, ask again as it plays or run `zigame perf`.
         \\
     , &.{
         .budget_ms = 33.3,

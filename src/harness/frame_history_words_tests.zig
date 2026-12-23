@@ -27,11 +27,15 @@ fn expectShort(short: []const u8, hitch: *const Hitch) !void {
 }
 
 fn expectSaidOf(in_run: bool, cause: []const u8, next: []const u8, hitch: *const Hitch) !void {
+    return expectSaidIn(.{ .in_run = in_run }, cause, next, hitch);
+}
+
+fn expectSaidIn(around: history_words.Around, cause: []const u8, next: []const u8, hitch: *const Hitch) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     try testing.expectEqualStrings(cause, try history_words.cause(arena, hitch));
-    try testing.expectEqualStrings(next, try history_words.hitchNext(arena, hitch, in_run));
+    try testing.expectEqualStrings(next, try history_words.hitchNext(arena, hitch, around));
 }
 
 test "a hitch says what was loaded and made in it, and what to do about the first" {
@@ -125,6 +129,75 @@ test "a hitch only other programs were behind is theirs, whatever happened in it
     try expectSaid("Lua cleared 0.7 MB its scripts had thrown away", fewer_tables, &hitch);
 }
 
+test "a frame that was quick when it was played again is said to be that, and nobody is named for it" {
+    var hitch = hitchOf(&.{});
+    hitch.held_up = true;
+    hitch.again_ms = 1.6;
+    try expectSaidOf(true, "the same frame took 1.6 ms when it was played again", "Nothing in the game: the computer was busy with something else.", &hitch);
+    try expectShort("the computer, not the game", &hitch);
+}
+
+test "of a frame that stood out alone while somebody played, the computer may have been behind it" {
+    const ask = "Ask for a run (`zigame perf`, `get_perf` with `frames`): it plays such a frame again, and only the game's own is slow there too.";
+    const alone: history_words.Around = .{ .alone = true };
+    var hitch = hitchOf(&.{});
+    hitch.system = .physics;
+    try expectSaidIn(alone, "physics took 70.0 ms of it", ask, &hitch);
+    try testing.expect(alone.unsure(&hitch));
+    // A run did play it again.
+    try expectSaidIn(.{ .alone = true, .in_run = true }, "physics took 70.0 ms of it", "Open that frame: the same run with `frame` 0 says what each system took of it.", &hitch);
+    hitch.on_gpu = true;
+    try expectSaidIn(alone, "the graphics card took that long over the picture", ask, &hitch);
+    hitch = hitchOf(&.{});
+    hitch.system = .scripts;
+    hitch.script_ms = 68;
+    hitch.script_path = .of("scripts/boss.lua");
+    hitch.script_name = .of("Boss");
+    const spread = "pread what scripts/boss.lua did in that frame over several, or do it before it is needed.";
+    try expectSaidIn(alone, "scripts/boss.lua on Boss took 68.0 ms of it", "Ask for a run (`zigame perf`, `get_perf` with `frames`). If it is slow there too, s" ++ spread, &hitch);
+    try expectSaidIn(.{}, "scripts/boss.lua on Boss took 68.0 ms of it", "S" ++ spread, &hitch);
+    try testing.expect(!(history_words.Around{}).unsure(&hitch));
+    // What happened in a frame explains it.
+    const made = hitchOf(&.{.{ .kind = .shader }});
+    try expectSaidIn(alone, "a shader was made", "Have one of what appeared there in the picture from the start, behind the title: its shaders are made then.", &made);
+    try testing.expect(!alone.unsure(&made));
+}
+
+test "the sentence about a frame says that the computer may have been busy, and not where it was" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var hitch: report.Hitch = .{ .frame = 36, .ms = 243, .usual_ms = 4.3, .seconds_ago = 13, .cause = "physics took 242.3 ms of it", .next = "", .unsure = true };
+    try testing.expectEqualStrings("Frame 36, 13 seconds ago, took 243.0 ms where 4.3 is usual: physics took 242.3 ms of it, or the computer was busy.", try history_words.hitchWhat(arena, &hitch));
+    try testing.expectEqualStrings("What happened: physics took 242.3 ms of it, or the computer was busy.", try history_words.openedCause(arena, 36, &hitch));
+    // It was: with how much is known, and in the cause.
+    hitch.others_ms = 164;
+    hitch.cause = "physics took 242.3 ms of it, and other programs had the processor for 164.0 ms of it";
+    try testing.expectEqualStrings("What happened: physics took 242.3 ms of it, and other programs had the processor for 164.0 ms of it.", try history_words.openedCause(arena, 36, &hitch));
+}
+
+test "the same is behind two frames when the same took the time in both" {
+    var left = hitchOf(&.{});
+    var right = hitchOf(&.{});
+    try testing.expect(history_words.sameBehind(&left, &right));
+    right.system = .physics;
+    try testing.expect(!history_words.sameBehind(&left, &right));
+    left.system = .scripts;
+    right.system = .scripts;
+    left.script_path = .of("scripts/boss.lua");
+    right.script_path = .of("scripts/boss.lua");
+    try testing.expect(history_words.sameBehind(&left, &right));
+    right.script_path = .of("scripts/tower.lua");
+    try testing.expect(!history_words.sameBehind(&left, &right));
+    // Of a picture the pass counts, and not what the processor did beside it.
+    left.on_gpu = true;
+    try testing.expect(!history_words.sameBehind(&left, &right));
+    right.on_gpu = true;
+    try testing.expect(history_words.sameBehind(&left, &right));
+    left.pass = .of("main");
+    try testing.expect(!history_words.sameBehind(&left, &right));
+}
+
 test "of a picture that took long is told what was measured, and no more" {
     var hitch = hitchOf(&.{});
     hitch.ms = 60;
@@ -183,7 +256,11 @@ test "ten smooth minutes are said to be, with what held them up and what nobody 
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const smooth = history_words.smooth;
+    const smooth = struct {
+        fn said(in: std.mem.Allocator, hitches: *const report.Hitches, seen: *const report.Seen) ![]const u8 {
+            return history_words.smooth(in, hitches, seen, 16.6);
+        }
+    }.said;
     try testing.expectEqualStrings("Smooth: no frame in the last 40 seconds took much longer than the rest.", try smooth(arena, &.{ .seconds = 40 }, &.{}));
     // Under it stands a list of them.
     const short: report.Hitch = .{ .frame = 9, .ms = 20, .usual_ms = 7, .cause = "", .next = "" };
@@ -198,6 +275,12 @@ test "ten smooth minutes are said to be, with what held them up and what nobody 
     }) |list, said| try testing.expectEqualStrings(said, try smooth(arena, &.{ .seconds = 40, .list = list }, &.{}));
     try testing.expectEqualStrings("Smooth, but for what else this computer does: that held it up once in the last 40 seconds, for 82.1 ms.", try smooth(arena, &some, &.{ .held_up = 1, .held_up_ms = 82.1 }));
     try testing.expectEqualStrings("Smooth, but for what else this computer does: that held it up 3 times in the last 40 seconds, for up to 82.1 ms.", try smooth(arena, &some, &.{ .held_up = 3, .held_up_ms = 82.1 }));
+
+    // Slow in every frame is not smooth, however alike they are.
+    const slow = "Slow in every frame: 190.0 ms is usual, and 60 pictures a second leave 16.6 ms. ";
+    try testing.expectEqualStrings(slow ++ "None in the last 40 seconds stood out by much.", try smooth(arena, &.{ .seconds = 40, .usual_ms = 190 }, &.{}));
+    try testing.expectEqualStrings(slow ++ "But for the first after Play, none in the last 40 seconds stood out by much.", try smooth(arena, &.{ .seconds = 40, .usual_ms = 190, .list = &.{first} }, &.{}));
+    try testing.expectEqualStrings(slow ++ "And what else this computer does held it up once in the last 40 seconds, for 401.0 ms.", try smooth(arena, &.{ .seconds = 40, .usual_ms = 190, .list = &.{short} }, &.{ .held_up = 1, .held_up_ms = 401 }));
 
     // No number is said to be all of them when some may be forgotten.
     some = .{ .seconds = 600, .list = some.list, .more = true };

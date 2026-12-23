@@ -16,11 +16,51 @@ const paths = [_][]const u8{
 
 /// Who speaks of each of `paths` when a file called `name` has `text` in it.
 fn found(arena: std.mem.Allocator, name: []const u8, text: []const u8) ![]const ?mentions.Mention {
+    return foundBy(arena, name, text, .spoken_of);
+}
+
+fn foundBy(arena: std.mem.Allocator, name: []const u8, text: []const u8, how: mentions.How) ![]const ?mentions.Mention {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     if (std.fs.path.dirnamePosix(name)) |folder| try tmp.dir.createDirPath(testing.io, folder);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = text });
-    return mentions.find(arena, testing.io, try tmp.dir.realPathFileAlloc(testing.io, ".", arena), &paths);
+    return mentions.find(arena, testing.io, try tmp.dir.realPathFileAlloc(testing.io, ".", arena), &paths, how);
+}
+
+test "mentions: whoever asks for names gets no words, and no file of the same name in another folder" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The line `part 11.glb` is named on; none where it is not.
+    const cases = [_]struct { text: []const u8, line: ?u32 = null }{
+        .{ .text = "part 11.glb", .line = 1 },
+        .{ .text = "a\n\n\"PART 11.glb\"", .line = 3 },
+        .{ .text = "a\r\nkit/part 11.glb", .line = 2 },
+        .{ .text = "./assets/kit/part 11.glb", .line = 1 },
+        .{ .text = "assets\\\\kit\\\\part 11.glb", .line = 1 },
+        .{ .text = "../kit/part 11.glb", .line = 1 },
+        // A folder that is put in as the game runs.
+        .{ .text = "%s/part 11.glb %02d/part 11.glb", .line = 1 },
+        .{ .text = "{folder}/part 11.glb", .line = 1 },
+        .{ .text = "folder .. \"/part 11.glb\"", .line = 1 },
+        .{ .text = "x/part 11.glb\nx/kit/part 11.glb\nmykit/part 11.glb\nkit/part 11.glb", .line = 4 },
+        .{ .text = "other/part 11.glb, x/kit/part 11.glb and assets/kit2/part 11.glb" },
+        .{ .text = "part 11, part 11.png and part 111.glb" },
+    };
+    for (&cases) |*case| {
+        errdefer std.debug.print("in \"{s}\"\n", .{case.text});
+        const said = (try foundBy(arena, "notes.txt", case.text, .named))[2];
+        try testing.expectEqual(case.line, if (said) |mention| mention.line else null);
+    }
+    // One without an ending is a word like another, until its folder is there.
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+    for ([_]struct { []const u8, bool }{ .{ "the license of it", false }, .{ "see assets/kit/license", true } }) |case| {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = case[0] });
+        const said = try mentions.find(arena, testing.io, root, &.{"assets/kit/LICENSE"}, .named);
+        try testing.expectEqual(case[1], said[0] != null);
+    }
 }
 
 test "mentions: by name in any folder and any letters, or by the name without its ending as a word of its own" {
@@ -105,6 +145,12 @@ test "mentions: a name across two parts of a long file is found, at every place 
         try testing.expectEqualStrings("part 11.glb", (try found(arena, "notes.txt", long))[2].?.word.?);
         long[at - 1] = 'x';
         try testing.expectEqual(null, (try found(arena, "notes.txt", long))[2]);
+        // The folder it is in, and the lines before it.
+        for ([_]u32{ 10, 1 << 19, (1 << 20) - 60 }) |end| long[end] = '\n';
+        @memcpy(long[at - 6 ..][0..6], "other/");
+        try testing.expectEqual(null, (try foundBy(arena, "notes.txt", long, .named))[2]);
+        @memcpy(long[at - 11 ..][0..11], "assets/kit/");
+        try testing.expectEqual(4, (try foundBy(arena, "notes.txt", long, .named))[2].?.line);
     }
 }
 
@@ -119,13 +165,13 @@ test "mentions: a file that cannot be read may speak of any" {
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "map.png" });
     // A link to a file is that file; one to a folder is not followed.
     try tmp.dir.symLink(testing.io, "notes.txt", "same.txt", .{});
-    try testing.expectEqual(null, (try mentions.find(arena, testing.io, root, &paths))[0]);
+    try testing.expectEqual(null, (try mentions.find(arena, testing.io, root, &paths, .spoken_of))[0]);
     try tmp.dir.symLink(testing.io, ".", "round", .{});
-    const said = try mentions.find(arena, testing.io, root, &paths);
+    const said = try mentions.find(arena, testing.io, root, &paths, .spoken_of);
     try testing.expectEqualStrings("map.png", said[3].?.word.?);
     try testing.expectEqualStrings("round", said[0].?.file);
     try testing.expectEqual(null, said[0].?.word);
-    try testing.expectEqual(0, (try mentions.find(arena, testing.io, root, &.{})).len);
-    const gone = try mentions.find(arena, testing.io, try std.fs.path.join(arena, &.{ root, "gone" }), &paths);
+    try testing.expectEqual(0, (try mentions.find(arena, testing.io, root, &.{}, .spoken_of)).len);
+    const gone = try mentions.find(arena, testing.io, try std.fs.path.join(arena, &.{ root, "gone" }), &paths, .spoken_of);
     try testing.expectEqual(null, gone[3].?.word);
 }

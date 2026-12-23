@@ -37,13 +37,45 @@ pub const Shown = struct {
     gone: f32 = 1,
 };
 
-const State = struct {
+/// What is remembered of one mesh from frame to frame.
+pub const State = struct {
     level: u8,
     from: u8,
     /// Frames since `from` began to leave.
-    step: u8 = fade_frames,
+    faded: u8 = fade_frames,
     allowed: f32,
     seen: u32,
+
+    /// A mesh never shown: whatever it is allowed, it takes the right level.
+    pub const unseen = State{ .level = 0, .from = 0, .allowed = std.math.nan(f32), .seen = 0 };
+
+    /// The level in frame `frame` for a mesh whose levels stray by `errors`
+    /// (finest first, the full mesh not among them) where it may stray by
+    /// `allowed`.
+    pub fn step(self: *State, errors: []const f32, allowed: f32, frame: u32) Shown {
+        const known = self.level <= errors.len and self.from <= errors.len and
+            frame -% self.seen <= 1 and allowed <= self.allowed * jump and allowed * jump >= self.allowed;
+        if (!known) {
+            const level = coarsest(errors, allowed);
+            self.* = .{ .level = level, .from = level, .allowed = allowed, .seen = frame };
+            return .{ .level = level };
+        }
+        // Asked twice in one frame (a second camera): the same answer.
+        const again = self.seen == frame;
+        self.seen = frame;
+        self.allowed = allowed;
+        if (!again and self.faded < fade_frames) self.faded += 1;
+        if (self.faded == fade_frames) {
+            const level = next(errors, allowed, self.level);
+            if (level != self.level) {
+                self.from = self.level;
+                self.level = level;
+                self.faded = 1;
+            }
+        }
+        if (self.faded == fade_frames) return .{ .level = self.level };
+        return .{ .level = self.level, .leaving = self.from, .gone = @as(f32, @floatFromInt(self.faded)) / fade_frames };
+    }
 };
 
 /// How far a mesh may stray at one point of the view, in metres.
@@ -77,6 +109,9 @@ pub const View = struct {
     }
 };
 
+/// What is remembered of every mesh. What is kept from frame to frame
+/// (`gpu/kept_draws.zig`) carries its own along, and puts it back here when it is
+/// forgotten (`WorldRenderer.forgetKept`).
 pub const Choices = struct {
     states: std.AutoHashMapUnmanaged(Key, State) = .empty,
     frame: u32 = 0,
@@ -105,33 +140,11 @@ pub const Choices = struct {
         }
     }
 
-    /// The level for a mesh whose levels stray by `errors` (finest first, the
-    /// full mesh not among them) where it may stray by `allowed`.
+    /// `State.step` for the mesh `key`, whose state is kept here.
     pub fn show(self: *Choices, allocator: Allocator, key: Key, errors: []const f32, allowed: f32) Allocator.Error!Shown {
         const slot = try self.states.getOrPut(allocator, key);
-        const state = slot.value_ptr;
-        const known = slot.found_existing and state.level <= errors.len and state.from <= errors.len and
-            self.frame -% state.seen <= 1 and allowed <= state.allowed * jump and allowed * jump >= state.allowed;
-        if (!known) {
-            const level = coarsest(errors, allowed);
-            state.* = .{ .level = level, .from = level, .allowed = allowed, .seen = self.frame };
-            return .{ .level = level };
-        }
-        // Asked twice in one frame (a second camera): the same answer.
-        const again = state.seen == self.frame;
-        state.seen = self.frame;
-        state.allowed = allowed;
-        if (!again and state.step < fade_frames) state.step += 1;
-        if (state.step == fade_frames) {
-            const level = next(errors, allowed, state.level);
-            if (level != state.level) {
-                state.from = state.level;
-                state.level = level;
-                state.step = 1;
-            }
-        }
-        if (state.step == fade_frames) return .{ .level = state.level };
-        return .{ .level = state.level, .leaving = state.from, .gone = @as(f32, @floatFromInt(state.step)) / fade_frames };
+        if (!slot.found_existing) slot.value_ptr.* = .unseen;
+        return slot.value_ptr.step(errors, allowed, self.frame);
     }
 };
 

@@ -98,7 +98,7 @@ pub const MemoryPage = struct {
     fn drawReport(self: *MemoryPage, column: *Column, report: *const Report) error{OutOfMemory}!?api.Entity {
         const theme = ds.tokens.current;
         const arena = dvui.currentWindow().arena();
-        column.words(@src(), report.verdict, wordOptions(if (report.bad()) theme.destructive else chrome.onGlass(.secondary), verdict_tag, 0));
+        column.words(@src(), report.verdict, wordOptions(if (report.over) theme.destructive else if (report.grows) theme.warning else chrome.onGlass(.secondary), verdict_tag, 0));
 
         var selected: ?api.Entity = null;
         const findings = report.findings[0..@min(report.findings.len, most_findings)];
@@ -198,17 +198,11 @@ fn drawLine(column: ?*Column, index: usize, color: dvui.Color, name: []const u8,
     defer line.deinit();
     if (column) |page| page.drew(line.data());
     const rect = line.data().borderRectScale().r;
-    // A path is as long as somebody made it; under the pointer it is whole.
-    chrome.oneLine(@src(), name, .{}, .{
-        .expand = .horizontal,
-        .font = ds.font(theme.font_size_sm),
-        .color_text = .{ .color = color },
-        .padding = dvui.Rect.all(0),
-        .margin = dvui.Rect.all(0),
-        .gravity_y = 0.5,
-    });
     const width = layout.snap(number_width);
-    for (numbers, 0..) |number, place| {
+    // From the right: the numbers, the last one first, and the name what is left.
+    for (0..numbers.len) |from_the_right| {
+        const place = numbers.len - 1 - from_the_right;
+        const number = numbers[place];
         if (number.len == 0) continue;
         dvui.labelNoFmt(@src(), number, .{ .align_x = 1 }, .{
             .id_extra = place,
@@ -218,9 +212,12 @@ fn drawLine(column: ?*Column, index: usize, color: dvui.Color, name: []const u8,
             .margin = dvui.Rect.all(0),
             .min_size_content = .{ .w = width, .h = 0 },
             .max_size_content = .{ .w = width, .h = dvui.max_float_safe },
+            .gravity_x = 1,
             .gravity_y = 0.5,
         });
     }
+    // A path is as long as somebody made it; under the pointer it is whole.
+    _ = page_rows.oneLineName(@src(), name, "", .{ .font = ds.font(theme.font_size_sm), .color_text = .{ .color = color } });
     if (told.len != 0) ds.tooltip(@src(), rect).text(told).draw();
 }
 

@@ -28,7 +28,7 @@ test "play_look reads an input word as a press, a count of frames, a hold or a r
     try expectEqual(api.InputKind.gamepad_button, play_look.parseInput("gamepad_button:south").?.kind);
 
     // Nothing to press, no frames, a word that is no phase, and the kinds that need numbers.
-    for ([_][]const u8{ "", "key:", "jump:0", "jump:soon", "gamepad_axis:left_x", "mouse_move:left" }) |wrong| {
+    for ([_][]const u8{ "", "key:", "jump:0", "jump:soon", "gamepad_axis:left_x", "action_axis:Horizontal", "mouse_move:left" }) |wrong| {
         try expect(play_look.parseInput(wrong) == null);
     }
 }

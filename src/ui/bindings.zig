@@ -23,13 +23,15 @@ const field_access = @import("../ecs/field_access.zig");
 const components = @import("../components/mod.zig");
 const variables = @import("../components/variables.zig");
 const strings_mod = @import("strings.zig");
+const letters = @import("../util/letters.zig");
 
 pub const World = world_mod.World;
 pub const Entity = sparse_set.Entity;
 pub const ComponentRegistry = registry_mod.ComponentRegistry;
 pub const Table = strings_mod.Table;
 
-const max_line = components.ui_common.max_text_len;
+/// The most bytes a line has once it is resolved.
+pub const max_line = components.ui_common.max_text_len;
 
 /// **Names a binding may show beside the game's variables**: the level being
 /// played (`{level.name}`, `{level.time}`, docs/UI.md -> "Bindings"), answered
@@ -95,7 +97,8 @@ pub fn resolve(screen: *World, sources: Sources) void {
 }
 
 /// One line through both substitutions, or null when it needs neither (the
-/// authored text is already what is drawn).
+/// authored text is already what is drawn). One too long for `buffer` ends with
+/// a whole letter.
 pub fn resolveLine(template: []const u8, sources: Sources, buffer: []u8) ?[]const u8 {
     var line = template;
     var keyed: []const u8 = "";
@@ -109,9 +112,9 @@ pub fn resolveLine(template: []const u8, sources: Sources, buffer: []u8) ?[]cons
     }
     var copy: [max_line + 1]u8 = undefined;
     var text: []const u8 = blk: {
-        const room = @min(line.len, copy.len);
-        @memcpy(copy[0..room], line[0..room]);
-        break :blk copy[0..room];
+        const kept = letters.whole(line, copy.len);
+        @memcpy(copy[0..kept.len], kept);
+        break :blk copy[0..kept.len];
     };
     // The host's names first (`{level.time}`), into a second copy: what is
     // left is the game's variables.
@@ -119,9 +122,9 @@ pub fn resolveLine(template: []const u8, sources: Sources, buffer: []u8) ?[]cons
     if (sources.extra) |extra| text = substituteExtra(text, extra, &hosted);
     const world = sources.game orelse {
         if (sources.extra == null) return if (keyed.len == 0) null else line;
-        const length = @min(text.len, buffer.len);
-        @memcpy(buffer[0..length], text[0..length]);
-        return buffer[0..length];
+        const kept = letters.whole(text, buffer.len);
+        @memcpy(buffer[0..kept.len], kept);
+        return buffer[0..kept.len];
     };
     return variables.resolve(world, text, buffer);
 }
@@ -150,13 +153,15 @@ fn substituteExtra(template: []const u8, extra: Extra, out: []u8) []const u8 {
         };
         var value_buffer: [max_line + 1]u8 = undefined;
         if (extra.lookup(extra.ctx, template[index + 1 .. close], &value_buffer)) |value| {
+            // Whole or not at all: half a character is no text.
+            if (value.len > out.len - writer.buffered().len) break;
             writer.writeAll(value) catch break;
         } else {
             writer.writeAll(template[index .. close + 1]) catch break;
         }
         index = close + 1;
     }
-    return writer.buffered();
+    return letters.whole(writer.buffered(), out.len);
 }
 
 /// A `Bar.source`: `{variable}`, `Component.field` or `Name/Component.field`.

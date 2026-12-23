@@ -131,6 +131,9 @@ pub const Bus = struct {
     next: std.ArrayList(Event) = .empty,
     /// Events dropped because the frame's queue was full.
     dropped: u32 = 0,
+    /// Whether `noteWritten` is heard, and a script's `zigame.on("variable")`:
+    /// `hear_script_variables` in `project/behaviour.zig`, set as a run begins.
+    hears_written: bool = true,
 
     pub fn init(allocator: std.mem.Allocator) Bus {
         return .{ .allocator = allocator };
@@ -169,6 +172,7 @@ pub const Bus = struct {
     /// instead. However often a frame writes it, it is one event with the last value, so
     /// a loop of writes leaves room for what else happened.
     pub fn noteWritten(self: *Bus, name: []const u8, source: Entity, number: f64) void {
+        if (!self.hears_written) return;
         var event = Event{ .kind = .variable, .source = source, .number = number, .written = true };
         event.setName(name);
         for (self.next.items) |*queued| {

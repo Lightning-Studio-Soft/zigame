@@ -22,6 +22,9 @@ const registry_mod = @import("../ecs/component_registry.zig");
 const world_mod = @import("../ecs/world.zig");
 const serialization = @import("../scene/serialization.zig");
 const components = @import("../components/mod.zig");
+const manifest_mod = @import("manifest.zig");
+const action_map = @import("../runtime/action_map.zig");
+const button_prompt = @import("../ui/button_prompt.zig");
 const strings_mod = @import("../ui/strings.zig");
 const theme_mod = @import("../ui/theme.zig");
 const field_access = @import("../ecs/field_access.zig");
@@ -92,8 +95,11 @@ fn diagnoseWorld(
     errdefer freeList(allocator, &list);
 
     const theme = try checkTheme(allocator, &list, project);
+    var map = try inputMap(allocator, project);
+    defer if (map) |*known| known.deinit();
+    const lines: Lines = .{ .table = table, .map = if (map) |*known| known else null };
     // The open scene's own text: a `Label` naming a key nothing answers.
-    try checkLabels(allocator, &list, world, table, "the open scene");
+    try checkLabels(allocator, &list, world, lines, "the open scene");
     for (world.entitiesWith(components.Label)) |entity| {
         const label = world.getComponent(entity, components.Label).?;
         try checkFont(allocator, &list, project, null, world.getName(entity) orelse "a Label", label.getFont());
@@ -121,7 +127,7 @@ fn diagnoseWorld(
             try add(allocator, &list, .err, path, "{s}", .{detail});
             continue;
         };
-        try checkScreen(allocator, &list, registry, world, &screen, table, project, &theme, path);
+        try checkScreen(allocator, &list, registry, world, &screen, lines, project, &theme, path);
     }
 
     // A screen file nobody lists is dead weight, and a person who renamed one
@@ -136,7 +142,7 @@ fn checkScreen(
     registry: *const ComponentRegistry,
     game: *const World,
     screen: *const World,
-    table: *const strings_mod.Table,
+    lines: Lines,
     project: *const Project,
     theme: *const theme_mod.Theme,
     path: []const u8,
@@ -151,13 +157,13 @@ fn checkScreen(
 
     for (screen.entitiesWith(components.Text)) |entity| {
         const text = screen.getComponent(entity, components.Text).?;
-        try checkLine(allocator, list, table, path, screen.getName(entity) orelse "Text", text.getTemplate());
+        try checkLine(allocator, list, lines, path, screen.getName(entity) orelse "Text", text.getTemplate());
         try checkStyle(allocator, list, theme, path, screen.getName(entity) orelse "a Text", text.getStyle());
         try checkFont(allocator, list, project, path, screen.getName(entity) orelse "a Text", text.getFont());
     }
     for (screen.entitiesWith(components.Button)) |entity| {
         const button = screen.getComponent(entity, components.Button).?;
-        try checkLine(allocator, list, table, path, screen.getName(entity) orelse "Button", button.getLabel());
+        try checkLine(allocator, list, lines, path, screen.getName(entity) orelse "Button", button.getLabel());
         try checkStyle(allocator, list, theme, path, screen.getName(entity) orelse "a Button", button.getStyle());
         if (button.getLabel().len == 0) {
             try add(allocator, list, .warn, path, "{s} has no label, so nothing on it says what it does", .{screen.getName(entity) orelse "a Button"});
@@ -194,8 +200,8 @@ fn checkScreen(
 /// **The finished-game widgets** (docs/UI.md -> "The level select",
 /// "Options", "Credits"): a `Setting` names a setting there is (a bus the
 /// project has), a `LevelSelect` has a `Levels` list to show, a `Credits` has
-/// a `credits.json` to read, and a `start_level` row names a level the game
-/// has.
+/// a `credits.json` to read, a `SettingsPage` pages there are, and a
+/// `start_level` row names a level the game has.
 fn checkGameflow(
     allocator: std.mem.Allocator,
     list: *std.ArrayList(Diagnostic),
@@ -227,6 +233,10 @@ fn checkGameflow(
     if (screen.entitiesWith(components.Credits).len != 0 and !project.exists(credits_assets.file_name)) {
         try add(allocator, list, .warn, path, "a Credits widget lists {s}, and this project has none yet (an import with a licence writes it)", .{credits_assets.file_name});
     }
+    for (screen.entitiesWith(components.SettingsPage)) |entity| {
+        const unknown = screen.getComponent(entity, components.SettingsPage).?.unknownPage() orelse continue;
+        try add(allocator, list, .err, path, "{s} has a page called \"{s}\", which is not keyboard, controller, looking, touch, timing, seeing or hearing", .{ screen.getName(entity) orelse "a SettingsPage", unknown });
+    }
     // A `start_level` row on a button: the level it names must be one the
     // game's list has (a name, a number from 1, or next/current/empty).
     for (registry.allMetas()) |*meta| {
@@ -248,31 +258,53 @@ fn checkGameflow(
     }
 }
 
-/// A `@key` line, wherever it is written.
+/// What a line of text may name: the game's words, and its actions.
+const Lines = struct {
+    table: *const strings_mod.Table,
+    /// Null when `project.json` does not read, which `validate.zig` says.
+    map: ?*const action_map.ActionMap,
+};
+
+/// `project.json`'s `input`, which the caller frees; null when it does not
+/// read.
+fn inputMap(allocator: std.mem.Allocator, project: *const Project) error{OutOfMemory}!?action_map.ActionMap {
+    const bytes = project.readFile(allocator, manifest_mod.file_name, 1 << 20) catch return null;
+    defer allocator.free(bytes);
+    return action_map.fromManifestJson(allocator, bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Malformed => null,
+    };
+}
+
+/// A `@key` line and an `{action:jump}`, wherever they are written.
 fn checkLine(
     allocator: std.mem.Allocator,
     list: *std.ArrayList(Diagnostic),
-    table: *const strings_mod.Table,
+    lines: Lines,
     path: ?[]const u8,
     who: []const u8,
     line: []const u8,
 ) error{OutOfMemory}!void {
-    const key = strings_mod.keyOf(line) orelse return;
-    if (table.lookup(key) != null) return;
-    try add(allocator, list, .err, path, "{s} shows \"{s}\", and {s} has no \"{s}\"", .{ who, line, strings_mod.file_name, key });
+    const shown = if (strings_mod.keyOf(line)) |key| lines.table.lookup(key) orelse
+        return add(allocator, list, .err, path, "{s} shows \"{s}\", and {s} has no \"{s}\"", .{ who, line, strings_mod.file_name, key }) else line;
+    const wrong = button_prompt.unanswered(lines.map orelse return, shown) orelse return;
+    var hint: [96]u8 = undefined;
+    try add(allocator, list, .err, path, "{s} shows {{action:{s}}}, and project.json's input has no action called \"{s}\"{s}", .{ who, wrong.name, wrong.name, wrong.hint(&hint) });
 }
 
 fn checkLabels(
     allocator: std.mem.Allocator,
     list: *std.ArrayList(Diagnostic),
     world: *const World,
-    table: *const strings_mod.Table,
+    lines: Lines,
     where: []const u8,
 ) error{OutOfMemory}!void {
     _ = where;
     for (world.entitiesWith(components.Label)) |entity| {
         const label = world.getComponent(entity, components.Label).?;
-        try checkLine(allocator, list, table, null, world.getName(entity) orelse "a Label", label.getTemplate());
+        // What is written in the label itself the scene's own check reads.
+        if (strings_mod.keyOf(label.getTemplate()) == null) continue;
+        try checkLine(allocator, list, lines, null, world.getName(entity) orelse "a Label", label.getTemplate());
     }
 }
 

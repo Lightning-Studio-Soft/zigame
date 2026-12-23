@@ -327,7 +327,7 @@ fn clickWith(harness: *Harness, body: anytype, point: dvui.Point.Physical, mod: 
 /// `left`, are the accent colour — the insertion line, and nothing else the
 /// tree paints in a solid accent that wide.
 fn accentPixels(harness: *Harness, left: f32, top: f32, height: f32, save_as: ?[]const u8) !usize {
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     if (save_as) |path| {
         try ui_dump.writeShot(allocator, .{ .pixels = pixels, .width = harness.width, .height = harness.height }, path);
@@ -392,6 +392,7 @@ test "a row dropped in the gap above another moves there, after a line says so, 
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         try fixture.build();

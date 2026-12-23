@@ -20,6 +20,8 @@ const max_sources = 1024;
 /// Calls one inside the other that the finder can come back from.
 const max_depth = 200;
 const max_path_bytes = 128;
+/// The longest text of which Lua keeps one copy (`LUAI_MAXSHORTLEN`).
+const shared_name_bytes = 40;
 
 const At = struct {
     source: u16,
@@ -161,7 +163,9 @@ pub const LineFinder = struct {
     }
 
     fn sourceOf(self: *LineFinder, name: [:0]const u8) ?u16 {
-        const key = @intFromPtr(name.ptr);
+        // Lua keeps one copy of a short name and one more of a long name each
+        // time an entity loads the script: that one is known by what it says.
+        const key: usize = if (name.len <= shared_name_bytes) @intFromPtr(name.ptr) else @as(usize, @truncate(std.hash.Wyhash.hash(0, name))) | 1;
         var index: usize = @truncate(std.hash.int(@as(u64, key)));
         while (true) : (index += 1) {
             const place = index % max_sources;

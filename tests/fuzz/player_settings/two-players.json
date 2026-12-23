@@ -1,0 +1,18 @@
+{
+  "zigame_player_settings": 1,
+  "players": [
+    {
+      "controls": {
+        "jump": {"keyboard": ["J", "Mouse2"], "pad": ["west", "righttrigger"]},
+        "Horizontal": {"negative_keyboard": ["Q"], "keyboard": ["E"], "pad": ["rightx"]},
+        "sprint": {"once": true},
+        "save": {"keyboard": ["Ctrl+Shift+S"]}
+      },
+      "options": {
+        "look.mouse": 1.5, "look.invert_y": true, "sticks.swapped": true, "sticks.dead_zone": 0.25,
+        "hold.once": true, "hold.timing": 1.5, "colors": "deutan"
+      }
+    },
+    {"controls": {"jump": {"pad": []}, "Vertical": {"pad": ["lefty"], "negative_pad": ["-righty"]}}}
+  ]
+}

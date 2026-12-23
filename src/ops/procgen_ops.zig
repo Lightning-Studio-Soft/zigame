@@ -29,6 +29,7 @@ const height_terrain_ops = @import("height_terrain_ops.zig");
 const terrain_ground_ops = @import("terrain_ground_ops.zig");
 const crowd_system = @import("../crowd/system.zig");
 const wfc = @import("../procgen/wfc.zig");
+const newer_file = @import("../project/newer_file.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const components = @import("../components/mod.zig");
 const camera_component = @import("../components/camera.zig");
@@ -246,7 +247,8 @@ pub fn onAssetChanged(session: *Session, path: []const u8) void {
             var fresh = edits_mod.EditLog.init(session.allocator);
             defer fresh.deinit();
             fresh.loadJson(text) catch {
-                log.warn("entity {d}: {s} is not a valid edit log; the log in memory is kept", .{ instance.entity, path });
+                var words: [newer_file.max_words]u8 = undefined;
+                log.warn("entity {d}: {s}: {s}; the log in memory is kept", .{ instance.entity, path, newer_file.inText(session.allocator, .edits, text, &words) orelse "not a valid edit log" });
                 continue;
             };
             if (fresh.digest() == instance.world.edits.digest()) continue;
@@ -456,7 +458,8 @@ fn loadEdits(session: *Session, instance: *planet.Instance) void {
     };
     defer session.allocator.free(text);
     instance.world.resetEdits(text) catch {
-        log.warn("entity {d}: {s} is not a valid edit log; starting empty", .{ instance.entity, path });
+        var words: [newer_file.max_words]u8 = undefined;
+        log.warn("entity {d}: {s}: {s}; starting empty", .{ instance.entity, path, newer_file.inText(session.allocator, .edits, text, &words) orelse "not a valid edit log" });
         instance.world.resetEdits(null) catch {};
     };
 }

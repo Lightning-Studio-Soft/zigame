@@ -599,7 +599,10 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
 - **The budget** is the project's own cap, `art/tripo/budget.json`
   (`{"credits": N}`), 500 credits until the person names one. Only the person sets it
   (`zigame tripo <dir> budget N`); `tripo_generate` refuses a job whose expected
-  cost is more than what is left, and says so.
+  cost is more than what is left, and says so. A budget or a job of the project
+  that cannot be read (broken, or a newer zigame's) stops every send, as nobody
+  can say what is left: `tripo_check`, `tripo_jobs` (`unread`) and `zigame check`
+  name the file and why.
 - **A refusal is an answer**, never an error, with its sentence for the person:
   no key; a key Tripo refuses (401); too few credits on the account (403, code
   2010); a rate or concurrency limit (429); a picture Tripo will not take (code
@@ -673,8 +676,8 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
   `credits.json` generates; a `credits.json` that does not parse is an error.
 - **`list_assets`** (and `zigame asset ls`, the `/assets` sheet's data) answers each
   file's licence, author and source from the record that covers it. The MCP tool does so
-  with `detail: true`. By default it answers the counts (`uncredited` among them) and a
-  page of paths.
+  with `detail: true`, and with it the first place that names the file (`used_in`). By default
+  it answers the counts (`unused`, `may_be_used` and `uncredited` among them) and a page of paths.
 - **In the game**: a `Credits` widget on a credits screen shows one line per record
   — its attribution when it has one, else "Title by Author (licence)" — so a kit
   imported tomorrow is credited on screen tomorrow (docs/UI.md -> "Credits"). A
@@ -883,9 +886,10 @@ behind its frames are **the same picture**
 (`src/assets/sync_identity_tests.zig` draws three scenes both ways on one device,
 and compares each with its recorded picture). And **a readback is always synchronous**: `gpu/headless.zig`
 switches the renderer to it for that one render, so the agent's `screenshot`
-through the editor's live preview renderer claims every pending load (runs it
-right there if the worker has not started it, waits if it has) and never
-captures a placeholder.
+through the editor's live preview renderer first claims every pending load, in
+view or not (runs it right there if the worker has not started it, waits if it
+has). It never captures a placeholder, nor the old look of a file that was just
+edited; one that is broken or gone looks as it does in every frame after.
 
 **Assets are not world state.** A load never writes the world; the one place
 asset data reaches a `World` is the editor's hidden `MeshBounds` (hit tests),
@@ -1183,7 +1187,8 @@ its copy, so a web export has it like any other file.
 ## Where-used
 
 `zigame asset <dir> ls` reports, per file, its kind, its size, whether it has a
-sidecar, and **how many files reference it**. The scan is generic: it parses the
+sidecar, **how often the project names it**, and the first place that does
+(`scenes/main.json:12`). The scan is generic: it parses the
 JSON of the scenes, prefabs, screens, snapshots and packages, of the game's own
 tables in `data/` and of `assets/` itself (materials, state graphs, movesets), plus
 `project.json`, and compares every string value, so it finds `MeshRenderer.mesh`,
@@ -1192,17 +1197,32 @@ tables in `data/` and of `assets/` itself (materials, state graphs, movesets), p
 component added after it was written — with no list of field names to keep in step.
 Lua and the native code in `src/` are scanned as text: a script that mentions the
 path in a string counts as a user, which is what keeps `zigame asset rm` from
-deleting a sound the game plays. **A name put together counts for every file it
-fits** (`assets/built_names.zig`): `"assets/hop" .. n .. ".wav"` is a user of
-`assets/hop1.wav` and `assets/hop2.wav`, and so is a table's `hop{n}` beside a
-script that adds the folder. **A model's own files count too**: every `.gltf` and `.glb`
+deleting a sound the game plays. A file's whole name counts whatever a line puts beside
+it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument of
+`string.format`, a rich text's `<img src=assets/key.png>`; and in Lua's `[[…]]` as in quotes.
+
+**A name put together fits every file it can be** (`assets/built_names.zig`):
+`"assets/hop" .. n .. ".wav"` fits `assets/hop1.wav` and `assets/hop2.wav`, and so does a
+table's `hop{n}` beside a script that adds the folder. Such a file is told as **"may be
+used"**, with the line that says so: a single `"assets/" .. file` fits every asset there is.
+A text that a path is compared with or searched for, `path:sub(1, 7) == "assets/"` or
+`path:find("assets/")`, has no file in mind, and counts only when it is a whole name.
+
+**What none of these names is looked for in every other text of the project**
+(`project/mentions.zig`): the keys of a table, `data/*.csv`, a list in a text file, a name in
+other capitals (the same file, on a disk that ignores them). A file whose whole name stands
+there may be used too, unless another folder is written before it. So may all that is left
+when a file or folder of the project cannot be read.
+
+**A model's own files count too**: every `.gltf` and `.glb`
 under `assets/` is read for the buffers and images it names (a GLB's JSON chunk
 alone, never its binary), each through `gltf.externalPath`, and each counts one
 user per model naming it — a Kenney kit's `Textures/colormap.png` is named by every
 GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it.
 
 A count of 0 is an unused asset. `zigame asset <dir> rm <path>` deletes it (and
-its sidecar); with a non-zero count it refuses and tells you to pass `--force`.
+its sidecar). One that is used, or may be, it refuses, says where, and tells you to pass
+`--force`. `/assets` → Delete unused takes those with a count of 0 alone.
 That is why the scan reports running out of memory instead of skipping the file
 it could not read into memory: a short count is a used file called unused
 (`src/assets/out_of_memory_tests.zig` fails every allocation of the scan, the

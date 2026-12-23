@@ -1,0 +1,6 @@
+{"zigame_scene":1,"entities":[
+  {"id":0,"name":"First","parent":null,"components":{"Clasp":{"range":1,"distance":2},"Grip":{"range":3,"reach":4}}},
+  {"id":1,"name":"Last","parent":null,"components":{"Grip":{"reach":5,"distance":6,"range":7}}},
+  {"id":2,"name":"Neither","parent":null,"components":{"Clasp":{"distance":8,"note":"kept","range":9}}},
+  {"id":3,"name":"Only old","parent":null,"components":{"Clasp":{"range":10,"distance":11,"digits":[{"width":1}],"fingers":[{"size":2}]}}}
+]}

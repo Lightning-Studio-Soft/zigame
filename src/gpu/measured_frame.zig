@@ -38,6 +38,8 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     const began = clock.now();
     const timers = &host.world.frame_clock;
     timers.begin(host.world.allocator, host.world.device, host.world.queue);
+    host.world.work = .{ .clock = clock };
+    defer host.world.work = .{};
     host.world.chunk_source = &session.procgen.registry;
     host.world.chunk_stream_on_render = true;
     try host.world.renderWithSettings(&session.world, camera, target, session.elapsed, session.project.manifest().rendering orelse .{});
@@ -50,6 +52,7 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     return .{
         .encode_ns = @intCast(@max(encoded, 0)),
         .made = frame_costs.madeBy(host.world),
+        .work = host.world.work.times,
         .gpu = timers.latest(),
         .draw_calls = stats.draw_calls,
         .triangles = stats.triangles,

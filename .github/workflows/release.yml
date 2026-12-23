@@ -301,6 +301,18 @@ jobs:
           "${OLD[@]}" new "$PROJECT" --template platformer --name OldCpu
           "${OLD[@]}" run "$PROJECT" --headless --seconds 1
 
+      # The museum's games with the 1.0.0 that made them, on every system: starting, stopping and
+      # comparing with an older zigame is each system's own code (docs/TESTING.md -> "The museum").
+      - name: Play old games on their own version and on this one
+        timeout-minutes: 60
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.target }}" = linux-x86_64 ]; then
+            sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1
+          fi
+          bash tools/ci/old_games.sh "$PWD/zig-out/bin/${{ matrix.binary }}"
+
       # What a person downloads: this zigame wrapped by its own
       # `runtimes bundle` (src/package/editor_downloads.zig), each with LICENSE and the
       # third-party notices and no launch file, so each opens the editor. Windows: a zip of

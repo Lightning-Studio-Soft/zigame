@@ -37,6 +37,7 @@
 const std = @import("std");
 const gpu_timings = @import("gpu_timings.zig");
 const frame_history = @import("frame_history.zig");
+const picture_work = @import("picture_work.zig");
 const bench = @import("bench.zig");
 
 pub const System = bench.System;
@@ -181,6 +182,8 @@ pub const RenderStats = struct {
     /// What the renderer has made since it began: a frame that made some took
     /// longer for it (docs/TESTING.md → "The last ten minutes").
     made: frame_history.Made = .{},
+    /// What of `ns` is timed for itself (`picture_work.zig`).
+    work: picture_work.Times = .initFill(0),
     /// The newest frame whose passes the GPU has timed, a frame or two behind
     /// the picture (docs/TESTING.md → "GPU time, pass by pass"); null when
     /// nothing timed one. The renderer's own: read before the next render.
@@ -376,7 +379,7 @@ pub const Monitor = struct {
             .memory_budget_bytes = self.memory_budget_bytes,
             .enabled = self.enabled,
             .next_seq = self.next_seq,
-            .host_frame = if (self.host_frame) |_| Sample{ .steps = 0 } else null,
+            .host_frame = if (self.host_frame) |open| Sample{ .steps = 0, .frame = open.frame } else null,
             .left_out = self.left_out,
         };
     }

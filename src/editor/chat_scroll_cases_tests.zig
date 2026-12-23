@@ -466,7 +466,6 @@ fn thereAndBack(away: Away, back: Back, some: []const f32) !void {
         defer harness.deinit();
         harness.motion = true;
         harness.fixed_clock = true;
-        harness.drawn = false;
         harness.scale = scale;
         const watch = try Watch.init(&harness, picture);
         defer watch.deinit();
@@ -584,7 +583,6 @@ test "chat_scroll_cases: a long chat reopened opens at its end and stays there, 
         defer harness.deinit();
         harness.motion = true;
         harness.fixed_clock = true;
-        harness.drawn = false;
         harness.scale = scale;
         const watch = try Watch.init(&harness, "");
         defer watch.deinit();
@@ -634,7 +632,6 @@ test "chat_scroll_cases: at random, for a long while" {
         defer harness.deinit();
         harness.motion = true;
         harness.fixed_clock = true;
-        harness.drawn = false;
         harness.scale = scale;
         const watch = try Watch.init(&harness, picture);
         defer watch.deinit();

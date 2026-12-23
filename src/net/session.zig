@@ -23,12 +23,14 @@
 const std = @import("std");
 const transport_mod = @import("transport.zig");
 const channel_mod = @import("channel.zig");
+const about_mod = @import("about.zig");
 const span = @import("../util/span.zig");
 
 const Allocator = std.mem.Allocator;
 const Address = transport_mod.Address;
 const Transport = transport_mod.Transport;
 const Channel = channel_mod.Channel;
+const About = about_mod.About;
 
 /// Peers in one session, the host included (one per player slot): sixteen,
 /// a dedicated server's room (lockstep and rollback stop at eight,
@@ -99,14 +101,25 @@ pub const RefuseReason = enum(u8) {
     /// The hello named another sync model than the host plays; the refusal
     /// carries the host's (`wireModel`) as its second byte.
     wrong_model = 4,
-    /// The joiner runs another network protocol (another zigame version):
-    /// the refusal carries the host's `protocol_version` (u16) after the
-    /// reason, and is written in the JOINER's version so the joiner reads it
-    /// (`answerOtherVersion`). A build before protocol 5 says "a reason this
-    /// build does not know".
+    /// The joiner has another version of the game: another network protocol,
+    /// or a project that is not the same. The refusal carries the host's
+    /// `protocol_version` (u16) after the reason, then what the host says of
+    /// itself (`about.zig`), and is written in the JOINER's version so the
+    /// joiner reads it (`answerOther`). A build before protocol 5 says "a
+    /// reason this build does not know".
     wrong_version = 5,
+    /// The same, for a joiner whose game has another name (since 1.1.0; sent
+    /// only to one that said its name): another game, or a copy of this one
+    /// somebody named differently.
+    other_game = 6,
     _,
 };
+
+/// Whether the refusal is for the joiner's copy of the game, and says which
+/// one the host has.
+pub fn refusesTheCopy(reason: RefuseReason) bool {
+    return reason == .wrong_version or reason == .other_game;
+}
 
 /// What the person reads for a refusal, for any byte a host sends.
 pub fn refuseText(reason: RefuseReason) []const u8 {
@@ -115,7 +128,8 @@ pub fn refuseText(reason: RefuseReason) []const u8 {
         .already_joined => "this address has joined already",
         .not_a_host => "that address is a player, not the host",
         .wrong_model => "the host plays another sync model",
-        .wrong_version => "the host runs another version of zigame",
+        .wrong_version => "the host has another version of the game",
+        .other_game => "the host plays another game, or another version of this one",
         _ => "the host gave a reason this build does not know",
     };
 }
@@ -137,35 +151,61 @@ pub fn modelName(code: u8) []const u8 {
     return @tagName(@as(Model, @fromBackingInt(@intCast(code - 1))));
 }
 
-/// The longest `answerOtherVersion` answer: a header and one reliable
-/// `refuse` of three bytes.
-pub const other_version_answer_len = channel_mod.header_len + channel_mod.message_header_len + 3;
+/// Where a `hello`, a `welcome` and a refusal for the joiner's copy say which
+/// copy of the game this is (`about.zig`), up to their end.
+/// ⚠ Every later version keeps it here.
+const about_in_hello = 2;
+const about_in_welcome = 13;
+const about_in_refusal = 3;
 
-/// **The answer to a joiner on another protocol version** (another zigame):
-/// one reliable `refuse` with `RefuseReason.wrong_version` and `own_version`,
-/// written in the JOINER's version — its header with the version it sent,
-/// acknowledging its packet, the message framing every version since 1
-/// shares — so it can read why, where a packet of this version would be
-/// refused unread. A build before protocol 5 reads "a reason this build does
-/// not know"; from 5 on, the host's version. Null unless `packet` is a
-/// zigame packet of another version, for this game (another game is refused
-/// without a word, as on this version), whose first message is a reliable
-/// `hello`: nothing else is answered.
-pub fn answerOtherVersion(out: *[other_version_answer_len]u8, packet: []const u8, game_id: u64, own_version: u16) ?[]const u8 {
+/// The longest `answerOther` answer: a header and one reliable `refuse`.
+pub const other_answer_len = channel_mod.header_len + channel_mod.message_header_len + about_in_refusal + about_mod.max_len;
+
+/// What `answerOther` wrote, and what it read of the joiner it is for.
+pub const OtherAnswer = struct {
+    bytes: []const u8,
+    /// The joiner's `protocol_version`.
+    version: u16,
+    /// What the joiner said of itself; null for a zigame before 1.1.0.
+    about: ?About,
+    reason: RefuseReason,
+};
+
+/// **The answer to a joiner with another version of the game**: one reliable
+/// `refuse` that says which one this host has (`mine`, less its name, and
+/// `own_version`), written in the JOINER's version and for the joiner's game —
+/// its header with the version and the identity it sent, acknowledging its
+/// packet, the message framing every version since 1 shares — so it can read
+/// why, where a packet of this side's own would be refused unread. A build
+/// before protocol 5 reads "a reason this build does not know"; 1.0.0, that
+/// the host runs another version of zigame.
+///
+/// Null unless `packet` is a zigame packet of another version or for another
+/// game, whose first message is a reliable `hello`: nothing else is answered.
+/// A joiner that says nothing of itself reads nothing of this side either, so
+/// its answer has not a byte more than it needs: a forged address never gets
+/// much sent to it for little.
+pub fn answerOther(out: *[other_answer_len]u8, packet: []const u8, game_id: u64, own_version: u16, mine: *const About) ?OtherAnswer {
     const header_len = channel_mod.header_len;
-    if (packet.len < header_len + channel_mod.message_header_len) return null;
+    const body_at = header_len + channel_mod.message_header_len;
+    if (packet.len < body_at) return null;
     if (std.mem.readInt(u32, packet[0..4], .little) != channel_mod.magic) return null;
     const their_version = std.mem.readInt(u16, packet[4..6], .little);
-    if (their_version == own_version) return null;
-    if (std.mem.readInt(u64, packet[8..16], .little) != game_id) return null;
+    const their_game = std.mem.readInt(u64, packet[8..16], .little);
+    if (their_version == own_version and their_game == game_id) return null;
     if (packet[header_len] != @backingInt(channel_mod.Kind.reliable) or packet[header_len + 1] != @backingInt(Kind.hello)) return null;
+    const hello_len = std.mem.readInt(u16, packet[header_len + 6 ..][0..2], .little);
+    if (!span.fits(usize, body_at, hello_len, packet.len)) return null;
+    const theirs = saidIn(packet[body_at..][0..hello_len], about_in_hello);
+    const other_game = their_game != game_id and if (theirs) |*about| about.namesAnother(mine) else false;
+    const reason: RefuseReason = if (other_game) .other_game else .wrong_version;
     const seq = std.mem.readInt(u16, packet[16..18], .little);
     std.mem.writeInt(u32, out[0..4], channel_mod.magic, .little);
     std.mem.writeInt(u16, out[4..6], their_version, .little);
     out[6] = channel_mod.flag_has_ack;
     // From the host, peer 1.
     out[7] = 1;
-    std.mem.writeInt(u64, out[8..16], game_id, .little);
+    std.mem.writeInt(u64, out[8..16], their_game, .little);
     std.mem.writeInt(u16, out[16..18], 0, .little);
     std.mem.writeInt(u16, out[18..20], seq, .little);
     std.mem.writeInt(u32, out[20..24], 0, .little);
@@ -174,10 +214,17 @@ pub fn answerOtherVersion(out: *[other_version_answer_len]u8, packet: []const u8
     message[1] = @backingInt(Kind.refuse);
     // The first reliable message the joiner hears.
     std.mem.writeInt(u32, message[2..6], 0, .little);
-    std.mem.writeInt(u16, message[6..8], 3, .little);
-    message[8] = @backingInt(RefuseReason.wrong_version);
-    std.mem.writeInt(u16, message[9..11], own_version, .little);
-    return out[0..other_version_answer_len];
+    const body = out[body_at..];
+    body[0] = @backingInt(reason);
+    std.mem.writeInt(u16, body[1..3], own_version, .little);
+    const said = if (theirs != null) mine.nameless().write(body[about_in_refusal..]).len else 0;
+    std.mem.writeInt(u16, message[6..8], @intCast(about_in_refusal + said), .little);
+    return .{ .bytes = out[0 .. body_at + about_in_refusal + said], .version = their_version, .about = theirs, .reason = reason };
+}
+
+/// What the end of a message, from `start`, says of the copy that sent it.
+fn saidIn(body: []const u8, start: usize) ?About {
+    return if (body.len > start) About.read(body[start..]) else null;
 }
 
 pub const LeaveReason = enum(u8) {
@@ -197,9 +244,10 @@ pub const Event = union(enum) {
     /// The host said no.
     refused: RefuseReason,
     /// The host turned a joiner away for naming another sync model
-    /// (`model`, on the wire), or for another protocol version (`version`,
-    /// its `protocol_version`, and `model` 0); nothing of it was kept.
-    turned_away: struct { address: Address, model: u8 = 0, version: u16 = 0 },
+    /// (`model`, on the wire), or for having another version of the game
+    /// (`version`, its `protocol_version`, what it said of itself, and `model`
+    /// 0); nothing of it was kept.
+    turned_away: struct { address: Address, model: u8 = 0, version: u16 = 0, about: ?About = null, other_game: bool = false },
     /// The host started the match (clients; the host raises its own), with
     /// how many players are in it.
     started: struct { players: u8 },
@@ -303,6 +351,9 @@ pub const Peer = struct {
     /// The peer's tick minus ours, as estimated from the last pong: positive
     /// when it is ahead.
     tick_offset: i64 = 0,
+    /// Which copy of the game it has, as it said when it joined, or as the
+    /// host's welcome said; null for a zigame before 1.1.0.
+    about: ?About = null,
 };
 
 const OwnedMessage = struct {
@@ -339,8 +390,13 @@ pub const NetSession = struct {
     model: u8 = 0,
     /// A joiner the host refused for its model: the host's (`wireModel`).
     refused_model: u8 = 0,
-    /// A joiner the host refused for its protocol version: the host's.
+    /// A joiner the host refused for its version of the game: the host's
+    /// `protocol_version`, and which copy it has.
     refused_version: u16 = 0,
+    refused_about: ?About = null,
+    /// Which copy of the game this side has: said in its `hello`, its
+    /// `welcome` and to a joiner it turns away. A bare session says nothing.
+    about: About = .{},
     /// The host's sync model as its `welcome` named it (`wireModel`; 0 before
     /// the welcome, or from a host that names none). A joiner whose hello
     /// named none plays this one.
@@ -654,8 +710,8 @@ pub const NetSession = struct {
                 const stranger = !peer.joined and peer.id == 0;
                 if (stranger) self.dropPeer(index.?);
                 self.stats.strays += 1;
-                // A joiner on another zigame hears why, in its own version.
-                if (stranger and err == error.WrongVersion and self.role == .host) try self.answerVersion(datagram);
+                // A joiner with another version of the game hears why.
+                if (stranger and self.role == .host and (err == error.WrongVersion or err == error.WrongGame)) try self.turnAway(datagram);
                 return;
             },
         };
@@ -683,20 +739,25 @@ pub const NetSession = struct {
         }
     }
 
-    /// A stranger's packet on another protocol version: when it is a hello
-    /// for this game, the refusal goes back in the joiner's version
-    /// (`answerOtherVersion`) and the host hears whom it turned away. Nothing
-    /// of it is kept.
-    fn answerVersion(self: *NetSession, datagram: transport_mod.Datagram) Error!void {
-        var out: [other_version_answer_len]u8 = undefined;
-        const answer = answerOtherVersion(&out, datagram.bytes, self.game_id, channel_mod.protocol_version) orelse return;
-        self.transport.send(datagram.from, answer) catch {};
+    /// A stranger's packet on another protocol version or for another game:
+    /// when it is a hello, the refusal goes back in words it can read
+    /// (`answerOther`) and the host hears whom it turned away. Nothing of it
+    /// is kept.
+    fn turnAway(self: *NetSession, datagram: transport_mod.Datagram) Error!void {
+        var out: [other_answer_len]u8 = undefined;
+        const answer = answerOther(&out, datagram.bytes, self.game_id, channel_mod.protocol_version, &self.about) orelse return;
+        self.transport.send(datagram.from, answer.bytes) catch {};
         self.stats.packets_sent += 1;
-        self.retired_bytes_sent += answer.len;
+        self.retired_bytes_sent += answer.bytes.len;
         self.retired_traffic.packet_headers += channel_mod.header_len;
         self.retired_traffic.message_headers += channel_mod.message_header_len;
-        self.retired_traffic.other += answer.len - channel_mod.header_len - channel_mod.message_header_len;
-        try self.events.append(self.allocator, .{ .turned_away = .{ .address = datagram.from, .version = std.mem.readInt(u16, datagram.bytes[4..6], .little) } });
+        self.retired_traffic.other += answer.bytes.len - channel_mod.header_len - channel_mod.message_header_len;
+        try self.events.append(self.allocator, .{ .turned_away = .{
+            .address = datagram.from,
+            .version = answer.version,
+            .about = answer.about,
+            .other_game = answer.reason == .other_game,
+        } });
     }
 
     fn handle(self: *NetSession, now_ms: u64, peer_index: usize, kind: Kind, bytes: []const u8) Error!void {
@@ -728,8 +789,9 @@ pub const NetSession = struct {
                 peer.slot = slot;
                 peer.joined = true;
                 peer.channel.local_peer = self.local_id;
+                peer.about = saidIn(bytes, about_in_hello);
                 self.slots_taken[slot] = true;
-                var welcome: [13]u8 = undefined;
+                var welcome: [about_in_welcome + about_mod.max_len]u8 = undefined;
                 welcome[0] = peer.id;
                 welcome[1] = slot;
                 welcome[2] = self.playerCount();
@@ -739,7 +801,8 @@ pub const NetSession = struct {
                 // The host's model (since protocol 5): what a joiner that
                 // named none plays.
                 welcome[12] = self.model;
-                try sendOn(&peer.channel, .welcome, &welcome, true);
+                const said = self.about.write(welcome[about_in_welcome..]);
+                try sendOn(&peer.channel, .welcome, welcome[0 .. about_in_welcome + said.len], true);
                 // The others hear of the newcomer, and the newcomer of the others.
                 const joined_body = [_]u8{ peer.id, slot };
                 const new_id = peer.id;
@@ -770,6 +833,7 @@ pub const NetSession = struct {
                 peer.remote_tick_at_ms = now_ms;
                 if (bytes.len >= 12 and bytes[11] <= max_peers) peer.slot = bytes[11];
                 if (bytes.len >= 13) self.host_model = bytes[12];
+                peer.about = saidIn(bytes, about_in_welcome);
                 try self.events.append(self.allocator, .{ .joined = .{ .peer = self.local_id, .slot = self.local_slot, .players = given_players } });
             },
             .refuse => {
@@ -777,7 +841,10 @@ pub const NetSession = struct {
                 self.joining = false;
                 const reason: RefuseReason = if (bytes.len >= 1) @fromBackingInt(@intCast(bytes[0])) else .full;
                 if (reason == .wrong_model and bytes.len >= 2) self.refused_model = bytes[1];
-                if (reason == .wrong_version and bytes.len >= 3) self.refused_version = std.mem.readInt(u16, bytes[1..3], .little);
+                if (refusesTheCopy(reason) and bytes.len >= about_in_refusal) {
+                    self.refused_version = std.mem.readInt(u16, bytes[1..3], .little);
+                    self.refused_about = saidIn(bytes, about_in_refusal);
+                }
                 try self.events.append(self.allocator, .{ .refused = reason });
             },
             .ping => {
@@ -931,8 +998,13 @@ pub const NetSession = struct {
         if (self.last_hello_ms == 0) {
             const host_peer = self.peerById(1) orelse return;
             // It names this side's sync model (since protocol 4), or none
-            // (0) to play the host's (since 5).
-            try sendOn(&host_peer.channel, .hello, &.{ 1, self.model }, true);
+            // (0) to play the host's (since 5), then which copy of the game
+            // this is.
+            var hello: [about_in_hello + about_mod.max_len]u8 = undefined;
+            hello[0] = 1;
+            hello[1] = self.model;
+            const said = self.about.write(hello[about_in_hello..]);
+            try sendOn(&host_peer.channel, .hello, hello[0 .. about_in_hello + said.len], true);
         }
         self.last_hello_ms = now_ms;
     }

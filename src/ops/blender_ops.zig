@@ -29,6 +29,7 @@ const report = @import("../blender/report.zig");
 const art = @import("../blender/art.zig");
 const stage_params = @import("../blender/stage_params.zig");
 const gltf = @import("../assets/gltf.zig");
+const newer_file = @import("../project/newer_file.zig");
 
 const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;
@@ -814,7 +815,12 @@ pub fn planExport(session: *Session, scratch: Allocator, request: api.BlenderExp
         const mapping = art.mappingFor(scratch, session.io, session.project.root, path.relative) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadSidecar => {
-                result.refused = try std.fmt.allocPrint(scratch, "{s}{s} is not the JSON it should be ({{\"to\": \"assets/….glb\", \"object\": \"…\"}}, or {{\"export\": false}} for a render-only file)", .{ path.relative, art.sidecar_suffix });
+                const sidecar = try std.fmt.allocPrint(scratch, "{s}{s}", .{ path.relative, art.sidecar_suffix });
+                var words: [newer_file.max_words]u8 = undefined;
+                result.refused = if (newer_file.why(scratch, session.io, .art_export, session.project.resolve(scratch, sidecar) catch "", &words)) |why|
+                    try std.fmt.allocPrint(scratch, "{s}: {s}", .{ sidecar, why })
+                else
+                    try std.fmt.allocPrint(scratch, "{s} is not the JSON it should be ({{\"to\": \"assets/….glb\", \"object\": \"…\"}}, or {{\"export\": false}} for a render-only file)", .{sidecar});
                 return null;
             },
             error.BadTarget => {

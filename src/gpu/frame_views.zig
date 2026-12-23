@@ -644,10 +644,7 @@ const Recorder = struct {
             var joints: u32 = draw.joint_offset;
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, pipeline.joint_bind_group, 1, &joints);
         }
-        if (draw.index_buffer) |index_buffer| {
-            wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, index_buffer, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-            wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
-        } else wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
+        forward.encodeSeen(pass, draw);
     }
 
     fn sprites(self: *Recorder, fragment: Fragment, mode: Mode) error{OutOfMemory}!void {

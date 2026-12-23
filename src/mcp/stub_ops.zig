@@ -460,6 +460,9 @@ pub const StubOps = struct {
         .injectInput = injectInputFn,
         .rumble = rumbleFn,
         .controllers = controllersFn,
+        .playerSettings = playerSettingsFn,
+        .subtitles = subtitlesFn,
+        .checkColorblind = checkColorblindFn,
         .getState = getStateFn,
         .events = eventsFn,
         .probePixels = probePixelsFn,
@@ -493,6 +496,8 @@ pub const StubOps = struct {
         .fetchEngine = fetchEngineFn,
         .keepEngine = keepEngineFn,
         .upgradeProject = upgradeProjectFn,
+        .behaviour = behaviourFn,
+        .sampleSaves = sampleSavesFn,
         .reparent = reparentFn,
         .duplicate = duplicateFn,
         .listPrefabs = listPrefabsFn,
@@ -575,6 +580,67 @@ pub const StubOps = struct {
         return .{ .local_players = 2, .in_match = false, .controllers = rows };
     }
 
+    /// `player_settings` of a player who plays the game as it is: one control
+    /// and one option, with whatever the request says about them.
+    fn playerSettingsFn(_: *anyopaque, allocator: std.mem.Allocator, request: api.PlayerSettingsRequest) api.Error!api.PlayerSettings {
+        if (request.option.len != 0 and !std.mem.eql(u8, request.option, "look.mouse")) return error.InvalidField;
+        const arena_state = try api.newArena(allocator);
+        errdefer api.freeArena(arena_state);
+        const arena = arena_state.allocator();
+        const keys = try arena.alloc([]const u8, 1);
+        keys[0] = try arena.dupe(u8, request.input orelse "Space");
+        const controls = try arena.alloc(api.ControlRow, 1);
+        controls[0] = .{ .name = "Jump", .actions = &.{"jump"}, .keyboard = keys, .pad = &.{"south"}, .changed = request.input != null, .once = request.once orelse false };
+        const options = try arena.alloc(api.PlayerOption, 1);
+        options[0] = .{ .name = "look.mouse", .value = try arena.dupe(u8, request.value orelse "1"), .label = "Mouse speed", .takes = "a number from 0.1 to 5", .changed = request.value != null };
+        return .{ .arena = arena_state, .player = request.player, .kept = "saves/player settings.json", .controls = controls, .options = options };
+    }
+
+    /// `subtitles` of a project with one sound, which says what the request
+    /// has for it.
+    fn subtitlesFn(_: *anyopaque, allocator: std.mem.Allocator, request: api.SubtitlesRequest) api.Error!api.Subtitles {
+        const arena_state = try api.newArena(allocator);
+        errdefer api.freeArena(arena_state);
+        const arena = arena_state.allocator();
+        const lines = try arena.alloc(api.SubtitleLine, 1);
+        lines[0] = .{ .at = request.at orelse 0, .text = try arena.dupe(u8, request.text orelse "The gate is open."), .speaker = try arena.dupe(u8, request.speaker orelse "Mira") };
+        const sounds = try arena.alloc(api.SubtitleSound, 1);
+        sounds[0] = .{ .sound = try arena.dupe(u8, if (request.sound.len != 0) request.sound else "assets/voice/gate.wav"), .missing = false, .lines = lines };
+        return .{
+            .arena = arena_state,
+            .refused = if (request.color != null and request.speaker == null) "say whose they are: speaker" else "",
+            .place = request.place orelse .bottom,
+            .speakers = &.{.{ .speaker = "Mira", .name = "Mira", .color = "#ffd37a" }},
+            .sounds = sounds,
+            .without = &.{"assets/sounds/step.wav"},
+        };
+    }
+
+    /// `check_colorblind` of a picture with red berries on grass.
+    fn checkColorblindFn(_: *anyopaque, allocator: std.mem.Allocator, request: api.ColorblindRequest) api.Error!api.ColorblindReport {
+        const arena_state = try api.newArena(allocator);
+        errdefer api.freeArena(arena_state);
+        const arena = arena_state.allocator();
+        if (!std.mem.endsWith(u8, request.picture, ".png")) return .{ .arena = arena_state, .refused = try std.fmt.allocPrint(arena, "{s} is not in the project (screenshot makes a picture)", .{request.picture}) };
+        const alike = try arena.alloc(api.ColorPair, 1);
+        alike[0] = .{
+            .kind = .deutan,
+            .first = .{ .color = .{ 92, 130, 40 }, .share = 0.41, .at = .{ 0.5, 0.75 } },
+            .second = .{ .color = .{ 170, 90, 40 }, .share = 0.02, .at = .{ 0.8, 0.7 } },
+            .others = 57.2,
+            .theirs = 3.7,
+            .helped = 34.5,
+        };
+        return .{
+            .arena = arena_state,
+            .width = 1280,
+            .height = 720,
+            .colors = 7,
+            .alike = alike,
+            .written = if (request.seen_by) |kind| try std.fmt.allocPrint(arena, "/project/.zigame/screenshots/shot.{t}.png", .{kind}) else "",
+        };
+    }
+
     /// `rumble` with no controllers behind it: the request is judged by the
     /// engine's own rule and written to the trace, exactly as a headless
     /// session does, and it reaches nothing.
@@ -582,7 +648,7 @@ pub const StubOps = struct {
         const self = fromCtx(ctx);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const rumble = haptics.Rumble{ .low = request.low, .high = request.high, .seconds = request.seconds, .pad = request.pad, .player = request.player };
+        const rumble = haptics.Rumble{ .low = request.low, .high = request.high, .seconds = request.seconds, .pad = request.pad, .player = request.player, .left = request.left, .right = request.right, .pattern = haptics.patternNamed(request.pattern) orelse .{}, .strength = request.strength };
         if (rumble.problem()) |problem| {
             try self.note("warn", "rumble: {s}", .{problem.describe()});
             return error.InvalidField;
@@ -942,6 +1008,18 @@ pub const StubOps = struct {
         return error.NotSupported;
     }
     fn upgradeProjectFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.UpgradeRequest) api.Error![]u8 {
+        _ = ctx;
+        _ = allocator;
+        _ = request;
+        return error.NotSupported;
+    }
+    fn behaviourFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.BehaviourRequest) api.Error![]u8 {
+        _ = ctx;
+        _ = allocator;
+        _ = request;
+        return error.NotSupported;
+    }
+    fn sampleSavesFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.SampleSavesRequest) api.Error![]u8 {
         _ = ctx;
         _ = allocator;
         _ = request;
@@ -2773,7 +2851,7 @@ pub const StubOps = struct {
         // A setting alone is a whole request (`input.haptics`, `input.local_players`).
         if (request.action.len == 0 and request.haptics == null and request.local_players == null and
             request.join_screen == null and request.join_minimum == null and request.keyboard_hands == null and
-            request.hand_names == null and request.join_actions == null) return error.InvalidField;
+            request.hand_names == null and request.join_actions == null and request.controls == null and request.context == null) return error.InvalidField;
         return;
     }
 

@@ -7,7 +7,6 @@ const chat_pane = @import("chat_pane.zig");
 const history_cards = @import("history_cards.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const ops_mod = @import("../ops/ops.zig");
 
@@ -127,7 +126,7 @@ const Stage = struct {
     fn shot(self: *Stage, name: []const u8) !void {
         const folder = std.c.getenv("ZIGAME_HISTORY_SHOTS") orelse return;
         const harness = self.harness;
-        const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const pixels = try harness.readback(allocator);
         defer allocator.free(pixels);
         var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}@{d:.2}.png", .{ std.mem.span(folder), name, harness.scale });
@@ -139,6 +138,7 @@ test "checkpoint_pictures: the timeline and the history sheet show a picture for
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(@round(1280 * scale)), @intFromFloat(@round(720 * scale)));
         defer harness.deinit();
+        harness.drawn = std.c.getenv("ZIGAME_HISTORY_SHOTS") != null;
         harness.scale = scale;
         const stage = try Stage.init(&harness);
         defer stage.deinit();

@@ -84,6 +84,43 @@ test "an outline grown from one pixel is the disc of its radius, with no hole in
     }
 }
 
+/// How much of the pixel `(x, y)` from it a round outline `radius` pixels thick
+/// around one square pixel covers, 0 to 1.
+fn covered(x: i32, y: i32, radius: f32) f32 {
+    const fine = 16;
+    var inside: usize = 0;
+    for (0..fine) |row| {
+        for (0..fine) |column| {
+            const right = @as(f32, @floatFromInt(x)) - 0.5 + (@as(f32, @floatFromInt(column)) + 0.5) / fine;
+            const down = @as(f32, @floatFromInt(y)) - 0.5 + (@as(f32, @floatFromInt(row)) + 0.5) / fine;
+            const dx = @max(0, @abs(right) - 0.5);
+            const dy = @max(0, @abs(down) - 0.5);
+            if (dx * dx + dy * dy <= radius * radius) inside += 1;
+        }
+    }
+    return @as(f32, @floatFromInt(inside)) / (fine * fine);
+}
+
+test "a thin outline leaves out no pixel that a round one covers three quarters of" {
+    // Small letters, or any in a small window: the outline is one to four
+    // pixels, and each pixel it lacks is one the ground shows through.
+    for ([_]u32{ 1, 2, 3, 4 }) |radius| {
+        const plan = text_outline.plan(radius);
+        const grown = try grownDot(&plan, true);
+        defer allocator.free(grown.cells);
+        for (0..grown.side) |row| {
+            for (0..grown.side) |column| {
+                if (grown.cells[row * grown.side + column]) continue;
+                const x = @as(i32, @intCast(column)) - grown.centre;
+                const y = @as(i32, @intCast(row)) - grown.centre;
+                const share = covered(x, y, @floatFromInt(radius));
+                if (share >= 0.75) std.debug.print("radius {d}: nothing at {d},{d}, which a round outline covers {d:.0}% of\n", .{ radius, x, y, share * 100 });
+                try std.testing.expect(share < 0.75);
+            }
+        }
+    }
+}
+
 test "an outline reaches its radius in every direction to within a pixel, and its margin holds it" {
     for (radii) |radius| {
         const plan = text_outline.plan(radius);
@@ -112,11 +149,12 @@ test "a thick outline takes a few passes of a few dozen copies, never a copy per
     try std.testing.expect(copies < 100);
 }
 
-test "no outline is no pass, one pixel is the four neighbours, and past the thickest is the thickest" {
+test "no outline is no pass, one pixel is all eight neighbours, and past the thickest is the thickest" {
     try std.testing.expectEqual(@as(usize, 0), text_outline.plan(0).len);
     const thin = text_outline.plan(1);
     try std.testing.expectEqual(@as(usize, 1), thin.len);
-    try std.testing.expectEqual(@as(usize, 5), thin.passes[0].len);
+    try std.testing.expectEqual(@as(usize, 9), thin.passes[0].len);
+    try std.testing.expectEqual(@as(u32, 1), thin.margin());
     try std.testing.expectEqual(text_outline.plan(text_outline.max_radius).margin(), text_outline.plan(100_000).margin());
 }
 

@@ -134,7 +134,7 @@ test "slow frames close together are one hitch, and a game that stays slow has n
     // From here on it takes 40: slow, which the report's own words say.
     play.steps(2000, 40);
     try testing.expectEqual(2, play.history.hitch_total);
-    try testing.expectApproxEqAbs(40, play.history.usualMs(), 0.1);
+    try testing.expectApproxEqAbs(40, play.history.usualMs(false), 0.1);
 }
 
 test "a frame inside the budget is never a hitch, and nor is a small step over it" {
@@ -146,6 +146,30 @@ test "a frame inside the budget is never a hitch, and nor is a small step over i
     play.step(.scripts, 18);
     play.steps(10, 15);
     try testing.expectEqual(0, play.history.hitch_total);
+}
+
+test "a long run draws one frame in so many: a picture is held against pictures, and a step alone against steps" {
+    var play = try Play.init();
+    defer play.deinit();
+    play.history.by_hand = true;
+    // Each picture takes 20 ms, which is what the game is like.
+    const Tenth = struct {
+        fn played(game: *Play, count: usize) void {
+            for (0..count) |_| {
+                for (0..9) |_| game.step(.scripts, 2);
+                game.step(.render, 20);
+            }
+        }
+    };
+    Tenth.played(&play, 60);
+    try testing.expectEqual(0, play.history.hitch_total);
+
+    play.step(.render, 60);
+    Tenth.played(&play, 12);
+    play.step(.scripts, 30);
+    try testing.expectEqual(2, play.history.hitch_total);
+    try testing.expectApproxEqAbs(20, play.history.hitchBack(1).?.usual_ms, 0.1);
+    try testing.expectApproxEqAbs(2, play.history.hitchBack(0).?.usual_ms, 0.1);
 }
 
 test "the first frame after Play is kept and said to be that" {
@@ -278,6 +302,115 @@ test "a picture that took long is not the game's doing when one with as much in 
     try testing.expectApproxEqAbs(60, own.ms, 1e-9);
 }
 
+/// A frame of a run that takes 5 ms in all the others, and what it takes when
+/// the run is played again.
+const Twice = struct {
+    frame: u64,
+    once: f64,
+    twice: f64,
+    /// A shader was made in it: the second time that is there.
+    made: bool = false,
+};
+
+fn playTwice(once: *Play, twice: *Play, slow: []const Twice) void {
+    for (0..200) |frame| {
+        const other = for (slow) |*one| {
+            if (one.frame == frame) break one;
+        } else null;
+        if (other) |one| once.made.pipelines += @intFromBool(one.made);
+        once.step(.physics, if (other) |one| one.once else 5);
+        twice.step(.scripts, if (other) |one| one.twice else 5);
+    }
+}
+
+test "a frame that stands out again when it is played again is the game's, and a quick one was held up" {
+    const cases = [_]struct { slow: []const Twice, frame: u64, ms: f64, again_ms: ?f64 = null, system: perf.System = .physics }{
+        .{ .slow = &.{.{ .frame = 100, .once = 70, .twice = 6 }}, .frame = 100, .ms = 70, .again_ms = 6 },
+        // It took what the quicker of the two did, and that one says on what.
+        .{ .slow = &.{.{ .frame = 100, .once = 70, .twice = 64 }}, .frame = 100, .ms = 64, .system = .scripts },
+        .{ .slow = &.{.{ .frame = 100, .once = 60, .twice = 64 }}, .frame = 100, .ms = 60 },
+        // Two close together are one stutter, and only the longer was held up.
+        .{ .slow = &.{ .{ .frame = 100, .once = 40, .twice = 38 }, .{ .frame = 110, .once = 90, .twice = 5 } }, .frame = 100, .ms = 38, .system = .scripts },
+        .{ .slow = &.{ .{ .frame = 100, .once = 40, .twice = 5 }, .{ .frame = 110, .once = 90, .twice = 5 } }, .frame = 110, .ms = 90, .again_ms = 5 },
+        // What was made once is not made again.
+        .{ .slow = &.{ .{ .frame = 100, .once = 40, .twice = 5, .made = true }, .{ .frame = 110, .once = 90, .twice = 5 } }, .frame = 100, .ms = 40 },
+    };
+    for (&cases, 0..) |*case, index| {
+        errdefer std.debug.print("case {d}\n", .{index});
+        var once: Play = try .init();
+        defer once.deinit();
+        var twice: Play = try .init();
+        defer twice.deinit();
+        playTwice(&once, &twice, case.slow);
+        try testing.expectEqual(1, once.history.hitch_total);
+        const hitch = once.history.nextDoubt(0, null) orelse return error.NoDoubt;
+        try testing.expectEqual(100, hitch.first_place);
+        once.history.settle(hitch, twice.history, perf.default_budget_ms);
+        try testing.expectEqual(case.again_ms != null, hitch.held_up);
+        try testing.expectEqual(case.again_ms, hitch.again_ms);
+        try testing.expectEqual(case.frame, hitch.number);
+        try testing.expectEqual(case.frame, hitch.place);
+        try testing.expectApproxEqAbs(case.ms, hitch.ms, 0.01);
+        try testing.expectEqual(case.system, hitch.system);
+        try testing.expectApproxEqAbs(5, hitch.usual_ms, 0.01);
+        try testing.expectEqual(case.again_ms != null, once.history.heldUpIn(100, 1));
+        try testing.expect(!once.history.heldUpIn(0, 100));
+    }
+}
+
+test "a frame that was slow twice is held against the quicker of the two when it is played a third time" {
+    for ([_]struct { twice: f64, third: f64, ms: f64, again_ms: ?f64 = null }{
+        .{ .twice = 90, .third = 6, .ms = 70, .again_ms = 6 },
+        .{ .twice = 64, .third = 6, .ms = 64, .again_ms = 6 },
+        .{ .twice = 64, .third = 80, .ms = 64 },
+        .{ .twice = 90, .third = 60, .ms = 60 },
+    }) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        var once: Play = try .init();
+        defer once.deinit();
+        for ([_]f64{ case.twice, case.third }) |ms| {
+            var again: Play = try .init();
+            defer again.deinit();
+            var first: Play = try .init();
+            defer first.deinit();
+            const slow = [_]Twice{.{ .frame = 100, .once = 70, .twice = ms }};
+            playTwice(if (once.history.total == 0) &once else &first, &again, &slow);
+            once.history.settle(once.history.nextDoubt(0, null) orelse return error.NoDoubt, again.history, perf.default_budget_ms);
+        }
+        const hitch = once.history.hitchBack(0).?;
+        try testing.expectEqual(case.again_ms, hitch.again_ms);
+        try testing.expectEqual(case.again_ms != null, hitch.held_up);
+        try testing.expectApproxEqAbs(case.ms, hitch.ms, 0.01);
+        // Who opens it reads the numbers of the same time.
+        try testing.expectApproxEqAbs(case.ms, once.history.at(100).?.ms(), 0.01);
+    }
+}
+
+test "only a stutter that nothing explains is in doubt, and one that was not played again stays as it was" {
+    var once: Play = try .init();
+    defer once.deinit();
+    var twice: Play = try .init();
+    defer twice.deinit();
+    playTwice(&once, &twice, &.{ .{ .frame = 50, .once = 40, .twice = 5, .made = true }, .{ .frame = 100, .once = 70, .twice = 6 }, .{ .frame = 150, .once = 70, .twice = 6 } });
+    const history = once.history;
+    try testing.expectEqual(3, history.hitch_total);
+    const second = history.nextDoubt(0, null).?;
+    try testing.expectEqual(100, second.place);
+    try testing.expectEqual(150, history.nextDoubt(101, null).?.place);
+    try testing.expectEqual(null, history.nextDoubt(151, null));
+    // One frame is asked for: the others are left alone.
+    try testing.expectEqual(150, history.nextDoubt(0, 150).?.place);
+    try testing.expectEqual(null, history.nextDoubt(0, 50));
+    try testing.expectEqual(null, history.nextDoubt(0, 75));
+
+    var short: Play = try .init();
+    defer short.deinit();
+    short.steps(60, 5);
+    history.settle(second, short.history, perf.default_budget_ms);
+    try testing.expect(!second.held_up);
+    try testing.expectApproxEqAbs(70, second.ms, 0.01);
+}
+
 test "a game with more hitches than are kept is known to have more" {
     var play = try Play.init();
     defer play.deinit();
@@ -350,7 +483,7 @@ test "what is told from a frame on leaves out what was before it" {
 }
 
 test "ten minutes are kept in little room, and a frame of them opens by its place" {
-    try testing.expect(@sizeOf(History) + frame_history.kept_frames * @sizeOf(frame_history.Frame) <= 1280 << 10);
+    try testing.expect(@sizeOf(History) + frame_history.kept_frames * @sizeOf(frame_history.Frame) <= 1340 << 10);
     var play = try Play.init();
     defer play.deinit();
     play.steps(1000, 7);
@@ -376,13 +509,37 @@ test "ten minutes are kept in little room, and a frame of them opens by its plac
     try testing.expectApproxEqAbs(600, play.history.secondsSince(0), 0.2);
 }
 
-test "a long name keeps its end, whole letters only" {
-    const path = "assets/characters/the_guard_of_the_northern_gate/textures/base_color.png";
-    const cut = frame_history.Name.of(path);
-    try testing.expectEqualStrings(path[path.len - frame_history.Name.most ..], cut.slice());
-    const accents: [40][2]u8 = @splat("é".*);
-    const letters = std.mem.asBytes(&accents) ++ "x";
-    const whole = frame_history.Name.of(letters);
-    try testing.expect(std.unicode.utf8ValidateSlice(whole.slice()));
-    try testing.expectEqual(frame_history.Name.most - 1, whole.slice().len);
+test "a name that is too long is cut where nobody misses it, and says so" {
+    const Name = frame_history.Name;
+    // A file: the folders it is in, from one of them on.
+    const path = "assets/characters/the_guard_of_the_northern_gate/behaviour_when_somebody_comes_near/and_then_leaves/textures/scratched/base_color.png";
+    const end = "/behaviour_when_somebody_comes_near/and_then_leaves/textures/scratched/base_color.png";
+    try testing.expectEqualStrings("…/the_guard_of_the_northern_gate" ++ end, Name.ofFile(path).slice());
+    try testing.expectEqualStrings(path[7..], Name.ofFile(path[7..]).slice());
+    // As much of a file's own name as there is room for.
+    const long: [80][2]u8 = @splat("ж".*);
+    const letters = std.mem.asBytes(&long);
+    const file = Name.ofFile("assets/" ++ letters ++ ".png");
+    try testing.expectEqualStrings("…" ++ letters[0..120] ++ ".png", file.slice());
+    // Anything else by how it begins, whole letters only.
+    try testing.expectEqualStrings(letters[0..124] ++ "…", Name.of(letters).slice());
+    try testing.expectEqualStrings("x" ++ letters[0..124] ++ "…", Name.of("x" ++ letters).slice());
+    try testing.expectEqualStrings(letters[0..Name.most], Name.of(letters[0..Name.most]).slice());
+    for ([_][]const u8{ "", "Door", "Дверь" }) |name| {
+        try testing.expectEqualStrings(name, Name.of(name).slice());
+        try testing.expectEqualStrings(name, Name.ofFile(name).slice());
+    }
+}
+
+test "who was made in a long frame is told with whole letters" {
+    var play = try Play.init();
+    defer play.deinit();
+    const long: [40][2]u8 = @splat("ж".*);
+    const letters = std.mem.asBytes(&long);
+    play.steps(100, 5);
+    for (0..32) |_| play.log.record(.spawn, 9, "x" ++ letters, "");
+    play.step(.behaviours, 60);
+    const what = play.history.hitchBack(0).?.what();
+    try testing.expectEqual(1, what.len);
+    try testing.expectEqualStrings("x" ++ letters[0..46] ++ "…", what[0].name.slice());
 }

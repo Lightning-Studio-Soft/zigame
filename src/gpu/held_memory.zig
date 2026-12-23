@@ -17,6 +17,7 @@ const asset_cache = @import("../assets/cache.zig");
 const frame_report = @import("../harness/frame_report.zig");
 const report = @import("../harness/memory_report.zig");
 const forward = @import("forward_pipeline.zig");
+const kept_gather = @import("kept_gather.zig");
 const HudOverlay = @import("hud_dvui.zig").HudOverlay;
 const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
 
@@ -336,8 +337,23 @@ fn crowdParts(list: *List, renderer: *WorldRenderer) Error!void {
         if (!baked.failed) bytes += try list.bytesOf(baked.gpu.frames);
     }
     try list.usedBy("the crowds' baked animation", bytes);
-    const hidden = &crowd.hiz;
-    try list.use("what hides a crowd", .{ hidden.occluder_uniform, hidden.level_uniform, hidden.params_buffer, hidden.pyramid, hidden.dummy_pyramid, hidden.dummy_params });
+    const hidden = &renderer.hiding.pyramid;
+    try list.use("what hides other things", .{ hidden.occluder_uniform, hidden.places, hidden.level_uniform, hidden.params_buffer, hidden.pyramid, hidden.dummy_pyramid, hidden.dummy_params });
+    if (renderer.kept.gather) |*gather| try gatherParts(list, "things that stand still", gather);
+    if (renderer.height_scatter.growth.gather) |*gather| try gatherParts(list, "what grows on the ground", gather);
+}
+
+/// What a kept draw is drawn from (`kept_gather.zig`), and what it is tested with.
+fn gatherParts(list: *List, name: []const u8, gather: *kept_gather.Gather) Error!void {
+    var bytes = try list.bytesOf(.{
+        gather.rows.handle,     gather.changed.handle,         gather.places.handle, gather.picks.handle,
+        gather.gathered.handle, gather.gathered_before.handle, gather.scatter_sizes, gather.gather_sizes,
+    });
+    if (gather.hider) |*hider| {
+        bytes += try list.bytesOf(.{ hider.runs.handle, hider.work.handle, hider.arguments.handle });
+        for (hider.slots) |*slot| bytes += try list.bytesOf(slot.buffer.handle);
+    }
+    try list.usedBy(name, bytes);
 }
 
 /// The tables every picture is drawn with, and the stand-ins for what a thing

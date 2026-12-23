@@ -18,6 +18,7 @@ const api = @import("api.zig");
 const scene_guard = @import("scene_guard.zig");
 const prefab_ops = @import("prefab_ops.zig");
 const ops_mod = @import("ops.zig");
+const play_ops = @import("play_ops.zig");
 const world_mod = @import("../ecs/world.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const serialization = @import("../scene/serialization.zig");
@@ -126,6 +127,7 @@ pub fn loadAdditive(session: *Session, path: []const u8) api.Error!usize {
             error.TooManyChildren => fail("load_scene: a parent has too many children", path, error.InvalidJson),
         };
     };
+    if (session.play_state != .stopped) play_ops.noteStartVariables(session);
     session.event_log.recordFmt(.scene_load, null, "", "{{\"path\":{f},\"entities\":{d},\"mode\":\"additive\"}}", .{ std.json.fmt(path, .{}), added });
     log.info("scene loaded additively: {s} ({d} entities)", .{ path, added });
     return added;
@@ -147,6 +149,7 @@ pub fn unload(session: *Session, requested: []const u8) api.Error!void {
         const promoted = PathBuffer.of(session.scene_set.scenes[0].getPath());
         try session.rememberScenePath(promoted.slice());
     }
+    if (session.play_state != .stopped) play_ops.noteStartVariables(session);
     session.event_log.recordFmt(.scene_load, null, "", "{{\"path\":{f},\"entities\":{d},\"mode\":\"unload\"}}", .{ std.json.fmt(path.slice(), .{}), gone });
     log.info("scene unloaded: {s} ({d} entities)", .{ path.slice(), gone });
 }

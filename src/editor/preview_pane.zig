@@ -585,6 +585,16 @@ pub fn sheetRect(free: dvui.Rect, width: f32, height: f32) dvui.Rect {
     };
 }
 
+/// `sheetRect` for a sheet as tall as what is in it: the height the panel
+/// tagged `tag` asked for in the last frame, at most `most`. Such a sheet
+/// places its last row first, from the bottom (`gravity_y = 1`), so a list
+/// too long for `most` scrolls and pushes nothing out.
+pub fn fittedSheetRect(free: dvui.Rect, tag: []const u8, width: f32, most: f32) dvui.Rect {
+    const last = dvui.tagGet(tag) orelse return sheetRect(free, width, layout.control_height);
+    const asked = dvui.minSizeGet(last.id) orelse return sheetRect(free, width, layout.control_height);
+    return sheetRect(free, width, @min(most, asked.h));
+}
+
 /// **The scene switcher at its natural width**: the name in the face it is
 /// drawn in, plus the switcher's padding, icons and gaps. What `planBar`
 /// starts from before the ladder takes any of it away.
@@ -859,6 +869,10 @@ pub const PreviewPane = struct {
     seen_error_trips: u32 = 0,
     /// `gpu_errors.count()` as last seen: a new GPU error is a note, once.
     seen_gpu_errors: u32 = 0,
+    /// What the steps of the window's frame took (`advanceFrame`).
+    stepped_ns: u64 = 0,
+    /// The game was playing as they began.
+    stepped_play: bool = false,
     /// The tool bar drew its compact tier this frame (`BarPlan.compact`): the
     /// `⋯` menu then carries Speed, the axes and the camera as well.
     bar_compact: bool = false,
@@ -1061,6 +1075,30 @@ pub const PreviewPane = struct {
         self.texture = null;
     }
 
+    /// **The game's part of a frame of the window**: the steps it owes, then
+    /// `drawFrame`. To the perf monitor the two are one frame, as they are in
+    /// the game's own window (docs/TESTING.md → "The perf monitor").
+    pub fn advanceFrame(self: *PreviewPane, seconds: f64) u32 {
+        const session = self.scene.session;
+        const clock = session.perfClock();
+        session.beginHostFrame();
+        self.stepped_play = session.play_state == .playing;
+        const began = clock.now();
+        const steps = session.advance(seconds);
+        self.stepped_ns = @intCast(@max(clock.now() - began, 0));
+        return steps;
+    }
+
+    /// The picture of those steps, and the end of the frame, drawn or not.
+    pub fn drawFrame(self: *PreviewPane, ctx: *Context) !void {
+        defer self.endFrame();
+        try self.renderScene(ctx);
+    }
+
+    pub fn endFrame(self: *PreviewPane) void {
+        self.scene.session.endPreviewFrame(self.stepped_ns, self.stepped_play);
+    }
+
     /// Size the target to the settled pane rect (debounced) and render the world.
     pub fn renderScene(self: *PreviewPane, ctx: *Context) !void {
         const rect = self.content_rect orelse return;
@@ -1098,6 +1136,8 @@ pub const PreviewPane = struct {
         const picture = &self.scene.renderer;
         const timed = self.perf_overlay.open;
         if (timed) picture.frame_clock.begin(picture.allocator, picture.device, picture.queue);
+        picture.work = .{ .clock = if (session.perf.enabled) clock else null };
+        defer picture.work = .{};
         const rendered = self.scene.render();
         if (timed) picture.frame_clock.end();
         try rendered;
@@ -1108,6 +1148,7 @@ pub const PreviewPane = struct {
         session.noteRender(.{
             .gpu = if (timed) picture.frame_clock.latest() else null,
             .made = frame_costs.madeBy(picture),
+            .work = picture.work.times,
             .ns = if (elapsed > 0) @intCast(elapsed) else 0,
             .draw_calls = stats.draw_calls,
             .triangles = stats.triangles,
@@ -1545,7 +1586,7 @@ pub const PreviewPane = struct {
             const fade = ds.appear(p);
             defer fade.end();
             // Taking it is its own checkpoint, and reloads what it changed.
-            switch (self.upgrade_card.draw(self.scene.session, scene, sheetRect(fade.lift(area), 560, 600))) {
+            switch (self.upgrade_card.draw(self.scene.session, scene, fittedSheetRect(fade.lift(area), upgrade_card_mod.card_tag, upgrade_card_mod.width, upgrade_card_mod.max_height))) {
                 .none => {},
                 .close => self.upgrade_card.open = false,
                 .taken => self.still_revision +%= 1,

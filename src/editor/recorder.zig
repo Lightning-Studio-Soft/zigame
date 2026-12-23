@@ -111,6 +111,7 @@ pub const Recorder = struct {
             .engine = manifest_mod.engine_version,
             .viewport = .{ session.ui_width, session.ui_height },
             .screens = screens,
+            .actions = true,
             .local_players = if (session.controllers.players == session.input_map.local_players) 0 else session.controllers.players,
         }) catch return error.OutOfMemory;
         self.recorded = .{};

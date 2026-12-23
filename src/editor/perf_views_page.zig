@@ -36,16 +36,10 @@ pub fn stepTag(index: usize) []const u8 {
     };
 }
 
-/// As many to a row as the panel is wide.
-const button_rows = [_][]const View{
-    &.{ .none, .overdraw, .lights, .shadows },
-    &.{ .detail, .textures, .hidden },
-};
-
 /// Draw the page into `column`, with `shown` on. The view whose button was
 /// pressed, or null.
 pub fn draw(column: *page_rows.Column, shown: View) ?View {
-    const pressed = drawButtons(column, shown);
+    const pressed = page_rows.choices(@src(), View, shown, buttonTag, column);
     const arena = dvui.currentWindow().arena();
     column.words(@src(), shown.shows(), wordOptions(chrome.onGlass(.secondary), shows_tag, 0));
     if (shown.steps().len != 0) {
@@ -65,27 +59,6 @@ pub fn draw(column: *page_rows.Column, shown: View) ?View {
     }
     for (shown.advices(), 0..) |advice, index| {
         column.words(@src(), plain(arena, advice), wordOptions(chrome.onGlass(.muted), if (index == 0) advice_tag else null, index + 1));
-    }
-    return pressed;
-}
-
-fn drawButtons(column: *page_rows.Column, shown: View) ?View {
-    var pressed: ?View = null;
-    const height = layout.snap(layout.control_height);
-    // As close to one another as the pages' own row above is: without the gap
-    // that the body leaves between its lines.
-    var rows = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-    defer rows.deinit();
-    for (button_rows, 0..) |row_views, row_index| {
-        var row = dvui.box(@src(), .{}, .{ .id_extra = row_index, .expand = .horizontal, .min_size_content = .{ .w = 0, .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height } });
-        defer row.deinit();
-        column.drew(row.data());
-        // One group of buttons, not a label and a value under the title's.
-        var group = dvui.box(@src(), .{ .dir = .horizontal, .gap = page_rows.choiceGap() }, .{ .expand = .vertical });
-        defer group.deinit();
-        for (row_views, 0..) |view, index| {
-            if (page_rows.choice(@src(), view.label(), view == shown, buttonTag(view), index)) pressed = view;
-        }
     }
     return pressed;
 }

@@ -13,6 +13,7 @@ const checkpoint_ops = @import("checkpoint_ops.zig");
 const harness_ops = @import("harness_ops.zig");
 const packages_mod = @import("../packages/packages.zig");
 const watcher_mod = @import("../project/watcher.zig");
+const formats = @import("../project/formats.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const footprint = @import("../scene/footprint.zig");
 const gltf = @import("../assets/gltf.zig");
@@ -107,6 +108,7 @@ fn writePrefabFile(self: *Session, path: []const u8, text: []const u8) api.Error
     if (self.watcher) |watcher| watcher.expectWrite(path) catch |err| log.warn("prefab: self-write not suppressed ({s})", .{@errorName(err)});
     self.project.writeFile(path, text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
+        error.NewerFile => return error.NewerFile,
         error.ReadOnlyProject => return fail("prefab", "this project is open read-only", error.NotSupported),
         else => return fail("prefab: cannot write", path, error.IoFailed),
     };
@@ -305,7 +307,8 @@ fn countPrefabUses(self: *Session, folder: []const u8, counts: *std.StringHashMa
         defer self.allocator.free(bytes);
         var parsed = std.json.parseFromSlice(std.json.Value, self.allocator, bytes, .{}) catch continue;
         defer parsed.deinit();
-        try prefab_mod.countInstances(parsed.value, counts);
+        const document = formats.today(parsed.arena.allocator(), .scene, parsed.value) catch continue;
+        try prefab_mod.countInstances(document, counts);
     }
 }
 

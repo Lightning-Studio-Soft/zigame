@@ -67,7 +67,8 @@ pub const Texture = struct {
     compressed: bool = false,
     /// Its import settings say `"compress": false`.
     compress_off: bool = false,
-    /// The largest it was drawn, in pixels of height. 0: nobody looked.
+    /// The largest it was drawn in any picture that was looked at, in pixels
+    /// of height. 0: nobody looked.
     drawn_px: u32 = 0,
 };
 
@@ -91,6 +92,8 @@ pub const Script = struct {
     table: []const u8 = "",
     table_bytes: u64 = 0,
     entries: u64 = 0,
+    /// `table` is one long text.
+    is_text: bool = false,
 };
 
 /// What a model is to walk on and bump into.
@@ -154,10 +157,35 @@ pub const Facts = struct {
     counted_bytes: ?u64 = null,
     /// Nothing draws here, so nobody can say what the graphics card holds.
     no_card: bool = false,
+    longer: Longer = .none,
 };
 
-/// How much longer something has to be growing, and by how much, to lead.
-pub const leak_bytes_a_minute = 1024 * 1024;
+/// What tells whether something that grew stops later.
+pub const Longer = union(enum) {
+    /// Another look at the game that is open.
+    look_again,
+    /// A run of so many frames.
+    run: u32,
+    /// A longer recording: a run of one ends where that does.
+    recording,
+    none,
+};
+
+/// What a thing grew by when it grew at every look, and no slower in the end.
+pub const Growth = struct {
+    bytes: u64,
+    /// From the first of those looks to the last.
+    seconds: f64,
+    /// Bytes a minute, by the last two looks.
+    a_minute: f64,
+};
+
+/// By how much a thing has to go on growing to lead.
+pub const leading_bytes_a_minute = 1024 * 1024;
+/// What grew by less than this share of what it did in the earlier half of
+/// the looks is filling up. A steady growth is no smoother than this: a table
+/// takes its room in steps.
+const no_slower = 0.75;
 /// A change smaller than this is not told.
 pub const smallest_growth = 16 * 1024;
 /// A thing is worth a sentence at this share of all there is.
@@ -172,8 +200,7 @@ pub const Finding = struct {
     name: []const u8,
     entity: ?u32 = null,
     room: Room,
-    /// How much more it takes a minute, when it only ever grew.
-    grows_a_minute: ?f64 = null,
+    growth: ?Growth = null,
     what: []const u8,
     next: []const u8,
 };
@@ -203,7 +230,8 @@ pub const Report = struct {
     verdict: []const u8,
     /// Over `budget_bytes`.
     over: bool = false,
-    /// Something grew the whole time, by `leak_bytes_a_minute` or more.
+    /// Something grew the whole time, by `leading_bytes_a_minute` or more. It
+    /// may fill up on purpose, and stop later than the last look.
     grows: bool = false,
     findings: []const Finding = &.{},
     room: Room = .{},
@@ -229,11 +257,6 @@ pub const Report = struct {
         return if (self.findings.len == 0) null else &self.findings[0];
     }
 
-    /// Whether something has to be done.
-    pub fn bad(self: *const Report) bool {
-        return self.over or self.grows;
-    }
-
     /// The verdict and the culprit in one breath.
     pub fn why(self: *const Report, arena: Allocator) error{OutOfMemory}![]const u8 {
         const first = self.culprit() orelse return self.verdict;
@@ -250,14 +273,44 @@ pub const Report = struct {
 const Traced = struct {
     held: *const Held,
     grew: i64,
-    /// Bytes a minute between the last two moments, when it grew in every
-    /// step from moment to moment.
-    a_minute: ?f64,
+    /// Only when it is enough to lead.
+    growth: ?Growth,
+};
 
-    fn leaks(self: *const Traced) bool {
-        return if (self.a_minute) |rate| rate >= leak_bytes_a_minute else false;
+/// What a thing grew by from one look to the next.
+const Step = struct {
+    bytes: u64,
+    seconds: f64,
+
+    /// Bytes a second over all of `steps`.
+    fn rateOf(steps: []const Step) f64 {
+        const all = sumOf(steps);
+        return @as(f64, @floatFromInt(all.bytes)) / all.seconds;
+    }
+
+    fn sumOf(steps: []const Step) Step {
+        var all: Step = .{ .bytes = 0, .seconds = 0 };
+        for (steps) |*step| {
+            all.bytes +|= step.bytes;
+            all.seconds += step.seconds;
+        }
+        return all;
     }
 };
+
+/// Whether what grew by `steps`, the newest first, goes on growing: at every
+/// look, and as fast in the later half of them as in the earlier. One step
+/// cannot tell that from something that was loaded.
+fn growthOf(steps: []const Step) ?Growth {
+    if (steps.len < 2) return null;
+    for (steps) |*step| if (step.bytes < smallest_growth or step.seconds <= 0) return null;
+    const half = steps.len / 2;
+    if (Step.rateOf(steps[0..half]) < Step.rateOf(steps[steps.len - half ..]) * no_slower) return null;
+    const a_minute = Step.rateOf(steps[0..1]) * 60;
+    if (a_minute < leading_bytes_a_minute) return null;
+    const all = Step.sumOf(steps);
+    return .{ .bytes = all.bytes, .seconds = all.seconds, .a_minute = a_minute };
+}
 
 /// Make the report. Everything in it is `arena`'s, or `facts`' own.
 pub fn judge(arena: Allocator, facts: *const Facts) error{OutOfMemory}!Report {
@@ -280,11 +333,11 @@ pub fn judge(arena: Allocator, facts: *const Facts) error{OutOfMemory}!Report {
 
     const traced = try trace(arena, facts);
     for (traced) |*thing| {
-        if (thing.leaks() and canBeHelped(thing.held)) report.grows = true;
+        if (thing.growth != null and canBeHelped(thing.held)) report.grows = true;
     }
     // A budget that is passed is passed whatever goes on growing.
     const lead: Lead = if (report.over) .size else if (report.grows) .growth else .size;
-    report.findings = try findingsOf(arena, traced, &report, lead);
+    report.findings = try findingsOf(arena, traced, facts, &report, lead);
     report.verdict = try words.verdict(arena, &report);
     report.kinds = try kindRows(arena, facts);
     try listRows(arena, traced, &report);
@@ -305,12 +358,12 @@ fn trace(arena: Allocator, facts: *const Facts) error{OutOfMemory}![]const Trace
         }
     }
     const traced = try arena.alloc(Traced, now.held.len);
+    const steps = try arena.alloc(Step, before.len);
     for (traced, now.held) |*thing, *held| {
-        thing.* = .{ .held = held, .grew = 0, .a_minute = null };
+        thing.* = .{ .held = held, .grew = 0, .growth = null };
         if (moments.len < 2) continue;
         var last = held.room.total();
-        var steps: usize = 0;
-        var steady = true;
+        var taken: usize = 0;
         var index = before.len;
         while (index > 0) {
             index -= 1;
@@ -318,14 +371,11 @@ fn trace(arena: Allocator, facts: *const Facts) error{OutOfMemory}![]const Trace
             const grown = last -| earlier;
             last = earlier;
             if (moments[index].epoch != now.epoch) continue;
-            const seconds = moments[index + 1].seconds - moments[index].seconds;
-            if (grown < smallest_growth or seconds <= 0) steady = false;
-            if (steps == 0 and seconds > 0) thing.a_minute = @as(f64, @floatFromInt(grown)) * 60 / seconds;
-            steps += 1;
+            steps[taken] = .{ .bytes = grown, .seconds = moments[index + 1].seconds - moments[index].seconds };
+            taken += 1;
         }
         thing.grew = difference(held.room.total(), last);
-        // One step cannot tell what goes on growing from what was loaded.
-        if (!steady or steps < 2) thing.a_minute = null;
+        thing.growth = growthOf(steps[0..taken]);
     }
     return traced;
 }
@@ -337,12 +387,12 @@ fn difference(now: u64, before: u64) i64 {
 /// What the first finding is chosen by.
 const Lead = enum { size, growth };
 
-fn findingsOf(arena: Allocator, traced: []const Traced, report: *const Report, lead: Lead) error{OutOfMemory}![]const Finding {
+fn findingsOf(arena: Allocator, traced: []const Traced, facts: *const Facts, report: *const Report, lead: Lead) error{OutOfMemory}![]const Finding {
     var chosen: std.ArrayList(*const Traced) = .empty;
     const smallest = @max(@as(u64, @intFromFloat(@as(f64, @floatFromInt(report.room.total())) * worth_saying)), smallest_finding);
     for (traced) |*thing| {
         if (!canBeHelped(thing.held)) continue;
-        if (thing.leaks() or thing.held.room.total() >= smallest) try chosen.append(arena, thing);
+        if (thing.growth != null or thing.held.room.total() >= smallest) try chosen.append(arena, thing);
     }
     std.mem.sort(*const Traced, chosen.items, Order{ .lead = lead, .over = report.over }, Order.before);
     const findings = try arena.alloc(Finding, @min(chosen.items.len, max_findings));
@@ -351,9 +401,9 @@ fn findingsOf(arena: Allocator, traced: []const Traced, report: *const Report, l
         .name = thing.held.name,
         .entity = entityOf(&thing.held.about),
         .room = thing.held.room,
-        .grows_a_minute = if (thing.leaks()) thing.a_minute else null,
-        .what = try words.what(arena, thing.held, if (thing.leaks()) thing.a_minute else null),
-        .next = try words.next(arena, thing.held, thing.leaks()),
+        .growth = thing.growth,
+        .what = try words.what(arena, thing.held, thing.growth, facts.of_run),
+        .next = try words.next(arena, thing.held, thing.growth, facts.longer),
     };
     return findings;
 }
@@ -385,8 +435,11 @@ const Order = struct {
     fn before(self: Order, left: *const Traced, right: *const Traced) bool {
         // Only what the budget counts can bring it back under.
         if (self.over and left.held.kind.counted() != right.held.kind.counted()) return left.held.kind.counted();
-        if (self.lead == .growth and left.leaks() != right.leaks()) return left.leaks();
-        if (self.lead == .growth and left.leaks()) return left.a_minute.? > right.a_minute.?;
+        if (self.lead == .growth) {
+            const first = left.growth orelse return false;
+            const second = right.growth orelse return true;
+            return first.a_minute > second.a_minute;
+        }
         return left.held.room.total() > right.held.room.total();
     }
 };

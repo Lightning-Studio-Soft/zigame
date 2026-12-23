@@ -4,9 +4,16 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const color_vision = @import("../runtime/color_vision.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
+const haptics = @import("../runtime/haptics.zig");
+const player_ops = @import("player_ops.zig");
+const read_aloud_ops = @import("read_aloud_ops.zig");
 const replay_watch = @import("replay_watch.zig");
+const subtitle_ops = @import("subtitle_ops.zig");
 const harness = @import("../harness/harness.zig");
+const ui = @import("../ui/mod.zig");
+const voice_mod = @import("../runtime/voice.zig");
 
 const Session = ops_mod.Session;
 const allocator = std.testing.allocator;
@@ -75,6 +82,7 @@ const Game = struct {
         });
         defer recording.deinit();
         try session.ops().setPlayState(.playing);
+        player_ops.noteSettings(session, &recording);
         while (session.frame < frames) {
             if (session.frame == 5) try self.press(&recording, .hold);
             if (session.frame == 35) try self.press(&recording, .release);
@@ -153,6 +161,18 @@ test "a scene opened while watching ends it, and a recording of another scene op
     game.session.tick(Session.fixed_dt);
     try expect(game.session.watching == null);
     try expect(!game.session.gameflow.scratch);
+
+    // The same when Play follows the scene at once, with no frame between them
+    // to notice: that run is nobody's recording.
+    try replay_watch.start(game.session, recorded_path);
+    game.session.tick(Session.fixed_dt);
+    try game.session.ops().loadScene("scenes/other.json");
+    try game.session.ops().setPlayState(.playing);
+    try expect(game.session.watching == null);
+    try expect(!game.session.replayed_actions);
+    try expect(!game.session.controllers.recorded);
+    try expect(!game.session.gameflow.scratch);
+    try game.session.ops().setPlayState(.stopped);
 }
 
 test "watching says when the project is not as it was, and refuses what is not a recording" {
@@ -170,4 +190,88 @@ test "watching says when the project is not as it was, and refuses what is not a
     try std.testing.expectError(error.IoFailed, replay_watch.start(game.session, "../outside.replay"));
     try expect(game.session.watching == null);
     try expectEqual(api.PlayState.stopped, game.session.play_state);
+}
+
+fn change(session: *Session, request: api.PlayerSettingsRequest) !void {
+    const settings = try session.ops().playerSettings(allocator, request);
+    settings.deinit();
+}
+
+/// Whether a line somebody says now is drawn for whoever looks.
+fn isSubtitled(session: *Session) !bool {
+    subtitle_ops.say(session, .{ .text = "Over here!" });
+    var nodes: std.ArrayList(ui.layout.Node) = .empty;
+    defer nodes.deinit(allocator);
+    try subtitle_ops.appendNodes(session, 1280, 720, &nodes);
+    return nodes.items.len != 0;
+}
+
+/// How many controllers here a rumble of the game reaches.
+fn shaken(session: *Session) !u8 {
+    return (try session.ops().rumble(.{ .low = 1, .high = 1, .seconds = 0.1 })).delivered;
+}
+
+test "whoever watches a recording has their own colours, shaking, flashing, rumble, subtitles and voice, in the game that was played" {
+    var game = try Game.open();
+    defer game.close();
+    const session = game.session;
+    const Viewer = @TypeOf(session.world.viewer);
+    var voice: voice_mod.RecordingVoice = .{};
+    session.setVoice(voice.voice());
+    defer session.setVoice(null);
+    var pads: haptics.RecordingDevice = .{ .names = &.{"Pad"} };
+    session.setHaptics(pads.device());
+    defer session.setHaptics(null);
+    session.local_people = true;
+    // Somebody played it with larger words, a still picture and controller,
+    // their colours moved, no subtitles and the menus read to them.
+    try change(session, .{ .option = "text.size", .value = "1.5" });
+    try change(session, .{ .option = "shake", .value = "0" });
+    try change(session, .{ .option = "pad.rumble", .value = "0" });
+    try change(session, .{ .option = "colors", .value = "protan" });
+    try change(session, .{ .option = "subtitles", .value = "off" });
+    try change(session, .{ .option = "read_aloud", .value = "on" });
+    try game.record(20);
+
+    // Somebody who changed nothing watches it. The words are as large as they
+    // were: what a click met depends on it.
+    try change(session, .{ .reset = .all });
+    try replay_watch.start(session, recorded_path);
+    session.tick(Session.fixed_dt);
+    try expectEqual(Viewer{ .text = 1.5 }, session.world.viewer);
+    try expect(player_ops.colorChange(session) == null);
+    try expect(try isSubtitled(session));
+    try expectEqual(@as(u8, 1), try shaken(session));
+    read_aloud_ops.tell(session, "Two minutes left", .now);
+    try expectEqual(@as(usize, 0), voice.count);
+    try session.ops().setPlayState(.stopped);
+
+    // Somebody whom flashes and a rumble hurt, who sees less green and hears
+    // the menus.
+    try change(session, .{ .option = "flash", .value = "0" });
+    try change(session, .{ .option = "pad.rumble", .value = "0" });
+    try change(session, .{ .option = "colors", .value = "deutan" });
+    try change(session, .{ .option = "read_aloud", .value = "on" });
+    try replay_watch.start(session, recorded_path);
+    while (session.frame < game.last_frame) session.tick(Session.fixed_dt);
+    try expectEqual(Viewer{ .flash = 0, .text = 1.5 }, session.world.viewer);
+    try expectEqual(@as(?color_vision.Matrix, color_vision.correction(.deutan, 1)), player_ops.colorChange(session));
+    try expectEqual(@as(u8, 0), try shaken(session));
+    read_aloud_ops.tell(session, "Two minutes left", .now);
+    try expectEqual(@as(usize, 1), voice.count);
+    try expectEqual(game.ended, session.stateDigest());
+
+    // Their own game afterwards is theirs as before.
+    try session.ops().setPlayState(.stopped);
+    try session.ops().setPlayState(.playing);
+    session.tick(Session.fixed_dt);
+    try expectEqual(Viewer{ .flash = 0 }, session.world.viewer);
+    try expect(player_ops.colorChange(session) != null);
+
+    // A run nobody plays goes by nobody's settings, after a Watch too.
+    try session.ops().setPlayState(.stopped);
+    session.local_people = false;
+    try session.ops().setPlayState(.playing);
+    session.tick(Session.fixed_dt);
+    try expectEqual(Viewer{}, session.world.viewer);
 }

@@ -57,14 +57,15 @@ test "a run of a game whose script never forgets names the script, whose it is, 
     const found = &answer.report;
     const first = found.culprit().?;
     try testing.expect(found.grows and found.of_run and !found.over);
-    try expectSays(found.verdict, "It keeps growing: ");
+    try expectSays(found.verdict, "It grew the whole time, by ");
     try testing.expectEqualStrings("scripts/player.lua", first.name);
     try testing.expectEqual(@as(?u32, player), first.entity);
     try expectSays(first.what, "The script scripts/player.lua on Player keeps ");
     try expectSays(first.what, " of it in `self.trail`, which has 12,000 entries.");
-    try expectSays(first.next, "In scripts/player.lua, take out of `self.trail` what is not needed any more");
+    try testing.expectEqualStrings("If `self.trail` should have stopped growing by now, take out of it what is not needed any more, in scripts/player.lua. " ++
+        "To find out whether it stops, play longer: `zigame perf <dir> --memory --frames 2400` (`get_perf` with `memory` and `frames`).", first.next);
     // Twenty tables of two numbers sixty times a second, by Lua's own sizes.
-    try testing.expectApproxEqRel(20 * 60 * 60 * 120, first.grows_a_minute.?, 0.15);
+    try testing.expectApproxEqRel(20 * 60 * 60 * 120, first.growth.?.a_minute, 0.15);
     // The picture is told after it, and did not grow.
     try testing.expectEqualStrings("assets/wall.png", found.findings[1].name);
     try testing.expectEqual(0, (try rowOf(found.files, "assets/wall.png")).grew);
@@ -75,6 +76,46 @@ test "a run of a game whose script never forgets names the script, whose it is, 
     try testing.expectEqual(frame_before, fixture.session.frame);
     try testing.expectEqual(api.PlayState.stopped, fixture.session.play_state);
     try testing.expectEqual(0, fixture.session.memory_looks.kept.items.len);
+}
+
+test "a table that is filled on purpose and is full before the run ends is not called growing" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    // A map that is built in the first six seconds.
+    try fixture.write("scripts/map.lua",
+        \\function on_update(self, dt)
+        \\  self.map = self.map or {}
+        \\  for step = 1, 20 do
+        \\    if #self.map < 7200 then self.map[#self.map + 1] = { x = step, y = dt } end
+        \\  end
+        \\end
+        \\
+    );
+    _ = try fixture.spawn("Map", "{\"Transform\":{},\"Script\":{\"path\":\"scripts/map.lua\"}}");
+    try fixture.save();
+    const answer = try ask(&fixture, .{ .frames = api.default_memory_frames, .width = 320, .height = 200 });
+    defer answer.deinit();
+    errdefer std.debug.print("{s}\n{s}\n", .{ answer.report.verdict, answer.report.next() });
+    try testing.expect(!answer.report.grows);
+    try expectSays(answer.report.verdict, "It holds ");
+    try testing.expect((try rowOf(answer.report.grew, "scripts/map.lua")).grew > 500_000);
+}
+
+test "a picture is as tall as it ever was in a run, and as tall as it is in the game that is open" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    _ = try fixture.spawn("Wall", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"},\"Material\":{\"base_color_texture\":\"assets/wall.png\"}}");
+    try fixture.save();
+    fixture.card.drawn_px = 40;
+    // The player walks up to it for a second, half way between two looks.
+    fixture.card.near = .{ .from = 440, .until = 500, .px = 900 };
+    const run = try ask(&fixture, .{ .frames = api.default_memory_frames, .width = 320, .height = 200 });
+    defer run.deinit();
+    try expectSays(run.report.culprit().?.what, ", never more than 900 pixels tall in this run.");
+    try expectSays(run.report.next(), "Make assets/wall.png 1024 pixels wide or tall at most, unless a player gets nearer to it: ");
+    const open = try ask(&fixture, .{});
+    defer open.deinit();
+    try expectSays(open.report.culprit().?.what, ", 40 pixels tall in the picture.");
 }
 
 test "a short run tells what grew, and claims of nothing that it goes on" {
@@ -160,7 +201,8 @@ test "as it plays, the first answer is what there is, and the next what grew sin
         if (round == 0) continue;
         try testing.expectEqualStrings("Bullet", found.culprit().?.name);
         try expectSays(found.culprit().?.what, "8,000 entities called Bullet take ");
-        try expectSays(found.next(), "Destroy Bullet when it is done with: give it a Lifetime, or call `zigame.world.destroy`.");
+        try testing.expectEqualStrings("If their number should have stopped growing by now, destroy Bullet when it is done with: " ++
+            "give it a Lifetime, or call `zigame.world.destroy`. To find out whether it stops, look again in a minute.", found.next());
     }
     // Asked again at once, it is compared with the same looks: no new one is kept.
     {
@@ -177,25 +219,38 @@ test "as it plays, the first answer is what there is, and the next what grew sin
     try testing.expectEqual(1, session.memory_looks.kept.items.len);
 }
 
-test "what a scene load brought is not called growing, and the looks span the time since the first" {
+test "a scene load and a Stop begin the looks again, and they span the time since then" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
     const session = fixture.session;
     try fixture.save();
-    for (0..12) |round| {
+    for (0..3) |round| {
         // Every level has more in it than the one before.
         try session.ops().loadScene(session.scene_path.?);
         for (0..(round + 1) * 300) |_| _ = try fixture.spawn("Crate", "{\"Transform\":{}}");
         fixture.card.spent_ns += 10 * std.time.ns_per_s;
         const answer = try ask(&fixture, .{});
         defer answer.deinit();
-        try testing.expect(!answer.report.grows);
+        try testing.expectEqual(0, answer.report.seconds);
+        try testing.expectEqual(0, answer.report.grew.len);
+    }
+    try session.ops().setPlayState(.playing);
+    for (1..12) |round| {
+        fixture.card.spent_ns += 10 * std.time.ns_per_s;
+        const answer = try ask(&fixture, .{});
+        defer answer.deinit();
         try testing.expectApproxEqAbs(@as(f64, @floatFromInt(10 * round)), answer.report.seconds, 0.01);
     }
     const kept = session.memory_looks.kept.items;
     try testing.expectEqual(3, kept.len);
     const whole = kept[2].moment.seconds - kept[0].moment.seconds;
     try testing.expect(kept[2].moment.seconds - kept[1].moment.seconds >= whole / 4);
+
+    try session.ops().setPlayState(.stopped);
+    fixture.card.spent_ns += 10 * std.time.ns_per_s;
+    const stopped = try ask(&fixture, .{});
+    defer stopped.deinit();
+    try testing.expectEqual(0, stopped.report.seconds);
 }
 
 test "what the session counts as its own is told once, all of it" {

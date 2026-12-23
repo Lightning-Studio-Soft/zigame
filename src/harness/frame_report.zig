@@ -261,6 +261,8 @@ pub const Picture = struct {
     casting_triangles: u64 = 0,
     /// Who most of those belong to.
     caster: ?Named = null,
+    /// The tiles each `Tilemap` has in it; `copies` counts them.
+    tiles: []const Named = &.{},
 };
 
 /// An entity that makes particles.
@@ -290,6 +292,9 @@ pub const Hitch = struct {
     at_start: bool = false,
     /// False: nothing the game did explains it.
     ours: bool = true,
+    /// The computer may have been busy instead: it stood out alone while
+    /// somebody played, and nothing happened in it.
+    unsure: bool = false,
     /// How long of it other programs had the processor.
     others_ms: f64 = 0,
 };
@@ -303,6 +308,8 @@ pub const Hitches = struct {
     more: bool = false,
     /// How long the history is.
     seconds: f64 = 0,
+    /// What a frame of it takes as a rule by now.
+    usual_ms: f64 = 0,
     /// The same in frames, when it is a run's.
     of_run: ?u64 = null,
 
@@ -390,6 +397,11 @@ pub const Kind = enum {
     ground,
     water,
     cloth,
+    /// `Sprite`s and tiles.
+    sprites,
+    decals,
+    /// The pictures a `ReflectionProbe` takes for itself.
+    probe,
     /// Writing a saved game.
     saving,
     draw_calls,
@@ -683,6 +695,15 @@ fn addCpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
             .texts => .ui,
             .saving => .saving,
             .movers, .spinners => .behaviours,
+            .drawn_particles => .particles,
+            .waves => .water,
+            .drawn_ground => .ground,
+            .drawn_cloth => .cloth,
+            .poses => .animation,
+            .sprites => .sprites,
+            .drawn_crowds => .crowd,
+            .decals => .decals,
+            .probes => .probe,
         },
         .side = .cpu,
         .ms = part.ms,
@@ -697,7 +718,7 @@ fn addCpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
         .scripts => if (facts.scripts.len == 0) try addSystem(arena, findings, system, system.ms) else try addUnfiled(arena, facts, findings, system.ms),
         else => try addSystem(arena, findings, system, withoutParts(facts, system) + system.draw_ms),
     };
-    const draw_ms = withoutScreens(facts);
+    const draw_ms = drawingAlone(facts);
     if (draw_ms > 0) {
         const many = manyCopies(facts, draw_ms);
         try findings.append(arena, .{
@@ -770,6 +791,21 @@ fn withoutScreens(facts: *const Facts) f64 {
     var left = facts.draw_ms;
     for (facts.systems) |*system| left -= system.draw_ms;
     return @max(left, 0);
+}
+
+/// The same without what is timed for itself either: the models, the lights
+/// and all that is sent for them.
+fn drawingAlone(facts: *const Facts) f64 {
+    return @max(withoutScreens(facts) - drawnParts(facts), 0);
+}
+
+/// What of making the picture is timed for itself.
+pub fn drawnParts(facts: *const Facts) f64 {
+    var ms: f64 = 0;
+    for (facts.parts) |*part| if (part.kind.system() == .render) {
+        ms += part.ms;
+    };
+    return ms;
 }
 
 fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Finding)) error{OutOfMemory}!void {
@@ -996,11 +1032,16 @@ fn systemRows(arena: Allocator, facts: *const Facts) error{OutOfMemory}![]const 
         });
     }
     const draw_ms = withoutScreens(facts);
-    if (draw_ms > 0) try rows.append(arena, .{
-        .name = "drawing",
-        .ms = draw_ms,
-        .note = if (facts.draw_calls == 0) "" else try words.drawsNote(arena, facts.draw_calls),
-    });
+    if (draw_ms > 0) {
+        var under: std.ArrayList(Row) = .empty;
+        try addPartRows(arena, facts, .render, &under);
+        try rows.append(arena, .{
+            .name = "drawing",
+            .ms = draw_ms,
+            .note = if (facts.draw_calls == 0) "" else try words.drawsNote(arena, facts.draw_calls),
+            .rows = under.items,
+        });
+    }
     std.mem.sort(Row, rows.items, {}, rowDearer);
     return rows.items;
 }

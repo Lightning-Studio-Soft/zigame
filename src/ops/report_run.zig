@@ -57,6 +57,8 @@ pub const Run = struct {
     height: u32,
     /// What every time of it is read from: other programs take none of it.
     work: *harness.WorkClock,
+    /// Holds the name of the folder its saves go to (`replay_run.lendSaves`).
+    saves: std.heap.ArenaAllocator,
     /// Frames played since it began.
     frame: u64 = 0,
     /// The last of them, with its picture once that is drawn.
@@ -84,6 +86,7 @@ pub const Run = struct {
         return .{
             .session = session,
             .work = work,
+            .saves = .init(self.host_allocator),
             .renderer = if (draws) self.renderer else null,
             .recording = options.recording,
             .scene = if (options.scene.len != 0) options.scene else self.scene_path orelse "",
@@ -94,6 +97,8 @@ pub const Run = struct {
 
     pub fn deinit(self: *Run) void {
         const allocator = self.session.host_allocator;
+        replay_run.dropSaves(self.session);
+        self.saves.deinit();
         self.session.deinit();
         self.work.deinit();
         allocator.destroy(self.work);
@@ -105,6 +110,9 @@ pub const Run = struct {
         self.frame = 0;
         try session.ops().setPlayState(.stopped);
         _ = gameflow_ops.beginScratch(session);
+        replay_run.dropSaves(session);
+        _ = self.saves.reset(.retain_capacity);
+        try replay_run.lendSaves(session, self.saves.allocator());
         if (self.recording) |recorded| return replay_run.begin("perf", session, recorded);
         session.ui_width = self.width;
         session.ui_height = self.height;
@@ -152,6 +160,7 @@ pub const Run = struct {
         const timed = stats.gpu != null;
         stats.gpu = null;
         session.render_stats = stats;
+        perf_ops.notePictureWork(session, &stats.work);
         frame_history_ops.pictureDrawn(session, drawing.cpu_ns, timed);
         return drawing;
     }

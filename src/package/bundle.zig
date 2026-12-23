@@ -17,6 +17,7 @@
 //!   * a project that fails `zigame check` is not packaged (`Report` says why);
 //!   * `.zigame/`, `.git/`, `dist/`, `.claude/`, `AGENTS.md` and `.mcp.json`
 //!     stay behind — the bundle carries the game, not the workshop;
+//!   * so does `tests/saves/`, which holds players' saved games;
 //!   * a rebuild replaces the folder's contents, so stale files disappear, and
 //!     nothing outside the bundle folder is ever deleted;
 //!   * a folder that is not a previous bundle is never emptied.
@@ -65,6 +66,7 @@ const update_scratch_name = "bundle" ++ update_mod.bundle_extension;
 /// What a build leaves behind, and how deep it looks: one rule, which the
 /// browser's `game.tar` and the download budget share.
 pub const isSkipped = carried_files.isSkipped;
+pub const isSampleSaves = carried_files.isSampleSaves;
 pub const max_depth = carried_files.max_depth;
 
 pub const Options = struct {
@@ -939,7 +941,7 @@ fn copyTree(copier: *Copier, source: Dir, target: Dir, depth: usize) !void {
     const io = copier.io;
     var iterator = source.iterate();
     while (try iterator.next(io)) |entry| {
-        if (isSkipped(entry.name, depth)) continue;
+        if (isSkipped(entry.name, depth) or isSampleSaves(copier.currentPath(), entry.name, depth)) continue;
         const restore = copier.path_len;
         defer copier.path_len = restore;
         if (!copier.push(entry.name)) return error.NameTooLong;

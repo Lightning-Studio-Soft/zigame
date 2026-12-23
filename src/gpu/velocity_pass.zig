@@ -57,6 +57,9 @@ pub const VelocityPass = struct {
     velocity_view: ?wgpu.WGPUTextureView = null,
     depth_texture: ?wgpu.WGPUTexture = null,
     depth_view: ?wgpu.WGPUTextureView = null,
+    /// How often the textures were made anew: a new one can have the address
+    /// of one that is gone.
+    generation: u64 = 0,
 
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) VelocityPass {
         const layout_entries = [_]wgpu.WGPUBindGroupLayoutEntry{blk: {
@@ -106,9 +109,12 @@ pub const VelocityPass = struct {
         self.depth_texture = null;
     }
 
-    fn ensureSize(self: *VelocityPass, width: u32, height: u32) void {
+    /// The textures for a picture of this size. `render` asks itself; before
+    /// it, the depth is anyone's to draw into (`depth_pyramid.Beside`).
+    pub fn ensureSize(self: *VelocityPass, width: u32, height: u32) void {
         if (self.velocity_texture != null and width == self.width and height == self.height) return;
         self.releaseTargets();
+        self.generation += 1;
         self.width = width;
         self.height = height;
         self.velocity_texture = createTexture(self.device, width, height, format, "velocity");
@@ -119,11 +125,11 @@ pub const VelocityPass = struct {
 
     /// Draw every opaque, unskinned command of `draws` into the velocity
     /// target and return its view. `previous_buffer` holds one
-    /// `PreviousModel` per instance of `instance_buffer`, at the same index.
+    /// `PreviousModel` per instance of the frame's own buffer, at the same
+    /// index; a draw from another buffer brings its own (`previous_buffer`).
     pub fn render(
         self: *VelocityPass,
         draws: []const forward.DrawCommand,
-        instance_buffer: wgpu.WGPUBuffer,
         previous_buffer: wgpu.WGPUBuffer,
         view_proj: Mat,
         previous_view_proj: Mat,
@@ -172,14 +178,9 @@ pub const VelocityPass = struct {
             // pixels' motion from the depth buffer, the camera's alone.
             if (draw.translucent or draw.skin_vertex_buffer != null or draw.shadow_only or draw.indirect != null) continue;
             wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, draw.vertex_buffer, 0, @as(u64, draw.vertex_count) * @sizeOf(Vertex));
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(gpu_types.InstanceData), @as(u64, draw.instance_count) * @sizeOf(gpu_types.InstanceData));
-            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, previous_buffer, @as(u64, draw.instance_offset) * @sizeOf(PreviousModel), @as(u64, draw.instance_count) * @sizeOf(PreviousModel));
-            if (draw.index_buffer) |index_buffer| {
-                wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, index_buffer, wgpu.WGPUIndexFormat_Uint32, 0, @as(u64, draw.index_count) * @sizeOf(u32));
-                wgpu.wgpuRenderPassEncoderDrawIndexed(pass, draw.index_count, draw.instance_count, 0, 0, 0);
-            } else {
-                wgpu.wgpuRenderPassEncoderDraw(pass, draw.vertex_count, draw.instance_count, 0, 0);
-            }
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 1, draw.instance_buffer, @as(u64, draw.instance_offset) * @sizeOf(gpu_types.InstanceData), @as(u64, draw.instance_count) * @sizeOf(gpu_types.InstanceData));
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 2, draw.previous_buffer orelse previous_buffer, @as(u64, draw.instance_offset) * @sizeOf(PreviousModel), @as(u64, draw.instance_count) * @sizeOf(PreviousModel));
+            forward.encodeSeen(pass, &draw);
         }
         passes.endRender(pass);
         submit.submitEncoder(self.queue, encoder, "velocity");

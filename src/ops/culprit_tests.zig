@@ -278,6 +278,89 @@ test "a project's own native code is told by its system's name, never as fewer M
     try testing.expectApproxEqAbs(20, behaviours.rows[0].ms.?, 0.001);
 }
 
+/// Things that are all the processor makes for a picture, enough of them to
+/// be over the budget, and what is said of them.
+const Made = struct {
+    name: []const u8,
+    copies: u32,
+    json: []const u8,
+    kind: report.Kind,
+    row: []const u8,
+    what: []const u8,
+    next: []const u8,
+};
+
+const made_for_pictures = [_]Made{
+    .{
+        .name = "Lake",
+        .copies = 3,
+        .json = "{\"Transform\":{},\"Water\":{\"resolution\":256}}",
+        .kind = .water,
+        .row = "waves of the water",
+        .what = "The waves of the water take 19.7 ms of the CPU a frame: 196,608 points, all of Lake.",
+        .next = "Lower `resolution` on the Water of Lake: half of it is a quarter of the points.",
+    },
+    .{
+        .name = "Fountain",
+        .copies = 2,
+        .json = "{\"Transform\":{},\"ParticleEmitter\":{\"rate\":0,\"burst\":1000,\"max_particles\":1000,\"lifetime\":60}}",
+        .kind = .particles,
+        .row = "drawing the particles",
+        .what = "Drawing the particles takes 20.0 ms of the CPU a frame: 2,000 particles, all of Fountain.",
+        .next = "Lower `rate` or `max_particles` on the ParticleEmitter of Fountain, or set its `simulation` to gpu: then the graphics card moves and draws them.",
+    },
+    .{
+        .name = "Zombie",
+        .copies = 100,
+        .json = "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\",\"cast_shadows\":false},\"Animator\":{}}",
+        .kind = .animation,
+        .row = "posing the models",
+        .what = "Posing the models takes 20.0 ms of the CPU a frame: 100 models, all of Zombie.",
+        .next = "Hide Zombie while far away (a Lod with `cull_distance`), or give the model fewer bones: each one is posed again for every picture it is in.",
+    },
+    .{
+        .name = "Coin",
+        .copies = 500,
+        .json = "{\"Transform\":{},\"Sprite\":{}}",
+        .kind = .sprites,
+        .row = "sprites",
+        .what = "The sprites take 20.0 ms of the CPU a frame: 500 sprites and tiles, all of Coin.",
+        .next = "Have less of Coin in the picture: take out what is far away or done, or bring the camera nearer.",
+    },
+};
+
+test "what the processor makes for a picture is told by its name, with whose it is and what to set" {
+    for (&made_for_pictures) |*made| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        for (0..made.copies) |index| {
+            var name: [32]u8 = undefined;
+            _ = try fixture.spawn(try std.fmt.bufPrint(&name, "{s} {d}", .{ made.name, index + 1 }), made.json);
+        }
+        try bothWays(&fixture, made, struct {
+            fn check(expected: *const Made, found: *const report.Report) !void {
+                try testing.expect(found.over);
+                const first = found.culprit().?;
+                try testing.expectEqualStrings(expected.what, first.what);
+                try testing.expectEqualStrings(expected.next, first.next);
+                try testing.expectEqual(expected.kind, first.kind);
+                try testing.expectStringEndsWith(first.name, expected.row);
+                // What is left of the picture is told as that.
+                for (found.findings[1..]) |*finding| {
+                    if (finding.kind == .draw_calls) try testing.expectStringStartsWith(finding.what, "Making the rest of the picture takes 0.50 ms of the CPU a frame");
+                }
+                const drawing = for (found.systems) |*row| {
+                    if (std.mem.eql(u8, row.name, "drawing")) break row;
+                } else return error.NoRow;
+                try testing.expectApproxEqAbs(first.ms + 0.5, drawing.ms.?, 0.01);
+                try testing.expectEqual(1, drawing.rows.len);
+                try testing.expectEqualStrings(expected.row, drawing.rows[0].name);
+                try testing.expectEqual(first.ms, drawing.rows[0].ms.?);
+            }
+        }.check);
+    }
+}
+
 test "a frame that native code held up is told with the system's name" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

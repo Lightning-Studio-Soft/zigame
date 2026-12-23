@@ -25,6 +25,8 @@ MyGame/
                       component and shown by `show_screen` — see docs/UI.md
   strings.json        optional: key -> line, for a `Text`, `Label` or `Button` whose line is
                       `@key`. A project without one behaves as if the table were empty
+  subtitles.json      optional: the words of the project's sounds, who says them and in which colour,
+                      for players who do not hear them — docs/AUDIO.md -> "Subtitles"
   assets/             meshes (glb/gltf), textures (png), sounds — referenced by project-relative path;
                       a kit keeps its own folder, `assets/<kit>/` (docs/ASSETS.md -> "Importing a kit")
   art/tripo/<job>/    optional: one job made through Tripo on the person's own account: job.json,
@@ -43,6 +45,7 @@ MyGame/
   snapshots/*.json    the LIVE world saved mid-play (`zigame snapshot`), so a late level can be tested
                       without playing from the start — a scene file like any other, and committed
   tests/*.lua         the project's play tests (`zigame test`) — docs/TESTING.md
+  tests/saves/*.json  optional: players' saved games the game must still open — see "Sample saves"
   src/root.zig        optional: NATIVE CODE — components and systems in Zig, built by the pinned
                       compiler into a library the registry takes like built-ins — see "Native code"
   prompts.json        optional: {"prompts": ["...", ...]} — the example prompts the editor's empty chat
@@ -602,16 +605,144 @@ A development build (one built without `-Drelease=true`) opens every project its
   word, and a fix on the same line (1.0.3 for 1.0.2) is named and not taken. To use one, write its
   version in `project.json`. The one exception is 1.0.0 on Linux, whose program doesn't start on
   every PC: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side by side").
+- **A `project.json` without `"engine"`** counts as made with the zigame that opens it, so the game
+  behaves as in that version. `zigame check` says so. If an older zigame made it, write its version.
 - **Moving to a newer version:** `zigame upgrade <dir>` (the editor's `/upgrade`) tries it on a copy
   first, on both versions, and sets `"engine"` only when you take it, as one checkpoint that Undo
   reverts (docs/PACKAGING.md → "Upgrading a project").
 - What is said about versions goes to stderr, so a script reads only the command's own answer.
 - The commands about zigame itself (`new`, `docs`, `update`, `runtimes`, `engine`, `trust`,
-  `signing`, `turbo`) are always the zigame you started, and so is `upgrade`, which plays the
-  project on both versions.
+  `signing`, `turbo`) are always the zigame you started, and so are `upgrade`, which plays the
+  project on both versions, and `behaviour` and `saves`, which ask about this version.
 
 Where the versions are kept, and how one is checked: docs/PACKAGING.md → "Engines kept side by
 side".
+
+### Every file's number
+
+Every kind of project file zigame writes has a number. It is 1, and one more each time what the
+file says changes so that an older reader would get it wrong. A field that is only added doesn't
+count: a reader that doesn't know it leaves it out, and a file without it gets its default.
+
+- **An older file opens.** Its reader takes it through each change since, in memory, and leaves
+  the file alone. So a player's save, a package and a project nobody upgraded all work.
+- **`zigame upgrade` writes the project's own files anew**, by the same steps. A byte that no step
+  changes stays as you wrote it: spacing, order, blank lines.
+- **A newer file is refused in words**, with its number and the one this zigame reads up to, and
+  is left as it is ("A file this zigame cannot read"). Whatever would write in its place looks at
+  the number of the file that is there first (`src/project/newer_file.zig`): a save slot, a
+  player's progress, a snapshot, a baseline, a recording, every file of the project. It writes
+  nothing, and says why. `zigame check` names each such file.
+
+Nothing 1.0.0 wrote has changed since. A recording of a person's play is a 2 since 1.1.0: it holds the
+game's actions beside the keys, which 1.0.0 would pass over (docs/TESTING.md → "Replays"). Every other
+file is a 1 today. 1.0.0 gave some kinds a number and others none. A file with none is a 1, and those
+kinds say theirs from 2 on.
+
+| Kind of file | Its number's key |
+| --- | --- |
+| scene, prefab, screen | `zigame_scene` |
+| saved game, player's progress | `zigame_save`, `zigame_progress` |
+| snapshot, replay (its first line) | `zigame_snapshot`, `zigame_replay` |
+| Tripo job | `zigame_tripo_job` |
+| bench baseline, tile set, terrain edits | `zigame_bench_baseline`, `version`, `version`; may be left out |
+| `project.json`, `strings.json`, `prompts.json`, `credits.json`, a package's `package.json` | `zigame_project`, `zigame_strings`, `zigame_prompts`, `zigame_credits`, `zigame_package`; from 2 on |
+| material, state machine, a fighter's moves, generator graph, sound recipe | `zigame_material`, `zigame_states`, `zigame_moves`, `zigame_generator`, `zigame_recipe`; from 2 on |
+| `*.import.json`, art export, Tripo budget | `zigame_import`, `zigame_export`, `zigame_tripo_budget`; from 2 on |
+
+What zigame makes again by itself (`.zigame/`) and what it keeps for you outside a project, such as
+the folders you trust and your permission rules, isn't in this table.
+
+**To change what a file says** (in zigame's own code), add a step to `formats.steps`
+(`src/project/formats.zig`): the format, the version that brings it, one line for the upgrade's
+report, and a function that makes an older parsed file into a newer one (`null` when the newer file
+only says more: then no older one is written anew). The number follows from the steps, so it can't go
+up without the way there. A step is never deleted. A file each kind
+wrote with 1.0.0 is kept in `tests/museum/` and has to open for good.
+
+### When a name changes
+
+A component, a field, a row table, a word, a key of `project.json`, a function of the script API,
+a tool, its argument, a command or a flag that gets another name **keeps the old one**. Files,
+scripts, commands and agents that say it go on working, and zigame writes the new one.
+
+- **It is said once**, where the old name came in: the log, with the script's line; a command's
+  stderr; the answer of a tool.
+- **`zigame check` lists every use** in the project, with its line and today's name.
+- **`zigame upgrade` rewrites them.** In a scene, a prefab, a screen, a one-component file and
+  `project.json` it changes the name's own bytes and nothing else. A list of names that would be
+  longer than its field holds stays as it is, and `zigame check` says so. A script is read by a parser
+  and never searched, so the same word in a comment, a string or a table of the game's own stays.
+  Where it can't be sure (`thing:get("Clasp")` may be the game's own inventory, and `defaults` may
+  stand for the component in `(hand:get("Clasp") or defaults).range`), it leaves the line and lists
+  it for you. It does the same with a comparison with an old word there, since the engine answers
+  today's. A script that isn't Lua and a file over 64 MB are listed as not looked at.
+- **A copy that a script makes with `pairs`** of a component's table has today's field names alone: an
+  old one read from it gives nil, and nothing lists that. Nor does anything list a text that a script
+  builds from a word, such as `"models/" .. hand.shape .. ".glb"`: it has today's word in it.
+- **A permission rule** in `.claude/settings.json` that names a tool is rewritten too, since a rule
+  is matched against today's names and an old one would allow or refuse nothing. In
+  `.claude/settings.local.json` it is listed and stays: no checkpoint has that file, so Undo could
+  not bring it back. A tool in `.codex/` or `.gemini/` is listed too, and yours to change. So is a
+  command in a shell script or a workflow, which still works.
+- **A package's files** are its author's and are never rewritten; they go on working.
+
+A file that says both names means the new one, and of two old names of one thing the newer counts. Only
+a callback goes the other way: a script that has the old name was written before the new one was the
+engine's, so it is a function of the script's own. No name of 1.0.0 has changed so far.
+
+**To rename something** (in zigame's own code), say the old name beside the new one, with the
+version that changes it:
+
+| What | Where, and how |
+| --- | --- |
+| a component, a field, a row table | its `meta`, `FieldDescriptor` or `RowsDescriptor`: `.was = &.{.{ .name = "range", .since = "1.2.0" }}` |
+| a word of an enum field | in the enum: `pub const was = [_]old_name.OldWord{.{ .word = "fast", .now = "quick", .since = "1.2.0" }}` |
+| a key of `project.json` | in the struct that holds it: `pub const was = [_]old_keys.Was{…}` (`src/project/old_keys.zig`) |
+| a tool, an argument, its word | the tool's row: `.was`, `.old_arguments`, `.old_words` (`src/ops/api/tool_table.zig`) |
+| a command, a flag, a flag's word | its row in `args.usage_lines`: `.old_commands`, `.old_flags` (`src/cli/old_commands.zig`) |
+| a function, a method or a callback of the script API | a row of `old_lua_names.names` (`src/scripting/old_lua_names.zig`) |
+
+A renamed field keeps its type, its default and its meaning. Anything more is a step of the
+format, or a switch: the next section.
+
+### Behaviour
+
+When a newer zigame does something else with the same game, a game finished before that goes on as
+it was until somebody turns the change on. Every such change has a name, and `project.json` says
+whose behaviour the project has:
+
+```json
+"engine": "1.1.0",
+"behaviour": { "as": "1.0.0", "strict_save_keys": true }
+```
+
+- **No `behaviour`** is the behaviour of the project's `engine`, so a new project has the newest.
+- **`as`** is another version's. `zigame upgrade` writes the one it moved the project from, when
+  something changed between the two; its report lists each change with what it did and what it does.
+- **A change's own name** turns that one on or off, whatever the version says.
+
+```bash
+zigame behaviour <dir>                        # each change: on or off, and what both ways do
+zigame behaviour <dir> on strict_save_keys    # turn one on; `off` turns it back, `all` is all of them
+```
+
+Turning one is one `edit:` checkpoint, so Undo turns it back. The tools are `get_behaviour` and
+`set_behaviour`, which asks the person. `zigame check` names what it can't use in the block: a
+name nobody has, a version that is none. The project opens without it.
+
+| Change | On | Off |
+| --- | --- | --- |
+| `strict_save_keys` (1.1.0) | loading a save puts a saved entity back onto the scene's only when both have the same `Persist` key, or both have none | a saved entity with no key goes onto whatever `Persist` entity has its id in the scene, and one with a key onto one without |
+| `keep_new_variables` (1.1.0) | loading a save from before the game had a variable gives that variable the value the scene starts with | loading a save takes away every variable the save doesn't know, so a script that asks for one the game has gained since finds none |
+| `online_menus` (1.1.0) | while a match the game opened doesn't run (it joins, waits for players, was refused or is over), the world waits, the screens answer, and the scripts that run while paused go on | once the game opens a match, nothing in it runs or answers until the match starts, and never again if the join is refused or the match ends |
+| `hear_script_variables` (1.1.0) | a game variable that a script changes is heard on the next frame by the reactions that wait for a variable, and `zigame.on("variable")` hears every change | a reaction that waits for a variable hears only what a reaction or a pickup writes, never a script, and `zigame.on("variable")` hears nothing |
+| `slow_motion_in_window` (1.1.0) | `zigame.time.set_scale` changes how fast the game runs in its own window too (`zigame run`, a packaged game) | `zigame.time.set_scale` changes how fast the game runs in the editor and the browser, and does nothing in the game's own window |
+
+A crash, a wrong message or a file nothing could read is fixed for every project: no game was built
+on it. **To add a change** (in zigame's own code), add a row to `behaviour.table` and a field to
+`behaviour.Set` (`src/project/behaviour.zig`), and ask `behaviour.of(manifest)` where the code
+goes two ways. The old way stays in the code, and a row is never deleted.
 
 ### Sibling order
 
@@ -794,6 +925,8 @@ components`; a test fails when the table has drifted).
 | `TerrainMaterials` | Up to eight surface materials over a height-mapped Terrain beside it, each by a mask, a slope and a height (rock on cliffs, snow on peaks, a path where a picture says), blended where they meet, with no repeat seen across kilometres. | `materials` up to 8 Material rows — Up to 8 materials painted in order over the terrain's own: each lies where its mask, slope and height say, and blends where they meet. |
 | `TerrainScatter` | Grass, rocks and trees grown on a height-mapped Terrain beside it by rule (density, spacing, slope, height, a mask or one of its materials, a seed): the same places on every machine, drawn near the eye and thinned far off, never solid. | `rules` up to 8 Rule rows — Up to 8 things that grow, each by density, spacing, slope, height, a mask or a material, from its seed. |
 | `LimbIk` | Hands and feet that climb: each reaches a point or finds a surface of any angle (a wall, a hold, a ledge), palm or sole turned to it, fingers closing, planted without sliding; the body follows what a limb cannot reach, and the head and eyes look at things. | `body` string "" — The bone the body moves by when a limb cannot reach. Empty: the skin's root joint (the hips).<br>`body_reach` number 0.25 (0…5) — How far the body may move toward what a limb cannot reach, in metres (0: never).<br>`body_speed` number 1.5 (0…50) — How fast it moves there, in metres a second.<br>`offset` vec3 [0,0,0] — How far the body has moved, in the model's space. Kept by the engine.<br>`look_bones` string "" — The bones that look, each with the most it turns in degrees: Neck 30, Head 50, LeftEye 25, RightEye 25.<br>`look_target` vec3 [0,0,0] — The point looked at, in the world.<br>`look_entity` entity none — An entity looked at instead of the point.<br>`look_weight` number 0 (0…1) — 0 looks where the clip does, 1 at the target.<br>`enabled` bool true — Off plays the clip untouched.<br>`limbs` up to 8 Limb rows — The arms, legs or spines that reach: up to 8. |
+| `InputContext` | What a player is doing, for the input map's contexts: while driving is on, the driving actions have the buttons. An enter_context row and zigame.input.enter_context set it. | `on` string "" — The contexts of the input map this turns on for the player: driving, or several with commas between them.<br>`off` string "" — Contexts it turns off that are on when play starts ("on": true in project.json).<br>`player` int 0 (0…16) — Whose buttons, from 1. 0 is the player this entity belongs to (its PlayerSlot, or one above it), else player 1. |
+| `SettingsPage` | The player's own controls and options as a page: another key or button for each control with clashes shown, look speed and direction, holding or pressing once, text size, colour-blind modes, shaking, subtitles. It changes the player's settings beside the saves, never the project. The screens controls and accessibility are ready ones; this is for a page of the game's own. It emits click and focus for its reaction rows. | `pages` string "" — Which pages it has and in what order, commas between them: keyboard, controller, looking, touch, timing, seeing, hearing. Empty is all of them.<br>`player` int 0 (0…8) — Whose settings it changes: 1 is player 1. 0 asks on a row of its own when more than one person plays at this machine.<br>`rows` int 8 (1…12) — How many rows are in view. The list moves when there are more.<br>`row_height` number 0 (0…512) — A row's height in pixels at 1080p; 0 takes the theme's button height.<br>`gap` number 8 (0…128) — Space between rows, pixels at 1080p.<br>`back_button` bool true — A Back button under the list, which goes back to the menu behind. Esc and a controller's B do that without one.<br>`anchor` enum `center` — Which point of the parent this widget is pinned to: one of the nine corners, edges and centre.<br>`pivot` enum `center` — Which point of the WIDGET sits on the anchor, so a right-anchored widget grows leftwards and stays on screen.<br>`offset` vec2 [0,0] — Nudge from the anchor in pixels at 1080p: +x right, +y down.<br>`size` vec2 [1200,0] (0…) — Width and height, in pixels at 1080p or in percent of the parent (see the two modes).<br>`width_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's width.<br>`height_mode` enum `pixels` — pixels (at 1080p, scaled by the window) or percent of the parent's height.<br>`safe_area` bool false — Pin inside the theme's safe area rather than the window's edge, so a TV or a notch never cuts it off.<br>`visible` bool true — Off hides this widget and everything under it, and costs nothing to draw.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 <!-- /generated -->
 
 The authoritative list is `.zigame/schema/components/<Name>.json` in any opened project, or
@@ -856,10 +989,12 @@ more is a script, and a script subscribes to the very same events with
 | `hide_screen` | a screen's name; empty is the screen the row is on | — |
 | `toggle_screen` | a screen's name | — |
 | `quit_game` | — | — |
-| `rumble` | — (the player's controllers) | `low, high, seconds`: one number drives both motors, missing ones default to 0.5 and 0.25 s (below, "Rumble") |
+| `rumble` | — (the player's controllers) | a pattern's name, with its strength or without (`hit`, `explosion, 0.5`), or `low, high, seconds`: one number drives both motors, missing ones default to 0.5 and 0.25 s (below, "Rumble") |
 | `start_level` | a level of the start scene's `Levels`: its name, its number from 1, `next`, `current`, or empty to continue ("Levels and progression") | — |
 | `complete_level` | — (the level being played) | — |
+| `pad_light` | — (the player's controllers) | a colour and for how long, `#ff3300, 0.3`; a colour alone stays, and empty is the player's own again (below, "The light") |
 | `leave_level` | — (back to the menu) | — |
+| `enter_context` / `leave_context` | a context of the input map ("Contexts") | whose buttons, a player from 1; empty is the player who came (a trigger's visitor with a `PlayerSlot`), else this entity's, else 1 |
 
 **Which component emits which**, so a row can be written without reading any
 source: `Button` → `click` and `focus` (docs/UI.md); `Trigger`/`Checkpoint`/`Switch` → `enter`, `exit`, `stay`; `Timer` →
@@ -1447,6 +1582,10 @@ chose:
 }
 ```
 
+Progress a newer zigame wrote (a player went back to an older version of the game) stays as it is.
+The game plays on from nothing earned, what the player does then is forgotten when it closes, and
+the log says so once.
+
 - Keyed by scene file, sorted, deterministic bytes, versioned (a newer file is refused by name, a
   hand edit's slip is skipped). `rename_scene` rewrites it like a save.
 - **Not a save slot**: `progress` is the one name no slot may have, so the slot picker never lists it
@@ -1831,9 +1970,23 @@ in the game changes. Code: `src/runtime/action_map.zig` (the map, core tier),
 | `dead_zone` | 0 … just under 1. Below it an analogue source reads as nothing, and the rest of the travel is rescaled so ±1 is still reachable. A digital action bound to a trigger uses it as its threshold |
 | `invert` | negate the result — a player's "invert Y" |
 | `scale` | multiply the result |
+| `trigger`, `seconds`, `delay`, `combo` | when a digital action's buttons count: a tap, a hold, a double tap, again and again, on and off, or several in order (below, "Tap, hold and the others") |
+| `contexts` | the contexts it answers in, e.g. `["on_foot"]`; none is always (below, "Contexts") |
+| `reach`, `curve`, `round`, `mouse_scale`, `mouse_curve` | how a stick and the mouse count (below, "Sticks and the mouse") |
+| `label` | what the player's own controls page calls it: text, or an `@key` of `strings.json` |
+| `player` | `false`: no control of the player's, so that page, a touch screen and the options leave it out (below, "Which controls a player has") |
+| `held` | `true` says it is kept down while it lasts (sprint, aim), so a player may ask for one press instead (docs/CONTROLS.md → "The options"); `false` says it is not. Left out, the action's name decides |
+| `feel` | how the trigger behind it pushes back: `weapon`, `resist`, `buzz` (below, "Triggers") |
 | `description` | what it is for, shown by `zigame input ls` and the `/input` sheet |
 
-Six keys inside `input` are not actions. **`"local_players": 2`** is how many
+Each of these is written only when it is not the default, so a map that uses none of them is
+the file it always was. A key, button or axis may be a **chord**: what is held, a `+`, what is
+pressed (`"Left Ctrl+S"`, `"leftshoulder+south"`, three at most).
+
+Seven keys inside `input` are not actions, and neither are `"rumbles"` and `"lights"` (lists; below, "Rumble" and
+"The light"), `"lost_controller"` (a word) and `"drop_in"` (true or false; below, "Gamepads"). **`"contexts"`** is a list of the map's contexts (below),
+and **`"controls"`** a list of the actions a player has (below).
+**`"local_players": 2`** is how many
 people play at this machine, 1 to 8, each on their own controller (below,
 "Gamepads"); it is written only when it is not 1. **`"join_screen": false`** turns
 off the join screen such a game begins on, and **`"join_minimum": 2`** is how many
@@ -1860,9 +2013,17 @@ validates against):
 - **gamepad buttons** — `south`, `east`, `west`, `north`, `back`, `guide`,
   `start`, `leftstick`, `rightstick`, `leftshoulder`, `rightshoulder`, `dpup`,
   `dpdown`, `dpleft`, `dpright`. Position, not vendor: `south` is A on an Xbox
-  pad and Cross on a PlayStation one.
+  pad and Cross on a PlayStation one. Only some controllers have the other six, so a
+  game never needs one, but a player can put a control on them (docs/CONTROLS.md):
+  `misc1` (share, capture or mute), `touchpad` (a PlayStation controller's, pressed in) and
+  the paddles on the back, `paddle1` and `paddle3` under the right hand, `paddle2` and
+  `paddle4` under the left, which no browser reports.
 - **axes** — `leftx`, `lefty`, `rightx`, `righty`, `lefttrigger`,
-  `righttrigger`, plus the pointer's per-frame movement `mousedx` / `mousedy`.
+  `righttrigger`, plus the pointer's per-frame movement `mousedx` / `mousedy`, and
+  `gyrox` / `gyroy`, how fast the controller itself is turned to the right and tilted down
+  (1 is 180 degrees a second), for a game that is played by tilting. A game that only looks
+  around leaves them out: looking by tilting is each player's own choice, `gyro.aim`
+  (docs/CONTROLS.md).
   SDL's `lefty` is positive **down**, which is why the default `Vertical` binds
   `-lefty`.
 
@@ -1881,6 +2042,24 @@ A project with no `input` at all gets the built-in map — twelve actions, keybo
 | `fire` | digital | Left Ctrl, left mouse | west (X / Square), right trigger |
 | `interact` | digital | E | north (Y / Triangle) |
 | `pause` | digital | Escape | start |
+
+**Which controls a player has.** Most games read a few of the twelve, and a player's own page
+must not offer the rest. `controls` names the ones this game has, the engine's or its own:
+
+```json
+"input": { "controls": ["Horizontal", "jump"] }
+```
+
+The controls page then lists Left, Right and Jump, the screen of a phone has a stick and *Jump*,
+the options leave out what only looking around hears of, and a layout for one hand has room for
+the rest (docs/CONTROLS.md). Every action still works, so no script, replay or test changes. A
+name for half of a listed axis (`left` beside `Horizontal`) keeps following it, and a game that
+looks around names `LookX` and `LookY` too. The menus' own actions and `pause` are never in the
+list. Left out, a player has every action but the ones that say `"player": false` themselves.
+`zigame input <dir> controls Horizontal jump` and `set_input_map` with `{"controls": [...]}` write
+it (`all`, or an empty list, is every action again), and an action added by either is in it. `zigame
+check` names what no action is called, a control that a scene listens to and the list leaves out,
+and, in a game on the engine's own actions without a list, the list to write.
 
 **How it reaches the game.** Hosts report only raw input — key names, mouse
 buttons, gamepad buttons, and the value of every stick, trigger and the mouse's
@@ -1904,11 +2083,89 @@ bounds a stranger's map is the file (`project.json` is read up to 1 MiB). Over t
 frame is the map's own size, so every action plays online up to 2,048 digital and 256 axis
 actions, the most one packet carries (docs/NETWORKING.md → "Input frames").
 
+**Tap, hold and the others.** A digital action is down while a button of its is. `trigger`
+makes it something else, so one button can be two actions and a double tap a dodge:
+
+```json
+"use":      { "keys": ["E"], "buttons": ["west"], "trigger": "tap" },
+"throw":    { "keys": ["E"], "buttons": ["west"], "trigger": "hold", "seconds": 0.2 },
+"roll":     { "keys": ["S"], "trigger": "double_tap" },
+"save":     { "keys": ["Left Ctrl+S"] },
+"fireball": { "combo": ["down", "down+right", "right", "punch"], "seconds": 0.3 }
+```
+
+| `trigger` | the action is down | `seconds` |
+| --- | --- | --- |
+| `press` | while a button is (the default) | — |
+| `tap` | for one frame, as a button that was down no longer than `seconds` is let go | 0.2 |
+| `hold` | once a button has been down longer than `seconds`, until it is let go | 0.4 |
+| `double_tap` | from the second of two presses within `seconds`, while it is held | 0.3 |
+| `repeat` | for one frame at the press, again after `delay` (0.4), then every `seconds` | 0.1 |
+| `toggle` | from one press to the next | — |
+| `combo` | once the actions of `combo` were pressed in order, no more than `seconds` between two, while the last is held | 0.4 |
+
+A tap and a hold of one button with the same `seconds` are never both and never neither. A combo's
+steps are names of other actions, up to 8 (never another combo): `down+right` is two at once and
+`-Horizontal` an axis action pushed to its other end; a wrong press in between does not spoil it,
+a late one does. **A chord** begins with its last input pressed while the others are held, and has
+that press to itself: Ctrl+S is not also S. Times are counted in stepped frames (60 a second), so
+a play test and a replay count the same ones. `inject_input` with the name of an action that takes
+time sets the action itself, whatever keys are behind it.
+
+**Contexts.** Different buttons for different things the player does: Space jumps on foot and is
+the horn while driving a car.
+
+```json
+"input": {
+  "contexts": [ { "name": "on_foot", "on": true },
+                { "name": "driving", "priority": 1, "alone": true } ],
+  "jump": { "keys": ["Space"], "buttons": ["south"], "contexts": ["on_foot"] },
+  "horn": { "keys": ["Space"], "buttons": ["south"], "contexts": ["driving"] }
+}
+```
+
+| key | what it is |
+| --- | --- |
+| `name` | up to 16 contexts, each a name of one word |
+| `priority` | −100 … 100, 0 by default. A button two contexts bind goes to the higher one that is on, and only to it; the same priority shares it. An action in no context has priority 0 |
+| `on` | on when play starts |
+| `alone` | while it is on, every context of a lower priority is off |
+| `menus` | on by itself while a screen has the input, and only then; its actions still answer there |
+
+An action of a context that is off reads as up (an axis as 0). The game turns contexts on and off
+with an **`InputContext`** component on anything that belongs to the player (`{"on": "driving"}`: in a
+car's prefab it comes and goes with the car), with the reactions `enter_context` and `leave_context`
+(a trigger zone's `player_entered` row, no script), or with `zigame.input.enter_context("driving")`
+(docs/SCRIPTING.md → "Input"). They are part of the world, so a save, a rewind and every machine of
+a match have them, and Stop puts them back. **A button that is down while its context comes on waits
+to be let go**: the E that got into the car does not get out of it. A stick goes on. The menus' own
+`ui_` actions and `pause` are never taken by a context.
+
+**Why one does not come.** While the game runs, the `player_settings` tool answers with `now`: the
+contexts that are on, and what each action that is not at rest is doing at this frame, in words:
+`throw: held 0.20 of 0.30 s`, `roll: one tap, 0.12 s left for the second`, `fireball: step 2 of 4
+done, 0.25 s left for the next`, `jump: pressed, but a higher context has that button`, `Horizontal:
+-0.71`. `inject_input` with the raw key, `step`, and look again.
+
+**Sticks and the mouse.** What a stick reads goes through, in this order: the dead zone; `reach`,
+the raw reading that already counts as all the way (0.1 … 1, for a stick that never gets to its
+end); `curve`, the power it is raised to (1 is straight, 2 is fine near the middle and quick at the
+edge, 0.2 … 5); then `scale` and `invert`. With `"round": true` the first three work on how far the
+stick is pushed, whichever way, so a small push up is not lost while walking right. The mouse has no
+dead zone: `mouse_scale` (up to 20) and `mouse_curve` are its own.
+
+`zigame check` names a trigger, a time or a curve that cannot be, a combo of an action that is not
+there or is a combo itself, a chord with a name nobody reports, an action, a row or an `InputContext`
+that names a context the map has not, and a context nothing ever turns on.
+
 **Reading and writing it.** `zigame input <dir> ls [--json]` prints every action
 with its bindings and `zigame input <dir> set <action> [--keys …]
 [--negative-keys …] [--mouse …] [--buttons …] [--negative-buttons …] [--axes …]
-[--kind digital|axis] [--dead-zone F] [--invert] [--scale F]` rebinds one
-(`rm <action>` deletes it); the ops are `get_input_map` / `set_input_map` and the
+[--kind digital|axis] [--dead-zone F] [--invert] [--scale F]
+['{"trigger":"hold","contexts":["on_foot"]}']` rebinds one, the rest of its row as JSON
+(`rm <action>` deletes it); `zigame input <dir> context <name> [priority=N] [on] [alone]
+[menus]` writes a context (`set_input_map` with `{"context": {"name": "driving", "priority": 1}}`),
+and `context <name> rm` deletes one no action is in; the ops are `get_input_map` / `set_input_map` and the
 MCP tools have the same names. Each list **replaces** that source's bindings and
 leaves the others alone, so "jump is also the A button" is one call. Writing
 rewrites the WHOLE map into `project.json` — half a map in the file would
@@ -1938,7 +2195,7 @@ player 1**, and the controllers are dealt in the order they were plugged in:
 | a controller for everyone | the first is player 1, the second player 2; one too many is nobody's |
 | fewer controllers than players | the keyboard is player 1 and the controllers are players 2, 3 …: keyboard against controller |
 | one more plugged in | until somebody presses something, they are all dealt again; after that it takes the place of one that left, else the lowest player from 2 up with none, else player 1 |
-| one pulled out and put back | it is the player it was. The game hears `controller_left` and `controller_joined` (`event.value` is the controller's number), so it can pause |
+| one pulled out and put back | it is the player it was. The game hears `controller_left` and `controller_joined` (`event.value` is the controller's number); to have it wait for its player, see "A controller that is gone" below |
 
 Each player's input is that player's slot: `zigame.input.player(2)`, a
 `PlayerSlot`, a `Fighter` with `player` 2 (docs/NETWORKING.md → "Players"). Either
@@ -2024,6 +2281,42 @@ with no key or no join key, a join action no action is called, and hands in a ga
 without a seat, and `zigame.input.seats()` gives a hand's seat its `hand` (its place in
 the list, from 1).
 
+**A controller that is gone.** `"lost_controller": "pause"` in
+`input` has the game wait when the controller of somebody who plays goes away: its battery is
+empty, or its cable came out. A screen comes up in the game's own theme, the world stands still
+behind it, and it says whose controller it is and what to do ("Player 2's controller is gone.
+Plug it in, switch it on, or take another one."). The same one back is that player's again, and
+so is a new one that is plugged in; one that was there and drives nobody takes the place with a
+join button (A, Start). The screen then says it is back, and waits for somebody to press **Go
+on** with any controller, a key or the mouse; pressed while it is still gone, they play on without
+it and are not asked again. For the first half second a press is no answer: it was meant for the
+game.
+
+It has to be the controller they **play with** (`src/ops/lost_pad_ops.zig`): the one they used
+last, and the last thing they touched. One that falls asleep on the table, or that they put down for the keyboard, stops
+nothing. The default is `"go_on"`, as it always was, and in a network match a game never waits,
+because the others do not. A recording holds which controller was in whose hands (`"in_use":
+true` on its row), so a replay waits on the same frames. `zigame input <dir> lost_controller
+pause` writes it. The screen, its words and how a game shows its own: docs/UI.md → "The screen of
+a lost controller".
+
+**Joining during play** (`"drop_in"`). A game for two or more that people come to and leave as
+it runs has `"input": { "local_players": 4, "drop_in": true }`. It begins with player 1 alone, and
+no join screen comes up by itself:
+
+| | |
+| --- | --- |
+| the first thing anybody touches | is player 1's: the keyboard, or the controller that was pressed. That press is the game's already |
+| a join button on another device (A, Start, Enter, Space, or the game's own `join_actions`) | makes it the next player's: the place of a controller that left, else the lowest free one. The press itself reaches nobody. A click joins nobody, because the pointer is player 1's |
+| `zigame.input.leave(player)`, from a pause menu's "Leave" | gives that player's place up; a join button on their device takes one again |
+| a controller that goes | its player has left, until it is back; with `"lost_controller": "pause"` the game waits first, and they have left when somebody goes on without them |
+
+The game hears **`player_joined`** and **`player_left`** (`event.value` is the player's number, from
+1), which is where it makes their hero and takes it away. Who is there now is
+`zigame.input.seats()`. A recording holds every place taken and given up. In a play test
+`t.join_press(0)` is the keyboard's press and `t.join_press(1)` the first controller's: the first
+of them is player 1.
+
 The doors to whose is whose are one op, `controllers`: the `/input` sheet's
 Controllers card (a click gives a controller to the next player, and another sets
 how many play), the `controllers` MCP tool and `/controllers`
@@ -2056,24 +2349,61 @@ stayed held when it came back and the character kept walking
 ### Rumble
 
 A controller's motors are **output**: a hit that shakes the pad, a pickup that
-buzzes it. One request is two motor strengths and a duration —
+buzzes it. The easy way is a **pattern** by its name, a few beats that already
+feel like something:
+
+| Pattern | |
+| --- | --- |
+| `tap` | a light tick: a menu, a coin |
+| `bump` | a soft knock: a landing, a door |
+| `hit` | a blow that lands |
+| `hurt` | a blow the player takes |
+| `shot` | a gun's kick, in the right trigger too |
+| `explosion` | a blast that rolls away |
+| `heartbeat` | two soft thumps |
+| `rattle` | a shake: gravel, a loose engine |
+| `quake` | the ground moves |
+| `win` | three rising ticks |
+| `lose` | a long fall |
+
+A project adds its own, up to 16, in `project.json`:
+
+```json
+"input": { "rumbles": [
+  { "name": "cannon", "beats": [[1, 0.6, 0.15], [0, 0, 0.05], [0.4, 0.1, 0.3]] }
+] }
+```
+
+A beat is `[low, high, seconds]`, or `[low, high, seconds, left, right]` where the
+triggers are to shake too; two zeros are a pause, and there are up to 12, of up to 2
+seconds each. One with a name of the engine's takes its place. `zigame input <dir>
+rumble cannon 1,0.6,0.15 0,0,0.05 0.4,0.1,0.3` and `set_input_map` with `rumble` write
+the same.
+
+One request is a pattern and how much of it, or the motors themselves:
 
 | | |
 | --- | --- |
+| `pattern` | the name of one; the next three are then its own |
+| `strength` | how much of the pattern, 0 … 1 (1 when it does not say) |
 | `low` | the heavy, low-frequency motor (the left grip on most pads), 0 … 1 |
 | `high` | the light, high-frequency motor (the right grip), 0 … 1 |
-| `seconds` | how long, 0 … 10; 0 (or both motors at 0) stops a rumble |
+| `seconds` | how long, 0 … 10; 0 (or every motor at 0) stops a rumble |
+| `left`, `right` | the small motors in the triggers, 0 … 1; a controller without them leaves them out |
 | `player` | whose controllers; omitted is **player 1**, which in a one-player game is every connected controller |
 | `pad` | one controller instead, by the number the `/input` sheet and `controllers` list it under |
+
+A new rumble ends the one the same hands still feel. Each player turns it down or off
+for themselves (`pad.rumble`, docs/CONTROLS.md), which the trace below does not see.
 
 — and every door to it is one function (`Session.requestRumble`):
 
 | Door | How |
 | --- | --- |
-| a reaction row | `{ "on": "hit", "do": "rumble", "value": "0.8, 0.4, 0.3" }` — `value` is `low, high, seconds` in the Lua call's order: `"0.6"` is both motors at 0.6, `""` is 0.5 / 0.5 for 0.25 s. The row rumbles player 1; with two local players, the one who drives its entity (`Fighter.player`, `PlayerSlot`). `target` is unused. It works on a screen's Button too (docs/UI.md), where the trace row carries the widget's name and no entity id |
-| a script | `zigame.input.rumble(low, high, seconds [, pad])`, `zigame.input.player(2).rumble(low, high, seconds)` (docs/SCRIPTING.md → "Input") |
-| the agent | the `rumble` MCP tool — `{low, high, seconds, player, pad}`; it answers how many controllers the host has and how many took it |
-| a person | the `/input` sheet's **Test rumble** button beside each controller, and `zigame rumble <dir> [--low L] [--high H] [--seconds N] [--player N] [--pad N] [--json]` — opens this machine's controllers, sends one rumble through the op and waits it out; exit 1 when nothing took it |
+| a reaction row | `{ "on": "hit", "do": "rumble", "value": "hit" }`, `"value": "explosion, 0.5"`, or the motors: `"value": "0.8, 0.4, 0.3"` is `low, high, seconds` in the Lua call's order (then `left, right`), `"0.6"` is both motors at 0.6, `""` is 0.5 / 0.5 for 0.25 s. The row rumbles player 1; with two local players, the one who drives its entity (`Fighter.player`, `PlayerSlot`). `target` is unused. It works on a screen's Button too (docs/UI.md), where the trace row carries the widget's name and no entity id |
+| a script | `zigame.input.rumble("hit" [, strength [, pad]])`, `zigame.input.rumble(low, high, seconds [, pad])`, `zigame.input.player(2).rumble("hit")`, or a table that says any of it (docs/SCRIPTING.md → "Input") |
+| the agent | the `rumble` MCP tool — `{pattern, strength}` or `{low, high, seconds, left, right}`, with `player` or `pad`; it answers how many controllers the host has and how many took it |
+| a person | the `/input` sheet's **Test rumble** button beside each controller, and `zigame rumble <dir> [pattern] [--strength S] [--low L] [--high H] [--left L] [--right R] [--seconds N] [--player N] [--pad N] [--json]` — opens this machine's controllers, sends one rumble through the op and waits it out; exit 1 when nothing took it |
 
 **Every request is a `rumble` row in the event trace** — the values, the pad,
 who asked (`reaction`, `script` or `op`), and `muted` — on the frame it was asked
@@ -2091,8 +2421,9 @@ shaking; `run_tests` and `bench` never reach the person's pad at all.
 
 A host hands its controllers to the session (`Session.setHaptics`): the editor
 and a windowed `zigame run` hand over their SDL pads (`runtime/sdl_keys.hapticsDevice`,
-`SDL_RumbleGamepad` in `platform/gamepad.zig`), re-reading the device list each
-time they are asked, so a pad plugged in a moment ago is found; a headless run,
+`SDL_RumbleGamepad` and `SDL_RumbleGamepadTriggers` in `platform/gamepad.zig`), re-reading the device list each
+time they are asked, so a pad plugged in a moment ago is found; the browser build hands over the
+page's, whose motors a browser reaches or not (docs/WEB.md → "The ABI"); a headless run,
 a test and the MCP stub hand over nothing and every request is recorded and sent
 nowhere.
 
@@ -2104,8 +2435,68 @@ process has no game running; that is a reaction row or a script inside the
 editor or `zigame run`, checked with `zigame events <dir> --kind rumble` after a
 run, and the agent's `rumble` tool against the live editor. `"input": { "haptics": false }` mutes a whole project the same way —
 the rows are still written, with `"muted": true`. `zigame check` refuses a
-`rumble` row whose value is not up to three numbers in range, with the same
-sentence the op and a script error use.
+`rumble` row whose value is no pattern the project or the engine has and no numbers in
+range, with the same sentence the op and a script error use.
+
+### Triggers
+
+An action can say how the trigger behind it pushes back:
+
+```json
+"input": {
+  "fire":  { "axes": ["righttrigger"], "dead_zone": 0.5, "feel": "weapon" },
+  "brake": { "axes": ["lefttrigger"], "dead_zone": 0.2, "contexts": ["driving"],
+             "feel": { "kind": "resist", "from": 0.1, "strength": 1 } }
+}
+```
+
+| `feel` | |
+| --- | --- |
+| `resist` | heavier from `from` on: a brake, a bow |
+| `weapon` | a wall at `from` that gives way at `to`: a gun |
+| `buzz` | it shakes under the finger from `from` on, `hertz` times a second: a drill |
+| `none` | like any trigger; the same as leaving it out |
+
+`from`, `to` and `strength` are 0 … 1 (0.3, 0.6 and 0.8 when it does not say) and `hertz` is
+1 … 200 (30). The trigger is whichever one the player has behind that action, so a changed
+control takes its feel along, and an action on no trigger is felt by nobody. An action feels
+only while it counts: the brake above is stiff in the car, not on foot, and no trigger pushes
+back while a menu has the input. Of two actions on one trigger, the one whose context has the
+higher priority is felt.
+
+A DualSense has a motor that holds the trigger back, over USB and Bluetooth. A controller with
+a small motor in each trigger gets the nearest thing, a tick or a shake; any other does nothing,
+and no game is told which it was. `zigame input <dir> set fire '{"feel": "weapon"}'` and
+`set_input_map` write it; `zigame.input.feel("fire", "buzz", { hertz = 12 })` changes it while
+the game runs, and `zigame.input.feel("fire")` puts back what the project says. A player turns
+it off with `pad.triggers` (docs/CONTROLS.md); `"haptics": false` turns it off for everybody.
+
+### The light
+
+Some controllers have a coloured light. `"lights"` gives each player's one, in their order,
+which is also how two people see whose is whose:
+
+```json
+"input": { "local_players": 2, "lights": ["#2b7bff", "#ff4030"] }
+```
+
+`zigame input <dir> lights 2b7bff ff4030` and `set_input_map` with `lights` write it. A game
+changes it as it goes: red for a moment as the player is hurt, green while they hold the key.
+
+| Door | How |
+| --- | --- |
+| a reaction row | `{ "on": "hit", "do": "pad_light", "value": "#ff3300, 0.3" }` is a flash of 0.3 s, `"value": "#20c060"` stays until another, and an empty value is the player's own again. Whose controller it is goes as for `rumble` |
+| a script | `zigame.input.light("#ff3300", 0.3)`, `zigame.input.light("#20c060")`, `zigame.input.light()`, and the same on `zigame.input.player(2)` |
+
+A flash is up to 60 seconds and goes back to what was there. The light is the player's own
+wish too: `pad.light` off keeps it dark, and `flash` weakens a flash like every other one
+(docs/CONTROLS.md). With several people at one machine a controller's small player lights show
+its seat. Stop gives every controller back the light it had.
+
+**Both are output, like a rumble**: no part of the world, and no script is told whether a
+controller took it. The event trace has a **`pad`** row for each light that was asked for and
+each time a player's triggers change, with a controller there or not: `zigame events . --kind
+pad` (docs/TESTING.md → "Rumble").
 
 ### Touch controls
 
@@ -2133,7 +2524,9 @@ game (docs/WEB.md → "Touch controls"). Which ones is the game's to say, in `pr
 Each button presses an **action**, so the page sends what the input map binds to it: its
 gamepad button (`south` … `dpright`, `start`) on the page's virtual pad, else its trigger
 pulled all the way, else its key. A game needs no touch code, and a rebinding is felt on a
-phone too. An action bound only to the mouse or a stick cannot be a button.
+phone too. An action bound only to the mouse or a stick cannot be a button. How large and how
+clear the controls are, and on which side the stick is, each player says for themselves
+(docs/CONTROLS.md → "The options").
 
 **Without `web.touch`** the layout comes from the input map (`project/touch_layout.zig` →
 `derive`): the stick is the left stick when a game action reads `leftx`/`lefty` (else the
@@ -2142,7 +2535,8 @@ the left stick the menus' `ui_` actions read); every other digital action a cont
 press is a button, in the map's order — one bound to `start`, `back`, `guide` or Escape
 goes to the top row, and the movement ones (named after a direction, or bound only to the
 d-pad or the left stick) and the `ui_` ones are the stick's. The built-in map therefore
-gives every template a stick and **Jump, Fire, Interact**, with **Pause** at the top.
+gives a stick and **Jump, Fire, Interact**, with **Pause** at the top, and a game that names
+its `controls` ("Which controls a player has") a button for those alone.
 
 The reader is lenient like the input map's: a part it cannot use (a stick it does not
 know, an action the map does not have, a seventh button) is skipped and that part's
@@ -2160,8 +2554,9 @@ lives).
 ```json
 {
   "zigame_save": 1,
-  "engine": "1.0.0",
+  "engine": "1.1.0",
   "project": "My Game",
+  "version": "1.2.0",
   "scene": "scenes/main.json",
   "playtime": 91.4,
   "variables": { "vars": [ { "name": "coins", "number": 7, "…": "…" } ] },
@@ -2199,7 +2594,9 @@ lives).
   `load_game` switches back to that scene (preserving `.playing` state) and restores
   simulation `elapsed` time and physics state. Every entity in the document is matched
   first by live id (if unclaimed and its `Persist.key` is the row's, so no key matches only
-  no key: an entity that took a destroyed one's id is not that entity), falling back to a
+  no key: an entity that took a destroyed one's id is not that entity; this is
+  `strict_save_keys`, which a game from 1.0.0 keeps off until you turn it on, "Behaviour"),
+  falling back to a
   unique `Persist.key` match (never overwriting unrelated non-`Persist` entities), or
   created at its id, or at an id no entity has had when that one is taken; every row's
   entity comes back an active `Persist` carrying the row's `key`, whatever the row's
@@ -2207,20 +2604,27 @@ lives).
   save), so the next load matches the entity the same way; parent-child hierarchy links
   are restored in a second pass after all entities exist; a
   `Persist` entity the save does **not** mention is destroyed, because it did not exist when
-  the player saved. An entity marked `Persist.active = false` is out of both halves — the
-  file and the sweep. Optional `"script_states"`, `"procgen"` (edit logs), and `"crowds"`
+  the player saved. A game variable it does not mention has the value the scene starts with,
+  because the game gained it since (`keep_new_variables`, off for a game from 1.0.0). An entity marked
+  `Persist.active = false` is out of both halves — the file and the sweep.
+  Optional `"script_states"`, `"procgen"` (edit logs), and `"crowds"`
   sections persist JSON-serializable Lua `self.state`, live voxel edits, and crowd rows when
   present (omitted when empty for byte-exact compatibility). Crowd rows come back under the
   id the load gave each crowd entity, and a `"crowds"` blob that fails any check restores no
   crowd at all (`Crowds.restoreMapped`). Calling `zigame.save.read(slot)`
   from Lua defers the load until right after the script update step so scripts never mutate
   their own live state mid-callback.
-- **Versioned, with a migration hook.** `zigame_save` is the document version;
-  `save.migrate` brings an older document forward before anything is applied and
-  a newer one is refused by name. Adding a field is not a migration (unknown
-  keys are ignored and a missing one takes its default); a field whose meaning
-  changed is. A component this build does not have is skipped with one warning,
-  so an older engine still loads a newer game's save.
+- **It opens in every later version.** `zigame_save` is the file's number: an
+  older one is brought forward in memory before anything is applied, and a newer
+  one is refused in words and never saved over ("Every file's number"). A component or a field that
+  was renamed is read by its old name ("When a name changes"). A component this
+  build does not have is skipped with one warning, so an older engine still loads
+  a newer game's save.
+- **The game's own data is the game's to bring forward.** `version` is the
+  game's own `version` in `project.json` when it was saved (left out when it has
+  none), and `zigame.save.on_load(fn)` tells a script what the save said once it
+  is loaded: its `coins` that are `gold` now, an item that became two
+  (docs/SCRIPTING.md → "Saving the game").
 - **A stranger's save is refused, never crashed on.** A file nested deeper than
   64 arrays and objects is not a save (`util/json_depth.zig`; a script's state
   stops at 32 tables): std's JSON writer, which writes `script_states` back
@@ -2252,6 +2656,51 @@ keyboard and gamepad — docs/UI.md → "Saved games: the slot picker". It reads
 two game templates ship one (Continue and a list of three on the title, Save on the
 pause menu); the top-down game persists its pickups (the `coins` variable comes with
 every save), the platformer its player.
+
+## Sample saves
+
+Once people play a game, their saves have to open in every later version of it. Loading goes on
+past what it has no place for, because half a saved game is worth more to a player than none, and
+says so only in the log. So keep a few of the players' saves in the project, and let zigame say
+what each one loses before a player finds out:
+
+```bash
+zigame saves <dir>                         # the saved games of the project
+zigame saves <dir> keep slot1 --name v1    # copy one to tests/saves/v1.json; `progress` keeps the player's progress
+zigame saves <dir> check                   # load every sample as a player's game does; exit 1 when one loses something
+```
+
+A **check** starts the game at its start scene, loads the sample as Continue would, and compares
+what the game would save then with what the sample said. It names each value that is gone or
+different and, where the loader knows, why. Then the scripts bring the save forward
+(`zigame.save.on_load`) and the game plays ten frames; a script that fails there is named too.
+
+```
+tests/saves/v1.json: a saved game of scenes/main.json, 12 entities, by zigame 1.1.0 (the game's 1.2.0)
+  lost: Hero: Health: Health has no field "armor", so none of it is read
+  lost: Enemy and 2 more: Weather: the game has no such component
+  lost: Guard: a load takes the scene's own away and makes a new one, without Spear, which is under it in the scene: its key was "guard" and is "guard-1" now
+  taken away, as the player used it up or the game has gained it since: Coin, Lantern
+```
+
+A save finds an entity of the scene by its `Persist` key, or by its id when it has none. So a key
+you rename, or an entity with no key that you make again, is one that old saves no longer find: the
+scene's own is destroyed, a new one is made from the save, and what the scene has under it stays
+behind. Give it its old key or id back. An entity you take the `Persist` from stays in the scene, and
+a load makes a second one beside it from the save.
+
+The check can't be certain where neither has a key and nothing is under it, because a thing the
+player picked up and dropped again looks the same. Then it says so in the last line, `Key (the save
+makes one of its own)`, and counts no loss.
+
+- **`zigame upgrade` does the same** with the new version, before you take it, and the report says
+  what each sample loses there. What the old version lost of it too is only a note.
+- **Nothing of yours is touched.** What the game saves during a check goes to a folder of its own,
+  deleted after it, and its progress nowhere.
+- The tools are `keep_save`, which asks the person, and `check_saves`. A call checks 64 samples at
+  most.
+- A sample is a player's file. Take out what is personal before you commit one: a name they typed,
+  a chat, anything a script kept in `self.state`. A packaged game never carries `tests/saves/`.
 
 ## Per-user files (outside any project)
 
@@ -2468,7 +2917,7 @@ budget <credits>`); no tool can.
 The engine watches the project while a `Session` is open (the editor, `zigame mcp`,
 `zigame run`): `src/project/watcher.zig` is a portable **polling** watcher — a thread
 rescans `scenes/`, `prefabs/`, `assets/`, `scripts/`, `src/`, `packages/`, `tools/`, `art/` and
-`ui/`, and the project's own `project.json` and `strings.json` at the root
+`ui/`, and the project's own `project.json`, `strings.json` and `subtitles.json` at the root
 (`watcher.project_root_files`), every 50 ms (or ten times what a
 scan costs, whichever is longer, so a big project's walk stays under a tenth of a core)
 comparing each file's mtime and size, and the owner thread drains its changes in
@@ -2558,6 +3007,9 @@ follows. The rules, each covered by a test in `watcher_tests.zig` / `ops_tests.z
   (docs/UI.md → "The strings table"); a file that is not a flat object is one
   `strings.json:<line>: error: …` line and the old lines stay; a deleted one empties the table.
   `set_string`'s own write is announced like the manifest's.
+- **`subtitles.json`** gives the sounds their new words from the next time each is played
+  (docs/AUDIO.md → "Subtitles"); a file that does not load is one line of warning and the old words
+  stay, a deleted one leaves the sounds without.
 - **A screen** (`ui/<name>.json`): every shown screen loaded from it rebuilds and stays up, a
   screen that is not up reads it when next shown (docs/UI.md → "A screen file edited while it
   is up").
@@ -2657,7 +3109,7 @@ fn wobble(ctx: *zigame.Context) void {
 | --- | --- |
 | `describe(T, .{ .name, .category, .description }, &fields)` | a component: the storage conventions and the comptime checks of the engine's own `component_meta.describe` ("Adding a component") — `f32`/`f64`, 8–64-bit ints, `bool`, `zigame.Vec` for vectors and colours, `[N]u8` + a `u8` length for strings, `enum(u8)` with tags `0..n-1`, `zigame.Entity`. A descriptor naming a field that does not exist, or of the wrong type, is a compile error. Row tables are not in ABI 1 |
 | `system("name", fn)` | a system: `fn (ctx: *zigame.Context) void` or `!void`, run in the order `systems` lists them |
-| `ctx.query(T)` / `ctx.get(entity, T)` | the entities carrying one of this library's components (or `zigame.Transform`), and one entity's component to read and write in place |
+| `ctx.query(T)` / `ctx.get(entity, T)` | the entities carrying one of this library's components (or `zigame.Transform`), and one entity's component to read and write in place, during this call: ask again next frame, since a write through a pointer that was kept is not heard and the picture stays as it was |
 | `ctx.has(entity, "Name")` | whether it carries any component, built-in or native |
 | `ctx.dt()`, `ctx.frame()`, `ctx.time()` | the fixed step (1/60 s), frames and seconds since Play |
 | `ctx.emit("name", entity, number)` | a named event on the behaviour bus, as a script's `zigame.emit` (reaction rows answer it next frame) |
@@ -3047,7 +3499,7 @@ what worked keeps working:
 its type, range, words and default, written from that release's own code and never changed
 afterwards. `zig build test` compares this engine with every release of its major version and
 fails on a line that is gone or narrower, naming it (`src/surface/compare.zig` has the rules).
-To change such a thing, add the new name beside the old one and keep the old one working.
+A thing gets a better name by saying the old one beside it ("When a name changes").
 A pre-release (`1.1.0-rc.1`) promises nothing, so it has no file and no museum games: `surface
 -- release` refuses it, and the release it leads to freezes what that release ships.
 
@@ -3057,9 +3509,11 @@ tools/zig build surface -- print      # this engine's whole surface
 tools/zig build surface -- release    # write src/surface/<version>.txt, in the release's commit
 ```
 
+The surface is names. What a file means is its format's number ("Every file's number"), and what
+zigame does with a finished game is a behaviour the project keeps ("Behaviour").
+
 Not covered: titles, descriptions and the editor's look, the Zig API a native game imports
-(its ABI number is), a flag `zigame --help` does not show, and how a game feels or looks when
-a fix changes it.
+(its ABI number is), and a flag `zigame --help` does not show.
 
 ## Validation (`zigame check`)
 
@@ -3086,6 +3540,11 @@ a fix changes it.
   nothing bound to it and for an axis action with no stick or trigger, which a
   gamepad could never drive;
 - a `save_game` / `load_game` reaction row whose slot is not a slot name;
+- what an older zigame wrote and this one still reads: a file of an older format, and every old
+  name of a component, a field, a word, a key, a tool, a command or a script function, each with
+  its line and today's name; `zigame upgrade` rewrites them ("When a name changes");
+- the `behaviour` block: a name this zigame has no change for, or a version that is none
+  ("Behaviour");
 - **prefabs**: every scene loads with its instances expanded, so an instance naming a prefab
   that does not exist, a prefab that contains itself, or an override of an unknown component
   or field is an error AT THE INSTANCE'S LINE (`scenes/level.json:5: error: entity 4: prefab

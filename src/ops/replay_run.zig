@@ -10,6 +10,10 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
+const player_ops = @import("player_ops.zig");
+const save_ops = @import("save_ops.zig");
+const files_mod = @import("../project/upgrade_files.zig");
+const newer_file = @import("../project/newer_file.zig");
 const harness = @import("../harness/harness.zig");
 
 const log = @import("../util/log.zig").scoped(.ops);
@@ -21,26 +25,35 @@ fn fail(comptime what: []const u8, detail: []const u8, mapped: api.Error) api.Er
     return mapped;
 }
 
-/// Read a recording. A replay path resolves against the PROJECT, exactly like
-/// a scene path: `bug.replay` is `<project>/bug.replay` wherever it was run
-/// from. Outside it only for the command line. Free it with `deinit`.
-pub fn read(comptime what: []const u8, self: *Session, named: []const u8, allow_outside_project: bool) api.Error!Replay {
+/// Where a recording is. A replay path resolves against the PROJECT, exactly
+/// like a scene path: `bug.replay` is `<project>/bug.replay` wherever it was
+/// run from. Outside it only for the command line. This session's allocator's.
+pub fn pathOf(comptime what: []const u8, self: *Session, named: []const u8, allow_outside_project: bool) api.Error![]u8 {
     if (named.len == 0) return fail(what, "no file named", error.InvalidField);
-    const path = if (allow_outside_project and std.fs.path.isAbsolute(named))
-        try self.allocator.dupe(u8, named)
-    else
-        try self.resolveInside(named);
-    defer self.allocator.free(path);
+    if (allow_outside_project and std.fs.path.isAbsolute(named)) return self.allocator.dupe(u8, named);
+    return self.resolveInside(named);
+}
 
-    const text = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(harness.replay.max_bytes)) catch |err| switch (err) {
+/// The text of the recording at `path`, which the request called `named`. This
+/// session's allocator's.
+pub fn readText(comptime what: []const u8, self: *Session, named: []const u8, path: []const u8) api.Error![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(harness.replay.max_bytes)) catch |err| switch (err) {
         error.FileNotFound => return fail(what ++ ": no such recording", named, error.NotFound),
         error.OutOfMemory => return error.OutOfMemory,
         else => return fail(what ++ ": read", @errorName(err), error.IoFailed),
     };
-    defer self.allocator.free(text);
+}
 
+/// Read a recording, whichever version made it. Free it with `deinit`.
+pub fn read(comptime what: []const u8, self: *Session, named: []const u8, allow_outside_project: bool) api.Error!Replay {
+    const path = try pathOf(what, self, named, allow_outside_project);
+    defer self.allocator.free(path);
+    const text = try readText(what, self, named, path);
+    defer self.allocator.free(text);
     return harness.replay.parse(self.allocator, text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
+        // A newer zigame wrote it, in a way this one does not read.
+        error.UnsupportedVersion => return newer_file.refused(self.allocator, what, .replay, named, text),
         else => return fail(what ++ ": not a replay this engine reads", @errorName(err), error.InvalidJson),
     };
 }
@@ -69,6 +82,20 @@ pub fn open(comptime what: []const u8, self: *Session) api.Error!*Session {
     return runner;
 }
 
+/// Give `runner` the project's saved games in a folder of their own: the game
+/// finds them, and what it saves is nobody's save. Before each run, so that
+/// each finds the same. `arena` holds the folder's name until `dropSaves`.
+pub fn lendSaves(runner: *Session, arena: std.mem.Allocator) error{OutOfMemory}!void {
+    runner.save_folder = try save_ops.scratchCopy(runner, arena);
+}
+
+/// Take away what `lendSaves` gave, with what the game saved there.
+pub fn dropSaves(runner: *Session) void {
+    const folder = runner.save_folder orelse return;
+    runner.save_folder = null;
+    files_mod.removeTree(runner.io, folder);
+}
+
 /// Play from where the recording began: its scene, its window, its screens
 /// and its players.
 pub fn begin(comptime what: []const u8, runner: *Session, recording: *const Replay) api.Error!void {
@@ -82,7 +109,7 @@ pub fn begin(comptime what: []const u8, runner: *Session, recording: *const Repl
     runner.ui_width = recording.header.viewport[0];
     runner.ui_height = recording.header.viewport[1];
     for (recording.header.screens) |name| if (name.len != 0) try runner.showScreenNamed(name, false);
-    if (recording.header.local_players != 0) runner.controllers.setPlayers(recording.header.local_players);
+    player_ops.playAsRecorded(runner, &recording.header);
 }
 
 /// Hand `runner` what the recording has for `frame`: call it before the

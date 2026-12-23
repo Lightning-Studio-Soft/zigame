@@ -129,6 +129,7 @@ test "frame view reading: a picture that is drawn live keeps its own detail leve
     try scene.session.ops().setComponent(.{ .entity = entity, .component = "Transform", .fields_json = "{\"position\":[0,0,-14]}" });
     for (0..3) |_| try renderer.render(&scene.session.world, camera, &target, 0);
     const choices = &renderer.detail.choices;
+    renderer.forgetKept();
     var kept = try choices.states.clone(allocator);
     defer kept.deinit(allocator);
     try expect(kept.count() > 0);
@@ -140,6 +141,8 @@ test "frame view reading: a picture that is drawn live keeps its own detail leve
         var seen: views.Seen = .{};
         var picture = try shoot(&scene, view, &seen);
         picture.deinit(allocator);
+        // A kept draw's level is in its own row until it is asked back.
+        renderer.forgetKept();
         try expect(renderer.detail.on);
         try expectEqual(loads, renderer.assets.loads);
         try expectEqual(frame, choices.frame);

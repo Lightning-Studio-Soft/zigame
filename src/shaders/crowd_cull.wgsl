@@ -111,7 +111,7 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
         local_section = SECTION_CARD_LOCAL;
     }
     if (crowd.lists.w == 0u || sphere_in_planes(0u, center, radius, false)) {
-        // Behind this frame's occluders (`crowd_occlusion.wgsl`): not drawn,
+        // Behind this frame's occluders (`depth_hidden.wgsl`): not drawn,
         // only counted. Its shadow may still show, so the lists below stay.
         if (crowd.lists.w != 0u && occluded(center, radius)) {
             atomicAdd(&args[OCCLUDED_SLOT * ARGS_WORDS + 1u], 1u);

@@ -59,6 +59,14 @@ test "reading and writing through the world" {
     try expect(variables.setNumber(&world, "coins", 0) != null);
     try expectEqual(@as(?f64, 0), variables.getNumber(&world, "coins"));
 
+    // A line too long for its variable, cut before a letter that would be
+    // half: set to it again, it is what it was.
+    const long = "Мост у мельницы рухнул, и никто не перейдёт реку этой ночью.";
+    try expect(long.len > variables.max_text_len);
+    try expect(variables.setText(&world, "coins", long).?.different);
+    try expect(!variables.setText(&world, "coins", long).?.different);
+    try expect(variables.setText(&world, "coins", long[0..40]).?.different);
+
     // A name nothing declared is a typo, not a new variable: the write is
     // refused and the table is unchanged.
     try expect(variables.addNumber(&world, "coinz", 1) == null);
@@ -194,4 +202,57 @@ test "the component's metadata is a row table with a description on every column
     try expectEqual(@sizeOf(variables.Variable), table.stride);
     try expect(variables.meta.description.len > 0);
     for (table.fields) |field| try expect(field.tooltip.len > 0);
+}
+
+// ─── The host's own names ──────────────────────────────────────────────────
+
+/// Answers `{action:jump}` with `<jump>`, as the session does with a button.
+fn answerAction(_: *anyopaque, name: []const u8, buffer: []u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, name, "action:")) return null;
+    return std.fmt.bufPrint(buffer, "<{s}>", .{name["action:".len..]}) catch null;
+}
+
+test "a host's own names are put into a line whole or not at all, and the rest of it waits for the variables" {
+    var nobody: u8 = 0;
+    const rows = [_]struct { line: []const u8, shown: []const u8 }{
+        .{ .line = "Press {action:jump}, {coins} left", .shown = "Press <jump>, {coins} left" },
+        .{ .line = "{action:a}{action:b}", .shown = "<a><b>" },
+        .{ .line = "{{action:jump}", .shown = "{{action:jump}" },
+        .{ .line = "{action:jump", .shown = "{action:jump" },
+        .{ .line = "no names at all", .shown = "no names at all" },
+        .{ .line = "", .shown = "" },
+    };
+    for (rows) |row| {
+        var out: [64]u8 = undefined;
+        try expectEqualStrings(row.shown, variables.substitute(row.line, &nobody, answerAction, &out));
+    }
+    // Half a picture is no picture: the line ends before one that does not fit.
+    for (0..20) |room| {
+        var out: [20]u8 = undefined;
+        const shown = variables.substitute("Press {action:jump}", &nobody, answerAction, out[0..room]);
+        try expect(std.mem.indexOfScalar(u8, shown, '<') == null or std.mem.endsWith(u8, shown, "<jump>"));
+        try expect(std.mem.startsWith(u8, "Press <jump>", shown));
+    }
+}
+
+test "a label shows the host's names beside the variables, and writes nothing while neither moved" {
+    var world = World.init(std.testing.allocator);
+    defer world.deinit();
+    try sceneWithVariables(&world);
+    const hint = try world.createNamedEntity("Hint");
+    var label = label_mod.Label{};
+    label.setText("{action:grab}: {coins} coins");
+    try world.setComponent(hint, label_mod.Label, label);
+
+    var nobody: u8 = 0;
+    const prompts: label_mod.Prompts = .{ .ctx = &nobody, .call = answerAction };
+    label_mod.resolveWith(&world, null, prompts);
+    try expectEqualStrings("<grab>: 3 coins", world.getComponent(hint, label_mod.Label).?.getText());
+    try expectEqualStrings("{action:grab}: {coins} coins", world.getComponent(hint, label_mod.Label).?.getTemplate());
+    const settled = world.write_revision;
+    label_mod.resolveWith(&world, null, prompts);
+    try expectEqual(settled, world.write_revision);
+    // With nobody to ask it stays as it was written.
+    label_mod.resolveBindings(&world, null);
+    try expectEqualStrings("{action:grab}: 3 coins", world.getComponent(hint, label_mod.Label).?.getText());
 }

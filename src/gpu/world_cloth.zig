@@ -35,8 +35,12 @@ pub const ClothMesh = struct {
 /// Collect every simulated `Cloth` entity (`cloth.Handle`), updating its GPU
 /// vertex buffer in place when `sim.version` or `smooth_motion` presentation
 /// `alpha` changes, keeping cloth strictly synchronized with interpolated limbs
-/// at any display refresh rate.
+/// at any display refresh rate. One that is out of the picture, its shadow with
+/// it, is simulated by the tick as ever and keeps its buffer, but nothing is
+/// written into it until it is seen again (docs/CLOTH.md).
 pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(cloth_mod.Handle).len != 0);
+    defer self.work.end(.drawn_cloth, began);
     const pres_alpha: f32 = if (self.presentation) |pres| std.math.clamp(pres.alpha, 0.0, 1.0) else 1.0;
     const use_interp = self.presentation != null and pres_alpha < 0.9999;
 
@@ -49,6 +53,24 @@ pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         const vertices = sim.render_vertices;
         const indices = sim.topology.indices;
         if (vertices.len < 3 or indices.len < 3) continue;
+
+        const choice = self.materialChoice(cloth_comp.getMaterial());
+        const overrides = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(cloth_comp.getMaterial());
+        var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+        if (cloth_comp.double_sided) material.double_sided = true;
+        const identity = math.identity();
+        var bounds = culling.Box{ .min = sim.bounds.min, .max = sim.bounds.max };
+        // Drawn between the last step's two ends, it is in the box of both.
+        if (use_interp) if (culling.boxOfVertices(sim.prev_render_vertices)) |before| {
+            for (0..3) |axis| {
+                bounds.min[axis] = @min(bounds.min[axis], before.min[axis]);
+                bounds.max[axis] = @max(bounds.max[axis], before.max[axis]);
+            }
+        };
+        if (self.isUnseen(bounds, identity, cloth_comp.cast_shadows and !material.isTranslucent() and !material.params.unlit)) {
+            if (self.cloth_meshes.getPtr(entity)) |kept| kept.seen = self.frame_index;
+            continue;
+        }
 
         const upload_verts: []const mesh_mod.Vertex = if (use_interp) blk: {
             try self.cloth_interp_scratch.resize(self.allocator, vertices.len);
@@ -88,14 +110,7 @@ pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         }
         slot.value_ptr.seen = self.frame_index;
 
-        const choice = self.materialChoice(cloth_comp.getMaterial());
-        const overrides = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(cloth_comp.getMaterial());
-        var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
-        if (cloth_comp.double_sided) material.double_sided = true;
-
         const flags = InstanceData.Flags{ .receive_shadows = cloth_comp.receive_shadows };
-        const identity = math.identity();
-        const bounds = culling.Box{ .min = sim.bounds.min, .max = sim.bounds.max };
         self.draw_scene_group = self.probeGroupFor(self.world_matrices.worldOf(entity));
         if (try self.pushDraw(&slot.value_ptr.buffer, identity, identity, material, flags, cloth_comp.cast_shadows, camera_pos, null, 0, bounds) == .drawn) {
             self.noteHeaviest(entity, meshTriangles(slot.value_ptr.buffer));

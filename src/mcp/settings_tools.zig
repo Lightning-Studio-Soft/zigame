@@ -478,6 +478,21 @@ pub fn upgradeReport(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeTextResult(out, json);
 }
 
+/// `get_behaviour`: where zigame does something else than an older one did, and
+/// which way the project has it (read-only).
+pub fn getBehaviour(ctx: Context, out: *Stringify) CallError!void {
+    const json = ctx.ops.behaviour(ctx.arena, .{}) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
+/// `set_behaviour`: one of them, or all, turned on or off for the project.
+pub fn setBehaviour(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const name = try args.requiredString("name");
+    const on = try args.optionalBool("on") orelse true;
+    const json = ctx.ops.behaviour(ctx.arena, .{ .turn = name, .on = on }) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
 /// `{"on":["colliders"],"view":"none","layers":[{"name":"colliders","label":"Colliders","on":true,"draws":"…"}, …],"views":["overdraw", …]}`
 pub fn getDebugDraw(ctx: Context, out: *Stringify) CallError!void {
     const current = ctx.ops.getDebugDraw() catch |err| return writeOpsError(out, err);

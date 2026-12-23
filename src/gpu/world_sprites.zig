@@ -468,6 +468,8 @@ pub fn dropTilemapBuilds(self: *WorldRenderer) void {
 /// small key, gather once" shape `collectParticles` already uses for its
 /// own back-to-front sort.
 pub fn collectSprites(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, frustum: tilemap_chunks.Frustum, eye: Vec) !void {
+    const began = self.work.begin(world.entitiesWith(components.Sprite).len + world.entitiesWith(components.Tilemap).len != 0);
+    defer self.work.end(.sprites, began);
     self.sprite_instances.clearRetainingCapacity();
     self.sprite_draws.clearRetainingCapacity();
 

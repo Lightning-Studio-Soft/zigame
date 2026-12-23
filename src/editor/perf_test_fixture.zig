@@ -69,6 +69,10 @@ pub const Fixture = struct {
     /// The shell at `scale`, settled, the game stopped. `slow` leaves the
     /// slow script out when false (a steady scene).
     pub fn open(scale: f32, slow: bool) !*Fixture {
+        return openIn(.{ .scale = scale }, slow);
+    }
+
+    pub fn openIn(options: ui_dump.Run.Options, slow: bool) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
         var tmp = std.testing.tmpDir(.{});
@@ -102,7 +106,7 @@ pub const Fixture = struct {
             .tower = tower,
             .coins = .{ coin_a, coin_b },
         };
-        self.run = try ui_dump.Run.open(allocator, session, .shell, scale, .rest);
+        self.run = try ui_dump.Run.openWith(allocator, session, .shell, options);
         // The shell claims the window chords (F3 among them) before either
         // pane draws, so a key works wherever the pointer is.
         self.run.scene.claim_window_keys = true;
@@ -153,6 +157,20 @@ pub const Fixture = struct {
             _ = self.session.advance(Session.fixed_dt);
         }
         try self.settle(drawn);
+    }
+
+    /// `frames` of the editor's window, each as its loop makes it (`game.zig`):
+    /// the layout pass, the steps the game is owed, their picture, and the pass
+    /// that is seen.
+    pub fn window(self: *Fixture, frames: usize) !void {
+        const scene = &self.run.scene;
+        defer scene.pass = .only;
+        for (0..frames) |_| for ([_]@TypeOf(scene.pass){ .settle, .visible }) |pass| {
+            scene.pass = pass;
+            try self.harness().open();
+            scene.draw();
+            try self.harness().close();
+        };
     }
 
     /// Press on a tagged widget one frame, release it the next, settle two.
@@ -225,6 +243,30 @@ fn scripted(session: *Session, name: []const u8, script: []const u8) !api.Entity
     return session.ops().spawn(.{ .name = name, .components_json = json });
 }
 
+/// Names no row has the room for: paths of sixty characters, the second one's
+/// twice as wide as most, and an entity's.
+pub const long_path = "scripts/characters/enemies/northern_gate/skeleton_archer.lua";
+pub const wide_path = "scripts/WWWWWWWWWW/WWWWWWWWWWW/WWWWWWWWWWWWWWWW/WWWWWWWW.lua";
+pub const long_entity = "The lamp over the northern gate that the guard lights at night";
+
+comptime {
+    std.debug.assert(long_path.len == 60 and wide_path.len == 60);
+}
+
+/// A row that begins with `path` tells which file it is, however little room it
+/// has: the file's name is there, and what is cut is said to be.
+pub fn expectSaysWhichFile(dump: *const ui_dump.Dump, tag: []const u8, path: []const u8, after: []const u8) !void {
+    const row = tagged(dump, tag) orelse return notThere(tag);
+    const whole = std.mem.startsWith(u8, row.text, path);
+    const shown = if (std.mem.endsWith(u8, row.text, after)) row.text[0 .. row.text.len - after.len] else "";
+    const cut = std.mem.startsWith(u8, shown, "…/") and std.mem.endsWith(u8, path, shown["…".len..]) and
+        std.mem.endsWith(u8, shown, path[std.mem.lastIndexOfScalar(u8, path, '/').?..]);
+    // What it says has the room it needs, or it was cut once more.
+    if ((whole or cut) and !row.may_cut or row.min_size.?.w <= row.margin.?.w + 0.5) if (whole or cut) return;
+    std.debug.print("{s} says \"{s}\", {d:.1} px wide in {d:.1}\n", .{ tag, row.text, row.min_size.?.w, row.margin.?.w });
+    return error.WhichFile;
+}
+
 /// The first widget of `dump` carrying `tag`, or null.
 pub fn tagged(dump: *const ui_dump.Dump, tag: []const u8) ?Widget {
     return dump.frame.widgets[indexOf(dump, tag) orelse return null];
@@ -238,15 +280,16 @@ fn indexOf(dump: *const ui_dump.Dump, tag: []const u8) ?usize {
 /// What a page of the performance panel is measured by.
 pub const PageLook = struct {
     /// Tags of what begins at the page's left edge. A button's is its word's.
-    at_edge: []const []const u8,
+    at_edge: []const []const u8 = &.{},
     /// Tags of the paragraphs that stand clear of whatever is above them.
-    paragraphs: []const []const u8,
+    paragraphs: []const []const u8 = &.{},
     /// Everything there is to read goes into the panel.
     all_shown: bool = true,
 };
 
 /// **What every page of the performance panel is held to**, in one captured
-/// frame at `scale`: the lint finds nothing; the title, the names of the pages
+/// frame at `scale`: the lint finds nothing; every number and every button has
+/// the room it needs; the title, the names of the pages
 /// and the words begin at one edge; a paragraph is further from the one above
 /// than its own lines are from one another; no line is cut by the panel's lower
 /// edge; and the panel ends under what it says, no taller than its first page.
@@ -279,13 +322,25 @@ pub fn expectPageLook(dump: *const ui_dump.Dump, scale: f32, look: PageLook) !vo
         fails = true;
     }
 
+    // The lint passes over what cannot be seen, and so over a number that was
+    // left no room at all.
+    for (widgets, 0..) |*widget, index| {
+        if (widget.may_cut or widget.expand.isHorizontal() or !isUnder(widgets, index, panel)) continue;
+        const wanted = (widget.min_size orelse continue).w;
+        const given = (widget.margin orelse continue).w;
+        if (wanted - given <= 0.5) continue;
+        std.debug.print("@{d}: {s} \"{s}\" has {d:.2} px and needs {d:.2}\n", .{ scale, widget.label(), widget.text, given, wanted });
+        fails = true;
+    }
+
     const seen = scrolled(dump) orelse return error.NoScroll;
     const bottom = widgets[seen].border.bottom();
     var last: f32 = 0;
-    // The lowest of the lines that are seen.
+    // The lowest of the lines that are seen. The graph is one that has no words.
     var lowest: f32 = 0;
     for (widgets, 0..) |*widget, index| {
-        if (widget.text.len == 0 or !isUnder(widgets, index, seen)) continue;
+        const says = widget.text.len != 0 or std.mem.eql(u8, widget.tag, perf_overlay.graph_tag);
+        if (!says or !isUnder(widgets, index, seen)) continue;
         last = @max(last, widget.border.bottom());
         if (widget.border.bottom() <= bottom + 0.5) lowest = @max(lowest, widget.border.bottom());
         if (widget.border.y >= bottom - 0.5 or widget.border.bottom() <= bottom + 0.5) continue;

@@ -81,6 +81,12 @@ pub const Frame = struct {
         return if (self.gpu == untimed) null else msOf(self.gpu);
     }
 
+    /// Whether a picture was made in it: a long run draws one frame in so
+    /// many, and the others are steps alone.
+    pub fn drawn(self: *const Frame) bool {
+        return self.gpu != untimed or self.systems[@backingInt(perf.System.render)] != 0;
+    }
+
     /// The slower of the two, which is what the person waited for.
     pub fn ms(self: *const Frame) f64 {
         return msOf(self.slower());
@@ -93,22 +99,55 @@ pub const Frame = struct {
     pub fn systemMs(self: *const Frame, system: perf.System) f64 {
         return msOf(self.systems[@backingInt(system)]);
     }
+
+    /// A hitch of this frame, by what is kept of it.
+    fn alone(self: *const Frame, place: u64) Hitch {
+        var hitch = Hitch{ .place = place, .number = self.number, .on_gpu = self.gpu != untimed and self.gpu > self.cpu };
+        for (std.enums.values(perf.System)) |system| if (self.systemMs(system) > hitch.system_ms) {
+            hitch.system = system;
+            hitch.system_ms = self.systemMs(system);
+        };
+        return hitch;
+    }
 };
 
-/// A name kept by value: the end of a path says which file it is.
+/// A name kept by value. What of a long one is left out is a `…`.
 pub const Name = struct {
-    pub const most = 60;
+    pub const most = 128;
+    const cut = "…";
 
     bytes: [most]u8 = @splat(0),
     len: u8 = 0,
 
+    /// An entity's or a system's: it is told by how it begins.
     pub fn of(text: []const u8) Name {
+        if (text.len <= most) return joined("", text, "");
+        return joined("", wholeLetters(text[0 .. most - cut.len]), cut);
+    }
+
+    /// A file's: it is told by how its path ends. The folders that have the
+    /// room, or as much of its own name.
+    pub fn ofFile(path: []const u8) Name {
+        if (path.len <= most) return joined("", path, "");
+        const room = path[path.len - (most - cut.len) ..];
+        if (std.mem.indexOfScalar(u8, room, '/')) |folder| return joined(cut, room[folder..], "");
+        var kept = room;
+        while (kept.len != 0 and isInsideLetter(kept[0])) kept = kept[1..];
+        return joined(cut, kept, "");
+    }
+
+    /// One of the event log's, which keeps less of it and does not say so.
+    fn ofRecord(record: *const events.Record) Name {
+        const text = record.entityName();
+        return if (text.len < events.max_name_len) joined("", text, "") else joined("", wholeLetters(text), cut);
+    }
+
+    fn joined(before: []const u8, text: []const u8, after: []const u8) Name {
         var name: Name = .{};
-        var kept = if (text.len <= most) text else text[text.len - most ..];
-        // Not from the middle of a letter.
-        while (kept.len > 0 and kept.len < text.len and kept[0] & 0xC0 == 0x80) kept = kept[1..];
-        @memcpy(name.bytes[0..kept.len], kept);
-        name.len = @intCast(kept.len);
+        for ([_][]const u8{ before, text, after }) |part| {
+            @memcpy(name.bytes[name.len..][0..part.len], part);
+            name.len += @intCast(part.len);
+        }
         return name;
     }
 
@@ -116,6 +155,22 @@ pub const Name = struct {
         return self.bytes[0..self.len];
     }
 };
+
+fn isInsideLetter(byte: u8) bool {
+    return byte & 0xC0 == 0x80;
+}
+
+/// `text` without the letter that its end cuts through.
+fn wholeLetters(text: []const u8) []const u8 {
+    var last = text.len;
+    while (last != 0) {
+        last -= 1;
+        if (!isInsideLetter(text[last])) break;
+    }
+    if (last == text.len) return text;
+    const length = std.unicode.utf8ByteSequenceLength(text[last]) catch return text;
+    return if (last + length > text.len) text[0..last] else text;
+}
 
 /// Something that can hold a frame up, the likeliest first.
 pub const Kind = enum {
@@ -159,11 +214,21 @@ pub const Hitch = struct {
     usual_picture_ms: ?f64 = null,
     pass: gpu_timings.Name = .{},
     pass_grew_ms: f64 = 0,
-    /// What a frame took before it.
+    /// What a frame like its slowest one took before it, and what each kind
+    /// did (`Usuals`).
     usual_ms: f64 = 0,
-    /// Slow frames in it, and the last one's place.
+    before: Usuals = .{},
+    /// Slow frames in it, and the places of the first and the last.
     frames: u32 = 0,
+    first_place: u64 = 0,
     last_place: u64 = 0,
+    /// The slowest of its frames in which something was made or read that is
+    /// made once: played again, such a frame is quick for that reason.
+    made_place: ?u64 = null,
+    made_ms: f64 = 0,
+    /// What its slowest frame took when it was played again and was quick
+    /// (`History.settle`).
+    again_ms: ?f64 = null,
     /// The system that took the most of the slowest frame, and how much.
     system: perf.System = .render,
     system_ms: f64 = 0,
@@ -198,6 +263,15 @@ pub const Hitch = struct {
         return self.happened_len != 0 and self.happened[0].kind == .play;
     }
 
+    /// `other`'s slowest frame is this one's too: all that is said of that one.
+    fn takeSlowest(self: *Hitch, other: *const Hitch) void {
+        var taken = other.*;
+        inline for (.{ "before", "frames", "first_place", "last_place", "made_place", "made_ms", "happened", "happened_len" }) |field| {
+            @field(taken, field) = @field(self, field);
+        }
+        self.* = taken;
+    }
+
     /// The same kind twice is one, with both counts and the first one's name.
     fn add(self: *Hitch, seen: Happened) void {
         for (self.happened[0..self.happened_len]) |*held| if (held.kind == seen.kind) {
@@ -210,6 +284,49 @@ pub const Hitch = struct {
         self.happened_len = @min(self.happened_len + 1, max_happened);
         std.mem.copyBackwards(Happened, self.happened[place + 1 .. self.happened_len], self.happened[place .. self.happened_len - 1]);
         self.happened[place] = seen;
+    }
+};
+
+/// What a frame takes of late, and what the game takes of it, without the
+/// time other programs had: one slow frame moves them little.
+const Usual = struct {
+    ns: f64 = 0,
+    own_ns: f64 = 0,
+
+    fn follow(self: *Usual, cost_ns: u64, own_ns: u64, budget_ms: f64) void {
+        self.ns = followed(self.ns, cost_ns, budget_ms);
+        self.own_ns = followed(self.own_ns, own_ns, budget_ms);
+    }
+
+    /// The usual, moved towards this frame by a twentieth at most: a frame ten
+    /// times as long moves it as much as one a little longer.
+    fn followed(usual_ns: f64, cost_ns: u64, budget_ms: f64) f64 {
+        const cost: f64 = @floatFromInt(cost_ns);
+        if (usual_ns == 0) return @min(cost, budget_ms * std.time.ns_per_ms);
+        const most = @max(usual_ns / 20, 10_000);
+        return usual_ns + std.math.clamp(cost - usual_ns, -most, most);
+    }
+};
+
+/// A frame with a picture is held against those with one, and a step alone
+/// against steps (`Frame.drawn`).
+const Usuals = struct {
+    drawn: Usual = .{},
+    alone: Usual = .{},
+
+    fn of(self: *Usuals, drawn: bool) *Usual {
+        return if (drawn) &self.drawn else &self.alone;
+    }
+
+    /// What is expected of the next one. Until there was one of its kind that
+    /// is what the other kind takes.
+    fn expected(self: *const Usuals, drawn: bool) Usual {
+        const own = if (drawn) self.drawn else self.alone;
+        return if (own.ns != 0) own else if (drawn) self.alone else self.drawn;
+    }
+
+    fn expectedMs(self: *const Usuals, drawn: bool) f64 {
+        return self.expected(drawn).ns / std.time.ns_per_ms;
     }
 };
 
@@ -256,10 +373,7 @@ pub const History = struct {
     /// Frames and hitches there ever were.
     total: u64 = 0,
     hitch_total: u64 = 0,
-    /// What a frame takes of late, and what the game takes of it, without the
-    /// time other programs had: one slow frame moves them little.
-    usual_ns: f64 = 0,
-    usual_own_ns: f64 = 0,
+    usual: Usuals = .{},
     began_ns: i96 = 0,
     made: Made = .{},
     lua_bytes: u64 = 0,
@@ -332,15 +446,17 @@ pub const History = struct {
         // program had it, or it was saving power.
         const same_picture = on_gpu and if (seen.picture.expected_ns) |expected| steady.standsOut(@floatFromInt(gpu_ns), expected) else false;
         const own_ns = @max(cpu_ns - others_ns, if (same_picture) 0 else gpu_ns);
+        const usual = self.usual.expected(frame.drawn());
+        // A run's first picture after steps alone has none to be held against.
+        const alike = !self.by_hand or usual.ns == 0 or self.usual.of(frame.drawn()).ns != 0;
         var hitch: ?*Hitch = null;
-        if (standsOut(cost_ns, self.usual_ns, seen.budget_ms)) {
-            const held_up = (others_ns != 0 or same_picture) and !standsOut(own_ns, self.usual_own_ns, seen.budget_ms);
+        if (alike and standsOut(cost_ns, usual.ns, seen.budget_ms)) {
+            const held_up = (others_ns != 0 or same_picture) and !standsOut(own_ns, usual.own_ns, seen.budget_ms);
             // The graph marks what the game did.
             if (!held_up) column.hitch = true;
             hitch = self.noteHitch(&.{ .place = place, .cost_ns = cost_ns, .on_gpu = on_gpu and (held_up or !same_picture), .others_ns = others_ns, .held_up = held_up }, seen);
         }
-        self.usual_ns = followed(self.usual_ns, cost_ns, seen.budget_ms);
-        self.usual_own_ns = followed(self.usual_own_ns, own_ns, seen.budget_ms);
+        self.usual.of(frame.drawn()).follow(cost_ns, own_ns, seen.budget_ms);
         self.passOver(seen.made, seen.lua_bytes, seen.log);
         self.total += 1;
         return hitch;
@@ -359,28 +475,23 @@ pub const History = struct {
         return cost > budget_ms * std.time.ns_per_ms and steady.standsOut(cost, usual_ns);
     }
 
-    /// The usual, moved towards this frame by a twentieth at most: a frame ten
-    /// times as long moves it as much as one a little longer.
-    fn followed(usual_ns: f64, cost_ns: u64, budget_ms: f64) f64 {
-        const cost: f64 = @floatFromInt(cost_ns);
-        if (usual_ns == 0) return @min(cost, budget_ms * std.time.ns_per_ms);
-        const most = @max(usual_ns / 20, 10_000);
-        return usual_ns + std.math.clamp(cost - usual_ns, -most, most);
-    }
-
     /// A frame that stood out.
     const Slow = struct { place: u64, cost_ns: u64, on_gpu: bool, others_ns: u64, held_up: bool };
 
     fn noteHitch(self: *History, slow: *const Slow, seen: *const Note) ?*Hitch {
         const sample = seen.sample;
         const starts = if (seen.log) |log| playBegan(log, self.events_seen) else false;
-        const hitch = (if (starts) null else self.goingOn(slow)) orelse self.begin(slow.held_up);
+        const hitch = (if (starts) null else self.goingOn(slow)) orelse self.begin(slow);
         hitch.frames += 1;
         hitch.last_place = slow.place;
-        self.addWhatHappened(hitch, seen);
         const ms = perf.nsToMs(slow.cost_ns);
+        if (self.addWhatHappened(hitch, seen) and ms > hitch.made_ms) {
+            hitch.made_place = slow.place;
+            hitch.made_ms = ms;
+        }
         if (ms <= hitch.ms) return null;
         hitch.ms = ms;
+        hitch.usual_ms = hitch.before.expectedMs(self.frames[@intCast(slow.place % kept_frames)].drawn());
         hitch.on_gpu = slow.on_gpu;
         hitch.usual_picture_ms = if (seen.picture.expected_ns) |ns| ns / std.time.ns_per_ms else null;
         hitch.pass = seen.picture.grew;
@@ -412,19 +523,93 @@ pub const History = struct {
         return null;
     }
 
-    fn begin(self: *History, held_up: bool) *Hitch {
+    fn begin(self: *History, slow: *const Slow) *Hitch {
         const hitch = &self.hitches[@intCast(self.hitch_total % kept_hitches)];
-        hitch.* = .{ .usual_ms = self.usualMs(), .held_up = held_up };
+        hitch.* = .{ .before = self.usual, .held_up = slow.held_up, .first_place = slow.place };
         self.hitch_total += 1;
         return hitch;
     }
 
-    fn addWhatHappened(self: *const History, hitch: *Hitch, seen: *const Note) void {
+    /// True when something was made or read in it that is made once.
+    fn addWhatHappened(self: *const History, hitch: *Hitch, seen: *const Note) bool {
         const made = seen.made;
-        if (made.pipelines > self.made.pipelines) hitch.add(.{ .kind = .shader, .count = made.pipelines - self.made.pipelines });
-        if (made.assets > self.made.assets) hitch.add(.{ .kind = .asset, .count = made.assets - self.made.assets, .name = made.asset });
+        const shaders = made.pipelines > self.made.pipelines;
+        const assets = made.assets > self.made.assets;
+        if (shaders) hitch.add(.{ .kind = .shader, .count = made.pipelines - self.made.pipelines });
+        if (assets) hitch.add(.{ .kind = .asset, .count = made.assets - self.made.assets, .name = made.asset });
         if (self.lua_bytes > seen.lua_bytes +| garbage_bytes) hitch.add(.{ .kind = .garbage, .count = self.lua_bytes - seen.lua_bytes });
-        if (seen.log) |log| addEvents(hitch, log, self.events_seen);
+        const loaded = if (seen.log) |log| addEvents(hitch, log, self.events_seen) else false;
+        return shaders or assets or loaded;
+    }
+
+    /// The first hitch that ends at `place` or after it and that playing it
+    /// again tells more of: its slowest frame made nothing, and may have been
+    /// held up. `only`: none but the one the frame of this number is in.
+    pub fn nextDoubt(self: *History, place: u64, only: ?u64) ?*Hitch {
+        const wanted = if (only) |number| self.hitchAt(self.placeOf(number) orelse return null) orelse return null else null;
+        var next: ?*Hitch = null;
+        for (self.hitches[0..@intCast(@min(self.hitch_total, kept_hitches))]) |*hitch| {
+            if (hitch.held_up or hitch.made_place == hitch.place or hitch.last_place < place) continue;
+            if (wanted != null and wanted.? != hitch) continue;
+            if (next == null or hitch.first_place < next.?.first_place) next = hitch;
+        }
+        return next;
+    }
+
+    /// The next frame is held against what was usual before `hitch`.
+    pub fn expectAsBefore(self: *History, hitch: *const Hitch) void {
+        self.usual = hitch.before;
+    }
+
+    /// **The frames of `hitch`, played again** (`again`): a run is the same
+    /// every time. One that is quick then did not take long for what the game
+    /// does in it, but was held up. What stood out both times took what the
+    /// quicker of the two did, and that one is kept: it can be played once more.
+    pub fn settle(self: *History, hitch: *Hitch, again: *const History, budget_ms: f64) void {
+        var slowest: ?u64 = null;
+        var ms: f64 = 0;
+        var place = hitch.first_place;
+        while (place <= hitch.last_place) : (place += 1) {
+            // Not kept, or not played again: what is told of it stays.
+            const frame = self.at(place) orelse return;
+            const once = frame.ms();
+            const twice = (again.at(place) orelse return).ms();
+            const took = if (hitch.made_place == place) once else @min(once, twice);
+            if (took <= ms or !standsOut(@intFromFloat(took * std.time.ns_per_ms), hitch.before.expected(frame.drawn()).ns, budget_ms)) continue;
+            slowest = place;
+            ms = took;
+        }
+        const found = slowest orelse {
+            hitch.held_up = true;
+            hitch.again_ms = again.at(hitch.place).?.ms();
+            return;
+        };
+        place = hitch.first_place;
+        while (place <= hitch.last_place) : (place += 1) {
+            const other = again.at(place).?;
+            if (place != hitch.made_place and other.ms() < self.at(place).?.ms()) self.frames[@intCast(place % kept_frames)] = other.*;
+        }
+        if (again.slowestAt(found, ms)) |other| hitch.takeSlowest(other) else if (found != hitch.place) hitch.takeSlowest(&self.at(found).?.alone(found));
+        hitch.ms = ms;
+        hitch.usual_ms = hitch.before.expectedMs(self.at(found).?.drawn());
+    }
+
+    /// The hitch whose slowest frame is at `place`, when that took no more
+    /// than `ms`.
+    fn slowestAt(self: *const History, place: u64, ms: f64) ?*const Hitch {
+        var back: u64 = 0;
+        while (self.hitchBack(back)) |hitch| : (back += 1) if (hitch.place == place) return if (hundredths(@intFromFloat(hitch.ms * std.time.ns_per_ms)) <= hundredths(@intFromFloat(ms * std.time.ns_per_ms))) hitch else null;
+        return null;
+    }
+
+    /// Whether one of the `count` frames from `place` on is in a hitch that
+    /// the game had no part in.
+    pub fn heldUpIn(self: *const History, place: u64, count: u64) bool {
+        var back: u64 = 0;
+        while (self.hitchBack(back)) |hitch| : (back += 1) {
+            if (hitch.held_up and hitch.first_place < place + count and hitch.last_place >= place) return true;
+        }
+        return false;
     }
 
     /// Places still kept: `[first, total)`.
@@ -478,7 +663,7 @@ pub const History = struct {
         var back: u64 = 0;
         while (self.hitchBack(back)) |hitch| : (back += 1) {
             if (hitch.place == place) return hitch;
-            if (around == null and place <= hitch.last_place and place + hitch.frames + same_hitch_frames > hitch.last_place) around = hitch;
+            if (around == null and place >= hitch.first_place and place <= hitch.last_place) around = hitch;
         }
         return around;
     }
@@ -517,8 +702,9 @@ pub const History = struct {
         return slowest;
     }
 
-    pub fn usualMs(self: *const History) f64 {
-        return self.usual_ns / std.time.ns_per_ms;
+    /// What a frame takes of late, with a picture in it or without.
+    pub fn usualMs(self: *const History, drawn: bool) f64 {
+        return self.usual.expectedMs(drawn);
     }
 };
 
@@ -549,28 +735,37 @@ fn playBegan(log: *const events.EventLog, seen: u64) bool {
     return false;
 }
 
-fn addEvents(hitch: *Hitch, log: *const events.EventLog, seen: u64) void {
+/// True when Play began or a scene was loaded: what that makes is made once.
+fn addEvents(hitch: *Hitch, log: *const events.EventLog, seen: u64) bool {
+    var loaded = false;
     var spawned: Happened = .{ .kind = .spawn, .count = 0 };
     var destroyed: Happened = .{ .kind = .destroy, .count = 0 };
     var fresh: Fresh = .{ .log = log, .seen = seen };
     while (fresh.next()) |record| {
         switch (record.kind) {
-            .play_state => if (startsPlay(record)) hitch.add(.{ .kind = .play }),
-            .scene_load => hitch.add(.{ .kind = .scene, .name = .of(textIn(record.detail(), "\"path\":\"") orelse textIn(record.detail(), "\"snapshot\":\"") orelse "") }),
-            .script_error => hitch.add(.{ .kind = .script_error, .name = .of(record.entityName()) }),
+            .play_state => if (startsPlay(record)) {
+                loaded = true;
+                hitch.add(.{ .kind = .play });
+            },
+            .scene_load => {
+                loaded = true;
+                hitch.add(.{ .kind = .scene, .name = .ofFile(textIn(record.detail(), "\"path\":\"") orelse textIn(record.detail(), "\"snapshot\":\"") orelse "") });
+            },
+            .script_error => hitch.add(.{ .kind = .script_error, .name = .ofRecord(record) }),
             .spawn => {
                 spawned.count += 1;
-                spawned.name = .of(record.entityName());
+                spawned.name = .ofRecord(record);
             },
             .destroy => {
                 destroyed.count += 1;
-                destroyed.name = .of(record.entityName());
+                destroyed.name = .ofRecord(record);
             },
             else => {},
         }
     }
     if (spawned.count >= many_entities) hitch.add(spawned);
     if (destroyed.count >= many_entities) hitch.add(destroyed);
+    return loaded;
 }
 
 /// The string after `key` in an event's detail.

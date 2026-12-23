@@ -458,6 +458,17 @@ pub const AssetCache = struct {
         return previous;
     }
 
+    /// Finish every load in flight, before a frame that waits for its files
+    /// collects anything: what one of them replaces is let go of then, and no
+    /// draw may name it. A file that is broken or gone leaves the list as well.
+    pub fn finishPending(self: *AssetCache) void {
+        for (&self.pending) |*map| while (true) {
+            var jobs = map.valueIterator();
+            const job = jobs.next() orelse break;
+            self.finish(job.*);
+        };
+    }
+
     /// Undo `resolveEverything`.
     pub fn restoreLoading(self: *AssetCache, previous: Loading) void {
         self.loading = if (self.loader != null) previous else .synchronous;
@@ -886,7 +897,7 @@ pub const AssetCache = struct {
 
     fn noteLoad(self: *AssetCache, key: []const u8) void {
         self.loads += 1;
-        self.newest = .of(key);
+        self.newest = .ofFile(key);
     }
 
     fn noteTilemap(self: *AssetCache, key: []const u8, grid: *const TileGrid) void {

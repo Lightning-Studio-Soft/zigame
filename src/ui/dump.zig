@@ -35,6 +35,7 @@
 //! and does not pretend to be — it is deterministic, which is what a test
 //! needs, and it answers "this line cannot fit its box" honestly.
 const std = @import("std");
+const button_run = @import("button_run.zig");
 const layout_mod = @import("layout.zig");
 const ui_lint = @import("../editor/ui_lint.zig");
 
@@ -131,7 +132,9 @@ pub fn write(nodes: []const Node, writer: *std.Io.Writer) std.Io.Writer.Error!vo
             node.rect.w,
             node.rect.h,
         });
-        if (node.text.len != 0) try writer.print(" \"{s}\"", .{node.text});
+        // A button drawn in it by its name: `Press [Space] to jump`.
+        var words: [512]u8 = undefined;
+        if (node.text.len != 0) try writer.print(" \"{s}\"", .{button_run.plain(node.text, .{}, &words)});
         if (node.kind == .bar) try writer.print(" fill={d:.3}", .{node.fill});
         if (node.focused) try writer.writeAll(" focus");
         try writer.writeByte('\n');

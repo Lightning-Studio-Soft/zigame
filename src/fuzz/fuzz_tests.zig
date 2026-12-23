@@ -171,6 +171,18 @@ fn guidedWith(settings: Settings, comptime name: []const u8) !void {
 
 // ─── The corpus and the targets agree ──────────────────────────────────────
 
+test "fuzz: every target has its two tests in this file" {
+    const source = @embedFile("fuzz_tests.zig");
+    for (targets.all) |target| {
+        for ([_][]const u8{ "corpusMode", "coverageGuided" }) |mode| {
+            var buffer: [96]u8 = undefined;
+            const call = try std.fmt.bufPrint(&buffer, "{s}(\"{s}\")", .{ mode, target.name });
+            errdefer std.debug.print("fuzz: nothing here runs {s}\n", .{call});
+            try std.testing.expect(std.mem.indexOf(u8, source, call) != null);
+        }
+    }
+}
+
 test "fuzz: every target has a corpus folder, and every file on disk is in corpus.zig" {
     for (targets.all) |target| {
         try std.testing.expect(corpus.seedsOf(target.name).len > 0);
@@ -221,6 +233,22 @@ test "fuzz: every seed reaches the parser's far side (refused- seeds excepted)" 
                 fuzz.report(.{ .target = target.name, .seed_name = seed.name }, verdict, seed.bytes);
             }
         }
+    }
+    try std.testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "fuzz: every target takes an input as long as the coverage-guided fuzzer makes one" {
+    quietLogs();
+    const input = try allocator.alloc(u8, fuzz.max_smith_input);
+    defer allocator.free(input);
+    var random: std.Random.DefaultPrng = .init(default_seed);
+    random.random().bytes(input);
+    var wrong: usize = 0;
+    for (targets.all) |target| {
+        const verdict = fuzz.runOne(target, allocator, input, limits());
+        if (!verdict.failed()) continue;
+        wrong += 1;
+        fuzz.report(.{ .target = target.name, .guided = true }, verdict, input);
     }
     try std.testing.expectEqual(@as(usize, 0), wrong);
 }
@@ -540,6 +568,20 @@ test "fuzz: progress, coverage-guided" {
     try coverageGuided("progress");
 }
 
+test "fuzz: subtitles, corpus mode" {
+    try corpusMode("subtitles");
+}
+test "fuzz: subtitles, coverage-guided" {
+    try coverageGuided("subtitles");
+}
+
+test "fuzz: player_settings, corpus mode" {
+    try corpusMode("player_settings");
+}
+test "fuzz: player_settings, coverage-guided" {
+    try coverageGuided("player_settings");
+}
+
 test "fuzz: cube_lut, corpus mode" {
     try corpusMode("cube_lut");
 }
@@ -619,6 +661,58 @@ test "fuzz: engine_list, corpus mode" {
 }
 test "fuzz: engine_list, coverage-guided" {
     try coverageGuided("engine_list");
+}
+
+test "fuzz: old_names, corpus mode" {
+    try corpusMode("old_names");
+}
+test "fuzz: old_names, coverage-guided" {
+    try coverageGuided("old_names");
+}
+test "fuzz: old_script, corpus mode" {
+    try corpusMode("old_script");
+}
+test "fuzz: old_script, coverage-guided" {
+    try coverageGuided("old_script");
+}
+test "fuzz: old_script_play, corpus mode" {
+    try corpusMode("old_script_play");
+}
+test "fuzz: old_script_play holds most scripts against what they said" {
+    quietLogs();
+    var random: std.Random.DefaultPrng = .init(default_seed);
+    var input: [96]u8 = undefined;
+    const scripts = 40;
+    var held: usize = 0;
+    for (0..scripts) |_| {
+        random.random().bytes(&input);
+        const shown = try targets.old_script_play.play(allocator, &input);
+        if (shown.said >= 3 and shown.rewritten and shown.kept) held += 1;
+    }
+    if (held * 2 >= scripts) return;
+    std.debug.print("only {d} of {d} scripts said something that was held against the others\n", .{ held, scripts });
+    return error.ShowsTooLittle;
+}
+test "fuzz: old_script_play, coverage-guided" {
+    try coverageGuided("old_script_play");
+}
+test "fuzz: old_calls, corpus mode" {
+    try corpusMode("old_calls");
+}
+test "fuzz: old_calls, coverage-guided" {
+    try coverageGuided("old_calls");
+}
+test "fuzz: format_steps, corpus mode" {
+    try corpusMode("format_steps");
+}
+test "fuzz: format_steps, coverage-guided" {
+    try coverageGuided("format_steps");
+}
+test "fuzz: json_rewrite, corpus mode" {
+    try corpusMode("json_rewrite");
+}
+test "fuzz: json_rewrite, coverage-guided" {
+    try coverageGuided("json_rewrite");
 }
 
 // generated-targets-end

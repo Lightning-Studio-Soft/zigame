@@ -36,6 +36,10 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .engine,
         // Plays the project on its own version and on this one.
         .upgrade,
+        // An older version has no behaviour but its own.
+        .behaviour,
+        // Whether this one opens what players of an older one saved.
+        .saves,
         .trust,
         .signing,
         .turbo,
@@ -71,6 +75,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .prefab,
         .vars,
         .input,
+        .player,
         .rumble,
         .fighter,
         .vat,
@@ -98,6 +103,8 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .camera,
         .tags,
         .strings,
+        .subtitles,
+        .colorblind,
         .ui,
         .publish_workflow,
         .agent_files,

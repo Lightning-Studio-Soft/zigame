@@ -27,7 +27,8 @@ src/
 ├── test_reachability_tests.zig   in `test:all` only: every `*_tests.zig` under src/ must be in the test binary (a file no test root names compiles nothing)
 ├── math/               vec.zig (`math.Vec`, `math.Mat`), transform.zig (`Transform`), euler.zig — zmath underneath
 ├── ecs/                world.zig (`World`), sparse_set.zig, erased_store.zig (`ErasedStore`), component_meta.zig + component_registry.zig (the Component
-│                       Registry), field_access.zig, world_snapshot.zig — "The ECS and the Component Registry" below
+│                       Registry), field_access.zig, world_snapshot.zig, viewer.zig (how the person watching has it: shake, flash,
+│                       text size; never saved or sent) — "The ECS and the Component Registry" below
 ├── components/         one file per built-in component (`fields` + `meta`, registered in `registerBuiltins()`); behaviours.zig, event_bus.zig and
 │                       reactions.zig + reaction_columns.zig are the tick's behaviour phase ("The tick order" below)
 ├── scene/              serialization.zig (scene JSON from the registry), prefab.zig, scene_set.zig, smooth_motion.zig, hierarchy.zig,
@@ -72,7 +73,7 @@ src/
 │                       reactions/import/widgets.zig. A test asks `ownsSourceFile` / `isOwnSource`, never a file name (docs/TESTING.md)
 ├── image/              dependency-free codecs: png.zig (encoder/decoder: screenshots, textures), jpeg.zig (decoder), picture.zig (either, by its bytes: what a texture goes through), hdr.zig
 ├── assets/             gltf.zig (glTF 2.0 / GLB loader, core), asset_path.zig, fixtures.zig; import.zig + import_settings.zig + material_file.zig + usage.zig (bringing outside files in — docs/ASSETS.md); import_kit.zig + zip_reader.zig + credits.zig (core: a kit — many files, a folder or a ZIP read safely from memory — in one call, and `credits.json`/`CREDITS.md`, where each asset came from and on what terms — docs/ASSETS.md -> "Importing a kit", "Credits and licences"); texture.zig + cache.zig (GPU, owned by the WorldRenderer); decode.zig + loader.zig + mip_chain.zig (core: loading OFF the frame — the preview and `zigame run` load in the background with placeholders, every readback/test/bench/replay/web build synchronously; docs/ASSETS.md -> "Loading in the background"); tilemap_chunks.zig (core: a map past 256x256 cells, up to 4096x4096, streams only the chunks the camera sees, pixel-equal to a whole build — docs/RENDERING.md -> "Streaming big tile maps")
-├── gpu/                forward pipeline; world_renderer.zig (World → pipeline, shared by preview + screenshots: the state, `render` and the re-exports; its parts are world_camera, world_materials, world_visibility, world_lighting, world_terrain, world_instances, world_particles, world_sprites and world_skinning); headless.zig (no-surface device, readback); hud.zig + hud_dvui.zig (the Label overlay AND the screens, drawn by every host on one second encoder; docs/HUD.md, docs/UI.md); overlay_pipeline.zig (the editor's gizmo lines/triangles, drawn after post-processing, null for every non-editor host); surface_format.zig + surface_present.zig (the swapchain in a format the surface offers, and the present pass to any other — docs/RENDERING.md → "The swapchain"); culling.zig + occlusion.zig + transparency.zig (frustum culling, the `Occluder` buffer, emitters sorted among translucent meshes — pure, core tier); decal_pipeline.zig + reflection_probes.zig (the `Decal` pass onto the opaque depth; `ReflectionProbe` captures, prefiltered on the GPU, bound as a group-0 variant) — docs/RENDERING.md → "Culling" … "Reflection probes"; Phase 22: the style buffer (`gpu_types.StyleParams`, group 0 binding 14) the toon and face-shaded surfaces read, `ForwardPipeline.renderOutlines` + shaders/outline.wgsl (inverted hulls), `buildCustomPipelines` + shaders/custom_material.wgsl (D38's WGSL materials, compiled under an error scope), post_effects' edge/paint/god-ray passes and the composite's LUT/pixelate/posterize/halftone/CRT/speed-line/impact stages — docs/RENDERING.md → "Toon shading" … "Capture"
+├── gpu/                forward pipeline; world_renderer.zig (World → pipeline, shared by preview + screenshots: the state, `render` and the re-exports; its parts are world_camera, world_materials, world_visibility, world_lighting, world_terrain, world_instances, world_particles, world_sprites, world_skinning, world_kept and world_hiding); headless.zig (no-surface device, readback); hud.zig + hud_dvui.zig (the Label overlay AND the screens, drawn by every host on one second encoder; docs/HUD.md, docs/UI.md); overlay_pipeline.zig (the editor's gizmo lines/triangles, drawn after post-processing, null for every non-editor host); surface_format.zig + surface_present.zig (the swapchain in a format the surface offers, and the present pass to any other — docs/RENDERING.md → "The swapchain"); culling.zig + occlusion.zig + transparency.zig (frustum culling, the `Occluder` buffer, emitters sorted among translucent meshes — pure, core tier); kept_draws.zig + kept_gather.zig + kept_growth.zig (what did not change since the last frame, on the CPU and on the GPU) and occluder_choice.zig + depth_pyramid.zig + kept_hide.zig (what hides what) — docs/RENDERING.md → "Kept draws", "What hides what"; decal_pipeline.zig + reflection_probes.zig (the `Decal` pass onto the opaque depth; `ReflectionProbe` captures, prefiltered on the GPU, bound as a group-0 variant) — docs/RENDERING.md → "Culling" … "Reflection probes"; Phase 22: the style buffer (`gpu_types.StyleParams`, group 0 binding 14) the toon and face-shaded surfaces read, `ForwardPipeline.renderOutlines` + shaders/outline.wgsl (inverted hulls), `buildCustomPipelines` + shaders/custom_material.wgsl (D38's WGSL materials, compiled under an error scope), post_effects' edge/paint/god-ray passes and the composite's LUT/pixelate/posterize/halftone/CRT/speed-line/impact stages — docs/RENDERING.md → "Toon shading" … "Capture"
 ├── project/            project.json manifest, loader, validation, embedded templates, the agent files (agent_files.zig: the guide as a stamped block + the merge that keeps a person's text; agent_recipes.zig: the recipe per feature, from the engine's own descriptions)
 ├── scripting/          Lua 5.4 runtime (one sandboxed state per World), registry-generated bindings, timers/events/input; docs/SCRIPTING.md
 ├── native/             a project's `src/` in Zig (docs/PROJECT_FORMAT.md -> "Native code"): sdk.zig (the project's API AND the
@@ -142,17 +143,22 @@ src/
 │                       evenly a window host's frames reach the screen), the machine a bench
 │                       baseline was recorded on (machine.zig; bench.judge decides if it answers here); docs/TESTING.md
 ├── runtime/            action_map.zig (the project's input map: named actions -> keys, mouse, gamepad), input_map.zig (the raw input every host feeds to scripts), sdl_keys.zig (keyboard + the process's controllers), standalone.zig (`zigame run`: the game window), frame_clock.zig (the window hosts' clock: the compositor's jitter filtered — docs/RENDERING.md -> "Smooth motion")
+│                       and the players' side of it (docs/CONTROLS.md): player_settings.zig + player_options.zig (one player's own controls and
+│                       options, a file beside the saves), action_context.zig, action_extras.zig, action_memory.zig and action_shape.zig (contexts,
+│                       holds and combos, curves), one_hand.zig, control_rows.zig + control_listen.zig (what the controls page lists and waits for),
+│                       button_names.zig, rumble_patterns.zig, trigger_feel.zig, pad_light.zig, gyro.zig, color_vision.zig, subtitles.zig, voice.zig
 ├── ui/                 SCREENS and widgets (docs/UI.md): the theme + its three presets, the
 │                       strings table, the bindings, the pure layout pass, the focus walk, the
 │                       stack of shown screens, and those rectangles through the editor's layout
-│                       lint. Core tier and pure — only the PAINTING needs a device
+│                       lint; the player's settings page, the picture for a button in a text, the
+│                       subtitles' box. Core tier and pure — only the PAINTING needs a device
 ├── packages/           shared behaviours (docs/PROJECT_FORMAT.md -> "Packages"): package.json, the content hash, project.json's
 │                       `packages` entries, the git fetch (through util/git_process.zig), laying a package down, verify, the packages this
 │                       engine carries (builtin/: the templates' coins, camera and pickups) and the behaviour list the drawer offers
 ├── save/               saved games (docs/PROJECT_FORMAT.md -> "Saves"): the deterministic JSON format over `Variables` + `Persist` entities, and where a slot lives (the project, or the per-user data directory for a packaged game);
 │                       progress.zig is the PLAYER's progress.json beside them (levels completed, bests, options — "Levels and progression")
 ├── net/                networking (docs/NETWORKING.md; core tier, a clock the caller advances): transport.zig (one datagram interface: sim_network.zig — latency/jitter/loss/duplication/reordering/bandwidth from one seed, a loopback at zero — and udp.zig over std.Io.net with a reader thread), channel.zig (unreliable + reliable-ordered messages, acks, resends, the game identity in every header; fuzz target net_packet), session.zig (host/join, peer ids and player slots, pings with a tick estimate, timeouts, the host's relay), input_frame.zig (a player's tick as 24 bytes of the map's actions), input_wire.zig (the input message, lockstep's and rollback's: acks + the frames a link lacks, run-length coded; fuzz target net_packet), input_links.zig (what both models share of it: each peer's acks, the message a link is owed, the host re-encoding per client, the frame store), lockstep.zig + rollback.zig (two of the models; lockstep's tick rate is project.json's net.tick_rate), state_sync.zig + state_sync_host.zig + state_sync_client.zig (the third, host-authoritative, Phase 26: snapshots by priority, interpolation, the own player predicted; over replication.zig — what a `Replicated` sends, from the registry's descriptors — and quantize.zig), state_snapshot.zig (the Session's simulation state as bytes: ecs/world_snapshot.zig + scripting/snapshot.zig), driver.zig (one peer's frame loop, shared), sim_harness.zig (N Sessions on one project through the simulated network: `net_simulate` and the gate), live.zig (`zigame net host`/`join` on a Session over UDP); test_project.zig is the physics-free two-player game the tests make, state_sync_test_project.zig the physics one; gate21_tests.zig and gate26_tests.zig (Knockabout) are the gates; bandwidth_tests.zig (lockstep, Swarmfall) and rollback_bandwidth_tests.zig (rollback, Afterimage and four peers) hold the bytes a second under ceilings
-├── util/               blocking_io.zig (the one blocking std.Io), log.zig (the project logger: err is not counted in test builds), crash_report.zig (the opt-in, local crash report the binary's panic handler writes — docs/PRIVACY.md),
+├── util/               blocking_io.zig (the one blocking std.Io), log.zig (the project logger: err is not counted in test builds), crash_report.zig (the opt-in, local crash report the binary's panic handler writes — docs/PRIVACY.md), tied_child.zig (a program that ends when zigame does, killed or not: an older zigame that plays a recording),
 │                       jobs.zig (the deterministic job system, docs/SCALE.md: partitions by index, outputs per partition, reductions folded by the caller in index order — the same rows on 1 or 8 threads; the caller alone on a single-threaded build)
 ├── web/                the browser game (docs/WEB.md): game_host.zig (`web.Host`: one project driven a frame at a time), keys.zig + pads.zig (the page's keys and Standard Gamepad in the engine's names); host.zig is the wasm32-wasi module root (the `zigame_web_*` exports), NOT part of core — `core.web` is
 ├── schema/             JSON Schema export generated from the Component Registry
@@ -164,7 +170,7 @@ src/
 │                       linux), launcher.zig, update.zig, signing.zig, runtimes.zig + runtimes/ (the pin), workflow.zig, the publish_*.zig steps,
 │                       butler_install.zig, authenticode.zig, pe_subsystem.zig, rename_running.zig, web.zig + web_archive.zig (`build --web`),
 │                       notices.zig (THIRD_PARTY_NOTICES.md and zigame-LICENSE.txt beside every package)
-├── platform/           window_sdl3.zig (Win32 / Wayland / X11 wgpu surfaces, and macOS's SDL CAMetalLayer — docs/RENDERING.md -> "The surface, per platform"), gamepad.zig (SDL3 controllers, hot-plugged), corner_radius.zig, wayland_frames.zig (the frame callbacks that keep a window on a hidden workspace from stopping the frame loop)
+├── platform/           window_sdl3.zig (Win32 / Wayland / X11 wgpu surfaces, and macOS's SDL CAMetalLayer — docs/RENDERING.md -> "The surface, per platform"), gamepad.zig (SDL3 controllers, hot-plugged), system_voice.zig (the machine's own voice, for menus read aloud), corner_radius.zig, wayland_frames.zig (the frame callbacks that keep a window on a hidden workspace from stopping the frame loop)
 └── editor/             the shell: chat | preview panes over the Session, theme tokens, settings; gizmo.zig (pure drag/hit maths), shortcuts.zig (the one key table the handler and the F1 sheet share), context.zig (the shared Selection, the direct-edit captions, the play-mode edit log); asset_drop.zig + assets_sheet.zig + import_card.zig + asset_thumbs.zig (the drop target, `/assets` and the sidecar card — docs/ASSETS.md); reactions_editor.zig + input_sheet.zig + settings_sheet.zig (the row editor in the property grid, `/input` and `/settings` —); prefab_card.zig + prefabs_sheet.zig (the prefab card in the drawer and `/prefabs` with its drag-out —); tour.zig + prompt_chips.zig (the first hour: the five-tooltip tour over both panes, remembered as `tour_done` in `editor.json`, `/tour` and the F1 sheet reopen it, `ZIGAME_TOUR=0|1`; the project's `prompts.json` as chips in the empty chat that FILL the composer and never send —); appearance.zig + contrast_audit.zig (the interface size and high-contrast theme, and the audit that measures every text a frame draws —); keyboard_focus.zig (F6 between panels, the keyboard handed back when a panel closes, the focus ring every stop gets)
 game/game.zig           starter game template (override with -Dgame=<path>)
 web/                    the browser build's JS: zigame-webgpu.js (the engine's wgpu* calls over WebGPU) + wgpu-layout.js (generated); src/web/wgpu.zig is the wasm32 `wgpu` module it implements — docs/WEB.md -> "The WebGPU bridge";
@@ -241,8 +247,14 @@ defaults, `getComponentByMeta[Mut]`, `removeComponentByMeta`, `hasComponentByMet
 `componentsOf(entity)`, `entityIterator()`, `createEntityWithId`, `clear`);
 `ecs/field_access.zig` reads and writes one field through its descriptor.
 `World.write_revision` is bumped by every call that writes or hands out a mutable pointer,
-never by a read, and is unique across worlds; `World.idLimit()` is one past the highest
-alive id in O(1). Ids are recycled through a free list kept as runs, and who is alive is a
+never by a read, and is unique across worlds; the same calls note **which entity** they
+wrote, so `world.changesSince(T, revision)` names the entities whose `T` was set, handed out
+for writing or removed since a revision, and `entityChangesSince` the ones made, destroyed,
+renamed or reparented. A reader keeps the revision of its last look, and there may be any
+number of readers; `.all` means "look at everything" (a cleared or restored world, a store
+handed out whole, another world's revision). The stamp sits beside the row's slot in the
+store's index (`ecs/change_stamps.zig`): two writes to note, nothing for a reader of the
+row. `World.idLimit()` is one past the highest alive id in O(1). Ids are recycled through a free list kept as runs, and who is alive is a
 flat array for the dense ids a game uses and pages of 256 ids past them
 (`ecs/entity_table.zig`): an id a file names far past the rest costs its page, never a slot
 for every id below it. ⚠ A new `World` method must join a table in `ecs/world_revision_tests.zig`
@@ -304,11 +316,20 @@ One frame of simulation is `ops.Session.tickSystems`, and the order is a contrac
 
 ```
 injected input   what `inject_input` queued is down for the whole frame
+controls         each player's keys, buttons and sticks go through their own map
+                 and are the game's ACTIONS from here on (in a match the tick's
+                 frames set them, in a replay the recording's action rows, where
+                 it has them); then what each player has in their hands, the next
+                 beat of a rumble, whose controller went, who came and who left
+                 (docs/CONTROLS.md).
+                 Before `ui`, so the screen one of these asks for is up, and has
+                 frozen the world, in the same frame
 ui               the shown SCREENS (docs/UI.md): the pause key, the focus walk, a
                  click, and the reaction rows those raise. FIRST, so a menu shown
                  by the key pressed this frame freezes the world in the same frame
                  and a button pressed this frame is not also a jump; and a screen
-                 that captures input has already muted the game's own actions
+                 that captures input has already muted the game's own actions.
+                 What is up now is then read aloud, to a player who asked for it
 movers           the bus opens; every Mover that MOVES (waypoints, oscillate,
                  rotate) moves — before physics, so the step carries a lift's
                  riders to where the lift is drawn this frame (docs/PHYSICS.md →
@@ -341,7 +362,10 @@ animation        each AnimationStates machine steps and chooses the clips; Anima
 particles        emitters simulate
 Spinner          (superseded by Mover in `rotate` mode; skipped on an entity
                   that has one)
-audio            last: every Transform is final, so a spatial sound is placed right
+subtitles        the words of the sounds that start below go up in the same frame
+audio            last: every Transform is final, so a spatial sound is placed right;
+                 after it the controllers are told what the frame made of their
+                 triggers and lights (a rumble goes out as it is asked for)
 ```
 
 The order **inside** the behaviour phase is a contract too, for three reasons:

@@ -48,6 +48,10 @@ const trust_open = @import("trust_open.zig");
 const trust_scan = @import("../project/trust.zig");
 const command_session = @import("command_session.zig");
 const settings_commands = @import("settings_commands.zig");
+const input_commands = @import("input_commands.zig");
+const player_commands = @import("player_commands.zig");
+const subtitle_commands = @import("subtitle_commands.zig");
+const color_commands = @import("color_commands.zig");
 const perf_commands = @import("perf_commands.zig");
 const game_commands = @import("game_commands.zig");
 const animation_commands = @import("animation_commands.zig");
@@ -56,6 +60,8 @@ const launched_game = @import("launched_game.zig");
 const build_commands = @import("build_commands.zig");
 const engine_commands = @import("engine_commands.zig");
 const upgrade_commands = @import("upgrade_commands.zig");
+const behaviour_commands = @import("behaviour_commands.zig");
+const saves_commands = @import("saves_commands.zig");
 const engine_handover = @import("engine_handover.zig");
 const engine_card = @import("../editor/engine_card.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
@@ -64,6 +70,9 @@ const ui_command = @import("ui_command.zig");
 const scene_commands = @import("scene_commands.zig");
 const asset_commands = @import("asset_commands.zig");
 const history_commands = @import("history_commands.zig");
+
+const old_name = @import("../ecs/old_name.zig");
+const old_commands = args_mod.old_commands;
 
 const Project = project_mod.Project;
 const Invocation = args_mod.Invocation;
@@ -101,6 +110,11 @@ pub fn run(init: std.process.Init) u8 {
         for (list, 0..) |*arg, index| arg.* = words[index + 1];
         break :blk list;
     } else |_| &.{};
+    // The old names this command line says, and what it opens (`old_name.zig`):
+    // each is told once, on stderr.
+    var heard: old_name.Heard = .{};
+    _ = old_name.listen(&heard);
+    defer _ = old_name.listen(null);
     const parsed = args_mod.parse(argv);
     // Before anything touches stdout or stderr: a double-clicked zigame about
     // to show a window lets go of the console Windows made for it alone, and
@@ -148,11 +162,22 @@ pub fn run(init: std.process.Init) u8 {
         };
         if (handed) |code| return code;
     }
+    var said = sayOldNames(init, &heard, 0);
+    // The editor's doors say their own: nobody reads its stderr.
+    if (invocation.command == .editor) _ = old_name.listen(null);
+    defer said = sayOldNames(init, &heard, said);
     return execute(init, invocation, out) catch |err| {
         out.flush() catch {};
         std.debug.print("zigame: {s}\n", .{@errorName(err)});
         return exit_failure;
     };
+}
+
+fn sayOldNames(init: std.process.Init, heard: *const old_name.Heard, from: usize) usize {
+    if (heard.len == from) return from;
+    var buffer: [512]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(init.io, &buffer);
+    return old_commands.say(&stderr.interface, "zigame", heard, from);
 }
 
 /// Whether `run` let go of the console Windows made for this zigame alone: an
@@ -241,7 +266,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .prefab => return scene_commands.runPrefab(init, invocation, out),
         .scenes => return scene_commands.runScenes(init, invocation, out),
         .vars => return game_commands.runVars(init, invocation, out),
-        .input => return settings_commands.runInput(init, invocation, out),
+        .input => return input_commands.runInput(init, invocation, out),
         .screen => return game_commands.runScreen(init, invocation, out),
         .theme => return settings_commands.runTheme(init, invocation, out),
         .planet => return game_commands.runPlanet(init, invocation, out),
@@ -256,6 +281,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .animation => return animation_commands.runAnimation(init, invocation, out),
         .limbs => return game_commands.runLimbs(init, invocation, out),
         .progress => return game_commands.runProgress(init, invocation, out),
+        .player => return player_commands.runPlayer(init, invocation, out),
         .signing => return settings_commands.runSigning(init, invocation, out),
         .trust => return runTrust(init, invocation, out),
         .turbo => return turbo_command.run(init, invocation, out),
@@ -270,6 +296,8 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .permissions => return runPermissions(init, invocation, out),
         .net => return game_commands.runNet(init, invocation, out),
         .strings => return settings_commands.runStrings(init, invocation, out),
+        .subtitles => return subtitle_commands.runSubtitles(init, invocation, out),
+        .colorblind => return color_commands.runColorblind(init, invocation, out),
         .docs => return runDocs(init, invocation, out),
         .ui => return ui_command.runUi(init, invocation, out),
         .update_check => return launched_game.runUpdateCheck(init, invocation, out),
@@ -277,6 +305,16 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .runtimes => return build_commands.runRuntimes(init, invocation, out),
         .engine => return engine_commands.run(init, invocation, out),
         .upgrade => return upgrade_commands.run(init, invocation, out),
+        .behaviour => {
+            const session = (try command_session.openSession(init, invocation.dir.?, out)) orelse return exit_failure;
+            defer session.deinit();
+            return behaviour_commands.run(init.arena.allocator(), session, invocation, out);
+        },
+        .saves => {
+            const session = (try command_session.openSession(init, invocation.dir.?, out)) orelse return exit_failure;
+            defer session.deinit();
+            return saves_commands.run(init.arena.allocator(), session, invocation, out);
+        },
         .publish_workflow => return build_commands.runPublishWorkflow(init, invocation, out),
         .agent_files => return runAgentFiles(init, invocation, out),
         .agent_model => return runAgentModel(init, invocation, out),

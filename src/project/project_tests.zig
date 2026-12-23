@@ -11,6 +11,7 @@ test {
 const project_mod = @import("project.zig");
 const manifest_mod = @import("manifest.zig");
 const templates = @import("templates.zig");
+const log = @import("../util/log.zig");
 const validate = @import("validate.zig");
 const action_map = @import("../runtime/action_map.zig");
 const agent_files = @import("agent_files.zig");
@@ -594,6 +595,31 @@ test "a project.json nested past 64 levels is refused at open, and a deep settin
     const problem = (try manifest_mod.diagnose(std.testing.allocator, text.items)) orelse return error.TestExpectedProblem;
     defer std.testing.allocator.free(problem.message);
     try std.testing.expect(std.mem.indexOf(u8, problem.message, "64") != null);
+}
+
+test "a setting of a project.json that says a key twice is not written, and the log names the key and its lines" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const text = "{\n  \"//\": \"the game\",\n  \"name\": \"Two comments\",\n  \"their_own\": { \"a\": [ { \"b\": 1 } ] },\n  \"//\": \"and more of it\"\n}\n";
+    try sandbox.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "project.json", .data = text });
+    var project = try Project.open(std.testing.allocator, sandbox.path());
+    defer project.deinit();
+    var line: [512]u8 = undefined;
+    _ = log.last.take(&line);
+    try std.testing.expectError(error.InvalidManifest, project.setManifestKey(std.testing.allocator, "author", "\"Ada\""));
+    const said = log.last.take(&line);
+    try std.testing.expect(std.mem.indexOf(u8, said, "project.json says \"//\" twice, on lines 2 and 5") != null);
+    try std.testing.expectError(error.InvalidManifest, project.setFont(std.testing.allocator, "title", "assets/title.ttf"));
+    try std.testing.expect(std.mem.indexOf(u8, log.last.take(&line), "\"//\" twice") != null);
+    const after = try project.readFile(std.testing.allocator, "project.json", manifest_mod.max_bytes);
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(text, after);
+
+    const deeper = (try manifest_mod.repeatedKey(std.testing.allocator, "{\"a\": [1, {\n\"b\": 1, \"c\": {},\n\"b\": 2}]}")).?;
+    defer std.testing.allocator.free(deeper);
+    try std.testing.expectEqualStrings("\"b\" twice, on lines 2 and 3", deeper);
+    try std.testing.expect(try manifest_mod.repeatedKey(std.testing.allocator, "{\"a\": {\"b\": 1}, \"b\": {\"a\": 1}}") == null);
+    try std.testing.expect(try manifest_mod.repeatedKey(std.testing.allocator, "no JSON") == null);
 }
 
 test "creating a project writes nothing outside it: every template path is safe" {
@@ -1320,14 +1346,17 @@ test "an example's own project.json keys survive the copy, with the new project'
     const input = parsed.value.object.get("input").?.object;
     try std.testing.expect(input.get("light") != null);
     try std.testing.expect(input.get("p2_light") != null);
-    // A template with nothing beyond the name writes exactly what it always did.
+    // The emptiest one says one thing beyond the name: a game waits for a
+    // controller that goes.
     const plain_root = try std.fs.path.join(std.testing.allocator, &.{ buffer[0..length], "plain" });
     defer std.testing.allocator.free(plain_root);
     var plain = try Project.createWithOptions(std.testing.allocator, plain_root, "empty", "Plain", .{ .git = false });
     defer plain.deinit();
     const plain_text = try plain.readFile(std.testing.allocator, manifest_mod.file_name, manifest_mod.max_bytes);
     defer std.testing.allocator.free(plain_text);
-    const expected = try manifest_mod.encode(std.testing.allocator, .{ .name = "Plain" });
+    const bare = try manifest_mod.encode(std.testing.allocator, .{ .name = "Plain" });
+    defer std.testing.allocator.free(bare);
+    const expected = try std.mem.concat(std.testing.allocator, u8, &.{ bare[0 .. bare.len - "\n}\n".len], ",\n  \"input\": {\n    \"lost_controller\": \"pause\"\n  }\n}\n" });
     defer std.testing.allocator.free(expected);
     try std.testing.expectEqualStrings(expected, plain_text);
 }

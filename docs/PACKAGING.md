@@ -1103,7 +1103,8 @@ the latest: `gh release edit v1.1.0 --latest`.
 A **trial** of the whole workflow runs every night and on a pull request that changes it: it builds,
 smoke-tests and packages every platform and attaches nothing, so a break in the release build
 shows before a tag does. (`bash tools/ci/release_runtime_test.sh` checks that no step can publish
-from one.)
+from one.) On each platform it also plays the museum's games on the released 1.0.0 and on the new
+build (`tools/ci/old_games.sh`, docs/TESTING.md → "The museum").
 
 Every runtime is built for the **baseline CPU** of its platform, any x86-64 PC and any Apple silicon
 Mac: `-Dcpu=baseline` on Linux, `-Dtarget` on Windows (which means the same), and an M1 runner on the
@@ -1372,6 +1373,59 @@ zigame's or is past its expiry, or `channel-pre` names a newer version already; 
 for the same release is copied again. Nothing is signed there: zigame believes the copy only by
 its signature (`tools/ci/channel_pre_test.sh` runs it against a fake `gh`).
 
+Last, the list of every release is made again, for the same release: the next section.
+
+### The list of every release
+
+`zigame-engines.json` names every release, with the address, size and SHA-256 of its program for
+each platform. A zigame carries the pins of the releases before it; the list is how it learns of
+one made after it, such as 1.0.1 after 1.1.0, so a project made with that version can have it
+("Engines kept side by side", below). Make it after every release, full or pre-release:
+
+```bash
+tools/release/engine_list.sh <secret-key-file>    # needs gh (signed in), jq and a built zigame
+```
+
+It comes after everything else of a release, the signed Mac files too (`tools/mac/sign_release.sh`,
+with its `runtimes.json` uploaded): the list names each file by its digest, so a file replaced later
+is not the one it names.
+
+The script uploads nothing. It reads the `runtimes.json` of every release on GitHub (and the pin
+committed in `src/package/runtimes/` where a release has none), has `zigame update sign-engines`
+write and sign `zig-out/engine-list/zigame-engines.json`, and prints the two commands that publish
+it, with the newest full release's tag filled in:
+
+```bash
+gh release upload v1.1.0 zig-out/engine-list/zigame-engines.json --repo Lightning-Studio-Soft/zigame --clobber
+gh release upload channel-pre zig-out/engine-list/zigame-engines.json --repo Lightning-Studio-Soft/zigame --clobber
+```
+
+A zigame asks those two places in that order (`engine_store_list.places`), and goes on to the next
+when one has no list, can't be reached, has not served it after 15 seconds, or serves one that was
+altered or has expired. So a release made a minute ago, whose list isn't attached yet, hides nothing.
+Another place is one more line there: the list is believed by its signature, wherever it comes from.
+
+Nothing is signed, and the script says which release and why, when:
+
+- a release's `runtimes.json` can't be read, or names another version than its tag;
+- the list published before is there and can't be downloaded, so nothing would hold the new one to it;
+- a release is not what it was: its programs differ from its committed pin, or a release in the
+  list published before is gone or changed. A release is never taken back and never changed. The one
+  way past it is for a file that was replaced on purpose after its list was published:
+  `--replaced 1.0.1/macos-aarch64` takes that release's program for that platform as it is now, and
+  prints the size and digest it had and the ones it has. Everything else is still held to. A zigame
+  that fetched the earlier file asks to fetch the new one once it reads the new list;
+- the key is not the one built into zigame (`src/package/update_release_key.zig`), as no zigame
+  would believe the list.
+
+The list is good for 180 days, as `zigame-update.json` is. Run the script again before then, new
+release or not: an expired list fetches nothing (the releases a zigame has pins for never need it).
+A zigame that has a list takes another only when it ends no sooner, so that an old one served
+again hides no release. So a list always ends later than the one published before: when that one
+was signed by a clock that was ahead, the new one ends a second after it, and the command says so.
+`tools/ci/engine_list_test.sh` runs the script against a fake `gh`, and
+`src/package/engine_list_publish_tests.zig` signs with a key of its own.
+
 ### Engines kept side by side
 
 A game is made with one version of zigame: `project.json` → `engine`. Other versions are kept
@@ -1401,12 +1455,13 @@ and `engine fetch` replaces it. The digests come from two places:
 
 - **The pins in this zigame** (`src/package/runtimes/<version>.json`): every release older than it.
   They need no network and win over the list.
-- **`zigame-engines.json`**, the signed list on the newest release. It names the releases made after
-  this zigame on an older line, such as 1.0.1. The rules are `zigame-update.json`'s: nothing in it
-  is read before its signature verifies with the release key built into zigame
-  (`update_release_key.zig`), an older list never replaces a newer one, and after its `expires` it
-  fetches nothing. An engine only the list names keeps a copy of that list beside it, so it can
-  still be checked with no network and after the list expired.
+- **`zigame-engines.json`**, the signed list of every release ("The list of every release", above).
+  It names the ones made after this zigame, such as 1.0.1 on an older line. It is read from the
+  newest release, and from the pre-release channel's when that one has no good list. The rules are
+  `zigame-update.json`'s: nothing in it is read before its signature verifies with the release key
+  built into zigame (`update_release_key.zig`), an older list never replaces a newer one, and after
+  its `expires` it fetches nothing. An engine only the list names keeps a copy of that list beside
+  it, so it can still be checked with no network and after the list expired.
 
 A fix on the project's line (1.0.1 for a project on 1.0.0) is named beside it, and is never taken
 by itself: the version that runs is the one `project.json` names. There is one exception, for a release
@@ -1428,13 +1483,11 @@ from. Delete the folder to take it back.
 
 **Starting one.** A command on an older project is handed to its version (docs/PROJECT_FORMAT.md →
 "The engine version"; `cli/engine_handover.zig`). On Linux and macOS this process becomes that
-engine; on Windows it starts it, waits, and ends with its exit code. The engine started is told so
+engine; on Windows it starts it, waits, and ends with its exit code. Killed there, it takes the
+engine with it, and what the engine started itself goes on. The engine started is told so
 (`ZIGAME_ENGINE_LAUNCH`, the id of the process the mark is for), and a zigame told so never starts
 another, so two versions can't hand a project back and forth. Only a release hands over:
 `release.yml` builds with `-Drelease=true`.
-
-Maintainers: a release that fixes an older line has to be in the list on the **newest** release, or
-no zigame learns of it. `engine_store_list.render` writes the list in its signed form.
 
 ### Upgrading a project
 
@@ -1457,22 +1510,40 @@ yes on its approval card, every time) and `upgrade_report`. All of them call one
 **What a try does.**
 
 1. It copies the project to `<cache>/zigame/upgrades/<name>-<16 hex of its path>/copy/`, beside
-   `engines/`, leaving out `.git`, `.zigame`, `.zig-cache` and `zig-out`. The project is not
-   touched until you take it. A project has one try at a time.
+   `engines/`, leaving out `.git`, `.zigame`, `.zig-cache`, `zig-out`, `dist`, `.claude/worktrees`,
+   `.mcp.json`, and what a file browser writes by itself (`.DS_Store`, `Thumbs.db`, `desktop.ini`).
+   The project is not touched until you take it. A project has one try at a time, and one zigame at a
+   time is at it: while the editor plays it, `zigame upgrade` in a terminal says so and leaves it
+   alone. A link to a file is copied as that file. A project with a link to a folder is refused before
+   anything is copied, as the copy would be without that folder: put the folder itself in the link's
+   place for the upgrade, and the link back after.
 2. The project's own engine, from the store above, plays the copy and records:
-   - a 640×360 picture of each scene;
+   - a 640×360 picture of each scene, of the first 40 when there are more;
    - each screen's layout at 1280×720;
    - the play tests;
-   - each `.replay`, with the digest of every frame;
+   - each recording in `replays/`, with the digest of every frame;
+   - each sample of a player's save, loaded as the game loads it (docs/PROJECT_FORMAT.md → "Sample
+     saves"; 1.0.0 can't, so there the new version's answer stands alone);
    - a 120-frame bench, with the most memory its process held.
-3. The copy is brought forward one version at a time, oldest first (`project/upgrade_migrate.zig`'s
-   chain; no version needs a change to a project's files yet). Then `engine` is set to the new
-   version. The report names every file each step changed.
+3. The copy is brought forward one version at a time, oldest first (`project/upgrade_migrate.zig`):
+   each file whose format changed is written anew, and so is each name that is another one now, in
+   the scenes, the scripts and `project.json` (docs/PROJECT_FORMAT.md → "Every file's number",
+   "When a name changes"). Then `engine` is set to the new version, and `behaviour` to the old one
+   where the two do something else with a game. The report names every file each step changed.
 4. The new engine plays the same things, and the two records are put side by side.
 
 Each engine runs as its own program on the copy. Each is told it was started for this
 (`ZIGAME_ENGINE_LAUNCH`), so it does not hand the copy on to another version. The project's code
 runs, so a project you have not trusted is refused (docs/PRIVACY.md → "Trusting a project").
+
+A try that can't go on says what stopped it: a file of the project that can't be read, a full disk, a
+file that another program has open. The project is as it was. Once the cause is gone, start it again.
+
+What the game writes while an engine plays it is no part of the upgrade. After each play the copy's
+`saves/`, `snapshots/` and `project.json` are put back as they were, also after one that was ended
+midway, so both engines start from the same saves, and taking the upgrade leaves your own saves as
+they are. You can play the copy yourself, to see the game on the new version: `again` and `take` put
+its `saves/` and `snapshots/` back first.
 
 **The report** lists the differences worst first, as words, or as JSON with `--json`. The agent's
 answer gives the worst ones that fit its budget, 12 at most, with long sentences cut, unless it
@@ -1480,30 +1551,72 @@ asks for `detail`.
 
 | Severity | What it means |
 | --- | --- |
-| broken | A test that passed fails, or a scene, screen or bench that ran cannot. |
-| diverged | A replay plays differently. The report gives the first frame that differs. |
+| broken | A test that passed fails, or a scene, screen or bench that ran cannot. A sample save doesn't load, or loses something the old version kept. |
+| diverged | A replay plays differently: the report gives the first frame that differs. A sample save the old version couldn't be asked about loses something. |
 | looks | A picture differs past the tolerance a project's own pictures have (`t.expect_golden`'s, docs/TESTING.md → "Pictures"), or a widget moved or changed size by more than 1 px. |
 | slower | A frame takes more than 20% and 0.25 ms longer, or the process holds more than 20% and 8 MB more memory. |
+| missed | It was not compared: neither version could do it, or the old one couldn't, or it was not looked at (a scene past the first 40). The report says which it is and why. |
 | note | Nothing lost: a test that now passes, a faster frame, a file brought forward, a fix made in the copy. |
+
+What was not compared is no difference, so it isn't counted as one. The report then says `No
+differences in what was compared.` and lists the rest under it, so look at those yourself.
+
+**What it keeps as it was.** Under the differences the report lists each behaviour the new version
+changed and the project keeps, with what each way does, and the command that turns it on:
+`zigame behaviour <dir> on <name>` (docs/PROJECT_FORMAT.md → "Behaviour"). So an upgrade changes how
+the game plays only where the report says so. A name it could not be sure of in a script is listed
+too, with its line, and stays as it was.
 
 **When the project's engine is not on this computer**, nothing is downloaded. The new engine plays
 the copy alone, and the report says it is one-sided and how to get the old engine
 (`zigame engine fetch 1.0.0`, with its size). It then names what fails on the new side by itself: a
-failing test, a replay that leaves its recording, a scene that cannot be drawn.
+failing test, a replay that leaves its recording, a scene that cannot be drawn. The report is
+one-sided too when the old engine is here and nothing of it runs, because a library is missing or a
+driver refuses it, say. It gives the reason in that engine's words, and `again` asks it once more.
+
+**Closing zigame ends a try**, with the engine that plays. What that side had played is not kept, as
+half of it would read as a difference. The report then says so: `again` plays the copy anew, and
+begins a try from the start that was still on the old engine.
 
 **Fixing it in the copy.** Fix what the report names in `copy/`; the path is in the report. Then run
 `again`. The new engine plays the copy again, the old engine's record is kept, and the report names
 each file changed in the copy as a note. Taking it brings those changes too.
 
 **Taking it** writes the files the copy changed into the project as one checkpoint,
-`upgrade: 1.0.0 → 1.2.0`, and deletes the copy. The open scene is saved first. Changes to those
-files that are in no checkpoint yet become one of their own, `edit: saved before upgrading …`, so
-Undo of the upgrade keeps them. Taking it is refused, with nothing written, in these cases:
+`upgrade: 1.0.0 → 1.2.0`, and deletes the copy. Changes to those files that are in no checkpoint yet
+become one of their own, `edit: saved before upgrading …`, so Undo of the upgrade keeps them. Taking
+it is refused, with nothing written, in these cases:
 
 - the game is playing;
-- the project has no checkpoints yet;
-- a file it would write was changed in the project since the copy was made. Leave the try and start
-  again.
+- the project has no checkpoint yet, or no git history of its own (`git init` in its folder begins
+  one);
+- a file it would write was changed in the project since the copy was made, and is not what the copy
+  has. Leave the try and start again;
+- a scene it would write is open with a change that is not saved yet. Save it, then the same;
+- git ignores `project.json`, so no checkpoint could bring the old version back.
+
+Any other file that git ignores is left as it is, for the same reason, and the answer names it. So is
+a file that is a link in the project: what it leads to may belong to others too. The new version reads
+both as they are.
+
+An upgrade is written whole or not at all. When a file can't be written, or git makes no checkpoint
+of them, every file is put back as it was, git's index with them, and the answer says why. The copy
+stays: take it again once the cause is gone. If zigame itself is ended while it writes, the next look
+at the upgrade (any `zigame upgrade` of the project, the editor's card, the agent's report) puts the
+files back before it does anything else, and names them. What is left alone then:
+
+- an upgrade that is in a checkpoint already, whoever made it: it is taken;
+- a file that a checkpoint made since has, and one you changed in between. The answer names both.
+
+While another git has the index, nothing is put back yet, so that no commit takes half an upgrade. The
+answer says so, and asks you to look again once that git is done. A file that can't be read or written
+yet is named too, and the next look puts it back.
+
+A file keeps its permissions, so a script that could be run still can be. `project.json` keeps its
+lines, spaces and numbers as they are written; only what the upgrade changes in it is new. JSON lets
+an object say the same key twice, which some people use for comments, but writing the file anew can
+keep only one of the two. So an upgrade of such a project is refused before anything is copied, with
+the key and its lines: give one of them another name.
 
 Undo of an upgrade brings back every file, and `engine` with them, so the project runs on its old
 version again (docs/HISTORY.md).

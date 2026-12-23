@@ -217,12 +217,13 @@ test "the animation recipe, run as printed: the machine walks, runs, jumps and s
     var last = std.StringHashMap([]const u8).init(allocator);
     defer last.deinit();
     try runRecipe(&fresh, recipes.find("animation") orelse return error.RecipeMissing, &last);
-    const checked = try lastReply(&last, "check");
-    for ([_][]const u8{ "layer", "state", "parameter", "clip", "limb" }) |word| {
-        if (std.mem.indexOf(u8, checked, word) != null) {
-            std.debug.print("the animation recipe's check: {s}\n", .{checked});
-            return error.CheckNotClean;
-        }
+    // What a game lacks for its players is no fault of the recipe's.
+    var checked = try std.json.parseFromSlice(std.json.Value, allocator, try lastReply(&last, "check"), .{});
+    defer checked.deinit();
+    for (checked.value.object.get("diagnostics").?.array.items) |diagnostic| {
+        if (std.mem.eql(u8, diagnostic.object.get("severity").?.string, "info")) continue;
+        std.debug.print("the animation recipe's check: {f}\n", .{std.json.fmt(diagnostic, .{})});
+        return error.CheckNotClean;
     }
     // The hand is there to reach with, every bone of it found.
     try expect(std.mem.indexOf(u8, try lastReply(&last, "limb_stats"), "\"limb\":\"Hand\"") != null);

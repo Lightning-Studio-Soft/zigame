@@ -16,10 +16,15 @@ const allocator = std.testing.allocator;
 /// About twenty milliseconds of Lua a frame, on line 4, from the frame
 /// `from` to the frame `until`.
 fn busySource(comptime from: []const u8, comptime until: []const u8) []const u8 {
+    return busySteps("200000", from, until);
+}
+
+/// The same with `steps` of its loop: ten thousand are a millisecond.
+fn busySteps(comptime steps: []const u8, comptime from: []const u8, comptime until: []const u8) []const u8 {
     return "local frame = 0\n" ++
         "local function search()\n" ++
         "  local best = 0\n" ++
-        "  for step = 1, 200000 do best = best + step end\n" ++
+        "  for step = 1, " ++ steps ++ " do best = best + step end\n" ++
         "  return best\n" ++
         "end\n" ++
         "function on_update(self, dt)\n" ++
@@ -29,6 +34,15 @@ fn busySource(comptime from: []const u8, comptime until: []const u8) []const u8 
 }
 
 const idle_source = "function on_update(self, dt) self.state.time = (self.state.time or 0) + dt end\n";
+
+/// About 200 milliseconds more in the seventieth frame alone: 250 are as many
+/// as the instructions a script may take in one.
+const once_source = "local frame = 0\n" ++
+    "function on_update(self, dt)\n" ++
+    "  frame = frame + 1\n" ++
+    "  if frame ~= 70 then return end\n" ++
+    "  for step = 1, 2000000 do self.best = step end\n" ++
+    "end\n";
 
 test "a run of a game with a slow script names the script, its entity and its line first" {
     var fixture = try Fixture.init();
@@ -58,6 +72,42 @@ test "a run of a game with a slow script names the script, its entity and its li
     try testing.expectEqual(world_before, fixture.session.stateDigest());
     try testing.expectEqual(frame_before, fixture.session.frame);
     try testing.expectEqual(api.PlayState.stopped, fixture.session.play_state);
+}
+
+test "a run leaves the project's saved games as they are, and a game that saves finds the same each time it is played" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    // Slow unless it finds the one save there is: a run that kept what the
+    // game saved would find two the second time.
+    try fixture.write("scripts/keeper.lua",
+        \\local found = 0
+        \\function on_start(self) found = #zigame.save.list() end
+        \\function on_update(self, dt)
+        \\  zigame.save.write("auto") zigame.save.write("more")
+        \\  if found ~= 1 then for step = 1, 200000 do found = found + 0 end end
+        \\end
+        \\
+    );
+    _ = try fixture.spawn("Keeper", "{\"Transform\":{},\"Script\":{\"path\":\"scripts/keeper.lua\"}}");
+    try fixture.save();
+    const mine = "{ \"zigame_save\": 1, \"note\": \"the person's\" }";
+    var root = try std.Io.Dir.cwd().openDir(testing.io, fixture.session.project.root, .{});
+    defer root.close(testing.io);
+    try root.createDirPath(testing.io, "saves");
+    try root.writeFile(testing.io, .{ .sub_path = "saves/auto.json", .data = mine });
+
+    const answer = try fixture.ask(.{ .frames = 30, .width = 320, .height = 200 });
+    defer answer.deinit();
+    try testing.expect(!answer.report.over);
+    const kept = try root.readFileAlloc(testing.io, "saves/auto.json", allocator, .limited(1 << 16));
+    defer allocator.free(kept);
+    try testing.expectEqualStrings(mine, kept);
+    try testing.expectError(error.FileNotFound, root.access(testing.io, "saves/more.json", .{}));
+    // What it saved is gone with it.
+    var cache = try root.openDir(testing.io, ".zigame", .{ .iterate = true });
+    defer cache.close(testing.io);
+    var entries = cache.iterate();
+    while (try entries.next(testing.io)) |entry| try testing.expect(!std.mem.startsWith(u8, entry.name, "save"));
 }
 
 test "a run goes back to its slowest second and measures that" {
@@ -236,7 +286,11 @@ test "a graphics card that changes its clock between two timings still has the t
 
 /// The tower's script over a lamp, played for half a second.
 fn playSlow(fixture: *Fixture) !void {
-    try fixture.write("scripts/tower.lua", comptime busySource("1", "100000"));
+    return playTower(fixture, comptime busySource("1", "100000"));
+}
+
+fn playTower(fixture: *Fixture, source: []const u8) !void {
+    try fixture.write("scripts/tower.lua", source);
     _ = try fixture.spawn("Tower", "{\"Transform\":{},\"Script\":{\"path\":\"scripts/tower.lua\"}}");
     _ = try fixture.spawn("Lamp", "{\"Transform\":{},\"Light\":{\"kind\":\"point\",\"cast_shadows\":true}}");
     _ = try fixture.spawn("Crate", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"gold\"}}");
@@ -285,6 +339,42 @@ test "as it plays, the report has the picture timed and the game not moved, and 
     const again = try session.ops().perfReport(allocator, .{});
     defer again.deinit();
     try testing.expect(std.mem.indexOf(u8, again.report.culprit().?.what, "of it is on line 4.") != null);
+}
+
+test "the line of the script that leads is looked for behind a stutter and behind other programs too" {
+    for ([_]harness.frame_report.Kind{ .hitch, .other_programs }) |before| {
+        errdefer std.debug.print("behind {t}\n", .{before});
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const session = fixture.session;
+        try session.keepFrames();
+        if (before == .hitch) {
+            try fixture.write("scripts/once.lua", once_source);
+            _ = try fixture.spawn("Once", "{\"Transform\":{},\"Script\":{\"path\":\"scripts/once.lua\"}}");
+        }
+        // Five milliseconds: by itself the game keeps its budget. With a fifth
+        // of the processor it takes 25.
+        if (before == .other_programs) fixture.card.sharing = 5;
+        try playTower(&fixture, comptime busySteps("50000", "1", "100000"));
+        for (0..70) |_| {
+            session.noteRender(.{ .ns = std.time.ns_per_ms, .draw_calls = 1 });
+            try session.ops().step(1);
+        }
+        {
+            const answer = try session.ops().perfReport(allocator, .{});
+            defer answer.deinit();
+            try testing.expectEqual(before, answer.report.culprit().?.kind);
+            try testing.expectEqualStrings("scripts/tower.lua", answer.report.findings[1].name);
+            try testing.expectEqual(null, answer.report.findings[1].line);
+        }
+        try session.ops().step(2);
+        const again = try session.ops().perfReport(allocator, .{});
+        defer again.deinit();
+        const script = for (again.report.findings) |*finding| {
+            if (finding.kind == .script) break finding;
+        } else return error.NoScript;
+        try testing.expectEqual(4, if (script.line) |line| line.line else 0);
+    }
 }
 
 test "asking a playing game why it is slow is in nothing it is told next, and the line is looked for until it is known" {
@@ -443,6 +533,75 @@ test "as it plays, one long frame is a stutter and does not make the game slow" 
     // It is told all the same, as what it was.
     try testing.expectEqual(1, found.hitches.list.len);
     try testing.expectEqual(99, found.hitches.list[0].frame);
+}
+
+test "a frame the computer held up is played again, and is no stutter of the game's" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.save();
+    // Of a few hundred frames one is held up twice now and then. The last run
+    // is long enough for a picture of every other frame.
+    for ([_]struct { u32, u64, u32 }{ .{ 200, 120, 1 }, .{ 200, 120, 2 }, .{ 2500, 2201, 1 } }) |run| {
+        const frames, const busy, const times = run;
+        errdefer std.debug.print("{d} frames, held up {d} times\n", .{ frames, times });
+        fixture.card.busy = .{ .frame = busy, .ns = 70 * std.time.ns_per_ms, .times = times };
+        const answer = try fixture.ask(.{ .frames = frames });
+        defer answer.deinit();
+        const found = &answer.report;
+        try testing.expectStringStartsWith(found.verdict, "Fast enough");
+        try testing.expect(!found.stutters);
+        for (found.findings) |*finding| try testing.expect(finding.kind != .hitch);
+        try testing.expectEqual(1, found.hitches.list.len);
+        const hitch = &found.hitches.list[0];
+        try testing.expect(!hitch.ours);
+        try testing.expectEqual(busy, hitch.frame);
+        try testing.expectApproxEqAbs(70.5, hitch.ms, 0.1);
+        try testing.expectEqualStrings("the same frame took 1.1 ms when it was played again", hitch.cause);
+        try testing.expect(found.worst_ms < 5);
+
+        // Whoever opens that frame hears the same.
+        fixture.card.busy = .{ .frame = busy, .ns = 70 * std.time.ns_per_ms, .times = times };
+        const opened = try fixture.ask(.{ .frames = frames, .frame = busy });
+        defer opened.deinit();
+        const first = opened.report.culprit().?;
+        try testing.expectEqualStrings("What happened: the same frame took 1.1 ms when it was played again.", first.what);
+        try testing.expectEqualStrings("Nothing in the game: the computer was busy with something else.", first.next);
+    }
+}
+
+test "what the game takes long over is its own both times, and what held it up beside that is left out" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.save();
+    // A picture that takes long whenever it is drawn.
+    for ([_]struct { u32, u64 }{ .{ 200, 120 }, .{ 2500, 2201 } }) |run| {
+        const frames, const busy = run;
+        errdefer std.debug.print("{d} frames\n", .{frames});
+        fixture.card.busy = .{ .frame = busy, .ns = 70 * std.time.ns_per_ms, .every_time = true };
+        const answer = try fixture.ask(.{ .frames = frames });
+        defer answer.deinit();
+        const found = &answer.report;
+        try testing.expect(found.stutters);
+        const text = try std.fmt.allocPrint(allocator, "Frame {d} took 70.5 ms where ", .{busy});
+        defer allocator.free(text);
+        try testing.expectStringStartsWith(found.culprit().?.what, text);
+        try testing.expectStringEndsWith(found.culprit().?.what, " is usual: making the picture took 70.5 ms of it.");
+        try testing.expectApproxEqAbs(70.5, found.worst_ms, 0.1);
+    }
+
+    // The door's frame, and a longer one of the computer's a moment later.
+    try fixture.write("scripts/door.lua", heavyOnce("100"));
+    _ = try fixture.spawn("Door", "{\"Transform\":{},\"Script\":{\"path\":\"scripts/door.lua\"}}");
+    try fixture.save();
+    fixture.card.busy = .{ .frame = 110, .ns = 900 * std.time.ns_per_ms };
+    const answer = try fixture.ask(.{ .frames = 200 });
+    defer answer.deinit();
+    const hitches = answer.report.hitches.list;
+    try testing.expectEqual(1, hitches.len);
+    try testing.expectEqual(99, hitches[0].frame);
+    try testing.expect(hitches[0].ours);
+    try testing.expect(hitches[0].ms < 300);
+    try testing.expectStringStartsWith(hitches[0].cause, "scripts/door.lua on Door took ");
 }
 
 test "a run's slowest second is one that is slow, not one a single long frame is in" {

@@ -26,12 +26,16 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const player_ops = @import("player_ops.zig");
+const prompt_ops = @import("prompt_ops.zig");
 const scene_ops = @import("scene_ops.zig");
+const settings_page_ops = @import("settings_page_ops.zig");
 const components = @import("../components/mod.zig");
 const reactions = @import("../components/reactions.zig");
 const levels_mod = @import("../components/levels.zig");
 const variables = @import("../components/variables.zig");
 const progress_mod = @import("../save/progress.zig");
+const newer_file = @import("../project/newer_file.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const audio_buses = @import("../audio/buses.zig");
 const scripting = @import("../scripting/scripting.zig");
@@ -71,6 +75,8 @@ pub const State = struct {
     loaded: bool = false,
     /// Never read from or written to disk: a play test's, a replay's.
     scratch: bool = false,
+    /// The log has said that the file is a newer zigame's, and left as it is.
+    said_newer: bool = false,
     /// Moves whenever something a level select or a setting shows changed.
     revision: u32 = 1,
     /// Moves whenever the player's full-screen choice changed: a host that
@@ -149,7 +155,9 @@ pub fn progressPath(session: *Session, allocator: Allocator) api.Error![]u8 {
 
 /// **The player's progress**, read from disk the first time it is asked for.
 /// A missing file is a first launch; one that does not read is one warning
-/// and nothing earned (it is replaced the next time something is).
+/// and nothing earned (it is replaced the next time something is). One a newer
+/// zigame wrote is nothing earned too, and stays as it is: what is earned now
+/// is kept in memory (`leavesNewer`).
 pub fn progressOf(session: *Session) *Progress {
     const state = &session.gameflow;
     if (state.loaded or state.scratch) return &state.progress;
@@ -163,10 +171,20 @@ pub fn progressOf(session: *Session) *Progress {
     };
     defer session.allocator.free(text);
     state.progress = progress_mod.parse(session.allocator, text) catch |err| blk: {
-        log.warn("{s}: not read ({s}); the player starts with nothing earned", .{ progress_mod.file_name, @errorName(err) });
+        if (!leavesNewer(session, path)) log.warn("{s}: not read ({s}); the player starts with nothing earned", .{ progress_mod.file_name, @errorName(err) });
         break :blk .{};
     };
     return &state.progress;
+}
+
+/// Whether a newer zigame wrote the progress at `path`. Then one line of the
+/// log says so, once for as long as the game is open.
+fn leavesNewer(session: *Session, path: []const u8) bool {
+    var words: [newer_file.max_words]u8 = undefined;
+    const why = newer_file.why(session.allocator, session.io, .progress, path, &words) orelse return false;
+    if (!session.gameflow.said_newer) log.warn("{s} is left as it is, and what the player does now is forgotten when the game closes: {s}", .{ progress_mod.file_name, why });
+    session.gameflow.said_newer = true;
+    return true;
 }
 
 /// Write the progress back (never for a scratch copy).
@@ -179,6 +197,7 @@ fn writeProgress(session: *Session) void {
         return;
     };
     defer session.allocator.free(path);
+    if (leavesNewer(session, path)) return;
     const text = progress_mod.write(session.allocator, &state.progress) catch return;
     defer session.allocator.free(text);
     const cwd = std.Io.Dir.cwd();
@@ -193,6 +212,8 @@ pub const Kept = struct {
     progress: Progress,
     loaded: bool,
     scratch: bool,
+    /// Whether the players' own settings were a run's already.
+    settings: bool,
 };
 
 /// **Play from nothing, and keep nothing**: a play test or a replay starts
@@ -200,7 +221,7 @@ pub const Kept = struct {
 /// forgotten. The player's own progress is put back by `endScratch`.
 pub fn beginScratch(session: *Session) Kept {
     const state = &session.gameflow;
-    const kept = Kept{ .progress = state.progress, .loaded = state.loaded, .scratch = state.scratch };
+    const kept = Kept{ .progress = state.progress, .loaded = state.loaded, .scratch = state.scratch, .settings = player_ops.beginScratch(session) };
     state.progress = .{};
     state.scratch = true;
     state.revision +%= 1;
@@ -214,6 +235,7 @@ pub fn endScratch(session: *Session, kept: Kept) void {
     state.loaded = kept.loaded;
     state.scratch = kept.scratch;
     state.revision +%= 1;
+    player_ops.endScratch(session, kept.settings);
 }
 
 // ─── The levels ────────────────────────────────────────────────────────────
@@ -591,10 +613,11 @@ pub fn isBindingName(name: []const u8) bool {
     return false;
 }
 
-/// **The text `{level.<x>}` or `{setting.<x>}` shows**, written into
-/// `buffer`; null for a name that is neither. Nothing playing reads as empty;
+/// **The text `{level.<x>}`, `{setting.<x>}` or `{action:<x>}` shows**, written
+/// into `buffer`; null for a name that is none of them. Nothing playing reads as empty;
 /// a volume reads `70%`, the switch `On` or `Off`.
 pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const u8 {
+    if (prompt_ops.value(session, name, buffer)) |pictures| return pictures;
     if (std.mem.startsWith(u8, name, "setting.")) {
         const kind = setting_mod.kindOf(name["setting.".len..]) orelse return null;
         return switch (kind) {
@@ -675,6 +698,7 @@ pub fn refreshWidgets(session: *Session, instance: *ui.Instance) void {
         log.warn("settings not shown ({s})", .{@errorName(err)});
     };
     if (ui.credits_rows.needsBuild(world)) buildCredits(session, instance);
+    settings_page_ops.refresh(session, instance);
 }
 
 fn refreshLevelSelect(session: *Session, instance: *ui.Instance) void {
@@ -893,6 +917,7 @@ pub fn newCase(session: *Session) void {
     if (!session.gameflow.scratch) return;
     session.gameflow.progress = .{};
     session.gameflow.revision +%= 1;
+    player_ops.forgetTrial(session);
 }
 
 // ─── `zigame.levels.*` ─────────────────────────────────────────────────────

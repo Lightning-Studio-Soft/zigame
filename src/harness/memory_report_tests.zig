@@ -82,23 +82,97 @@ test "over its budget, a game hears which file has the most of it and what makes
     for (said.found.findings) |finding| try testing.expect(finding.kind != .picture);
 }
 
-test "what only ever grew leads, however small it still is" {
+test "what grew at every look leads, however small it still is, and nobody claims that it should not have" {
     const moments = [_]report.Moment{
         .{ .seconds = 1, .held = &.{ noise, trail(60) } },
         .{ .seconds = 6, .held = &.{ noise, trail(6_000) } },
         .{ .seconds = 11, .held = &.{ noise, trail(12_000) } },
     };
-    var said = try judged(&.{ .moments = &moments, .of_run = true });
+    var said = try judged(&.{ .moments = &moments, .of_run = true, .longer = .{ .run = 2400 } });
     defer said.deinit();
     try testing.expect(said.found.grows);
     try said.expect(
-        "It keeps growing: 6.2 MB more every minute. It holds 342 MB: 341 MB on the graphics card and 1.1 MB of RAM.",
-        "The script scripts/player.lua on Player keeps 1.1 MB, and 6.2 MB more every minute: 1.0 MB of it in `self.trail`, which has 12,000 entries.",
-        "In scripts/player.lua, take out of `self.trail` what is not needed any more: it is added to and never emptied.",
+        "It grew the whole time, by 1.0 MB in 10 seconds. It holds 342 MB: 341 MB on the graphics card and 1.1 MB of RAM.",
+        "The script scripts/player.lua on Player keeps 1.1 MB, 1.0 MB more than 10 seconds earlier: 1.0 MB of it in `self.trail`, which has 12,000 entries.",
+        "If `self.trail` should have stopped growing by now, take out of it what is not needed any more, in scripts/player.lua. " ++
+            "To find out whether it stops, play longer: `zigame perf <dir> --memory --frames 2400` (`get_perf` with `memory` and `frames`).",
     );
     try testing.expectEqual(@as(?u32, 7), said.found.culprit().?.entity);
     try testing.expectEqual(@as(usize, 1), said.found.grew.len);
     try testing.expectEqual(@as(i64, 11_940 * 90), said.found.grew[0].grew);
+}
+
+test "what grows slower in the end is filling up, and is no more than told" {
+    for ([_][3]u64{ .{ 100, 9_000, 14_000 }, .{ 0, 20_000, 34_000 } }) |entries| {
+        const moments = [_]report.Moment{
+            .{ .seconds = 1, .held = &.{trail(entries[0])} },
+            .{ .seconds = 6, .held = &.{trail(entries[1])} },
+            .{ .seconds = 11, .held = &.{trail(entries[2])} },
+        };
+        var said = try judged(&.{ .moments = &moments, .of_run = true });
+        defer said.deinit();
+        try testing.expect(!said.found.grows);
+        try testing.expectEqualStrings("It holds", said.found.verdict[0..8]);
+        try testing.expectEqual(@as(i64, @intCast((entries[2] - entries[0]) * 90)), said.found.grew[0].grew);
+    }
+    // By the clock: the looks at an open game are ever further apart.
+    const later = [_]report.Moment{
+        .{ .seconds = 0, .held = &.{trail(0)} },
+        .{ .seconds = 60, .held = &.{trail(24_000)} },
+        .{ .seconds = 80, .held = &.{trail(32_000)} },
+        .{ .seconds = 100, .held = &.{trail(40_000)} },
+    };
+    var growing = try judged(&.{ .moments = &later, .longer = .look_again });
+    defer growing.deinit();
+    try testing.expectEqualStrings("It grew the whole time, by 3.4 MB in 2 minutes. It holds 3.5 MB.", growing.found.verdict);
+}
+
+test "what grew the whole time comes with a way to find out whether it stops" {
+    const bullets = [_]report.Held{.{
+        .kind = .entities,
+        .name = "Bullet",
+        .is_file = false,
+        .room = .{ .beside = 6 * mb },
+        .count = 8_000,
+        .about = .{ .entities = .{ .entity = 3 } },
+    }};
+    const moments = [_]report.Moment{
+        .{ .seconds = 0, .held = &.{.{ .kind = .entities, .name = "Bullet", .is_file = false, .room = .{ .beside = 2 * mb } }} },
+        .{ .seconds = 5, .held = &.{.{ .kind = .entities, .name = "Bullet", .is_file = false, .room = .{ .beside = 4 * mb } }} },
+        .{ .seconds = 10, .held = &bullets },
+    };
+    const begins = "If their number should have stopped growing by now, destroy Bullet when it is done with: give it a Lifetime, or call `zigame.world.destroy`.";
+    for ([_]struct { report.Longer, []const u8 }{
+        .{ .look_again, " To find out whether it stops, look again in a minute." },
+        .{ .{ .run = 1200 }, " To find out whether it stops, play longer: `zigame perf <dir> --memory --frames 1200` (`get_perf` with `memory` and `frames`)." },
+        .{ .recording, " A longer recording tells whether it stops." },
+        .{ .none, "" },
+    }) |case| {
+        const longer, const ends = case;
+        var said = try judged(&.{ .moments = &moments, .longer = longer });
+        defer said.deinit();
+        const next = try std.fmt.allocPrint(testing.allocator, "{s}{s}", .{ begins, ends });
+        defer testing.allocator.free(next);
+        try said.expect("It grew the whole time, by 4.0 MB in 10 seconds. It holds 6.0 MB.", "8,000 entities called Bullet take 6.0 MB, 4.0 MB more than 10 seconds earlier.", next);
+    }
+}
+
+test "a picture is told to be smaller only for as far away as it was seen" {
+    var cliffs = noise;
+    cliffs.about.texture.compress_off = false;
+    cliffs.about.texture.drawn_px = 90;
+    for ([_]bool{ true, false }) |of_run| {
+        var said = try judged(&.{ .moments = &.{.{ .held = &.{cliffs} }}, .of_run = of_run });
+        defer said.deinit();
+        try said.expect(
+            "It holds 341 MB on the graphics card.",
+            if (of_run)
+                "The texture assets/noise.png takes 341 MB of the graphics card's memory: 8192 x 8192 pixels, not compressed, never more than 90 pixels tall in this run."
+            else
+                "The texture assets/noise.png takes 341 MB of the graphics card's memory: 8192 x 8192 pixels, not compressed, 90 pixels tall in the picture.",
+            "Make assets/noise.png 128 pixels wide or tall at most, unless a player gets nearer to it: from this far it looks the same, and it takes 85 KB.",
+        );
+    }
 }
 
 test "what was loaded once and what comes and goes is not called growing" {
@@ -199,6 +273,45 @@ test "without a graphics card the report says what is missing from it, and holds
     );
 }
 
+test "a game that holds more than its budget counts is told how much of it that is" {
+    var said = try judged(&.{ .moments = &.{.{ .held = &.{ bark, shadows } }}, .budget_bytes = 128 * mb, .counted_bytes = 40 * mb });
+    defer said.deinit();
+    try testing.expect(!said.found.over);
+    try testing.expectEqualStrings("It holds 261 MB on the graphics card. The project's budget of 128 MB counts 40 MB of it.", said.found.verdict);
+}
+
+test "a script that keeps one long text is told so, and what is kept in many places is said to be" {
+    const diary: report.Held = .{
+        .kind = .scripts,
+        .name = "scripts/diary.lua",
+        .room = .{ .beside = 9 * mb },
+        .about = .{ .script = .{ .entity = 7, .who = "Diary", .copies = 1, .table = "self.log", .table_bytes = 8 * mb, .is_text = true } },
+    };
+    const words = @import("memory_report_words.zig");
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("The script scripts/diary.lua on Diary keeps 9.0 MB: 8.0 MB of it in `self.log`, which is text.", try words.what(arena, &diary, null, false));
+    try testing.expectEqualStrings("`self.log`: text", try words.note(arena, &diary));
+    var crumbs = diary;
+    crumbs.about = .{ .script = .{ .entity = 7, .who = "Diary", .copies = 1 } };
+    try testing.expectEqualStrings("The script scripts/diary.lua on Diary keeps 9.0 MB, in many small tables and texts.", try words.what(arena, &crumbs, null, false));
+}
+
+test "what is many of something takes its bytes together" {
+    const words = @import("memory_report_words.zig");
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "the chunks of Cave", "The chunks of Cave take 12 MB of the graphics card's memory." },
+        .{ "the particles of Sparks", "The particles of Sparks take 12 MB of the graphics card's memory." },
+        .{ "the water of Lakes", "The water of Lakes takes 12 MB of the graphics card's memory." },
+    }) |case| {
+        const held: report.Held = .{ .kind = .models, .name = case[0], .is_file = false, .room = .{ .card = 12 * mb }, .about = .{ .setting = "the `resolution` of it" } };
+        try testing.expectEqualStrings(case[1], try words.what(arena_state.allocator(), &held, null, false));
+    }
+}
+
 test "a small game is told that nothing has to be done" {
     const held = [_]report.Held{ trail(100), .{ .kind = .textures, .name = "assets/dot.png", .room = .{ .card = 1 * mb }, .about = .{ .texture = .{ .width = 512, .height = 512 } } } };
     var said = try judged(&.{ .moments = &.{.{ .held = &held }}, .budget_bytes = 64 * mb });
@@ -274,7 +387,7 @@ test "the first line of the text is the answer, and the JSON holds the same" {
         why: []const u8,
         next: []const u8,
         over_budget: bool,
-        keeps_growing: bool,
+        grew_at_every_look: bool,
         bytes: struct { gpu: u64, ram: u64, counted_by_budget: u64 },
         compared_over_seconds: f64,
         then: []const struct { what: []const u8, next: []const u8 },

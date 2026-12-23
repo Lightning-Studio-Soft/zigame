@@ -1,0 +1,12 @@
+{
+  "name": "Fighter",  "speed": 1.50, "scale": 1e400,
+
+  "moves": [
+    { "name": "jab",   "frames": [4, 2, 6],  "hits": true },
+    { "name": "kick",  "frames": [ 8,3,12 ], "hits": true  },
+
+    { "name": "\u0041 \"named\" one", "frames": [], "hits": null }
+  ],
+  "empty": {}, "also empty": { }, "list": [ ],
+  "deep": { "deeper": { "deepest": [ [ [ -0 ] ] ] } }
+}

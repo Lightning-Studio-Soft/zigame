@@ -40,6 +40,7 @@ const World = @import("../ecs/world.zig").World;
 const ScriptRuntime = @import("../scripting/runtime.zig").ScriptRuntime;
 const Replay = harness.replay.Replay;
 const Run = report_run.Run;
+const History = harness.frame_history.History;
 
 /// The stretch a run measures: a second of the game.
 const window_frames = harness.perf.window_frames;
@@ -47,6 +48,14 @@ const window_frames = harness.perf.window_frames;
 /// Pictures drawn on the way to the slowest second, at most: a long replay
 /// draws one frame in several.
 const most_pictures = 1200;
+
+/// Pictures drawn before the one of a frame that is played again.
+const warm_pictures = 8;
+
+/// How often what stood out is played again, for as long as it is slow. On a
+/// busy computer one frame in fifty waits for a thread that was not let run,
+/// so of a few hundred some do it twice, and hardly any three times.
+const most_replays = 2;
 
 /// A second this much slower than the run's middle one is where to look. Any
 /// is as good as another when none is; the last one it is then.
@@ -101,9 +110,12 @@ pub fn lookSince(self: *Session, arena: Allocator, place: u64) api.Error!report.
 /// on**, when nobody knows it yet. From its next call on the script's lines
 /// are watched, which takes several times as long, until it has done what it
 /// does in a frame. Those frames are in none of the numbers a report has.
-/// True: asked again soon, the report names the line.
+/// What comes before it now and then does not count: a frame that stood out,
+/// and other programs. True: asked again soon, the report names the line.
 pub fn findItsLine(self: *Session, found: *const report.Report) error{OutOfMemory}!bool {
-    const first = found.culprit() orelse return false;
+    const first = for (found.findings) |*finding| {
+        if (finding.kind != .hitch and finding.kind != .other_programs) break finding;
+    } else return false;
     if (first.kind != .script or first.side != .cpu or first.line != null or self.play_state == .stopped) return false;
     const scripts = self.scripts orelse return false;
     return scripts.lookForLinesOf(first.name, @intFromFloat(first.ms * std.time.ns_per_ms));
@@ -168,17 +180,17 @@ fn run(self: *Session, arena: Allocator, scratch: Allocator, request: *const api
     try frame_history_ops.keep(game.session);
     game.session.frame_history.?.by_hand = true;
     const slowest = try findSlowest(&game, scratch, length);
-    // The second time plays the same frames: they stood out once.
     frame_history_ops.pictureDrawn(game.session, 0, false);
     const history = frame_history_ops.take(game.session).?;
     defer history.destroy(self.host_allocator);
+    try playAgain(&game, history, length, request.frame);
     if (request.frame) |number| return frame_history_ops.openFrame(arena, history, number, perf_ops.budgetOf(&self.project));
     const hitches = try frame_history_ops.tell(arena, history);
 
     const first = slowest.end -| window_frames;
     var facts = try lookAt(&game, arena, scratch, first, slowest.end);
     if (overMemory(&facts)) facts.held = try memory_report_ops.whoHolds(arena, game.session, game.renderer, game.width, game.height, others_physics);
-    facts.worst_ms = slowest.worst_ms;
+    facts.worst_ms = slowest.longest(history);
     facts.stretch = .{ .first = first, .last = slowest.end - 1, .of = length };
     facts.hitches = hitches;
     return report.judge(arena, &facts);
@@ -187,23 +199,70 @@ fn run(self: *Session, arena: Allocator, scratch: Allocator, request: *const api
 const Slowest = struct {
     /// The frame its slowest second ends with.
     end: u64,
-    worst_ms: f64,
+    /// The longest frame for each picture, and the steps between two of them.
+    longest_ns: []const u64,
+    stride: u64,
+
+    /// The longest of them all that nothing else held up.
+    fn longest(self: *const Slowest, history: *const History) f64 {
+        var most: u64 = 0;
+        for (self.longest_ns, 0..) |ns, index| if (!history.heldUpIn(index * self.stride, self.stride)) {
+            most = @max(most, ns);
+        };
+        return msOf(most);
+    }
 };
+
+/// Steps from one picture of a run to the next.
+fn strideOf(length: u64) u64 {
+    return @max(1, length / most_pictures);
+}
+
+/// **The frames that stood out, played again**, with the pictures they had
+/// and a few before them, so that nothing is cold. A run is the same every
+/// time: a frame that is quick then was held up, and the game is not why.
+fn playAgain(again: *Run, history: *History, length: u64, only: ?u64) api.Error!void {
+    for (0..most_replays) |_| {
+        if (history.nextDoubt(0, only) == null) return;
+        try replay(again, history, length, only);
+    }
+}
+
+fn replay(again: *Run, history: *History, length: u64, only: ?u64) api.Error!void {
+    const session = again.session;
+    try frame_history_ops.keep(session);
+    const second = session.frame_history.?;
+    second.by_hand = true;
+    defer if (frame_history_ops.take(session)) |taken| taken.destroy(session.host_allocator);
+    try again.begin();
+    try again.warmUp();
+    const stride = strideOf(length);
+    while (history.nextDoubt(again.frame, only)) |doubt| {
+        while (again.frame <= doubt.last_place) {
+            if (again.frame <= doubt.first_place) second.expectAsBefore(doubt);
+            const near = again.frame + warm_pictures * stride >= doubt.first_place;
+            _ = try again.step();
+            if (near and (again.frame % stride == 0 or again.frame == length)) _ = try again.draw();
+        }
+        frame_history_ops.pictureDrawn(session, 0, false);
+        history.settle(doubt, second, perf_ops.budgetOf(&session.project));
+    }
+}
 
 /// Play `length` frames, and say which second of them was the slowest. One
 /// long frame does not make it that: it is told as a stutter.
 fn findSlowest(first: *Run, scratch: Allocator, length: u64) api.Error!Slowest {
     try first.begin();
     try first.warmUp();
-    const stride = @max(1, length / most_pictures);
+    const stride = strideOf(length);
     // What one picture owes of the steps that were played for it.
     const owed = report.stepsOwed(perf_ops.budgetOf(&first.session.project));
     var costs: std.ArrayList(u64) = .empty;
-    var worst_ns: u64 = 0;
+    var longest: std.ArrayList(u64) = .empty;
     while (first.frame < length) {
         var ticks_ns: u64 = 0;
         var slowest_tick_ns: u64 = 0;
-        const steps = @min(stride, length - first.frame);
+        const steps: usize = @intCast(@min(stride, length - first.frame));
         for (0..steps) |_| {
             const tick_ns = try first.step();
             ticks_ns += tick_ns;
@@ -212,7 +271,7 @@ fn findSlowest(first: *Run, scratch: Allocator, length: u64) api.Error!Slowest {
         const drawing = try first.draw();
         const gpu_ns = drawing.gpu_ns orelse 0;
         const step_ns = ticks_ns / steps;
-        worst_ns = @max(worst_ns, slowest_tick_ns + step_ns * (owed - 1) + drawing.cpu_ns, gpu_ns);
+        try longest.append(scratch, @max(slowest_tick_ns + step_ns * (owed - 1) + drawing.cpu_ns, gpu_ns));
         try costs.append(scratch, @max(step_ns * owed + drawing.cpu_ns, gpu_ns));
     }
     const span: usize = @intCast(std.math.clamp(window_frames / stride, 1, costs.items.len));
@@ -229,7 +288,7 @@ fn findSlowest(first: *Run, scratch: Allocator, length: u64) api.Error!Slowest {
     std.mem.sort(f64, seconds, {}, std.sort.asc(f64));
     const last = seconds.len - 1;
     const chosen = if (most > seconds[last / 2] * stands_out) dearest else last;
-    return .{ .end = @min((chosen + span) * stride, length), .worst_ms = msOf(worst_ns) };
+    return .{ .end = @min((chosen + span) * stride, length), .longest_ns = longest.items, .stride = stride };
 }
 
 /// Play up to `from`, measure until `end`, and look closely at that moment.
@@ -240,6 +299,7 @@ fn lookAt(again: *Run, arena: Allocator, scratch: Allocator, from: u64, end: u64
     const session = again.session;
     session.gpu_timings.reset();
     session.parts.reset();
+    session.picture_parts.reset();
     if (session.scripts) |scripts| scripts.costs.reset();
     const samples = try scratch.alloc(harness.perf.Sample, @intCast(end - from));
     for (samples) |*sample| {
@@ -420,7 +480,7 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
         .textures = picture.textures,
     };
     facts.systems = try systemFacts(arena, session, window);
-    facts.parts = try partFacts(arena, session, window);
+    facts.parts = try partFacts(arena, session, picture, window);
     try addScripts(arena, session, window, &facts);
     // The host has just begun to time them: those may all be cold.
     const cold = source == .live and session.host_times_gpu and !hostTimes(session);
@@ -479,18 +539,19 @@ fn addScripts(arena: Allocator, session: *const Session, window: *const Window, 
 }
 
 /// What is timed for itself inside a system, with who it works on.
-fn partFacts(arena: Allocator, session: *Session, window: *const Window) error{OutOfMemory}![]const report.Part {
+fn partFacts(arena: Allocator, session: *Session, picture: *const report.Picture, window: *const Window) error{OutOfMemory}![]const report.Part {
     var out: std.ArrayList(report.Part) = .empty;
-    for (session.parts.rows.items) |*part| {
-        const ms = window.ofFrame(session.parts.ms(part));
+    for ([_]*const parts.Parts{ &session.parts, &session.picture_parts }) |timed| for (timed.rows.items) |*part| {
+        // A frame has as many steps as it owes, and one picture.
+        const ms = if (part.kind.system() == .render) timed.ms(part) else window.ofFrame(timed.ms(part));
         if (ms <= 0) continue;
         try out.append(arena, .{
             .kind = part.kind,
             .name = try arena.dupe(u8, part.name.slice()),
             .ms = ms,
-            .named = try whoIsWorkedOn(arena, session, part.kind),
+            .named = try whoIsWorkedOn(arena, session, picture, part.kind),
         });
-    }
+    };
     return out.items;
 }
 
@@ -655,16 +716,16 @@ fn whoKeepsBusy(arena: Allocator, session: *Session, system: bench.System) error
 }
 
 /// Who a part of a system works on, the most first.
-fn whoIsWorkedOn(arena: Allocator, session: *const Session, kind: parts.Kind) error{OutOfMemory}![]const report.Named {
+fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const report.Picture, kind: parts.Kind) error{OutOfMemory}![]const report.Named {
     const world = &session.world;
     var tally = Tally{ .arena = arena };
     switch (kind) {
-        .ground => {
+        .ground, .drawn_ground => {
             for (world.entitiesWith(components.Planet)) |entity| try tally.add(entity, world.getName(entity) orelse "a Planet without a name", 1);
             for (world.entitiesWith(components.TerrainVolume)) |entity| try tally.add(entity, world.getName(entity) orelse "a TerrainVolume without a name", 1);
             for (world.entitiesWith(components.Terrain)) |entity| try tally.add(entity, world.getName(entity) orelse "a Terrain without a name", 1);
         },
-        .cloth => for (world.entitiesWith(components.Cloth)) |entity| {
+        .cloth, .drawn_cloth => for (world.entitiesWith(components.Cloth)) |entity| {
             const cloth = world.getComponent(entity, components.Cloth) orelse continue;
             if (cloth.enabled) try tally.add(entity, world.getName(entity) orelse "one without a name", 1);
         },
@@ -676,6 +737,32 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, kind: parts.Kind) er
         .spinners => for (world.entitiesWith(components.Spinner)) |entity| {
             const spinner = world.getComponent(entity, components.Spinner) orelse continue;
             if (spinner.enabled) try tally.add(entity, world.getName(entity) orelse "things without a name", 1);
+        },
+        .drawn_particles => for (world.entitiesWith(components.ParticleEmitter)) |entity| {
+            const alive = particles.system.aliveCount(world, entity);
+            if (alive != 0) try tally.add(entity, world.getName(entity) orelse "emitters without a name", alive);
+        },
+        .waves => for (world.entitiesWith(components.Water)) |entity| {
+            const water = world.getComponent(entity, components.Water) orelse continue;
+            const side = std.math.clamp(water.resolution, 2, 256);
+            try tally.add(entity, world.getName(entity) orelse "one without a name", side * side);
+        },
+        .poses => for (world.entitiesWith(components.MeshRenderer)) |entity| {
+            const model = world.getComponent(entity, components.MeshRenderer) orelse continue;
+            const moves = world.getComponent(entity, components.Animator) != null or world.getComponent(entity, components.Morph) != null;
+            if (moves and model.visible) try tally.add(entity, world.getName(entity) orelse "models without a name", 1);
+        },
+        .sprites => {
+            for (world.entitiesWith(components.Sprite)) |entity| try tally.add(entity, world.getName(entity) orelse "sprites without a name", 1);
+            for (picture.tiles) |*map| try tally.addOne(map.entity, map.name, map.copies);
+        },
+        .drawn_crowds => for (session.crowds.instances.values()) |instance| {
+            try tally.addOne(instance.entity, world.getName(instance.entity) orelse "a crowd without a name", instance.sim.aliveCount());
+        },
+        .decals => for (world.entitiesWith(components.Decal)) |entity| try tally.add(entity, world.getName(entity) orelse "one without a name", 1),
+        .probes => for (world.entitiesWith(components.ReflectionProbe)) |entity| {
+            const probe = world.getComponent(entity, components.ReflectionProbe) orelse continue;
+            if (probe.realtime) try tally.add(entity, world.getName(entity) orelse "one without a name", 1);
         },
         .native, .texts, .saving => {},
     }

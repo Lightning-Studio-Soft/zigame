@@ -1188,7 +1188,11 @@ test "rumble takes the motors, a duration and a pad, all checked on the way in" 
     try expect(bare.low == null and bare.high == null and bare.seconds == null and bare.pad == null);
 
     try expectError(error.MissingArgument, parse(&.{"rumble"}));
-    try expectError(error.TooManyArguments, parse(&.{ "rumble", "demo", "hard" }));
+    const named = try parse(&.{ "rumble", "demo", "hit", "--strength", "0.5", "--left", "0.2", "--right=1" });
+    try expectEqualStrings("hit", named.pattern.?);
+    try expectEqual([3]?f32{ 0.5, 0.2, 1 }, .{ named.strength, named.left, named.right });
+    try expectError(error.TooManyArguments, parse(&.{ "rumble", "demo", "hit", "hard" }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "rumble", "demo", "--right", "2" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "rumble", "demo", "--low", "1.5" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "rumble", "demo", "--high", "-0.1" }));
     // Pads are counted from 1, like players.
@@ -1575,10 +1579,20 @@ test "update apply and rollback take nothing; the helper takes its folder; new-k
     try expectEqual(args.UpdateAction.sign, signing.update_action.?);
     try expectEqualStrings("1.2.0", signing.rest()[1]);
     try expectError(error.MissingArgument, parse(&.{ "update", "sign", "downloads", "1.2.0" }));
+    const listing = try parse(&.{ "update", "sign-engines", "pins", "out", "/keys/zigame.secret" });
+    try expectEqual(args.UpdateAction.@"sign-engines", listing.update_action.?);
+    try expectEqualStrings("/keys/zigame.secret", listing.rest()[2]);
+    try expectError(error.MissingArgument, parse(&.{ "update", "sign-engines", "pins", "out" }));
+    try expectEqual(null, listing.replaced);
+    const replacing = try parse(&.{ "update", "sign-engines", "pins", "out", "/keys/zigame.secret", "--replaced", "1.0.1/macos-aarch64,1.0.2/windows-x86_64" });
+    try expectEqualStrings("1.0.1/macos-aarch64,1.0.2/windows-x86_64", replacing.replaced.?);
+    try expectEqualStrings("/keys/zigame.secret", replacing.rest()[2]);
+    for ([_][]const u8{ "1.0.1", "1.0.1/amiga", "latest/macos-aarch64" }) |wrong|
+        try expectError(error.InvalidOptionValue, parse(&.{ "update", "sign-engines", "pins", "out", "/keys/zigame.secret", "--replaced", wrong }));
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     try args.usage(&out.writer);
-    for ([_][]const u8{ "zigame update apply", "zigame update rollback", "zigame update new-key", "zigame update sign" }) |syntax| {
+    for ([_][]const u8{ "zigame update apply", "zigame update rollback", "zigame update new-key", "zigame update sign ", "zigame update sign-engines" }) |syntax| {
         try expect(std.mem.indexOf(u8, out.written(), syntax) != null);
     }
 }

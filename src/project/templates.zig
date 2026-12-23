@@ -218,7 +218,7 @@ pub const examples = if (web) [_]Template{} else [_]Template{
     .{
         .name = "afterimage",
         .description = "A two-player fighter: Rei and Kai, every move a line in a moves file, best-of-three rounds, a HUD and a camera that frames the fight",
-        .controls = "Player one: WASD to move, J K L for light, medium, heavy, I for special; player two: the arrows and keypad 1 2 3 5",
+        .controls = "Player one: WASD to move, J K L for light, medium, heavy, I for special; player two: the arrows and keypad 1 2 3 5; Esc or Start for the menu",
         .based_on = "empty",
         .files = &.{
             .{ .path = "project.json", .contents = @embedFile("../templates/afterimage/project.json") },
@@ -235,6 +235,7 @@ pub const examples = if (web) [_]Template{} else [_]Template{
             .{ .path = "art/kai.blend.export.json", .contents = @embedFile("../templates/afterimage/art/kai.blend.export.json") },
             .{ .path = "scripts/rounds.lua", .contents = @embedFile("../templates/afterimage/scripts/rounds.lua") },
             .{ .path = "ui/hud.json", .contents = @embedFile("../templates/afterimage/ui/hud.json") },
+            .{ .path = "ui/pause.json", .contents = @embedFile("../templates/afterimage/ui/pause.json") },
             .{ .path = "tests/play.lua", .contents = @embedFile("../templates/afterimage/tests/play.lua") },
             .{ .path = "prompts.json", .contents = @embedFile("../templates/afterimage/prompts.json") },
         },
@@ -242,7 +243,7 @@ pub const examples = if (web) [_]Template{} else [_]Template{
     .{
         .name = "seedworld",
         .description = "A planet from a seed: drop from orbit with no loading screen, walk the round world, dig anywhere, find the ruins the seed placed by rule",
-        .controls = "W and S to walk, A and D to turn, E to dig",
+        .controls = "W and S to walk, A and D to turn, E to dig; Esc or Start for the menu",
         .based_on = "empty",
         .files = &.{
             .{ .path = "project.json", .contents = @embedFile("../templates/seedworld/project.json") },
@@ -251,6 +252,7 @@ pub const examples = if (web) [_]Template{} else [_]Template{
             .{ .path = "assets/ruins.wfc.json", .contents = @embedFile("../templates/seedworld/assets/ruins.wfc.json") },
             .{ .path = "scripts/explorer.lua", .contents = @embedFile("../templates/seedworld/scripts/explorer.lua") },
             .{ .path = "ui/hud.json", .contents = @embedFile("../templates/seedworld/ui/hud.json") },
+            .{ .path = "ui/pause.json", .contents = @embedFile("../templates/seedworld/ui/pause.json") },
             .{ .path = "tests/play.lua", .contents = @embedFile("../templates/seedworld/tests/play.lua") },
             .{ .path = "prompts.json", .contents = @embedFile("../templates/seedworld/prompts.json") },
         },
@@ -258,7 +260,7 @@ pub const examples = if (web) [_]Template{} else [_]Template{
     .{
         .name = "swarmfall",
         .description = "Co-op horde defence: waves of thousands flood a valley, pour through the gap and climb the wall; fly builders, place turrets, hold the base — up to four players in lockstep",
-        .controls = "WASD to fly, Space to build a turret, F to fire, Enter to start; player two the arrows, keypad 0 and keypad Enter",
+        .controls = "WASD to fly, Space to build a turret, F to fire, Enter to start; player two the arrows, keypad 0 and keypad Enter; Esc or Back for the menu",
         .based_on = "empty",
         .files = &.{
             .{ .path = "project.json", .contents = @embedFile("../templates/swarmfall/project.json") },
@@ -280,6 +282,7 @@ pub const examples = if (web) [_]Template{} else [_]Template{
             .{ .path = "ui/title.json", .contents = @embedFile("../templates/swarmfall/ui/title.json") },
             .{ .path = "ui/hud.json", .contents = @embedFile("../templates/swarmfall/ui/hud.json") },
             .{ .path = "ui/game_over.json", .contents = @embedFile("../templates/swarmfall/ui/game_over.json") },
+            .{ .path = "ui/pause.json", .contents = @embedFile("../templates/swarmfall/ui/pause.json") },
             .{ .path = "tests/play.lua", .contents = @embedFile("../templates/swarmfall/tests/play.lua") },
             .{ .path = "prompts.json", .contents = @embedFile("../templates/swarmfall/prompts.json") },
             .{ .path = "README.md", .contents = @embedFile("../templates/swarmfall/README.md") },
@@ -288,7 +291,7 @@ pub const examples = if (web) [_]Template{} else [_]Template{
     .{
         .name = "knockabout",
         .description = "Wobbly workers load a truck on a construction site: seven crates, a wall to knock down, a crane, up to four players on one keyboard or online (state sync), bots for the rest",
-        .controls = "WASD or a stick to walk, Space or A to grab; player two on the same keyboard: the arrows and Enter",
+        .controls = "WASD or a stick to walk, Space or A to grab; player two on the same keyboard: the arrows and Enter; Esc or Start for the menu",
         .based_on = "empty",
         .files = &.{
             .{ .path = "project.json", .contents = @embedFile("../templates/knockabout/project.json") },
@@ -296,6 +299,7 @@ pub const examples = if (web) [_]Template{} else [_]Template{
             .{ .path = "scripts/worker.lua", .contents = @embedFile("../templates/knockabout/scripts/worker.lua") },
             .{ .path = "scripts/site.lua", .contents = @embedFile("../templates/knockabout/scripts/site.lua") },
             .{ .path = "scripts/crane.lua", .contents = @embedFile("../templates/knockabout/scripts/crane.lua") },
+            .{ .path = "ui/pause.json", .contents = @embedFile("../templates/knockabout/ui/pause.json") },
             .{ .path = "assets/wall.glb", .contents = @embedFile("../templates/knockabout/assets/wall.glb") },
             .{ .path = "assets/thud.wav", .contents = @embedFile("../templates/knockabout/assets/thud.wav") },
             .{ .path = "assets/thud.wav.recipe.json", .contents = @embedFile("../templates/knockabout/assets/thud.wav.recipe.json") },

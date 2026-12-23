@@ -687,6 +687,72 @@ The editor is where the tool is meant to be *audited*: the agent calls
 right sound — the editor opens the device itself. CI hears nothing whatever the
 environment says, because a test build is always `no_device`.
 
+## Subtitles
+
+What a sound says, in words, for players who do not hear it: `subtitles.json` at the project's root.
+
+```json
+{
+  "speakers": { "Mira": "#ffd37a", "guard": { "name": "@guard", "color": "#9ad1ff" } },
+  "sounds": {
+    "assets/sounds/storm.wav": "[thunder]",
+    "assets/voice/gate.wav": { "speaker": "Mira", "text": "The gate is open." },
+    "assets/voice/intro.wav": { "speaker": "Mira", "lines": [
+      { "at": 0, "text": "We have one night." },
+      { "at": 2.4, "text": "@intro_2", "seconds": 3 }
+    ] }
+  }
+}
+```
+
+**The words belong to the sound**, so they come up wherever it is played from: an `AudioSource`, a reaction
+row, a script, a level's `Music`. Nothing else has to know of them, and a project without the file has
+none. As everywhere, `voice/gate.wav` is `assets/voice/gate.wav`; of two names for one sound the first in
+the file counts.
+
+- A sound is one line of words, or a `speaker` with a `text`, or several `lines` of a longer recording,
+  each `at` so many seconds after it starts. In square brackets is what is heard and not said. `@key` is a
+  line of `strings.json`, and `{coins}` and `{action:use}` work as in any text.
+- **A line stays as long as it takes to read**, a second and a half to ten, or its `seconds`. A sound that
+  is stopped takes its line with it.
+- **Three lines at most**, the oldest goes. What somebody says next takes the place of what they said
+  before.
+- **Half of the window stays the game's**, however narrow it is and however large somebody wants the
+  words: a line too long for the other half is written in smaller letters, and the older ones go. An
+  upright window has letters its width has room for, and a word stays whole as long as letters of the
+  size everybody has can keep it so.
+- `speakers` gives somebody a colour, and the name as the player reads it; one that is not listed is
+  called what the sound calls them.
+- **An arrow** points to a voice or a sound with a place in the world that is out of the picture: to the
+  left, to the right, or behind. An `AudioSource` too far away to be heard says nothing.
+- They stand at the bottom of the window (`"place": "top"` is the other way), over the game's screens and
+  under one that pauses it.
+- A recording that is not there yet has its words already: they are played as the sound would be.
+
+**The player's own choices** are on the ready page `accessibility` (docs/CONTROLS.md → "The options"):
+none at all, how large, how dark the box, the names, the arrows. Subtitles are on unless they say
+otherwise.
+
+**A line with no sound** is a script's:
+
+```lua
+zigame.subtitles.say("The gate is open.", { speaker = "Mira", from = self.entity })
+zigame.subtitles.say("[a door slams]", { from = { x = 4, y = 0, z = -9 }, seconds = 2 })
+zigame.subtitles.clear()
+```
+
+| Door | Call |
+| --- | --- |
+| **MCP** | `subtitles` with `sound` and `text` (and `speaker`, `at`, `seconds`), or `speaker` with `color`; with nothing it lists the sounds, and those without words |
+| **CLI** | `zigame subtitles <dir> set assets/voice/gate.wav "The gate is open." speaker=Mira` · `ls` · `rm` · `speaker Mira #ffd37a` · `place top` |
+| **chat** | `/subtitles` |
+
+Saving the file changes the words of a running game. `zigame check` names what in it cannot be used and
+a sound it names that is not there, and which recordings on the `voice` bus have no words. Every line is a
+`subtitle` row of the event trace, with or without a sound device and whatever the player chose, so a play
+test reads what a player would: `t.events({ kind = "subtitle" })`. They are only for the eye: not in the
+world, a save, a digest or a match, and a script cannot ask what is up.
+
 ## Making sounds and music
 
 The engine has its own synthesiser

@@ -21,6 +21,7 @@ const reflection_probes = @import("reflection_probes.zig");
 const environment_maps_mod = @import("environment_maps.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
 const passes = @import("passes.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const culling = @import("culling.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
@@ -51,6 +52,8 @@ const DecalEntry = struct {
 /// so equals keep the world's order) and grouped into runs that share a
 /// picture and a blend mode (docs/RENDERING.md → "Decals").
 pub fn collectDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World) !void {
+    const began = self.work.begin(world.entitiesWith(components.Decal).len != 0);
+    defer self.work.end(.decals, began);
     self.decal_instances.clearRetainingCapacity();
     self.decal_draws.clearRetainingCapacity();
     const unit = culling.Box{ .min = .{ -0.5, -0.5, -0.5 }, .max = .{ 0.5, 0.5, 0.5 } };
@@ -107,6 +110,8 @@ pub fn collectDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
 pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, settings: rendering_settings.Settings) error{OutOfMemory}!void {
     const entities = world.entitiesWith(components.ReflectionProbe);
     if (entities.len == 0 and self.probes.count() == 0) return;
+    const probing = self.work.beginWhole(entities.len != 0);
+    defer self.work.endWhole(.probes, probing);
     self.frame_index +%= 1;
     const seen_mark = self.frame_index;
     _ = try self.world_matrices.updateWith(world, self.presentation);
@@ -144,6 +149,7 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
         const stale = if (capture.captured_key) |last| !std.mem.eql(u32, &last, &key) else true;
         if (!stale and !probe.realtime) continue;
         const eye = math.vec3(model[3][0], model[3][1], model[3][2]);
+        const lost = gpu_errors.droppedSubmits();
         for (reflection_probes.faces, capture.face_views) |face, view| {
             const face_camera = EntityCamera{
                 .pos = eye,
@@ -162,7 +168,8 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
             };
         } else {
             self.probe_prefilter.run(capture, yaw_cos, yaw_sin);
-            capture.captured_key = key;
+            // Not when a GPU error dropped one of its pictures: it is taken again.
+            if (gpu_errors.droppedSubmits() == lost) capture.captured_key = key;
             capture.captures +|= 1;
             self.probe_captures_total +|= 1;
         }
@@ -212,16 +219,26 @@ pub fn prepareProbeGroups(self: *WorldRenderer, scene: ?*const env_uniforms.EnvU
 /// origin, or null (the scene's) — and always null while capturing, so a
 /// probe never sees its own reflection.
 pub fn probeGroupFor(self: *const WorldRenderer, model: Mat) ?wgpu.WGPUBindGroup {
-    if (self.capturing or self.probes.count() == 0) return null;
+    if (self.capturing) return null;
+    const capture = self.probes.getPtr(self.probeFor(model) orelse return null) orelse return null;
+    return capture.scene_group;
+}
+
+/// The smallest captured probe whose box holds `model`'s origin.
+pub fn probeFor(self: *const WorldRenderer, model: Mat) ?Entity {
+    if (self.probes.count() == 0) return null;
     const origin = math.vec3(model[3][0], model[3][1], model[3][2]);
-    var best: ?*const reflection_probes.Capture = null;
-    var iterator = self.probes.valueIterator();
-    while (iterator.next()) |capture| {
-        if (capture.scene_group == null or capture.captured_key == null) continue;
-        if (!capture.contains(origin)) continue;
-        if (best == null or capture.volume < best.?.volume) best = capture;
+    var best: ?Entity = null;
+    var volume: f32 = undefined;
+    var iterator = self.probes.iterator();
+    while (iterator.next()) |entry| {
+        const capture = entry.value_ptr;
+        if (capture.captured_key == null or !capture.contains(origin)) continue;
+        if (best != null and !(capture.volume < volume)) continue;
+        best = entry.key_ptr.*;
+        volume = capture.volume;
     }
-    return if (best) |capture| capture.scene_group else null;
+    return best;
 }
 
 /// What a sprite's or tile map's `SpriteLighting` asks of the 2D lights:

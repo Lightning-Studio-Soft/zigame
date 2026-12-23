@@ -10,6 +10,7 @@ const headless = @import("../gpu/headless.zig");
 const perf_fixture = @import("perf_test_fixture.zig");
 const perf_overlay = @import("perf_overlay.zig");
 const preview_pane = @import("preview_pane.zig");
+const Shell = @import("shell.zig").Shell;
 const ui_dump = @import("ui_dump.zig");
 const views = @import("../debug_draw/views.zig");
 const views_page = @import("perf_views_page.zig");
@@ -130,6 +131,41 @@ test "a view the agent asks for opens the panel on the page that says what its c
     try fixture.pressKey(.f3);
     try expect(!overlay.open);
     try expectEqual(View.none, fixture.session.debug_view);
+}
+
+test "in the smallest window every page and every view has a button that can be pressed" {
+    for ([_]f32{ 1, 1.75, 2 }) |scale| {
+        const window = [2]u32{ @intFromFloat(@ceil(Shell.min_window_width)), Shell.min_window_height };
+        const fixture = Fixture.openIn(.{ .scale = scale, .window = window }, false) catch |err| return if (err == error.NoGpu) error.SkipZigTest else err;
+        defer fixture.deinit();
+        fixture.run.scene.live_preview = true;
+        try fixture.settle(ui_dump.Run.settle_frames);
+        try fixture.hoverPicture();
+        try fixture.pressKey(.f3);
+        for (std.enums.values(perf_overlay.Page)) |page| {
+            errdefer std.debug.print("@{d}: {t}\n", .{ scale, page });
+            try fixture.clickTag(page.tagName());
+            try expectEqual(page, fixture.run.scene.preview.perf_overlay.page);
+            if (page != .views) try expectWhole(fixture, scale);
+        }
+        for (std.enums.values(View)) |view| {
+            errdefer std.debug.print("@{d}: {t}\n", .{ scale, view });
+            try fixture.clickTag(views_page.buttonTag(view));
+            try expectEqual(view, fixture.session.debug_view);
+            try expectWhole(fixture, scale);
+        }
+    }
+}
+
+/// Every button of the panel has the room its word needs, and the panel is
+/// laid out as in a large window. A page that has no room there is scrolled.
+fn expectWhole(fixture: *Fixture, scale: f32) !void {
+    try fixture.hoverPicture();
+    try fixture.settle(8);
+    var dump = try fixture.capture();
+    defer dump.deinit();
+    for (std.enums.values(perf_overlay.Page)) |page| if (perf_fixture.tagged(&dump, page.tagName()) == null) return error.NoButton;
+    try perf_fixture.expectPageLook(&dump, scale, .{ .all_shown = false });
 }
 
 test "the Views page measures clean at 1.0 and 1.75, whatever it shows" {

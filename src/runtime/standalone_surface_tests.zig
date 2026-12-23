@@ -23,6 +23,7 @@ const forward = @import("../gpu/forward_pipeline.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const surface_format = @import("../gpu/surface_format.zig");
 const ops_mod = @import("../ops/ops.zig");
+const color_vision = @import("color_vision.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -218,6 +219,39 @@ test "an sRGB-only swapchain shows the frame display-referred, not gamma'd twice
     const worst = worstDifference(expected, shown.pixels, true);
     std.debug.print("sRGB-only swapchain: worst channel difference {d}\n", .{worst});
     try expect(worst <= 1);
+}
+
+test "a player's change of the colours is over the whole window, on every swapchain, and gone when it is off" {
+    const device = try headless.sharedDevice();
+    var game = try Game.init();
+    defer game.deinit();
+    try game.playPastTitle();
+    const plain = try reference(device, &game);
+    defer allocator.free(plain);
+    const settings = try game.session.ops().playerSettings(allocator, .{ .option = "colors", .value = "deutan" });
+    settings.deinit();
+    // The world, its HUD and its screens: every pixel of the finished frame,
+    // moved by the same numbers.
+    const expected = try allocator.dupe(u8, plain);
+    defer allocator.free(expected);
+    color_vision.throughPicture(&color_vision.correction(.deutan, 1), expected);
+    try expect(worstDifference(plain, expected, false) > 20);
+    const formats = [_][]const surface_format.Format{ &.{ surface_format.rgba8_unorm, surface_format.bgra8_unorm }, &mesa_formats };
+    for (formats) |offered| {
+        const plan = surface_format.choose(offered, &surface_format.world_direct);
+        const shown = try show(device, &game, plan);
+        defer allocator.free(shown.pixels);
+        try expect(shown.drawn);
+        try std.testing.expectEqual(@as(usize, 0), shown.errors);
+        const worst = worstDifference(expected, shown.pixels, plan.surface_format == surface_format.bgra8_unorm);
+        std.debug.print("changed colours on {s}: worst channel difference {d}\n", .{ surface_format.name(plan.surface_format), worst });
+        try expect(worst <= 1);
+    }
+    const back = try game.session.ops().playerSettings(allocator, .{ .option = "colors", .value = "off" });
+    back.deinit();
+    const again = try reference(device, &game);
+    defer allocator.free(again);
+    try std.testing.expectEqualSlices(u8, plain, again);
 }
 
 test "the old route, the world straight into a BGRA8 swapchain, is refused rather than handed to wgpu" {

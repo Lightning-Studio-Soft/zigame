@@ -89,9 +89,9 @@ test "the Memory page names the table that goes on growing, and selects the enti
     // From one look to the next, more may be what was loaded.
     try expectStarts(fixture, memory_page.verdict_tag, "It holds ");
     try lookLater(fixture, &clock);
-    try expectStarts(fixture, memory_page.verdict_tag, "It keeps growing: ");
+    try expectStarts(fixture, memory_page.verdict_tag, "It grew the whole time, by ");
     try expectStarts(fixture, memory_page.nameTag(0), "scripts/leak.lua");
-    try expectStarts(fixture, memory_page.next_tag, "In scripts/leak.lua, take out of self.trail what is not needed any more");
+    try expectStarts(fixture, memory_page.next_tag, "If self.trail should have stopped growing by now, take out of it what is not needed any more, in scripts/leak.lua. To find out whether it stops, look again");
 
     const selection = &fixture.run.scene.preview.drawer.state.selection;
     try expectEqual(null, selection.primary());
@@ -184,6 +184,42 @@ test "the numbers of what has an entity to select and of what has none end at on
             } else return error.NotThere;
         }
         try std.testing.expectApproxEqAbs(ends[1], ends[0], 0.5 / scale);
+    }
+}
+
+test "a row of the Memory page keeps its numbers and its button, however long its name is" {
+    for ([_]f32{ 1, 1.75, 2 }) |scale| {
+        var clock: Clock = .{};
+        const fixture = try openPanel(scale, &clock);
+        defer fixture.deinit();
+        try fixture.clickTag(perf_overlay.Page.memory.tagName());
+        const held = [_]memory_report.Held{
+            .{ .kind = .scripts, .name = perf_fixture.long_path, .room = .{ .beside = 85 << 20 }, .about = .{ .script = .{ .entity = fixture.tower } } },
+            .{ .kind = .scripts, .name = perf_fixture.wide_path, .room = .{ .beside = 40 << 20 }, .about = .{ .script = .{ .entity = fixture.coins[0] } } },
+            .{ .kind = .physics, .name = "bodies, their simple shapes and their contacts", .is_file = false, .room = .{}, .about = .not_counted },
+        };
+        try show(fixture, &.{ .moments = &.{ .{ .seconds = 1, .held = held[0..1] }, .{ .seconds = 10, .held = &held } } });
+        try fixture.hoverPicture();
+        try fixture.settle(8);
+        var dump = try fixture.capture();
+        defer dump.deinit();
+        for (0..2) |index| try expect(perf_fixture.tagged(&dump, memory_page.selectTag(index)) != null);
+        try perf_fixture.expectPageLook(&dump, scale, .{
+            .at_edge = &.{ memory_page.verdict_tag, memory_page.next_tag, memory_page.since_tag },
+            .paragraphs = &.{ memory_page.verdict_tag, memory_page.next_tag, memory_page.since_tag },
+            .all_shown = false,
+        });
+        try perf_fixture.expectSaysWhichFile(&dump, memory_page.nameTag(0), perf_fixture.long_path, "");
+        try perf_fixture.expectSaysWhichFile(&dump, memory_page.nameTag(1), perf_fixture.wide_path, "");
+        // The numbers of every table end where those of the row above end.
+        const end = perf_fixture.tagged(&dump, memory_page.selectTag(0)).?.margin.?.right();
+        var numbers: usize = 0;
+        for (dump.frame.widgets) |*widget| {
+            if (!std.mem.eql(u8, widget.text, "?")) continue;
+            numbers += 1;
+            try expect(widget.border.right() <= end + 0.5);
+        }
+        try expect(numbers >= 2);
     }
 }
 

@@ -89,9 +89,12 @@ pub fn beginDetail(self: *WorldRenderer, view_proj: math.Mat, eye: math.Vec, hei
 /// full mesh; so is one the occluder fade is drawing through.
 pub fn partsOf(self: *WorldRenderer, entity: Entity, index: usize, mesh: *const forward.MeshBuffer, bounds: ?culling.Box, model: math.Mat, fade: f32) !Parts {
     const full = Parts{ .meshes = .{ mesh.*, mesh.* }, .fades = .{ fade, 0 } };
-    if (mesh.level_count == 0) return full;
+    if (mesh.level_count == 0 or self.kept.recorder != null) return full;
     const view = self.detail.view orelse return full;
     const box = bounds orelse return full;
+    // A mesh that is kept is chosen with the others (`Kept.chooseLevels`),
+    // drawn anew this frame or not.
+    if (self.kept.ready) if (self.kept.table.shownLevel(entity, @intCast(index))) |shown| return partsFor(mesh, shown, fade);
     var errors: [forward.most_levels]f32 = undefined;
     for (mesh.levels[0..mesh.level_count], errors[0..mesh.level_count]) |level, *slot| slot.* = level.err;
 
@@ -102,7 +105,10 @@ pub fn partsOf(self: *WorldRenderer, entity: Entity, index: usize, mesh: *const 
     for (0..3) |axis| scale = @max(scale, math.length3(model[axis])[0]);
     const middle = placed.center();
     const allowed = view.allowed(.{ middle[0], middle[1], middle[2] }, @sqrt(radius), scale, pixels);
-    const shown = try self.detail.choices.show(self.allocator, .{ .entity = @intCast(entity), .primitive = @intCast(index) }, errors[0..mesh.level_count], allowed);
+    return partsFor(mesh, try self.detail.choices.show(self.allocator, .{ .entity = @intCast(entity), .primitive = @intCast(index) }, errors[0..mesh.level_count], allowed), fade);
+}
+
+fn partsFor(mesh: *const forward.MeshBuffer, shown: detail_choice.Shown, fade: f32) Parts {
     const leaving = if (fade > 0) null else shown.leaving;
     var parts = Parts{ .meshes = .{ atLevel(mesh, shown.level), mesh.* }, .fades = .{ fade, 0 } };
     if (leaving) |level| {

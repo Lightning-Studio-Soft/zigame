@@ -616,7 +616,7 @@ pub const engine_tool_names = buildEngineToolNames();
 fn buildEngineToolNames() [engineToolCount()][]const u8 {
     const holder = struct {
         const list: [engineToolCount()][]const u8 = build: {
-            @setEvalBranchQuota(20_000);
+            @setEvalBranchQuota(100_000);
             var out: [engineToolCount()][]const u8 = undefined;
             var count: usize = 0;
             for (ops_api.tools) |tool| {
@@ -631,7 +631,7 @@ fn buildEngineToolNames() [engineToolCount()][]const u8 {
 }
 
 fn engineToolCount() usize {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(100_000);
     var count: usize = 0;
     for (ops_api.tools) |tool| {
         if (autoApproves(tool)) count += 1;
@@ -658,7 +658,7 @@ pub const every_engine_tool_name = buildEveryEngineToolName();
 fn buildEveryEngineToolName() [ops_api.tools.len - 1][]const u8 {
     const holder = struct {
         const list: [ops_api.tools.len - 1][]const u8 = build: {
-            @setEvalBranchQuota(20_000);
+            @setEvalBranchQuota(100_000);
             var out: [ops_api.tools.len - 1][]const u8 = undefined;
             var count: usize = 0;
             for (ops_api.tools) |tool| {
@@ -682,7 +682,7 @@ pub const every_asking_engine_tool_name = buildEveryAskingEngineToolName();
 fn buildEveryAskingEngineToolName() [askingEngineToolCount()][]const u8 {
     const holder = struct {
         const list: [askingEngineToolCount()][]const u8 = build: {
-            @setEvalBranchQuota(20_000);
+            @setEvalBranchQuota(100_000);
             var out: [askingEngineToolCount()][]const u8 = undefined;
             var count: usize = 0;
             for (ops_api.tools) |tool| {
@@ -697,7 +697,7 @@ fn buildEveryAskingEngineToolName() [askingEngineToolCount()][]const u8 {
 }
 
 fn askingEngineToolCount() usize {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(100_000);
     var count: usize = 0;
     for (ops_api.tools) |tool| {
         if (asksFirst(tool)) count += 1;
@@ -746,7 +746,7 @@ fn plainReadOnly(tool: ops_api.Tool) bool {
 fn namesWhere(comptime keep: fn (ops_api.Tool) bool) [countWhere(keep)][]const u8 {
     const holder = struct {
         const list: [countWhere(keep)][]const u8 = build: {
-            @setEvalBranchQuota(20_000);
+            @setEvalBranchQuota(100_000);
             var out: [countWhere(keep)][]const u8 = undefined;
             var count: usize = 0;
             for (ops_api.tools) |tool| {
@@ -761,7 +761,7 @@ fn namesWhere(comptime keep: fn (ops_api.Tool) bool) [countWhere(keep)][]const u
 }
 
 fn countWhere(comptime keep: fn (ops_api.Tool) bool) usize {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(100_000);
     var count: usize = 0;
     for (ops_api.tools) |tool| {
         if (keep(tool)) count += 1;

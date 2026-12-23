@@ -815,7 +815,7 @@
       "parent": null,
       "components": {
         "Label": {
-          "text": "WASD / arrows or a gamepad stick move, Space or A jumps. Collect every coin!",
+          "text": "{action:Horizontal} move, {action:jump} jumps. Collect every coin!",
           "size": 24,
           "color": [1, 1, 1, 0.8],
           "anchor": "bottom",

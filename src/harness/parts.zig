@@ -3,7 +3,9 @@
 //! project's native code and the fights run with the built-in behaviours, the
 //! ground of a procedural world is made before physics, cloth moves with the
 //! particles. Each of these is timed for itself, so that nobody is told that
-//! the behaviours are slow when it is their own code that is.
+//! the behaviours are slow when it is their own code that is. And so is what
+//! the processor makes for a picture (`picture_work.zig`), where drawing the
+//! models would be told to be slow for the waves of a lake.
 //!
 //! The clock is read for a part only where there is one: a game without any
 //! pays nothing for this.
@@ -32,6 +34,24 @@ pub const Kind = enum {
     cloth,
     /// Things that only turn (`Spinner`).
     spinners,
+    // Of a picture, from here on.
+    /// Those the processor moves: each one turned to the camera, sorted and
+    /// sent, with the trails and the ribbons.
+    drawn_particles,
+    /// The waves of a `Water`, point by point.
+    waves,
+    /// Which pieces of the ground a picture has, and what grows on them.
+    drawn_ground,
+    drawn_cloth,
+    /// The bones of each model an `Animator` moves, and the corners a `Morph`
+    /// does.
+    poses,
+    /// `Sprite`s, and the tiles of a `Tilemap`.
+    sprites,
+    drawn_crowds,
+    decals,
+    /// The pictures a `ReflectionProbe` takes for itself.
+    probes,
 
     /// The system it runs with.
     pub fn system(self: Kind) bench.System {
@@ -41,6 +61,7 @@ pub const Kind = enum {
             .texts, .saving => .animation,
             .cloth => .particles,
             .spinners => .audio,
+            .drawn_particles, .waves, .drawn_ground, .drawn_cloth, .poses, .sprites, .drawn_crowds, .decals, .probes => .render,
         };
     }
 };

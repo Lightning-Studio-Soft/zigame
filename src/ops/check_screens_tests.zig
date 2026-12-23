@@ -76,6 +76,35 @@ test "a clean screen is still clean when checked with no scene open" {
     }
 }
 
+test "what a game lacks for its players is information: the check names it and is as fine as before" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const session = try openWithClickSound(&tmp, "assets/coin.wav");
+    defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const before = try session.ops().check(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 0), countOf(&before, .info));
+    try session.project.writeFile("ui/hint.json",
+        \\{"zigame_scene":1,"entities":[{"id":0,"name":"Screen","parent":null,"components":{"Screen":{},"Text":{"text":"Press Space to jump"}}}]}
+    );
+    const after = try session.ops().check(arena.allocator());
+    try std.testing.expectEqual(before.ok, after.ok);
+    try std.testing.expectEqual(countOf(&before, .err), countOf(&after, .err));
+    try std.testing.expectEqual(@as(usize, 1), countOf(&after, .info));
+    for (after.diagnostics) |diagnostic| {
+        if (diagnostic.severity == .info) try expect(std.mem.indexOf(u8, diagnostic.message, "write {action:jump} for it") != null);
+    }
+}
+
+fn countOf(result: *const api.CheckResult, severity: api.Severity) usize {
+    var count: usize = 0;
+    for (result.diagnostics) |diagnostic| if (diagnostic.severity == severity) {
+        count += 1;
+    };
+    return count;
+}
+
 test "a reaction row holds an asset path as long as an AudioSource's clip" {
     // Kit paths are long: `assets/kenney_interface-sounds/Audio/click_002.ogg`
     // is 50 bytes, and the row held 47. It holds what a clip does now.

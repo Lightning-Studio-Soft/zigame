@@ -10,6 +10,7 @@ const wgpu = @import("wgpu");
 const math = @import("../math/vec.zig");
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
+const ErasedStore = @import("../ecs/erased_store.zig").ErasedStore;
 const components = @import("../components/mod.zig");
 const gpu_types = @import("gpu_types.zig");
 const forward = @import("forward_pipeline.zig");
@@ -21,6 +22,8 @@ const crowd_mod = @import("../crowd/crowd.zig");
 const crowd_draw_mod = @import("crowd_draw.zig");
 const particle_pipeline_mod = @import("particle_pipeline.zig");
 const velocity_pass_mod = @import("velocity_pass.zig");
+const layered_pipeline = @import("layered_pipeline.zig");
+const asset_cache = @import("../assets/cache.zig");
 const culling = @import("culling.zig");
 const transparency = @import("transparency.zig");
 const Vec = math.Vec;
@@ -30,6 +33,7 @@ const log = @import("../util/log.zig").scoped(.render);
 
 const world_renderer = @import("world_renderer.zig");
 const world_materials = @import("world_materials.zig");
+const world_skinning = @import("world_skinning.zig");
 const world_spawner_ghosts = @import("world_spawner_ghosts.zig");
 const Primitive = world_renderer.Primitive;
 const WorldRenderer = world_renderer.WorldRenderer;
@@ -108,6 +112,8 @@ pub const PendingOpaque = struct {
     order: u32,
     /// How far from the camera its far side is (`depthStep`).
     depth: u8,
+    /// Its mesh's own box; null: it may be anywhere.
+    bounds: ?culling.Box,
 
     /// Whether `other` can be drawn by the same instanced call.
     fn batchesWith(self: *const PendingOpaque, other: *const PendingOpaque) bool {
@@ -148,7 +154,7 @@ pub const PendingOpaque = struct {
 
     /// Everything two draws must share to be one instanced call
     /// (`batchesWith`), as plain words a hash map can key on.
-    fn batchKey(draw: forward.DrawCommand) [11]usize {
+    pub fn batchKey(draw: forward.DrawCommand) [11]usize {
         return .{
             if (draw.scene_bind_group) |group| @intFromPtr(group) else 0,
             @intFromPtr(draw.material_bind_group),
@@ -201,194 +207,11 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     self.layer_lookup.clearRetainingCapacity();
     self.sees_through = false;
     self.outline_draws.clearRetainingCapacity();
-    // Looked up once, not once per entity: a scene without a `Lod` pays
-    // nothing for it in this loop (10,500 hash lookups were 0.3 ms).
-    const lod_store = world.getStore(components.typeId(components.Lod));
-    // The same for the stylized components: a scene without an `Outline`,
-    // a `FaceShading` or a `HitFlash` never looks one up.
-    const outline_store = world.getStore(components.typeId(components.Outline));
-    const face_store = world.getStore(components.typeId(components.FaceShading));
-    const flash_store = world.getStore(components.typeId(components.HitFlash));
-    // And for `AnimationLayers`: only an entity that has them asks for a plan.
-    const layers_store = animation.layers.storeOf(world);
-    // And for limb IK: only a world where a tick bent a limb looks one up.
-    const limbs_store = animation.layers.limbStoreOf(world);
-    for (world.entitiesWith(components.MeshRenderer)) |entity| {
-        const renderer = world.getComponent(entity, components.MeshRenderer) orelse continue;
-        if (!renderer.visible) continue;
-        const model = self.world_matrices.worldOf(entity);
-        // Where it was last frame, for motion vectors (`model` itself on
-        // a frame that draws none).
-        const previous_model = self.previousWorld(entity, model);
-        self.draw_scene_group = self.probeGroupFor(model);
-        const choice = self.materialChoice(renderer.getMaterial());
-        // An inline `Material` component is the more specific authoring and
-        // wins; without one, a `MeshRenderer.material` naming a material
-        // FILE is loaded and worn instead (docs/ASSETS.md -> "Materials as
-        // files"). Neither is required: a plain preset or texture name
-        // leaves `overrides` null and nothing changes.
-        const overrides = world.getComponent(entity, components.MaterialComponent) orelse
-            self.materialFileFor(renderer.getMaterial());
-        // The stylized look of this entity (docs/RENDERING.md → "Toon
-        // shading" and after): each null when the scene never asked.
-        const outline: ?*const components.Outline = if (outline_store) |store| (if (store.getPtr(entity)) |bytes| @ptrCast(@alignCast(bytes)) else null) else null;
-        const face: ?*const components.FaceShading = if (face_store) |store| (if (store.getPtr(entity)) |bytes| @ptrCast(@alignCast(bytes)) else null) else null;
-        const flash: ?*const components.HitFlash = if (flash_store) |store| (if (store.getPtr(entity)) |bytes| @ptrCast(@alignCast(bytes)) else null) else null;
-        const head_model = if (face) |shading| self.headMatrix(world, shading, entity, model) else model;
-        // Only glTF primitives can be skinned; a primitive mesh (cube, ...)
-        // never reads this.
-        // On a live frame, the pose is sampled between the last step's
-        // two clocks, at the moment the body is drawn (docs/RENDERING.md
-        // → "Smooth motion"); otherwise as the animator stands.
-        var presented_animator: components.Animator = undefined;
-        const animator_component: ?*const components.Animator = presented: {
-            const live = world.getComponent(entity, components.Animator) orelse break :presented null;
-            if (self.presentation) |view| {
-                if (view.animator(entity, live)) |shown| {
-                    presented_animator = shown;
-                    break :presented &presented_animator;
-                }
-            }
-            break :presented live;
-        };
-        // A `Lod` beside it picks the mesh by the camera's distance, or
-        // hides the entity (docs/RENDERING.md → "Level of detail").
-        const lod_bytes = if (lod_store) |store| store.getPtr(entity) else null;
-        const mesh_name = if (lod_bytes) |bytes| blk: {
-            const lod: *const components.Lod = @ptrCast(@alignCast(bytes));
-            const origin = math.vec3(model[3][0], model[3][1], model[3][2]);
-            break :blk lod.choose(renderer.getMesh(), math.length3(origin - camera_pos)[0]) orelse {
-                self.cull_stats.distance +|= 1;
-                continue;
-            };
-        } else renderer.getMesh();
+    const stores = Stores.of(world);
 
-        // The occluder fade (docs/RENDERING.md → "Fading what is in the
-        // way"): 0 for everything not between the game camera and its
-        // target, which leaves the flags exactly what they were.
-        const fade = self.fadeShareOf(entity);
-        const flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = fade };
-        // This entity's triangles, all its primitives together.
-        var entity_triangles: u64 = 0;
-        defer self.noteHeaviest(entity, entity_triangles);
-
-        if (Primitive.fromName(mesh_name)) |primitive| {
-            const mesh = try self.meshBuffer(primitive);
-            var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
-            self.stylizeMaterial(&material, overrides, face, head_model, flash, false);
-            const visibility = try self.pushDraw(mesh, model, previous_model, material, flags, renderer.cast_shadows, camera_pos, null, 0, self.mesh_bounds[@backingInt(primitive)]);
-            if (visibility == .drawn) {
-                entity_triangles += meshTriangles(mesh.*);
-                if (outline) |line| try self.pushOutline(mesh, model, previous_model, line, null, 0, fade);
-            }
-        } else if (asset_path.isAssetRef(mesh_name)) {
-            // Failures are logged once by the cache; the entity simply does
-            // not draw. A model still loading in the background draws a
-            // neutral box meanwhile (`pushPlaceholder`).
-            const ref = asset_path.parseRef(mesh_name);
-            const asset = self.assets.mesh(ref.path) orelse {
-                if (self.assets.isPending(ref.path)) try self.pushPlaceholder(world, entity, mesh_name, model, previous_model, flags, camera_pos);
-                continue;
-            };
-            var matched = false;
-            // One of the looks the file offers, by name.
-            const variant: ?u32 = if (renderer.variant_len > 0) asset.model.findVariant(renderer.getVariant()) else null;
-            if (variant == null and renderer.variant_len > 0 and !self.warned_unknown_variant) {
-                log.warn("entity {d}: {s} has no variant named '{s}' ({d} in the file); drawing its own look", .{ entity, ref.path, renderer.getVariant(), asset.model.variants.len });
-                self.warned_unknown_variant = true;
-            }
-            // What the skeleton is doing, once per entity: every primitive
-            // of the model shares it (and the pose cache shares the pose).
-            const recipe: ?animation.Recipe = if (animator_component) |state| animation.motion.recipeFor(&asset.model, state, world.getComponent(entity, components.BlendTree)) else null;
-            const layered = if (layers_store) |store| store.getPtr(entity) != null else false;
-            var plan: ?animation.Plan = if (layered)
-                self.planFor(arena, world, entity, &asset.model, recipe, animator_component)
-            else if (recipe) |base| .{ .base = base } else null;
-            // The limbs the tick bent (`LimbIk`), after the clips and layers.
-            if (limbs_store != null) {
-                if (animation.layers.limbsOf(world, entity)) |solve| {
-                    if (plan == null) plan = .{ .base = .{} };
-                    plan.?.limbs = solve;
-                }
-            }
-            // Where the tick found this entity's feet should go (foot IK),
-            // or null — then the clip is drawn as it is.
-            const ik: ?*const animation.foot_ik.Targets = if (world.getComponent(entity, animation.foot_ik.Targets)) |targets| (if (targets.any() and targets.weight > 0) targets else null) else null;
-            const morph_component = world.getComponent(entity, components.Morph);
-            for (asset.model.primitives, asset.buffers, 0..) |*primitive, *shared_buffer, primitive_index| {
-                // `mesh: "x.glb#Name"` draws one primitive: the others are
-                // skipped BEFORE their morphs, or an entity per part would
-                // morph (and keep a buffer for) every sibling it never draws.
-                if (ref.fragment) |fragment| {
-                    if (!std.mem.eql(u8, primitive.name, fragment)) continue;
-                }
-                // A primitive whose morph weights are not all zero draws
-                // from this entity's own morphed copy; the rest from the
-                // shared buffer, as they always did.
-                var buffer: *const forward.MeshBuffer = shared_buffer;
-                if (primitive.morph != null) {
-                    const weights = animation.morph.weightsUnder(&asset.model, if (plan) |*whole| &whole.base else null, if (plan) |whole| whole.layers else &.{}, primitive, morph_component);
-                    if (animation.morph.anyWeight(weights)) {
-                        if (try self.morphedBuffer(arena, entity, @intCast(primitive_index), primitive, shared_buffer, weights)) |morphed| buffer = morphed;
-                    }
-                }
-                matched = true;
-                const wear = primitive.wear(variant);
-                const source = asset.materialOf(wear);
-                var maps = asset.mapsOf(wear);
-                if (choice.texture) |texture| maps.base_color = texture;
-                // A material the scene names is what the mesh is made of now.
-                if (choice.material != null) {
-                    maps.metallic_roughness = null;
-                    maps.emissive = null;
-                }
-                const base = if (choice.material) |named| bakedInto(named, source) else if (source) |file| materialFromGltf(file) else null;
-                const file_layers: world_materials.SurfaceLayers = if (source != null and choice.material == null) .{ .numbers = source.?.layers, .textures = asset.layerTexturesOf(wear) } else .{};
-                var material = self.resolveMaterialMaps(base, maps, overrides, .linear, file_layers);
-                // The file's own two-sided sheets stay two-sided (a collar's inside).
-                if (choice.material == null) {
-                    if (source) |file| material.double_sided = material.double_sided or file.double_sided;
-                }
-                // With no Animator (or no clip of that name), the primitive
-                // draws through the unskinned pipeline at its rest pose —
-                // the mesh's own vertex positions are already the bind pose.
-                const skinned_offset: ?u32 = if (buffer.skin_vertex_buffer != null and primitive.skin != null and plan != null)
-                    self.skinnedJointOffset(arena, ref.path, asset, primitive.skin.?, &plan.?, ik)
-                else
-                    null;
-                const skin_vertex_buffer = if (skinned_offset != null) buffer.skin_vertex_buffer else null;
-                self.stylizeMaterial(&material, overrides, face, head_model, flash, skin_vertex_buffer != null);
-                // A custom material's vertex colours ride the instance's
-                // style lane (`custom_vs.wgsl`: 1 = the colour slot is real).
-                if (material.custom != null) material.params.style = if (buffer.color_buffer != null and skin_vertex_buffer == null) 1 else 0;
-                // An animated pose can leave its bind-pose box, so a
-                // skinned draw is never culled (docs/RENDERING.md → "Culling").
-                const box = try self.primitiveBounds(primitive);
-                const bounds = if (skin_vertex_buffer == null) box else null;
-                const placed = math.mul(primitive.transform, model);
-                const placed_previous = math.mul(primitive.transform, previous_model);
-                // The full mesh, or the detail level this distance needs — two
-                // while one fades into the other (`gpu/world_detail.zig`).
-                const detailed = lod_bytes == null and renderer.detail_levels and !material.isTranslucent();
-                const parts = try self.partsOf(entity, primitive_index, buffer, if (detailed) box else null, placed, fade);
-                for (parts.meshes[0..parts.len], parts.fades[0..parts.len], 0..) |*part, part_fade, part_index| {
-                    const part_flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = part_fade };
-                    const visibility = try self.pushDraw(part, placed, placed_previous, material, part_flags, renderer.cast_shadows and parts.casts(part_index), camera_pos, skin_vertex_buffer, skinned_offset orelse 0, bounds);
-                    if (visibility == .drawn) {
-                        entity_triangles += meshTriangles(part.*);
-                        if (outline) |line| try self.pushOutline(part, placed, placed_previous, line, skin_vertex_buffer, skinned_offset orelse 0, part_fade);
-                    }
-                }
-            }
-            if (!matched and !self.warned_unknown_mesh) {
-                log.warn("entity {d}: {s} has no node named '{s}'", .{ entity, ref.path, ref.fragment orelse "" });
-                self.warned_unknown_mesh = true;
-            }
-        } else if (!self.warned_unknown_mesh) {
-            log.warn("entity {d}: unknown mesh '{s}' (primitives: cube, sphere, plane, cylinder, cone, torus; or assets/<file>.glb)", .{ entity, mesh_name });
-            self.warned_unknown_mesh = true;
-        }
-    }
+    if (self.kept.ready) {
+        try self.collectKept(arena, world, &stores, camera_pos);
+    } else for (world.entitiesWith(components.MeshRenderer)) |entity| try self.collectEntity(arena, world, &stores, entity, camera_pos);
     // A morphed copy nobody drew this frame is released.
     self.pruneMorphBuffers();
     // Ground from noise and moving water (docs/RENDERING.md → "Terrain
@@ -409,7 +232,13 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     // A crowd's units are meshes too: one instanced draw per crowd
     // (docs/SCALE.md → "Drawing"), until Phase 25 part 2's GPU-driven path.
     try self.collectCrowds(world);
-    try self.flushOpaque(arena);
+    if (self.kept.ready) {
+        try self.flushKept(arena);
+        try self.height_scatter.growth.settle(self);
+    } else {
+        try self.chooseAmongPending(arena);
+        try self.flushOpaque(arena);
+    }
     self.opaque_count = self.draws.items.len;
     // Refresh the GPU memory sum `frameStats` reports (a compare when the
     // asset cache has not changed).
@@ -423,6 +252,261 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     self.translucent_order.clearRetainingCapacity();
     try self.translucent_order.ensureTotalCapacity(self.allocator, keys.len);
     for (keys) |key| self.translucent_order.appendAssumeCapacity(key.index);
+}
+
+/// The stores the collect loop asks for every entity, looked up once a frame:
+/// 10,500 hash lookups were 0.3 ms. Null for a component nobody has, so a
+/// scene without a `Lod`, an `Outline` or a `HitFlash` never looks for one.
+pub const Stores = struct {
+    lod: ?*ErasedStore,
+    outline: ?*ErasedStore,
+    face: ?*ErasedStore,
+    flash: ?*ErasedStore,
+    /// Only an entity with `AnimationLayers` asks for a plan.
+    layers: ?*ErasedStore,
+    /// Set in a world where a tick bent a limb.
+    limbs: ?*ErasedStore,
+
+    pub fn of(world: *const World) Stores {
+        return .{
+            .lod = world.getStore(components.typeId(components.Lod)),
+            .outline = world.getStore(components.typeId(components.Outline)),
+            .face = world.getStore(components.typeId(components.FaceShading)),
+            .flash = world.getStore(components.typeId(components.HitFlash)),
+            .layers = animation.layers.storeOf(world),
+            .limbs = animation.layers.limbStoreOf(world),
+        };
+    }
+
+    /// `entity`'s `T` in `store`.
+    pub fn get(comptime T: type, store: ?*ErasedStore, entity: Entity) ?*const T {
+        const bytes = (store orelse return null).getPtr(entity) orelse return null;
+        return @ptrCast(@alignCast(bytes));
+    }
+};
+
+/// Everything `entity`'s `MeshRenderer` draws this frame, pushed as draws; or,
+/// while a kept draw is made (`Keeping.recorder`), what it draws on any frame,
+/// written down there.
+pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, stores: *const Stores, entity: Entity, camera_pos: Vec) !void {
+    const recorder = self.kept.recorder;
+    const renderer = world.getComponent(entity, components.MeshRenderer) orelse return;
+    if (!renderer.visible) return;
+    const model = self.world_matrices.worldOf(entity);
+    // Where it was last frame, for motion vectors (`model` itself on
+    // a frame that draws none).
+    const previous_model = self.previousWorld(entity, model);
+    self.draw_scene_group = self.probeGroupFor(model);
+    const choice = self.materialChoice(renderer.getMaterial());
+    // An inline `Material` component is the more specific authoring and
+    // wins; without one, a `MeshRenderer.material` naming a material
+    // FILE is loaded and worn instead (docs/ASSETS.md -> "Materials as
+    // files"). Neither is required: a plain preset or texture name
+    // leaves `overrides` null and nothing changes.
+    const overrides = world.getComponent(entity, components.MaterialComponent) orelse
+        self.materialFileFor(renderer.getMaterial());
+    // The stylized look of this entity (docs/RENDERING.md → "Toon
+    // shading" and after): each null when the scene never asked.
+    const outline = Stores.get(components.Outline, stores.outline, entity);
+    const face = Stores.get(components.FaceShading, stores.face, entity);
+    const flash = Stores.get(components.HitFlash, stores.flash, entity);
+    const head_model = if (face) |shading| self.headMatrix(world, shading, entity, model) else model;
+    // Only glTF primitives can be skinned; a primitive mesh (cube, ...)
+    // never reads this.
+    // On a live frame, the pose is sampled between the last step's
+    // two clocks, at the moment the body is drawn (docs/RENDERING.md
+    // → "Smooth motion"); otherwise as the animator stands.
+    var presented_animator: components.Animator = undefined;
+    const animator_component: ?*const components.Animator = presented: {
+        const live = world.getComponent(entity, components.Animator) orelse break :presented null;
+        if (self.presentation) |view| {
+            if (view.animator(entity, live)) |shown| {
+                presented_animator = shown;
+                break :presented &presented_animator;
+            }
+        }
+        break :presented live;
+    };
+    // A `Lod` beside it picks the mesh by the camera's distance, or
+    // hides the entity (docs/RENDERING.md → "Level of detail").
+    const by_hand = Stores.get(components.Lod, stores.lod, entity);
+    const mesh_name = if (by_hand) |lod| blk: {
+        const origin = math.vec3(model[3][0], model[3][1], model[3][2]);
+        const distance = math.length3(origin - camera_pos)[0];
+        if (recorder) |into| into.watching = .{ .origin = origin, .steps = lod.steps(), .level = lod.steps().at(distance) };
+        break :blk lod.choose(renderer.getMesh(), distance) orelse {
+            if (recorder == null) self.cull_stats.distance +|= 1;
+            return;
+        };
+    } else renderer.getMesh();
+
+    // The occluder fade (docs/RENDERING.md → "Fading what is in the
+    // way"): 0 for everything not between the game camera and its
+    // target, which leaves the flags exactly what they were.
+    const fade = if (recorder == null) self.fadeShareOf(entity) else 0;
+    const flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = fade };
+    // This entity's triangles, all its primitives together.
+    var entity_triangles: u64 = 0;
+    defer self.noteHeaviest(entity, entity_triangles);
+
+    // As wide on the screen wherever it stands.
+    const line_width = if (outline) |line| line.effectiveWidth() else 0;
+
+    if (Primitive.fromName(mesh_name)) |primitive| {
+        const mesh = try self.meshBuffer(primitive);
+        var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+        self.stylizeMaterial(&material, overrides, face, head_model, flash, false);
+        const bounds = self.mesh_bounds[@backingInt(primitive)];
+        const visibility = try self.pushDrawWithin(mesh, model, previous_model, material, flags, renderer.cast_shadows, camera_pos, null, 0, bounds, self.withLine(bounds, model, line_width));
+        if (visibility == .drawn) {
+            entity_triangles += meshTriangles(mesh.*);
+            if (outline) |line| try self.pushOutline(mesh, model, previous_model, line, null, 0, fade);
+        }
+    } else if (asset_path.isAssetRef(mesh_name)) {
+        // Failures are logged once by the cache; the entity simply does
+        // not draw. A model still loading in the background draws a
+        // neutral box meanwhile (`pushPlaceholder`).
+        const ref = asset_path.parseRef(mesh_name);
+        const asset = self.assets.mesh(ref.path) orelse {
+            if (!self.assets.isPending(ref.path)) return;
+            if (recorder) |into| into.loose = true else try self.pushPlaceholder(world, entity, mesh_name, model, previous_model, flags, camera_pos);
+            return;
+        };
+        if (recorder) |into| if (into.animated and movesByItself(asset, ref.fragment)) {
+            into.loose = true;
+            return;
+        };
+        var matched = false;
+        // One of the looks the file offers, by name.
+        const variant: ?u32 = if (renderer.variant_len > 0) asset.model.findVariant(renderer.getVariant()) else null;
+        if (variant == null and renderer.variant_len > 0 and !self.warned_unknown_variant) {
+            log.warn("entity {d}: {s} has no variant named '{s}' ({d} in the file); drawing its own look", .{ entity, ref.path, renderer.getVariant(), asset.model.variants.len });
+            self.warned_unknown_variant = true;
+        }
+        // What the skeleton is doing, once per entity: every primitive
+        // of the model shares it (and the pose cache shares the pose).
+        // None while a kept draw is made: nothing in it would show one.
+        const posed = recorder == null;
+        const recipe: ?animation.Recipe = if (!posed) null else if (animator_component) |state| animation.motion.recipeFor(&asset.model, state, world.getComponent(entity, components.BlendTree)) else null;
+        const layered = posed and stores.layers != null and stores.layers.?.getPtr(entity) != null;
+        var plan: ?animation.Plan = if (layered)
+            self.planFor(arena, world, entity, &asset.model, recipe, animator_component)
+        else if (recipe) |base| .{ .base = base } else null;
+        // The limbs the tick bent (`LimbIk`), after the clips and layers.
+        if (posed and stores.limbs != null) {
+            if (animation.layers.limbsOf(world, entity)) |solve| {
+                if (plan == null) plan = .{ .base = .{} };
+                plan.?.limbs = solve;
+            }
+        }
+        // Where the tick found this entity's feet should go (foot IK),
+        // or null — then the clip is drawn as it is.
+        const ik: ?*const animation.foot_ik.Targets = if (world.getComponent(entity, animation.foot_ik.Targets)) |targets| (if (targets.any() and targets.weight > 0) targets else null) else null;
+        const morph_component = world.getComponent(entity, components.Morph);
+        for (asset.model.primitives, asset.buffers, 0..) |*primitive, *shared_buffer, primitive_index| {
+            // `mesh: "x.glb#Name"` draws one primitive: the others are
+            // skipped BEFORE their morphs, or an entity per part would
+            // morph (and keep a buffer for) every sibling it never draws.
+            if (ref.fragment) |fragment| {
+                if (!std.mem.eql(u8, primitive.name, fragment)) continue;
+            }
+            const weights = if (primitive.morph == null) animation.morph.none else animation.morph.weightsUnder(&asset.model, if (plan) |*whole| &whole.base else null, if (plan) |whole| whole.layers else &.{}, primitive, morph_component);
+            const morphs = animation.morph.anyWeight(weights);
+            // Its shape is made anew every frame, and dropped after it.
+            if (morphs) if (recorder) |into| {
+                into.loose = true;
+                return;
+            };
+            matched = true;
+            const wear = primitive.wear(variant);
+            const source = asset.materialOf(wear);
+            var maps = asset.mapsOf(wear);
+            if (choice.texture) |texture| maps.base_color = texture;
+            // A material the scene names is what the mesh is made of now.
+            if (choice.material != null) {
+                maps.metallic_roughness = null;
+                maps.emissive = null;
+            }
+            const base = if (choice.material) |named| bakedInto(named, source) else if (source) |file| materialFromGltf(file) else null;
+            const file_layers: world_materials.SurfaceLayers = if (source != null and choice.material == null) .{ .numbers = source.?.layers, .textures = asset.layerTexturesOf(wear) } else .{};
+            var material = self.resolveMaterialMaps(base, maps, overrides, .linear, file_layers);
+            // The file's own two-sided sheets stay two-sided (a collar's inside).
+            if (choice.material == null) {
+                if (source) |file| material.double_sided = material.double_sided or file.double_sided;
+            }
+            const placed = math.mul(primitive.transform, model);
+            // The full mesh, or the detail level this distance needs — two
+            // while one fades into the other (`gpu/world_detail.zig`).
+            const detailed = by_hand == null and renderer.detail_levels and !material.isTranslucent();
+            // With no Animator (or no clip of that name), the primitive
+            // draws through the unskinned pipeline at its rest pose —
+            // the mesh's own vertex positions are already the bind pose.
+            const animated = shared_buffer.skin_vertex_buffer != null and primitive.skin != null and plan != null;
+            // Where it is, in whatever pose: nobody sees it, nor its shadow,
+            // and it is neither posed nor morphed (docs/RENDERING.md →
+            // "Unseen characters").
+            const box = try self.primitiveBounds(primitive);
+            var bounds = self.withLine(box, placed, line_width);
+            if (morphs or animated) {
+                const poses = animated and world_skinning.canPose(&asset.model, primitive.skin.?);
+                bounds = self.withLine(animation.pose_reach.boxOf(&asset.model, primitive, box, if (poses) &plan.? else null, ik, weights), placed, line_width);
+                const casts = renderer.cast_shadows and !material.isTranslucent() and !material.params.unlit;
+                if (recorder == null and self.isUnseen(bounds, placed, casts)) {
+                    // Its detail level is chosen all the same: it has none to
+                    // fade from when it is seen again.
+                    _ = try self.partsOf(entity, primitive_index, shared_buffer, if (detailed) box else null, placed, fade);
+                    continue;
+                }
+            }
+            // A primitive whose morph weights are not all zero draws
+            // from this entity's own morphed copy; the rest from the
+            // shared buffer, as they always did.
+            var buffer: *const forward.MeshBuffer = shared_buffer;
+            if (morphs) if (try self.morphedBuffer(arena, entity, @intCast(primitive_index), primitive, shared_buffer, weights)) |morphed| {
+                buffer = morphed;
+            };
+            const skinned_offset: ?u32 = if (animated) self.skinnedJointOffset(arena, ref.path, asset, primitive.skin.?, &plan.?, ik) else null;
+            const skin_vertex_buffer = if (skinned_offset != null) buffer.skin_vertex_buffer else null;
+            // It could not be posed after all: it stands as the file has it.
+            if (animated and skinned_offset == null) bounds = self.withLine(animation.pose_reach.boxOf(&asset.model, primitive, box, null, null, weights), placed, line_width);
+            self.stylizeMaterial(&material, overrides, face, head_model, flash, skin_vertex_buffer != null);
+            // A custom material's vertex colours ride the instance's
+            // style lane (`custom_vs.wgsl`: 1 = the colour slot is real).
+            if (material.custom != null) material.params.style = if (buffer.color_buffer != null and skin_vertex_buffer == null) 1 else 0;
+            const placed_previous = math.mul(primitive.transform, previous_model);
+            if (recorder) |into| {
+                into.local = &primitive.transform;
+                into.primitive = @intCast(primitive_index);
+                into.levels = if (detailed and box != null and self.detail.on) shared_buffer.levels[0..shared_buffer.level_count] else &.{};
+            }
+            const parts = try self.partsOf(entity, primitive_index, buffer, if (detailed) box else null, placed, fade);
+            for (parts.meshes[0..parts.len], parts.fades[0..parts.len], 0..) |*part, part_fade, part_index| {
+                const part_flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = part_fade };
+                const visibility = try self.pushDrawWithin(part, placed, placed_previous, material, part_flags, renderer.cast_shadows and parts.casts(part_index), camera_pos, skin_vertex_buffer, skinned_offset orelse 0, box, bounds);
+                if (visibility == .drawn) {
+                    entity_triangles += meshTriangles(part.*);
+                    if (outline) |line| try self.pushOutline(part, placed, placed_previous, line, skin_vertex_buffer, skinned_offset orelse 0, part_fade);
+                }
+            }
+        }
+        if (!matched and !self.warned_unknown_mesh) {
+            log.warn("entity {d}: {s} has no node named '{s}'", .{ entity, ref.path, ref.fragment orelse "" });
+            self.warned_unknown_mesh = true;
+        }
+    } else if (!self.warned_unknown_mesh) {
+        log.warn("entity {d}: unknown mesh '{s}' (primitives: cube, sphere, plane, cylinder, cone, torus; or assets/<file>.glb)", .{ entity, mesh_name });
+        self.warned_unknown_mesh = true;
+    }
+}
+
+/// Whether an animation shows in `asset`, or in its one node `fragment`: a skin
+/// it bends or shapes it blends.
+fn movesByItself(asset: *const asset_cache.MeshAsset, fragment: ?[]const u8) bool {
+    for (asset.model.primitives, asset.buffers) |*primitive, *buffer| {
+        if (fragment) |name| if (!std.mem.eql(u8, primitive.name, name)) continue;
+        if (primitive.morph != null or (primitive.skin != null and buffer.skin_vertex_buffer != null)) return true;
+    }
+    return false;
 }
 
 /// Where every translucent draw goes this frame (docs/RENDERING.md →
@@ -642,6 +726,8 @@ pub fn meshTriangles(mesh: forward.MeshBuffer) u64 {
 /// standing on the row's y, facing its `hx/hz`, wearing `material`.
 /// Opaque, shadow-casting, no history in the motion vectors.
 pub fn collectCrowds(self: *WorldRenderer, world: *const World) !void {
+    const began = self.work.begin(world.entitiesWith(components.Crowd).len != 0);
+    defer self.work.end(.drawn_crowds, began);
     if (!self.crowd_gpu_driven) return self.collectCrowdsOnCpu(world);
     // How far down a crowd's shadow can travel (docs/SCALE.md →
     // "Drawing"): to the lowest receiver of the frame — every draw
@@ -769,13 +855,6 @@ pub fn collectCrowdsOnCpu(self: *WorldRenderer, world: *const World) !void {
     }
 }
 
-/// One instance + one draw of `mesh` placed by `model`. Opaque draws go
-/// straight out; translucent ones wait for the sort at the end of the frame.
-///
-/// `local_bounds` is the mesh's box in its own frame (null: never culled);
-/// out of view, the draw is dropped — or kept for the shadow passes alone
-/// when its shadow can reach the picture (docs/RENDERING.md → "Culling").
-/// Returns where it went.
 /// A drawn mesh can receive the sun's shadow: lower the frame's receiver
 /// floor to its box's bottom (docs/SCALE.md → "Drawing"). A draw with no
 /// box (a skinned pose can leave its bind box) leaves no floor at all.
@@ -791,6 +870,57 @@ pub fn noteReceiver(self: *WorldRenderer, local_bounds: ?culling.Box, model: Mat
     if (lowest < self.receiver_floor or std.math.isNan(lowest)) self.receiver_floor = if (std.math.isNan(lowest)) -crowd_draw_mod.unbounded else lowest;
 }
 
+/// One instance of a mesh and the draw of it alone.
+pub const Made = struct {
+    draw: forward.DrawCommand,
+    instance: InstanceData,
+    /// What the layers it wears are drawn with, when it wears any: the instance
+    /// names an entry of `layer_params` by `flags.w`, which the caller sets.
+    layers: ?layered_pipeline.LayerParams = null,
+};
+
+/// `mesh` in `material`, placed by `model`: unskinned, in view, its instance
+/// the first of the frame's.
+pub fn madeDraw(self: *WorldRenderer, mesh: *const forward.MeshBuffer, model: Mat, material: ResolvedMaterial, flags: InstanceData.Flags, cast_shadows: bool) Made {
+    const translucent = material.isTranslucent();
+    const layers = material.layers.numbers.worn();
+    const layered = !layers.eql(.empty);
+    const second_uv = material.params.second_uv != 0 or (layered and material.layers.readsSecondUv(layers, material.maps.second_uv));
+    return .{
+        .draw = .{
+            .vertex_buffer = mesh.vertex_buffer,
+            .vertex_count = mesh.vertex_count,
+            .index_buffer = mesh.index_buffer,
+            .index_count = mesh.index_count,
+            .instance_buffer = self.instance_buffer,
+            .instance_offset = 0,
+            .instance_count = 1,
+            .material_bind_group = self.assets.materialGroup(material.maps, material.filter),
+            .roughness_map = material.maps.metallic_roughness != null,
+            .occlusion_map = material.occlusion_map,
+            .uv_pair_buffer = if (second_uv) mesh.uv_pair_buffer else null,
+            .layers = layers,
+            .layer_textures = if (layered) material.layers.textures else null,
+            .ground = material.ground,
+            .color_buffer = mesh.color_buffer,
+            .custom = material.custom,
+            // A blended surface has no single depth to write into the shadow map,
+            // and an unlit one is not in the lighting model at all.
+            .cast_shadows = cast_shadows and !translucent and !material.params.unlit,
+            // Above 0 the shadow pass uses its alpha-tested pipeline for this
+            // draw, so a cut-out surface casts the shape it actually draws.
+            .alpha_cutoff = material.params.alpha_cutoff,
+            .translucent = translucent,
+            .double_sided = material.double_sided,
+            .toon = material.params.style > 0 and !layered,
+            .holes = material.params.alpha_cutoff > 0 or flags.fade != 0,
+            .scene_bind_group = self.draw_scene_group,
+        },
+        .instance = InstanceData.fromMatrixWithFlags(model, material.params, flags),
+        .layers = if (layered) .of(&material.layers.numbers, material.layers.textures, material.layers.renamed, material.maps.second_uv, meanScale(model)) else null,
+    };
+}
+
 /// How many metres one of a mesh's own is, on average over its axes: what a
 /// file's `thickness` is measured in.
 fn meanScale(model: Mat) f32 {
@@ -798,6 +928,13 @@ fn meanScale(model: Mat) f32 {
     return if (std.math.isFinite(volume)) std.math.cbrt(volume) else 1;
 }
 
+/// One instance + one draw of `mesh` placed by `model`. Opaque draws go
+/// straight out; translucent ones wait for the sort at the end of the frame.
+///
+/// `local_bounds` is the mesh's box in its own frame (null: never culled);
+/// out of view, the draw is dropped — or kept for the shadow passes alone
+/// when its shadow can reach the picture (docs/RENDERING.md → "Culling").
+/// Returns where it went.
 pub fn pushDraw(
     self: *WorldRenderer,
     mesh: *const forward.MeshBuffer,
@@ -812,12 +949,37 @@ pub fn pushDraw(
     joint_offset: u32,
     local_bounds: ?culling.Box,
 ) !culling.Visibility {
+    return self.pushDrawWithin(mesh, model, previous_model, material, flags, cast_shadows, camera_pos, skin_vertex_buffer, joint_offset, local_bounds, local_bounds);
+}
+
+/// `pushDraw` for a mesh of which more may be drawn than its own box holds
+/// (`mesh_bounds`, its place among the draws): `within` holds all of it, in
+/// whatever pose, with the line around it (null: it may be anywhere).
+pub fn pushDrawWithin(
+    self: *WorldRenderer,
+    mesh: *const forward.MeshBuffer,
+    model: Mat,
+    previous_model: Mat,
+    material: ResolvedMaterial,
+    flags: InstanceData.Flags,
+    cast_shadows: bool,
+    camera_pos: Vec,
+    skin_vertex_buffer: ?wgpu.WGPUBuffer,
+    joint_offset: u32,
+    mesh_bounds: ?culling.Box,
+    within: ?culling.Box,
+) !culling.Visibility {
+    if (self.kept.recorder) |into| {
+        try into.note(self, mesh, model, material, flags, cast_shadows, mesh_bounds);
+        // Not in this picture: nothing else is to be drawn over it.
+        return .culled;
+    }
     const translucent = material.isTranslucent();
-    // The same rule `.cast_shadows` below is built from.
+    // The same rule `DrawCommand.cast_shadows` is built from.
     const casts = cast_shadows and !translucent and !material.params.unlit;
-    const visibility = self.visibilityOf(local_bounds, model, casts);
+    const visibility = self.visibilityOf(within, model, casts);
     switch (visibility) {
-        .drawn => self.noteReceiver(local_bounds, model),
+        .drawn => self.noteReceiver(within, model),
         .shadow_only => {
             self.cull_stats.meshes +|= 1;
             self.cull_stats.shadow_only +|= 1;
@@ -827,13 +989,12 @@ pub fn pushDraw(
             return .culled;
         },
     }
-    var params = material.params;
-    const layers = material.layers.numbers.worn();
-    const layered = !layers.eql(.empty);
-    if (layers.contains(.transmission) and visibility == .drawn) self.sees_through = true;
-    if (layered) params.style = self.internLayers(.of(&material.layers.numbers, material.layers.textures, material.layers.renamed, material.maps.second_uv, meanScale(model)));
-    const second_uv = params.second_uv != 0 or (layered and material.layers.readsSecondUv(layers, material.maps.second_uv));
-    const instance = InstanceData.fromMatrixWithFlags(model, params, flags);
+    var made = self.madeDraw(mesh, model, material, flags, cast_shadows);
+    if (made.layers) |numbers| {
+        if (visibility == .drawn and made.draw.seesThrough()) self.sees_through = true;
+        made.instance.flags[3] = @floatFromInt(self.internLayers(numbers));
+    }
+    const instance = made.instance;
     // Opaque and unskinned: batched with its equals once every entity is
     // in (`flushOpaque`), so its instance is laid out there too.
     const batched = !translucent and skin_vertex_buffer == null;
@@ -845,44 +1006,18 @@ pub fn pushDraw(
         try self.instances.append(self.allocator, instance);
         if (self.velocity_frame) try self.instance_previous.append(self.allocator, velocity_pass_mod.PreviousModel.of(previous_model));
     }
-    const command = forward.DrawCommand{
-        .vertex_buffer = mesh.vertex_buffer,
-        .vertex_count = mesh.vertex_count,
-        .index_buffer = mesh.index_buffer,
-        .index_count = mesh.index_count,
-        .instance_buffer = self.instance_buffer,
-        .instance_offset = index,
-        .instance_count = 1,
-        .material_bind_group = self.assets.materialGroup(material.maps, material.filter),
-        .roughness_map = material.maps.metallic_roughness != null,
-        .occlusion_map = material.occlusion_map,
-        .uv_pair_buffer = if (second_uv) mesh.uv_pair_buffer else null,
-        .layers = layers,
-        .layer_textures = if (layered) material.layers.textures else null,
-        .ground = material.ground,
-        .color_buffer = mesh.color_buffer,
-        .custom = material.custom,
-        // A blended surface has no single depth to write into the shadow map,
-        // and an unlit one is not in the lighting model at all.
-        .cast_shadows = cast_shadows and !translucent and !material.params.unlit,
-        // Above 0 the shadow pass uses its alpha-tested pipeline for this
-        // draw, so a cut-out surface casts the shape it actually draws.
-        .alpha_cutoff = material.params.alpha_cutoff,
-        .translucent = translucent,
-        .double_sided = material.double_sided,
-        .toon = material.params.style > 0 and !layered,
-        .holes = material.params.alpha_cutoff > 0 or flags.fade != 0,
-        .skin_vertex_buffer = skin_vertex_buffer,
-        .joint_offset = joint_offset,
-        .shadow_only = visibility == .shadow_only,
-        .scene_bind_group = self.draw_scene_group,
-    };
+    var command = made.draw;
+    command.instance_offset = index;
+    command.skin_vertex_buffer = skin_vertex_buffer;
+    command.joint_offset = joint_offset;
+    command.shadow_only = visibility == .shadow_only;
     if (batched) {
         try self.opaque_pending.append(self.allocator, .{
             .draw = command,
             .instance = instance,
             .order = @intCast(self.opaque_pending.items.len),
-            .depth = depthStep(farDepth(self, local_bounds, model)),
+            .depth = depthStep(farDepth(self, mesh_bounds, model)),
+            .bounds = within,
         });
         if (self.velocity_frame) try self.pending_previous.append(self.allocator, velocity_pass_mod.PreviousModel.of(previous_model));
         return visibility;

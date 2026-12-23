@@ -42,7 +42,7 @@ const constants = @import("constants.zig");
 const submit = @import("submit.zig");
 const compute = @import("compute.zig");
 const culling = @import("culling.zig");
-const hiz_mod = @import("crowd_draw_hiz.zig");
+const depth_pyramid = @import("depth_pyramid.zig");
 const units_mod = @import("../crowd/units.zig");
 const simulation_mod = @import("../crowd/simulation.zig");
 const footprint_mod = @import("../crowd/footprint.zig");
@@ -646,13 +646,11 @@ pub const CrowdDraw = struct {
     warned_followers: bool = false,
     /// One line, once: a model look leaves a base-colour texture out.
     warned_textured: bool = false,
-    /// The occluders' pyramid every crowd's cull pass tests against.
-    hiz: hiz_mod.HiZ,
     /// The lowest ground each crowd's units can stand on (`groundFloor`).
     ground_floors: std.AutoHashMapUnmanaged(Entity, GroundFloor) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) CrowdDraw {
-        return .{ .allocator = allocator, .device = device, .queue = queue, .hiz = hiz_mod.HiZ.init(device, queue) };
+        return .{ .allocator = allocator, .device = device, .queue = queue };
     }
 
     pub fn deinit(self: *CrowdDraw) void {
@@ -662,7 +660,6 @@ pub const CrowdDraw = struct {
             self.allocator.destroy(state.*);
         }
         self.states.deinit(self.allocator);
-        self.hiz.deinit();
         self.ground_floors.deinit(self.allocator);
         for (self.vats.items) |entry| entry.release(self.allocator);
         self.vats.deinit(self.allocator);
@@ -1108,23 +1105,26 @@ pub const CrowdDraw = struct {
         return prepared;
     }
 
-    /// **Every crowd prepared this frame, culled** — one encoder, one
-    /// submit, before any pass draws a crowd. With `occlusion` the
-    /// occluders' depth and pyramid are recorded first and every cull pass
-    /// tests the camera's instances against it (docs/SCALE.md → "Occlusion");
-    /// null culls by the frustums alone. The counts are copied back a frame
-    /// late (never on the browser build).
-    pub fn dispatch(self: *CrowdDraw, occlusion: ?hiz_mod.Input) void {
-        var any = false;
+    /// Whether a crowd was prepared this frame and waits for `dispatch`.
+    pub fn waiting(self: *const CrowdDraw) bool {
         var states = self.states.valueIterator();
-        while (states.next()) |state| any = any or state.*.pending;
-        if (!any) return;
+        while (states.next()) |state| if (state.*.pending) return true;
+        return false;
+    }
+
+    /// **Every crowd prepared this frame, culled** — one encoder, one
+    /// submit, before any pass draws a crowd. Every cull pass tests the
+    /// camera's instances against `occluders`, this frame's pyramid
+    /// (`DepthPyramid.record`; docs/SCALE.md → "Occlusion"), or culls by the
+    /// frustums alone with `DepthPyramid.noneGroup`. The counts are copied
+    /// back a frame late (never on the browser build).
+    pub fn dispatch(self: *CrowdDraw, occluders: wgpu.WGPUBindGroup) void {
+        if (!self.waiting()) return;
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = label("crowd_cull") });
-        const occluders = if (occlusion) |input| self.hiz.record(encoder, input) else self.hiz.noneGroup();
         const pass = passes.beginCompute(encoder, &.{ .nextInChain = null, .label = label("crowd_cull"), .timestampWrites = null });
         wgpu.wgpuComputePassEncoderSetPipeline(pass, self.cull_pipeline.?);
         wgpu.wgpuComputePassEncoderSetBindGroup(pass, 1, occluders, 0, null);
-        states = self.states.valueIterator();
+        var states = self.states.valueIterator();
         while (states.next()) |entry| {
             const state = entry.*;
             if (!state.pending) continue;
@@ -1431,8 +1431,10 @@ pub const CrowdDraw = struct {
         if (self.cull_pipeline == null) {
             const module = createShaderModule(self.device, "crowd_cull", cull_source);
             defer pipeline_share.releaseShaderModule(module);
-            // Group 1: the occluders' pyramid (`crowd_draw_hiz.zig`).
-            const layouts = [_]wgpu.WGPUBindGroupLayout{ self.cull_layout.?, self.hiz.cullLayout() };
+            // Group 1: the occluders' pyramid (`depth_pyramid.zig`).
+            const occluders = depth_pyramid.testLayoutOf(self.device);
+            defer pipeline_share.releaseBindGroupLayout(occluders);
+            const layouts = [_]wgpu.WGPUBindGroupLayout{ self.cull_layout.?, occluders };
             const layout = pipeline_share.pipelineLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_cull"), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = &layouts });
             defer pipeline_share.releasePipelineLayout(layout);
             self.cull_pipeline = pipeline_share.computePipeline(self.device, &.{
@@ -1488,7 +1490,7 @@ pub const CrowdDraw = struct {
 
 const common_source = @embedFile("../shaders/crowd_common.wgsl");
 const placed_source = @embedFile("../shaders/crowd_placed.wgsl");
-const cull_source = common_source ++ @embedFile("../shaders/crowd_rows.wgsl") ++ @embedFile("../shaders/crowd_occlusion.wgsl") ++ @embedFile("../shaders/crowd_cull.wgsl");
+const cull_source = common_source ++ @embedFile("../shaders/crowd_rows.wgsl") ++ depth_pyramid.hidden_source ++ @embedFile("../shaders/crowd_cull.wgsl");
 const shadow_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_shadow.wgsl");
 const bake_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_bake.wgsl");
 /// The crowd's main stages spliced into the forward pipeline's module, as a
@@ -1870,6 +1872,4 @@ fn createLitPipeline(
 
 test {
     _ = @import("crowd_draw_tests.zig");
-    // The occluders' pyramid (docs/SCALE.md -> "Occlusion").
-    _ = @import("crowd_draw_hiz.zig");
 }

@@ -159,19 +159,20 @@ const Sandbox = struct {
     }
 };
 
-fn buildIndex(allocator: Allocator, project: *const project_mod.Project) !void {
-    var index = try usage.ReferenceIndex.build(allocator, project);
-    defer index.deinit();
+fn findUses(allocator: Allocator, project: *const project_mod.Project) !void {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const uses = try usage.usesOf(arena.allocator(), project, &.{ "assets/models/crate.glb", "assets/nobody.png", "assets/sounds/coin.wav" });
     // The answer, not just the absence of a leak: a scan that ran out of
     // memory half way must not come back as "nobody uses the crate".
-    if (index.get("assets/models/crate.glb") != 1) return error.WrongCount;
-    if (index.get("assets/sounds/coin.wav") != 1) return error.WrongCount;
+    if (uses[0].times != 1 or uses[2].times != 1) return error.WrongCount;
+    if (uses[1].times != 0) return error.WrongCount;
 }
 
 test "the where-used scan never answers a count it did not finish counting" {
     var host = try Sandbox.init();
     defer host.deinit();
-    try testing.checkAllAllocationFailures(NoResize.allocator(), buildIndex, .{&host.project});
+    try testing.checkAllAllocationFailures(NoResize.allocator(), findUses, .{&host.project});
 }
 
 fn findCrate(allocator: Allocator, project: *const project_mod.Project, bytes: []const u8) !void {

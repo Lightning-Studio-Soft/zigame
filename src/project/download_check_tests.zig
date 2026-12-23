@@ -145,6 +145,30 @@ fn expectKept(said: []const u8) !void {
     return error.WouldDeleteIt;
 }
 
+test "download check: a file whose name a shell would run is told, and no command with it" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ "assets/$(touch it).glb", "assets/`touch it`.glb", "assets/a;touch it.glb", "assets/a&touch it.glb", "assets/it's.glb" }) |path| {
+        errdefer std.debug.print("of {s}\n", .{path});
+        var game = try Game.init();
+        defer game.deinit();
+        try game.write(path, 3 * megabyte);
+        try game.setBudget(1);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "Nothing in the project names {s}: take it out.", .{path}), try game.next(arena));
+        // Beside a plain one it is the largest of two.
+        try game.write("assets/dull.glb", 2 * megabyte);
+        const said = try game.next(arena);
+        try testing.expectStringStartsWith(said, "Nothing in the project names 2 of its assets, 5.0 MB together, the largest ");
+        try testing.expect(std.mem.indexOf(u8, said, path) != null and std.mem.indexOf(u8, said, "`zigame") == null);
+    }
+    var game = try Game.init();
+    defer game.deinit();
+    try game.write("assets/old boss.glb", 3 * megabyte);
+    try game.setBudget(1);
+    try testing.expectEqualStrings("Nothing in the project names assets/old boss.glb: `zigame asset <dir> rm \"assets/old boss.glb\"` takes it out.", try game.next(arena));
+}
+
 test "download check: a file is never one to delete while anything of the game names it" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
@@ -173,6 +197,23 @@ test "download check: a file is never one to delete while anything of the game n
         const said = try game.next(arena);
         try expectKept(said);
         try testing.expect(std.mem.indexOf(u8, said, case.asset) != null);
+    }
+}
+
+test "download check: a file is not one to delete that a line of code names beside another text" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var game = try Game.init();
+    defer game.deinit();
+    try game.write("assets/a.png", 3 * megabyte);
+    try game.setBudget(1);
+    try testing.expectStringStartsWith(try game.next(arena), "Nothing in the project names assets/a.png:");
+    for (@import("../assets/usage_tests.zig").beside_other_texts) |line| {
+        errdefer std.debug.print("of {s}\n", .{line});
+        try game.project.writeFile("scripts/a.lua", line);
+        // It is used: what makes it smaller is what helps.
+        try testing.expectStringStartsWith(try game.next(arena), "Save assets/a.png at half its width and height");
     }
 }
 

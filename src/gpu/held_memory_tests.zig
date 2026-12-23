@@ -43,6 +43,7 @@ test "every texture and every buffer the renderer made is in the list, once" {
     const cube = try fixtures.cubeGlb(allocator);
     defer allocator.free(cube);
     try scene.write("assets/crate.glb", cube);
+    try scene.write("assets/warm.cube", "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
 
     // One of everything that has a texture or a buffer of its own.
     const parts = [_]struct { []const u8, []const u8 }{
@@ -72,7 +73,7 @@ test "every texture and every buffer the renderer made is in the list, once" {
         return err;
     };
     const camera = @import("../ui/bindings.zig").findByName(&scene.session.world, "Camera").?;
-    try scene.session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json = "{\"bloom\":0.5,\"ssao\":0.5,\"ssr\":0.5,\"depth_of_field\":0.5,\"motion_blur\":0.5,\"taa\":true,\"edges\":0.5,\"painterly\":0.5,\"god_rays\":0.5,\"fxaa\":true}" });
+    try scene.session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json = "{\"bloom\":0.5,\"ssao\":0.5,\"ssr\":0.5,\"depth_of_field\":0.5,\"motion_blur\":0.5,\"taa\":true,\"edges\":0.5,\"painterly\":0.5,\"god_rays\":0.5,\"fxaa\":true,\"lut\":\"assets/warm.cube\"}" });
 
     try scene.session.ops().setPlayState(.playing);
     const renderer = scene.session.renderer.?;
@@ -98,6 +99,7 @@ test "every texture and every buffer the renderer made is in the list, once" {
     }
     for ([_][]const u8{ "the ground of Hills", "the water of Lake", "the cloth of Flag", "the chunks of Moon", "the particles of Sparks", "the crowd of Swarm" }) |name| _ = try find(list.held.items, .models, name);
     for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
+    _ = try find(list.held.items, .textures, "assets/warm.cube");
 }
 
 test "a texture and a model are told by their file, with what the renderer counts for them" {

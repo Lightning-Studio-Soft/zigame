@@ -52,7 +52,8 @@ pub fn writeText(writer: *Writer, found: *const report.Report) Writer.Error!void
     if (found.memory_bytes != 0) {
         try writer.print("\nMemory {f}", .{words.megabytes(found.memory_bytes)});
         if (found.memory_budget_bytes) |budget| try writer.print(" of the {f} the project allows", .{words.megabytes(budget)});
-        try writer.writeByte('\n');
+        // Not all that the game holds: `memory_report.zig` counts the rest.
+        try writer.writeAll(" for textures, models, sounds, scripts and entities; `--memory` counts the rest too\n");
     }
 }
 
@@ -225,8 +226,8 @@ fn writeHitchesJson(out: *std.json.Stringify, hitches: *const report.Hitches, to
         try number(out, "usual_ms", hitch.usual_ms);
         try out.objectField("side");
         try out.write(@tagName(hitch.side));
-        if (!hitch.ours) {
-            try out.objectField("held_up");
+        if (!hitch.ours or hitch.unsure) {
+            try out.objectField(if (hitch.ours) "maybe_held_up" else "held_up");
             try out.write(true);
         }
         try out.objectField("what");

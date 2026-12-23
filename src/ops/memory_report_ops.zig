@@ -44,6 +44,10 @@ const settled_frames = 60;
 /// A shorter run is looked at twice: it cannot tell what goes on growing from
 /// what was loaded.
 const shortest_watch = 240;
+/// A run that finds out whether what grew stops is this many times as long.
+const longer_times = 4;
+/// How often a run looks how large its textures are in the picture, at most.
+const most_sizes = 60;
 /// One picture in so many frames, so that what is only seen on the way is on
 /// the graphics card too; fewer in a long recording.
 const frames_a_picture = 10;
@@ -95,8 +99,10 @@ pub const Looks = struct {
         self.kept.clearRetainingCapacity();
     }
 
-    /// `now` after the looks it can be compared with.
-    fn upTo(self: *const Looks, arena: Allocator, now: Moment) OutOfMemory![]const Moment {
+    /// `now` after the looks it can be compared with: those since the level
+    /// was loaded, or Stop pressed.
+    fn upTo(self: *Looks, arena: Allocator, now: Moment) OutOfMemory![]const Moment {
+        if (self.kept.items.len != 0 and self.kept.items[0].moment.epoch != now.epoch) self.forget();
         const moments = try arena.alloc(Moment, self.kept.items.len + 1);
         var count: usize = 0;
         for (self.kept.items, 0..) |*one, index| {
@@ -143,6 +149,7 @@ fn live(self: *Session, arena: Allocator, from_here: bool) api.Error!report.Repo
         .budget_bytes = budgetOf(self),
         .counted_bytes = perf_ops.memoryUsage(self).total(),
         .no_card = !canDescribe(self.renderer),
+        .longer = .look_again,
     });
     try looks.add(self.host_allocator, &now);
     return found;
@@ -190,19 +197,26 @@ fn run(self: *Session, arena: Allocator, request: *const api.MemoryReportRequest
     const settled = @min(settled_frames, length / 3);
     const stops = [_]u64{ settled, settled + (length - settled) / 2, length };
     const stride = @max(frames_a_picture, length / most_pictures);
+    const sizes_every = stride * @max(1, length / stride / most_sizes);
+    var tallest: Tallest = .{};
     var moments: std.ArrayList(Moment) = .empty;
     for (stops, 0..) |stop, index| {
         while (game.frame < stop) {
             _ = try game.step();
-            if (game.frame % stride == 0) _ = try game.draw();
+            if (game.frame % stride != 0) continue;
+            _ = try game.draw();
+            if (game.frame % sizes_every == 0) try tallest.look(arena, &game);
         }
         if (index == 1 and length < shortest_watch) continue;
         _ = try game.draw();
         if (session.scripts) |scripts| scripts.lua.gcCollect();
+        const held = try look(arena, session, game.renderer, game.width, game.height, others);
+        try tallest.note(arena, held);
+        tallest.give(held);
         try moments.append(arena, .{
             .seconds = @as(f64, @floatFromInt(game.frame)) * Session.fixed_dt,
             .epoch = session.epoch,
-            .held = try look(arena, session, game.renderer, game.width, game.height, others),
+            .held = held,
         });
     }
     return report.judge(arena, &.{
@@ -211,15 +225,53 @@ fn run(self: *Session, arena: Allocator, request: *const api.MemoryReportRequest
         .budget_bytes = budgetOf(self),
         .counted_bytes = perf_ops.memoryUsage(session).total(),
         .no_card = !canDescribe(game.renderer),
+        .longer = if (recorded != null) .recording else if (length * longer_times > api.max_bench_frames) .none else .{ .run = @intCast(length * longer_times) },
     });
 }
+
+/// How tall each texture was at most in the pictures of a run, by its file: one
+/// that a player walks up to is needed as large as that.
+const Tallest = struct {
+    px: std.StringHashMapUnmanaged(u32) = .empty,
+
+    /// In the picture that was just drawn.
+    fn look(self: *Tallest, arena: Allocator, game: *const Run) OutOfMemory!void {
+        const drawing = game.renderer orelse return;
+        var scratch: std.heap.ArenaAllocator = .init(game.session.host_allocator);
+        defer scratch.deinit();
+        const held = drawing.describeMemory(scratch.allocator(), game.session, game.width, game.height) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // The look at the end says so.
+            else => return,
+        };
+        try self.note(arena, held);
+    }
+
+    fn note(self: *Tallest, arena: Allocator, held: []const Held) OutOfMemory!void {
+        for (held) |*one| {
+            if (one.about != .texture) continue;
+            const slot = try self.px.getOrPut(arena, one.name);
+            if (!slot.found_existing) {
+                slot.key_ptr.* = try arena.dupe(u8, one.name);
+                slot.value_ptr.* = 0;
+            }
+            slot.value_ptr.* = @max(slot.value_ptr.*, one.about.texture.drawn_px);
+        }
+    }
+
+    fn give(self: *const Tallest, held: []Held) void {
+        for (held) |*one| if (one.about == .texture) {
+            one.about.texture.drawn_px = self.px.get(one.name).?;
+        };
+    }
+};
 
 // ─── A look ────────────────────────────────────────────────────────────────
 
 /// Everything `session` keeps now, and `renderer` for it. Everything in the
 /// answer is `arena`'s. `others_physics`: what the physics engines held before
 /// this session was opened.
-fn look(arena: Allocator, session: *Session, renderer: ?ops_mod.Renderer, width: u32, height: u32, others_physics: u64) OutOfMemory![]const Held {
+fn look(arena: Allocator, session: *Session, renderer: ?ops_mod.Renderer, width: u32, height: u32, others_physics: u64) OutOfMemory![]Held {
     var list: std.ArrayList(Held) = .empty;
     if (renderer) |drawing| {
         const held = drawing.describeMemory(arena, session, width, height) catch |err| switch (err) {
@@ -280,6 +332,7 @@ fn addScripts(list: *std.ArrayList(Held), arena: Allocator, session: *Session) O
                 .table = kept.table,
                 .table_bytes = partOf(kept.table_bytes, share),
                 .entries = kept.entries,
+                .is_text = kept.is_text,
             } },
         });
     }

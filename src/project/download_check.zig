@@ -70,7 +70,7 @@ pub const Reading = struct {
         if (bytesOf(idle.items) >= enough) {
             const paths = try arena.alloc([]const u8, idle.items.len);
             for (paths, idle.items) |*path, file| path.* = file.path;
-            const spoken_of = try mentions.find(arena, blocking_io.io(), project.root, paths);
+            const spoken_of = try mentions.find(arena, blocking_io.io(), project.root, paths, .spoken_of);
             var unnamed: std.ArrayList(File) = .empty;
             var kept_bytes: u64 = 0;
             var kept: ?usize = null;
@@ -111,9 +111,21 @@ fn isAsset(path: []const u8) bool {
     return std.mem.startsWith(u8, path, "assets/") and asset_import.classify(path) != null;
 }
 
+/// Whether a command can be told with `path` in it. What a shell makes
+/// something else of, as it does of `$(…)`, never goes into one: somebody
+/// else named the file, and whoever is told the command runs it.
+fn isPlain(path: []const u8) bool {
+    for (path) |byte| if (!std.ascii.isAlphanumeric(byte) and std.mem.indexOfScalar(u8, "._-/ ", byte) == null) return false;
+    return path.len != 0 and path[0] != '-';
+}
+
 /// Nothing in the project names any of `files`, the largest first.
 fn takeOut(arena: Allocator, files: []const File) Text {
     const path = files[0].path;
+    if (!isPlain(path)) {
+        if (files.len == 1) return print(arena, "Nothing in the project names {s}: take it out.", .{path});
+        return print(arena, "Nothing in the project names {d} of its assets, {f} together, the largest {s}: take them out.", .{ files.len, words.size(bytesOf(files)), try largestOf(arena, files) });
+    }
     const mark: []const u8 = if (std.mem.indexOfScalar(u8, path, ' ') != null) "\"" else "";
     if (files.len == 1) return print(arena, "Nothing in the project names {s}: `zigame asset <dir> rm {s}{s}{s}` takes it out.", .{ path, mark, path, mark });
     return print(arena, "Nothing in the project names {d} of its assets, {f} together, the largest {s}: `zigame asset <dir> rm {s}{s}{s}` takes out the first.", .{

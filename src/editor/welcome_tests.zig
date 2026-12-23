@@ -352,6 +352,7 @@ test "Create with no name says so where the person is looking, and hands the key
         const height: u32 = @intFromFloat(@round(560 * scale));
         var harness = try harness_mod.openShared(testing.allocator, width, height);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         harness.fixed_clock = true;
         var scene = ui_dump.WelcomeScene.init(testing.allocator);
@@ -400,8 +401,7 @@ test "Create with no name says so where the person is looking, and hands the key
         try testing.expect(shown.y + shown.h <= @as(f32, @floatFromInt(height)));
         {
             // For a person to look at (`.zig-cache/ui-review/`).
-            const headless = @import("../gpu/headless.zig");
-            const pixels = try headless.readback(testing.allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+            const pixels = try harness.readback(testing.allocator);
             defer testing.allocator.free(pixels);
             try ui_dump.writeShot(testing.allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, if (scale == 1) ".zig-cache/ui-review/welcome-name-error-100.png" else ".zig-cache/ui-review/welcome-name-error-175.png");
         }

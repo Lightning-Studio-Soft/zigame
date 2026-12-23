@@ -275,6 +275,73 @@ test "the lines of the scripts that are asked for are looked for, and no other i
     try testing.expectEqual(null, runtime.foundLines().?.top(try placeOf(&harness, other)));
 }
 
+test "a coroutine that a script makes while its lines are looked at is let go of when the look is over" {
+    var harness: Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    const runtime = harness.runtime;
+    try harness.write("scripts/routine.lua",
+        \\local function work(self)
+        \\  while true do
+        \\    local sum = 0
+        \\    for i = 1, 20000 do sum = sum + i end
+        \\    coroutine.yield()
+        \\  end
+        \\end
+        \\function on_start(self) self.frame = 0 end
+        \\function on_update(self, dt)
+        \\  self.frame = self.frame + 1
+        \\  if self.frame == 2 then self.co = coroutine.create(work) end
+        \\  if self.co then assert(coroutine.resume(self.co, self)) end
+        \\end
+        \\
+    );
+    const routine = try harness.spawnScript("Routine", "scripts/routine.lua");
+    runtime.update(1.0 / 60.0);
+    try runtime.lookForLines(1, null);
+    // The one in which it is made, and two to let go of it.
+    for (0..3) |_| runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+    try testing.expect(runtime.foundLines() != null);
+    const lua = runtime.lua;
+    const base = lua.getTop();
+    defer lua.setTop(base);
+    runtime.pushRef(runtime.find(routine).?.self_ref);
+    _ = lua.getField(-1, "co");
+    const mask = (try lua.toThread(-1)).getHookMask();
+    try testing.expect(mask.count and !mask.line and !mask.call and !mask.ret);
+}
+
+test "a script with a long path is told its line, however many entities run it" {
+    var harness: Harness = undefined;
+    try harness.start(every_instruction);
+    defer harness.deinit();
+    var lua_clock = LuaClock{ .runtime = harness.runtime };
+    harness.runtime.clock = lua_clock.clock();
+    const path = "scripts/enemies/ground/patrolling_guard_with_a_torch.lua";
+    try harness.tmp.dir.createDirPath(testing.io, "scripts/enemies/ground");
+    try harness.write(path,
+        \\function on_update(self, dt)
+        \\  local x = 1
+        \\  for i = 1, 300 do x = x + i end
+        \\end
+        \\
+    );
+    const first = try harness.spawnScript("Guard", path);
+    for (1..20) |_| _ = try harness.spawnScript("Guard", path);
+    harness.runtime.update(1.0 / 60.0);
+    try harness.runtime.lookForLines(1, null);
+    harness.runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+    const finder = harness.runtime.foundLines().?;
+    const found = finder.top(try placeOf(&harness, first)) orelse return error.NoLine;
+    try testing.expectEqualStrings(path, found.path);
+    try testing.expectEqual(3, found.line);
+    try testing.expect(found.share > 0.9);
+    // Each entity's own copy of that path is the same file.
+    try testing.expectEqual(1, finder.source_count);
+}
+
 test "a runtime nobody asked for lines watches the instruction count and nothing else" {
     var harness: Harness = undefined;
     try harness.start(.{});

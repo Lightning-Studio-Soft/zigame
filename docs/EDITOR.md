@@ -259,7 +259,8 @@ for a moment without it:
   a half together. One that is still there is ended, with what it started. Nothing zigame started for
   the project stays behind, except what you opened yourself: a browser, a game's window.
 - **A merge being written, an `.art` export under way and a model order just being sent to Tripo
-  finish.** A play-test run or a Blender step the agent had asked for is ended.
+  finish.** A play-test run or a Blender step the agent had asked for is ended, and so is another
+  zigame that plays a recording or an upgrade's copy.
 
 **If the scene cannot be saved, the editor stays open and says why**: the disk is full, zigame may not
 write there, the file was changed and no longer opens. **Try again** (Enter) saves and closes once that
@@ -350,6 +351,7 @@ upgrade on a copy first, and the project stays as it was until you take it:
   it is, then lists every difference, the worst first.
 - **Take it** writes the upgrade into the project as one checkpoint, which Undo reverts.
 - **Play it again** plays the copy again, after a fix made in it.
+- **Try again** is there when a try could not go on. The card says what stopped it.
 - **Leave it**, or **Stop** while it runs, deletes the copy.
 
 When the project's version is not on this computer, nothing is downloaded, and the card says the

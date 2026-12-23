@@ -44,6 +44,40 @@ test "an opened frame says what happened in it, and where its time went" {
     });
 }
 
+test "the first frame of all is held against none, and one beside the slowest says which that is" {
+    const start: report.Hitch = .{
+        .frame = 11,
+        .ms = 130.2,
+        .usual_ms = 0,
+        .at_start = true,
+        .cause = "Play began, and other programs had the processor for 126.4 ms of it",
+        .next = "Nothing: the first frame makes what every later one has.",
+    };
+    try expectText(
+        \\Frame 5, 31 seconds ago, took 124.8 ms on the CPU.
+        \\It goes with frame 11, which took 130.2 ms: Play began, and other programs had the processor for 126.4 ms of it.
+        \\Next: Nothing: the first frame makes what every later one has.
+        \\
+        \\CPU 124.8 ms
+        \\    79.9  scripts
+        \\
+        \\GPU not timed
+        \\
+    , &.{
+        .number = 5,
+        .seconds_ago = 31,
+        .cpu_ms = 124.8,
+        .usual_ms = 0,
+        .budget_ms = 16.6,
+        .systems = &.{.{ .system = .scripts, .ms = 79.9 }},
+        .hitch = start,
+    });
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const said = try @import("frame_history_words.zig").hitchWhat(arena_state.allocator(), &start);
+    try testing.expectEqualStrings("Frame 11 took 130.2 ms: Play began, and other programs had the processor for 126.4 ms of it.", said);
+}
+
 test "an opened frame's system is told with all that ran in its time" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

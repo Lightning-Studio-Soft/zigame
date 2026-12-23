@@ -13,7 +13,6 @@ const perf_fixture = @import("perf_test_fixture.zig");
 const perf_overlay = @import("perf_overlay.zig");
 const preview_pane = @import("preview_pane.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const harness = @import("../harness/harness.zig");
 
@@ -123,12 +122,13 @@ test "the overlay is sized to its content and measures clean at 1.0 and 1.75" {
 test "the overlay looks like its fixture" {
     const fixture = try openFixture(1.75);
     defer fixture.deinit();
+    fixture.harness().drawn = true;
     try playSlow(fixture, 90);
     var dump = try fixture.capture();
     defer dump.deinit();
     const panel = perf_fixture.tagged(&dump, perf_overlay.panel_tag) orelse return error.NoOverlay;
     const run_harness = fixture.harness();
-    const full = try headless.readback(allocator, run_harness.device.instance, run_harness.device.device, run_harness.device.queue, &run_harness.target);
+    const full = try run_harness.readback(allocator);
     defer allocator.free(full);
     var shot = try cropTo(full, run_harness.width, run_harness.height, panel.physical);
     defer shot.deinit(allocator);
@@ -297,6 +297,9 @@ test "the memory lines: the total against the budget, red over it, and where the
     var buffers: [perf_overlay.count_lines][64]u8 = undefined;
     var lines = perf_overlay.formatCounts(&buffers, &model);
     try expect(std.mem.endsWith(u8, lines[perf_overlay.first_memory_line], "· no budget"));
+    // The Memory page has a larger number, of everything: this one says whose
+    // it is.
+    try expect(std.mem.startsWith(u8, lines[perf_overlay.first_memory_line], "the game's own memory "));
     try expect(std.mem.startsWith(u8, lines[perf_overlay.first_memory_line + 1], "GPU: textures "));
     try expect(std.mem.startsWith(u8, lines[perf_overlay.first_memory_line + 2], "CPU: ECS "));
     // The preview's renderer reported what it holds with its render, and the
@@ -320,4 +323,9 @@ test "the memory lines: the total against the budget, red over it, and where the
     defer dump.deinit();
     const drawn = perf_fixture.tagged(&dump, perf_overlay.counts_tags[perf_overlay.first_memory_line]) orelse return error.NoMemoryLine;
     try expect(std.mem.endsWith(u8, drawn.text, " of 16.0 MB"));
+    // The longest there is goes into its buffer.
+    model.memory.bytes = @splat(400 << 30);
+    model.memory_budget_bytes = 400 << 30;
+    lines = perf_overlay.formatCounts(&buffers, &model);
+    try expect(std.mem.endsWith(u8, lines[perf_overlay.first_memory_line], " of 409600.0 MB"));
 }

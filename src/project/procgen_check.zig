@@ -12,6 +12,7 @@ const std = @import("std");
 const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 const project_mod = @import("project.zig");
+const newer_file = @import("newer_file.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const planet = @import("../procgen/planet.zig");
 const wfc = @import("../procgen/wfc.zig");
@@ -155,7 +156,11 @@ fn checkEdits(allocator: std.mem.Allocator, collector: anytype, project: *const 
     defer log.deinit();
     log.loadJson(text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidEditLog => try collector.add(.err, path, null, "not a valid edit log (the edits of {s}): {{\"version\": 1, \"edits\": [{{\"op\": \"dig\", \"shape\": \"sphere\", \"at\": [x, y, z], \"radius\": r}}]}}", .{label}),
+        error.InvalidEditLog => {
+            var words: [newer_file.max_words]u8 = undefined;
+            if (newer_file.inText(allocator, .edits, text, &words)) |why| return collector.add(.err, path, null, "{s} (the edits of {s})", .{ why, label });
+            try collector.add(.err, path, null, "not a valid edit log (the edits of {s}): {{\"version\": 1, \"edits\": [{{\"op\": \"dig\", \"shape\": \"sphere\", \"at\": [x, y, z], \"radius\": r}}]}}", .{label});
+        },
     };
 }
 

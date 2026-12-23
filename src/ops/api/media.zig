@@ -482,8 +482,9 @@ pub const AssetSummary = struct {
     path: []const u8,
     kind: AssetKind,
     bytes: u64,
-    /// Scenes and material files that name it. 0 means nothing points at this
-    /// file — the count `zigame asset rm` refuses on when it is not 0.
+    /// How often the project names it, for certain or maybe. 0 means nothing
+    /// points at this file — the count `zigame asset rm` refuses on when it is
+    /// not 0.
     used_by: u32,
     /// A `<file>.import.json` sits next to it.
     has_settings: bool,
@@ -497,6 +498,13 @@ pub const AssetSummary = struct {
     /// The engine made it (`make_sound`, `make_music`): a `<file>.recipe.json`
     /// sits beside it and `from` makes it again.
     made: bool = false,
+    /// Nothing names it for certain: a name that is put together as the game
+    /// runs fits it, a text has its name without its folder, or a file could
+    /// not be read.
+    may_be_used: bool = false,
+    /// The first place that names it, or may: "scripts/shop.lua:12". ""
+    /// when none does. Owned like `path`.
+    used_in: []const u8 = "",
 };
 
 /// Delete a file from `assets/`.
