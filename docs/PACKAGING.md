@@ -1336,6 +1336,11 @@ single-file exe too when `--single-file` is also given) and additionally writes:
                                               bundle (targz.zig)
 ```
 
+In that `.tar.gz` the licences, the credits and the icons lie in a folder, `beside/`, and not at
+the top as in the bundle: a game built with zigame 1.0 takes the one file beside
+`zigame-launch.json` for its launcher, and refuses an update with more. So the copies players
+already have take the next version too.
+
 and stamps the bundle's own `zigame-launch.json` with two more fields:
 
 ```json
@@ -1416,7 +1421,8 @@ can fail a launch, and both are silent unless something is worth a log line:
    image is renamed to `<Name>.old`, the staged build moves into its place, and the next
    start — by which point the old image is no longer running — deletes `<Name>.old`. A
    folder bundle's swap also replaces `zigame-launch.json` and `game/`, each staged aside
-   until its own move lands, so a failure half-way still leaves a complete bundle. The
+   until its own move lands, so a failure half-way still leaves a complete bundle, and then
+   puts what `beside/` holds beside the launcher. The
    re-verification matters because `.update/` sat on disk between the two runs: the marker
    records the `size` and `sha256` of *the file that will be renamed over the running
    executable* (the artefact for a single-file build, the launcher inside the folder for a

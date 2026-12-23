@@ -600,6 +600,8 @@ fn emitUpdate(options: EmitUpdateOptions) !update_mod.Emitted {
         _ = try targz_mod.write(allocator, io, options.bundle_root, tarball, .{
             .prefix = options.name,
             .executable_name = options.executable_name,
+            .others_in = update_mod.beside_dir,
+            .kept_at_root = &.{ options.executable_name, launch_mod.file_name },
         });
         break :blk .{ tarball, .bundle };
     };

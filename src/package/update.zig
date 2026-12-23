@@ -64,6 +64,7 @@ const builtin = @import("builtin");
 const copy_file = @import("../util/copy_file.zig");
 const archive = @import("archive.zig");
 const launch_mod = @import("launch.zig");
+const notices = @import("notices.zig");
 const sign = @import("manifest_sign.zig");
 const rename_running = @import("rename_running.zig");
 
@@ -89,6 +90,15 @@ pub const old_suffix = ".old";
 
 /// Suffix of the folder `zigame build --update` writes: `<out>/<Name>-update`.
 pub const dir_suffix = "-update";
+
+/// The folder of a published folder bundle that holds what lies beside the launcher in a bundle: the licences,
+/// the credits, the icons. A game built with zigame 1.0 takes the one file it finds beside the launch file for its
+/// launcher and refuses an update with more, so in the archive these cannot lie at the top.
+pub const beside_dir = "beside";
+
+/// What an update takes out of `beside_dir`: texts and pictures. Nothing else that lies there, which
+/// nobody checks again before the swap as the launcher is checked (`verifyStaged`).
+const beside_files = [_][]const u8{ notices.notices_name, notices.license_name, "CREDITS.md", "icon.png", "icon.ico", "icon.icns" };
 
 /// How long the manifest fetch may take before it is abandoned (milliseconds).
 /// A game must not wait on a slow CDN, and the answer is only needed by the
@@ -1423,8 +1433,9 @@ fn swapExecutable(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_nam
 }
 
 /// The folder-bundle swap: the executable, then `zigame-launch.json`, then
-/// `game/`. The old `game/` is renamed aside first and deleted afterwards, so a
-/// failure half-way still leaves a complete bundle.
+/// `game/`, then the licences, credits and icons (`beside_dir`). The old `game/`
+/// is renamed aside first and deleted afterwards, so a failure half-way still
+/// leaves a complete bundle.
 fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8) !usize {
     const staged_exe = (try executableIn(allocator, io, staged_root)) orelse return error.NotABundle;
     defer allocator.free(staged_exe);
@@ -1432,6 +1443,15 @@ fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: [
 
     replaced += try replacePath(allocator, io, staged_root, exe_dir, launch_mod.file_name);
     replaced += try replacePath(allocator, io, staged_root, exe_dir, launch_mod.default_project_dir);
+    const beside = try std.fs.path.join(allocator, &.{ staged_root, beside_dir });
+    defer allocator.free(beside);
+    for (beside_files) |name| {
+        // The new version is in place and whole: without this it has the old one's text or picture.
+        replaced += replacePath(allocator, io, beside, exe_dir, name) catch |err| blk: {
+            log.warn("{s} of the update was not put in place ({s})", .{ name, @errorName(err) });
+            break :blk 0;
+        };
+    }
     return replaced;
 }
 
@@ -1458,8 +1478,9 @@ fn replacePath(allocator: Allocator, io: std.Io, from: []const u8, to: []const u
     return 1;
 }
 
-/// The launcher inside a bundle folder: the one regular file that is not the
-/// launch file. Null when the folder does not look like a bundle. Caller frees.
+/// The launcher inside a bundle folder: the one regular file that is neither the
+/// launch file nor one of the texts and pictures a bundle has beside it. Null
+/// when the folder does not look like a bundle. Caller frees.
 fn executableIn(allocator: Allocator, io: std.Io, root: []const u8) !?[]u8 {
     var dir = try Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
@@ -1468,15 +1489,25 @@ fn executableIn(allocator: Allocator, io: std.Io, root: []const u8) !?[]u8 {
     errdefer if (found) |path| allocator.free(path);
     while (try iterator.next(io)) |entry| {
         if (entry.kind != .file) continue;
-        if (std.mem.eql(u8, entry.name, launch_mod.file_name)) continue;
-        if (found != null) {
+        if (std.mem.eql(u8, entry.name, launch_mod.file_name) or liesBeside(entry.name)) continue;
+        if (found) |first| {
             // Two candidates: refuse rather than guess which one is the game.
             log.warn("{s}: more than one file could be the launcher", .{root});
+            allocator.free(first);
             return null;
         }
         found = try std.fs.path.join(allocator, &.{ root, entry.name });
     }
     return found;
+}
+
+/// True for one of `beside_files`: an archive that was published with zigame 1.0 has them at the
+/// top, not in `beside_dir`.
+fn liesBeside(name: []const u8) bool {
+    for (beside_files) |file| {
+        if (std.mem.eql(u8, name, file)) return true;
+    }
+    return false;
 }
 
 fn clearPending(allocator: Allocator, io: std.Io, exe_dir: []const u8) void {
