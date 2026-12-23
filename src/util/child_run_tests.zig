@@ -16,7 +16,7 @@ const is_windows = builtin.os.tag == .windows;
 const StandIn = struct {
     tmp: testing.TmpDir,
     path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
-    path_len: usize = 0,
+    argv: [1][]const u8 = undefined,
     cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
     cwd_len: usize = 0,
 
@@ -29,7 +29,7 @@ const StandIn = struct {
             try self.tmp.dir.writeFile(io, .{ .sub_path = name, .data = "#!/bin/sh\n(echo > started; while [ ! -e go ]; do sleep 0.05; done; echo > survived) &\nwait\n" });
             try self.tmp.dir.setFilePermissions(io, name, @fromBackingInt(@intCast(0o755)), .{});
         }
-        self.path_len = try self.tmp.dir.realPathFile(io, name, &self.path_buffer);
+        self.argv = .{self.path_buffer[0..try self.tmp.dir.realPathFile(io, name, &self.path_buffer)]};
         self.cwd_len = try self.tmp.dir.realPath(io, &self.cwd_buffer);
     }
 
@@ -39,20 +39,22 @@ const StandIn = struct {
     }
 
     fn run(self: *StandIn) std.process.RunError!std.process.RunResult {
-        return child_run.run(std.heap.page_allocator, io, .{
-            .argv = &.{self.path_buffer[0..self.path_len]},
-            .cwd = .{ .path = self.cwd_buffer[0..self.cwd_len] },
-        });
+        return child_run.run(std.heap.page_allocator, io, self.options());
+    }
+
+    fn options(self: *StandIn) std.process.RunOptions {
+        return .{ .argv = &self.argv, .cwd = .{ .path = self.cwd_buffer[0..self.cwd_len] } };
     }
 };
 
 const Running = struct {
     stand_in: *StandIn,
+    unheld: bool = false,
     term: ?std.process.Child.Term = null,
     failure: ?anyerror = null,
 
     fn main(self: *Running) void {
-        const result = self.stand_in.run() catch |err| {
+        const result = (if (self.unheld) child_run.runUnheld(std.heap.page_allocator, io, self.stand_in.options()) else self.stand_in.run()) catch |err| {
             self.failure = err;
             return;
         };
@@ -95,18 +97,45 @@ test "a program that says nothing more is ended when its time is up, and nobody 
     defer arena_state.deinit();
     const program = try stand_in_testing.path(arena_state.allocator(), io);
     defer child_run.reset();
-    for ([_]bool{ true, false }) |in_the_editor| {
-        if (in_the_editor) child_run.open() else child_run.reset();
-        const began = std.Io.Timestamp.now(io, .awake);
+    const Way = enum { in_the_editor, waited_for_by_the_editor, outside_it };
+    for (std.enums.values(Way)) |way| {
+        if (way == .outside_it) child_run.reset() else child_run.open();
         // It says one word and holds its output for 20 s.
-        try testing.expectError(error.Timeout, child_run.run(testing.allocator, io, .{
+        const options: std.process.RunOptions = .{
             .argv = &.{ program, "hold" },
             .timeout = .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } },
-        }));
+        };
+        const began = std.Io.Timestamp.now(io, .awake);
+        const answer = if (way == .waited_for_by_the_editor) child_run.runUnheld(testing.allocator, io, options) else child_run.run(testing.allocator, io, options);
+        try testing.expectError(error.Timeout, answer);
         const took_s = began.durationTo(std.Io.Timestamp.now(io, .awake)).toSeconds();
-        errdefer std.debug.print("ended after {d} s\n", .{took_s});
+        errdefer std.debug.print("{t}: ended after {d} s\n", .{ way, took_s });
         try expect(took_s < 15);
     }
+}
+
+test "a program the closing editor waits for is neither held nor ended by it" {
+    var stand_in: StandIn = .{ .tmp = testing.tmpDir(.{}) };
+    defer stand_in.tmp.cleanup();
+    try stand_in.write();
+    child_run.open();
+    defer child_run.reset();
+
+    var running: Running = .{ .stand_in = &stand_in, .unheld = true };
+    const thread = try std.Thread.spawn(.{}, Running.main, .{&running});
+    var patience: Patience = .start(io, "the program to start");
+    while (!stand_in.has("started")) {
+        _ = patience.due();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    const held = child_run.count();
+    child_run.endAll();
+    try stand_in.tmp.dir.writeFile(io, .{ .sub_path = "go", .data = "" });
+    thread.join();
+    try testing.expectEqual(@as(usize, 0), held);
+    try expect(running.failure == null);
+    try expect(running.term.?.success());
+    try expect(stand_in.has("survived"));
 }
 
 test "outside the editor a program is run as the standard library runs it" {
