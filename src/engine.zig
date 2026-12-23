@@ -445,6 +445,14 @@ test {
     _ = @import("gpu/post_effects.zig");
     _ = @import("gpu/post_pipeline.zig");
     _ = @import("gpu/sprite_pipeline.zig");
+    _ = @import("gpu/bounced_light.zig");
+    _ = @import("gpu/path_tracer.zig");
+    _ = @import("gpu/trace_collect.zig");
+    _ = @import("gpu/light_probes.zig");
+    _ = @import("gpu/trace_pool.zig");
+    _ = @import("gpu/trace_scene.zig");
+    _ = @import("gpu/trace_tiles.zig");
+    _ = @import("gpu/trace_visit.zig");
     _ = @import("gpu/world_instances.zig");
     _ = @import("gpu/world_lighting.zig");
     _ = @import("lanes/person_door.zig");

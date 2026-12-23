@@ -721,7 +721,13 @@ struct Shaded {
 /// the specular half the prefiltered sky along the reflection vector times
 /// the BRDF table's scale and bias — so a metal reflects the sky instead of
 /// reading the flat `scene.ambient` grey.
+///
+/// With light probes (docs/RENDERING.md → "Bounced light") both halves are what
+/// really arrives at `position`: light that has bounced, and the sky only where
+/// it can be seen. `face` is the normal without the normal map.
 fn ambient_image_based(
+    position: vec3<f32>,
+    face: vec3<f32>,
     normal: vec3<f32>,
     view_dir: vec3<f32>,
     albedo: vec3<f32>,
@@ -729,12 +735,23 @@ fn ambient_image_based(
     roughness: f32,
     f0: vec3<f32>,
 ) -> vec3<f32> {
+    if (LIT_PROBES) {
+        // First what costs most, while there is little to keep in the meantime.
+        let around = probe_light(position, face, normal, probe_lean(normal * (2.0 * dot(normal, view_dir)) - view_dir, normal, roughness), roughness < PROBE_DULL);
+        let table = env_brdf(max(dot(normal, view_dir), 0.0), roughness);
+        // Not `f0`: the loop above has no room for it.
+        let base = mix(vec3<f32>(0.04), albedo, metallic);
+        // That a surface shines more seen from low down is in the table already:
+        // with the Fresnel term below it would count twice.
+        return (vec3<f32>(1.0) - base) * (1.0 - metallic) * albedo * probe_matte(around, normal)
+            + probe_mirror(around, reflect(-view_dir, normal), normal, roughness) * (base * table.x + table.y);
+    }
     let n_dot_v = max(dot(normal, view_dir), 0.0);
+    let reflected = reflect(-view_dir, normal);
     let fresnel = fresnel_schlick_roughness(n_dot_v, f0, roughness);
     let diffuse_weight = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
-    let diffuse = diffuse_weight * albedo * sh_irradiance(normal) * env.lighting.y;
     let brdf = env_brdf(n_dot_v, roughness);
-    let reflected = reflect(-view_dir, normal);
+    let diffuse = diffuse_weight * albedo * sh_irradiance(normal) * env.lighting.y;
     let specular = env_specular_sample(reflected, roughness) * (fresnel * brdf.x + brdf.y) * env.lighting.z;
     return diffuse + specular;
 }
@@ -855,16 +872,21 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     let normal = mapped_normal(in, geometric_normal, maps);
 
     // F0: base reflectance. Dielectrics = 0.04, metals = albedo color.
-    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    var f0 = mix(vec3<f32>(0.04), albedo, metallic);
 
     // Ambient: the sky's image-based lighting when the scene has an
     // Environment, otherwise the flat term every scene had before one existed
     // (kept: `gpu/environment_render_tests.zig` holds five pictures of it).
     var color: vec3<f32>;
     if (env_active()) {
-        color = ambient_image_based(normal, view_dir, albedo, metallic, roughness, f0) * ao;
+        color = ambient_image_based(in.world_position, geometric_normal, normal, view_dir, albedo, metallic, roughness, f0) * ao;
     } else {
         color = albedo * scene.ambient * ao;
+    }
+    if (LIT_PROBES) {
+        // Again, so that the probes' loop doesn't hold it: three registers more
+        // there, and a graphics card shades fewer pixels at a time.
+        f0 = mix(vec3<f32>(0.04), albedo, metallic);
     }
 
     // Look up this fragment's cluster

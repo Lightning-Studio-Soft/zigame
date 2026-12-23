@@ -48,6 +48,7 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
         // `--debug`: the only debug-draw door a CLI process has — a fresh
         // session has nothing turned on to follow.
         .debug_draw = invocation.debug_draw,
+        .path_traced = invocation.path_traced,
     };
     session.ops().screenshot(request) catch |err| switch (err) {
         // A bookmark nobody saved is the person's typo, not a crash: say which

@@ -90,6 +90,18 @@ pub const ShadowQuality = enum(u8) {
     }
 };
 
+/// Light that bounces off one surface onto the next (docs/RENDERING.md →
+/// "Bounced light"), and how much is spent on it.
+pub const BouncedLight = enum(u8) {
+    /// None: the sky lights every surface as if nothing stood between them.
+    off = 0,
+    /// Probes a metre apart around the camera, for small GPUs.
+    low = 1,
+    medium = 2,
+    /// Probes half a metre apart around the camera.
+    high = 3,
+};
+
 /// The defaults are a clear daytime sky — the `noon` preset's colours, so
 /// adding the component and picking noon agree: what `Environment{}` looks like
 /// is what a person adding the component expects to see.
@@ -142,6 +154,10 @@ pub const Environment = struct {
     atmosphere_height: f32 = 0,
     /// Atmosphere: above 1 thickens the air, below thins it.
     atmosphere_density: f32 = 1,
+    /// Whether light bounces off surfaces, and how well. It is here, beside the
+    /// sky, because it takes the place of what the sky throws on everything:
+    /// a scene has one of both, and whoever draws it reads them together.
+    bounced_light: BouncedLight = .off,
 
     /// The HDRI path.
     pub fn getHdri(self: *const Environment) []const u8 {
@@ -182,6 +198,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "sun_intensity", .display_name = "Sun Intensity", .field_type = .float, .min = 0.0, .max = 1000.0, .speed = 0.5, .tooltip = "Atmosphere: how bright the sunlight the air scatters is." },
     .{ .name = "atmosphere_height", .display_name = "Atmosphere Height", .field_type = .float, .min = 0.0, .max = 1000000.0, .speed = 1.0, .tooltip = "Atmosphere: metres of air over the planet's ground. 0 is a tenth of its radius (60 km with no planet)." },
     .{ .name = "atmosphere_density", .display_name = "Atmosphere Density", .field_type = .float, .min = 0.0, .max = 100.0, .speed = 0.05, .tooltip = "Atmosphere: above 1 thickens the air, below thins it." },
+    .{ .name = "bounced_light", .display_name = "Bounced Light", .field_type = .enum_field, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "Light bounces off surfaces onto others and the sky lights only what it reaches: off, low, medium or high. Costs GPU time." },
 };
 
 pub const meta = component_meta.describe(Environment, .{

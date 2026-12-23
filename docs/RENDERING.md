@@ -2671,7 +2671,7 @@ render(world, camera, target)
   EnvironmentMaps.pump()                     upload an HDRI build that landed (editor, `zigame run`)
   EnvironmentMaps.prepare(environment)       CPU IBL build, cached by the sky's description;
                                              a new HDRI queued on the sky's worker there
-  uploadEnvironment(pack(environment))       336 bytes, group 0 binding 8, every frame
+  uploadEnvironment(pack(environment))       592 bytes, group 0 binding 8, every frame
   main pass: the opaque meshes, the sky triangle where none was drawn, then what is
                                              translucent
   sprites, particles: fog in the fragment shader
@@ -2851,8 +2851,8 @@ placed by the hour.
   rebuilt as the sun moves by a noticeable step, not every frame. The night keeps a starlight
   floor (0.0015, 0.002, 0.005) so nothing is pitch black.
 - **Where it runs**: `Frame.of` on the CPU at the top of every render (the camera over the
-  planet, the sun), `uniforms.packAtmosphere` into four more `vec4`s of `EnvUniforms` (now
-  400 bytes; sky kind 3), and `environment.wgsl`'s `atmosphere_radiance`, the CPU's
+  planet, the sun), `uniforms.packAtmosphere` into four more `vec4`s of `EnvUniforms` (sky
+  kind 3), and `environment.wgsl`'s `atmosphere_radiance`, the CPU's
   `Frame.radiance` line for line. Every other sky packs the same bytes as before and never
   reaches the new branch.
 
@@ -2867,8 +2867,8 @@ failed.
 
 A glossy surface mirrors the sky, or the probe holding it ("Reflection probes", next), and
 what is on screen where the camera asks for it ("Screen-space reflections"). With neither, a
-metal crate indoors mirrors the sky: the sky's reflection is not occluded by what stands
-between (no specular occlusion; `ssao` darkens it along with every other light). Only the atmosphere sky has a sun disc; no sky has clouds, weather
+metal crate indoors mirrors the sky, and every surface has the light of all of it: nothing that stands
+between keeps it away until `bounced_light` is on ("Bounced light"; `ssao` only darkens corners). Only the atmosphere sky has a sun disc; no sky has clouds, weather
 or aerial perspective on the ground itself (fog is the stand-in), and the atmosphere is
 single scattering only (no multiple-scattering term: the twilight after sunset is darker
 than earth's). HDRIs are Radiance `.hdr` only (no `.exr`); one is a
@@ -2934,13 +2934,233 @@ drops the capture. A scene without a probe renders as before (the five recorded
 scenes did not move).
 
 **Cost:** a capture is six renders at `resolution`² plus six prefilter passes (≈ 0.2 M GGX
-samples at 128) — only on a frame that captures; per frame a probe costs one 336-byte uniform
+samples at 128) — only on a frame that captures; per frame a probe costs one 592-byte uniform
 write, and a draw inside it one extra `setBindGroup`. **Left:** no blending — an object
 switches probes (or back to the sky) as its position crosses a box, and a big surface (a floor)
 takes the one probe its entity's position is in; no parallax (box-projected) correction, so a
 reflection is exact only near the probe's centre; the diffuse (ambient) light is not captured —
 only the reflection; the capture reads the tone-mapped picture, so light brighter than the
 curve can say is clipped (at 64); and moving objects are captured only by a `realtime` probe.
+
+## Bounced light
+
+Light that reaches a surface by way of another one: a room lit through its window, a white wall
+that turns red beside a red one, a cave that gets darker the deeper it goes. It is one field of the
+`Environment`, `bounced_light`: `off` (the default), `low`, `medium` or `high`. Nothing has to be
+placed or baked, and the light follows what moves, opens and goes on.
+
+Without it every surface has the light of the whole sky, indoors as well ("Image-based lighting"
+above). With it a surface has the sky's light only where it sees the sky, and beside it what the
+sun, the lamps, the sky and glowing materials light up around it, over as many bounces as it
+takes. That is why a room gets darker when it goes on: the light it had was never there. Light
+it through windows and with lamps, as a real one.
+
+| | `low` | `medium` | `high` |
+| --- | --- | --- | --- |
+| Metres between the probes around the camera | 1 | 0.75 | 0.5 |
+| How far they reach from it, to the sides | 58 m | 110 m | 90 m |
+| … and up and down | 26 m | 51 m | 42 m |
+| Rays a frame while the light changes | 32,768 | 65,536 | 131,072 |
+| GPU memory, without the scene for the rays | 19 MB | 45 MB | 80 MB |
+
+`medium` is the one to begin with. `low` is for a slow graphics card and for open landscapes, `high`
+for rooms with much in them. It stands on the `Environment` because it takes the place of the
+light that component's sky throws: a scene has one of the two.
+
+- **Metal and glossy things** reflect the sky only where the sky comes in. Indoors they show the
+  room's light instead, without a sharp picture: a `ReflectionProbe` or "Screen-space reflections"
+  adds that, and a surface inside a probe's box takes the probe's as before.
+- **Everything lit has it**: PBR, toon and layered materials, terrain, voxel ground, crowds, skinned
+  characters, custom shaders that use the engine's lighting. Sprites and particles don't.
+- **What throws light on** is listed under "The scene rays are traced through". A lamp's
+  `cast_shadows` and a mesh's `cast_shadows` count here as they do in the shadow maps.
+- **Thin walls hold.** The light on one side of a wall 10 cm thick doesn't show on the other, at no
+  quality. Close a room and it is dark in there.
+- **Past the last probe** surfaces have the sky's light, as without it, and the two blend over the
+  last step. A camera far above everything gets its probes where it looks, and one near the ground
+  gets more of them below it than above, unless it looks up.
+- **It is drawn, not simulated**: a digest, a replay and the game's rules never see it.
+
+### How the probes learn
+
+`gpu/light_probes.zig` and `shaders/light_probe_update.wgsl`; the renderer's side is
+`gpu/bounced_light.zig`. A probe is a point that knows, for every direction, the light that arrives
+there, how much of it is open sky, and how near things are. Probes stand in grids around the
+camera, four or five of them, each with twice the step of the one inside it. A grid moves with the
+camera by whole steps, so a probe that is still in it stays where it is and keeps what it knows.
+After Majercik and others, "Dynamic Diffuse Global Illumination with Ray-Traced Irradiance Fields"
+(2019) and "Scaling Probe-Based Real-Time Dynamic Global Illumination for Production" (2021).
+
+```
+bounced_light.learn, once a picture, before anything is drawn
+  Collector.collect            what came, went, moved or changed since the last frame
+  TraceScene.commit            the trees and records rays walk through
+  LightProbes.place            the grids around the camera
+  react                        which probes the changes concern
+  LightProbes.update           a round for those that know least, within the frame's rays
+    trace_probes               each ray's end is lit by the sun and the lamps with a ray that asks
+                               whether they reach it, and by the probes as they were
+    judge_probes               where a probe stands, and whether its light is another one now
+    blend_light, blend_reach   the round goes into what it knew
+    blend_guides               where its light came from, for half of the next round's rays
+```
+
+- **Every round is one more bounce**, because a ray's end is lit by what the probes knew before.
+- **Only probes near a surface learn** (`gpu/trace_visit.zig` finds them), and one that has learned
+  for 112 rounds rests until something changes near it. A scene at rest traces no rays and can't
+  flicker.
+- **What changed decides who learns, the rays decide how much.** The processor knows a lamp went
+  on, never how much that matters somewhere. So `disturb` only wakes the probes around it, and
+  `judge_probes` has one forget when a round disagrees with what it knew by far more than such
+  rounds do as a rule, or when many of them are off to the same side: nearly all it knew when the
+  light is another one, a part of it when it is a little off. That is what lets light settle within
+  half a second after a door opens or closes and stay calm beside a torch or a fan. A probe asks
+  itself that for 40 rounds after it was woken and no longer: a round that is far off where nothing
+  has changed is chance.
+- **A cut doesn't show how light gets around.** Where none of the finest grid's probes is one it had
+  the picture before (another place, a respawn, another level), all of them learn eight rounds in
+  that one picture, as soon as the meshes and the ground around are there. The first picture of a
+  level waits up to a tenth of a second for its meshes. The same scene read again after an edit is
+  no cut: what didn't change keeps its light. Nor is a `FloatingOrigin` that moved: the grids, the
+  trees and the lamps go along with the world (`shiftOrigin`), and nobody learns anew.
+- **What moves throws light and shadow, but it is no wall.** A distance a ray measured to something
+  that moved lately (`TRACE_MOVES`) is not kept, or the light around it would tremble. Once it has
+  stood for ten frames it counts, and the probes near it look again. A probe that something passes
+  over keeps what it knew.
+- **A probe inside a wall is moved out of it**, by less than half a step, or it is off and nobody asks
+  it. One close to a surface moves off it, to the middle of a narrow place at most.
+
+### What a surface asks
+
+`shaders/light_probes.wgsl`'s `probe_light`, the one function every lit shader calls. It takes the
+eight probes around the point, each by how near it is and by how likely it sees the point (Donnelly
+and Lauritzen 2006), and blends two grids where one ends.
+
+- **A wall is a plane, not a distance.** A probe keeps how near things are, one over the distance:
+  over a flat wall that changes evenly with the direction. Beside it stands how far the rays were off
+  the plane through the texel and its neighbours. So a wall seen at a slant is as sure as one seen
+  straight on, and only an edge is not: walls are tight and edges soft.
+- **The surface's own normal** says where it asks and what it sees; the normal map's only picks the light.
+- **Where no probe sees the point it lies in a gap**, and gets the more of the light around it the
+  closer what hides it is to it: under a ball on the floor most, behind a wall next to nothing. The
+  darkest of the probes are believed first, since the bright ones are the likeliest to stand outside.
+- **Light from behind** (`diffuse_transmission`) is asked for on the other side, `probe_behind`; inside
+  something solid no probe sees, and there the front's light does for both.
+- **One texture holds it all**, and it stands where the ambient's table does (`env_brdf_lut`, binding
+  11), with that table in its corner: a lit shader has no texture slot left. From the top: the table
+  and where each probe stands; the light, 7 × 7 texels a probe; the same of a narrow cone, for what
+  shines; the distances, 15 × 15 texels for two probes.
+- ⚠ **Off costs nothing.** `LIT_PROBES` is a pipeline constant: with the field off the pipelines are
+  those of a scene that never had it, not one instruction longer, and the picture is the same byte
+  for byte (`gpu/bounced_light_tests.zig`).
+- ⚠ `probe_light` runs for every lit pixel. What it costs is above all how many numbers it holds at
+  once, because that decides how many pixels a graphics card shades side by side: hence one sum over
+  all grids, and `ambient_image_based` works the reflection out afterwards. Measure a change to it
+  ("Cost" below); a shorter one can be slower.
+- **A reflection probe's own picture** is taken with bounced light on, and what is drawn with it keeps
+  its reflection (`probe_flags.x`). It is taken again when the light has settled after a change, and
+  when the camera comes near for the first time, one probe a frame.
+
+### Stills and live pictures
+
+A picture that is read back (`zigame screenshot`, a test, a replay's frames, a thumbnail) has probes
+of its own. They forget everything, learn from nothing until they rest, and then the picture is
+drawn: it is the same every time, whatever was on the screen before. That takes about a second. A
+window's probes learn while it is drawn, a few rays a frame.
+
+### Cost
+
+`zigame bench <dir> --render 1920x1080` lists the passes. `probe_rays` and `probe_blend` are what the
+learning takes, nothing while the scene rests. What the surfaces ask is part of `main`: every lit
+pixel looks at eight probes, at sixteen where two grids meet. That is much the same everywhere, so
+it is 10 to 20 % of a frame whose pixels have lamps, shadows and pictures to work out, more at 4K,
+and more than all the rest where they have next to nothing, as in a field of plain cubes under one
+sun. On the processor what moves counts, not what is there: ten thousand things that stand still
+cost next to nothing, and most of what five hundred moving ones cost goes to finding out which
+probes they light.
+
+`gpu/light_gate_tests.zig` holds five scenes (`tests/light/`: a furnished room, a courtyard, a cave, a
+street at noon and at dusk) against the path tracer's pictures of them. Open them in the editor to
+see what it does.
+
+### What is left
+
+A crowd and mesh particles take bounced light but throw none. Glass is not in the way of light and
+doesn't colour it. Fog doesn't dim what the rays bring back. A lamp much smaller than a grid's step
+that lights a corner behind furniture lights it softer than it should. The floor in a gap lower than
+a grid's step, as under a sofa, is lit in patches. A room shut but for a gap of a few centimetres is
+darker than it should be: no probe stands where that light comes in. A mirror indoors is as blurred
+as the probes know the room.
+
+## The scene rays are traced through
+
+Bounced light and the path tracer ask what a ray meets. Neither needs a graphics card that traces
+rays: compute shaders walk trees of boxes, on every GPU the engine runs on and in the browser.
+`gpu/d3d12_fxc_pipelines_tests.zig` builds them with Direct3D 12's old compiler, and says what takes
+it over a second; `node tools/web/check.mjs` draws a scene with them in Chrome.
+
+| File | What |
+| --- | --- |
+| `gpu/trace_bvh.zig` | the tree: four boxes to a node, 64 bytes, built on the CPU |
+| `gpu/trace_mesh.zig` | a mesh in the order of its tree: 64 bytes a triangle, and the nodes |
+| `gpu/trace_scene.zig` | meshes, the instances of them that stand in the world, the lights |
+| `gpu/trace_pool.zig`, `gpu/trace_tiles.zig` | the one buffer all meshes share, and a small copy of every material's pictures |
+| `gpu/trace_collect.zig` | what a `World` has in it, told to a `TraceScene` |
+| `shaders/trace_scene.wgsl` | the walk, and what a surface is where a ray met it |
+
+**Two levels.** Every mesh has a tree of its own, built once and off the frame where the build has
+threads; until it is ready rays pass where it stands. Two more trees lead to the instances: one of
+what stands still, made again only when enough has come or gone, and a small one of what moved
+lately. That one is stretched around its things every frame they move, and made again when they are
+others, when it has got loose, or after sixteen frames. Moving a mesh writes its record and that
+small tree, never a triangle.
+
+**A pass that traces** gives its bind group 1 to the scene (`TraceScene.layout`, `bindGroup`),
+includes `shaders/trace_scene.wgsl` and calls `trace_closest`, `trace_seen` (what a camera sees),
+`trace_blocked` (what a shadow asks) and `trace_surface`: position, normal, colour, metal, roughness
+and glow, vertex colours and pictures included. Rays in hardware would replace `trace_walk` in that
+file and the trees behind `trace_scene.zig`, and nothing that uses them.
+
+**What is in it:** the built-in shapes, glTF models, `Terrain` from noise and from height maps, voxel
+ground, planets and what is scattered on them, opaque water and cloth, and skinned characters.
+Light that bounces needs less detail than a picture does, so it gets a model's coarser detail level
+where that strays little, ground in wider steps farther off, and a character as a rounded box around
+each joint. **What isn't:** see-through surfaces, sprites, particles, decals, crowds, the waves of
+water, pictures on a second UV set, and what a custom shader does to its surface (the `Material`'s own
+values stand in for it).
+
+⚠ A world is compared, never rebuilt: a frame in which nothing was written costs one comparison, and
+one in which something was reads two lists, every entity's matrix and who has a `MeshRenderer`. What
+moved, came or went is there in the same frame; another mesh, material or `visible` once the
+collector gets to it, a thousand things a frame. `trace_collect.zig`'s `written` is the one place that
+decides whether something has to be looked at again, so a new way of drawing a mesh joins there.
+
+Everything fits WebGPU's default limits: two storage buffers, one uniform buffer, one texture. A
+world whose triangles need more than 128 MB of them leaves the rest out and says so once in the log.
+
+## Path tracing
+
+`zigame screenshot <dir> --path-traced[=samples]` (the `screenshot` tool's `path_traced`) makes the
+picture as light itself would: from every pixel paths are followed back from surface to surface,
+each lit by the sun, the lamps, the spots, the sky and what glows, with soft shadows, until they find
+the sky or fade out. 256 samples a pixel take seconds; more take the grain out of dark corners. It is
+for a still: a picture for a store page, or to see how far the live light is from the right one.
+
+It is also what the engine's quick lighting is held against. Surfaces answer light as `pbr.wgsl`'s do,
+so its picture and the drawn one differ only in how light gets around. Two things keep it honest
+(`gpu/path_tracer_tests.zig`): inside a closed box that glows the light has to be `glow / (1 -
+colour)` everywhere, and a floor under a glowing panel has to be as bright as the integral worked
+out by hand.
+
+- It draws over the opaque part of the frame. Glass, sprites, particles, decals, the HUD and
+  post-processing come after it, as over any other picture.
+- An unlit surface and a crowd keep their drawn look. A toon material looks like the plain one it is
+  made from.
+- `ambient_intensity` scales the sky's light on matte surfaces, `reflection_intensity` on glossy
+  ones, as in the drawn picture. With no `Environment` an even sky of the flat ambient's strength
+  stands in.
+- After a matte bounce a surface is at least 0.3 rough and the sky a little blurred: bright specks
+  from light no picture could show with so few samples stay out of it.
 
 ## Shadows
 
@@ -3506,8 +3726,8 @@ after lighting); depth of field has no near field (a blurred foreground does not
 an in-focus background); skinned meshes, sprites and particles move only with the camera in
 the motion vectors; TAA's neighbourhood clamp drops detail thinner than a pixel. Run
 together the effects are memory-bound (the cost table above) — a two-channel velocity target is the obvious saving. The browser build runs the
-same shaders, but `node tools/web/check.mjs` only exercises the default frame, so of the
-effects only the reflections have been compared there ("Screen-space reflections", next).
+same shaders, but `node tools/web/check.mjs` only exercises the default frame and bounced light, so
+of the effects only the reflections have been compared there ("Screen-space reflections", next).
 
 ## Screen-space reflections
 

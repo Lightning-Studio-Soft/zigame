@@ -222,6 +222,7 @@ pub const Environment = environment_mod.Environment;
 pub const EnvironmentSky = environment_mod.Sky;
 pub const EnvironmentFog = environment_mod.Fog;
 pub const EnvironmentShadowQuality = environment_mod.ShadowQuality;
+pub const EnvironmentBouncedLight = environment_mod.BouncedLight;
 pub const SubScenes = sub_scenes_mod.SubScenes;
 pub const Joint = joint_mod.Joint;
 pub const JointKind = joint_mod.JointKind;

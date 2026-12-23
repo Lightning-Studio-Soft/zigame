@@ -32,19 +32,20 @@ pub const formats = [_]wgpu.WGPUTextureFormat{
 };
 
 const fragment_source = @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ @embedFile("../shaders/reflection_surface.wgsl");
-const shader_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ fragment_source;
-const skin_shader_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ fragment_source;
+const shader_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ fragment_source;
+const skin_shader_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/light_probes.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ fragment_source;
 
 /// Which pipeline a draw takes: the main pass's own choices.
-const Variant = packed struct(u5) {
+const Variant = packed struct(u6) {
     skinned: bool,
     translucent: bool,
     double_sided: bool,
     uv1: bool,
     occlusion_map: bool,
+    probes: bool,
 
-    fn of(draw: DrawCommand) Variant {
-        return .{ .skinned = draw.skin_vertex_buffer != null, .translucent = draw.translucent, .double_sided = draw.double_sided, .uv1 = draw.uv_pair_buffer != null, .occlusion_map = draw.occlusion_map };
+    fn of(draw: DrawCommand, probes: bool) Variant {
+        return .{ .skinned = draw.skin_vertex_buffer != null, .translucent = draw.translucent, .double_sided = draw.double_sided, .uv1 = draw.uv_pair_buffer != null, .occlusion_map = draw.occlusion_map, .probes = probes };
     }
 };
 
@@ -92,7 +93,7 @@ pub const SurfacePass = struct {
         targets: [formats.len]wgpu.WGPUTextureView,
     ) void {
         for (draws) |draw| {
-            if (isGlossy(draw, instances, max_roughness)) _ = self.pipelineFor(pipeline, .of(draw));
+            if (isGlossy(draw, instances, max_roughness)) _ = self.pipelineFor(pipeline, .of(draw, pipeline.probes));
         }
         var attachments: [formats.len]wgpu.WGPURenderPassColorAttachment = undefined;
         for (&attachments, targets) |*attachment, view| attachment.* = .{
@@ -129,7 +130,7 @@ pub const SurfacePass = struct {
         var bound_scene: wgpu.WGPUBindGroup = null;
         for (draws) |draw| {
             if (!isGlossy(draw, instances, max_roughness)) continue;
-            const wanted = self.pipelineFor(pipeline, .of(draw));
+            const wanted = self.pipelineFor(pipeline, .of(draw, pipeline.probes));
             if (bound_pipeline != wanted) {
                 wgpu.wgpuRenderPassEncoderSetPipeline(pass, wanted);
                 bound_pipeline = wanted;
@@ -160,7 +161,7 @@ pub const SurfacePass = struct {
     }
 
     fn pipelineFor(self: *SurfacePass, pipeline: *const forward.ForwardPipeline, variant: Variant) wgpu.WGPURenderPipeline {
-        const slot = &self.pipelines[@as(u5, @bitCast(variant))];
+        const slot = &self.pipelines[@as(u6, @bitCast(variant))];
         if (slot.* == null) slot.* = createPipeline(self.device, pipeline, variant);
         return slot.*.?;
     }
@@ -202,7 +203,7 @@ fn createPipeline(device: wgpu.WGPUDevice, pipeline: *const forward.ForwardPipel
         undefined,
     };
     const buffer_count = forward.placeUvPairs(&buffers, variant.skinned, variant.uv1);
-    const constants = forward.mapConstants(variant.uv1, variant.occlusion_map);
+    const constants = forward.mapConstants(variant.uv1, variant.occlusion_map) ++ forward.probeConstant(variant.probes);
 
     var targets: [formats.len]wgpu.WGPUColorTargetState = undefined;
     for (&targets, formats) |*target, format| target.* = .{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };

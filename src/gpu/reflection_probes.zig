@@ -30,6 +30,14 @@ const ibl = @import("../environment/ibl.zig");
 pub const level_count: u32 = ibl.level_count;
 /// The panorama's format, the sky's (`environment_maps.map_format`).
 pub const panorama_format = wgpu.WGPUTextureFormat_RGBA16Float;
+/// How well the bounced light somewhere was known at some time.
+pub const Light = struct {
+    /// How often it had come to rest by then (`BouncedLight.settled`).
+    settled: u32 = 0,
+    /// The camera was near, and the light probes around it had learned.
+    near: bool = false,
+};
+
 /// The captured faces' format: what every LDR render writes.
 pub const face_format = wgpu.WGPUTextureFormat_RGBA8Unorm;
 /// GGX samples per panorama texel above mip 0.
@@ -199,6 +207,8 @@ pub const Capture = struct {
     /// What the capture shows (the probe's world matrix and resolution, bit
     /// for bit); a change recaptures.
     captured_key: ?[17]u32 = null,
+    /// The bounced light it was captured in.
+    light: Light = .{},
     /// Captures taken, ever — what a test reads.
     captures: u32 = 0,
     /// The box a draw must stand in: its inverse (world → box, a unit cube
@@ -323,6 +333,8 @@ pub fn probeUniforms(scene: ?*const env_uniforms.EnvUniforms, intensity: f32, ma
     if (scene) |uniforms| {
         var out = uniforms.*;
         out.rotation[2] = intensity;
+        // What it shows is what is there, not the open sky.
+        out.probe_flags[0] = 1;
         return out;
     }
     var out = env_uniforms.disabled;

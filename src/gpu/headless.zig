@@ -592,6 +592,11 @@ fn renderWithScreens(
     const was_readback = renderer.readback;
     renderer.readback = true;
     defer renderer.readback = was_readback;
+    const was_traced = renderer.path_traced;
+    if (session) |active| if (active.render_path_traced) |wanted| {
+        renderer.path_traced = .{ .samples = wanted.samples };
+    };
+    defer renderer.path_traced = was_traced;
     renderer.renderWithSettings(world, camera, &target, time, settings) catch |err| {
         log.err("render failed: {s}", .{@errorName(err)});
         return error.RenderFailed;

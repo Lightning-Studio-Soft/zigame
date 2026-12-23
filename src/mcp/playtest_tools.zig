@@ -104,6 +104,7 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .camera = choice orelse defaults.camera,
         .bookmark = if (choice == null) camera_text else null,
         .debug_draw = debug_draw,
+        .path_traced = if (try args.optionalU32("path_traced", 0) == 0) null else .{ .samples = try args.optionalU32("path_traced", 0) },
     };
     ctx.ops.screenshot(request) catch |err| return writeOpsError(out, err);
     // The PNG is returned inline too, so a client that cannot read files still
