@@ -52,7 +52,8 @@ save 2000
 scene 2000
 zip 2000
 
-# the slowest: a picture decoded, a garment stepped, a crowd restored, a script played
+# the slowest: a picture decoded, a garment stepped, a crowd restored, a script played, a shader's
+# names each looked up in the engine's
 crowd_state 1000
 engine_list 1000
 engine_release 1000
@@ -60,4 +61,5 @@ garment 1000
 net_packet 1000
 old_script_play 1000
 packed_model 1000
+shader 1000
 webp 1000

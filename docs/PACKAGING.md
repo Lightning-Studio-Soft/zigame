@@ -1555,7 +1555,7 @@ and `engine fetch` replaces it. The digests come from two places:
 A fix on the project's line (1.0.1 for a project on 1.0.0) is named beside it, and is never taken
 by itself: the version that runs is the one `project.json` names. There is one exception, for a release
 whose program does not start on every computer (`stand_ins` in `engine_store_pins.zig`): 1.0.0's Linux program
-needs a recent CPU with AVX-512 and its Mac program an M5, so on Linux and on a Mac a 1.0.0 project runs
+needs an AMD CPU of the Zen 5 kind and its Mac program an M5, so on Linux and on a Mac a 1.0.0 project runs
 on 1.0.1, which is 1.0.0 built for any x86-64 PC and any Apple silicon Mac. `project.json` still names
 1.0.0, and what says or fetches a version says 1.0.1, and why. A copy of 1.0.0 that is already on the
 computer or in the project still opens it until 1.0.1 is here, on a CPU with everything its program needs
@@ -1651,10 +1651,10 @@ What was not compared is no difference, so it isn't counted as one. The report t
 differences in what was compared.` and lists the rest under it, so look at those yourself.
 
 **What it keeps as it was.** Under the differences the report lists each behaviour the new version
-changed and the project keeps, with what each way does, and the command that turns it on:
-`zigame behaviour <dir> on <name>` (docs/PROJECT_FORMAT.md → "Behaviour"). So an upgrade changes how
-the game plays only where the report says so. A name it could not be sure of in a script is listed
-too, with its line, and stays as it was.
+changed and the project keeps, with what each way does. The switches are in Settings → Project
+details, and `zigame behaviour <dir> on <name>` turns one on too (docs/PROJECT_FORMAT.md →
+"Behaviour"). So an upgrade changes how the game plays only where the report says so. A name it could
+not be sure of in a script is listed too, with its line, and stays as it was.
 
 **When the project's engine is not on this computer**, nothing is downloaded. The new engine plays
 the copy alone, and the report says it is one-sided and how to get the old engine

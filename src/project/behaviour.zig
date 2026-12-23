@@ -37,6 +37,10 @@ pub const as_key = "as";
 pub const Change = struct {
     /// Its name in `project.json`, and to `zigame behaviour`.
     name: []const u8,
+    /// The same for a person who looks in Settings: what they have with it on,
+    /// in a few plain words. Each row of `table` has one. An upgrade's report
+    /// that was written before there were titles has none.
+    title: []const u8 = "",
     /// The version that brought it: a project of an older one has `before`.
     since: []const u8,
     /// What happens with it on, for somebody who makes a game.
@@ -49,48 +53,56 @@ pub const Change = struct {
 pub const table = [_]Change{
     .{
         .name = "strict_save_keys",
+        .title = "Saved entities go back by their Persist key",
         .since = "1.1.0",
         .now = "loading a save puts a saved entity back onto the scene's only when both have the same Persist key, or both have none",
         .before = "loading a save puts a saved entity that has no Persist key onto whatever Persist entity has its id in the scene, and one with a key onto one without",
     },
     .{
         .name = "keep_new_variables",
+        .title = "Old saves keep the game's new variables",
         .since = "1.1.0",
         .now = "loading a save from before the game had a variable gives that variable the value the scene starts with",
         .before = "loading a save takes away every variable the save does not know, so a script that asks for one the game has gained since finds none",
     },
     .{
         .name = "online_menus",
+        .title = "Menus work while an online match waits",
         .since = "1.1.0",
         .now = "while a match the game opened does not run (it joins, waits for players, was refused or is over), the world waits, the screens answer, and the scripts that run while paused go on",
         .before = "once the game opens a match, nothing in it runs or answers until the match starts, and never again if the join is refused or the match ends",
     },
     .{
         .name = "hear_script_variables",
+        .title = "Reactions hear a script's variables",
         .since = "1.1.0",
         .now = "a game variable that a script changes is heard on the next frame by the reactions that wait for a variable, and zigame.on(\"variable\") hears every change",
         .before = "a reaction that waits for a variable hears only what a reaction or a pickup writes, never a script, and zigame.on(\"variable\") hears nothing",
     },
     .{
         .name = "slow_motion_in_window",
+        .title = "Slow motion in the game's own window",
         .since = "1.1.0",
         .now = "zigame.time.set_scale changes how fast the game runs in its own window too (zigame run, a packaged game)",
         .before = "zigame.time.set_scale changes how fast the game runs in the editor and the browser, and does nothing in the game's own window",
     },
     .{
         .name = "scenes_follow_origin",
+        .title = "Scenes loaded later stand right in a big world",
         .since = "1.1.0",
         .now = "a scene loaded on top after a FloatingOrigin has moved stands where its file says",
         .before = "a scene loaded on top after a FloatingOrigin has moved stands as far from where its file says as the origin has moved, so the game has to move it back itself",
     },
     .{
         .name = "saves_follow_origin",
+        .title = "Saves come back where they were, in a big world",
         .since = "1.1.0",
         .now = "a game saved after a FloatingOrigin has moved comes back where it was saved",
         .before = "a game saved after a FloatingOrigin has moved comes back as far from where it was saved as the origin has moved between the save and the load",
     },
     .{
         .name = "even_mouse_look",
+        .title = "The mouse turns the view evenly on any screen",
         .since = "1.1.0",
         .now = "the same movement of the mouse turns the view as far on every screen",
         .before = "the faster the screen, the less a movement of the mouse turns the view: 2.4 times less at 144 Hz than at 60, and twice as far at 30 pictures a second",
@@ -158,6 +170,12 @@ pub const Said = struct {
     pub fn isOn(self: Said, change: Change) bool {
         if (self.member(change.name)) |value| if (value == .bool) return value.bool;
         return has(self.version(), change);
+    }
+
+    /// Whether the game is from before `change`: a version did it otherwise
+    /// when the game was made.
+    pub fn isFromBefore(self: Said, change: Change) bool {
+        return !has(self.version(), change);
     }
 
     /// The changes it does not have. In `arena`.

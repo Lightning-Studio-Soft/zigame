@@ -714,6 +714,12 @@ test "fuzz: json_rewrite, corpus mode" {
 test "fuzz: json_rewrite, coverage-guided" {
     try coverageGuided("json_rewrite");
 }
+test "fuzz: shader, corpus mode" {
+    try corpusMode("shader");
+}
+test "fuzz: shader, coverage-guided" {
+    try coverageGuided("shader");
+}
 
 // generated-targets-end
 

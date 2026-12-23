@@ -558,6 +558,7 @@ pub fn drawSettingsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
         .audio_saved => self.recordDirectEdit("Updated audio settings"),
         .rendering_saved => self.recordDirectEdit("Updated rendering settings"),
         .metadata_saved => self.recordDirectEdit("Updated project details"),
+        .behaviour_turned => |caption| self.recordDirectEdit(caption),
         // The gizmo re-reads the steps from the live manifest every frame
         // (`loadSnap`), so the next Ctrl-drag already uses them.
         .snap_saved => self.recordDirectEdit("Updated snapping steps"),

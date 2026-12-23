@@ -7,8 +7,10 @@ const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
+const engine_handover = @import("engine_handover.zig");
 const headless = @import("../gpu/headless.zig");
 const rows_input = @import("rows_input.zig");
+const replay_engine = @import("../ops/replay_engine.zig");
 const video_capture = @import("../ops/video_capture.zig");
 
 const Session = ops_mod.Session;
@@ -121,6 +123,11 @@ pub fn runCapture(init: std.process.Init, invocation: Invocation, out: *Writer) 
         .video = !invocation.no_video,
         .progress = if (invocation.progress) printer.progress() else null,
     };
+    // Before the pictures: the last line is the answer.
+    if (invocation.replay) |path| {
+        const note = try replay_engine.drawnHere(session, arena, invocation.dir.?, path, engine_handover.asksForThisEngine(invocation, init.environ_map));
+        if (note.len > 0) try out.print("note: {s}\n", .{note});
+    }
     const result = session.ops().capture(arena, request) catch |err| switch (err) {
         error.NotFound => {
             if (invocation.replay) |path| {

@@ -13,7 +13,8 @@ const builtin = @import("builtin");
 const harness = @import("../harness/harness.zig");
 const checkpoint_pictures = @import("../ops/checkpoint_pictures.zig");
 const video_capture = @import("../ops/video_capture.zig");
-const player_settings = @import("../runtime/player_settings.zig");
+const replay_engine = @import("../ops/replay_engine.zig");
+const engine_release = @import("../package/engine_release.zig");
 const video_maker = @import("video_maker.zig");
 const reveal = @import("reveal.zig");
 const blocking_io = @import("../util/blocking_io.zig");
@@ -34,9 +35,6 @@ const max_still_bytes: usize = 2 * 1024 * 1024;
 /// The first picture of a recording, and then one each time it is twice as
 /// long: the last one taken is always from its second half.
 const first_still: u64 = 45;
-/// The most of a `.replay` read for its first line, which also holds what its
-/// players had changed for themselves.
-const header_bytes: usize = 16 * 1024 + player_settings.max_bytes;
 
 pub const State = enum {
     /// There is only the `.replay`.
@@ -67,9 +65,17 @@ pub const Item = struct {
     bytes: u64 = 0,
     reason_buffer: [160]u8 = undefined,
     reason_len: usize = 0,
+    recorder_buffer: [engine_release.max_version_bytes]u8 = undefined,
+    recorder_len: usize = 0,
 
     pub fn video(self: *const Item) []const u8 {
         return self.video_buffer[0..self.video_len];
+    }
+
+    /// The zigame that recorded it, when that is another one than this; else
+    /// "". Watch and the video play it on this one all the same.
+    pub fn recorder(self: *const Item) []const u8 {
+        return self.recorder_buffer[0..self.recorder_len];
     }
 
     pub fn reason(self: *const Item) []const u8 {
@@ -190,8 +196,18 @@ pub const Shelf = struct {
         const item = self.append(path, frames) catch return null;
         var buffer: [160]u8 = undefined;
         if (fileFor(&buffer, path, ".png")) |still| item.still = self.readStill(session, still);
+        self.readRecorder(session, item);
         _ = self.findVideo(session, item);
         return item;
+    }
+
+    fn readRecorder(self: *Shelf, session: *Session, item: *Item) void {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const absolute = session.project.resolve(arena.allocator(), item.path) catch return;
+        const version = replay_engine.recorderOf(session, arena.allocator(), absolute) catch return;
+        item.recorder_len = @min(version.len, item.recorder_buffer.len);
+        @memcpy(item.recorder_buffer[0..item.recorder_len], version[0..item.recorder_len]);
     }
 
     fn append(self: *Shelf, path: []const u8, frames: u64) Allocator.Error!*Item {
@@ -283,7 +299,7 @@ pub const Shelf = struct {
     fn viewport(self: *Shelf, session: *Session, path: []const u8) [2]u32 {
         const absolute = session.project.resolve(self.allocator, path) catch return .{ 0, 0 };
         defer self.allocator.free(absolute);
-        const buffer = self.allocator.alloc(u8, header_bytes) catch return .{ 0, 0 };
+        const buffer = self.allocator.alloc(u8, replay_engine.first_line_bytes) catch return .{ 0, 0 };
         defer self.allocator.free(buffer);
         const text = std.Io.Dir.cwd().readFile(session.io, absolute, buffer) catch return .{ 0, 0 };
         var recording = harness.replay.parseHeader(self.allocator, text) catch return .{ 0, 0 };

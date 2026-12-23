@@ -370,6 +370,12 @@ pub const folders = [_]Folder{
         seed("json_rewrite", "refused-a-key-twice.json"),
         seed("json_rewrite", "tabs.json"),
     } },
+    .{ .target = "shader", .seeds = &.{
+        seed("shader", "names-of-its-own.wgsl"),
+        seed("shader", "names-the-engine-has-too.wgsl"),
+        seed("shader", "refused-a-name-1.0.0-had.wgsl"),
+        seed("shader", "refused-cut-off.wgsl"),
+    } },
 };
 
 /// The seeds of `target`, or an empty list.

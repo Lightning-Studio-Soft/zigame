@@ -10,6 +10,8 @@ const settings_nav = @import("settings_nav.zig");
 const input_sheet = @import("input_sheet.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
+const behaviour = @import("../project/behaviour.zig");
+const while_playing = @import("kept_settings_group.zig").while_playing;
 const blur = @import("sheet_blur_tests.zig");
 
 const allocator = std.testing.allocator;
@@ -84,6 +86,23 @@ fn sweep(size: Size) !void {
             try editor.save("settings/{s}search-{s}@{d}.png", .{ size.name, typed, scale });
             wrong += try findings(editor, typed, scale);
         }
+        // Project details of a game that was upgraded: a switch for all it
+        // keeps, which is more than the page shows at once.
+        try editor.session.project.setManifestKey(allocator, behaviour.key, "{\"as\":\"1.0.0\",\"strict_save_keys\":true}");
+        preview.settings_sheet.go(.metadata, editor.session, allocator);
+        const scroll = &preview.settings_sheet.metadata_page.scroll;
+        for ([_][]const u8{ "upgraded", "upgraded-end" }) |what| {
+            try editor.framesToPicture(20);
+            try editor.save("settings/{s}metadata-{s}@{d}.png", .{ size.name, what, scale });
+            wrong += try findings(editor, what, scale);
+            scroll.viewport.y = scroll.scrollMax(.vertical);
+        }
+        // A press on one while the game plays: the longest words of a footer.
+        try editor.session.ops().setPlayState(.playing);
+        preview.settings_sheet.kept.problem = while_playing;
+        try editor.framesToPicture(20);
+        try editor.save("settings/{s}metadata-upgraded-playing@{d}.png", .{ size.name, scale });
+        wrong += try findings(editor, "upgraded-playing", scale);
     }
     try expectEqual(@as(usize, 0), wrong);
 }

@@ -32,6 +32,39 @@ test "a binding, an entry point or a reserved name is a finding with its line" {
     try testing.expect(std.mem.indexOf(u8, reserved.message, "engine's") != null);
 }
 
+test "a name 1.0.0 defined is refused with its line and by name, before any compiler sees the file" {
+    const file = "// const PI is not declared here\nfn wave(PI: f32) -> f32 { let fog_factor = PI; return fog_factor; }\nfn surface(in: Surface) -> vec4<f32> {\n    return vec4<f32>(wave(in.time));\n}\n";
+    // A parameter or a variable inside a function hides the engine's, as in any language.
+    try testing.expect(shader_check.check(file) == null);
+    const cases = [_]struct { declaration: []const u8, name: []const u8 }{
+        .{ .declaration = "const PI: f32 = 3.14159;", .name = "PI" },
+        .{ .declaration = "fn  fog_factor(height: f32) -> f32 { return height; }", .name = "fog_factor" },
+        .{ .declaration = "struct GpuLight { color: vec3<f32> }", .name = "GpuLight" },
+        .{ .declaration = "var<private> env: f32;", .name = "env" },
+        .{ .declaration = "alias Maps = vec4<f32>;", .name = "Maps" },
+    };
+    for (cases) |case| {
+        const source = try std.mem.concat(testing.allocator, u8, &.{ file, "\n", case.declaration, "\n" });
+        defer testing.allocator.free(source);
+        const finding = shader_check.check(source) orelse {
+            std.debug.print("`{s}` is not refused\n", .{case.declaration});
+            return error.TestUnexpectedResult;
+        };
+        try testing.expectEqual(@as(usize, 7), finding.line);
+        var buffer: [160]u8 = undefined;
+        const said = try std.fmt.bufPrint(&buffer, "{f}", .{finding});
+        try testing.expect(std.mem.startsWith(u8, said, "`"));
+        try testing.expect(std.mem.startsWith(u8, said[1..], case.name));
+        try testing.expect(std.mem.endsWith(u8, said, "choose another"));
+    }
+}
+
+test "a name the engine has only got since is the file's to take, and so is one that no shader can call" {
+    // Of the vertex stage: 1.0.0 took this constant for every mesh that is not skinned.
+    const file = "fn air_density(height: f32) -> f32 { return exp(-height); }\nconst step = 0.1;\nconst vs_main = 2.0;\nfn fs_main_color() -> f32 { return step * vs_main; }\nfn surface(in: Surface) -> vec4<f32> { return vec4<f32>(air_density(in.uv.x) * fs_main_color()); }\n";
+    try testing.expect(shader_check.check(file) == null);
+}
+
 test "unbalanced braces are a finding; a comment is not code" {
     const open = shader_check.check("fn surface(in: Surface) -> vec4<f32> {\n    return vec4<f32>(1.0);\n").?;
     try testing.expectEqual(@as(usize, 3), open.line);

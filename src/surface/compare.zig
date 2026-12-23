@@ -11,7 +11,9 @@
 //! - a narrower range, a shorter string, fewer rows (`min*` raised, `max*`
 //!   lowered, or a bound where there was none);
 //! - an argument that must be given and was not, a new one included;
-//! - an older `version` of a file format, or another one of the native ABI.
+//! - an older `version` of a file format, or another one of the native ABI;
+//! - a function of the engine's shaders that takes or gives another thing, or a
+//!   structure or variable of theirs with another type.
 //!
 //! **A renamed thing breaks nothing while its old name is still taken**: the
 //! newer text has a line for that name, `old field Grip.range  now=field
@@ -31,6 +33,21 @@ pub const Change = struct {
     /// What happened to it, in words.
     what: []const u8,
 };
+
+/// What to do about the breaks in `changes`, a line for each sort of them;
+/// empty without one.
+pub fn advice(changes: []const Change) [2][]const u8 {
+    var lines: [2][]const u8 = .{ "", "" };
+    for (changes) |change| {
+        if (change.kind != .breaks) continue;
+        if (isShader(change.name)) {
+            lines[1] = "A project's shader calls these by name: keep the old one as it was in src/shaders, and give the new one a name of its own (docs/RENDERING.md -> \"Custom materials\").\n";
+        } else {
+            lines[0] = "Only a new major version may take these from a project that uses them: keep the old name or default beside the new one (docs/PROJECT_FORMAT.md -> \"What a version promises\").\n";
+        }
+    }
+    return lines;
+}
 
 /// Every difference from `old` to `new`, breaks first, each in `old`'s or
 /// `new`'s order. The result and its text live in `arena`; names borrow the inputs.
@@ -183,7 +200,7 @@ fn compareAttributes(arena: Allocator, changes: *std.ArrayList(Change), after: *
         if (std.mem.eql(u8, old_value, new_value)) continue;
         // A default that is a word, by the name it has now.
         if (std.mem.eql(u8, key, "default") and try holdsOldWord(arena, after, names.is, std.mem.trim(u8, new_value, "\""), std.mem.trim(u8, old_value, "\""))) continue;
-        if (isList(key)) {
+        if (isList(key) and !isShader(name)) {
             var words = std.mem.splitScalar(u8, old_value, '|');
             while (words.next()) |word| {
                 if (!holdsWord(new_value, word) and !try holdsOldWord(arena, after, names.is, new_value, word)) try note(arena, changes, name, "no longer takes the {s} {s}", .{ if (std.mem.eql(u8, key, "type")) "type" else "word", word });
@@ -214,6 +231,12 @@ fn compareAttributes(arena: Allocator, changes: *std.ArrayList(Change), after: *
 
 fn note(arena: Allocator, changes: *std.ArrayList(Change), name: []const u8, comptime format: []const u8, arguments: anytype) error{OutOfMemory}!void {
     try changes.append(arena, .{ .kind = .breaks, .name = name, .what = try std.fmt.allocPrint(arena, format, arguments) });
+}
+
+/// Whether a line is of the engine's shaders. A type there is one type, not
+/// those a value may have.
+pub fn isShader(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "shader ");
 }
 
 fn isList(key: []const u8) bool {

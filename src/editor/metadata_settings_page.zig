@@ -1,12 +1,19 @@
-//! Settings → Project details: the game's identity, drafted.
+//! Settings → Project details: the game's identity, drafted, over what the
+//! game keeps from an older zigame.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const rows = @import("settings_rows.zig");
 const model = @import("../project/metadata_settings.zig");
 const Session = @import("../ops/ops.zig").Session;
+const Kept = @import("kept_settings_group.zig").Group;
 
-pub const Outcome = enum { none, saved };
+pub const Outcome = union(enum) {
+    none,
+    saved,
+    /// A switch of `kept_settings_group.zig` was turned, in its words.
+    turned: []const u8,
+};
 pub const Page = struct {
     version: [model.max_version_bytes + 1]u8 = @splat(0),
     author: [model.max_author_bytes + 1]u8 = @splat(0),
@@ -70,21 +77,25 @@ pub const Page = struct {
         return true;
     }
 
-    pub fn draw(self: *Page, session: *Session, allocator: std.mem.Allocator, height: f32) Outcome {
+    pub fn draw(self: *Page, kept: *Kept, session: *Session, allocator: std.mem.Allocator, height: f32) Outcome {
+        var outcome: Outcome = .none;
         {
             const body = rows.body(@src(), &self.scroll, height - rows.footerHeight(), "metadata.viewport");
             defer body.end();
-            var card = rows.card(@src(), 0, null);
-            defer card.end();
-            card.field(@src(), .version, "metadata.version", &self.version, "0.0.0", rows.text_width);
-            card.field(@src(), .author, "metadata.author", &self.author, "Your name or studio", rows.text_width);
-            card.field(@src(), .icon, "metadata.icon", &self.icon, "assets/icon.png", rows.text_width);
+            {
+                var card = rows.card(@src(), 0, null);
+                defer card.end();
+                card.field(@src(), .version, "metadata.version", &self.version, "0.0.0", rows.text_width);
+                card.field(@src(), .author, "metadata.author", &self.author, "Your name or studio", rows.text_width);
+                card.field(@src(), .icon, "metadata.icon", &self.icon, "assets/icon.png", rows.text_width);
+            }
+            if (kept.draw(session, allocator)) |turned| outcome = .{ .turned = turned };
         }
-        const footer = rows.footer(@src(), self.problem, "metadata.problem");
+        const footer = rows.footer(@src(), if (self.problem.len > 0) self.problem else kept.problem, "metadata.problem");
         defer footer.end();
         if (ds.button(@src(), "Reset").tag("metadata.reset").variant(.ghost).size(.sm).draw()) self.read(.{});
         if (rows.applyButton(@src(), "Apply", "metadata.apply", self.read_ok) and self.apply(session, allocator)) return .saved;
-        return .none;
+        return outcome;
     }
 };
 

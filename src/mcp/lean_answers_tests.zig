@@ -704,7 +704,7 @@ test "upgrade_report answers the worst differences of a long report within the c
         }
         const steps = [_]upgrade.Step{.{ .from = "1.0.0", .to = "1.2.0", .changed = changed.items }};
         // And ten changes the project was kept from, each a long sentence twice.
-        const kept: [10]upgrade.Kept = @splat(.{ .name = "slow_doors", .since = "1.1.0", .now = said.items, .before = said.items });
+        const kept: [10]upgrade.Kept = @splat(.{ .name = "slow_doors", .title = "A door opens slowly, and says so before it does", .since = "1.1.0", .now = said.items, .before = said.items });
         const state: upgrade_ops.State = .{ .project = fixture.root, .from = "1.0.0", .to = "1.2.0", .steps = &steps };
         const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.2.0", .differences = differences.items, .steps = &steps, .fixed = changed.items, .kept = &kept };
         for ([_]struct { []const u8, []const u8 }{

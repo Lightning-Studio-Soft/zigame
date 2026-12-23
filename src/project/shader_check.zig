@@ -15,14 +15,20 @@
 //! `pbr_lighting(in)`, `direct_light(in)` and everything `pbr.wgsl` defines,
 //! and may declare its own helper functions and constants. It may **not**
 //! declare bindings (`@group`), entry points (`@vertex`, `@fragment`,
-//! `@compute`) or the engine's names (`Surface`, `VertexOut`, `fs_main`,
-//! `vs_main`): those are the engine's, and a second definition is a compile
-//! error the person would only see at render time.
+//! `@compute`) or a name of the engine's (`Surface`, `PI`, `fog_factor`): a
+//! second definition is a compile error the person would only see at render
+//! time.
+//!
+//! **Which names those are never grows**: only what the first release of this
+//! major version had. A file that compiled then compiles in every later one, so
+//! a name the engine got since is the file's to take (`gpu/custom_module.zig`).
 //!
 //! `check` finds the first breach with its line; the compiler's own errors
 //! (a typo, a type mismatch) come from the renderer, which logs
 //! `<file>:<line>: <message>` once and draws the surface magenta.
 const std = @import("std");
+const releases = @import("../surface/releases.zig");
+const wgsl = @import("../gpu/wgsl.zig");
 
 /// The largest shader file read.
 pub const max_bytes: usize = 256 * 1024;
@@ -34,11 +40,15 @@ pub const entry_point = "surface";
 pub const Finding = struct {
     /// 1-based line, 0 when the whole file is the problem.
     line: usize,
+    /// The word of the file the message is about, or empty.
+    word: []const u8 = "",
     message: []const u8,
-};
 
-/// Names the engine defines in the module ahead of the file.
-const reserved_names = [_][]const u8{ "fn fs_main", "fn fs_main_hdr", "fn vs_main", "fn fs_custom", "fn fs_custom_hdr", "struct Surface", "struct VertexOut", "struct VertexIn", "fn shade(", "fn zg_surface" };
+    pub fn format(self: Finding, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.word.len != 0) try writer.print("`{s}` ", .{self.word});
+        try writer.writeAll(self.message);
+    }
+};
 
 /// Attributes the file may not use: the engine owns the bindings and the entry points.
 const forbidden_attributes = [_]struct { text: []const u8, message: []const u8 }{
@@ -52,6 +62,7 @@ const forbidden_attributes = [_]struct { text: []const u8, message: []const u8 }
 pub fn check(source: []const u8) ?Finding {
     if (source.len > max_bytes) return .{ .line = 0, .message = "the shader is larger than 256 KiB" };
     if (source.len == 0) return .{ .line = 0, .message = "the shader is empty: write fn surface(in: Surface) -> vec4<f32>" };
+    const taken = firstTaken(source);
     var found_surface = false;
     var depth: i64 = 0;
     var line_number: usize = 0;
@@ -62,9 +73,7 @@ pub fn check(source: []const u8) ?Finding {
         for (forbidden_attributes) |forbidden| {
             if (std.mem.indexOf(u8, line, forbidden.text) != null) return .{ .line = line_number, .message = forbidden.message };
         }
-        for (reserved_names) |name| {
-            if (std.mem.indexOf(u8, line, name) != null) return .{ .line = line_number, .message = "this name is the engine's (it is defined ahead of the file): choose another" };
-        }
+        if (taken) |finding| if (finding.line == line_number) return finding;
         if (declaresSurface(line)) found_surface = true;
         for (line) |byte| {
             if (byte == '{') depth += 1;
@@ -75,6 +84,27 @@ pub fn check(source: []const u8) ?Finding {
     if (depth != 0) return .{ .line = line_number, .message = "unbalanced braces: the file ends inside a block" };
     if (!found_surface) return .{ .line = 0, .message = "no fn surface(in: Surface) -> vec4<f32>: the function the engine calls to shade a pixel" };
     return null;
+}
+
+/// The first name `source` declares that is the engine's.
+fn firstTaken(source: []const u8) ?Finding {
+    var declared: wgsl.Declarations = .{ .tokens = .{ .text = source } };
+    while (declared.next()) |each| {
+        if (!isEngines(each.name)) continue;
+        return .{ .line = wgsl.lineAt(source, each.at), .word = each.name, .message = "is a name of the engine's (it is defined ahead of the file): choose another" };
+    }
+    return null;
+}
+
+/// Whether a file that declares `name` has never compiled. Where this says no,
+/// `gpu/custom_module.zig` sees to it that the file does.
+pub fn isEngines(name: []const u8) bool {
+    var lines = std.mem.tokenizeScalar(u8, releases.first_shader_names, '\n');
+    while (lines.next()) |line| {
+        const end = std.mem.indexOfScalar(u8, line, '\t') orelse line.len;
+        if (std.mem.eql(u8, line["shader ".len..end], name)) return true;
+    }
+    return false;
 }
 
 /// Whether `line` declares `fn surface(`, allowing any spacing.

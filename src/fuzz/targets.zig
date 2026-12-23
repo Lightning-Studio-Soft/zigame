@@ -54,6 +54,7 @@ pub const old_script_play = @import("targets/old_script_play.zig");
 pub const old_calls = @import("targets/old_calls.zig");
 pub const format_steps = @import("targets/format_steps.zig");
 pub const json_rewrite = @import("targets/json_rewrite.zig");
+pub const shader = @import("targets/shader.zig");
 
 /// Every target, in the order the tests run them.
 pub const all = [_]*const fuzz.Target{
@@ -104,6 +105,7 @@ pub const all = [_]*const fuzz.Target{
     &old_calls.target,
     &format_steps.target,
     &json_rewrite.target,
+    &shader.target,
 };
 
 /// The target called `name`, or null.

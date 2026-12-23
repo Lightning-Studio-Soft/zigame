@@ -23,8 +23,6 @@ const harness = @import("../harness/harness.zig");
 const formats = @import("../project/formats.zig");
 const newer_file = @import("../project/newer_file.zig");
 const replay_engine = @import("replay_engine.zig");
-
-const engine_release = @import("../package/engine_release.zig");
 const digest_mod = harness.digest;
 const events_mod = harness.events;
 const inject_mod = harness.input;
@@ -676,8 +674,7 @@ pub fn opListReplays(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Repl
                 summary.scene = try allocator.dupe(u8, header.header.scene);
                 summary.seed = header.header.seed;
                 summary.frames = harness.replay.scanLastFrame(text) + 1;
-                const made_by = header.header.engine;
-                if (engine_release.validVersion(made_by) and !std.mem.eql(u8, made_by, self.engine_versions_host.ours)) summary.recorded_on = try allocator.dupe(u8, made_by);
+                summary.recorded_on = try allocator.dupe(u8, replay_engine.another(header.header.engine, self.engine_versions_host.ours));
             } else |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 summary.reason = try newer_file.reason(allocator, .replay, text, @errorName(err));

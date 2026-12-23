@@ -894,7 +894,7 @@ pub fn writeWords(out: *std.Io.Writer, report: Report, limit: usize) std.Io.Writ
         try out.writeByte('\n');
     }
     if (report.kept.len == 0) return;
-    try out.print("Kept as it was, until you turn it on (`zigame behaviour <dir> on <name>`):\n", .{});
+    try out.print("Kept as it was, until you turn it on (Settings, Project details, or `zigame behaviour <dir> on <name>`):\n", .{});
     for (report.kept) |change| {
         try out.print("  {s} (since {s})\n      on:  {s}\n      off: {s}\n", .{ change.name, change.since, change.now, change.before });
     }

@@ -228,14 +228,14 @@ test "upgrade compare: what the project was kept from is said in words, with bot
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const new: upgrade.Record = .{ .engine = "1.1.0" };
-    const kept = [_]upgrade.Kept{.{ .name = "slow_doors", .since = "1.1.0", .now = "a door takes a second", .before = "a door opens at once" }};
+    const kept = [_]upgrade.Kept{.{ .name = "slow_doors", .title = "Slow doors", .since = "1.1.0", .now = "a door takes a second", .before = "a door opens at once" }};
     const report = try upgrade.compare(arena, io, "1.0.0", .{ .engine = "1.0.0" }, new, .{ .kept = &kept });
     // It is no difference: the game plays as it did.
     try expectEqual(0, report.differences.len);
     var words: std.Io.Writer.Allocating = .init(arena);
     try upgrade.writeWords(&words.writer, report, 10);
     try expect(std.mem.endsWith(u8, words.written(),
-        \\Kept as it was, until you turn it on (`zigame behaviour <dir> on <name>`):
+        \\Kept as it was, until you turn it on (Settings, Project details, or `zigame behaviour <dir> on <name>`):
         \\  slow_doors (since 1.1.0)
         \\      on:  a door takes a second
         \\      off: a door opens at once
@@ -336,6 +336,19 @@ test "upgrade record: a record and a report read back as they were written" {
     const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.1.0", .differences = &.{.{ .severity = .diverged, .kind = .replay, .name = "replays/a.replay", .what = "x", .frame = 4 }} };
     const report_back = upgrade.parseReport(arena, try upgrade.reportJson(arena, report)).?;
     try expectEqual(@as(?u64, 4), report_back.differences[0].frame);
+}
+
+test "upgrade record: a report from before what was kept had a title is read, so its try can still be taken" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const report = upgrade.parseReport(arena_state.allocator(),
+        \\{"from": "1.0.0", "to": "1.1.0", "kept": [
+        \\  {"name": "slow_doors", "since": "1.1.0", "now": "a door takes a second", "before": "a door opens at once"}
+        \\]}
+    ) orelse return error.TestUnexpectedResult;
+    try expectEqual(1, report.kept.len);
+    try expectEqualStrings("slow_doors", report.kept[0].name);
+    try expectEqualStrings("a door opens at once", report.kept[0].before);
 }
 
 test "upgrade chain: every release between the two, oldest first, then the new one" {

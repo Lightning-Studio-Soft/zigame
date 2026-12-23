@@ -29,8 +29,8 @@ test "behaviour command: its folder, what it does and to what, and it is this zi
 
 test "behaviour command: it prints each change with both ways, and turns the one named" {
     const made_up = [_]behaviour.Change{
-        .{ .name = "soft_landing", .since = "1.0.1", .now = "a fall ends softly", .before = "a fall ends hard" },
-        .{ .name = "slow_doors", .since = "1.1.0", .now = "a door takes a second", .before = "a door opens at once" },
+        .{ .name = "soft_landing", .title = "A soft landing", .since = "1.0.1", .now = "a fall ends softly", .before = "a fall ends hard" },
+        .{ .name = "slow_doors", .title = "Slow doors", .since = "1.1.0", .now = "a door takes a second", .before = "a door opens at once" },
     };
     behaviour.pretended = &made_up;
     defer behaviour.pretended = &.{};

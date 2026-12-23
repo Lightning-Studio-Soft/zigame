@@ -392,6 +392,12 @@ pub const HudOverlay = struct {
 
     /// One dvui frame: begin, state the layout size, paint, end.
     fn frame(self: *HudOverlay, width: u32, height: u32, items: []const hud.Item) !void {
+        // The editor may draw this in the middle of a frame of its own that is
+        // being captured (`editor/ui_dump.zig`): the end of any window's frame
+        // ends the capture, and what the game shows is not the editor's.
+        const captured = dvui.debug.capturing;
+        dvui.debug.capturing = false;
+        defer dvui.debug.capturing = captured;
         try self.win.begin(self.platform.nanoTime());
         self.syncProjectFonts();
         self.beginFrame(width, height);

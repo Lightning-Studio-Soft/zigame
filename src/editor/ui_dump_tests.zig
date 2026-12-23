@@ -287,6 +287,34 @@ test "the dump carries each widget's margin rect and the text dvui saw it draw" 
     }
 }
 
+test "the dump of a live frame is the editor's, not the HUD's of the game in its picture" {
+    const ops_mod = @import("../ops/ops.zig");
+    const tags = [_][]const u8{ @import("preview_pane.zig").toolbar_tag, @import("chat_pane.zig").composer_tag };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    const root = try std.fs.path.join(allocator, &.{ path_buffer[0..length], "game" });
+    defer allocator.free(root);
+    // Its HUD counts the coins, in a dvui window of its own.
+    var project = try ops_mod.Project.createWithOptions(allocator, root, "platformer", "Live", .{ .git = false });
+    project.deinit();
+    const session = try ops_mod.Session.open(allocator, @import("../util/blocking_io.zig").io(), root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    var run = try ui_dump.Run.openWith(allocator, session, .shell, .{ .scale = 1, .live_preview = true });
+    defer run.deinit();
+    var dump = try run.capture(allocator);
+    defer dump.deinit();
+    var found: [tags.len]usize = @splat(0);
+    for (dump.frame.widgets) |*widget| {
+        errdefer std.debug.print("{d} widgets, one says \"{s}\"\n", .{ dump.frame.widgets.len, widget.text });
+        try expect(std.mem.indexOf(u8, widget.text, "Coins:") == null);
+        for (tags, &found) |tag, *count| count.* += @intFromBool(std.mem.eql(u8, widget.tag, tag));
+    }
+    try expectEqual([tags.len]usize{ 1, 1 }, found);
+}
+
 /// What opening the editor may take of a stack. A program's first thread has 16 MB,
 /// and what called it lies on it as well.
 const most_stack = 4 * 1024 * 1024;

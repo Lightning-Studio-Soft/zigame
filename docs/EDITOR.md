@@ -224,6 +224,10 @@ recordings of earlier sessions, each with its video or a button that makes one. 
 the chat card's title runs the recording again without a window and says whether it still plays out the
 same.
 
+A recording from another zigame says on its card which one that was. Watch and the video play it on this
+zigame, where it may play out differently. `zigame run <project> --replay <file> --watch` plays it on the
+one that recorded it, in a window of its own ([who plays a recording](TESTING.md#who-plays-a-recording)).
+
 ## Several agents at once
 
 A **lane** is a copy of your project in its own git branch, with its own agent and its own live view.
@@ -393,6 +397,12 @@ keys walk the list.
 A change applies at once. Where several values are written together (Game window, Project details,
 Rendering, Physics, the volumes a game starts with, Snapping and Code signing), **Apply** writes them,
 and the page says when they count.
+
+**A game made with an older zigame** has one more group on Project details: "Kept from an older
+zigame". Where zigame does something else since then, the game goes on as it was, and each of these
+has a switch that says what it does on and what it did before. A press turns that one at once, as one
+edit that Undo takes back. While the game plays nothing is turned. A game of this zigame's own has no
+such group (docs/PROJECT_FORMAT.md → "Behaviour").
 
 ## Accessibility
 

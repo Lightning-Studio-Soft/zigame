@@ -6,6 +6,7 @@
 //! words the page shows (docs/EDITOR.md → "Settings").
 const std = @import("std");
 const ds = @import("dvui_ds");
+const behaviour = @import("../project/behaviour.zig");
 
 /// Whose settings a page holds: the two groups of the side list.
 pub const Group = enum {
@@ -179,6 +180,7 @@ pub const Setting = enum {
     version,
     author,
     icon,
+    kept_behaviour,
 
     effects,
     tone_mapping,
@@ -225,6 +227,13 @@ pub const Info = struct {
 
 const update_words = @import("update_notice.zig");
 
+/// Every change a game may keep the old way of, by both its names.
+const kept_words = blk: {
+    var words: []const u8 = "behaviour behavior compatibility upgrade version before";
+    for (behaviour.table) |change| words = words ++ " " ++ change.name ++ " " ++ change.title;
+    break :blk words;
+};
+
 const table: std.EnumArray(Setting, Info) = .init(.{
     .interface_size = .{ .page = .appearance, .name = "Interface size", .help = "Type and controls together, from 80 to 200\u{a0}%.", .also = "scale zoom dpi font text bigger smaller" },
     .high_contrast = .{ .page = .appearance, .name = "High contrast", .help = "Every label and focus ring at WCAG AA.", .also = "theme accessibility colors colours" },
@@ -265,6 +274,7 @@ const table: std.EnumArray(Setting, Info) = .init(.{
     .version = .{ .page = .metadata, .name = "Version", .also = "release number" },
     .author = .{ .page = .metadata, .name = "Author", .also = "studio company publisher" },
     .icon = .{ .page = .metadata, .name = "Icon", .help = "A square PNG in the project.", .also = "picture image" },
+    .kept_behaviour = .{ .page = .metadata, .name = "Kept from an older zigame", .help = "What stays as it was before the game was upgraded, until you turn it on.", .also = kept_words },
 
     .effects = .{ .page = .rendering, .name = "Enable effects", .also = "post processing" },
     .tone_mapping = .{ .page = .rendering, .name = "Tone mapping", .also = "aces reinhard hdr" },
@@ -308,21 +318,36 @@ pub const Found = struct {
     }
 };
 
+/// What is open: it decides which settings there are.
+pub const Open = enum {
+    nothing,
+    project,
+    /// A project that keeps something of an older zigame's
+    /// (`kept_settings_group.zig`).
+    older_project,
+
+    fn has(self: Open, setting: Setting) bool {
+        return switch (self) {
+            .nothing => !setting.info().page.needsProject(),
+            .project => setting != .kept_behaviour,
+            .older_project => true,
+        };
+    }
+};
+
 /// **The settings `text` finds**: every word of it is somewhere in the
 /// setting's name, help, page or other words, whatever the case. A name that
 /// starts with the text comes first, then a name that holds it, then the rest,
-/// each in the table's order. `has_project` false leaves out the pages a
-/// project has to be open for.
-pub fn find(text: []const u8, has_project: bool) Found {
+/// each in the table's order. One that is not there with what is `open` is
+/// left out.
+pub fn find(text: []const u8, open: Open) Found {
     var found: Found = .{};
     const wanted = std.mem.trim(u8, text, " \t");
     if (wanted.len == 0) return found;
     for ([_]Rank{ .name_starts, .name_holds, .elsewhere }) |rank| {
         for (std.enums.values(Setting)) |setting| {
             if (found.count == max_found) return found;
-            const info = setting.info();
-            if (!has_project and info.page.needsProject()) continue;
-            if (rankOf(info, wanted) != rank) continue;
+            if (!open.has(setting) or rankOf(setting.info(), wanted) != rank) continue;
             found.settings[found.count] = setting;
             found.count += 1;
         }
@@ -371,7 +396,7 @@ test "a search finds a setting by its name, its help and the words people use fo
         // Words of two different places: the page's name and the setting's.
         .{ .text = "rendering bloom", .first = .bloom },
     }) |case| {
-        const found = find(case.text, true);
+        const found = find(case.text, .project);
         errdefer std.debug.print("\"{s}\" found {d} settings\n", .{ case.text, found.count });
         try std.testing.expect(found.count > 0);
         try std.testing.expectEqual(case.first, found.settings[0]);
@@ -379,10 +404,21 @@ test "a search finds a setting by its name, its help and the words people use fo
 }
 
 test "a search finds nothing for no words and for words no setting has, and before a project only the person's own settings" {
-    try std.testing.expectEqual(@as(usize, 0), find("", true).count);
-    try std.testing.expectEqual(@as(usize, 0), find("   ", true).count);
-    try std.testing.expectEqual(@as(usize, 0), find("quaternion soup", true).count);
-    try std.testing.expect(find("gravity", true).count > 0);
-    try std.testing.expectEqual(@as(usize, 0), find("gravity", false).count);
-    try std.testing.expect(find("contrast", false).count > 0);
+    try std.testing.expectEqual(@as(usize, 0), find("", .project).count);
+    try std.testing.expectEqual(@as(usize, 0), find("   ", .project).count);
+    try std.testing.expectEqual(@as(usize, 0), find("quaternion soup", .project).count);
+    try std.testing.expect(find("gravity", .project).count > 0);
+    try std.testing.expectEqual(@as(usize, 0), find("gravity", .nothing).count);
+    try std.testing.expect(find("contrast", .nothing).count > 0);
+}
+
+test "a search finds what a game keeps from an older zigame, by each change's name, in a project that has it" {
+    for (behaviour.table) |change| {
+        for ([_][]const u8{ change.name, change.title }) |text| {
+            errdefer std.debug.print("\"{s}\" is not found\n", .{text});
+            try std.testing.expectEqual(Setting.kept_behaviour, find(text, .older_project).settings[0]);
+            for (find(text, .project).slice()) |setting| try std.testing.expect(setting != .kept_behaviour);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), find("behaviour", .nothing).count);
 }

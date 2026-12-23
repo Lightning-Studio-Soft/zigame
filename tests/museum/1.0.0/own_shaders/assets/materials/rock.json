@@ -1,0 +1,8 @@
+{
+  "shader": "assets/shaders/coast.wgsl",
+  "base_color": [0.42, 0.38, 0.35, 1],
+  "base_color_texture": "assets/textures/rock.png",
+  "normal_texture": "assets/textures/rock_normal.png",
+  "uv_scale": [3, 3],
+  "roughness": 0.35
+}

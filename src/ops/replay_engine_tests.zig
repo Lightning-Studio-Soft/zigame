@@ -485,6 +485,43 @@ test "the list says which zigame made a recording, when that is another one" {
     try expectEqualStrings("", list[1].recorded_on);
 }
 
+test "the zigame that recorded a file is named where this one draws it, with how to see it there" {
+    var bench = try Bench.init(false);
+    defer bench.deinit();
+    const session = bench.game.session;
+    const arena = bench.game.arena.allocator();
+    const store = bench.older.store;
+    // What the players had changed is in the first line too, before its end.
+    const settings = try arena.alloc(u8, 40 * 1024);
+    @memset(settings, 'a');
+    const long = try std.fmt.allocPrint(arena, "{{\"zigame_replay\":2,\"player_settings\":\"{s}\",\"engine\":\"1.0.0\"}}\n{{\"frame\":2}}\n", .{settings});
+    for ([_]struct { file: []const u8, text: ?[]const u8, recorder: []const u8 = "" }{
+        .{ .file = "replays/old.replay", .text = "{\"zigame_replay\":1,\"engine\":\"1.0.0\"}\n{\"frame\":2}\n", .recorder = "1.0.0" },
+        .{ .file = "replays/long.replay", .text = long, .recorder = "1.0.0" },
+        .{ .file = "replays/mine.replay", .text = "{\"zigame_replay\":1,\"engine\":\"1.1.0\"}\n" },
+        .{ .file = "replays/nobody.replay", .text = "{\"zigame_replay\":1}\n" },
+        .{ .file = "replays/odd.replay", .text = "{\"zigame_replay\":1,\"engine\":\"one point \\u001b[2J\"}\n" },
+        .{ .file = "replays/gone.replay", .text = null },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.file});
+        if (case.text) |text| try bench.game.write(case.file, text);
+        try expectEqualStrings(case.recorder, try replay_engine.recorderOf(session, arena, try session.project.resolve(arena, case.file)));
+        const note = try replay_engine.drawnHere(session, arena, ".", case.file, false);
+        try expectEqualStrings(if (case.recorder.len == 0) "" else "recorded on zigame 1.0.0 and drawn on 1.1.0, where it can come out differently: zigame 1.0.0 is not on this computer: `zigame engine fetch 1.0.0` gets it (1 MB)", note);
+    }
+    // A path out of the project is the capture's to refuse.
+    try expectEqualStrings("", try replay_engine.drawnHere(session, arena, ".", "../elsewhere.replay", false));
+
+    _ = try store.fetch("1.0.0");
+    const differently = "recorded on zigame 1.0.0 and drawn on 1.1.0, where it can come out differently";
+    const old = "replays/old.replay";
+    try expectEqualStrings(differently ++ ": `zigame run \"my game\" --replay replays/old.replay --watch` plays it on 1.0.0", try replay_engine.drawnHere(session, arena, "my game", old, false));
+    // Asked for with --this-engine, as the editor's videos are: no more to say.
+    try expectEqualStrings(differently, try replay_engine.drawnHere(session, arena, "my game", old, true));
+    session.engine_versions_host.released = false;
+    try expectEqualStrings(differently ++ ": a development build plays every recording itself", try replay_engine.drawnHere(session, arena, "my game", old, false));
+}
+
 test "who made a recording is read from any header, and from nothing else" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();

@@ -13,6 +13,8 @@
 //! - `tool` / `arg`: the MCP tool table and each tool's arguments;
 //! - `command` / `flag`: `zigame --help`'s usage lines;
 //! - `lua`: what a script's environment holds (`scripting/lua_names.zig`);
+//! - `shader`: what a custom material's shader can call and read
+//!   (`shader_names.zig`);
 //! - `project`: the keys of `project.json`;
 //! - `format` / `abi`: the numbers written into files and checked at load;
 //! - `old`: a name one of these had before and is still taken by.
@@ -31,6 +33,7 @@ const old_keys = @import("../project/old_keys.zig");
 const old_lua_names = @import("../scripting/old_lua_names.zig");
 const schema = @import("../schema/schema.zig");
 const sdk = @import("../native/sdk.zig");
+const shader_names = @import("shader_names.zig");
 
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
@@ -66,6 +69,7 @@ fn writeDeclared(arena: Allocator, writer: *Writer) (Error || Writer.Error)!void
     components.registerBuiltins(&registry) catch return error.OutOfMemory;
     try writeTables(arena, writer, .{ .metas = registry.allMetas(), .tools = &api.tools, .lines = &args.usage_lines, .keys = manifest.renamed, .lua = &old_lua_names.names });
     try writeStruct(writer, manifest.Manifest, "");
+    try shader_names.write(arena, writer);
     for (formats.table) |format| try writer.print("format {t}\tversion={d}\n", .{ format.which, formats.number(format.which) });
     try writer.print("abi native\tversion={d}\n", .{sdk.abi_version});
 }
@@ -402,5 +406,6 @@ test {
     _ = @import("compare.zig");
     _ = @import("surface_tests.zig");
     _ = @import("renamed_tests.zig");
+    _ = @import("shader_names.zig");
     _ = @import("whole.zig");
 }
