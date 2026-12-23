@@ -567,6 +567,24 @@ test "remove_asset refuses a used file and takes the sidecar with it when forced
     try std.testing.expectError(error.NotFound, fixture.ops().removeAsset(.{ .path = "assets/textures/nothing.png" }));
 }
 
+test "remove_asset refuses a file that only a screen, a moveset or a name put together in a script uses" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const project = &fixture.session.project;
+    const users = [_]struct { file: []const u8, text: []const u8, asset: []const u8 }{
+        .{ .file = "ui/title.json", .text = "{\"entities\":[{\"components\":{\"Image\":{\"texture\":\"assets/ui/logo.png\"}}}]}", .asset = "assets/ui/logo.png" },
+        .{ .file = "assets/hero.moves.json", .text = "{\"moves\":[{\"sound\":\"assets/hit.wav\"}]}", .asset = "assets/hit.wav" },
+        .{ .file = "scripts/level.lua", .text = "load(\"assets/levels/\" .. number .. \".png\")\n", .asset = "assets/levels/1.png" },
+    };
+    for (users) |user| {
+        errdefer std.debug.print("of {s}\n", .{user.file});
+        try project.writeFile(user.file, user.text);
+        try project.writeFile(user.asset, "a");
+        try std.testing.expectError(error.InvalidField, fixture.ops().removeAsset(.{ .path = user.asset }));
+        try expect(project.exists(user.asset));
+    }
+}
+
 test "list_assets names a material file as a material, and an unknown file as other" {
     var fixture = try Fixture.init("sandbox3d");
     defer fixture.deinit();

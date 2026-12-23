@@ -1183,15 +1183,19 @@ its copy, so a web export has it like any other file.
 ## Where-used
 
 `zigame asset <dir> ls` reports, per file, its kind, its size, whether it has a
-sidecar, and **how many files reference it**. The scan is generic: it parses
-every `scenes/**.json` and `assets/materials/**.json`, plus `project.json`, and
-compares every string value, so it finds `MeshRenderer.mesh`,
+sidecar, and **how often the project names it**. The scan is generic: it parses the
+JSON of the scenes, prefabs, screens, snapshots and packages, of the game's own
+tables in `data/` and of `assets/` itself (materials, state graphs, movesets), plus
+`project.json`, and compares every string value, so it finds `MeshRenderer.mesh`,
 `MeshRenderer.material`, the four `Material` texture slots, `Sprite.texture`,
-`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip` and any component added
-after it was written — with no list of field names to keep in step. Lua scripts
-are scanned as text: a script that mentions the path in a string counts as a
-user, which is what keeps `zigame asset rm` from deleting a sound the game
-plays. **A model's own files count too**: every `.gltf` and `.glb`
+`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font and any
+component added after it was written — with no list of field names to keep in step.
+Lua and the native code in `src/` are scanned as text: a script that mentions the
+path in a string counts as a user, which is what keeps `zigame asset rm` from
+deleting a sound the game plays. **A name put together counts for every file it can
+be** (`assets/built_names.zig`): `"assets/hop" .. n .. ".wav"` is a user of
+`assets/hop1.wav` and `assets/hop2.wav`, and `"assets/" .. file` one of every asset.
+**A model's own files count too**: every `.gltf` and `.glb`
 under `assets/` is read for the buffers and images it names (a GLB's JSON chunk
 alone, never its binary), each through `gltf.externalPath`, and each counts one
 user per model naming it — a Kenney kit's `Textures/colormap.png` is named by every
