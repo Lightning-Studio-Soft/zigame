@@ -537,7 +537,7 @@ fn shadow_atlas_lit(entry: i32, spot: bool, world_pos: vec3<f32>, normal: vec3<f
             before = lit;
         }
     }
-    return mix(before, now, blend);
+    return select(mix(before, now, blend), now, blend >= 1.0);
 }
 
 // ─── PBR BRDF Functions ─────────────────────────────────────────────────────
