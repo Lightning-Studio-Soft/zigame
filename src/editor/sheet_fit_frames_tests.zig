@@ -22,6 +22,9 @@ const upgrade_card = @import("upgrade_card.zig");
 const merge_sheet = @import("merge_sheet.zig");
 const lane_views_demo = @import("lane_views_demo.zig");
 const ui_lint = @import("ui_lint.zig");
+const console = @import("console.zig");
+const keyboard_focus = @import("keyboard_focus.zig");
+const log_buffer = @import("../ops/log_buffer.zig");
 const layout = @import("layout.zig");
 const Shell = @import("shell.zig").Shell;
 const Session = @import("../ops/ops.zig").Session;
@@ -1035,4 +1038,372 @@ test "sheet_fit_played: a sound played again leaves the sound designer's list wh
     try std.testing.expect(!sound.refused and std.mem.startsWith(u8, sound.statusText(), "Playing"));
     const after = (drawn(editor, sound_sheet.list_tag) orelse return error.NoList).y;
     try std.testing.expectApproxEqAbs(before, after, 1);
+}
+
+// ─── The log drawer, as tall as what stands over its list ───────────────────
+
+/// What stands over the log's list, in a box as tall as all of it.
+const over_tag = "preview.log-over";
+
+/// The pointer put at a point.
+const Move = struct {
+    at: dvui.Point.Physical,
+
+    pub fn send(self: Move, harness: *Harness) !void {
+        try harness.moveTo(self.at.x, self.at.y);
+    }
+};
+
+/// The wheel turned up at a point.
+const WheelUp = struct {
+    at: dvui.Point.Physical,
+
+    pub fn send(self: WheelUp, harness: *Harness) !void {
+        try harness.moveTo(self.at.x, self.at.y);
+        try harness.wheel(100);
+    }
+};
+
+const Over = struct {
+    table: bool = false,
+    watches: usize = 0,
+    errors: usize = 0,
+
+    fn name(self: Over, buffer: []u8) []const u8 {
+        return std.fmt.bufPrint(buffer, "{s}-{d}-watches-{d}-errors", .{ if (self.table) "table" else "no-table", self.watches, self.errors }) catch "?";
+    }
+};
+
+const everything: Over = .{ .table = true, .watches = console.max_watches, .errors = 12 };
+
+/// The log drawer open on a full log, with `over` over its list.
+fn openLog(editor: *Editor, over: Over) !void {
+    const preview = &editor.scene.preview;
+    log_buffer.clear();
+    for (0..log_buffer.capacity - over.errors) |_| log_buffer.push(.info, "a line of the log");
+    for (0..over.errors) |_| log_buffer.push(.err, "a line of the log");
+    while (preview.console.watch_count > 0) preview.console.removeWatch(0);
+    for (0..over.watches) |_| preview.console.addWatch("Player.Transform.position.x");
+    preview.show_logs = true;
+    preview.show_perf_table = over.table;
+    preview.log_view = if (over.errors > 0) .run_errors else .all;
+    // Out of the drawer.
+    if (preview.content_rect) |picture| try editor.frameWith(Move{ .at = .{ .x = picture.x + picture.w / 2, .y = picture.y + 4 } });
+    try editor.frames(8);
+}
+
+/// How tall the drawer is, from under the strip to the foot of its line.
+fn logHeight(editor: *Editor) !f32 {
+    const strip = drawn(editor, preview_pane.logs_toggle_tag) orelse return error.NoStrip;
+    const line = drawn(editor, console.row_tag) orelse return error.NoLine;
+    return (line.y + line.h - strip.y - strip.h) / editor.harness.naturalScale();
+}
+
+fn physical(rect: ui_lint.Rect) Rect {
+    return .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+}
+
+/// Where the widget is whose words are `text`, or start with it.
+fn saying(editor: *Editor, text: []const u8, whole: bool) !?Rect {
+    var result = try editor.harness.lintUi(&editor.scene, allocator);
+    defer result.dump.deinit();
+    defer result.findings.deinit();
+    for (result.dump.frame.widgets) |widget| {
+        if (!widget.visible) continue;
+        const same = if (whole) std.mem.eql(u8, widget.text, text) else std.mem.startsWith(u8, widget.text, text);
+        if (same) return physical(widget.physical);
+    }
+    return null;
+}
+
+/// What stands over the list needs this many physical pixels and is given
+/// these, and where they are.
+const RoomOver = struct { needed: f32, given: f32, view: Rect };
+
+fn roomOver(editor: *Editor) !RoomOver {
+    var result = try editor.harness.lintUi(&editor.scene, allocator);
+    defer result.dump.deinit();
+    defer result.findings.deinit();
+    const widgets = result.dump.frame.widgets;
+    for (widgets) |widget| {
+        if (!std.mem.eql(u8, widget.tag, over_tag)) continue;
+        const view = physical(widgets[widget.parent orelse return error.NoParent].physical);
+        return .{ .needed = widget.physical.h, .given = view.h, .view = view };
+    }
+    return error.NothingOver;
+}
+
+test "log_room_clicks: the watches go one by one under a pointer held still" {
+    var stopped: usize = 0;
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try Editor.create("platformer_game", 1280, 800, scale);
+        defer editor.destroy();
+        const preview = &editor.scene.preview;
+        try editor.frames(4);
+        const all = console.max_watches;
+        try openLog(editor, .{ .watches = all });
+        const cross = (drawn(editor, console.unwatch_tag) orelse return error.NoCross).center();
+        const clicks = for (0..all) |index| {
+            try editor.frameWith(Click{ .at = cross });
+            try editor.frames(4);
+            if (!preview.show_logs or preview.console.watch_count != all - index - 1) break index;
+        } else all;
+        std.debug.print("log_room measured: at {d}: {d} of {d} clicks at one place took a watch away, the drawer is {s}\n", .{ scale, clicks, all, if (preview.show_logs) "open" else "closed" });
+        if (clicks < all) {
+            stopped += 1;
+            continue;
+        }
+        // With the pointer out of it the drawer is as low as without a watch.
+        const picture = preview.content_rect orelse return error.NoPicture;
+        try editor.frameWith(Move{ .at = .{ .x = picture.x + picture.w / 2, .y = picture.y + 4 } });
+        try editor.frames(4);
+        try std.testing.expectApproxEqAbs(preview_pane.drawer_height, try logHeight(editor), 3);
+    }
+    try std.testing.expectEqual(@as(usize, 0), stopped);
+}
+
+test "log_room_hide: a second press where the table's hide was stays in the log drawer" {
+    var outside: usize = 0;
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try Editor.create("platformer_game", 1280, 800, scale);
+        defer editor.destroy();
+        try editor.frames(4);
+        try openLog(editor, .{ .table = true });
+        const hide = (try saying(editor, "hide", true) orelse return error.NoHide).center();
+        try editor.frameWith(Click{ .at = hide });
+        try editor.frames(4);
+        try std.testing.expect(!editor.scene.preview.show_perf_table);
+        const strip = drawn(editor, preview_pane.logs_toggle_tag) orelse return error.NoStrip;
+        const above = (strip.y + strip.h - hide.y) / scale;
+        std.debug.print("log_room measured: at {d}: after hide the pointer is {d:.0} px above the drawer's top\n", .{ scale, above });
+        if (above > 0) outside += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), outside);
+}
+
+test "log_room_bar: what fits over the log gets no scroll bar" {
+    var short: usize = 0;
+    for ([_]f32{ 1, 1.25, 1.5, 1.75, 2 }) |scale| {
+        const editor = try Editor.create("platformer_game", 1280, 800, scale);
+        defer editor.destroy();
+        try editor.frames(4);
+        for ([_]Over{ .{ .table = true }, .{ .watches = 5 }, .{ .table = true, .watches = 2 } }) |over| {
+            try openLog(editor, over);
+            const room = try roomOver(editor);
+            var words: [64]u8 = undefined;
+            std.debug.print("log_room measured: at {d}, {s}: {d:.0} px for the {d:.0} that are needed, the drawer is {d:.1} px tall\n", .{ scale, over.name(&words), room.given, room.needed, try logHeight(editor) });
+            if (room.needed - room.given >= 0.5) short += 1;
+            if (scale != 1.75 or over.watches != 2) continue;
+            try editor.frameWith(Move{ .at = room.view.center() });
+            try editor.framesToPicture(settled);
+            try editor.save("log-room/pointer-over-the-table@{d}.png", .{scale});
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), short);
+}
+
+/// 1 when a part of a sheet's button, or the room for a row of its list, is lost.
+fn squeezed(editor: *Editor, one: Fitted, what: []const u8) !usize {
+    const scale = editor.harness.naturalScale();
+    const panel = drawn(editor, one.tag) orelse return error.NoSheet;
+    const foot = drawn(editor, one.button orelse return 0) orelse return error.NoButton;
+    const list = panel.h / scale - (asked(editor, one.tag) orelse return error.NoSheet) + layout.list_viewport;
+    const button = foot.h / scale;
+    if (button + 1 >= layout.control_height and foot.y + foot.h <= panel.y + panel.h and list >= layout.control_height) return 0;
+    std.debug.print("log_room measured: {s}, {s}: {d:.0} px of its button and {d:.0} px of its list are in sight\n", .{ what, one.name(), button, list });
+    return 1;
+}
+
+test "log_room_sheets: a sheet keeps its button and a row of its list over a log drawer with much in it" {
+    var failed: usize = 0;
+    const windows = [_]struct { width: f32, height: f32, scale: f32 }{
+        .{ .width = 1097, .height = 617, .scale = 1.75 },
+        .{ .width = 1280, .height = 720, .scale = 1 },
+    };
+    for (windows) |window| {
+        const editor = try Editor.create("platformer_game", window.width, window.height, window.scale);
+        defer editor.destroy();
+        const preview = &editor.scene.preview;
+        try editor.frames(4);
+        for ([_]Over{ .{}, .{ .table = true }, .{ .table = true, .watches = console.max_watches } }) |over| {
+            try openLog(editor, over);
+            var words: [64]u8 = undefined;
+            const what = over.name(&words);
+            std.debug.print("log_room measured: {d}x{d} at {d}, {s}: the drawer is {d:.0} px tall, a sheet has {d:.0}\n", .{ window.width, window.height, window.scale, what, try logHeight(editor), try roomIn(editor) });
+            for (sheets) |one| {
+                fixture.openSheet(preview, one.sheet);
+                if (one.sheet == .prefabs) try fill(editor, .prefabs, 3, 5);
+                try editor.frames(settled);
+                failed += try squeezed(editor, one, what);
+                const seen = one.sheet == .scenes or one.sheet == .sound;
+                if (!seen or window.scale != 1.75 or over.table != (over.watches > 0)) continue;
+                try editor.framesToPicture(4);
+                try editor.save("log-room/{s}-over-{s}.png", .{ one.name(), what });
+            }
+            for ([_]Sheet{ .settings, .publish }) |sheet| {
+                try openAndSettle(editor, sheet);
+                std.debug.print("log_room measured: {s} with {s}: a sheet has {d:.0} px\n", .{ @tagName(sheet), what, try roomIn(editor) });
+                if (window.scale != 1.75 or over.table != (over.watches > 0)) continue;
+                try editor.framesToPicture(4);
+                try editor.save("log-room/{s}-over-{s}.png", .{ @tagName(sheet), what });
+            }
+            try closeAndSettle(editor);
+            std.debug.print("log_room measured: {s}, no sheet: the drawer is {d:.0} px tall\n", .{ what, try logHeight(editor) });
+        }
+        if (window.scale != 1.75) continue;
+        editor.scene.openDrawer();
+        try openLog(editor, everything);
+        try editor.framesToPicture(settled);
+        try editor.save("log-room/inspect-beside-everything.png", .{});
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "log_room_small: every word and button of the log drawer is whole in the smallest window" {
+    var failed: usize = 0;
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try Editor.create("platformer_game", Shell.min_window_width, Shell.min_window_height, scale);
+        defer editor.destroy();
+        try editor.frames(4);
+        for ([_]Over{ .{}, .{ .table = true }, .{ .watches = 2 }, .{ .errors = 12 }, everything }) |over| {
+            editor.session.log_mark_cause = .reload;
+            try openLog(editor, over);
+            var words: [64]u8 = undefined;
+            const what = over.name(&words);
+            std.debug.print("log_room measured: smallest at {d}, {s}: the drawer is {d:.0} px tall, a sheet has {d:.0}\n", .{ scale, what, try logHeight(editor), try roomIn(editor) });
+            var result = try editor.harness.lintUi(&editor.scene, allocator);
+            defer result.dump.deinit();
+            defer result.findings.deinit();
+            for (result.findings.items) |finding| {
+                if (!inTheDrawer(finding.src_file)) continue;
+                std.debug.print("log_room measured: smallest at {d}, {s}: {s}:{d} {s}: {s}\n", .{ scale, what, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
+                failed += 1;
+            }
+            for (result.dump.frame.widgets) |widget| {
+                const wanted = widget.min_size orelse continue;
+                if (!inTheDrawer(widget.src_file) or widget.text.len == 0 or widget.border.w + 1 >= wanted.w) continue;
+                std.debug.print("log_room measured: smallest at {d}, {s}: \"{s}\" has {d:.0} of its {d:.0} px\n", .{ scale, what, widget.text, widget.border.w, wanted.w });
+            }
+            try editor.framesToPicture(4);
+            try editor.save("log-room/smallest-{s}@{d}.png", .{ what, scale });
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+fn inTheDrawer(file: []const u8) bool {
+    return std.mem.eql(u8, file, "preview_status.zig") or std.mem.eql(u8, file, "console.zig");
+}
+
+test "log_room_frames: the table asked for with a press on the frame time, while the game plays" {
+    const editor = try Editor.create("platformer_game", 1280, 800, 1);
+    defer editor.destroy();
+    const preview = &editor.scene.preview;
+    log_buffer.clear();
+    for (0..log_buffer.capacity) |_| log_buffer.push(.info, "a line of the log");
+    try editor.session.ops().setPlayState(.playing);
+    try editor.frames(40);
+    for ([_]bool{ false, true }) |open| {
+        preview.show_logs = open;
+        preview.show_perf_table = false;
+        try editor.frames(8);
+        const line = (try saying(editor, "sim ", false) orelse return error.NoFrameTime).center();
+        try editor.frameWith(Click{ .at = line });
+        for (0..4) |frame| {
+            const strip = drawn(editor, preview_pane.logs_toggle_tag) orelse return error.NoStrip;
+            std.debug.print("log_room measured: {s}, frame {d} after the press: the drawer is {d:.0} px tall, the strip at {d:.0}\n", .{ if (open) "in an open drawer" else "in a closed one", frame, try logHeight(editor), strip.y });
+            try editor.frames(1);
+        }
+        try std.testing.expect(preview.show_logs and preview.show_perf_table);
+    }
+    const room = try roomOver(editor);
+    try std.testing.expectApproxEqAbs(room.needed, room.given, 1);
+    try editor.framesToPicture(8);
+    try editor.save("log-room/table-while-playing.png", .{});
+}
+
+test "log_room_wheel: the wheel moves the table or the log, whichever it is over, and the last cross works at the end of the strip" {
+    const editor = try Editor.create("platformer_game", 1280, 720, 1);
+    defer editor.destroy();
+    const preview = &editor.scene.preview;
+    try editor.frames(4);
+    try openLog(editor, .{ .table = true, .watches = console.max_watches });
+    const room = try roomOver(editor);
+    try std.testing.expect(room.needed > room.given + 40);
+    const row = drawn(editor, console.row_tag) orelse return error.NoLine;
+    const over_the_log: dvui.Point.Physical = .{ .x = row.x + row.w / 2, .y = row.y - 30 };
+    const table = (drawn(editor, over_tag) orelse return error.NothingOver).y;
+    const list = (drawn(editor, preview_pane.log_list_tag) orelse return error.NoLog).y;
+    for (0..30) |_| try editor.frameWith(Wheel{ .at = room.view.center() });
+    try editor.frames(settled);
+    const table_down = (drawn(editor, over_tag) orelse return error.NothingOver).y;
+    const list_then = (drawn(editor, preview_pane.log_list_tag) orelse return error.NoLog).y;
+    std.debug.print("log_room measured: the wheel over the table moved it by {d:.0} of {d:.0} px and the log by {d:.0}\n", .{ table - table_down, room.needed - room.given, list - list_then });
+    try std.testing.expectApproxEqAbs(room.needed - room.given, table - table_down, 2);
+    try std.testing.expectApproxEqAbs(list, list_then, 1);
+    for (0..3) |_| try editor.frameWith(WheelUp{ .at = over_the_log });
+    try editor.frames(settled);
+    const list_up = (drawn(editor, preview_pane.log_list_tag) orelse return error.NoLog).y;
+    std.debug.print("log_room measured: the wheel over the log moved it by {d:.0} px and the table by {d:.0}\n", .{ list_up - list_then, (drawn(editor, over_tag) orelse return error.NothingOver).y - table_down });
+    try std.testing.expect(list_up > list_then + 20 and !preview.log_follow.following);
+    try std.testing.expectApproxEqAbs(table_down, (drawn(editor, over_tag) orelse return error.NothingOver).y, 1);
+    try editor.framesToPicture(4);
+    try editor.save("log-room/scrolled-both.png", .{});
+
+    // The last watch, at the end of the strip.
+    const strip = drawn(editor, over_tag) orelse return error.NothingOver;
+    try editor.frameWith(Click{ .at = .{ .x = strip.x + strip.w - 26, .y = strip.y + strip.h - 15 } });
+    for (0..4) |frame| {
+        const box = drawn(editor, over_tag) orelse return error.NothingOver;
+        std.debug.print("log_room measured: frame {d} after the last cross: {d:.0} px under the strip\n", .{ frame, room.view.y + room.view.h - box.y - box.h });
+        try editor.frames(1);
+    }
+    try editor.frames(40);
+    try std.testing.expectEqual(console.max_watches - 1, preview.console.watch_count);
+    const box = drawn(editor, over_tag) orelse return error.NothingOver;
+    try std.testing.expectApproxEqAbs(room.view.y + room.view.h, box.y + box.h, 2);
+}
+
+test "log_room_tab: Tab from the console's line reaches every button of the drawer, each in sight" {
+    const editor = try Editor.create("platformer_game", 1280, 720, 1);
+    defer editor.destroy();
+    try editor.frames(4);
+    try openLog(editor, everything);
+    try editor.click(console.input_tag);
+    var hidden: usize = 0;
+    var in_the_drawer: usize = 0;
+    for (0..13) |press| {
+        try editor.press(.tab, .none);
+        try editor.frames(12);
+        const window = editor.harness.window();
+        const panel = window.subwindows.focused() orelse return error.NoPanel;
+        const focused = panel.focused_widget_id orelse continue;
+        const stop = keyboard_focus.ringStop(window.tab_index.items, panel.id, focused) orelse continue;
+        const rect = stop.rect orelse continue;
+        const clip = stop.clip orelse continue;
+        const strip = drawn(editor, preview_pane.logs_toggle_tag) orelse return error.NoStrip;
+        const whole = rect.y >= clip.y - 1 and rect.y + rect.h <= clip.y + clip.h + 1;
+        std.debug.print("log_room measured: Tab {d}: {d:.0},{d:.0}, {d:.0}x{d:.0}, {d:.0} under the strip{s}\n", .{ press + 1, rect.x, rect.y, rect.w, rect.h, rect.y - strip.y - strip.h, if (whole) "" else ", not in sight" });
+        if (rect.y < strip.y + strip.h or rect.x < strip.x - 600) continue;
+        in_the_drawer += 1;
+        if (!whole) hidden += 1;
+    }
+    std.debug.print("log_room measured: {d} stops in the drawer, {d} of them not in sight\n", .{ in_the_drawer, hidden });
+    try std.testing.expectEqual(@as(usize, 0), hidden);
+    try editor.framesToPicture(4);
+    try editor.save("log-room/after-tab.png", .{});
+}
+
+test "log_room_all: every sheet opens in the smallest window over a log drawer with everything in it" {
+    const editor = try Editor.create("platformer_game", Shell.min_window_width, Shell.min_window_height, 1);
+    defer editor.destroy();
+    try editor.frames(4);
+    for ([_]bool{ false, true }) |inspect| {
+        if (inspect) editor.scene.openDrawer();
+        try openLog(editor, everything);
+        for (std.enums.values(Sheet)) |sheet| {
+            try openAndSettle(editor, sheet);
+            try closeAndSettle(editor);
+        }
+    }
 }

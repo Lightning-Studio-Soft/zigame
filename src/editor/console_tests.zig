@@ -403,6 +403,11 @@ const Holding = struct {
     errors: bool = false,
 
     fn put(self: Holding, pane: *Pane) !void {
+        // Out of the drawer, which keeps its height while the pointer is in it.
+        try pane.harness.open();
+        try pane.harness.moveTo(4, 4);
+        pane.draw();
+        try pane.harness.close();
         const preview = &pane.scene.preview;
         log_buffer.clear();
         for (0..self.lines) |_| log_buffer.push(if (self.errors) .err else .info, "a line of the log");

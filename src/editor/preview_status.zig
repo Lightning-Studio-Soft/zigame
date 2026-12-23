@@ -32,6 +32,7 @@ const log_list_tag = preview_pane.log_list_tag;
 const log_latest_tag = preview_pane.log_latest_tag;
 /// What stands over the log in its drawer.
 const log_over_tag = "preview.log-over";
+const log_drawer_tag = "preview.log-drawer";
 /// "merging <lane>…" with its spinner, while a merge runs off the frame.
 pub const merging_tag = "preview.merging";
 
@@ -513,13 +514,14 @@ pub fn drawPerfTable(self: *PreviewPane) void {
     }
     // The counts a frame budget is really made of, under the split.
     var counts_buffer: [96]u8 = undefined;
-    const counts = std.fmt.bufPrint(&counts_buffer, "{s:<12}{d}   ·   {s} {d:.1}", .{
+    const counts = std.fmt.bufPrint(&counts_buffer, "{s:<12}{d}   ·   {d:.1} {s}", .{
         "entities",
         timings.entities,
-        "allocations/frame",
         timings.allocationsPerFrame(),
+        "allocations/frame",
     }) catch "";
-    dvui.labelNoFmt(@src(), counts, .{}, .{
+    // The numbers come first: a narrow pane cuts the last word.
+    theme_dvui.oneLine(@src(), counts, .{}, .{
         .font = ds.fontMono(theme.font_size_sm),
         .color_text = .{ .color = theme.text_muted },
         .expand = .horizontal,
@@ -532,6 +534,9 @@ pub fn drawPerfTable(self: *PreviewPane) void {
 const least_list: f32 = 75;
 /// How much of the pane the log drawer may take at most.
 const drawer_share: f32 = 0.6;
+/// The least of the picture beside the Inspect panel: a row of its tree, its
+/// fields and its two buttons take 291 px of it (`drawer_layout.treeListHeight`).
+const least_picture: f32 = 300;
 
 /// **How tall the log drawer is**: `drawer_height`, and more only for what
 /// stands over the list (the frame-time table, the watches), so that a table
@@ -541,12 +546,39 @@ const LogRoom = struct {
     /// What stands over the list may take this much; the rest of it scrolls.
     over: f32,
 
-    fn of() LogRoom {
+    fn of(self: *const PreviewPane) LogRoom {
         const asked = preview_pane.heightAsked(log_over_tag) orelse 0;
         const line = preview_pane.heightAsked(console_mod.row_tag) orelse layout.control_height;
-        const pane = dvui.parentGet().data().contentRect().h;
-        const height = @max(drawer_height, layout.snap(@min(asked + line + least_list, pane * drawer_share)));
-        return .{ .height = height, .over = layout.snapDown(height - line - least_list) };
+        const wanted = @max(asked + line + least_list, held());
+        const height = @max(drawer_height, layout.snap(@min(wanted, most(self))));
+        // Rounded down, what fits was a pixel short at 175 % and got a scroll bar.
+        return .{ .height = height, .over = layout.snapUp(height - line - least_list) };
+    }
+
+    /// The most it may take. What opens over the picture has the picture's
+    /// height alone: the drawer is low while a sheet is up, and leaves the
+    /// Inspect panel what it needs.
+    fn most(self: *const PreviewPane) f32 {
+        const sheet = self.sheetOpen() or self.sheet_frost > 0;
+        // Its scrim keeps its last value once the lanes are gone: only the sheet counts.
+        const merge = self.laneViewsShown() and self.merge_sheet.isOpen();
+        if (sheet or merge) return drawer_height;
+        const share = dvui.parentGet().data().contentRect().h * drawer_share;
+        if (!self.drawer.visible()) return share;
+        const picture = self.content_rect orelse return share;
+        // The picture and the drawer have one room between them, however the
+        // last frame parted it.
+        const room = picture.h / dvui.windowNaturalScale() + (preview_pane.heightAsked(log_drawer_tag) orelse 0);
+        return @min(share, room - least_picture);
+    }
+
+    /// The height it had, while the pointer is in it. A drawer that gets
+    /// shorter takes what was clicked from under the pointer: after the cross
+    /// of a watch, the strip's "logs" would be there.
+    fn held() f32 {
+        const last = dvui.tagGet(log_drawer_tag) orelse return 0;
+        if (!last.rect.contains(dvui.currentWindow().mouse_pt)) return 0;
+        return dvui.dataGet(null, last.id, "height", f32) orelse 0;
     }
 };
 
@@ -556,7 +588,7 @@ const LogRoom = struct {
 /// read one accumulator, so their numbers cannot disagree.
 pub fn drawLogDrawer(self: *PreviewPane) void {
     const theme = ds.tokens.current;
-    const room = LogRoom.of();
+    const room = LogRoom.of(self);
     var drawer = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = room.height },
@@ -565,8 +597,10 @@ pub fn drawLogDrawer(self: *PreviewPane) void {
         .color_fill = .{ .color = theme.surface_0 },
         .border = .{ .y = 1 },
         .color_border = .{ .color = theme.border_subtle },
+        .tag = log_drawer_tag,
     });
     defer drawer.deinit();
+    dvui.dataSet(null, drawer.data().id, "height", room.height);
 
     // The console's line stands under the log and is drawn first, from the
     // bottom: a box gives its room away in the order its children are drawn,

@@ -195,7 +195,9 @@ doesn't see that press; switching to another window or stopping gives it back to
 
 The strip under the picture shows the frame rate averaged over the last second, the entities and this
 run's errors. `` Ctrl+` `` opens the log drawer. It follows new lines while you are at the bottom;
-scroll up or hold its scroll bar and it stays where you are, and **Jump to latest** follows again.
+scroll up or hold its scroll bar and it stays where you are, and **Jump to latest** follows again. The
+drawer grows for the frame-time table and your watches, and leaves a panel or the inspect drawer the
+room they need over it.
 
 ### Record a video
 

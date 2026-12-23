@@ -207,6 +207,22 @@ test "at the editor's default 1280x720 window the drawer still has a property pa
     try expectDrawerUsable("1280x720 at 175 %", chrome, fixture.drawer().panelMeasure());
 }
 
+test "the drawer keeps its property panel and its footer beside the frame-time table" {
+    var fixture = Fixture.open(1920, 1080) catch |err| switch (err) {
+        error.SkipZigTest => return error.SkipZigTest,
+        else => return err,
+    };
+    defer fixture.deinit();
+    const preview = &fixture.scene.preview;
+    preview.show_logs = true;
+    for ([_]bool{ false, true }) |table| {
+        preview.show_perf_table = table;
+        try fixture.settle(ui_dump.Run.settle_frames);
+        const what = if (table) "1920x1080 at 175 %, over the frame-time table" else "1920x1080 at 175 %, over the log";
+        try expectDrawerUsable(what, fixture.drawer().drawerMeasure(), fixture.drawer().panelMeasure());
+    }
+}
+
 test "the tall window is untouched: eight tree rows and the same panel" {
     const width: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(ui_dump.window_width)) * scale));
     const height: u32 = @intFromFloat(@round(tall_height * scale));
