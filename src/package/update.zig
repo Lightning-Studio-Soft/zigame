@@ -67,6 +67,7 @@ const launch_mod = @import("launch.zig");
 const notices = @import("notices.zig");
 const sign = @import("manifest_sign.zig");
 const rename_running = @import("rename_running.zig");
+const single_file = @import("single_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -1545,6 +1546,10 @@ fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: [
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
+    if (try inTheWay(arena, io, exe_dir, exe_name, staged_root)) |path| {
+        log.warn("{s} is not this game's, and the update would replace it", .{path});
+        return error.PathAlreadyExists;
+    }
     // Null when it was put in place by a start that was stopped (`verifyStaged`).
     const staged_exe = try executableIn(arena, io, staged_root);
     const game: GameSwap = try .of(arena, exe_dir, staged_root);
@@ -1564,6 +1569,41 @@ fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: [
         };
     }
     return replaced;
+}
+
+/// What a staged bundle would replace beside a game of one file. That game has
+/// nothing beside it, so it is somebody else's: the game may lie in a downloads
+/// folder. Null when nothing is there. What a start that was stopped has put
+/// in place already is not staged any more, and not looked at.
+fn inTheWay(arena: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8) !?[]const u8 {
+    if (!isOneFile(arena, io, try std.fs.path.join(arena, &.{ exe_dir, exe_name }))) return null;
+    const beside = try std.fs.path.join(arena, &.{ staged_root, beside_dir });
+    for ([_][]const u8{ launch_mod.default_project_dir, launch_mod.file_name }) |name| {
+        if (try taken(arena, io, staged_root, exe_dir, name)) |path| return path;
+    }
+    for (beside_files) |name| {
+        if (try taken(arena, io, beside, exe_dir, name)) |path| return path;
+    }
+    return null;
+}
+
+/// `<to>/<name>` when it is there, and `<from>` has one to put in its place.
+fn taken(arena: Allocator, io: std.Io, from: []const u8, to: []const u8, name: []const u8) error{OutOfMemory}!?[]const u8 {
+    if (!exists(io, try std.fs.path.join(arena, &.{ from, name }))) return null;
+    const path = try std.fs.path.join(arena, &.{ to, name });
+    return if (exists(io, path)) path else null;
+}
+
+/// Whether an executable carries its game, whole or damaged. One that cannot be
+/// read does not: such a game reads itself to start.
+fn isOneFile(arena: Allocator, io: std.Io, path: []const u8) bool {
+    var file = Dir.cwd().openFile(io, path, .{}) catch return false;
+    defer file.close(io);
+    var reader = file.reader(io, arena.alloc(u8, buffer_len) catch return false);
+    return switch (single_file.locate(&reader) catch return false) {
+        .none => false,
+        .payload, .damaged => true,
+    };
 }
 
 /// `game/` of a staged bundle and the installed one. The installed one is moved
@@ -1708,6 +1748,10 @@ pub fn run(options: RunOptions) Outcome {
         if (result.outcome != .no_public_key) log.info("update check: {s}", .{result.outcome.describe()});
         return result.outcome;
     }
+    if (isStaged(options.allocator, options.io, options.exe_dir, result.version())) {
+        log.info("update {s} was downloaded before; the next start tries to swap it in", .{result.version()});
+        return .available;
+    }
 
     var staged = stage(.{
         .allocator = options.allocator,
@@ -1727,6 +1771,15 @@ pub fn run(options: RunOptions) Outcome {
     defer staged.deinit();
     log.info("update {s} is ready; it is swapped in the next time the game starts", .{result.version()});
     return .available;
+}
+
+/// Whether this version lies ready. A start that cannot swap it in leaves it,
+/// and the next one tries again (`applyPendingIn`, which also drops one that is
+/// not whole any more): without this each of them would download it again.
+fn isStaged(allocator: Allocator, io: std.Io, exe_dir: []const u8, version: []const u8) bool {
+    var pending = (readPending(allocator, io, exe_dir) catch return false) orelse return false;
+    defer pending.deinit();
+    return std.mem.eql(u8, pending.value.version, version);
 }
 
 /// What a launched game calls: the whole job for one bundle, decided from its
