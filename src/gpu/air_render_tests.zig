@@ -240,8 +240,8 @@ test "even fog holds no bright speck, however far from the middle of the world t
         const near_zero = try stage.picture();
         defer allocator.free(near_zero);
         try std.testing.expect(whole(near_zero) > 10);
-        // There the point a cell looks at falls on the camera itself in one of
-        // about a thousand samples, in 32 bits.
+        // At the first two the point a cell looks at falls on the camera itself
+        // in one of about a thousand samples, in 32 bits.
         for ([_][3]f32{ .{ -512, 1030, 1044 }, .{ 2100, 1100, 2100 }, .{ 100, 2, 100 } }) |eye| {
             stage.view.pos = math.vec3(eye[0], eye[1], eye[2]);
             const away = try stage.picture();
@@ -249,10 +249,11 @@ test "even fog holds no bright speck, however far from the middle of the world t
             var most: u8 = 0;
             var specks: u32 = 0;
             for (near_zero, away) |one, other| {
-                most = @max(most, other -| one);
-                specks += @intFromBool(other -| one > 12);
+                const step = @max(one, other) - @min(one, other);
+                most = @max(most, step);
+                specks += @intFromBool(step > 12);
             }
-            std.debug.print("even fog {any}, far {d}: at most {d} brighter, {d} bytes of specks\n", .{ eye, far, most, specks });
+            std.debug.print("even fog {any}, far {d}: at most {d} apart, {d} bytes of specks\n", .{ eye, far, most, specks });
             try std.testing.expectEqual(@as(u32, 0), specks);
         }
     }
