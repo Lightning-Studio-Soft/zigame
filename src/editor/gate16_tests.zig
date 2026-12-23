@@ -1073,18 +1073,24 @@ fn runGate(scale: f32) !void {
 
 /// One cycle of the gate's editor on the shared device: opened, a turn played
 /// through the stand-in, the game played and pictured, and closed again.
+/// Drawn at rest after the turn and while the game plays: a frame that draws
+/// the same things again makes nothing new on the device.
 fn deviceCycle() !void {
     const opened = try open(1.75);
     defer close(opened);
-    opened.harness.drawn = true;
     const gate = opened.gate;
     try gate.clickTag(prompt_chips.chip_tags[0]);
     try gate.clickTag(chat_pane.composer_tag);
     try gate.pressKey(.enter);
     try gate.startTurn(&turn_red_ball);
     try gate.finishTurn(0);
+    opened.harness.drawn = true;
+    try gate.settle(4);
+    opened.harness.drawn = false;
     try gate.clickTag(gate.chipTag(.play) orelse return error.NoPlayChip);
-    try gate.settle(30);
+    try gate.settle(26);
+    opened.harness.drawn = true;
+    try gate.settle(4);
     _ = try gate.probe();
     try gate.clickTag(preview_pane.Tool.stop.tagName().?);
     try expect(opened.harness.picture == .whole);

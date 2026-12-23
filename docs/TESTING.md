@@ -2769,8 +2769,8 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_own_test.sh`
   checks every word names a module or a test file). The nightly run runs all of the tier there in
   ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
-  `-f windows_full=true`. Its slowest jobs hold `editor.gate16_tests` and `editor.chrome_tests`,
-  single files of nearly two hours on WARP.
+  `-f windows_full=true`. A file is never split, so a job takes at least as long as its heaviest one
+  (`tools/test_runner/slow-tests-warp.tsv` has them in order).
 - `-j4` runs a Linux job's four shards at once (unasked, `zig build` runs one step fewer than the
   machine's cores); the nightly Windows jobs pass `-j3`, since four shards at once on WARP ran a
   runner out of memory.

@@ -42,9 +42,10 @@ const allocator = std.testing.allocator;
 
 /// The target, in milliseconds of CPU a frame (Phase 18).
 const idle_target_ms: f64 = 1.0;
-/// Timed runs, and the frames in each.
-const batches: usize = 5;
-const batch_frames: usize = 48;
+/// Timed runs, and the frames in each. A Debug build's time is held to nothing,
+/// so there a few frames do: what they must not write, none of them may.
+const batches: usize = if (builtin.mode == .debug) 1 else 5;
+const batch_frames: usize = if (builtin.mode == .debug) 8 else 48;
 
 /// The idle shell over a fresh sandbox project: a session and the harness
 /// run drawing both panes at 1.75, live preview on and settled.
@@ -116,6 +117,11 @@ test "an idle editor frame writes nothing to the world and is held to the 1 ms t
     const snapshots = world_matrices.snapshots;
 
     const frame = try idle.time();
+    if (builtin.mode == .debug) {
+        // What writes only now and then is met too, in frames that draw nothing.
+        idle.run.harness.drawn = false;
+        try idle.run.settle(240);
+    }
 
     // Nobody touched anything: nothing wrote to the world, and the preview's
     // pass never looked past the revision.

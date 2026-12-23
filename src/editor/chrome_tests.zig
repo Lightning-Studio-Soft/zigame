@@ -1075,7 +1075,7 @@ fn countDrawn(_: wgpu.WGPUQueueWorkDoneStatus, _: wgpu.WGPUStringView, _: ?*anyo
     _ = frames_drawn.fetchAdd(1, .acq_rel);
 }
 
-test "fifty harness open/close cycles with glass leave the device exactly as they found it" {
+test "harness open/close cycles with glass leave the device exactly as they found it" {
     // **The harness's half of the contract.** The suite shares ONE headless
     // device (`headless.sharedDevice`), so anything a pane test leaves on it is
     // paid for by every test that runs afterwards — and the bill arrives as
@@ -1096,8 +1096,13 @@ test "fifty harness open/close cycles with glass leave the device exactly as the
     // (0 textures, 0 views, 0 buffers, fifty times). It can still say no —
     // skipping `self.target.deinit()` in `Harness.deinit` fails it on cycle 0
     // with "2 textures (was 1), 2 views (was 1)".
+    //
+    // Fifty are for a graphics driver, which has run out of its own things after
+    // dozens. A software adapter has no such driver and takes up to twenty
+    // seconds for each, so there are five of them there.
     var body: Surfaces = .{ .mode = .capturing };
     const device = try headless.sharedDevice();
+    const cycles: usize = if (device.software) 5 else 50;
 
     // One whole cycle first: the design system's fonts, dvui's own caches and
     // the renderer's pipelines are built once and belong in the baseline.
@@ -1110,7 +1115,7 @@ test "fifty harness open/close cycles with glass leave the device exactly as the
     }
     const settled = headless.census(device.instance);
 
-    for (0..50) |cycle| {
+    for (0..cycles) |cycle| {
         var harness = try harness_mod.openShared(allocator, 700, 500);
         harness.fixed_clock = true;
         harness.drawn = true;
@@ -1127,8 +1132,8 @@ test "fifty harness open/close cycles with glass leave the device exactly as the
         }
     }
     std.debug.print(
-        "fifty capturing harness cycles: {d} textures, {d} views, {d} buffers, flat\n",
-        .{ settled.textures, settled.texture_views, settled.buffers },
+        "{d} capturing harness cycles: {d} textures, {d} views, {d} buffers, flat\n",
+        .{ cycles, settled.textures, settled.texture_views, settled.buffers },
     );
 }
 

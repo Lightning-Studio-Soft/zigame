@@ -120,6 +120,16 @@ pub const Editor = struct {
         try self.frames(2);
     }
 
+    /// `count` frames after something changed: drawn while it changes and once it
+    /// has come to rest, measured between.
+    fn framesAfterChange(self: *Editor, count: usize) !void {
+        const changing = 4;
+        self.harness.drawn = true;
+        try self.frames(changing);
+        self.harness.drawn = false;
+        try self.framesToPicture(count - changing);
+    }
+
     /// A click on what is tagged `name`.
     pub fn click(self: *Editor, name: []const u8) !void {
         const target = self.harness.window().tags.get(name) orelse return error.TagNotFound;
@@ -332,14 +342,13 @@ test "sheet_blur: every sheet over the picture blurs it, at 1.0 and 1.75" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         const editor = try Editor.create("platformer_game", 1500, 900, scale);
         defer editor.destroy();
-        editor.harness.drawn = true;
         const preview = &editor.scene.preview;
         try editor.hangBars();
-        try editor.frames(30);
+        try editor.framesToPicture(30);
         const bare = try editor.bareDetail();
         for (std.enums.values(Sheet)) |sheet| {
             openSheet(preview, sheet);
-            try editor.frames(settled);
+            try editor.framesToPicture(settled);
             try expect(sheet.isOpen(preview));
             try editor.save("sheets/{s}@{d}.png", .{ @tagName(sheet), scale });
             expectBlurred(@tagName(sheet), scale, bare, try editor.detailBeside()) catch {
@@ -348,7 +357,7 @@ test "sheet_blur: every sheet over the picture blurs it, at 1.0 and 1.75" {
         }
         // And gone with it.
         preview.closeSheets();
-        try editor.frames(settled);
+        try editor.framesToPicture(settled);
         try expect(try editor.detailBeside() > bare * 0.9);
     }
     try std.testing.expectEqual(@as(usize, 0), failed);
@@ -361,13 +370,12 @@ test "sheet_blur: the blur stays while the view under it changes: an edit, the d
     for ([_]f32{ 1, 1.75 }) |scale| {
         const editor = try Editor.create("platformer_game", 1500, 900, scale);
         defer editor.destroy();
-        editor.harness.drawn = true;
         const preview = &editor.scene.preview;
         try editor.hangBars();
         try editor.frames(30);
         for ([_]Sheet{ .settings, .scenes }) |sheet| {
             preview.closeSheets();
-            try editor.frames(settled);
+            try editor.framesToPicture(settled);
             const bare = try editor.bareDetail();
             const Step = enum { opened, edited, drawer, drawer_closed, playing, stopped, larger, reopened };
             for (std.enums.values(Step)) |step| {
@@ -389,7 +397,7 @@ test "sheet_blur: the blur stays while the view under it changes: an edit, the d
                         openSheet(preview, sheet);
                     },
                 }
-                try editor.frames(settled);
+                try editor.framesAfterChange(settled);
                 var what: [64]u8 = undefined;
                 const name = try std.fmt.bufPrint(&what, "{s}, {s}", .{ @tagName(sheet), @tagName(step) });
                 expectBlurred(name, scale, bare, try editor.detailBeside()) catch {
