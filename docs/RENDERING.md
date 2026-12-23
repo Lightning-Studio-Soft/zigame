@@ -3530,7 +3530,9 @@ changing a pixel:
   144 vector registers**, in every scene, soft light or not. The tap count now comes from the
   uniform (`camera_forward.w`, `shadow_system.soft_filter_taps`).
 - **A copy per call.** WGSL has no calls at run time: the filter is written once and read in a
-  loop over the one or two cascades a pixel needs.
+  loop over the one or two cascades a pixel needs, and so is the atlas over the one or two sizes of a
+  light's maps. Toon and plain surfaces share one loop over the lights (`shade_lights`) with one shadow
+  lookup in it: a toon pipeline shades both kinds.
 - **A branch at every read.** An `if` on a uniform, in a function that every read of a picture goes
   through, stays a branch at each of them, and the reads wait for one another. Where both sides are
   short, sums that give either do without (`bounded` in `temporal.wgsl` and `upscale.wgsl`): the
@@ -3545,6 +3547,16 @@ it on Metal and the weights picked by index.
 With the tent's four taps that is **3,600 instructions, 92 reads, 108 registers**. Read your
 own with `RADV_DEBUG=nocache,shaderstats zigame bench <dir> --frames 2 --render 640x360`.
 `gpu/shadow_system_tests.zig` ("what a lit pixel costs") holds both rules.
+
+⚠ **What is in the shader is paid for once more when it is compiled**, and Direct3D 12's FXC (see "Traps")
+pays more than in proportion: it puts every call's copy in its place and looks at all of it again and
+again. Two copies of the shadow lookup, two of the atlas in each and a `switch` over a cube's faces made it
+take more than twice as long over a toon pipeline, and `warmUp` builds dozens. A place is chosen with `select`
+and a row an axis (`shadow_atlas_at`), with no early return and no lane picked by a running number.
+`gpu/shadow_system_tests.zig` ("what a lit shader costs to compile") holds the copies.
+
+The spots' own maps keep a filter of their own (`sample_spot_shadow`): one filter for them and the atlas
+compiles no faster, and an NVIDIA card took longer over a scene that has no atlas.
 
 **PBR is drawn without the toon code** (`LitVariant.toon`, `override LIT_TOON` in
 `pbr.wgsl`). Toon and face shading are half the lit shader, and a PBR pixel paid for them
@@ -3587,7 +3599,7 @@ five and three rounds), shading 1.24 pixels for each of the screen's where it wa
 differs in seven games at 1280x720.
 
 **A toon pixel looks a shadow up only where something reads it.** The lookup is most of what
-a light costs, and `shade_toon` did it for every light of the cluster: on the shadow side,
+a light costs, and the toon loop did it for every light of the cluster: on the shadow side,
 where the band is 0 whatever the map says, and for lights that stop short of the pixel. Now a
 light with no radiance here is passed over (unless the pixel is in the surface's rim, which
 counts its side), and the map is read only for a ramp, a band above 0, or the painted highlight.
@@ -4406,8 +4418,8 @@ surface with the same lights, the same shadow maps and the same ambient term as 
 stepped instead of integrated. The renderer folds the toon fields into one entry of the frame's
 **style buffer** (`gpu/gpu_types.StyleParams`, 128 bytes; group 0, binding 14, a read-only storage
 array, `scene_uniforms.wgsl`) and puts its index in the instance's `flags.w`; `pbr.wgsl`'s `shade`
-branches on that index before its light loop and hands a styled fragment to `shade_toon`. **Index 0
-is PBR**: every scene that never asked keeps the loop it had
+goes by that index in its one light loop (`shade_lights`). **Index 0
+is PBR**: every scene that never asked keeps the sums it had
 (`environment_render_tests.zig`'s five recorded scenes did not move; `toon_render_tests.zig` renders
 a PBR material carrying every toon field set and compares the picture to one without them). A frame
 deduplicates its styles by their bytes (`WorldRenderer.internStyle`), so a hundred crates in one

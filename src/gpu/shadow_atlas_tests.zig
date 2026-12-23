@@ -112,6 +112,28 @@ test "shadow atlas: lamps keep their maps when a light before them goes and thei
     try expectEqual([4]u8{ 0, 3, 0, 0 }, table.owners[0..4].*);
 }
 
+test "shadow atlas: the shader finds a face's map in the row of its axis, with the one before beside it" {
+    var atlas = Atlas{};
+    atlas.choose(&.{ lampOf(3, false, 130), lampOf(4, true, 130) });
+    for (atlas.slots[0..2]) |*slot| slot.drawn = true;
+    // Both grow: each has a map before and one now.
+    atlas.choose(&.{ lampOf(3, false, 5000), lampOf(4, true, 5000) });
+    const table = try std.testing.allocator.create(shadow_atlas.GpuAtlas);
+    defer std.testing.allocator.destroy(table);
+    atlas.write(table);
+    for (0..6) |face| {
+        // +X -X +Y -Y +Z -Z, as `shadow_atlas_at` in `scene_uniforms.wgsl` takes them apart.
+        const row = table.entries[0].maps[face / 2];
+        try expectEqual(atlas.slots[0].now[face].?.bits(), row[face % 2]);
+        try expectEqual(atlas.slots[0].before[face].?.bits(), row[2 + face % 2]);
+        try expect(row[face % 2] != row[2 + face % 2]);
+    }
+    try expectEqual([4]u32{ atlas.slots[1].now[0].?.bits(), 0, atlas.slots[1].before[0].?.bits(), 0 }, table.entries[1].maps[0]);
+    // Row for row what the shader declares.
+    try expectEqual(144, @sizeOf(shadow_atlas.GpuEntry));
+    try expect(std.mem.find(u8, @embedFile("../shaders/scene_uniforms.wgsl"), "maps: array<vec4<u32>, 3>,") != null);
+}
+
 test "shadow atlas: a size that hangs between two stays, one that changed is faded to" {
     var side: u32 = 0;
     side = shadow_atlas.sideFor(300, side, true);

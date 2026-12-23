@@ -282,7 +282,14 @@ fn light_around(point: vec3<f32>) -> vec3<f32> {
 /// the cell's size: a lamp inside a cell lights all of it, not one point.
 fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32> {
     let forward = env.air_forward.w;
-    var ray = normalize(point - scene.camera_pos);
+    // Never from a point right before the camera: far from the middle of the
+    // world 32 bits put it on the camera itself, no way leads there, and its
+    // cell would be a speck of blinding light.
+    var ahead = point;
+    if (depth < 1.0) {
+        ahead = cell_point(uv, 1.0);
+    }
+    var ray = normalize(ahead - scene.camera_pos);
     if (scene.orthographic == 1u) {
         ray = env.air_forward.xyz;
     }

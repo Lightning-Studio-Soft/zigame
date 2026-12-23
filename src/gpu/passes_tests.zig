@@ -2,6 +2,7 @@
 //! pass"): a benched frame names its passes, counts the pixels they shaded,
 //! and costs nothing to a renderer nobody times.
 const std = @import("std");
+const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const headless = @import("headless.zig");
 const passes = @import("passes.zig");
@@ -520,7 +521,11 @@ test "gpu passes: each light's shadow is timed under its own entity" {
     for (expected, frame.owners()) |light, owned| {
         try std.testing.expectEqual(light[0], owned.owner);
         try std.testing.expectEqual(light[1], owned.count);
-        try std.testing.expect(owned.ns > 0);
+        // Nothing went without a time of its own.
+        try std.testing.expectEqual(@as(u32, 0), owned.untimed);
+        // On an Apple GPU a pass can run wholly beside the ones before it, which
+        // have the time then: the spot's one picture may be left with none.
+        if (light[0] != spot or !builtin.os.tag.isDarwin()) try std.testing.expect(owned.ns > 0);
     }
     // What the shadows' names add up to is what the lights do.
     var by_name: u64 = 0;
