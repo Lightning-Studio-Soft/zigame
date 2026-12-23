@@ -78,6 +78,16 @@ const credits_mod = @import("../assets/credits.zig");
 const art_ops = @import("art_ops.zig");
 const hot_reload_ops = @import("hot_reload_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
+const player_ops = @import("player_ops.zig");
+const pad_ops = @import("pad_ops.zig");
+const settings_page_ops = @import("settings_page_ops.zig");
+const device_ops = @import("device_ops.zig");
+const lost_pad_ops = @import("lost_pad_ops.zig");
+const access_check = @import("../project/access_check.zig");
+const read_aloud_ops = @import("read_aloud_ops.zig");
+const subtitle_ops = @import("subtitle_ops.zig");
+const subtitle_file_ops = @import("subtitle_file_ops.zig");
+const color_ops = @import("color_ops.zig");
 const art_style_ops = @import("art_style_ops.zig");
 const eval_ops = @import("eval_ops.zig");
 const script_ops = @import("script_ops.zig");
@@ -158,8 +168,10 @@ const net_live = @import("../net/live.zig");
 const bench_ops = @import("bench_ops.zig");
 const signing = @import("../package/signing.zig");
 const input_map = @import("../runtime/input_map.zig");
+const action_memory_mod = @import("../runtime/action_memory.zig");
 const action_map_mod = @import("../runtime/action_map.zig");
 const haptics_mod = @import("../runtime/haptics.zig");
+const voice_mod = @import("../runtime/voice.zig");
 const local_players = @import("../runtime/local_players.zig");
 const controller_ops = @import("controller_ops.zig");
 const ui = @import("../ui/mod.zig");
@@ -397,6 +409,15 @@ pub const Session = struct {
     /// options (`gameflow_ops.zig`, docs/PROJECT_FORMAT.md -> "Levels and
     /// progression").
     gameflow: gameflow_ops.State = .{},
+    /// The players' own controls and options, and the input map each plays
+    /// with (`player_ops.zig`, docs/CONTROLS.md).
+    players: player_ops.State = .{},
+    /// What the players' controllers are being told (`pad_ops.zig`).
+    pads: pad_ops.State = .{},
+    /// What a settings page is in the middle of, and what each player has in
+    /// their hands (`settings_page_ops.zig`, `device_ops.zig`).
+    settings_page: settings_page_ops.State = .{},
+    devices: device_ops.State = .{},
     /// What the person has selected, newest set replacing the last. The editor
     /// mirrors it into its own selection and `get_selection` reads it back;
     /// destroyed entities are pruned on read, never on destroy.
@@ -707,6 +728,14 @@ pub const Session = struct {
     /// The rows a map of many actions lends each player's snapshot
     /// (`input_ops.InputRows`); empty for an ordinary game.
     input_rows: input_ops.InputRows = .{},
+    /// The input is a recording's that has the actions themselves
+    /// (`harness.Replay.Header.actions`): they are what its rows set, and the
+    /// map, the hands and the menus' latch have no say.
+    replayed_actions: bool = false,
+    /// What each player slot's actions remember between two frames: a hold's
+    /// time, a combo's step, the contexts that were on. Empty, and never
+    /// looked at, for a map with none of them (`ActionMap.remembers`).
+    action_memory: [inject_mod.max_players]action_memory_mod.Memory = @splat(.{}),
     /// The project's random seed (`project.json` `seed`): Lua's `math.random`
     /// and anything else that draws randomness start from it, so two runs of
     /// the same replay produce identical numbers.
@@ -778,6 +807,20 @@ pub const Session = struct {
     /// Which of them the running game knows are plugged in
     /// (`controller_ops.tick`); null before its first step.
     controllers_heard: ?[local_players.max_controllers]bool = null,
+    /// Who the running game knows is in, where people join as it runs
+    /// (`input.drop_in`); null before its first look, and while a join screen
+    /// says it instead.
+    players_heard: ?[local_players.max_players]bool = null,
+    /// Whose controller the game waits for (`lost_pad_ops.zig`).
+    lost_pad: lost_pad_ops.State = .{},
+    /// The words of the game's sounds, and which are up (`subtitle_ops.zig`).
+    subtitles: subtitle_ops.State = .{},
+    /// **The host's voice**, for a player who has the menus read aloud
+    /// (`runtime/voice.zig`). Output only, like `haptics`: what is said is a
+    /// row of the trace whether there is one or not.
+    voice: ?voice_mod.Voice = null,
+    /// What was last said of the screen that is up (`read_aloud_ops.zig`).
+    read_aloud: read_aloud_ops.State = .{},
     /// **People hold this game's controllers**: the editor's preview,
     /// `zigame run`'s window, a packaged game, the browser. Only such a run
     /// puts the join screen up on its own as play begins (`join_ops`); a play
@@ -798,6 +841,9 @@ pub const Session = struct {
     /// big one is. The session's, not the scene's: it survives Stop and
     /// scene loads and is never saved.
     time_scale: f32 = 1,
+    /// Whether `time_scale` counts in a game's own window too (`windowScale`):
+    /// `slow_motion_in_window` in `project/behaviour.zig`, set as a run begins.
+    window_has_scale: bool = true,
     /// Fixed steps owed to real time, in units of one step: what `advance`
     /// was given and has not simulated yet. Counting steps rather than
     /// seconds keeps 60 frames of 1/60 s at 0.25x exactly 15 steps — an f32
@@ -850,6 +896,10 @@ pub const Session = struct {
     /// The frames for the next tick, one per slot from 1, while `.network`.
     net_frames: [inject_mod.max_players]input_frame_mod.InputFrame = @splat(.{}),
     net_frame_count: u8 = 0,
+    /// The actions that were down while a menu of this person's own was up in
+    /// a network match, and are not let go yet, a bit each in the order their
+    /// frames have (`input_ops.holdBack`).
+    held_back: [input_frame_mod.max_pages]u64 = @splat(0),
     /// A rollback is re-simulating ticks it has already run once: the
     /// injectors do not count their presses down again (they did the first
     /// time), so a `press frames=3` is still three real ticks long.
@@ -1035,6 +1085,7 @@ pub const Session = struct {
         self.controllers.players = self.input_map.local_players;
         self.controllers.bindings = &self.input_map;
         for (&self.player_injected) |*injector| injector.map = &self.input_map;
+        for (1..inject_mod.max_players + 1) |slot| input_ops.playerInjector(self, @intCast(slot)).?.allocator = self.allocator;
         self.world = World.init(self.allocator);
         self.bus = components.EventBus.init(self.allocator);
         // Every call from another thread is the agent's (`agentOps`).
@@ -1080,6 +1131,7 @@ pub const Session = struct {
             .project_dir = self.project.root,
             .buses = readBuses(self.allocator, &self.project),
         });
+        subtitle_ops.load(self);
         // Scripts reach the simulation and the mixer through `zigame.physics.*`
         // and `zigame.audio.*`.
         if (self.scripts) |scripts| {
@@ -1112,11 +1164,15 @@ pub const Session = struct {
             };
             // …and `zigame.input.rumble` reaches the same door the `rumble`
             // op and a reaction row take, so all three write one kind of row.
-            scripts.rumble_hook = .{ .ctx = self, .call = scriptRumble };
+            scripts.rumble_hook = .{ .ctx = self, .call = scriptRumble, .unknown = pad_ops.unknownPattern };
+            scripts.pad_hook = pad_ops.scriptHook(self);
             scripts.controllers_hook = controller_ops.scriptHook(self);
+            scripts.contexts_hook = .{ .ctx = self, .at = input_ops.scriptContext, .set = input_ops.scriptSetContext };
+            scripts.player_hook = player_ops.scriptHook(self);
             // …and `zigame.audio.play` writes the `audio_play` row the
             // `play_sound` op writes, so a play test counts a script's sounds.
             scripts.sound_hook = .{ .ctx = self, .call = scriptSound };
+            scripts.subtitle_hook = subtitle_ops.scriptHook(self);
             // …and `zigame.planet.*` reaches the same worlds the ops edit
             // (docs/PROCGEN.md -> "From a script").
             scripts.planet_hook = .{
@@ -1296,12 +1352,16 @@ pub const Session = struct {
         self.selection.deinit(allocator);
         if (self.history_location) |*location| location.deinit(allocator);
         self.screens.deinit();
+        subtitle_ops.deinit(self);
         self.strings.deinit();
         self.ui_nodes.deinit(allocator);
         self.event_log.deinit(allocator);
         self.motion.deinit();
         self.input_map.deinit();
         self.input_rows.deinit(allocator);
+        for (1..inject_mod.max_players + 1) |slot| input_ops.playerInjector(self, @intCast(slot)).?.deinit();
+        self.players.deinit(allocator);
+        for (&self.action_memory) |*memory| memory.deinit();
         self.world.deinit();
         self.prefabs.deinit();
         self.animation_library.deinit();
@@ -1501,6 +1561,7 @@ pub const Session = struct {
     pub const tick = tick_ops.tick;
     pub const advance = tick_ops.advance;
     pub const stepScale = tick_ops.stepScale;
+    pub const windowScale = tick_ops.windowScale;
     pub const presentationAt = tick_ops.presentationAt;
     pub const presentation = tick_ops.presentation;
     pub const shownElapsed = tick_ops.shownElapsed;
@@ -1516,12 +1577,16 @@ pub const Session = struct {
     pub const captureInputPages = input_ops.captureInputPages;
     pub const setNetworkInputs = input_ops.setNetworkInputs;
     pub const setNetworkFrames = input_ops.setNetworkFrames;
+    pub const keepDevices = input_ops.keepDevices;
+    pub const putDevicesBack = input_ops.putDevicesBack;
     pub const useLocalInput = input_ops.useLocalInput;
     pub const reloadInputMap = input_ops.reloadInputMap;
     const scriptRumble = input_ops.scriptRumble;
     pub const requestRumble = input_ops.requestRumble;
     pub const setHaptics = input_ops.setHaptics;
+    pub const setVoice = read_aloud_ops.setVoice;
     pub const freeInputMap = input_ops.freeInputMap;
+    pub const freeInputContexts = input_ops.freeInputContexts;
 
     // Whose controller is whose: `controller_ops.zig`.
     pub const matchPlayer = controller_ops.matchPlayer;
@@ -1733,6 +1798,7 @@ pub const Session = struct {
         .getStrings = settings_ops.opGetStrings,
         .setString = settings_ops.opSetString,
         .getInputMap = input_ops.opGetInputMap,
+        .getInputContexts = input_ops.opGetInputContexts,
         .setInputMap = input_ops.opSetInputMap,
         .saveGame = save_ops.opSaveGame,
         .loadGame = save_ops.opLoadGame,
@@ -1797,6 +1863,9 @@ pub const Session = struct {
         .injectInput = harness_ops.opInjectInput,
         .rumble = input_ops.opRumble,
         .controllers = controller_ops.opControllers,
+        .playerSettings = player_ops.opPlayerSettings,
+        .subtitles = subtitle_file_ops.opSubtitles,
+        .checkColorblind = color_ops.opCheckColorblind,
         .getState = harness_ops.opGetState,
         .events = harness_ops.opEvents,
         .probePixels = harness_ops.opProbePixels,
@@ -2001,29 +2070,34 @@ pub const Session = struct {
         };
     }
 
-    fn opCheck(ctx: *anyopaque, allocator: Allocator) api.Error!api.CheckResult {
-        const self = from(ctx);
-        const generic = try validate_mod.validateProject(allocator, &self.project, &self.registry);
-        errdefer validate_mod.freeDiagnostics(allocator, generic);
+    /// What every part of the check finds in the project's files, in one list.
+    fn findings(self: *Session, allocator: Allocator) api.Error![]api.Diagnostic {
+        var parts: [4][]api.Diagnostic = undefined;
+        var count: usize = 0;
+        errdefer for (parts[0..count]) |part| validate_mod.freeDiagnostics(allocator, part);
+        parts[count] = try validate_mod.validateProject(allocator, &self.project, &self.registry);
+        count += 1;
         // The screens are judged separately, because they need what the generic
         // validator has no reason to know: the open world and the project's
         // strings table (`project/ui_validate.zig`).
-        const screens = try ui_validate.diagnose(allocator, &self.project, &self.registry, &self.world, &self.strings);
-        errdefer validate_mod.freeDiagnostics(allocator, screens);
+        parts[count] = try ui_validate.diagnose(allocator, &self.project, &self.registry, &self.world, &self.strings);
+        count += 1;
         // Native code: the last build's `path:line` errors, a system
         // failure, a stale build — reported, never built from here.
-        const native_found = try native_ops.diagnose(self, allocator);
-        errdefer validate_mod.freeDiagnostics(allocator, native_found);
-        const validated = if (screens.len == 0 and native_found.len == 0) generic else blk: {
-            const all = try allocator.alloc(api.Diagnostic, generic.len + screens.len + native_found.len);
-            @memcpy(all[0..generic.len], generic);
-            @memcpy(all[generic.len..][0..screens.len], screens);
-            @memcpy(all[generic.len + screens.len ..], native_found);
-            allocator.free(generic);
-            allocator.free(screens);
-            allocator.free(native_found);
-            break :blk all;
-        };
+        parts[count] = try native_ops.diagnose(self, allocator);
+        count += 1;
+        // Nothing broken: what somebody who needs other keys, larger words or
+        // subtitles would miss (docs/CONTROLS.md -> "What a game lacks").
+        parts[count] = try access_check.diagnose(allocator, &self.project, &self.strings);
+        count += 1;
+        const all = try std.mem.concat(allocator, api.Diagnostic, &parts);
+        for (parts) |part| allocator.free(part);
+        return all;
+    }
+
+    fn opCheck(ctx: *anyopaque, allocator: Allocator) api.Error!api.CheckResult {
+        const self = from(ctx);
+        const validated = try findings(self, allocator);
         errdefer validate_mod.freeDiagnostics(allocator, validated);
         var ok = true;
         for (validated) |diagnostic| {
@@ -2384,6 +2458,11 @@ test {
     _ = @import("controller_ops.zig");
     // The join screen: each person takes a seat with a press.
     _ = @import("join_ops.zig");
+    // A game that waits for the controller somebody lost.
+    _ = @import("lost_pad_ops.zig");
+    _ = @import("subtitle_ops.zig");
+    _ = @import("subtitle_file_ops.zig");
+    _ = @import("color_ops.zig");
     // A project declares as many input actions as it likes.
     _ = @import("input_ops.zig");
     // …and a script's `zigame.audio.play` writes an `audio_play` row, so a
@@ -2502,6 +2581,11 @@ test {
     // `run_tests` gives back the world it found (it is on the agent's allowlist).
     _ = @import("run_tests_world_tests.zig");
     _ = @import("gameflow_ops.zig");
+    _ = @import("player_ops.zig");
+    _ = @import("pad_ops.zig");
+    _ = @import("settings_page_ops.zig");
+    _ = @import("read_aloud_ops.zig");
+    _ = @import("device_ops.zig");
     _ = @import("gameflow_gate_tests.zig");
     // The art styles (docs/RENDERING.md -> "Art styles"): the op, its
     // checkpoint and undo, the levels and prefabs on disk, new things.

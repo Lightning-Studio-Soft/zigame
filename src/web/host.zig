@@ -109,6 +109,14 @@ export fn zigame_web_key(code: u32, down: u32) void {
     live.key(code, down != 0);
 }
 
+/// This person's keyboard has `character` (a Unicode code point) printed on
+/// key `code`: what a prompt shows for it. The page tells the ones it knows,
+/// and learns the others as they are pressed.
+export fn zigame_web_key_print(code: u32, character: u32) void {
+    const live = &(host orelse return);
+    live.keyPrint(code, character);
+}
+
 /// How many keys the table holds.
 export fn zigame_web_key_count() u32 {
     return web.keys.count;
@@ -161,6 +169,42 @@ export fn zigame_web_gamepad(
     });
 }
 
+/// What the page knows of pad `pad` (0-3): who made it (0 it cannot tell, 1
+/// Xbox, 2 PlayStation, 3 Nintendo, 4 Steam Deck), which picks the pictures in a
+/// prompt, and the motors the browser can reach (1 in the hands, 2 in the
+/// triggers). Told before the pad's first report, and again when it changes.
+export fn zigame_web_gamepad_about(pad: u32, maker: u32, motors: u32) void {
+    const live = &(host orelse return);
+    live.gamepadAbout(pad, maker, motors);
+}
+
+var rumble: web.pads.Rumble = .{};
+
+/// The rumble the game has asked of pad `pad` since the last call: five `f32`
+/// (low, high, left trigger, right trigger, each 0 … 1, and the seconds; all 0
+/// stops it) in the module's memory until the next call, or 0 for none.
+export fn zigame_web_rumble(pad: u32) ?*const web.pads.Rumble {
+    const live = &(host orelse return null);
+    rumble = live.takeRumble(pad) orelse return null;
+    return &rumble;
+}
+
+var spoken: web.spoken.Spoken.Line = .{};
+
+/// The next thing to say aloud to a player who has the menus read to them, or 0
+/// for nothing: UTF-8 in the module's memory until the next call, `!` before
+/// what cuts the last line short (alone: be quiet) and `+` before what waits
+/// for it. `zigame_web_spoken_len` is its length. Asked until it answers 0.
+export fn zigame_web_spoken() ?[*]const u8 {
+    const live = &(host orelse return null);
+    spoken = live.takeSpoken() orelse return null;
+    return &spoken.bytes;
+}
+
+export fn zigame_web_spoken_len() u32 {
+    return @intCast(spoken.len);
+}
+
 /// Where this frame's screens and HUD are, as JSON (`web/ui_frame.zig`): a
 /// pointer into the module's memory, valid until the next call; 0 before a
 /// start. `zigame_web_ui_len` is its length. The page paints it over the canvas.
@@ -177,6 +221,22 @@ export fn zigame_web_ui_len() u32 {
 }
 
 var ui_len: u32 = 0;
+
+/// A finger is (`down` != 0) or is no longer on the game's picture (`place`
+/// 0) or on its touch controls (1): a prompt then shows what is on the glass.
+/// The first call says this screen can be touched, which the player's own
+/// settings have a page for.
+export fn zigame_web_finger(place: u32, down: u32) void {
+    const live = &(host orelse return);
+    live.finger(place, down != 0);
+}
+
+/// Moves when `zigame_web_touch` may answer something else: the player changed
+/// a control, or how large and how clear the buttons on the glass are.
+export fn zigame_web_touch_revision() u32 {
+    const live = &(host orelse return 0);
+    return live.touchRevision();
+}
 
 /// The touch controls the page draws, as JSON (`web/touch.zig`: the stick,
 /// the buttons and the Standard Gamepad button or key each sends, the game's

@@ -359,9 +359,15 @@ Imports are WASI preview 1 and the `"wgpu"` functions; the COMMON contract reser
 | `zigame_web_frame(dt_ms f64) i32` | one animation frame: this frame's input to the scripts, the fixed 1/60 s steps `dt_ms` makes (`Session.advance`; a stall is clamped to 0.25 s), then the world drawn into the canvas. Answers the steps run (0 is normal on a fast display), -1 before a start, -2 once a `quit_game` row ran |
 | `zigame_web_key(code u32, down u32)` | key `code` went down (`down` != 0) or up. A tap shorter than a frame still reaches one step |
 | `zigame_web_key_count() u32`, `zigame_web_key_code(index u32) ptr`, `zigame_web_key_name(index u32) ptr` | the key table (`src/web/keys.zig`): `code` is an index into it, and the page builds its `KeyboardEvent.code -> index` map from the module (NUL-terminated strings in its memory; 0 past the end), so there is one table |
+| `zigame_web_key_print(code u32, character u32)` | this person's keyboard has `character` (a Unicode code point) printed on key `code`: what a prompt shows for it (docs/CONTROLS.md → "Button prompts"). A key keeps its name in the input map, which is where it is on a US keyboard. The page tells it from `navigator.keyboard` where the browser has that list, and from the first press of each key everywhere |
 | `zigame_web_pointer(x f32, y f32, buttons u32)` | the pointer at canvas pixels (physical), `buttons` as `MouseEvent.buttons` (1 left, 2 right, 4 middle); negative or non-finite: it left the canvas. The engine sees `MouseX`/`MouseY`/`MouseInside`, `Mouse1..3`, and `mousedx`/`mousedy` from the movement between frames |
 | `zigame_web_gamepad(pad u32, buttons u32, left_x, left_y, right_x, right_y, left_trigger, right_trigger f32)` | pad `pad` (0-3; 4 is the touch controls, the keyboard's player: 1, or the seat it took on the join screen) this frame: `buttons` bit `i` is **W3C Standard Gamepad** button `i`; sticks -1..1 with down positive, triggers 0..1 (`buttons[6/7].value`). Report every connected pad once per animation frame before `zigame_web_frame`; a pad not reported is released |
-| `zigame_web_ui() ptr`, `zigame_web_ui_len() u32` | this frame's HUD labels and screen widgets as JSON (`src/web/ui_frame.zig`), in the module's memory until the next call; the page paints it over the canvas (0 before a start) |
+| `zigame_web_gamepad_about(pad u32, maker u32, motors u32)` | what the page knows of pad `pad` beside what is held on it: who made it (0 it cannot tell, 1 Xbox, 2 PlayStation, 3 Nintendo, 4 Steam Deck), which is what its buttons look like in a prompt, and the motors the browser can reach (1 those in the hands, 2 those in the triggers, 3 both). Before the pad's first report, and again when it changes |
+| `zigame_web_rumble(pad u32) ptr` | the rumble the game has asked of pad `pad` since the last call: five `f32` in the module's memory until the next call (the heavy motor, the light one, the left trigger's, the right one's, each 0..1, and the seconds; all 0 stops it), or 0 for none |
+| `zigame_web_ui() ptr`, `zigame_web_ui_len() u32` | this frame's HUD labels and screen widgets as JSON (`src/web/ui_frame.zig`), in the module's memory until the next call; the page paints it over the canvas (0 before a start). `colors`, there only while the player has their colours changed, is what the page does to both canvases and the controls on the glass |
+| `zigame_web_spoken() ptr`, `zigame_web_spoken_len() u32` | the next line for a player who has the menus read aloud, in the module's memory until the next call; asked after each frame until it answers 0. `!` before the words cuts the last line short and alone is only quiet, `+` waits for it (docs/CONTROLS.md → "Read aloud") |
+| `zigame_web_finger(place u32, down u32)` | a finger is, or is no longer, on the game's picture (`place` 0) or on its touch controls (1). What it presses comes as the pointer's or the virtual pad's; this is for the prompts, which then show what is on the glass. The first call says the screen can be touched, and the player's settings get a page for it |
+| `zigame_web_touch_revision() u32` | moves when `zigame_web_touch` may answer something else: the player changed their controls or their options |
 | `zigame_web_touch() ptr`, `zigame_web_touch_len() u32` | the touch controls as JSON (`src/web/touch.zig`): the stick, each button's label and the Standard Gamepad button, trigger or key-table index it sends, the game's colours; `{"enabled":false}` for `"touch": false` (0 before a start; [Touch controls](#touch-controls)) |
 | `zigame_web_record() i32` | record what the page feeds the game from now on, as `zigame run --record` does (`Replay.recordHostInput`): 0 recording; -1 not started; -2 the game has already stepped (call it before the first frame: a replay starts from the scene as loaded); -3 out of memory |
 | `zigame_web_recording() ptr`, `zigame_web_recording_len() u32` | the recording so far as a `.replay` file, ending with a row of this frame's digest, so `zigame run <dir> --replay <file>` runs to here and checks it (0 when nothing is recording) |
@@ -379,8 +385,14 @@ input map in `project.json` needs nothing for the web; on another layout the web
 position (WASD stays under the left hand on AZERTY) where a native build follows the
 printed letter. The table is append-only. **Pads** map Standard Gamepad buttons 0-5, 8-16
 to `south east west north leftshoulder rightshoulder back start leftstick rightstick dpup
-dpdown dpleft dpright guide`, with the native noise floor (0.02) and NaN read as 0
-(`src/web/pads.zig`). **Logs** are WASI stderr lines (`[scope] level: text`), and a panic
+dpdown dpleft dpright guide`, and button 17, which not every controller has, to `touchpad` on a
+PlayStation controller and `misc1` (share, capture) on the others, with the native noise floor
+(0.02) and NaN read as 0 (`src/web/pads.zig`). The page tells who made a controller from the
+number or the name in its `id`, so a prompt shows what is printed on it, and plays the game's
+rumble through its `vibrationActuator`, the triggers' own motors too where the browser reaches
+them (`trigger-rumble`); where there is none the game plays without. The Gamepad API knows
+nothing of a controller's back paddles, its light, the resistance of its triggers or its gyro.
+**Logs** are WASI stderr lines (`[scope] level: text`), and a panic
 writes `[web] panic: <reason>` before it traps, so a page's console shows why.
 
 ### Drawing
@@ -430,7 +442,11 @@ labels (`gpu/hud.zig` → `collect`) and screen widgets (`Session.presentationNo
 one route `gpu/screen_overlay.zig` now takes too: a UI scene's layout, or every shown
 screen, then a scene fade) as JSON (`src/web/ui_frame.zig` — every number finite and every
 string UTF-8, since `JSON.parse` refuses `inf` and std.json writes a non-UTF-8 string as an
-array of numbers; either used to stop the web game —), and `web/zigame-ui.js` paints
+array of numbers; either used to stop the web game —; a drawn button's shapes are in `pictures`, a
+list that is there only when a text has one; a player's change of colours is in `colors`, twelve
+numbers of a matrix over linear light, which `web/zigame.js` puts on both canvases and the controls on
+the glass as a filter of the
+page's own, docs/CONTROLS.md → "Colours"), and `web/zigame-ui.js` paints
 it with a 2D context on a canvas laid over the WebGPU one (clicks pass through), rule for
 rule after `hud_dvui.zig`: labels first, widgets over them in layout order; a panel's fill
 and inside border, a bar's fill rectangle, a button's fill, focus ring and centred label,
@@ -560,6 +576,11 @@ so the page needs no input map and the game no touch code.
   neither scrolls, bounces nor selects (`index.html`); the controls keep clear of a notch and
   the home bar (`viewport-fit=cover`, `env(safe-area-inset-*)`).
 - **Let go:** `touchcancel`, the window's `blur` and a hidden tab release everything held.
+- **The player's own.** The layout is made over the map player 1 plays with, so a button sends
+  what they gave its action, and it has the options `touch.size`, `touch.opacity` and
+  `touch.mirrored` (docs/CONTROLS.md → "The options"). The page asks
+  `zigame_web_touch_revision()` before each frame and draws the controls again when they are
+  other ones. Larger buttons grow until the stick and the buttons meet, no further.
 - **Look:** sized from the screen (a unit is `clamp(0.8px, 0.26vmin, 1.3px)`, and no more than
   `100vw / 420`, so the stick and six buttons fit side by side on a phone held upright: a
   136-unit stick, an 84-unit primary button, 62-unit others, the fifth and sixth above),

@@ -409,7 +409,7 @@ test "/upgrade: what was put back into the project comes first, and what could n
         try ops_tests.cutShortOf(arena, session, &.{"project.json"});
         try bench.openCard();
         try expectEqualStrings("reported", bench.state());
-        try expectEqualStrings("zigame was ended while it wrote this upgrade into the project. As before the upgrade again: project.json.", bench.card().answer.?.put_back.?);
+        try expectEqualStrings("zigame was closed while it was writing this upgrade into the project. Put back as before the upgrade: project.json.", bench.card().answer.?.put_back.?);
         try bench.look("put-back");
 
         const rows = [_]upgrade.Difference{

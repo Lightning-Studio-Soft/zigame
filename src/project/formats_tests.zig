@@ -56,9 +56,14 @@ fn read(arena: Allocator, which: formats.Which, bytes: []const u8) ![]const u8 {
 
 test "formats: a number is one and one more for each step, and nothing written today says a number 1.0.0 did not" {
     for (formats.table) |format| {
+        // A recording may hold the game's actions since 1.1.0, and says 1 without them (`replay.zig`).
+        if (format.which == .replay) continue;
         try expectEqual(@as(u32, 1), formats.released(format.which));
         try expectEqual(if (format.says == .from_two) null else @as(?u32, 1), formats.said(format.which));
     }
+    try expectEqual(@as(u32, 2), formats.released(.replay));
+    // It only adds: no project has a file to look for.
+    try expect(formats.none());
     const before = formats.pretend(&made_up);
     defer _ = formats.pretend(before);
     try expectEqual(@as(u32, 3), formats.number(.credits));

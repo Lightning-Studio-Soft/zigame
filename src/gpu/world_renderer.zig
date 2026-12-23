@@ -58,6 +58,7 @@ const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
+const Viewer = @import("../ecs/viewer.zig").Viewer;
 const components = @import("../components/mod.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const gpu_types = @import("gpu_types.zig");
@@ -625,6 +626,8 @@ pub const WorldRenderer = struct {
     cloth_interp_scratch: std.ArrayList(mesh_mod.Vertex) = .empty,
     /// The `time` this frame renders at (the scene clock the water rolls with).
     frame_time: f32 = 0,
+    /// What whoever looks at this frame's world has asked of its picture.
+    viewer: Viewer = .{},
     /// Terrain meshes built from scratch, ever (docs/RENDERING.md →
     /// "Terrain and water") — what a test reads to see an unchanged terrain
     /// is not rebuilt.
@@ -1043,6 +1046,7 @@ pub const WorldRenderer = struct {
         // among them (they also move `frame_index`).
         if (!self.capturing) self.view_frame +%= 1;
         self.frame_time = time;
+        self.viewer = world.viewer;
         // Whatever the background loader finished since the last frame is
         // uploaded now, on this thread, before anything is looked up. The
         // sky's maps (their build has a worker of its own) are only taken

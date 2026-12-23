@@ -121,7 +121,7 @@ fn without(arena: Allocator, paths: []const []const u8, taken_out: []const []con
 
 fn backWords(arena: Allocator, left: take_mod.Files.Left) Allocator.Error![]const u8 {
     if (left.back.len == 0) return "";
-    return std.fmt.allocPrint(arena, " As before the upgrade again: {s}.", .{try upgrade_ops.someOf(arena, left.back)});
+    return std.fmt.allocPrint(arena, " Put back as before the upgrade: {s}.", .{try upgrade_ops.someOf(arena, left.back)});
 }
 
 /// What a look put back that a zigame ended midway had left, and what it did
@@ -129,7 +129,7 @@ fn backWords(arena: Allocator, left: take_mod.Files.Left) Allocator.Error![]cons
 pub fn putBackWords(arena: Allocator, left: take_mod.Files.Left) Allocator.Error!?[]const u8 {
     if (left.back.len + left.changed.len + left.saved.len == 0) return null;
     var words: std.ArrayList(u8) = .empty;
-    try words.appendSlice(arena, "zigame was ended while it wrote this upgrade into the project.");
+    try words.appendSlice(arena, "zigame was closed while it was writing this upgrade into the project.");
     try words.appendSlice(arena, try backWords(arena, left));
     if (left.changed.len > 0) try words.print(arena, " Changed since, so left as you have it: {s} (the checkpoint before has what it was).", .{try upgrade_ops.someOf(arena, left.changed)});
     if (left.saved.len > 0) try words.print(arena, " In a checkpoint made since, so left as it is: {s}.", .{try upgrade_ops.someOf(arena, left.saved)});

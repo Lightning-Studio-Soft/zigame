@@ -22,6 +22,7 @@ json_rewrite 5000
 material 5000
 model_picture 5000
 pe_header 5000
+player_settings 5000
 png 5000
 procgen_edits 5000
 progress 5000
@@ -29,6 +30,7 @@ project_json 5000
 replay 5000
 sound_recipe 5000
 strings 5000
+subtitles 5000
 tar 5000
 tilemap 5000
 update_manifest 5000

@@ -19,6 +19,9 @@ const scene_tools = @import("scene_tools.zig");
 const playtest_tools = @import("playtest_tools.zig");
 const play_look_tool = @import("play_look_tool.zig");
 const game_tools = @import("game_tools.zig");
+const player_tools = @import("player_tools.zig");
+const subtitle_tools = @import("subtitle_tools.zig");
+const color_tools = @import("color_tools.zig");
 const system_tools = @import("system_tools.zig");
 const settings_tools = @import("settings_tools.zig");
 const asset_tools = @import("asset_tools.zig");
@@ -169,7 +172,7 @@ pub const CheckpointReminder = struct {
         "set_physics_settings", "set_snap_settings", "set_metadata_settings", "set_net_settings",   "set_perf_settings",
         "set_camera_bookmark",  "set_tag_color",     "make_ragdoll",          "break_now",          "edit_planet",
         "blender_run",          "blender_export",    "save_scene",            "blender_stage",      "aim",
-        "edit_entities",        "unpack_spawner",
+        "edit_entities",        "unpack_spawner",    "subtitles",
     };
 
     /// The call of a run whose answer names the batch tool, and every
@@ -533,6 +536,8 @@ const ToolName = enum {
     set_theme,
     get_strings,
     set_string,
+    subtitles,
+    check_colorblind,
     get_input_map,
     set_input_map,
     save_game,
@@ -542,6 +547,7 @@ const ToolName = enum {
     check_saves,
     get_progress,
     reset_progress,
+    player_settings,
     start_level,
     get_variables,
     import_asset,
@@ -1031,6 +1037,8 @@ fn callTool(
         .set_theme => try settings_tools.setTheme(ctx, args, out),
         .get_strings => try game_tools.getStrings(ctx, out),
         .set_string => try game_tools.setString(ctx, args, out),
+        .subtitles => try subtitle_tools.subtitles(ctx, args, out),
+        .check_colorblind => try color_tools.checkColorblind(ctx, args, out),
         .get_input_map => try game_tools.getInputMap(ctx, out),
         .set_input_map => try game_tools.setInputMap(ctx, args, out),
         .save_game => try game_tools.saveGame(ctx, args, out),
@@ -1040,6 +1048,7 @@ fn callTool(
         .check_saves => try game_tools.checkSaves(ctx, args, out),
         .get_progress => try game_tools.getProgress(ctx, out),
         .reset_progress => try game_tools.resetProgress(ctx, out),
+        .player_settings => try player_tools.playerSettings(ctx, args, out),
         .start_level => try game_tools.startLevel(ctx, args, out),
         .get_variables => try game_tools.getVariables(ctx, args, out),
         .import_asset => try asset_tools.importAsset(ctx, args, out),
@@ -1392,6 +1401,10 @@ test {
     _ = @import("audio_tools_tests.zig");
     // list_fonts and set_theme's fonts (docs/ASSETS.md -> "Bundled fonts").
     _ = @import("font_tools_tests.zig");
+    _ = @import("input_tools_tests.zig");
+    _ = @import("player_tools.zig");
+    _ = @import("subtitle_tools.zig");
+    _ = @import("color_tools.zig");
     // make_sound and make_music on a real session (docs/AUDIO.md).
     _ = @import("sound_design_tools_tests.zig");
     // aim, place and make_texture through the agent's door (run 6).

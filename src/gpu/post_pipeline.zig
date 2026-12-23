@@ -150,6 +150,8 @@ pub const Params = struct {
     /// (`components.ImpactStyle` as its integer).
     impact: bool = false,
     impact_style: u32 = 0,
+    /// How much of it whoever looks has asked for (`ecs/viewer.zig`).
+    impact_share: f32 = 1.0,
 
     /// Whether any pass of `gpu/post_effects.zig` runs this frame.
     pub fn wantsEffects(self: Params) bool {
@@ -678,7 +680,7 @@ pub const PostPipeline = struct {
             .texel_size = .{ 1.0 / width_f, 1.0 / height_f, width_f, height_f },
             .stylize0 = .{ params.pixelate * scale, params.posterize, params.dither, params.halftone },
             .stylize1 = .{ @max(params.halftone_size * scale, 2.0), params.crt, params.crt_curvature, params.speed_lines },
-            .stylize2 = .{ if (params.impact) 1.0 else 0.0, @floatFromInt(params.impact_style), if (lut_size > 0) params.lut_strength else 0.0, @floatFromInt(lut_size) },
+            .stylize2 = .{ if (params.impact) params.impact_share else 0.0, @floatFromInt(params.impact_style), if (lut_size > 0) params.lut_strength else 0.0, @floatFromInt(lut_size) },
         };
         const bytes = std.mem.asBytes(&uniforms);
         wgpu.wgpuQueueWriteBuffer(self.queue, self.composite_uniform_buffer, 0, bytes.ptr, bytes.len);

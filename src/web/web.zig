@@ -15,6 +15,8 @@ pub const Host = game_host.Host;
 pub const keys = @import("keys.zig");
 /// A browser gamepad (Standard Gamepad mapping) in the engine's names.
 pub const pads = @import("pads.zig");
+/// What the page is to say aloud, for a player who has the menus read to them.
+pub const spoken = @import("spoken.zig");
 /// This frame's HUD labels and screen widgets, as the JSON a page paints.
 pub const ui_frame = @import("ui_frame.zig");
 /// The page's touch controls (`web.touch` and the input map), as the JSON a page draws.
@@ -25,6 +27,7 @@ test {
     _ = @import("game_host.zig");
     _ = @import("keys.zig");
     _ = @import("pads.zig");
+    _ = @import("spoken.zig");
     _ = @import("ui_frame.zig");
     _ = @import("touch.zig");
     // Natively these pass trivially; `zig build web-test` runs them as wasm.

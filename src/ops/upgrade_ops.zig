@@ -596,7 +596,7 @@ fn settle(session: *Session, arena: Allocator, folder: []const u8, action: api.U
     var runner: git.Runner = .{ .io = session.io, .root = session.project.root };
     switch (try end_mod.end(&files, state, &runner, if (action == .report) .none else .some)) {
         .back => |left| {
-            if (left.back.len > 0) log.warn("upgrade: zigame was ended while it took one; as before it again: {s}", .{try someOf(arena, left.back)});
+            if (left.back.len > 0) log.warn("upgrade: zigame was closed while it took one; put back as before it: {s}", .{try someOf(arena, left.back)});
             return .{ .settled = left };
         },
         .not_yet => |why| return .{ .answer = refused(try std.fmt.allocPrint(arena, "taking the upgrade was cut short, and {s}", .{why})) },

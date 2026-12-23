@@ -27,6 +27,7 @@ pub const games = [_]Game{
     .{ .version = "1.0.0", .name = "spawner_old", .hash = 0x8e7bc2f315582196 },
     .{ .version = "1.0.0", .name = "swarmfall", .hash = 0x54645fc7a1a2419e },
     .{ .version = "1.0.0", .name = "top_down_2d", .hash = 0x81f337bd76209bb8 },
+    .{ .version = "1.0.0", .name = "top_down_2d_paused", .hash = 0xd19f0e93f862aa5f },
 };
 
 /// **Files the games above have none of**, each as that version's own program

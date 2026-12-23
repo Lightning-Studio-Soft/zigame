@@ -105,15 +105,20 @@ pub const Step = struct {
     /// own. It leaves alone what already is as it says (a file made by hand has
     /// no number), and names an entity or a component as that file did. A
     /// number may be an `.integer`, a `.float` or a `.number_string`
-    /// (`asNumber`). A replay is handed over one line at a time.
-    run: *const fn (arena: Allocator, file: *Value) error{OutOfMemory}!void,
+    /// (`asNumber`). A replay is handed over one line at a time. Null for a step
+    /// that only adds: a file of the number before says nothing else than one of
+    /// its own would, so no file changes, and none is written anew for it.
+    run: ?*const fn (arena: Allocator, file: *Value) error{OutOfMemory}!void,
 };
 
 /// **Every step zigame has**, a format's own oldest first. Never deleted: a
 /// file of any earlier number takes them all.
 ///
-/// Empty today: no release since 1.0.0 changed what a file says.
-pub const steps = [_]Step{};
+/// None changes a file yet: what 1.0.0 wrote is as good as what is written today.
+pub const steps = [_]Step{
+    // A reader of 1 would play the keys and pass over the actions.
+    .{ .which = .replay, .since = "1.1.0", .what = "a recording has the game's actions beside the keys behind them", .run = null },
+};
 
 pub const Error = error{
     OutOfMemory,
@@ -178,9 +183,9 @@ fn lists() [2][]const Step {
     return .{ &steps, if (builtin.is_test) pretended else &.{} };
 }
 
-/// Whether no file has a step to take: nothing to look for, then.
+/// Whether no step changes a file: nothing to look for, then.
 pub fn none() bool {
-    for (lists()) |list| if (list.len != 0) return false;
+    for (lists()) |list| for (list) |step| if (step.run != null) return false;
     return true;
 }
 
@@ -263,7 +268,8 @@ pub fn runFrom(arena: Allocator, which: Which, at: u32, to: u32, file: *Value) e
     for (lists()) |list| for (list) |step| {
         if (step.which != which) continue;
         reached += 1;
-        if (reached > at and reached <= to) try step.run(arena, file);
+        if (reached <= at or reached > to) continue;
+        if (step.run) |run| try run(arena, file);
     };
 }
 
@@ -303,7 +309,8 @@ fn take(arena: Allocator, which: Which, part: *Value, whole: *Value, version: ?[
         if (step.which != which) continue;
         reached += 1;
         if (reached <= at or reached > to) continue;
-        try step.run(arena, part);
+        const run = step.run orelse continue;
+        try run(arena, part);
         const written = try json_rewrite.rewrite(arena, now.*, whole.*);
         if (written.ptr == now.ptr) continue;
         try took.append(arena, step);

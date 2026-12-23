@@ -126,8 +126,9 @@ fn isDue(to: []const u8, at: []const u8, version: []const u8, last: bool) bool {
     return last or store.versionOrder(to, version) != .gt;
 }
 
-/// Whether some format changed between the two versions.
+/// Whether some format changed between the two versions, and files with it.
 fn formatChanged(at: []const u8, version: []const u8) bool {
+    if (formats.none()) return false;
     for (std.enums.values(formats.Which)) |which| {
         if (formats.numberBy(which, at) != formats.numberBy(which, version)) return true;
     }

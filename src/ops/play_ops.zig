@@ -20,6 +20,8 @@ const behaviour = @import("../project/behaviour.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const join_ops = @import("join_ops.zig");
+const lost_pad_ops = @import("lost_pad_ops.zig");
+const player_ops = @import("player_ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const history_ops = @import("history_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
@@ -59,6 +61,9 @@ pub fn opSetPlayState(ctx: *anyopaque, state: api.PlayState) api.Error!void {
     switch (state) {
         .playing => {
             if (self.play_state == .stopped) {
+                // A recording whose play a scene load ended has no say in
+                // this one.
+                replay_watch.end(self);
                 try takeSnapshot(self);
                 beginPlayChanges(self);
                 beginRun(self);
@@ -96,6 +101,7 @@ pub fn opSetPlayState(ctx: *anyopaque, state: api.PlayState) api.Error!void {
             // `seq` is deliberately not reset: it is what tells a reader
             // the ring wrapped, and it stays monotonic for the session.
             harness_ops.resetHarness(self);
+            lost_pad_ops.runEnded(self);
             join_ops.runEnded(self);
             controller_ops.runEnded(self);
             replay_watch.end(self);
@@ -122,7 +128,11 @@ fn beginRun(self: *Session) void {
     // What was said before the run, such as a variable set while the game
     // was stopped, is where it starts and not something that happens in it.
     self.bus.clear();
-    self.bus.hears_written = behaviour.of(self.project.manifest()).hear_script_variables;
+    const behaves = behaviour.of(self.project.manifest());
+    self.bus.hears_written = behaves.hear_script_variables;
+    self.window_has_scale = behaves.slow_motion_in_window;
+    // Whose own controls and options count.
+    player_ops.beginPlay(self);
     // A local match's seats: picked on the join screen, or dealt.
     join_ops.beginPlay(self);
 }

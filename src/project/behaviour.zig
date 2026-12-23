@@ -71,6 +71,12 @@ pub const table = [_]Change{
         .now = "a game variable that a script changes is heard on the next frame by the reactions that wait for a variable, and zigame.on(\"variable\") hears every change",
         .before = "a reaction that waits for a variable hears only what a reaction or a pickup writes, never a script, and zigame.on(\"variable\") hears nothing",
     },
+    .{
+        .name = "slow_motion_in_window",
+        .since = "1.1.0",
+        .now = "zigame.time.set_scale changes how fast the game runs in its own window too (zigame run, a packaged game)",
+        .before = "zigame.time.set_scale changes how fast the game runs in the editor and the browser, and does nothing in the game's own window",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -79,6 +85,7 @@ pub const Set = struct {
     keep_new_variables: bool = true,
     online_menus: bool = true,
     hear_script_variables: bool = true,
+    slow_motion_in_window: bool = true,
 };
 
 comptime {

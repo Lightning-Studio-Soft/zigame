@@ -8,6 +8,8 @@ const ops_mod = @import("../ops/ops.zig");
 const harness = @import("../harness/harness.zig");
 const frame_steps = @import("frame_steps.zig");
 const api = @import("../ops/api.zig");
+const player_ops = @import("../ops/player_ops.zig");
+const behaviour = @import("../project/behaviour.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -104,10 +106,10 @@ test "a frame whose steps cost more than a step's time runs one of them, not fou
     // of work that made the next frame owe as much again, frame after frame.
     var fixture = try Fixture.init(heavy_source);
     defer fixture.deinit();
-    var accumulator: f64 = 0.25;
+    var accumulator: f64 = 0;
     var simulated: f64 = 0;
     const started = fixture.now();
-    const stepped = frame_steps.run(fixture.session, &accumulator, &simulated, null);
+    const stepped = frame_steps.run(fixture.session, 0.25, &accumulator, &simulated, null);
     const spent_ms = @as(f64, @floatFromInt(fixture.now() - started)) / std.time.ns_per_ms;
     if (stepped.steps != 1) {
         std.debug.print("the frame ran {d} steps ({d:.0} ms of work for 250 ms owed)\n", .{ stepped.steps, spent_ms });
@@ -123,12 +125,69 @@ test "a frame whose steps cost more than a step's time runs one of them, not fou
 test "a frame of cheap steps still catches up on a stall whole" {
     var fixture = try Fixture.init(light_source);
     defer fixture.deinit();
-    var accumulator: f64 = 0.25;
+    var accumulator: f64 = 0;
     var simulated: f64 = 0;
-    const stepped = frame_steps.run(fixture.session, &accumulator, &simulated, null);
+    const stepped = frame_steps.run(fixture.session, 0.25, &accumulator, &simulated, null);
     // 0.25 s is just short of fifteen f32 steps.
     try expectEqual(@as(u32, 14), stepped.steps);
     try expect(accumulator < Session.fixed_dt);
+}
+
+test "the window plays at the player's own speed and a script's, as the editor and the browser do" {
+    var fixture = try Fixture.init(light_source);
+    defer fixture.deinit();
+    const session = fixture.session;
+    const rows = [_]struct { player: f32 = 1, script: f32 = 1, menu: bool = false, steps: f64 }{
+        .{ .steps = 60 },
+        .{ .player = 0.5, .steps = 30 },
+        .{ .script = 0.25, .steps = 15 },
+        .{ .player = 0.75, .script = 2, .steps = 90 },
+        // A menu answers at the person's speed.
+        .{ .player = 0.5, .script = 0.25, .menu = true, .steps = 60 },
+    };
+    for (rows) |row| {
+        player_ops.setOption(session, 1, .game_speed, row.player);
+        session.time_scale = row.script;
+        if (row.menu) try session.showScreenNamed("accessibility", false);
+        var accumulator: f64 = 0;
+        var simulated: f64 = 0;
+        var window: u32 = 0;
+        var others: u32 = 0;
+        for (0..120) |_| window += frame_steps.run(session, 1.0 / 60.0, &accumulator, &simulated, null).steps;
+        for (0..120) |_| others += session.advance(1.0 / 60.0);
+        errdefer std.debug.print("speed {d}, scale {d}: {d} steps in two seconds in the window, {d} elsewhere\n", .{ row.player, row.script, window, others });
+        // Two seconds, a step more or less for what the row before left over.
+        try std.testing.expectApproxEqAbs(row.steps * 2, @as(f64, @floatFromInt(window)), 1);
+        try std.testing.expectApproxEqAbs(row.steps * 2, @as(f64, @floatFromInt(others)), 1);
+    }
+}
+
+test "behaviour slow_motion_in_window: a game of 1.0.0 goes at one speed in its own window whatever a script asks, as it did, and slower once that is on" {
+    var fixture = try Fixture.init(light_source);
+    defer fixture.deinit();
+    const session = fixture.session;
+    try session.ops().setPlayState(.stopped);
+    try session.project.setManifestKey(allocator, "engine", "\"1.0.0\"");
+    for ([_]?[]const u8{ null, "{\"slow_motion_in_window\":true}" }, [_]f64{ 120, 30 }) |block, in_window| {
+        if (block) |said| try session.project.setManifestKey(allocator, behaviour.key, said);
+        try session.ops().setPlayState(.playing);
+        session.time_scale = 0.25;
+        // Two seconds; what the player asks for counts in any game.
+        for ([_]f32{ 1, 0.5 }) |player| {
+            player_ops.setOption(session, 1, .game_speed, player);
+            var accumulator: f64 = 0;
+            var simulated: f64 = 0;
+            var window: u32 = 0;
+            var others: u32 = 0;
+            for (0..120) |_| window += frame_steps.run(session, 1.0 / 60.0, &accumulator, &simulated, null).steps;
+            for (0..120) |_| others += session.advance(1.0 / 60.0);
+            errdefer std.debug.print("{s}, the player's {d}: {d} steps in two seconds in the window, {d} elsewhere\n", .{ block orelse "no block", player, window, others });
+            try std.testing.expectApproxEqAbs(in_window * player, @as(f64, @floatFromInt(window)), 1);
+            try std.testing.expectApproxEqAbs(30 * player, @as(f64, @floatFromInt(others)), 1);
+        }
+        player_ops.setOption(session, 1, .game_speed, 1);
+        try session.ops().setPlayState(.stopped);
+    }
 }
 
 /// A second of frames that each owe `steps` steps, measured as a window host
@@ -138,8 +197,8 @@ fn playFrames(fixture: *Fixture, frames: usize, steps: u32) !api.PerfResult {
     for (0..frames) |_| {
         fixture.session.beginHostFrame();
         const started = fixture.now();
-        var accumulator: f64 = @as(f64, @floatFromInt(steps)) * Session.fixed_dt + 0.001;
-        _ = frame_steps.run(fixture.session, &accumulator, &simulated, null);
+        var accumulator: f64 = 0;
+        _ = frame_steps.run(fixture.session, @as(f64, @floatFromInt(steps)) * Session.fixed_dt + 0.001, &accumulator, &simulated, null);
         fixture.session.endHostFrame(@intCast(fixture.now() - started), 0);
     }
     return fixture.session.ops().getPerf(allocator);

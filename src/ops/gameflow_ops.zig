@@ -26,7 +26,10 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const player_ops = @import("player_ops.zig");
+const prompt_ops = @import("prompt_ops.zig");
 const scene_ops = @import("scene_ops.zig");
+const settings_page_ops = @import("settings_page_ops.zig");
 const components = @import("../components/mod.zig");
 const reactions = @import("../components/reactions.zig");
 const levels_mod = @import("../components/levels.zig");
@@ -209,6 +212,8 @@ pub const Kept = struct {
     progress: Progress,
     loaded: bool,
     scratch: bool,
+    /// Whether the players' own settings were a run's already.
+    settings: bool,
 };
 
 /// **Play from nothing, and keep nothing**: a play test or a replay starts
@@ -216,7 +221,7 @@ pub const Kept = struct {
 /// forgotten. The player's own progress is put back by `endScratch`.
 pub fn beginScratch(session: *Session) Kept {
     const state = &session.gameflow;
-    const kept = Kept{ .progress = state.progress, .loaded = state.loaded, .scratch = state.scratch };
+    const kept = Kept{ .progress = state.progress, .loaded = state.loaded, .scratch = state.scratch, .settings = player_ops.beginScratch(session) };
     state.progress = .{};
     state.scratch = true;
     state.revision +%= 1;
@@ -230,6 +235,7 @@ pub fn endScratch(session: *Session, kept: Kept) void {
     state.loaded = kept.loaded;
     state.scratch = kept.scratch;
     state.revision +%= 1;
+    player_ops.endScratch(session, kept.settings);
 }
 
 // ─── The levels ────────────────────────────────────────────────────────────
@@ -607,10 +613,11 @@ pub fn isBindingName(name: []const u8) bool {
     return false;
 }
 
-/// **The text `{level.<x>}` or `{setting.<x>}` shows**, written into
-/// `buffer`; null for a name that is neither. Nothing playing reads as empty;
+/// **The text `{level.<x>}`, `{setting.<x>}` or `{action:<x>}` shows**, written
+/// into `buffer`; null for a name that is none of them. Nothing playing reads as empty;
 /// a volume reads `70%`, the switch `On` or `Off`.
 pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const u8 {
+    if (prompt_ops.value(session, name, buffer)) |pictures| return pictures;
     if (std.mem.startsWith(u8, name, "setting.")) {
         const kind = setting_mod.kindOf(name["setting.".len..]) orelse return null;
         return switch (kind) {
@@ -691,6 +698,7 @@ pub fn refreshWidgets(session: *Session, instance: *ui.Instance) void {
         log.warn("settings not shown ({s})", .{@errorName(err)});
     };
     if (ui.credits_rows.needsBuild(world)) buildCredits(session, instance);
+    settings_page_ops.refresh(session, instance);
 }
 
 fn refreshLevelSelect(session: *Session, instance: *ui.Instance) void {
@@ -909,6 +917,7 @@ pub fn newCase(session: *Session) void {
     if (!session.gameflow.scratch) return;
     session.gameflow.progress = .{};
     session.gameflow.revision +%= 1;
+    player_ops.forgetTrial(session);
 }
 
 // ─── `zigame.levels.*` ─────────────────────────────────────────────────────

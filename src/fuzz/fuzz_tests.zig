@@ -171,6 +171,18 @@ fn guidedWith(settings: Settings, comptime name: []const u8) !void {
 
 // ─── The corpus and the targets agree ──────────────────────────────────────
 
+test "fuzz: every target has its two tests in this file" {
+    const source = @embedFile("fuzz_tests.zig");
+    for (targets.all) |target| {
+        for ([_][]const u8{ "corpusMode", "coverageGuided" }) |mode| {
+            var buffer: [96]u8 = undefined;
+            const call = try std.fmt.bufPrint(&buffer, "{s}(\"{s}\")", .{ mode, target.name });
+            errdefer std.debug.print("fuzz: nothing here runs {s}\n", .{call});
+            try std.testing.expect(std.mem.indexOf(u8, source, call) != null);
+        }
+    }
+}
+
 test "fuzz: every target has a corpus folder, and every file on disk is in corpus.zig" {
     for (targets.all) |target| {
         try std.testing.expect(corpus.seedsOf(target.name).len > 0);
@@ -554,6 +566,20 @@ test "fuzz: progress, corpus mode" {
 }
 test "fuzz: progress, coverage-guided" {
     try coverageGuided("progress");
+}
+
+test "fuzz: subtitles, corpus mode" {
+    try corpusMode("subtitles");
+}
+test "fuzz: subtitles, coverage-guided" {
+    try coverageGuided("subtitles");
+}
+
+test "fuzz: player_settings, corpus mode" {
+    try corpusMode("player_settings");
+}
+test "fuzz: player_settings, coverage-guided" {
+    try coverageGuided("player_settings");
 }
 
 test "fuzz: cube_lut, corpus mode" {

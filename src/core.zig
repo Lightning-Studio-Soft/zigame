@@ -479,6 +479,8 @@ test {
     _ = @import("project/states_check.zig");
     _ = @import("project/limb_check.zig");
     _ = @import("util/nearest_name.zig");
+    // Where a text too long for its place is cut.
+    _ = @import("util/letters.zig");
     // `check` for fights: movesets, fighters, stages, the clips a model lacks
     // (reached otherwise only through validate.zig's body, so its tests never ran).
     _ = @import("project/fight_check.zig");
@@ -582,6 +584,28 @@ test {
     // shards are lists of filters (`tools/graph plan` refuses to split the
     // tier while one is left).
     _ = @import("components/player_slot.zig");
+    // A player's own controls and options, and what the game does for them.
+    _ = @import("ops/prompt_ops.zig");
+    _ = @import("project/access_check.zig");
+    _ = @import("project/input_check.zig");
+    _ = @import("project/subtitle_check.zig");
+    _ = @import("project/subtitles.zig");
+    _ = @import("runtime/action_context.zig");
+    _ = @import("runtime/action_extras.zig");
+    _ = @import("runtime/action_memory.zig");
+    _ = @import("runtime/action_shape.zig");
+    _ = @import("runtime/color_vision.zig");
+    _ = @import("runtime/color_pairs.zig");
+    _ = @import("runtime/control_rows.zig");
+    _ = @import("runtime/gyro.zig");
+    _ = @import("runtime/one_hand.zig");
+    _ = @import("runtime/pad_light.zig");
+    _ = @import("runtime/pad_settings.zig");
+    _ = @import("runtime/rumble_patterns.zig");
+    _ = @import("runtime/subtitles.zig");
+    _ = @import("runtime/trigger_feel.zig");
+    _ = @import("runtime/voice.zig");
+    _ = @import("ui/subtitle_box.zig");
     _ = @import("ecs/sparse_index.zig");
     _ = @import("editor/recent.zig");
     _ = @import("gpu/hud.zig");

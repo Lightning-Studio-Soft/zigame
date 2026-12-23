@@ -456,8 +456,9 @@ test "old_files: each reader reads the file 1.0.0 wrote, and the same file in an
         // The writer says the new number, and reads what it wrote.
         const first_line = if (one.which == .replay) brought[0..std.mem.indexOfScalar(u8, brought, '\n').?] else brought;
         const file = try std.json.parseFromSliceLeaky(Value, arena, first_line, .{});
-        if ((formats.numberIn(one.which, file) catch 0) != 2) bad += wrong(one, "its writer does not say number 2: {s}", .{brought[0..@min(80, brought.len)]});
-        if (!std.mem.eql(u8, brought, try one.read(arena, brought))) bad += wrong(one, "what it writes at number 2 reads as something else", .{});
+        const pretended = formats.released(one.which) + 1;
+        if ((formats.numberIn(one.which, file) catch 0) != pretended) bad += wrong(one, "its writer does not say number {d}: {s}", .{ pretended, brought[0..@min(80, brought.len)] });
+        if (!std.mem.eql(u8, brought, try one.read(arena, brought))) bad += wrong(one, "what it writes at number {d} reads as something else", .{pretended});
     }
     try expectEqual(@as(usize, 0), bad);
 }

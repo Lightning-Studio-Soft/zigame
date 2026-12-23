@@ -146,6 +146,35 @@ test "a @key nothing answers is an error, and one the table has is not" {
     try expect(!mentions(list, "@play"));
 }
 
+test "an {action:...} nothing answers is an error on a screen and behind a @key, with the closest action" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const title = try fixture.project.readFile(allocator, "ui/title.json", 1 << 20);
+    defer allocator.free(title);
+    const asking = try std.mem.replaceOwned(u8, allocator, title, "\"label\": \"Play\"", "\"label\": \"{action:ui_acept} Play\"");
+    defer allocator.free(asking);
+    try fixture.project.writeFile("ui/title.json", asking);
+    {
+        const list = try fixture.run();
+        defer fixture.free(list);
+        try expect(mentions(list, "shows {action:ui_acept}, and project.json's input has no action called \"ui_acept\" (did you mean \"ui_accept\"?)"));
+    }
+
+    const right = try std.mem.replaceOwned(u8, allocator, title, "\"label\": \"Play\"", "\"label\": \"@play\"");
+    defer allocator.free(right);
+    try fixture.project.writeFile("ui/title.json", right);
+    try fixture.table.set("play", "Play {action:nowhere}");
+    {
+        const list = try fixture.run();
+        defer fixture.free(list);
+        try expect(mentions(list, "{action:nowhere}"));
+    }
+    try fixture.table.set("play", "Play {action:ui_accept}");
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expect(!mentions(list, "{action:"));
+}
+
 test "a Bar source that names nothing real is an error, in every shape" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
@@ -191,6 +220,36 @@ test "a screen file with no Screen root cannot be shown, and check says so" {
     const list = try fixture.run();
     defer fixture.free(list);
     try expect(mentions(list, "carries a Screen"));
+}
+
+test "a settings page that names a page there is not is an error, and one with real pages is not" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const screen =
+        \\{
+        \\  "zigame_scene": 1,
+        \\  "entities": [
+        \\    { "id": 0, "name": "Pause", "parent": null, "components": { "Screen": {} } },
+        \\    { "id": 1, "name": "Options", "parent": 0, "components": { "SettingsPage": { "pages": "PAGES" } } }
+        \\  ]
+        \\}
+        \\
+    ;
+    const wrong = try std.mem.replaceOwned(u8, allocator, screen, "PAGES", "keyboard, colours");
+    defer allocator.free(wrong);
+    try fixture.project.writeFile("ui/pause.json", wrong);
+    {
+        const list = try fixture.run();
+        defer fixture.free(list);
+        try expect(mentions(list, "Options has a page called \"colours\""));
+        try expectEqual(@as(usize, 1), errorCount(list));
+    }
+    const right = try std.mem.replaceOwned(u8, allocator, screen, "PAGES", "keyboard, seeing");
+    defer allocator.free(right);
+    try fixture.project.writeFile("ui/pause.json", right);
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expectEqual(@as(usize, 0), errorCount(list));
 }
 
 test "a ui file nobody lists is a warning, not an error" {

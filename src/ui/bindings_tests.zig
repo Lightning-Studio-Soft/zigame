@@ -128,6 +128,34 @@ test "what was authored survives the substitution" {
     try expectEqualStrings("Coins: 12", screen.getComponent(counter, components.Text).?.getText());
 }
 
+test "a line filled in from a translation that is too long ends with a whole letter" {
+    var game = try Game.init();
+    defer game.deinit();
+    var table: strings_mod.Table = .{ .allocator = allocator };
+    defer table.deinit();
+    // The name stands first, so what is cut is what the translation says.
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(allocator);
+    try line.appendSlice(allocator, "{coins} ");
+    while (line.items.len < 300) try line.appendSlice(allocator, "เหรียญ");
+    for (0..3) |start| {
+        const key = [_]u8{ 'k', '0' + @as(u8, @intCast(start)) };
+        try line.insert(allocator, 0, '-');
+        try table.set(&key, line.items);
+        for ([_]bindings.Sources{ game.sources(&table), .{ .strings = &table, .extra = .{ .ctx = &table, .lookup = noName } } }) |sources| {
+            var buffer: [bindings.max_line + 1]u8 = undefined;
+            const shown = bindings.resolveLine("@" ++ key, sources, &buffer).?;
+            try expect(std.unicode.utf8ValidateSlice(shown));
+            // `{coins}` became a shorter number after the line was cut.
+            try expect(shown.len <= buffer.len and shown.len + "{coins}".len + 3 > bindings.max_line);
+        }
+    }
+}
+
+fn noName(_: *anyopaque, _: []const u8, _: []u8) ?[]const u8 {
+    return null;
+}
+
 test "a screen with no game behind it draws what was authored" {
     var screen = World.init(allocator);
     defer screen.deinit();

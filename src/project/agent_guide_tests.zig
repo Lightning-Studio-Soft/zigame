@@ -47,9 +47,10 @@ const expect = std.testing.expect;
 /// (16633 tokens) exceeds maximum allowed tokens (10000)". At that measured
 /// 2.9 bytes a token, 16.5 KB is about 5,800 tokens, which leaves a person's own
 /// notes around the block room before the limit (16 KB until the recipes
-/// grew past it, a line each). The component reference is
+/// grew past it, a line each; 128 bytes more for the names of the controls'
+/// own components). The component reference is
 /// a file per drawer category (`componentFile`), read when one is needed.
-pub const guide_budget_bytes: usize = 16 * 1024 + 512;
+pub const guide_budget_bytes: usize = 16 * 1024 + 640;
 
 /// Bytes one topic file the guide points at may take: each must go in one
 /// Read too, with room to spare.
@@ -284,6 +285,8 @@ fn isKnownWord(token: []const u8) bool {
     for (action_map.defaults.table) |action| {
         if (std.mem.eql(u8, action.name, token)) return true;
     }
+    // What makes an action count (`double_tap`).
+    if (std.meta.stringToEnum(action_map.Trigger, token) != null) return true;
     for (templates.all) |template| {
         if (std.mem.eql(u8, template.name, token)) return true;
     }

@@ -1344,14 +1344,17 @@ test "an example's own project.json keys survive the copy, with the new project'
     const input = parsed.value.object.get("input").?.object;
     try std.testing.expect(input.get("light") != null);
     try std.testing.expect(input.get("p2_light") != null);
-    // A template with nothing beyond the name writes exactly what it always did.
+    // The emptiest one says one thing beyond the name: a game waits for a
+    // controller that goes.
     const plain_root = try std.fs.path.join(std.testing.allocator, &.{ buffer[0..length], "plain" });
     defer std.testing.allocator.free(plain_root);
     var plain = try Project.createWithOptions(std.testing.allocator, plain_root, "empty", "Plain", .{ .git = false });
     defer plain.deinit();
     const plain_text = try plain.readFile(std.testing.allocator, manifest_mod.file_name, manifest_mod.max_bytes);
     defer std.testing.allocator.free(plain_text);
-    const expected = try manifest_mod.encode(std.testing.allocator, .{ .name = "Plain" });
+    const bare = try manifest_mod.encode(std.testing.allocator, .{ .name = "Plain" });
+    defer std.testing.allocator.free(bare);
+    const expected = try std.mem.concat(std.testing.allocator, u8, &.{ bare[0 .. bare.len - "\n}\n".len], ",\n  \"input\": {\n    \"lost_controller\": \"pause\"\n  }\n}\n" });
     defer std.testing.allocator.free(expected);
     try std.testing.expectEqualStrings(expected, plain_text);
 }

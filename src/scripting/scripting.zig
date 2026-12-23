@@ -50,6 +50,7 @@ test {
     _ = @import("sandbox_tests.zig");
     _ = @import("input_tests.zig");
     _ = @import("player_input_tests.zig");
+    _ = @import("player_bindings.zig");
     _ = @import("snapshot.zig");
     _ = @import("behaviour_bindings_tests.zig");
     _ = @import("script_fields_tests.zig");

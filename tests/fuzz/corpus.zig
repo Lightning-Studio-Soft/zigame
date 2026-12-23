@@ -125,10 +125,13 @@ pub const folders = [_]Folder{
         seed("replay", "ci-platformer.replay"),
         seed("replay", "every-kind.replay"),
         seed("replay", "repro-frames-1e300.replay"),
+        seed("replay", "repro-nested-settings.replay"),
         seed("replay", "repro-step-9223372036854775807.replay"),
+        seed("replay", "two-players-settings.replay"),
     } },
     .{ .target = "project_json", .seeds = &.{
         seed("project_json", "empty.json"),
+        seed("project_json", "controllers.json"),
         seed("project_json", "every-section.json"),
         seed("project_json", "old-keys.json"),
         seed("project_json", "repro-engine-that-is-no-version.json"),
@@ -151,6 +154,12 @@ pub const folders = [_]Folder{
     .{ .target = "strings", .seeds = &.{
         seed("strings", "empty.json"),
         seed("strings", "table.json"),
+    } },
+    .{ .target = "subtitles", .seeds = &.{
+        seed("subtitles", "empty.json"),
+        seed("subtitles", "two-names.json"),
+        seed("subtitles", "voices.json"),
+        seed("subtitles", "what-is-wrong.json"),
     } },
     .{ .target = "save", .seeds = &.{
         seed("save", "repro-entity-id-16777217.json"),
@@ -227,6 +236,12 @@ pub const folders = [_]Folder{
         seed("progress", "levels-and-settings.json"),
         seed("progress", "refused-future-version.json"),
         seed("progress", "repro-score-1e308.json"),
+    } },
+    .{ .target = "player_settings", .seeds = &.{
+        seed("player_settings", "a-later-version.json"),
+        seed("player_settings", "empty.json"),
+        seed("player_settings", "two-players.json"),
+        seed("player_settings", "what-is-no-setting.json"),
     } },
     .{ .target = "draco", .seeds = &.{
         seed("draco", "breaker-creases-normals.drc"),

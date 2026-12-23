@@ -328,6 +328,9 @@ pub fn writeAction(writer: *std.Io.Writer, row: *const Row) std.Io.Writer.Error!
             if (target.len == 0) try writer.writeAll("join a multiplayer game") else try writer.print("join game at {s}", .{target});
         },
         .leave_game => try writer.writeAll("leave the multiplayer game"),
+        .enter_context => try writer.print("turn the {s} controls on", .{target}),
+        .leave_context => try writer.print("turn the {s} controls off", .{target}),
+        .pad_light => if (value.len == 0) try writer.writeAll("give the controller its own light back") else try writer.print("light the controller {s}", .{value}),
     }
 }
 

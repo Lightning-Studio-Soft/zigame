@@ -81,6 +81,48 @@ test "a string field truncates instead of overflowing" {
     try expectEqual(@as(usize, 31), screen.getName().len);
 }
 
+test "a line too long for what shows it ends with a whole letter, whatever it is written in" {
+    // The font code stops the program on half a letter. Four starts of each
+    // line put the cut at every place inside one of its letters.
+    for ([_][]const u8{ "Нажмите", "กดปุ่ม", "ボタンを押す", "😀🎮", "Bouton préféré " }) |words| {
+        for ([_][]const u8{ "", "a", "ab", "abc" }) |start| {
+            var line: std.ArrayList(u8) = .empty;
+            defer line.deinit(std.testing.allocator);
+            try line.appendSlice(std.testing.allocator, start);
+            while (line.items.len < 300) try line.appendSlice(std.testing.allocator, words);
+            errdefer std.debug.print("{s}\n", .{line.items});
+
+            var text = components.Text{};
+            text.setText(line.items);
+            try expectWhole(line.items, text.getTemplate(), ui_common.max_text_len);
+            text.setResolved(line.items);
+            try expectWhole(line.items, text.getText(), ui_common.max_text_len);
+            var button = components.Button{};
+            button.setLabel(line.items);
+            try expectWhole(line.items, button.getLabel(), ui_common.max_text_len);
+            button.setResolved(line.items);
+            try expectWhole(line.items, button.getText(), ui_common.max_text_len);
+            var label = components.Label{};
+            label.setText(line.items);
+            try expectWhole(line.items, label.getTemplate(), components.label_mod.max_text_len);
+            label.setResolved(line.items);
+            try expectWhole(line.items, label.getText(), components.label_mod.max_text_len);
+            try expect(label.showsResolved(line.items));
+            // A word a script puts into every line that shows it.
+            var word: components.variables_mod.Variable = .{ .kind = .text };
+            word.setText(line.items);
+            try expectWhole(line.items, word.getText(), components.variables_mod.max_text_len);
+        }
+    }
+}
+
+/// `kept` is the start of `line` in `room` bytes, short of it by less than a letter.
+fn expectWhole(line: []const u8, kept: []const u8, room: usize) !void {
+    try expect(std.unicode.utf8ValidateSlice(kept));
+    try expect(std.mem.startsWith(u8, line, kept));
+    try expect(kept.len <= room and kept.len + 4 > room);
+}
+
 test "a Screens row falls back to ui/<name>.json" {
     var row = components.ScreenRow{};
     row.setName("game_over");

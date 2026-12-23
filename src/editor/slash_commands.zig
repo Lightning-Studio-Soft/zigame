@@ -551,6 +551,9 @@ pub const commands = [_]Command{
     .{ .name = "get_progress", .tool = "get_progress", .usage = "/get_progress" },
     .{ .name = "reset_progress", .tool = "reset_progress", .usage = "/reset_progress", .checkpoint = .never },
     .{ .name = "start_level", .tool = "start_level", .usage = "/start_level [name|number|next|current]", .positionals = &.{"level"}, .checkpoint = .never },
+    // The player's own controls and options (docs/CONTROLS.md).
+    .{ .name = "player_settings", .tool = "player_settings", .usage = "/player_settings [option] [value]", .positionals = &.{ "option", "value" }, .checkpoint = .never },
+    .{ .name = "bind", .tool = "player_settings", .usage = "/bind <control> <input> [swap|take|both]", .positionals = &.{ "control", "input", "way" }, .required = 2, .checkpoint = .never },
     .{ .name = "snapshot", .tool = "snapshot", .usage = "/snapshot <name>", .positionals = &.{"name"}, .required = 1 },
     .{ .name = "load_snapshot", .tool = "load_snapshot", .usage = "/load_snapshot <name>", .positionals = &.{"name"}, .required = 1, .checkpoint = .never },
     .{ .name = "list_snapshots", .tool = "list_snapshots", .usage = "/list_snapshots" },
@@ -572,6 +575,8 @@ pub const commands = [_]Command{
     .{ .name = "set_theme", .tool = "set_theme", .usage = "/set_theme <clean|pixel|rounded> [theme-json]", .positionals = &.{ "preset", "theme" } },
     .{ .name = "get_strings", .tool = "get_strings", .usage = "/get_strings" },
     .{ .name = "set_string", .tool = "set_string", .usage = "/set_string <key> <text>", .positionals = &.{ "key", "value" }, .required = 1, .rest = true },
+    .{ .name = "subtitles", .tool = "subtitles", .usage = "/subtitles [<sound> <words>]", .positionals = &.{ "sound", "text" }, .rest = true },
+    .{ .name = "check_colorblind", .tool = "check_colorblind", .usage = "/check_colorblind <picture.png> [protan|deutan|tritan]", .positionals = &.{ "picture", "seen_by" }, .required = 1 },
     .{ .name = "get_input_map", .tool = "get_input_map", .usage = "/get_input_map" },
     .{ .name = "set_input_map", .tool = "set_input_map", .usage = "/set_input_map <action> [--keys A,B] [--buttons south] [--axes leftx] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F]", .positionals = &.{"action"}, .options = &.{ opt(.kind, "kind"), opt(.keys, "keys"), opt(.negative_keys, "negative_keys"), opt(.mouse_buttons, "mouse"), opt(.pad_buttons, "buttons"), opt(.negative_pad_buttons, "negative_buttons"), opt(.pad_axes, "axes"), opt(.dead_zone, "dead_zone"), opt(.invert, "invert"), opt(.scale, "scale") } },
     .{ .name = "inject_input", .tool = "inject_input", .usage = "/inject_input <name> [press|hold|release] [--kind key|action|…] [--frames N]", .positionals = &.{ "name", "phase" }, .options = &.{ opt(.kind, "kind"), opt(.frames, "frames") }, .checkpoint = .never },

@@ -1,0 +1,13 @@
+{
+  "place": "left",
+  "speakers": { "": "#fff", "Mira": 7, "Rook": { "name": "", "color": "no colour" } },
+  "sounds": {
+    "": "a sound without a name",
+    "assets/voice/a.wav": 3,
+    "assets/voice/b.wav": { "speaker": ["Mira"], "text": "   ", "seconds": -1 },
+    "assets/voice/c.wav": { "lines": [] },
+    "assets/voice/d.wav": { "lines": [{ "at": 1e300, "text": "late" }, "plain", 4, { "at": 2, "text": "é", "seconds": 1e9 }] },
+    "assets\\voice\\e.wav": { "text": "another way to write the path", "more": true }
+  },
+  "extra": [[[]]]
+}

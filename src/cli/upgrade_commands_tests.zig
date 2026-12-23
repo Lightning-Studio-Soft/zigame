@@ -127,7 +127,7 @@ test "upgrade command: a try that could not go on names what stopped it and what
 }
 
 test "upgrade command: what a zigame that was ended left half taken is put back and named before anything else, as words and as JSON" {
-    const put_back = "zigame was ended while it wrote this upgrade into the project. As before the upgrade again: project.json.";
+    const put_back = "zigame was closed while it was writing this upgrade into the project. Put back as before the upgrade: project.json.";
     const Case = struct { more: []const []const u8, state: []const u8, code: u8 = 0 };
     for ([_]Case{
         .{ .more = &.{"report"}, .state = "reported" },

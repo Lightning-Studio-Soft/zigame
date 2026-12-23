@@ -18,7 +18,9 @@
 //!   `zigame_web_gamepad` takes it), `trigger` (`"left"`/`"right"`, pulled all
 //!   the way) or `key` (a `keys.table` index, as `zigame_web_key` takes it);
 //! - `theme`: the game's own colours (`project.json` -> `theme`), so the
-//!   controls look like its screens.
+//!   controls look like its screens;
+//! - `size` (1.5), `opacity` (0.6) and `mirrored` (true): how the player has
+//!   them (docs/CONTROLS.md -> "The options"), each only when they changed it.
 //!
 //! `{"enabled":false}` is `"touch": false`: no controls.
 const std = @import("std");
@@ -31,9 +33,18 @@ const Layout = touch_layout.Layout;
 const Writer = std.Io.Writer;
 const log = @import("../util/log.zig").scoped(.web);
 
+/// How this player has them: the options `touch.size`, `touch.opacity` and
+/// `touch.mirrored`.
+pub const Look = struct {
+    size: f32 = 1,
+    opacity: f32 = 1,
+    /// The stick on the right, the buttons on the left.
+    mirrored: bool = false,
+};
+
 /// Write `layout` as the page's JSON, coloured by `theme`. A button whose key
 /// the page's key table lacks is left out (logged: it could never be pressed).
-pub fn write(layout: *const Layout, theme: *const theme_mod.Theme, out: *Writer) Writer.Error!void {
+pub fn write(layout: *const Layout, look: Look, theme: *const theme_mod.Theme, out: *Writer) Writer.Error!void {
     var json: std.json.Stringify = .{ .writer = out };
     try json.beginObject();
     try json.objectField("enabled");
@@ -78,6 +89,19 @@ pub fn write(layout: *const Layout, theme: *const theme_mod.Theme, out: *Writer)
     try writeButtons(&json, layout.mainButtons());
     try json.objectField("top");
     try writeButtons(&json, layout.topButtons());
+
+    inline for (.{ "size", "opacity" }) |field| {
+        const value: f32 = @field(look, field);
+        if (value != 1) {
+            try json.objectField(field);
+            // Steps of a tenth, not what a tenth is in binary.
+            try json.print("{d}", .{@round(value * 100) / 100});
+        }
+    }
+    if (look.mirrored) {
+        try json.objectField("mirrored");
+        try json.write(true);
+    }
 
     try json.objectField("theme");
     try json.beginObject();

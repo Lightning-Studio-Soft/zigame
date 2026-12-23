@@ -19,6 +19,7 @@ const components = @import("../components/mod.zig");
 const layout_mod = @import("layout.zig");
 const theme_mod = @import("theme.zig");
 const dump = @import("dump.zig");
+const enlarge = @import("enlarge.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -161,6 +162,42 @@ test "every template's screens lay out clean at 800x600, 1280x720 and 1920x1080"
             }
         }
     }
+}
+
+test "with the largest words every template's screens are still whole, and all but the fullest are larger" {
+    var registry = registry_mod.ComponentRegistry.init(allocator);
+    defer registry.deinit();
+    try components.registerBuiltins(&registry);
+    const theme = theme_mod.default();
+    var smallest: f32 = 2;
+    for (&templates.all) |*template| {
+        for (finished_screen_names) |name| {
+            const contents = screenFile(template, name) orelse continue;
+            var world = world_mod.World.init(allocator);
+            defer world.deinit();
+            try serialization.worldFromJson(allocator, &world, &registry, contents);
+            for ([_][2]u32{ .{ 1920, 1080 }, .{ 800, 600 } }) |size| {
+                var options: layout_mod.Options = .{ .width = size[0], .height = size[1], .theme = &theme, .measure = layout_mod.syntheticMeasure() };
+                options.enlarged = try enlarge.fitting(allocator, &world, options, 2, null);
+                var nodes: std.ArrayList(layout_mod.Node) = .empty;
+                defer nodes.deinit(allocator);
+                try layout_mod.layout(allocator, &world, options, &nodes);
+                var report = try dump.lint(allocator, nodes.items, name);
+                defer report.deinit();
+                for (report.items) |finding| {
+                    std.debug.print("{s}/ui/{s}.json at {d}x{d}, {d:.2} times as large: {s} {s}\n", .{ template.name, name, size[0], size[1], options.enlarged, @tagName(finding.rule), finding.message });
+                }
+                try expectEqual(@as(usize, 0), report.items.len);
+                smallest = @min(smallest, options.enlarged);
+                // A window of 800x600 has less room beside what is on it.
+                const enough: f32 = if (size[0] == 1920) 1.2 else 1.1;
+                if (options.enlarged >= enough) continue;
+                std.debug.print("{s}/ui/{s}.json at {d}x{d} is only {d:.2} times as large\n", .{ template.name, name, size[0], size[1], options.enlarged });
+                try expect(!std.mem.eql(u8, name, "title") and !std.mem.eql(u8, name, "hud") and !std.mem.eql(u8, name, "pause"));
+            }
+        }
+    }
+    std.debug.print("the fullest of the templates' screens is shown {d:.2} times as large\n", .{smallest});
 }
 
 test "every template's title screen has a Play and a Quit that do something" {

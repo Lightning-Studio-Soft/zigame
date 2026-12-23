@@ -112,7 +112,7 @@ test "upgrade project: what somebody made a checkpoint of since stays, the rest 
 
     const said = try ask(arena, &bench, .report);
     try expectSays(said, "\"state\": \"reported\"");
-    try expectSays(said, "As before the upgrade again: project.json.");
+    try expectSays(said, "Put back as before the upgrade: project.json.");
     try expectSays(said, "In a checkpoint made since, so left as it is: fixed.txt.");
     try expectEqualStrings("1.0.0", try bench.engineOnDisk(arena));
     try expectEqualStrings("the jump is higher\n", try read(arena, bench.root, "fixed.txt"));
@@ -169,7 +169,7 @@ test "upgrade project: with no history left at all, a take that was cut short is
     defer bench.deinit();
     try common.cutShort(arena, &bench, &every);
     try Dir.cwd().deleteTree(io, try std.fs.path.join(arena, &.{ bench.root, ".git" }));
-    try expectSays(try ask(arena, &bench, .report), "As before the upgrade again: fixed.txt, project.json, scripts/kept.lua.");
+    try expectSays(try ask(arena, &bench, .report), "Put back as before the upgrade: fixed.txt, project.json, scripts/kept.lua.");
     try expectEqualStrings("1.0.0", try bench.engineOnDisk(arena));
     // Undo needs one, and the answer says how to get it.
     const refused = try ask(arena, &bench, .take);
@@ -194,12 +194,12 @@ test "upgrade project: a file that cannot be put back yet is named, and so are t
     if (Dir.cwd().access(io, scripts, .{ .write = true })) |_| return error.SkipZigTest else |_| {}
     const stuck = try ask(arena, &bench, .report);
     try expectSays(stuck, "\"state\": \"refused\"");
-    try expectSays(stuck, "scripts/kept.lua could not be put back as it was before the upgrade. As before the upgrade again: fixed.txt, project.json.");
+    try expectSays(stuck, "scripts/kept.lua could not be put back as it was before the upgrade. Put back as before the upgrade: fixed.txt, project.json.");
     try expectEqualStrings("1.0.0", try bench.engineOnDisk(arena));
     setWritable(scripts, true);
     const said = try ask(arena, &bench, .report);
     try expectSays(said, "\"state\": \"reported\"");
-    try expectSays(said, "As before the upgrade again: scripts/kept.lua.");
+    try expectSays(said, "Put back as before the upgrade: scripts/kept.lua.");
     try common.expectAsItWas(arena, &bench, was);
 }
 
@@ -218,7 +218,7 @@ test "upgrade project: a file that nobody can read just now is not written over 
     defer setMode(fixed, 0o644);
     // Nothing is kept from an administrator.
     if (Dir.cwd().access(io, fixed, .{ .read = true })) |_| return error.SkipZigTest else |_| {}
-    try expectSays(try ask(arena, &bench, .report), "fixed.txt could not be put back as it was before the upgrade. As before the upgrade again: project.json, scripts/kept.lua.");
+    try expectSays(try ask(arena, &bench, .report), "fixed.txt could not be put back as it was before the upgrade. Put back as before the upgrade: project.json, scripts/kept.lua.");
     setMode(fixed, 0o644);
     try expectSays(try ask(arena, &bench, .report), "Changed since, so left as you have it: fixed.txt");
     try expectEqualStrings("changed since\n", try read(arena, bench.root, "fixed.txt"));
@@ -294,7 +294,7 @@ test "upgrade project: while another git keeps the index, nothing is put back un
     try Dir.cwd().deleteFile(io, try std.fs.path.join(arena, &.{ bench.root, ".git/index.lock" }));
     const said = try ask(arena, &bench, .report);
     try expectSays(said, "\"state\": \"reported\"");
-    try expectSays(said, "As before the upgrade again: fixed.txt, project.json, scripts/kept.lua.");
+    try expectSays(said, "Put back as before the upgrade: fixed.txt, project.json, scripts/kept.lua.");
     try common.expectAsItWas(arena, &bench, was);
     try common.expectTaken(arena, &bench, staged, was);
 }

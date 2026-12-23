@@ -125,6 +125,7 @@ pub const Mailbox = struct {
         get_strings: struct { allocator: Allocator, result: api.Error![]api.StringEntry = undefined },
         set_string: struct { request: api.SetStringRequest, result: api.Error!void = undefined },
         get_input_map: struct { allocator: Allocator, result: api.Error![]api.InputAction = undefined },
+        get_input_contexts: struct { allocator: Allocator, result: api.Error![]api.InputContextInfo = undefined },
         set_input_map: struct { request: api.SetInputMapRequest, result: api.Error!void = undefined },
         save_game: struct { request: api.SaveGameRequest, result: api.Error!void = undefined },
         load_game: struct { slot: []const u8, result: api.Error!void = undefined },
@@ -189,6 +190,9 @@ pub const Mailbox = struct {
         inject_input: struct { request: api.InjectInputRequest, result: api.Error!void = undefined },
         rumble: struct { request: api.RumbleRequest, result: api.Error!api.RumbleResult = undefined },
         controllers: struct { allocator: Allocator, request: api.ControllersRequest, result: api.Error!api.ControllersResult = undefined },
+        player_settings: struct { allocator: Allocator, request: api.PlayerSettingsRequest, result: api.Error!api.PlayerSettings = undefined },
+        subtitles: struct { allocator: Allocator, request: api.SubtitlesRequest, result: api.Error!api.Subtitles = undefined },
+        check_colorblind: struct { allocator: Allocator, request: api.ColorblindRequest, result: api.Error!api.ColorblindReport = undefined },
         get_state: struct { allocator: Allocator, request: api.StateRequest, result: api.Error!api.StateResult = undefined },
         events: struct { allocator: Allocator, filter: api.EventFilter, result: api.Error![]api.EventRecord = undefined },
         probe_pixels: struct { request: api.ProbeRequest, result: api.Error!api.ProbeResult = undefined },
@@ -530,6 +534,7 @@ pub const Mailbox = struct {
             .get_strings => |*call| call.result = self.direct.getStrings(call.allocator),
             .set_string => |*call| call.result = self.direct.setString(call.request),
             .get_input_map => |*call| call.result = self.direct.getInputMap(call.allocator),
+            .get_input_contexts => |*call| call.result = self.direct.getInputContexts(call.allocator),
             .set_input_map => |*call| call.result = self.direct.setInputMap(call.request),
             .save_game => |*call| call.result = self.direct.saveGame(call.request),
             .load_game => |*call| call.result = self.direct.loadGame(call.slot),
@@ -591,6 +596,9 @@ pub const Mailbox = struct {
             .inject_input => |*call| call.result = self.direct.injectInput(call.request),
             .rumble => |*call| call.result = self.direct.rumble(call.request),
             .controllers => |*call| call.result = self.direct.controllers(call.allocator, call.request),
+            .player_settings => |*call| call.result = self.direct.playerSettings(call.allocator, call.request),
+            .subtitles => |*call| call.result = self.direct.subtitles(call.allocator, call.request),
+            .check_colorblind => |*call| call.result = self.direct.checkColorblind(call.allocator, call.request),
             .get_state => |*call| call.result = self.direct.getState(call.allocator, call.request),
             .events => |*call| call.result = self.direct.events(call.allocator, call.filter),
             .probe_pixels => |*call| call.result = self.direct.probePixels(call.request),
@@ -744,6 +752,7 @@ pub const Mailbox = struct {
         .getStrings = proxyGetStrings,
         .setString = proxySetString,
         .getInputMap = proxyGetInputMap,
+        .getInputContexts = proxyGetInputContexts,
         .setInputMap = proxySetInputMap,
         .saveGame = proxySaveGame,
         .loadGame = proxyLoadGame,
@@ -806,6 +815,9 @@ pub const Mailbox = struct {
         .injectInput = proxyInjectInput,
         .rumble = proxyRumble,
         .controllers = proxyControllers,
+        .playerSettings = proxyPlayerSettings,
+        .subtitles = proxySubtitles,
+        .checkColorblind = proxyCheckColorblind,
         .getState = proxyGetState,
         .events = proxyEvents,
         .probePixels = proxyProbePixels,
@@ -1250,6 +1262,12 @@ pub const Mailbox = struct {
         return request.call.get_input_map.result;
     }
 
+    fn proxyGetInputContexts(ctx: *anyopaque, allocator: Allocator) api.Error![]api.InputContextInfo {
+        var request = Request{ .call = .{ .get_input_contexts = .{ .allocator = allocator } } };
+        from(ctx).submit(&request);
+        return request.call.get_input_contexts.result;
+    }
+
     fn proxySetInputMap(ctx: *anyopaque, bind: api.SetInputMapRequest) api.Error!void {
         var request = Request{ .call = .{ .set_input_map = .{ .request = bind } } };
         from(ctx).submit(&request);
@@ -1620,6 +1638,24 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .controllers = .{ .allocator = allocator, .request = asked } } };
         from(ctx).submit(&request);
         return request.call.controllers.result;
+    }
+
+    fn proxyPlayerSettings(ctx: *anyopaque, allocator: Allocator, asked: api.PlayerSettingsRequest) api.Error!api.PlayerSettings {
+        var request = Request{ .call = .{ .player_settings = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.player_settings.result;
+    }
+
+    fn proxySubtitles(ctx: *anyopaque, allocator: Allocator, asked: api.SubtitlesRequest) api.Error!api.Subtitles {
+        var request = Request{ .call = .{ .subtitles = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.subtitles.result;
+    }
+
+    fn proxyCheckColorblind(ctx: *anyopaque, allocator: Allocator, asked: api.ColorblindRequest) api.Error!api.ColorblindReport {
+        var request = Request{ .call = .{ .check_colorblind = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.check_colorblind.result;
     }
 
     fn proxyInjectInput(ctx: *anyopaque, inject: api.InjectInputRequest) api.Error!void {

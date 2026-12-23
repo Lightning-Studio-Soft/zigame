@@ -38,6 +38,8 @@ pub const wfc = @import("targets/wfc.zig");
 pub const procgen_edits = @import("targets/procgen_edits.zig");
 pub const sound_recipe = @import("targets/sound_recipe.zig");
 pub const progress = @import("targets/progress.zig");
+pub const player_settings = @import("targets/player_settings.zig");
+pub const subtitles = @import("targets/subtitles.zig");
 pub const cube_lut = @import("targets/cube_lut.zig");
 pub const model_picture = @import("targets/model_picture.zig");
 pub const compressed = @import("targets/compressed.zig");
@@ -81,6 +83,8 @@ pub const all = [_]*const fuzz.Target{
     &procgen_edits.target,
     &sound_recipe.target,
     &progress.target,
+    &player_settings.target,
+    &subtitles.target,
     &cube_lut.target,
     &model_picture.target,
     &compressed.draco,

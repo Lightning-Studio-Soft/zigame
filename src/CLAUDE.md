@@ -130,6 +130,7 @@ Each one cost a bug; the doc in brackets has the story and the detail.
 | Rendering: materials, shadows, environment, post, toon shading and art styles, culling, animation, particles, smooth motion, the swapchain, capture | docs/RENDERING.md | `src/gpu/`, `src/environment/`, `src/animation/`, `src/particles/`, `src/shaders/` |
 | The HUD's `Label` overlay | docs/HUD.md | `src/gpu/hud.zig` |
 | A game's screens and widgets, the theme, strings, a finished game's menus | docs/UI.md | `src/ui/`, `src/gpu/hud_dvui.zig` |
+| The player's own controls and options, button prompts, controllers, accessibility | docs/CONTROLS.md | `src/runtime/player_*.zig`, `src/runtime/control_rows.zig`, `src/ops/player_ops.zig` |
 | Assets: import, sidecars, kits, credits, fetching, external files; the Blender art pipeline | docs/ASSETS.md | `src/assets/`, `src/blender/` |
 | The fighting kit | docs/FIGHTING.md | `src/fighting/` |
 | Networking: lockstep, rollback, state sync, the wire, `net_simulate` | docs/NETWORKING.md | `src/net/` |
