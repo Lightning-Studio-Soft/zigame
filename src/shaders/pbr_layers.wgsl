@@ -287,10 +287,10 @@ fn shade_layers(in: VertexOut) -> Shaded {
     let view_dir = normalize(scene.camera_pos - in.world_position);
     let albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
-    if (LIT_HOLES && in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff) {
-        discard;
-    }
-    if (LIT_HOLES && faded_out(in.fade, in.clip_position.xy)) {
+    let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;
+    // ONE `discard`, as there: with two in a row an Apple GPU wrote the pixels
+    // it was to throw away, black and with their depth.
+    if (LIT_HOLES && (cut_out || faded_out(in.fade, in.clip_position.xy))) {
         discard;
     }
     let emissive = in.emissive.xyz * maps.emissive;
