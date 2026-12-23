@@ -34,7 +34,7 @@ commits; the next release lists the commits since that tag.
 
 ### Fixed
 
-- **zigame and the games it packages start on any 64-bit Linux PC:** the 1.0.0 Linux downloads were built for a CPU with AVX-512 and stopped at once with "illegal instruction" on the many PCs without it. A Linux game packaged with 1.0.0 has the same fault: build it again with 1.0.1. Windows, macOS and browser builds never had it.
+- **zigame and the games it packages start on any 64-bit Linux PC:** the 1.0.0 Linux downloads were built for a CPU with AVX-512 and stopped at once with "illegal instruction" on the many PCs without it. A Linux game packaged with 1.0.0 has the same fault: build it again with 1.0.1. The 1.0.0 Mac download was built for an M5 and stopped the same way on every older Mac, and so does a Mac game packaged with it. Windows and browser builds never had it.
 - **zigame no longer closes on a Windows PC whose graphics driver has no Vulkan:** there it draws with Direct3D 12, whose compiler refused a shader, and the first 3D scene ended the program. Nothing looks different. <!-- 13886947 -->
 
 ## [1.0.0] - 2026-12-15
