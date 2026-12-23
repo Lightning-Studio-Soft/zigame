@@ -640,6 +640,14 @@ test "a marker whose staged folder is gone is dropped instead of believed" {
     try expect(!world.has(&.{ update.dir_name, update.pending_name }));
 }
 
+test "a marker that is not the updater's is no update, and not another start's work either" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try world.write(&.{ update.dir_name, update.pending_name }, "{}");
+    // A start that took it for one would start the game again, and again.
+    try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+}
+
 test "no marker at all is not an error" {
     var world = try World.init("1.0.0", "1.2.0");
     defer world.deinit();
@@ -741,6 +749,62 @@ test "a start that is stopped in a folder's swap is ended by the next one" {
         try expect(!world.has(&.{ update.dir_name, "1.2.0", "bundle" }));
         try expect(!world.has(&.{ update.dir_name, update.pending_name }));
     }
+}
+
+/// One of several starts of a game, on a thread and with an `Io` of its own.
+const Start = struct {
+    dir: []const u8,
+    swap: update.Swap = .{},
+
+    fn play(self: *Start) void {
+        var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{});
+        defer threaded.deinit();
+        self.swap = update.applyPendingIn(std.heap.page_allocator, threaded.io(), self.dir, exe_name);
+    }
+};
+
+test "starts at the same moment take the next version once, and whole" {
+    for (0..40) |round| {
+        errdefer std.debug.print("in round {d}\n", .{round});
+        var world = try stagedFolder();
+        defer world.deinit();
+        var starts: [3]Start = @splat(.{ .dir = world.exeDir() });
+        var threads: [starts.len]std.Thread = undefined;
+        for (&starts, &threads) |*start, *thread| thread.* = try std.Thread.spawn(.{}, Start.play, .{start});
+        for (threads) |thread| thread.join();
+        try expectWhole(&world, .new);
+        try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+    }
+}
+
+/// A folder's whole swap, with time for another start before every step.
+fn swapSlowly(world: *const World) !void {
+    for ([_]Step{ .game_aside, .game_in, .launcher, .launch_file }) |step| {
+        try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+        try step.do(world);
+    }
+    const marker = try world.join(&.{ update.dir_name, update.pending_name });
+    defer allocator.free(marker);
+    try std.Io.Dir.cwd().deleteFile(io, marker);
+}
+
+test "a start that comes while another one swaps waits for it, and the new version's program plays" {
+    var world = try stagedFolder();
+    defer world.deinit();
+    const path = try world.join(&.{ update.dir_name, update.swap_lock_name });
+    defer allocator.free(path);
+    const lock = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive });
+    var second: Start = .{ .dir = world.exeDir() };
+    const thread = std.Thread.spawn(.{}, Start.play, .{&second}) catch |err| {
+        lock.close(io);
+        return err;
+    };
+    const first = swapSlowly(&world);
+    lock.close(io);
+    thread.join();
+    try first;
+    try expect(second.swap.swapped and second.swap.settled);
+    try expectWhole(&world, .new);
 }
 
 test "a swap whose marker cannot be deleted says so" {

@@ -1432,7 +1432,8 @@ can fail a launch, and both are silent unless something is worth a log line:
    is open (a second copy that still plays, a virus scanner), and then nothing has changed;
    the launcher; `zigame-launch.json`, which says the version; and what `beside/` holds. The
    old `game/` waits in `.update/` and goes back when the launcher is refused. A start that is
-   stopped anywhere in it leaves the marker, and the next one does the rest. A game of one
+   stopped anywhere in it leaves the marker, and the next one does the rest. One start at a
+   time does this (`.update/swap.lock`): another that comes meanwhile waits for it. A game of one
    file has nothing of its own beside it: when its next version is a folder and something with
    the name of one of its parts lies there, nothing is replaced and that copy keeps its version.
    The re-verification matters because `.update/` sat on disk between the two runs: the marker
