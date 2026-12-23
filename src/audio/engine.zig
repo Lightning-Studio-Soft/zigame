@@ -37,6 +37,7 @@ const audio_occlusion = components.audio_occlusion_mod;
 const null_entity = @import("../ecs/sparse_set.zig").null_entity;
 const buses_mod = @import("buses.zig");
 const nodes = @import("nodes.zig");
+const weather_audio = @import("weather_audio.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const asset_path = @import("../assets/asset_path.zig");
 pub const Bus = buses_mod.Bus;
@@ -354,6 +355,8 @@ pub const AudioEngine = struct {
     /// The room the listener was last found in (docs/AUDIO.md → "Reverb
     /// zones"): what the reverb node was told.
     room: RoomSettings = .{},
+    /// What the weather sounds like (docs/AUDIO.md → "The weather").
+    weather: weather_audio.State = .{},
     /// Where the listener was last frame, for its own Doppler velocity.
     last_listener: math.Vec = math.vec3_zero,
     has_last_listener: bool = false,
@@ -513,6 +516,7 @@ pub const AudioEngine = struct {
     pub fn destroy(self: *AudioEngine) void {
         const allocator = self.allocator;
         self.stopAll();
+        self.weather.deinit(allocator);
         self.sounds.deinit(allocator);
         self.music.deinit(allocator);
         self.one_shots.deinit(allocator);
@@ -590,6 +594,7 @@ pub const AudioEngine = struct {
         self.forgetReborn(world);
         const heard = self.syncListener(world, dt);
         self.syncRoom(world);
+        weather_audio.sync(self, world, dt);
 
         var iterator = self.sounds.valueIterator();
         while (iterator.next()) |record| record.seen = false;
@@ -1303,6 +1308,7 @@ pub const AudioEngine = struct {
             self.allocator.destroy(one_shot.sound);
         }
         self.one_shots.clearRetainingCapacity();
+        self.weather.forget();
         self.warned_no_listener = false;
     }
 

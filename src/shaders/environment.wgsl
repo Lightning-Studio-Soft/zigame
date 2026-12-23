@@ -208,12 +208,30 @@ fn sh_irradiance(normal: vec3<f32>) -> vec3<f32> {
     return max(result, vec3<f32>(0.0));
 }
 
+/// A closed sky from below, as the clouds are drawn (`clouds.wgsl`): a little
+/// brighter straight up, and the dim ground under the horizon.
+/// `cloud_cover.zig`'s `Under.at`.
+fn env_clouds_under(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
+    var up = vec3<f32>(0.0, 1.0, 0.0);
+    if (env.clouds_planet.w > 0.0) {
+        up = normalize(scene.camera_pos - env.clouds_planet.xyz);
+    }
+    let rise = dot(normalize(direction), up);
+    let wide = 0.02 + 0.6 * roughness;
+    let gain = env.fog_params2.w * mix(max(rise, 0.0) * max(rise, 0.0), 0.5, roughness);
+    return env.clouds_under.rgb * mix(0.25, 1.0 + gain, smoothstep(-wide, wide, rise));
+}
+
 /// The prefiltered sky along the reflection vector: level 0 is a mirror,
 /// the last level roughness 1 (`env.rotation.w`). Scaled by `sky_intensity`
 /// (`env.rotation.z`), which the CPU leaves out so dimming never rebuilds.
 fn env_specular_sample(reflect_direction: vec3<f32>, roughness: f32) -> vec3<f32> {
     let uv = equirect_uv(env_panorama_direction(reflect_direction));
-    return textureSampleLevel(env_specular, env_sampler, uv, roughness * env.rotation.w).rgb * env.rotation.z;
+    let sky = textureSampleLevel(env_specular, env_sampler, uv, roughness * env.rotation.w).rgb * env.rotation.z;
+    if (env.clouds_under.w <= 0.0) {
+        return sky;
+    }
+    return mix(sky, env_clouds_under(reflect_direction, roughness), env.clouds_under.w);
 }
 
 /// The split sum's scale and bias on F0 for (N·V, roughness). The sampler
@@ -717,7 +735,8 @@ fn sky_haze_at(world_pos: vec3<f32>) -> AirAt {
     let at = sqrt(saturate(distance / env.sky_model.z)) * SKY_HAZE_SIDE;
     let before = min(floor(at), SKY_HAZE_SIDE - 1.0);
     let haze = mix(sky_haze_boundary(before, uv), sky_haze_boundary(before + 1.0, uv), at - before);
-    return AirAt(haze.rgb * env.rotation.z, haze.a);
+    // Under a closed layer of clouds little light is there to be scattered.
+    return AirAt(haze.rgb * env.rotation.z * (1.0 - env.fog_params2.y), haze.a);
 }
 
 // ─── What stands in front of a point ──────────────────────────────────────
@@ -776,4 +795,124 @@ fn air_smooth(shown: vec3<f32>, pixel: vec4<f32>) -> vec3<f32> {
         return shown;
     }
     return shown + air_half_level(pixel.xy);
+}
+
+/// The sky at `direction`, or what stands before it there, behind the haze the
+/// weather brings (`environment/haze.zig`): what fades the land fades it too.
+/// `hides` is how much of a pixel `color` is.
+fn env_haze_over(color: vec3<f32>, direction: vec3<f32>, hides: f32) -> vec3<f32> {
+    if (env.fog_params2.z <= 0.0) {
+        return color;
+    }
+    var up = vec3<f32>(0.0, 1.0, 0.0);
+    if (env.clouds_planet.w > 0.0) {
+        up = normalize(scene.camera_pos - env.clouds_planet.xyz);
+    }
+    let through = exp(-env.fog_params2.z / max(dot(direction, up), 0.004));
+    return color * through + env.fog_color.rgb * (hides * (1.0 - through));
+}
+
+// ─── The clouds (docs/RENDERING.md → "Clouds") ────────────────────────────
+//
+// Where they stand, for whoever has to know without a picture of them: the
+// pass that draws them (`clouds.wgsl`) and every surface and cell of air under
+// them. `environment/clouds.zig` holds the CPU twins, line for line.
+
+fn env_cloud_lattice(cell: vec3<i32>, cells: i32, octave: u32) -> f32 {
+    let at = vec3<u32>(cell & vec3<i32>(cells - 1));
+    var hash = (at.x * 1597334677u) ^ (at.y * 3812015801u) ^ (at.z * 2798796415u) ^ ((u32(env.clouds_moved.z) + octave) * 2654435769u);
+    hash = (hash ^ (hash >> 15u)) * 2246822519u;
+    hash = hash ^ (hash >> 13u);
+    return f32(hash & 0xffffu) / 65535.0;
+}
+
+/// Noise of one size of cell; over flat ground it has no height.
+fn env_cloud_octave(at: vec3<f32>, cell: f32, octave: u32) -> f32 {
+    let cells = i32(32768.0 / cell);
+    let scaled = at / cell;
+    let base = vec3<i32>(floor(scaled));
+    let part = scaled - floor(scaled);
+    let s = part * part * (3.0 - 2.0 * part);
+    let low = mix(
+        mix(env_cloud_lattice(base, cells, octave), env_cloud_lattice(base + vec3<i32>(1, 0, 0), cells, octave), s.x),
+        mix(env_cloud_lattice(base + vec3<i32>(0, 0, 1), cells, octave), env_cloud_lattice(base + vec3<i32>(1, 0, 1), cells, octave), s.x), s.z);
+    if (env.clouds_planet.w <= 0.0) {
+        return low;
+    }
+    let high = mix(
+        mix(env_cloud_lattice(base + vec3<i32>(0, 1, 0), cells, octave), env_cloud_lattice(base + vec3<i32>(1, 1, 0), cells, octave), s.x),
+        mix(env_cloud_lattice(base + vec3<i32>(0, 1, 1), cells, octave), env_cloud_lattice(base + vec3<i32>(1, 1, 1), cells, octave), s.x), s.z);
+    return mix(low, high, s.y);
+}
+
+/// How much of a cloud stands at `at`, a place of the pattern: 0 none, 1 the
+/// middle of one. Cells smaller than `blur` are told by their mean.
+fn env_cloud_cover(at: vec3<f32>, blur: f32) -> f32 {
+    var sum = 0.22 * env_cloud_octave(at, 8192.0, 0u);
+    sum = sum + 0.38 * mix(env_cloud_octave(at, 2048.0, 1u), 0.5, saturate(blur / 1024.0 - 0.5));
+    sum = sum + 0.25 * mix(env_cloud_octave(at, 1024.0, 2u), 0.5, saturate(blur / 512.0 - 0.5));
+    sum = sum + 0.15 * mix(env_cloud_octave(at, 512.0, 3u), 0.5, saturate(blur / 256.0 - 0.5));
+    return saturate((sum - env.clouds_cover.x) / 0.2);
+}
+
+/// The share of the layer a cloud with this much cover fills from its bottom:
+/// a sheet, a round heap, or a tower.
+fn env_cloud_tall(cover: f32) -> f32 {
+    let kind = env.clouds_cover.y;
+    let round = sqrt(cover * (2.0 - cover));
+    if (kind <= 0.5) {
+        return mix(0.22 * min(cover * 4.0, 1.0), round * 0.7, kind * 2.0);
+    }
+    return mix(round * 0.7, sqrt(round), kind * 2.0 - 1.0);
+}
+
+/// The place of the pattern over or under a point of the scene, and in .w the
+/// point's height over the ground.
+fn env_cloud_place(world_pos: vec3<f32>) -> vec4<f32> {
+    var at = vec3<f32>(world_pos.x, 0.0, world_pos.z);
+    var height = world_pos.y - env.clouds_planet.y;
+    if (env.clouds_planet.w > 0.0) {
+        let from_centre = world_pos - env.clouds_planet.xyz;
+        let radius = max(length(from_centre), 1e-3);
+        height = radius - env.clouds_planet.w;
+        at = from_centre * (env.clouds_planet.w / radius);
+    }
+    return vec4<f32>(at / env.clouds_moved.w - vec3<f32>(env.clouds_moved.x, 0.0, env.clouds_moved.y), height);
+}
+
+/// The share of the sun's light that comes through the clouds to `world_pos`:
+/// one look at the cloud its ray meets, no walk and no map. 1 with none.
+fn env_cloud_shade(world_pos: vec3<f32>, toward: vec3<f32>) -> f32 {
+    if (env.clouds_cover.w <= 0.0 || env.clouds_cover.z <= 0.0) {
+        return 1.0;
+    }
+    var up = vec3<f32>(0.0, 1.0, 0.0);
+    var height = world_pos.y - env.clouds_planet.y;
+    if (env.clouds_planet.w > 0.0) {
+        let from_centre = world_pos - env.clouds_planet.xyz;
+        up = normalize(from_centre);
+        height = length(from_centre) - env.clouds_planet.w;
+    }
+    let bottom = env.clouds_layer.x;
+    let layer = env.clouds_layer.y - bottom;
+    if (height >= env.clouds_layer.y) {
+        return 1.0;
+    }
+    let rise = max(dot(up, toward), 0.08);
+    let ahead = max(bottom + layer * 0.3 - height, 0.0) / rise;
+    // Far away many of them share a pixel, the more the flatter it is seen.
+    let way = world_pos - scene.camera_pos;
+    let far = length(way);
+    let blur = far * 0.004 / max(abs(dot(way, up)) / max(far, 1e-3), 0.02) / env.clouds_moved.w;
+    // Its thin sides are worn away (`cloud_density` in `clouds.wgsl`).
+    let cover = env_cloud_cover(env_cloud_place(world_pos + toward * ahead).xyz, blur);
+    let tall = env_cloud_tall(saturate(cover * 1.35 - 0.35)) * layer;
+    if (tall <= 0.0) {
+        return 1.0;
+    }
+    // Inside the layer only what is still over the point, and thin to its rim.
+    let over = tall * saturate((bottom + tall - height) / tall) * min(cover * 1.5, 1.0);
+    // Most of what a cloud takes from the straight way goes on nearly as it came.
+    let passes = exp(-0.125 * env.clouds_cover.w * over);
+    return mix(1.0, passes, env.clouds_cover.z);
 }

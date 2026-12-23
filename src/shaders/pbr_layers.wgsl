@@ -285,7 +285,7 @@ fn shade_layers(in: VertexOut) -> Shaded {
     // From here as `shade_maps`.
     let geometric_normal = normalize(in.world_normal);
     let view_dir = normalize(scene.camera_pos - in.world_position);
-    let albedo = in.material.xyz * maps.base.rgb;
+    var albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
     let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;
     // ONE `discard`, as there: with two in a row an Apple GPU wrote the pixels
@@ -295,11 +295,27 @@ fn shade_layers(in: VertexOut) -> Shaded {
     }
     let emissive = in.emissive.xyz * maps.emissive;
     let fog = fog_factor(in.world_position);
-    let metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
-    let roughness = max(in.pbr.y * maps.surface.g, 0.04);
-    let ao = maps.occlusion;
+    var metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
+    var roughness = max(in.pbr.y * maps.surface.g, 0.04);
+    var ao = maps.occlusion;
     let receives_shadows = in.receive_shadows > 0.5;
-    let normal = mapped_normal(in, geometric_normal, maps);
+    var normal = mapped_normal(in, geometric_normal, maps);
+    if (LIT_WEATHER) {
+        let out = env_weathered(in.world_position, geometric_normal, env_weather_share(in.pbr.w), Weathered(albedo, metallic, roughness, ao, normal, 0.0, 0.0));
+        albedo = out.albedo;
+        metallic = out.metallic;
+        roughness = out.roughness;
+        ao = out.occlusion;
+        normal = out.normal;
+        // Snow hides the layers with the rest.
+        let bare = 1.0 - out.snow;
+        coat_weight = coat_weight * bare;
+        sheen_color = sheen_color * bare;
+        transmission = transmission * bare;
+        stretch = stretch * bare;
+        film = film * bare;
+        through = through * bare;
+    }
     let n_dot_v = max(dot(normal, view_dir), 0.001);
 
     var f0 = mix(specular_f0, albedo, metallic);

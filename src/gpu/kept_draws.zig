@@ -174,6 +174,7 @@ const Making = struct {
     primitive: u32,
     receives: bool,
     second_uv: u4,
+    turned_away: u7,
 };
 
 const Row = struct {
@@ -215,6 +216,7 @@ pub const Recorded = struct {
     by_scale: bool = false,
     receives: bool = true,
     second_uv: u4 = 0,
+    turned_away: u7 = 0,
     primitive: u32 = 0,
     /// Its detail levels, finest first, when the distance chooses among them.
     levels: []const forward.MeshLevel = &.{},
@@ -235,6 +237,8 @@ pub const State = struct {
     } = .absent,
     /// It was flashing when it was last looked at.
     flashing: bool = false,
+    /// How far up its lamp was then (`world_lighting.nightLevel`).
+    glow: f32 = 1,
     /// It had an animator, layers or a bent limb then.
     animated: bool = false,
     /// Styles it could need this frame (`style_room`).
@@ -676,6 +680,7 @@ pub const Kept = struct {
             .primitive = record.primitive,
             .receives = record.receives,
             .second_uv = record.second_uv,
+            .turned_away = record.turned_away,
         };
         if (record.levels.len > 0) try self.addLevels(allocator, choices, row, entity, record, probe, batch);
         self.stand(row, record.model);

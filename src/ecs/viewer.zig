@@ -13,6 +13,9 @@ pub const Viewer = struct {
     shake: f32 = 1,
     /// How much of a hit's flash and of an impact frame; 0 none.
     flash: f32 = 1,
+    /// How many seconds of the game one of theirs holds: over 1, what counts its
+    /// light in ticks would flash more often than it was made to.
+    pace: f32 = 1,
     /// How much larger a `Label` is drawn, as far as it stays in the picture.
     text: f32 = 1,
 };

@@ -156,6 +156,9 @@ pub const Command = enum {
     /// — the scene's sky, sky lighting, fog and shadow quality
     /// (docs/PROJECT_FORMAT.md → "Environment").
     environment,
+    /// `zigame weather <dir> ls | set <kind|json-object> [--in <seconds>]` — the
+    /// scene's `Weather` (docs/RENDERING.md → "Weather").
+    weather,
     /// `zigame style <dir> ls [--json] | set <name> [--json]` — the art style
     /// the whole game is drawn in (docs/RENDERING.md → "Art styles").
     style,
@@ -420,6 +423,8 @@ pub const TagsAction = enum { ls, set };
 pub const PermissionsAction = enum { ls, rm, reset, add, deny, bypass };
 /// The scene's `Environment`: read it, patch fields, or apply a sun preset.
 pub const EnvironmentAction = enum { ls, set, preset };
+/// The scene's `Weather`: read it, or have another.
+pub const WeatherAction = enum { ls, set };
 
 /// `zigame style <dir> <action>`: list the styles, or dress the game in one.
 pub const StyleAction = enum { ls, set };
@@ -570,6 +575,9 @@ pub const Invocation = struct {
     metadata_action: ?MetadataAction = null,
     snap_action: ?SnapAction = null,
     environment_action: ?EnvironmentAction = null,
+    weather_action: ?WeatherAction = null,
+    /// `weather set <kind> --in <seconds>`: how long the change takes.
+    in_seconds: ?f64 = null,
     style_action: ?StyleAction = null,
     camera_action: ?CameraAction = null,
     tags_action: ?TagsAction = null,
@@ -1067,6 +1075,8 @@ pub const ParseError = error{
     UnknownMetadataAction,
     UnknownSnapAction,
     UnknownEnvironmentAction,
+    UnknownWeatherAction,
+    SecondsWithoutWeather,
     UnknownStyleAction,
     UnknownCameraAction,
     UnknownTagsAction,
@@ -1859,6 +1869,19 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .set, .preset => .{ .min = 1, .max = 1 },
             });
         },
+        .weather => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action = std.meta.stringToEnum(WeatherAction, found[2]) orelse return error.UnknownWeatherAction;
+            invocation.weather_action = action;
+            // The seconds of a change, and `ls` changes nothing.
+            if (action == .ls and invocation.in_seconds != null) return error.SecondsWithoutWeather;
+            invocation.rest_start = 3;
+            try checkArity(found.len - 3, switch (action) {
+                .ls => .{ .min = 0, .max = 0 },
+                .set => .{ .min = 1, .max = 1 },
+            });
+        },
         .style => {
             if (found.len < 3) return error.MissingArgument;
             invocation.dir = found[1];
@@ -2625,6 +2648,10 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         const seconds = std.fmt.parseFloat(f64, value) catch return error.InvalidOptionValue;
         if (!(seconds > 0) or !std.math.isFinite(seconds)) return error.InvalidOptionValue;
         invocation.seconds = seconds;
+    } else if (std.mem.eql(u8, key, "in")) {
+        const seconds = std.fmt.parseFloat(f64, value) catch return error.InvalidOptionValue;
+        if (!(seconds >= 0 and seconds <= 3600)) return error.InvalidOptionValue;
+        invocation.in_seconds = seconds;
     } else {
         return error.UnknownOption;
     }
@@ -2868,6 +2895,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame snap <dir> ls | set <json-object>", .text = "Read or save the editor gizmo's snapping steps (project.json editor.snap): grid in metres, angle_degrees, scale_step. Set overlays only the named fields; null resets a field to its default (0.5, 15, 0.1). A running editor's gizmo uses a step saved through its own session at once." },
     .{ .syntax = "zigame environment <dir> ls", .tool = "get_environment" },
     .{ .syntax = "zigame environment <dir> set <json-object> | preset <noon|sunset|night>", .tool = "set_environment" },
+    .{ .syntax = "zigame weather <dir> ls", .text = "The scene's Weather component as JSON, or null when it has none." },
+    .{ .syntax = "zigame weather <dir> set <kind|json-object> [--in <seconds>]", .text = "Give the scene a weather and save it: clear, cloudy, overcast, rain, storm, snow, fog or sandstorm, or an object of Weather fields. --in is how long its changes take from now on, 0 to 3600 seconds. The scene's Weather is made when it has none." },
     .{ .syntax = "zigame style <dir> ls [--json]", .tool = "get_art_style" },
     .{ .syntax = "zigame style <dir> set <realistic|low_poly|toon|anime|comic|pixel|painterly|retro|none> [--json]", .tool = "set_art_style" },
     .{ .syntax = "zigame physics <dir> ls | set <json-object>", .text = "Read or save physics mode, gravity and collision layers/ignored pairs. Partial object patches preserve other fields; null resets a field. The stopped preview applies the new simulation; active or paused play refuses changes." },
@@ -3029,6 +3058,8 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownPermissionsAction => "permissions action must be ls, add, deny, rm, reset or bypass (`zigame permissions . rm run_lua`)",
         error.UnknownSnapAction => "snap action must be ls or set (`zigame snap . set '{\"grid\":0.25}'`)",
         error.UnknownEnvironmentAction => "environment action must be ls, set or preset (`zigame environment . preset sunset`)",
+        error.SecondsWithoutWeather => "--in wants a weather to change to (`zigame weather . set rain --in 10`)",
+        error.UnknownWeatherAction => "weather action must be ls or set (`zigame weather . set rain --in 10`)",
         error.UnknownStyleAction => "style action must be ls or set (`zigame style . set toon`)",
         error.UnknownRenderingAction => "rendering action must be ls or set (`zigame rendering . ls`)",
         error.UnknownPerfAction => "perf takes a project alone (why is it slow?), or ls or set for its budgets (`zigame perf . set '{\"budget_ms\":33.3}'`)",

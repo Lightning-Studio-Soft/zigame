@@ -7,6 +7,7 @@ const std = @import("std");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
 const reference_picture = @import("reference_picture.zig");
+const apart = @import("sky_stage_fixture.zig").apart;
 const atmosphere = @import("../environment/atmosphere.zig");
 const sky_model = @import("../environment/sky_model.zig");
 const World = @import("../ecs/world.zig").World;
@@ -177,6 +178,49 @@ test "night has a moon that shows its phase, stars, and moonlight on the ground"
     const by_new = brightness(mean(dark, 60, 50, 60, 40));
     std.debug.print("ground: full moon {d:.0}, new moon {d:.0}\n", .{ by_full, by_new });
     try std.testing.expect(by_full > by_new * 1.5);
+}
+
+test "the sun, the moon among its stars and the air before them are the same five kilometres from zero" {
+    var stage = try Stage.init(full);
+    defer stage.deinit();
+    stage.settings().sun_tilt = 0;
+    stage.settings().sun_size = 3;
+    stage.settings().stars = 3;
+    const Seen = struct { name: []const u8, hour: f32, moon_phase: f32 = 0.5, intensity: f32, air: bool = false };
+    for ([_]Seen{
+        .{ .name = "the low sun", .hour = 17.75, .intensity = 0.2 },
+        // The moon stands where the sun did.
+        .{ .name = "the moon", .hour = 1, .moon_phase = 7.25 / 24.0, .intensity = 4 },
+        .{ .name = "the low sun in the air", .hour = 17.75, .intensity = 0.2, .air = true },
+    }) |seen| {
+        const sky = stage.settings();
+        sky.time_of_day = seen.hour;
+        sky.moon_phase = seen.moon_phase;
+        sky.sky_intensity = seen.intensity;
+        // So thin that the sky shows through it, and brightest before the sun.
+        sky.air = seen.air;
+        sky.air_density = 1e-4;
+        sky.air_height_falloff = 0;
+        sky.air_anisotropy = 0.9;
+        sky.air_light = 0.02;
+        var pictures: [2][]u8 = undefined;
+        for (&pictures, [_]f32{ 0, 5120 }, 0..) |*picture, away, taken| {
+            errdefer for (pictures[0..taken]) |held| allocator.free(held);
+            stage.view = EntityCamera.lookingAt(math.vec3(0, 2, away), math.vec3(-1, 2, away));
+            // In 1024ths, so that the camera is turned the same to the last bit.
+            stage.view.forward = math.vec3(-1, 67.0 / 1024.0, 0);
+            stage.view.fov_y = math.toRadians(6.0);
+            stage.view.far = 60_000;
+            picture.* = try stage.picture();
+        }
+        defer for (pictures) |picture| allocator.free(picture);
+        const disc = brightness(mean(pictures[0], width / 2 - 4, height / 2 - 4, 8, 8));
+        const beside = brightness(mean(pictures[0], 0, 0, 16, 8));
+        const change = apart(pictures[0], pictures[1]);
+        std.debug.print("{s}: the disc {d:.0}, beside it {d:.0}, {d:.3} of 255 apart\n", .{ seen.name, disc, beside, change });
+        try std.testing.expect(disc > beside + 20);
+        try std.testing.expect(change < 1);
+    }
 }
 
 test "an evening dims without a step, in the picture and in the light on a wall" {

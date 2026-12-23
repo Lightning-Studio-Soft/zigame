@@ -31,6 +31,7 @@ const haptics = @import("../runtime/haptics.zig");
 const pad_light = @import("../runtime/pad_light.zig");
 const rumble_patterns = @import("../runtime/rumble_patterns.zig");
 const environment_check = @import("environment_check.zig");
+const weather_check = @import("weather_check.zig");
 const render_check = @import("render_check.zig");
 const skin_check = @import("skin_check.zig");
 const layer_check = @import("layer_check.zig");
@@ -765,6 +766,8 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try checkBehaviours(collector, project, registry, &world, rel);
     try checkLevels(collector, project, &world, rel);
     try environment_check.check(allocator, collector, project, &world, rel);
+    // Weather and the lamps that come on at dusk (docs/RENDERING.md).
+    try weather_check.check(collector, &world, rel, if (project.manifest().physicsSettings()) |settings| settings.mode == .@"2d" else |_| false);
     // Lod and the other scene-feature render components (docs/RENDERING.md).
     try render_check.check(allocator, collector, project, &world, rel, .{ .mesh = checkMeshAsset, .texture = checkTextureAsset });
     // Animation layers: the clips, trees and bones they name (docs/RENDERING.md).

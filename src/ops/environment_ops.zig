@@ -18,6 +18,7 @@ const components = @import("../components/mod.zig");
 const serialization = @import("../scene/serialization.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const presets = @import("../environment/presets.zig");
+const weather_part = @import("weather_part.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
 const World = world_mod.World;
@@ -32,6 +33,7 @@ const Stringify = std.json.Stringify;
 /// {"entity": 7, "name": "Environment", "count": 1,
 ///  "environment": {"sky": "gradient", ...every field...},
 ///  "sun": {"entity": 1, "name": "Sun", "direction": [x, y, z], "color": [r, g, b], "intensity": 3},
+///  "weather": {"entity": 9, "name": "Weather", "count": 1, "weather": {"kind": "rain", ...}},
 ///  "presets": ["noon", "sunset", "night"]}
 /// ```
 ///
@@ -80,6 +82,9 @@ fn writeDescription(writer: *std.Io.Writer, world: *const World, registry: *cons
         try json.endObject();
     } else try json.write(null);
 
+    try json.objectField("weather");
+    try weather_part.describe(&json, world, registry);
+
     try json.objectField("presets");
     try json.write(presets.names);
     try json.endObject();
@@ -101,14 +106,16 @@ fn writeFloats(json: *Stringify, values: []const f32) Stringify.Error!void {
 
 /// What `apply` changed, for the caller's log line or caption.
 pub const Applied = struct {
-    environment: Entity,
+    /// Null when only the weather was asked for, in a scene with no `Environment`.
+    environment: ?Entity,
     preset: ?presets.Preset,
     created: bool,
 };
 
 /// `set_environment`: `json` is an object with `preset` (`noon`, `sunset`,
 /// `night`) and/or `environment` (an object of `Environment` fields, the same
-/// shape a scene file holds). The preset is applied first, then the fields,
+/// shape a scene file holds) and/or `weather` (the same of the `Weather`'s, for
+/// what a scene may say of it). The preset is applied first, then the fields,
 /// so `{"preset":"sunset","environment":{"fog":"linear"}}` is a sunset with
 /// fog. Everything is validated before anything is written: a bad field
 /// leaves the scene exactly as it was, preset included.
@@ -118,11 +125,12 @@ pub fn apply(allocator: std.mem.Allocator, world: *World, registry: *const Compo
         else => return fail("set_environment: request JSON", @errorName(err), error.InvalidJson),
     };
     defer parsed.deinit();
-    if (parsed.value != .object) return fail("set_environment", "expected an object with preset and/or environment", error.InvalidJson);
+    if (parsed.value != .object) return fail("set_environment", "expected an object with preset, environment and/or weather", error.InvalidJson);
     const object = parsed.value.object;
 
     var preset: ?presets.Preset = null;
     var fields: ?std.json.Value = null;
+    var weather: ?std.json.Value = null;
     var keys = object.iterator();
     while (keys.next()) |entry| {
         const key = entry.key_ptr.*;
@@ -137,11 +145,19 @@ pub fn apply(allocator: std.mem.Allocator, world: *World, registry: *const Compo
             if (value == .null) continue;
             if (value != .object) return fail("set_environment", "environment is an object of Environment fields", error.InvalidField);
             fields = value;
+        } else if (std.mem.eql(u8, key, "weather")) {
+            const value = entry.value_ptr.*;
+            if (value == .null) continue;
+            if (value != .object) return fail("set_environment", "weather is an object of Weather fields, {\"kind\":\"rain\"}", error.InvalidField);
+            if (weather_part.engineField(registry, &value.object)) |name| {
+                return fail("set_environment: this field of the weather is the engine's to write; set kind and blend_seconds", name, error.InvalidField);
+            }
+            weather = value;
         } else {
-            return fail("set_environment: unknown key (preset, environment)", key, error.InvalidField);
+            return fail("set_environment: unknown key (preset, environment, weather)", key, error.InvalidField);
         }
     }
-    if (preset == null and fields == null) return fail("set_environment", "nothing to set: give preset and/or environment", error.InvalidField);
+    if (preset == null and fields == null and weather == null) return fail("set_environment", "nothing to set: give preset, environment and/or weather", error.InvalidField);
 
     const meta = registry.getMetaByName(components.environment_mod.meta.name) orelse return error.InvalidComponent;
     // Validate the fields against a scratch copy before the world changes.
@@ -149,6 +165,16 @@ pub fn apply(allocator: std.mem.Allocator, world: *World, registry: *const Compo
         var scratch: Environment = if (components.environment_mod.active(world)) |current| current.* else .{};
         var diag = serialization.Diag{};
         serialization.applyComponentJsonDiag(meta, std.mem.asBytes(&scratch), value, &diag) catch |err| return mapLoadError(err, &diag);
+    }
+    if (weather) |value| {
+        var diag = serialization.Diag{};
+        weather_part.validate(world, registry, value, &diag) catch |err| return mapLoadError(err, &diag);
+        weather_part.write(world, registry, value, &diag) catch |err| return mapLoadError(err, &diag);
+        // The weather alone makes no sky: a scene without one keeps its look.
+        if (preset == null and fields == null) {
+            log.info("weather set", .{});
+            return .{ .environment = components.environment_mod.owner(world), .preset = null, .created = false };
+        }
     }
 
     var created = false;

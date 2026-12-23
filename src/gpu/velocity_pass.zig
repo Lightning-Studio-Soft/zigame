@@ -77,6 +77,8 @@ const Moved = extern struct {
 /// The vertex stages, each with a pipeline of its own, made on first use.
 const Stage = enum {
     mesh,
+    /// What the wind leans, from the buffers the GPU laid it out in.
+    leant,
     skin,
     hull,
     skin_hull,
@@ -87,7 +89,7 @@ const Stage = enum {
 
     fn entry(self: Stage) []const u8 {
         return switch (self) {
-            .mesh => "vs_velocity",
+            .mesh, .leant => "vs_velocity",
             .skin => "vs_velocity_skin",
             .hull => "vs_velocity_hull",
             .skin_hull => "vs_velocity_skin_hull",
@@ -327,7 +329,11 @@ pub const VelocityPass = struct {
                 wgpu.wgpuRenderPassEncoderSetPipeline(pass, self.pipelineFor(item.stage, frame.joints.layout, if (frame.crowds) |crowds| crowds.render_layout else null));
                 bound = item.stage;
             }
-            if (item.stage.isCrowd()) drawCrowd(pass, item.draw) else self.drawMoved(pass, item, &frame.joints);
+            switch (item.stage) {
+                .leant => drawLeant(pass, item.draw),
+                .crowd, .crowd_vat, .crowd_vat_lod, .card => drawCrowd(pass, item.draw),
+                else => self.drawMoved(pass, item, &frame.joints),
+            }
         }
         if (frame.sprites) |*sprites| self.sprites.record(pass, sprites);
         passes.endRender(pass);
@@ -350,7 +356,9 @@ pub const VelocityPass = struct {
             // surface of its own to follow (blended over what is behind).
             if (draw.translucent or draw.shadow_only) continue;
             const indirect = draw.indirect orelse {
-                if (draw.instance_buffer == frame.instance_buffer) try self.collectMeshes(frame, draw, false);
+                if (draw.instance_buffer == frame.instance_buffer) {
+                    try self.collectMeshes(frame, draw, false);
+                } else if (draw.previous_buffer != null) try self.items.append(self.allocator, .{ .draw = draw, .stage = .leant });
                 continue;
             };
             const motion = indirect.motion orelse continue;
@@ -431,6 +439,15 @@ pub const VelocityPass = struct {
         }
     }
 
+    fn drawLeant(pass: wgpu.WGPURenderPassEncoder, draw: *const forward.DrawCommand) void {
+        const vertex_bytes = @as(u64, draw.vertex_count) * @sizeOf(Vertex);
+        for (0..2) |slot| wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, @intCast(slot), draw.vertex_buffer, 0, vertex_bytes);
+        inline for (.{ draw.instance_buffer, draw.previous_buffer.? }, .{ gpu_types.InstanceData, PreviousModel }, 2..) |buffer, Row, slot| {
+            wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, slot, buffer, @as(u64, draw.instance_offset) * @sizeOf(Row), @as(u64, draw.instance_count) * @sizeOf(Row));
+        }
+        forward.encodeSeen(pass, draw);
+    }
+
     fn drawCrowd(pass: wgpu.WGPURenderPassEncoder, draw: *const forward.DrawCommand) void {
         const indirect = draw.indirect.?;
         wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, indirect.main_group, 0, null);
@@ -456,7 +473,7 @@ pub const VelocityPass = struct {
     fn pipelineFor(self: *VelocityPass, stage: Stage, joints: wgpu.WGPUBindGroupLayout, crowds: ?wgpu.WGPUBindGroupLayout) wgpu.WGPURenderPipeline {
         const slot = &self.pipelines[@backingInt(stage)];
         if (slot.* == null) slot.* = createPipeline(self.device, stage, switch (stage) {
-            .mesh, .hull => &.{self.layout},
+            .mesh, .leant, .hull => &.{self.layout},
             .skin, .skin_hull => &.{ self.layout, joints, joints },
             else => &.{ self.layout, crowds.?, self.crowd_motion.draw_layout.? },
         });
@@ -554,6 +571,12 @@ const moved_attributes = [_]wgpu.WGPUVertexAttribute{
     attribute(float4, 64, 6),   attribute(float4, 80, 7), attribute(float4, 96, 8), attribute(float4, 112, 9),
     attribute(float4, 128, 10),
 };
+/// The two halves of `moved_attributes`, each from a buffer of its own.
+const leant_attributes = [_]wgpu.WGPUVertexAttribute{ attribute(float4, 0, 2), attribute(float4, 16, 3), attribute(float4, 32, 4), attribute(float4, 48, 5) };
+const leant_before_attributes = [_]wgpu.WGPUVertexAttribute{ attribute(float4, 0, 6), attribute(float4, 16, 7), attribute(float4, 32, 8), attribute(float4, 48, 9) };
+comptime {
+    std.debug.assert(@offsetOf(gpu_types.InstanceData, "model_c0") == 0);
+}
 const skin_attributes = [_]wgpu.WGPUVertexAttribute{
     attribute(wgpu.WGPUVertexFormat_Uint16x4, @offsetOf(gltf.SkinVertex, "joints"), 11),
     attribute(float4, @offsetOf(gltf.SkinVertex, "weights"), 12),
@@ -575,7 +598,12 @@ fn createPipeline(device: wgpu.WGPUDevice, stage: Stage, layouts: []const wgpu.W
         buffers[0] = vertexLayout(@sizeOf(Vertex), per_vertex, &position_attributes);
         count = 1;
     }
-    if (!stage.isCrowd()) {
+    if (stage == .leant) {
+        buffers[1] = vertexLayout(@sizeOf(Vertex), per_vertex, &before_attributes);
+        buffers[2] = vertexLayout(@sizeOf(gpu_types.InstanceData), wgpu.WGPUVertexStepMode_Instance, &leant_attributes);
+        buffers[3] = vertexLayout(@sizeOf(PreviousModel), wgpu.WGPUVertexStepMode_Instance, &leant_before_attributes);
+        count = 4;
+    } else if (!stage.isCrowd()) {
         buffers[1] = vertexLayout(@sizeOf(Vertex), per_vertex, &before_attributes);
         buffers[2] = vertexLayout(@sizeOf(Moved), wgpu.WGPUVertexStepMode_Instance, &moved_attributes);
         count = 3;

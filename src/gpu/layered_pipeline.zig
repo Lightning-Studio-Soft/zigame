@@ -133,6 +133,8 @@ pub const LayeredPipelines = struct {
     pipelines: [max_pipelines]wgpu.WGPURenderPipeline = undefined,
     /// How many pipelines there are.
     built: u32 = 0,
+    /// With no more than this many, those of another weather stay (`forgetWeather`).
+    roomy: u32 = max_pipelines / 2,
     /// Counts what the bind groups share being made anew.
     generation: u32 = 1,
 
@@ -251,8 +253,9 @@ pub const LayeredPipelines = struct {
 
     /// Take the frame so far, `source`, as the picture behind glass: a copy
     /// and its smaller levels, submitted. `encoded`: it is a `screenView`,
-    /// tone-mapped already.
-    pub fn takeBehind(self: *LayeredPipelines, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, format: wgpu.WGPUTextureFormat, source: wgpu.WGPUTextureView, width: u32, height: u32, encoded: bool) void {
+    /// tone-mapped already. `over` is drawn after the glass and yet belongs behind
+    /// it: laid over the copy while it is sharp (linear, `Behind.format`).
+    pub fn takeBehind(self: *LayeredPipelines, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, format: wgpu.WGPUTextureFormat, source: wgpu.WGPUTextureView, width: u32, height: u32, encoded: bool, over: ?forward.Over) void {
         const made = self.ensureMade(device, queue);
         const stage = made.ensureStage(device, format);
         if (made.behind) |*behind| if (behind.width != width or behind.height != height) {
@@ -263,7 +266,7 @@ pub const LayeredPipelines = struct {
             made.behind = .create(device, stage, made.sampler, width, height);
             self.generation += 1;
         }
-        made.behind.?.take(device, queue, stage, made.sampler, source, encoded);
+        made.behind.?.take(device, queue, stage, made.sampler, source, encoded, over);
     }
 
     fn keyOf(owner: *const ForwardPipeline, draw: forward.DrawCommand, hdr: bool) Key {
@@ -277,8 +280,34 @@ pub const LayeredPipelines = struct {
         return null;
     }
 
+    /// A scene has one weathering: what solid surfaces were drawn with under
+    /// another is given back once the table is half full, or a few changes of it
+    /// would fill it. Not before: a picture of something dry between two frames of a
+    /// window, as an asset's in the editor, is two changes, and the window draws on.
+    pub fn forgetWeather(self: *LayeredPipelines, now: forward.Weathering) void {
+        if (self.built > self.roomy) self.giveBack(now);
+    }
+
+    fn giveBack(self: *LayeredPipelines, now: forward.Weathering) void {
+        var kept: u32 = 0;
+        for (0..self.built) |index| {
+            const key = self.keys[index];
+            if (!key.variant.translucent and key.variant.weather != now) {
+                pipeline_share.releaseRenderPipeline(self.pipelines[index]);
+                continue;
+            }
+            self.keys[kept] = key;
+            self.pipelines[kept] = self.pipelines[index];
+            kept += 1;
+        }
+        self.built = kept;
+    }
+
     fn ensurePipeline(self: *LayeredPipelines, owner: *const ForwardPipeline, key: Key) void {
-        if (self.built == max_pipelines or self.find(key) != null) return;
+        if (self.find(key) != null) return;
+        // More kinds of surface than half the table has: they come before another weather's.
+        if (self.built == max_pipelines) self.giveBack(owner.weathered);
+        if (self.built == max_pipelines) return;
         const made = &self.made.?;
         const skinned = @intFromBool(key.variant.skinned);
         if (made.modules[skinned] == null) made.modules[skinned] = forward.createShaderModule(owner.device, "layered_shader", module_src[skinned]);
@@ -469,11 +498,16 @@ const Behind = struct {
         self.* = undefined;
     }
 
-    fn take(self: *const Behind, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, stage: *const BehindStage, sampler: wgpu.WGPUSampler, source: wgpu.WGPUTextureView, encoded: bool) void {
+    fn take(self: *const Behind, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, stage: *const BehindStage, sampler: wgpu.WGPUSampler, source: wgpu.WGPUTextureView, encoded: bool, over: ?forward.Over) void {
         const first = stage.group(device, source, sampler);
         defer wgpu.wgpuBindGroupRelease(first);
-        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &.{ .nextInChain = null, .label = label("scene_behind") });
+        var encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &.{ .nextInChain = null, .label = label("scene_behind") });
         fill(encoder, self.levels[0], if (encoded) stage.decode else stage.copy, first);
+        if (over) |more| {
+            submit.submitEncoder(queue, encoder, "scene_behind");
+            more.draw(more.context, self.levels[0]);
+            encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &.{ .nextInChain = null, .label = label("scene_behind") });
+        }
         for (self.levels[1..self.count], self.readers[0 .. self.count - 1]) |target, reader| fill(encoder, target, stage.halve, reader);
         submit.submitEncoder(queue, encoder, "scene_behind");
     }

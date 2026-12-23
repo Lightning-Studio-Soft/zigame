@@ -329,6 +329,27 @@ ears and a looping tone gives occlusion exactly 1 and the mix at 0.36–0.41 of 
 scene without the wall; a trigger in the way, the listener's own `CharacterBody`,
 another character standing between (both engines) and a stopped scene never block.
 
+## The weather
+
+A scene with a `Weather` that plays is heard, with no file and no `AudioSource`: `sound_design/weather_sound.zig`
+makes the samples as the mixer asks for them. `sound: false` on the `Weather` turns it off. It is on the bus
+named `ambient` where the project declares one (`"audio": {"buses": {"ambient": 0.8}}`), else on `sfx`.
+
+- **Rain** is a hiss with single drops in it, more of them the harder it rains. Snow has no sound.
+- **Wind** is a noise about a note that rises as it blows harder, from the wind where the `AudioListener` is: a
+  gust is heard as it passes. In a calm there is next to none.
+- **Sand** is a hiss higher than the rain's, and louder in more wind. Neither falls over the clouds, and
+  from 16 km up nothing blows.
+- **Thunder** follows each strike (docs/RENDERING.md → "Lightning") by its distance over 343 metres a second,
+  measured to the `AudioListener` and counted in the game's own time. Close by it is a crack; from kilometres away
+  the air has taken what is high and it rolls. It comes from the side it struck on, and no two are alike. After a
+  load only what strikes from then on is heard.
+- **Under a roof** all of it is duller and quieter, and the rain drums on it: five looks up at the sky, by the
+  same physics that answers "Occlusion".
+
+`audio/weather_audio.zig` says when, `nodes.Weather` brings it into the mix. A scene without a `Weather` has no
+such node. For weather of your own recordings turn `sound` off and play them on an `AudioSource`.
+
 ## Music
 
 One component, usually on the scene's `Game` entity:
@@ -924,6 +945,10 @@ project in `mcp/agent_recipes_tool_tests.zig`.
   tempo asked for (97 bpm: every onset within 4 ms of a sixteenth); the folded loop equals
   three loops rendered end to end (to 1e-4 of the peak); across the file's loop point the
   samples are continuous music's; the intro starts at silence and ends as the loop does.
+- `sound_design/weather_sound_tests.zig`, `audio/weather_audio_tests.zig` — thunder close by is louder and higher
+  than from far away, ends, stays under full and is duller under a roof; it is heard when its sound has had time
+  to come, and once. Rain, wind and sand are louder in more of them, each at its own pitch, silent without them,
+  and rain is not heard over its clouds.
 - `sound_design/recipe_tests.zig`, `wave_file_tests.zig`, `synth_tests.zig`,
   `analysis_tests.zig` — the sidecar round-trips and refuses in words (a `loop_start` is zero
   or more seconds, as in the import sidecar, so `1e309` is refused, not written back as

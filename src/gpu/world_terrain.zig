@@ -28,6 +28,9 @@ const log = @import("../util/log.zig").scoped(.render);
 
 const world_renderer = @import("world_renderer.zig");
 const world_camera = @import("world_camera.zig");
+const world_downfall = @import("world_downfall.zig");
+const world_air = @import("world_air.zig");
+const per_view = @import("per_view.zig");
 const world_instances = @import("world_instances.zig");
 const world_motion = @import("world_motion.zig");
 const Primitive = world_renderer.Primitive;
@@ -106,7 +109,7 @@ pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Ve
     defer self.work.end(.drawn_ground, began);
     self.height_terrains.begin();
     defer self.height_terrains.finish(self.allocator, self.device, self.queue);
-    self.height_scatter.begin(self.allocator);
+    self.height_scatter.begin(self.allocator, world, if (self.readback or self.capturing) per_view.picture else world_air.liveView(self));
     defer pruneGrounds(self);
     for (world.entitiesWith(components.Terrain)) |entity| {
         const terrain = world.getComponent(entity, components.Terrain) orelse continue;
@@ -392,6 +395,7 @@ pub fn pruneChunkBuffers(self: *WorldRenderer) void {
     }
     for (stale.items) |key| {
         if (self.chunk_buffers.fetchRemove(key)) |removed| {
+            self.chunk_drops_total +%= 1;
             var value = removed.value;
             value.buffer.deinit();
         }
@@ -449,6 +453,7 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         const material = self.resolveMaterial(params, null, world.getComponent(entity, components.MaterialComponent), .linear);
         const model = self.world_matrices.worldOf(entity);
         self.draw_scene_group = self.probeGroupFor(model);
+        if (material.isTranslucent()) try world_downfall.addWater(self, &mesh.buffer, model, material);
         // The waves are vertex motion no model matrix carries: the motion
         // vectors read them out of the last frame's grid.
         mesh.buffer.previous_vertex_buffer = self.motion.shapeBefore(self, key, mesh.buffer.vertex_count);

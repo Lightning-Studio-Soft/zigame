@@ -102,6 +102,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .metadata,
         .snap,
         .environment,
+        .weather,
         .style,
         .camera,
         .tags,

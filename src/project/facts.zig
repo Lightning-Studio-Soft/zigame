@@ -252,7 +252,7 @@ fn rows(comptime keys: features.Keys) []const Fact {
             // Outside: https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions, checked 2026-12-22
             // Outside: https://support.apple.com/en-us/102445, checked 2026-12-22
             .answer = "No window, or a black picture: often the graphics driver is too old, so install the newest one (on Linux, one with Vulkan). No sound: a game is silent until it plays, and Settings → Audio has its volumes. Windows warns about the download, as it is not signed: choose More info, then Run anyway; a PC with Smart App Control on refuses it. A Mac calls it damaged: download it again. Worse after an update: Settings → Updates goes back, and no update touches a project. Ctrl+` opens the log; started in a terminal, zigame writes it there. The rest goes to " ++ issues_url ++ ".",
-            .also = "trouble problem problems wrong broken work working start starts open opens black blank empty screen window nothing shows silent hear sound driver drivers graphics adapter card dangerous unsafe virus malware blocked blocks protected freeze freezes frozen hangs closes deleted program says",
+            .also = "trouble problem problems wrong broken work working start starts open opens black blank empty screen window nothing shows no silent quiet mute hear sound driver drivers graphics adapter card dangerous unsafe virus malware blocked blocks protected freeze freezes frozen hangs closes deleted program says",
             .doc = .{ .file = "PACKAGING.md", .heading = "The editor's downloads" },
         },
         .{

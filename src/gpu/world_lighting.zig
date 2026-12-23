@@ -341,6 +341,15 @@ pub fn isDark(light: *const components.LightComponent) bool {
     return light.kind != .directional and light.range <= 0;
 }
 
+/// How far up `entity`'s lamp is by where the sun stands, 0 to 1: all of it
+/// when it is no `NightLight`. `collectLights` found this frame's daylight.
+pub fn nightLevel(self: *const WorldRenderer, world: *const World, entity: Entity) f32 {
+    const day = if (self.day) |*found| found else return 1;
+    const lamp = world.getComponent(entity, components.NightLight) orelse return 1;
+    const matrix = self.world_matrices.worldOf(entity);
+    return day.levelOf(lamp, entity, .{ matrix[3][0], matrix[3][1], matrix[3][2] });
+}
+
 /// Whether a lit sun that casts shadows comes after `entities[0]`.
 fn castingSunFollows(world: *const World, entities: []const Entity) bool {
     for (entities[1..]) |entity| {
@@ -361,6 +370,7 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     var sun_found = false;
     var first_sun = true;
     self.first_sun_dark = false;
+    self.day = if (world.entitiesWith(components.NightLight).len != 0) .of(world) else null;
     self.light_entities = &.{};
     const entities = world.entitiesWith(components.LightComponent);
     // Who each light is, in the builder's order: the pass timers add a
@@ -372,7 +382,9 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
         self.light_entities = owners.items;
     }
     for (entities, 0..) |entity, index| {
-        const light = world.getComponent(entity, components.LightComponent) orelse continue;
+        var shining = (world.getComponent(entity, components.LightComponent) orelse continue).*;
+        shining.intensity *= nightLevel(self, world, entity);
+        const light = &shining;
         count += 1;
         const dark = isDark(light);
         if (dark and light.kind != .directional) continue;
@@ -446,4 +458,5 @@ pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
 
 test {
     _ = @import("world_lighting_tests.zig");
+    _ = @import("night_light_render_tests.zig");
 }

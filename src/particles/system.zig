@@ -15,6 +15,7 @@ const component_meta = @import("../ecs/component_meta.zig");
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const world_matrices = @import("../scene/world_matrices.zig");
+const weather_rules = @import("../environment/weather.zig");
 const math = @import("../math/vec.zig");
 const zm = @import("zmath");
 const sparse_set = @import("../ecs/sparse_set.zig");
@@ -101,6 +102,7 @@ pub fn tick(world: *World, dt: f32) void {
 /// `entitiesWith` cannot change what a frame looks like.
 pub fn tickWith(world: *World, hooks: Hooks, dt: f32) void {
     var queue: SubQueue = .{};
+    const windy = weather_rules.windOf(world) != null;
     for (world.entitiesWith(ParticleEmitter)) |entity| {
         const emitter = world.getComponent(entity, ParticleEmitter) orelse continue;
         // A GPU emitter's particles are the renderer's, never the world's.
@@ -110,7 +112,8 @@ pub fn tickWith(world: *World, hooks: Hooks, dt: f32) void {
         const context: StepContext = .{
             .hooks = hooks,
             .queue = &queue,
-            .space = spaceOf(world, entity, emitter),
+            .space = spaceOf(world, entity, emitter, windy),
+            .wind = if (windy and emitter.drag > 0) windOn(world, entity, emitter) else math.vec3_zero,
         };
         tickOne(pool, emitter, frame, dt, context);
     }
@@ -151,9 +154,17 @@ fn withW(value: Vec, w: f32) Vec {
     return .{ value[0], value[1], value[2], w };
 }
 
-fn spaceOf(world: *const World, entity: Entity, emitter: *const ParticleEmitter) Space {
+/// The weather's wind at an emitter, in the scene's own axes: one for all of
+/// its particles, which stay near it.
+fn windOn(world: *const World, entity: Entity, emitter: *const ParticleEmitter) Vec {
+    const place = world_matrices.worldOf(world, entity)[3];
+    const wind = weather_rules.windOn(world, .{ place[0], place[1], place[2] }, emitter.weather_wind);
+    return math.vec3(wind[0], wind[1], wind[2]);
+}
+
+fn spaceOf(world: *const World, entity: Entity, emitter: *const ParticleEmitter, windy: bool) Space {
     if (!emitter.local_space) return .{};
-    const needs_world = emitter.collision != .none or world.isAlive(emitter.sub_emitter);
+    const needs_world = emitter.collision != .none or world.isAlive(emitter.sub_emitter) or (windy and emitter.drag > 0);
     if (!needs_world) return .{};
     const to_world = world_matrices.worldOf(world, entity);
     return .{ .local = true, .to_world = to_world, .to_local = zm.inverse(to_world) };
@@ -164,6 +175,8 @@ const StepContext = struct {
     hooks: Hooks,
     queue: *SubQueue,
     space: Space,
+    /// Metres a second, in the scene's own axes.
+    wind: Vec,
 };
 
 /// One sub-emission waiting for the end of the tick: fire `count` particles
@@ -243,6 +256,9 @@ fn integrate(pool: *Pool, cap: u32, emitter: *const ParticleEmitter, dt: f32, co
     const gravity_step = emitter.gravity * math.splat3(dt);
     const drag_factor = @max(0.0, 1.0 - emitter.drag * dt);
     const drag = math.splat3(drag_factor);
+    // What slows a particle down is the air, and the air moves with the wind.
+    const windy = @reduce(.Or, context.wind != math.vec3_zero);
+    const push = context.space.directionToLocal(context.wind) * math.splat3(1.0 - drag_factor);
     const dt_v = math.splat3(dt);
     const sub = SubTarget.of(emitter);
     for (pool.slots[0..cap]) |*particle| {
@@ -257,6 +273,7 @@ fn integrate(pool: *Pool, cap: u32, emitter: *const ParticleEmitter, dt: f32, co
         }
         const before = particle.position;
         particle.velocity = (particle.velocity + gravity_step) * drag;
+        if (windy) particle.velocity += push;
         particle.position = particle.position + particle.velocity * dt_v;
         particle.rotation += particle.spin * dt;
         if (emitter.collision == .none) continue;

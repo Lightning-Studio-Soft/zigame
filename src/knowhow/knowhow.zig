@@ -16,10 +16,10 @@
 //!
 //! `sources.zig` reads what the engine knows from its own tables, `search.zig`
 //! ranks it, `games.zig` finds the example, `answer.zig` writes the text,
-//! `spelling.zig` reads a misspelt word, and `help.zig` answers a person who asks
-//! without an agent. Pure: no I/O, no network, no model; the op
-//! (`ops/how_to_ops.zig`) brings the project's own files and what this computer
-//! has.
+//! `spelling.zig` reads a misspelt word, `slow.zig` tells a slow game from a slow
+//! car, and `help.zig` answers a person who asks without an agent. Pure: no I/O, no
+//! network, no model; the op (`ops/how_to_ops.zig`) brings the project's own files
+//! and what this computer has.
 const std = @import("std");
 
 pub const words = @import("words.zig");
@@ -29,6 +29,7 @@ pub const search = @import("search.zig");
 pub const games = @import("games.zig");
 pub const about = @import("about.zig");
 pub const spelling = @import("spelling.zig");
+pub const slow = @import("slow.zig");
 pub const help = @import("help.zig");
 pub const answer = @import("answer.zig");
 
@@ -94,6 +95,7 @@ test {
     _ = games;
     _ = about;
     _ = spelling;
+    _ = slow;
     _ = help;
     _ = answer;
     _ = @import("project_entries.zig");

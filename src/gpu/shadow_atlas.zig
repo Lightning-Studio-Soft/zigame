@@ -155,8 +155,8 @@ pub const Atlas = struct {
     slots: [most_lights]Slot = @splat(.{}),
     pages: Pages = .{},
     /// `WorldRenderer.cull_lights` and `.cull_volumes` of a frame with this many
-    /// lights. A frame has its own eight of each until the atlas takes them over.
-    cull_lights: [1 + constants.MAX_SPOT_SHADOWS + constants.MAX_SHADOW_CASTING_LIGHTS + most_lights]culling.ShadowLight = undefined,
+    /// lights, and the rain's map. A frame has its own eight of each until the atlas takes them over.
+    cull_lights: [1 + constants.MAX_SPOT_SHADOWS + constants.MAX_SHADOW_CASTING_LIGHTS + most_lights + 1]culling.ShadowLight = undefined,
     cull_volumes: [constants.MAX_SUN_CASCADES + constants.MAX_SPOT_SHADOWS + most_lights]culling.Frustum = undefined,
 
     /// Every map's picture is lost; the lights keep their places.

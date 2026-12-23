@@ -320,6 +320,7 @@ zig-out/bin/zigame tags <dir> ls [--json] | set <tag> <color|auto>   # the scene
                                                # list_tag_colors / set_tag_color, and `select` with a filter ("@enemy",
                                                # "%player") selects a whole tag or collision layer
 zig-out/bin/zigame environment <dir> ls|set <json-object>|preset <noon|sunset|night>   # the scene's Environment (sky, IBL, fog, shadow quality); saves the scene
+zig-out/bin/zigame weather <dir> ls|set <kind|json-object> [--in <seconds>]   # the scene's Weather (clear, cloudy, overcast, rain, storm, snow, fog, sandstorm); --in: how long its changes take; saves the scene
 zig-out/bin/zigame style <dir> ls [--json] | set <realistic|low_poly|toon|anime|comic|pixel|painterly|retro|none> [--json]
                                                # the art style the whole game is drawn in (docs/RENDERING.md -> "Art styles"): ls marks
                                                # the one project.json names; set dresses every scene, prefab and material file and writes
@@ -437,7 +438,7 @@ zig-out/bin/zigame theme <dir> fonts [--json] | fonts add <name>...   # every fa
 zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/size/fullscreen/vsync; partial patches, null resets a field
 zig-out/bin/zigame physics <dir> ls|set <json-object>       # mode/gravity/collision matrix; partial patches, apply only while stopped
 zig-out/bin/zigame audio <dir> ls|set <json-object>         # saved bus names/starting gains; null resets/removes a bus; stopped Apply
-zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback (camera overrides keep priority), air_quality, and {"resolution": {"scale": 0.67}}, which draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale")
+zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback (camera overrides keep priority), air_quality, cloud_quality and weather_quality, and {"resolution": {"scale": 0.67}}, which draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale")
 zig-out/bin/zigame perf <dir> [--frames N | --replay R] [--frame N] [--scene S] [--render WxH] [--json]   # why a game is slow: the verdict, what
                                                # costs the most (the script and its line, the light, the texture, the effect)
                                                # and the next step, then the tables. Plays the saved scene (300 frames) or a

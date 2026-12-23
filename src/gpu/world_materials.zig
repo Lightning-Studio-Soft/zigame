@@ -28,6 +28,7 @@ const LayerParams = layered_pipeline.LayerParams;
 const velocity_pass_mod = @import("velocity_pass.zig");
 const occluder_fade = @import("occluder_fade.zig");
 const cube_lut = @import("../assets/cube_lut.zig");
+const wet_ground = @import("../environment/wet_ground.zig");
 const shader_check = @import("../project/shader_check.zig");
 const custom_module = @import("custom_module.zig");
 const Vec = math.Vec;
@@ -378,6 +379,7 @@ pub fn resolveMaterialMaps(
     }
     params.normal_scale = file_normal_scale * std.math.clamp(material.normal_scale, 0.0, 2.0);
     params.occlusion = file_occlusion * std.math.clamp(material.occlusion_strength, 0.0, 1.0);
+    params.turned_away = wet_ground.turnedAway(material.weather);
 
     var resolved = ResolvedMaterial{ .params = params, .maps = maps, .double_sided = material.double_sided, .filter = filter };
     if (!params.unlit) resolved.layers = base_layers.under(material);

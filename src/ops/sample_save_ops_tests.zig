@@ -109,7 +109,7 @@ test "sample saves: a game that has changed since hears each thing its player wo
     const text = try read(&game, "saves/before.json");
     const chest = std.mem.indexOf(u8, text, "\"name\": \"Chest\"").?;
     const opening = std.mem.indexOfPos(u8, text, chest, "\"components\": {").? + "\"components\": {".len;
-    try game.write("tests/saves/mod.json", try std.mem.concat(game.arena.allocator(), u8, &.{ text[0..opening], " \"Weather\": { \"rain\": 1 },", text[opening..] }));
+    try game.write("tests/saves/mod.json", try std.mem.concat(game.arena.allocator(), u8, &.{ text[0..opening], " \"Gossip\": { \"loud\": 1 },", text[opening..] }));
     try game.write("tests/saves/old-level.json", try std.mem.replaceOwned(u8, game.arena.allocator(), text, "scenes/main.json", "scenes/cave.json"));
 
     // The next version counts stamina, and its script expects a bag. It goes on
@@ -128,7 +128,7 @@ test "sample saves: a game that has changed since hears each thing its player wo
         "tests/saves/before.json: a saved game of scenes/main.json, 2 entities",
         "lost: the variable stamina: the save is from before the game had it",
         "a script fails: scripts/hero.lua:2: ",
-        "lost: Chest: Weather: the game has no such component",
+        "lost: Chest: Gossip: the game has no such component",
         "lost: the scene scenes/cave.json: the game has no such scene",
     });
 

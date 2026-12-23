@@ -230,6 +230,27 @@ Fog that light shines through: sunbeams in a church window, a cone under a stree
 - **Where:** Ask for it. By hand: turn on Air in the scene's Environment. An object with a FogVolume is mist in one place.
 - **Say:** “Let the sun fall through the church windows in shafts.”
 
+### Clouds, rain, snow and storms
+
+Clouds that drift and throw shadows, and weather that comes and goes: rain, snow, fog, a sandstorm, a storm with lightning and thunder. The ground gets wet and white, a roof keeps it dry, and you hear it. *New in 1.1.* [Read more](RENDERING.md#weather)
+
+- **Where:** `/weather` rain brings it over some seconds, `/weather` ls says what it is now. Clouds alone: add Clouds to the scene's sky.
+- **Say:** “Let a storm come up over the village, with lightning, and clear up again.”
+
+### Wind in cloth, smoke and plants
+
+The weather's wind blows through the whole scene: flags and capes flutter, smoke drifts, and grass and trees that grow by rule lean and sway in the gusts. *New in 1.1.* [Read more](RENDERING.md#weather)
+
+- **Where:** Give the scene a Weather and set its wind. Weather Wind on a TerrainScatter rule says how much its plants give way.
+- **Say:** “Make a strong wind blow over the meadow and the flags.”
+
+### Lamps that come on at dusk
+
+Street lamps and windows light up by themselves when the sun goes down, not all at the same moment, and in a dark storm too if you like. *New in 1.1.* [Read more](RENDERING.md#lamps-at-dusk)
+
+- **Where:** Ask for it. By hand: add NightLight to an object that has a Light or a glowing material.
+- **Say:** “Let the street lamps and windows come on at dusk.”
+
 ### Shadows from many lamps, and under small things
 
 Up to 64 lamps and spots throw a shadow at once, the ones that matter most in the picture first. A fine shadow where a cup or a foot touches the ground keeps things from looking as if they float. *New in 1.1.* [Read more](RENDERING.md#more-lights-with-shadows)
@@ -675,7 +696,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Light shafts, mist and haze; Shadows from many lamps, and under small things; Hands and feet that touch what they should; Why the game is slow, and what to do; More frames from fewer pixels; Controls a player can change; Subtitles, larger words, play with one hand; See the plan before anything changes; Old saves that still open; and 2 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; Hands and feet that touch what they should; Why the game is slow, and what to do; More frames from fewer pixels; Controls a player can change; Subtitles, larger words, play with one hand; and 4 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

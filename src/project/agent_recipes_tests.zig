@@ -58,7 +58,7 @@ test "the guide has a recipe for each feature the roadmap names, in order" {
     // step of (docs/GAME_QUALITY.md, the 2026-10-10 baseline's shortfall 9).
     // `finished_game` third: what a game played through is made of.
     // `art_style` last: the look a person picks by name.
-    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "procgen", "landscape", "crowds", "native", "publish", "upgrade", "art", "tripo", "sound", "stylized", "netcode", "fighting", "art_style" };
+    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "procgen", "landscape", "weather", "crowds", "native", "publish", "upgrade", "art", "tripo", "sound", "stylized", "netcode", "fighting", "art_style" };
     // Lengths first: a missing recipe fails here at run time, not as a compile error.
     try std.testing.expectEqual(keys.len, recipes.all.len);
     for (keys, 0..) |key, index| {
@@ -185,9 +185,10 @@ test "every example's arguments are what its tool takes, and every component in 
                         while (entries.next()) |entry| try checkComponent(&registry, recipe.key, entry.key_ptr.*, entry.value_ptr.*);
                     }
                 }
-                // `set_environment`'s fields are the Environment component's.
+                // `set_environment`'s fields are the two components'.
                 if (std.mem.eql(u8, step.tool, "set_environment")) {
                     if (args.get("environment")) |fields| try checkComponent(&registry, recipe.key, "Environment", fields);
+                    if (args.get("weather")) |fields| try checkComponent(&registry, recipe.key, "Weather", fields);
                 }
                 if (std.mem.eql(u8, step.tool, "events")) {
                     if (args.get("kind")) |kind| try expect(harness_events.Kind.parse(kind.string) != null);

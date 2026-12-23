@@ -1811,12 +1811,13 @@ pub const Session = struct {
 
     // ─── The vtable ─────────────────────────────────────────────────────
 
-    /// `vtable` with the agent's three edits and its Lua (`agentOps`).
+    /// `vtable` with the agent's edits and its Lua (`agentOps`).
     const agent_vtable: api.Ops.VTable = blk: {
         var table = vtable;
         table.setComponent = entity_ops.opAgentSetComponent;
         table.removeComponent = entity_ops.opAgentRemoveComponent;
         table.rename = entity_ops.opAgentRename;
+        table.setEnvironment = entity_ops.opAgentSetEnvironment;
         table.editEntities = entity_batch_ops.opAgentEditEntities;
         table.runLua = run_lua_ops.opAgentRun;
         break :blk table;

@@ -14,6 +14,7 @@ const scene_ops = @import("scene_ops.zig");
 const behaviour = @import("../project/behaviour.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
+const weather_rules = @import("../environment/weather.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -607,6 +608,51 @@ test "a save whose entities cannot be read leaves the world and its origin where
     try expectEqual(origin_at, floating_origin.placeOf(&session.world).?);
 }
 
+test "the gusts stay where they are over the land when a load moves the origin" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+    const player = try ops.spawn(.{ .name = "Player", .components_json = "{\"Transform\":{\"position\":[0,2,0]},\"Persist\":{\"key\":\"player\"}}" });
+    const rock = try ops.spawn(.{ .name = "Rock", .components_json = "{\"Transform\":{\"position\":[2900,2,0]}}" });
+    const sky = try ops.spawn(.{ .name = "Weather", .components_json = "{\"Weather\":{\"kind\":\"storm\"}}" });
+    var origin_buffer: [64]u8 = undefined;
+    _ = try ops.spawn(.{ .name = "Origin", .components_json = try std.fmt.bufPrint(&origin_buffer, "{{\"FloatingOrigin\":{{\"focus\":{d}}}}}", .{player}) });
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    const weather = session.world.getComponentMut(sky, components.Weather).?;
+    weather.now_wind = .{ 20, 6, 150, 40 };
+    weather.begun = true;
+    const here = gustAt(session, rock);
+    const at = floating_origin.placeOf(&session.world).?;
+    var far = at;
+    far.cells[0] += 3;
+    procgen_ops.moveOriginTo(session, far);
+    try expect(session.world.getComponent(rock, components.Transform).?.position[0] < 2900);
+    for (here, gustAt(session, rock)) |one, other| try std.testing.expectApproxEqAbs(one, other, 0.05);
+    procgen_ops.moveOriginTo(session, at);
+    for (here, gustAt(session, rock)) |one, other| try std.testing.expectApproxEqAbs(one, other, 0.05);
+    // And when the player walks far enough, as a game plays: the gusts are
+    // where they were on the land, but for the way of one tick.
+    const before = wayTo(session, rock);
+    session.world.getComponentMut(player, components.Transform).?.position = .{ 2000, 2, 0, 1 };
+    const stood = session.world.getComponent(rock, components.Transform).?.position[0];
+    try ops.step(1);
+    try expect(session.world.getComponent(rock, components.Transform).?.position[0] < stood - 500);
+    try std.testing.expectApproxEqAbs(before, wayTo(session, rock), 1);
+}
+
+/// Metres along X from the front of the gusts to `rock`.
+fn wayTo(session: *Session, rock: api.Entity) f32 {
+    return session.world.getComponent(rock, components.Transform).?.position[0] - weather_rules.windOf(&session.world).?.carried[0];
+}
+
+/// The wind where `rock` stands.
+fn gustAt(session: *Session, rock: api.Entity) [3]f32 {
+    const position = session.world.getComponent(rock, components.Transform).?.position;
+    return weather_rules.windOf(&session.world).?.at(.{ position[0], position[1], position[2] });
+}
+
 /// The save in `slot`, readable but for its entities.
 fn spoilEntities(session: *Session, slot: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(allocator);
@@ -684,6 +730,34 @@ test "behaviour scenes_follow_origin: a scene a game of 1.0.0 loads on top comes
         const beside_later = session.world.getComponent(beside, components.Transform).?.position;
         inline for (0..3) |axis| try expectEqual(beside_later[axis], later[axis]);
         try expect(later[2] != at[2]);
+    }
+}
+
+test "behaviour sky_follows_origin: the world of a game of 1.0.0 has its sky over y = 0, as it did, and over the land once that is on" {
+    for ([_]Whose{
+        .{},
+        .{ .engine = "\"1.0.0\"" },
+        .{ .engine = "\"1.0.0\"", .block = "{\"sky_follows_origin\":true}" },
+    }, [_]bool{ true, false, true }) |whose, follows| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const ops = fixture.ops();
+        const session = fixture.session;
+        try whose.tell(session);
+        try ops.setPlayState(.playing);
+        try ops.step(1);
+        try expectEqual(follows, session.world.sky_follows_origin);
+
+        // Every way another world takes its place: a snapshot into a running game, Stop, a scene.
+        try ops.snapshot(.{ .name = "aloft" });
+        try ops.loadSnapshot("aloft");
+        try expectEqual(follows, session.world.sky_follows_origin);
+        try ops.setPlayState(.stopped);
+        try expectEqual(follows, session.world.sky_follows_origin);
+        try ops.loadSnapshot("aloft");
+        try expectEqual(follows, session.world.sky_follows_origin);
+        try ops.setPlayState(.playing);
+        try expectEqual(follows, session.world.sky_follows_origin);
     }
 }
 

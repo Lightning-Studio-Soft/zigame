@@ -16,6 +16,15 @@ pub const presets = @import("presets.zig");
 pub const uniforms = @import("uniforms.zig");
 pub const atmosphere = @import("atmosphere.zig");
 pub const air = @import("air.zig");
+pub const weather = @import("weather.zig");
+pub const wind = @import("wind.zig");
+pub const lightning = @import("lightning.zig");
+pub const daylight = @import("daylight.zig");
+pub const clouds = @import("clouds.zig");
+pub const cloud_cover = @import("cloud_cover.zig");
+pub const downfall = @import("downfall.zig");
+pub const haze = @import("haze.zig");
+pub const wet_ground = @import("wet_ground.zig");
 pub const sky_model = @import("sky_model.zig");
 
 pub const Preset = presets.Preset;
@@ -29,5 +38,15 @@ test {
     _ = @import("uniforms.zig");
     _ = @import("atmosphere.zig");
     _ = @import("air.zig");
+    _ = @import("weather.zig");
+    _ = @import("wind.zig");
+    _ = @import("plant_wind.zig");
+    _ = @import("lightning.zig");
+    _ = @import("daylight.zig");
+    _ = @import("clouds.zig");
+    _ = @import("cloud_cover.zig");
+    _ = @import("downfall.zig");
+    _ = @import("haze.zig");
+    _ = @import("wet_ground.zig");
     _ = @import("sky_model.zig");
 }

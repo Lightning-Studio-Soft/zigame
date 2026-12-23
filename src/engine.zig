@@ -475,6 +475,7 @@ test {
     _ = @import("gpu/world_camera.zig");
     _ = @import("gpu/world_instances.zig");
     _ = @import("gpu/world_lighting.zig");
+    _ = @import("gpu/world_lightning.zig");
     _ = @import("gpu/world_motion.zig");
     _ = @import("lanes/person_door.zig");
     _ = @import("lanes/workers.zig");

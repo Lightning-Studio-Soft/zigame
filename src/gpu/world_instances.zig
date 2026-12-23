@@ -33,6 +33,7 @@ const log = @import("../util/log.zig").scoped(.render);
 
 const world_renderer = @import("world_renderer.zig");
 const world_materials = @import("world_materials.zig");
+const world_lighting = @import("world_lighting.zig");
 const world_skinning = @import("world_skinning.zig");
 const world_spawner_ghosts = @import("world_spawner_ghosts.zig");
 const Primitive = world_renderer.Primitive;
@@ -312,6 +313,8 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     const outline = Stores.get(components.Outline, stores.outline, entity);
     const face = Stores.get(components.FaceShading, stores.face, entity);
     const flash = Stores.get(components.HitFlash, stores.flash, entity);
+    // A lamp's glow goes with the sun (docs/RENDERING.md → "Lamps at dusk").
+    const glow = world_lighting.nightLevel(self, world, entity);
     const head_model = if (face) |shading| self.headMatrix(world, shading, entity, model) else model;
     // Only glTF primitives can be skinned; a primitive mesh (cube, ...)
     // never reads this.
@@ -357,6 +360,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     if (Primitive.fromName(mesh_name)) |primitive| {
         const mesh = try self.meshBuffer(primitive);
         var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+        if (glow != 1) material.params.emissive *= math.splat(glow);
         self.stylizeMaterial(&material, overrides, face, head_model, flash, false);
         const bounds = self.mesh_bounds[@backingInt(primitive)];
         const visibility = try self.pushDrawWithin(mesh, model, previous_model, material, flags, renderer.cast_shadows, camera_pos, null, 0, bounds, self.withLine(bounds, model, line_width));
@@ -473,6 +477,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             const skin_vertex_buffer = if (skinned_offset != null) buffer.skin_vertex_buffer else null;
             // It could not be posed after all: it stands as the file has it.
             if (animated and skinned_offset == null) bounds = self.withLine(animation.pose_reach.boxOf(&asset.model, primitive, box, null, null, weights), placed, line_width);
+            if (glow != 1) material.params.emissive *= math.splat(glow);
             self.motion.notePose(self, entity, &asset.model, primitive.skin, skinned_offset);
             self.stylizeMaterial(&material, overrides, face, head_model, flash, skin_vertex_buffer != null);
             // A custom material's vertex colours ride the instance's

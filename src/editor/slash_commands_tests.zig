@@ -328,6 +328,11 @@ test "words take the types the tool's schema gives them" {
     // A `{…}` fills the next object slot, even past a string one…
     try expectEqualStrings("set_environment {\"environment\":{\"fog\":\"linear\"}}", try built(arena, "/set_environment {\"fog\":\"linear\"}"));
     try expectEqualStrings("set_environment {\"preset\":\"sunset\"}", try built(arena, "/set_environment sunset"));
+    try expectEqualStrings("set_environment {\"weather\":{\"kind\":\"rain\"}}", try built(arena, "/weather rain"));
+    try expectEqualStrings("set_environment {\"weather\":{\"wind\":9,\"blend_seconds\":2.5}}", try built(arena, "/weather {\"wind\":9} --in 2.5"));
+    try expectEqualStrings("get_environment {}", try built(arena, "/weather"));
+    try expectEqualStrings("get_environment {}", try built(arena, "/weather ls"));
+    try expectEqualStrings("problem: too many words", try built(arena, "/weather rain soon"));
     try expectEqualStrings("set_window_settings {\"window\":{\"title\":\"My game\"}}", try built(arena, "/set_window_settings {\"title\":\"My game\"}"));
     // …and with no object slot left it IS the arguments: every property of
     // every tool, spelled as the agent's schema spells it.

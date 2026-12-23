@@ -38,6 +38,7 @@ const surface_format = @import("../gpu/surface_format.zig");
 const surface_present = @import("../gpu/surface_present.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
 const ops_mod = @import("../ops/ops.zig");
+const World = @import("../ecs/world.zig").World;
 const gameflow_ops = @import("../ops/gameflow_ops.zig");
 const player_ops = @import("../ops/player_ops.zig");
 const input_map = @import("input_map.zig");
@@ -369,7 +370,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     }) catch return error.DeviceCreate;
     defer gpu.deinit();
     timeline.mark(.gpu, std.Io.Timestamp.now(options.io, .awake).nanoseconds);
-    var graphics = Graphics.init(options.allocator, gpu.device, gpu.queue, gpu.plan, session.project.root);
+    var graphics = Graphics.init(options.allocator, gpu.device, gpu.queue, gpu.plan, session.project.root, &session.world, session.project.manifest().rendering orelse .{});
     defer graphics.deinit();
     graphics.renderer.setAssetLoading(window_asset_loading);
     graphics.renderer.setAssetUse(if (options.native == .build) .live else .packaged);
@@ -747,13 +748,14 @@ pub const Graphics = struct {
     overlay: ?*hud_dvui.HudOverlay,
 
     /// `asset_root` is the project's root, where models, textures and a
-    /// screen's `Image` files are read from.
-    pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, plan: surface_format.Plan, asset_root: []const u8) Graphics {
+    /// screen's `Image` files are read from; `world` and
+    /// `settings` are the scene it begins with and the project's.
+    pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, plan: surface_format.Plan, asset_root: []const u8, world: *const World, settings: @import("../project/rendering_settings.zig").Settings) Graphics {
         var renderer = world_renderer.WorldRenderer.init(allocator, device, queue);
         renderer.setAssetRoot(asset_root);
         // Before the first frame, never on the frame a skinned mesh or
         // post-processing first appears (`WorldRenderer.warmUp`).
-        renderer.warmUp();
+        renderer.warmUpFor(world, settings);
         const presenter = surface_present.Presenter.init(device, queue, plan);
         const overlay: ?*hud_dvui.HudOverlay = hud_dvui.HudOverlay.create(allocator, device, queue, presenter.renderFormat(), true) catch null;
         if (overlay) |live| live.asset_root = asset_root;

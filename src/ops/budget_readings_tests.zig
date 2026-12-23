@@ -94,8 +94,9 @@ test "budgets: the first pictures are drawn cold, and are not what a frame takes
     try expect(!frame.over);
     // The empty scene, and its one light.
     try std.testing.expectApproxEqAbs(@as(f64, 1.05), frame.used, 0.001);
-    // The bench's own mean has them in it, as it always had.
-    try std.testing.expectApproxEqAbs(@as(f64, 1.05 + 420.0 / 20.0), result.gpu.?.ms_per_frame.?, 0.001);
+    // The bench's own mean has them in it, but for the first: no shader is
+    // made in a frame that counts.
+    try std.testing.expectApproxEqAbs(@as(f64, 1.05 + 120.0 / 20.0), result.gpu.?.ms_per_frame.?, 0.001);
 }
 
 test "budgets: without any set only the frame is told, and that its picture was not measured" {

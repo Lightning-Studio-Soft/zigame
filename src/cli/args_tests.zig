@@ -1256,6 +1256,24 @@ test "environment has CLI read, field patch and preset commands" {
     try expectError(error.UnknownEnvironmentAction, parse(&.{ "environment", "demo", "rm" }));
 }
 
+test "weather has CLI read and change commands, and --in the seconds a change takes" {
+    try expectEqual(args.WeatherAction.ls, (try parse(&.{ "weather", "demo", "ls" })).weather_action.?);
+    const rain = try parse(&.{ "weather", "demo", "set", "rain", "--in", "12.5" });
+    try expectEqual(args.Command.weather, rain.command);
+    try expectEqual(args.WeatherAction.set, rain.weather_action.?);
+    try expectEqualStrings("rain", rain.rest()[0]);
+    try expectEqual(@as(?f64, 12.5), rain.in_seconds);
+    // At once is a time like any other.
+    try expectEqual(@as(?f64, 0), (try parse(&.{ "weather", "demo", "set", "snow", "--in", "0" })).in_seconds);
+    for ([_][]const u8{ "-1", "3601", "nan", "soon" }) |bad| {
+        try expectError(error.InvalidOptionValue, parse(&.{ "weather", "demo", "set", "snow", "--in", bad }));
+    }
+    try expectError(error.MissingArgument, parse(&.{ "weather", "demo", "set" }));
+    try expectError(error.TooManyArguments, parse(&.{ "weather", "demo", "ls", "extra" }));
+    try expectError(error.SecondsWithoutWeather, parse(&.{ "weather", "demo", "ls", "--in", "5" }));
+    try expectError(error.UnknownWeatherAction, parse(&.{ "weather", "demo", "rain" }));
+}
+
 test "scenes manages the scene files: every action checks its arity, and delete keeps its --force" {
     const listed = try parse(&.{ "scenes", "demo", "ls", "--json" });
     try expectEqual(args.Command.scenes, listed.command);

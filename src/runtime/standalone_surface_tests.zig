@@ -23,6 +23,7 @@ const forward = @import("../gpu/forward_pipeline.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const surface_format = @import("../gpu/surface_format.zig");
 const ops_mod = @import("../ops/ops.zig");
+const World = @import("../ecs/world.zig").World;
 const color_vision = @import("color_vision.zig");
 
 const Session = ops_mod.Session;
@@ -114,7 +115,7 @@ const Shown = struct {
 /// what `runWindowed` draws with. One warm-up frame first, so lazily built GPU
 /// state (sky maps, glyphs) is in place for the frame that is read.
 fn show(device: *headless.HeadlessDevice, game: *Game, plan: surface_format.Plan) !Shown {
-    var graphics = standalone.Graphics.init(allocator, device.device, device.queue, plan, game.root);
+    var graphics = standalone.Graphics.init(allocator, device.device, device.queue, plan, game.root, &game.session.world, .{});
     defer graphics.deinit();
     // The HUD and the screens are half of what is compared; a machine that
     // could not make the overlay would compare only the world.
@@ -279,7 +280,9 @@ test "the game window builds the pipelines the renderer otherwise builds on firs
     // game keeps its lazy start (every compile there is time before a frame).
     const device = try headless.sharedDevice();
     const plan = surface_format.choose(&.{ surface_format.rgba8_unorm, surface_format.bgra8_unorm }, &surface_format.world_direct);
-    var graphics = standalone.Graphics.init(allocator, device.device, device.queue, plan, ".");
+    var empty = World.init(allocator);
+    defer empty.deinit();
+    var graphics = standalone.Graphics.init(allocator, device.device, device.queue, plan, ".", &empty, .{});
     defer graphics.deinit();
     // Whatever a draw can be, its pipeline is there: a skinned mesh whose
     // glTF material is double sided was not.

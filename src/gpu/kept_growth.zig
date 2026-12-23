@@ -23,6 +23,7 @@ const gpu_types = @import("gpu_types.zig");
 const kept_draws = @import("kept_draws.zig");
 const kept_gather = @import("kept_gather.zig");
 const kept_hide = @import("kept_hide.zig");
+const plant_wind = @import("../environment/plant_wind.zig");
 const PreviousModel = @import("velocity_pass.zig").PreviousModel;
 const WorldRenderer = @import("world_renderer.zig").WorldRenderer;
 
@@ -43,6 +44,9 @@ pub const Making = struct {
     lift: f32,
     params: InstanceData.Material,
     flags: InstanceData.Flags,
+    /// How much of the wind they give way to (`plant_wind.shareOf`); 0 in a
+    /// scene without weather.
+    share: f32 = 0,
 
     pub fn matrixOf(self: *const Making, place: *const scatter.Placed) Mat {
         const local = Mat{
@@ -52,6 +56,27 @@ pub const Making = struct {
             math.vec4(place.position[0] + place.axis_y[0] * self.lift, place.position[1] + place.axis_y[1] * self.lift, place.position[2] + place.axis_y[2] * self.lift, 1),
         };
         return math.mul(local, self.model);
+    }
+
+    /// `matrix` leant by `air` about its foot, half its height under its middle.
+    fn leant(self: *const Making, matrix: Mat, air: *const plant_wind.Air) Mat {
+        if (self.share == 0) return matrix;
+        const axis: [4]f32 = matrix[1];
+        const middle: [4]f32 = matrix[3];
+        const foot = [3]f32{ middle[0] - axis[0] * 0.5, middle[1] - axis[1] * 0.5, middle[2] - axis[2] * 0.5 };
+        const now = air.lean(axis[0..3].*, foot, self.share);
+        var out = matrix;
+        out[1] = math.vec4(now[0], now[1], now[2], 0);
+        out[3] = math.vec4(foot[0] + now[0] * 0.5, foot[1] + now[1] * 0.5, foot[2] + now[2] * 0.5, middle[3]);
+        return out;
+    }
+
+    /// What is kept of `place`: upright, with its share of the wind where a
+    /// matrix's first column has its 0. The gather leans it and puts the 0 back.
+    fn keptOf(self: *const Making, place: *const scatter.Placed) InstanceData {
+        var out = self.instanceOf(self.matrixOf(place));
+        if (self.share != 0) out.model_c0[3] = self.share;
+        return out;
     }
 
     fn instanceOf(self: *const Making, matrix: Mat) InstanceData {
@@ -68,10 +93,11 @@ pub const Making = struct {
         const allocator = renderer.allocator;
         try renderer.instances.ensureUnusedCapacity(allocator, placed.len);
         if (renderer.velocity_frame) try renderer.instance_previous.ensureUnusedCapacity(allocator, placed.len);
+        const air = &renderer.height_scatter.air;
         for (placed) |*place| {
             const matrix = self.matrixOf(place);
-            renderer.instances.appendAssumeCapacity(self.instanceOf(matrix));
-            if (renderer.velocity_frame) renderer.instance_previous.appendAssumeCapacity(PreviousModel.of(matrix));
+            renderer.instances.appendAssumeCapacity(self.instanceOf(self.leant(matrix, &air[0])));
+            if (renderer.velocity_frame) renderer.instance_previous.appendAssumeCapacity(PreviousModel.of(self.leant(matrix, &air[1])));
         }
     }
 
@@ -82,6 +108,7 @@ pub const Making = struct {
         hasher.update(std.mem.asBytes(&worn));
         hasher.update(std.mem.asBytes(&self.model));
         hasher.update(std.mem.asBytes(&self.lift));
+        hasher.update(std.mem.asBytes(&self.share));
         return hasher.final();
     }
 };
@@ -110,6 +137,8 @@ const Lot = struct {
     first: u32,
     count: u32,
     bounds: ?culling.Box,
+    /// The wind leans it.
+    leans: bool,
 };
 
 const Look = struct {
@@ -142,6 +171,11 @@ pub const Growth = struct {
     picks: std.ArrayList(u32) = .empty,
     lots: std.ArrayList(Lot) = .empty,
     runs: std.ArrayList(kept_hide.Run) = .empty,
+    /// Whether the wind leans what was picked since the last lot, and any lot;
+    /// and whether some of the picks are the frame's own instances.
+    leaning: bool = false,
+    leans: bool = false,
+    has_fresh: bool = false,
     /// One cell's instances on their way.
     scratch: std.ArrayList(InstanceData) = .empty,
 
@@ -161,6 +195,9 @@ pub const Growth = struct {
         self.picks.clearRetainingCapacity();
         self.lots.clearRetainingCapacity();
         self.runs.clearRetainingCapacity();
+        self.leaning = false;
+        self.leans = false;
+        self.has_fresh = false;
         if (frame % 64 == 0) {
             var index = self.looks.items.len;
             while (index > 0) {
@@ -198,8 +235,10 @@ pub const Growth = struct {
         const first = try self.rowsOf(renderer, patch, making, look) orelse fresh: {
             const next: u32 = @intCast(renderer.instances.items.len);
             try making.compose(renderer, patch.placed[0..patch.count]);
+            self.has_fresh = true;
             break :fresh kept_draws.fresh_bit | next;
         };
+        if (making.share != 0) self.leaning = true;
         for (try self.picks.addManyAsSlice(renderer.allocator, patch.count), 0..) |*pick, index| pick.* = first + @as(u32, @intCast(index));
     }
 
@@ -213,7 +252,7 @@ pub const Growth = struct {
         rows.first = first;
         self.scratch.clearRetainingCapacity();
         try self.scratch.ensureTotalCapacity(renderer.allocator, patch.placed.len);
-        for (patch.placed) |*place| self.scratch.appendAssumeCapacity(making.instanceOf(making.matrixOf(place)));
+        for (patch.placed) |*place| self.scratch.appendAssumeCapacity(making.keptOf(place));
         self.gather.?.writeRows(first, self.scratch.items);
         rows.look = look;
         self.written += patch.placed.len;
@@ -254,7 +293,18 @@ pub const Growth = struct {
             .first = @intCast(first),
             .count = @intCast(self.picks.items.len - first),
             .bounds = bounds,
+            .leans = self.leaning,
         });
+        self.leans = self.leans or self.leaning;
+        self.leaning = false;
+    }
+
+    /// Whether the GPU also says where what the wind leans was on the last frame,
+    /// for the motion vectors of what moved (`velocity_pass.zig`): nothing on the
+    /// CPU knows where any of it is.
+    fn followsLeaning(self: *const Growth, renderer: *const WorldRenderer) bool {
+        const air = &renderer.height_scatter.air;
+        return renderer.velocity_frame and renderer.follows_all and self.leans and !std.meta.eql(air[0], air[1]);
     }
 
     /// Tell this frame's draws where their instances will be, once it is known
@@ -263,13 +313,14 @@ pub const Growth = struct {
         if (self.picks.items.len == 0) return;
         if (self.gather == null) self.gather = .init(renderer.device, renderer.queue);
         const gather = &self.gather.?;
-        const target = gather.target(self.picks.items.len, renderer.drawsAllMotion());
+        const all = renderer.drawsAllMotion();
+        const target = gather.target(self.picks.items.len, all or self.followsLeaning(renderer));
         const testing = renderer.hiding.testing;
         const arguments = if (testing) (try gather.hiding(renderer.allocator)).target(self.lots.items.len) else null;
         for (self.lots.items, 0..) |*lot, index| {
             const command = &renderer.draws.items[lot.draw];
             command.instance_buffer = target.instances;
-            command.previous_buffer = target.before;
+            command.previous_buffer = if (all or lot.leans) target.before else null;
             command.instance_offset = lot.first;
             if (!testing) continue;
             const run = kept_hide.Run.of(command, lot.bounds, lot.first, lot.count);
@@ -290,6 +341,8 @@ pub const Growth = struct {
             .fresh = renderer.instance_buffer,
             .fresh_capacity = renderer.instance_capacity,
             .fresh_before = if (renderer.drawsAllMotion()) renderer.mesh_velocity.?.previous else null,
+            .fresh_models = if (!self.followsLeaning(renderer)) null else if (self.has_fresh) renderer.instance_previous.items else &.{},
+            .air = renderer.height_scatter.air,
             .hide = if (pyramid) |group| .{ .pyramid = group, .runs = self.runs.items } else null,
         });
     }

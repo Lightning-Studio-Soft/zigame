@@ -12,6 +12,7 @@ const wgpu = @import("wgpu");
 const math = @import("../math/vec.zig");
 const compute = @import("compute.zig");
 const culling = @import("culling.zig");
+const downfall = @import("downfall.zig");
 const forward = @import("forward_pipeline.zig");
 const kept_draws = @import("kept_draws.zig");
 const kept_gather = @import("kept_gather.zig");
@@ -120,6 +121,9 @@ pub const Pass = struct {
     /// The lists of one round are filled and drawn before those of the next,
     /// which takes their place (`Drawer.prepare`).
     round: u32 = 0,
+    /// The rain's map (`gpu/world_downfall.zig`), which no light looks into: of
+    /// the frame's own casters neither the skinned ones nor the crowds.
+    from_above: bool = false,
 };
 
 /// Whether a buffer that only grows has been too large for long.
@@ -607,6 +611,7 @@ pub const Drawer = struct {
             if (piece.layer != .moving) continue;
             var current: wgpu.WGPURenderPipeline = null;
             for (movers) |*mover| {
+                if (planned.from_above and !downfall.stopsRain(&mover.draw)) continue;
                 if (mover.box) |box| if (shadow_keep.rectOf(box, piece.matrix, piece.side, piece.rect) == null) continue;
                 pipeline.encodeShadowDraw(pass, &mover.draw, planned.target.list, &current);
             }

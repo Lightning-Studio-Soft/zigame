@@ -184,7 +184,7 @@ fn shadow_atlas_tap(at: vec2<f32>, place: vec3<f32>, page: i32, compare_depth: f
 
 // The scene's Environment (docs/RENDERING.md → "Environment"): the sky, the
 // light it throws and the fog. Mirrors `environment/uniforms.zig`'s
-// `EnvUniforms` byte for byte (528 bytes). ALL ZERO means the scene has no
+// `EnvUniforms` byte for byte (768 bytes). ALL ZERO means the scene has no
 // Environment, and every shader keeps the path it had before one existed.
 struct EnvUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -201,7 +201,9 @@ struct EnvUniforms {
     fog_color: vec4<f32>,
     // .x start, .y end, .z density, .w height falloff.
     fog_params: vec4<f32>,
-    // .x the fog's reference height.
+    // .x the fog's reference height, .y the share of the full sky's haze that a
+    // closed layer of clouds leaves without light, .z the weather's haze between
+    // the ground and the sky straight up, .w `clouds_under`'s.
     fog_params2: vec4<f32>,
     // Irradiance / pi as nine SH coefficients, x sky_intensity.
     sh: array<vec4<f32>, 9>,
@@ -241,6 +243,36 @@ struct EnvUniforms {
     sky_disc: vec4<f32>,
     // .xy cos/sin of the stars' turn, .zw of their axis's lean.
     sky_stars: vec4<f32>,
+    // The clouds (environment/clouds.zig's `Lookup`): .x how high the pattern
+    // has to be for one to stand there, .y their kind, .z how dark their shadow
+    // is, .w how much a metre of one takes away; 0 = there are none.
+    clouds_cover: vec4<f32>,
+    // .x bottom and .y top over the ground, .z the high thin ones, .w detail.
+    clouds_layer: vec4<f32>,
+    // .xy how far the pattern has moved, .z its seed, .w metres of the scene
+    // that one of the pattern's stands for.
+    clouds_moved: vec4<f32>,
+    // .xyz the planet's centre, .w its radius; 0 = flat ground, .y high.
+    clouds_planet: vec4<f32>,
+    // What the weather leaves on every surface (docs/RENDERING.md -> "Wet and
+    // snowed-on ground"): .x how wet, .y how much of the ground snow hides, .z
+    // how much rain draws rings, .w their clock in seconds. All 0 is no weather.
+    wet_state: vec4<f32>,
+    // The map from above: metres along its u, its v and over its middle, each
+    // `dot(axis.xyz, point) + axis.w`.
+    wet_map_u: vec4<f32>,
+    wet_map_v: vec4<f32>,
+    wet_map_up: vec4<f32>,
+    // .x metres along a side, .y how high over its middle it begins, .z how
+    // many metres down it sees, .w texels along a side (0: no map).
+    wet_map: vec4<f32>,
+    // Lightning (docs/RENDERING.md -> "Lightning"): .xyz where in the clouds,
+    // .w how much light it sends; 0 = the sky is dark.
+    lightning: vec4<f32>,
+    // A closed sky from below: .rgb the clouds' own light, .w how much of the
+    // sky it takes the place of; 0 = nothing. `fog_params2.w` is how much
+    // brighter it is straight up.
+    clouds_under: vec4<f32>,
 };
 
 @group(0) @binding(8) var<uniform> env: EnvUniforms;
@@ -281,7 +313,7 @@ struct StyleParams {
 };
 @group(0) @binding(14) var<storage, read> styles: array<StyleParams>;
 
-// The instance's `flags.x` packs two things (gpu/occluder_fade.zig's
+// The instance's `flags.x` packs these (gpu/occluder_fade.zig's
 // `packFlag`): bit 0 whether it receives shadows, bits 1-8 the share of its
 // pixels the occluder fade removes (docs/RENDERING.md -> "Fading what is in
 // the way"), and bit 13 that they are the OTHER pixels of the screen door: a
@@ -309,10 +341,13 @@ fn texel_normal(texel: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(normal.xy, sqrt(max(1.0 - dot(normal.xy, normal.xy), 0.0)));
 }
 
-// The material maps the second UV layout lays out (`UV1_*` in pbr.wgsl).
+// The material maps the second UV layout lays out (`UV1_*` in pbr.wgsl), and
+// from bit 4 on how much of the weather the material turns away, in 127ths
+// (`env_weather_share`): bits 9-12 and 14-20 of the lane. 0 for a material
+// with neither, as it always was.
 fn flags_second_uv(packed: f32) -> f32 {
     let bits = u32(max(packed, 0.0) + 0.5);
-    return f32((bits >> 9u) & 15u);
+    return f32(((bits >> 9u) & 15u) | (((bits >> 14u) & 127u) << 4u));
 }
 
 // The screen door the occluder fade draws through: a 4x4 ordered (Bayer)

@@ -111,7 +111,7 @@ pub fn wearsCustom(self: *WorldRenderer, world: *const World, entity: Entity) bo
 }
 
 /// Where a frame's lights with maps are written down.
-fn roomOf(self: *WorldRenderer) struct { lights: []culling.ShadowLight, volumes: []culling.Frustum } {
+pub fn roomOf(self: *WorldRenderer) struct { lights: []culling.ShadowLight, volumes: []culling.Frustum } {
     if (self.shadow_maps.atlas_active) {
         const atlas = self.shadow_maps.atlas.?;
         return .{ .lights = &atlas.cull_lights, .volumes = &atlas.cull_volumes };

@@ -702,6 +702,49 @@ pub const all = [_]Recipe{
         ,
     },
     .{
+        .key = "weather",
+        .title = "Weather: rain, snow, storms, wind, clouds, and lamps at night",
+        .when = "before rain, snow, storms, wind or lamps that come on at dusk",
+        .intro =
+        \\One `Weather` a scene is state of the game: a `kind` (clear, cloudy, overcast, rain, storm,
+        \\snow, fog, sandstorm) with its wind. `set_environment` with `weather` makes it, or changes
+        \\it: while the game plays, all of it moves to the new kind over `blend_seconds`.
+        \\`changes_minutes` lets it change by itself, the same way for one `seed`; `climate` says
+        \\whether that brings rain, snow or sand. A saved game keeps it when its entity has `Persist`.
+        \\
+        \\**Rules of the game.** A script writes `kind`, and reads `wetness` (0 dry to 1, up in rain,
+        \\slowly down after) and `snow_depth` (metres): a wet road is slippery, deep snow is slow.
+        \\The entity is `zigame.world.find("Weather")`: its `:set("Weather", …)` changes `kind`, its
+        \\`:get("Weather")` has the rest.
+        \\
+        \\**It all comes with the kind**; make no particles or sounds for it. Clouds close and shade the
+        \\ground, drops and flakes fall, the ground gets wet, puddles stand and snow lies, a storm has
+        \\lightning with thunder after it, and rain and wind are heard. None of it is under a roof,
+        \\which is any mesh that casts a shadow. A `Clouds` component is the sky of a fair day.
+        \\
+        \\**The wind** blows on every `Cloth`, on particles that have `drag`, and leans what a
+        \\`TerrainScatter` grows when it is taller than wide. `weather_wind` on each is its share: 0
+        \\for a flag indoors. `wind` on the `Weather` sets its speed, else the kind does.
+        \\`sound` off silences all of it, for a game with recordings of its own.
+        \\
+        \\**Lamps at dusk.** Beside a lamp's `Light` or its glowing mesh put a `NightLight`: off by
+        \\day, up as the sun sinks, one lamp after another, and on under a storm. Nothing to script.
+        \\Under an `atmosphere` sky the events `dawn` and `dusk` say when the sun rises and sets:
+        \\`zigame.on("dusk", …)`, or a reaction on the entity with the `Environment`.
+        ,
+        .tools = &.{ "set_environment", "get_environment" },
+        .example = &.{
+            .{ .tool = "set_environment", .args = "{\"environment\":{\"sky\":\"atmosphere\",\"time_of_day\":17.7,\"day_length\":600},\"weather\":{\"kind\":\"rain\",\"blend_seconds\":10}}", .note = "a day of ten minutes, near dusk, in the rain" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Lamp\",\"components\":{\"Transform\":{\"position\":[2,3,0],\"scale\":[0.3,0.3,0.3]},\"MeshRenderer\":{\"mesh\":\"sphere\"},\"Material\":{\"emissive\":[1,0.75,0.4,1],\"emissive_strength\":4},\"Light\":{\"kind\":\"point\",\"color\":[1,0.75,0.4,1],\"intensity\":20,\"range\":12},\"NightLight\":{}}}", .note = "make it a prefab for a street of them" },
+        },
+        .verify = &.{
+            .{ .tool = "check", .note = "two of a kind, and a NightLight with nothing to dim, are named" },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"frames\":60},{\"frames\":600}],\"end\":\"paused\"}", .note = "the lamp off, then on" },
+            .{ .tool = "get_environment", .note = "its `weather` says how wet the ground is now" },
+            .{ .tool = "stop" },
+        },
+    },
+    .{
         .key = "crowds",
         .title = "Crowds",
         .when = "before hundreds of units marching on a target",

@@ -87,6 +87,7 @@ pub const table = [_]New{
     .{ .command = "update sign", .since = "1.1.0" },
     .{ .command = "update sign-engines", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "upgrade", .since = "1.1.0" },
+    .{ .command = "weather", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
 };
 
 /// The first of `rows` that `typed` says and zigame `engine` lacks; null when

@@ -291,6 +291,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .metadata => return settings_commands.runMetadataSettings(init, invocation, out),
         .snap => return settings_commands.runSnapSettings(init, invocation, out),
         .environment => return settings_commands.runEnvironment(init, invocation, out),
+        .weather => return settings_commands.runWeather(init, invocation, out),
         .style => return settings_commands.runStyle(init, invocation, out),
         .camera => return settings_commands.runCameraBookmarks(init, invocation, out),
         .tags => return settings_commands.runTagColors(init, invocation, out),

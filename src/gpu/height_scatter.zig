@@ -26,6 +26,10 @@ const height_map = @import("../terrain/height_map.zig");
 const ground_rules = @import("../terrain/ground_rules.zig");
 const scatter = @import("../terrain/scatter.zig");
 const kept_growth = @import("kept_growth.zig");
+const downfall = @import("../environment/downfall.zig");
+const PerView = @import("per_view.zig").PerView;
+const plant_wind = @import("../environment/plant_wind.zig");
+const weather_mod = @import("../components/weather.zig");
 const kept_hide = @import("kept_hide.zig");
 const world_renderer = @import("world_renderer.zig");
 const log = @import("../util/log.zig").scoped(.render);
@@ -46,6 +50,8 @@ pub const most_drawn: usize = 1 << 20;
 pub const builds_per_frame: usize = 48;
 /// Frames a cell nobody looks at is kept.
 const kept_frames: u64 = 600;
+/// Past the corner of the map from above (`environment/downfall.zig`).
+const near: f32 = downfall.Above.side;
 
 const Key = struct {
     entity: Entity,
@@ -53,6 +59,9 @@ const Key = struct {
     x: u32,
     z: u32,
 };
+
+/// Ticks one frame may take before what grows counts as somewhere else.
+const longest_frame: u32 = 15;
 
 const Cell = struct {
     placed: []scatter.Placed,
@@ -83,10 +92,20 @@ pub const Cache = struct {
     drawn: usize = 0,
     drawn_before: usize = 0,
     warned: bool = false,
+    /// Cells made, ever, within `near` of the eye: the map from above has to
+    /// be drawn again for them (`world_downfall.zig`).
+    grown_near: u32 = 0,
     /// What is kept of them on the GPU.
     growth: kept_growth.Growth = .{},
+    /// The wind that leans what grows, this frame's and the last one's, and the
+    /// weather's age now. Nothing blows in a scene without weather.
+    air: [2]plant_wind.Air = @splat(.{}),
+    /// What each view leant by when it was drawn last.
+    leant: PerView(Leant) = .{},
     /// One rule's cells this frame.
     shown: std.ArrayList(Shown) = .empty,
+
+    const Leant = struct { air: plant_wind.Air, age: u32 };
 
     pub fn deinit(self: *Cache, allocator: std.mem.Allocator) void {
         var cells = self.cells.valueIterator();
@@ -100,9 +119,10 @@ pub const Cache = struct {
         self.* = .{};
     }
 
-    /// Before a frame's terrains are collected.
-    pub fn begin(self: *Cache, allocator: std.mem.Allocator) void {
+    /// Before a frame's terrains are collected, for a picture of `view`.
+    pub fn begin(self: *Cache, allocator: std.mem.Allocator, world: *const World, view: u32) void {
         self.frame += 1;
+        self.feel(world, view);
         self.drawn_before = self.drawn;
         self.drawn = 0;
         if (self.frame % 64 == 0 or self.held > most_held or self.cells.count() > most_cells) {
@@ -112,6 +132,20 @@ pub const Cache = struct {
         if (!self.growth.begin(self.frame)) return;
         var cells = self.cells.valueIterator();
         while (cells.next()) |cell| self.growth.letGoOfOld(&cell.*.rows, cell.*.placed.len);
+    }
+
+    /// The wind of this frame, and of the last one of the same view. After a jump in time or of the scene's zero
+    /// nothing swept over from where it was, so nothing blurs.
+    fn feel(self: *Cache, world: *const World, view: u32) void {
+        const now = plant_wind.Air.of(world) orelse {
+            self.air = @splat(.{});
+            self.leant = .{};
+            return;
+        };
+        const age = weather_mod.active(world).?.age;
+        const last = self.leant.swap(view, .{ .air = now, .age = age }) orelse Leant{ .air = now, .age = age };
+        const follows = last.air.blows != 0 and age -% last.age <= longest_frame and last.air.origin == now.origin;
+        self.air = .{ now, if (follows) last.air else now };
     }
 
     /// Add a cell under `key`, which has none; its places are the cache's from now on.
@@ -219,6 +253,8 @@ pub fn collect(self: *WorldRenderer, world: *const World, entity: Entity, terrai
             .lift = if (primitive == .plane) 0 else 0.5,
             .params = material.params,
             .flags = .{ .receive_shadows = terrain.receive_shadows },
+            // A plane lies flat: there is nothing on it to lean.
+            .share = if (cache.air[0].blows == 0 or primitive == .plane) 0 else plant_wind.shareOf(.{ rule.scale[0], rule.scale[1], rule.scale[2] }, rule.weather_wind),
         };
 
         const first_x = cellIndex(eye[0] + half - reach, across);
@@ -242,6 +278,7 @@ pub fn collect(self: *WorldRenderer, world: *const World, entity: Entity, terrai
                 const there = if (known != null and known.?.signature == signature) known.? else made: {
                     if (!still and built >= builds_per_frame) continue;
                     built += 1;
+                    if (flat < near) cache.grown_near +%= 1;
                     break :made try makeCell(self, cache, key, ground, rule, rule_mask, signature);
                 };
                 there.seen = cache.frame;

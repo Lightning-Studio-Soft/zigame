@@ -658,6 +658,27 @@ const look_changes = [_]Change{
             pair.world.getComponentMut(stage.crate, components.HitFlash).?.tick(10);
         }
     }.make },
+    .{ .name = "a lamp by day", .shows = false, .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.crate, components.MaterialComponent, .{ .emissive = .{ 1, 0.8, 0.2, 1 } });
+            try pair.world.setComponent(stage.crate, components.NightLight, .{});
+        }
+    }.make },
+    .{ .name = "the sun gone, and nothing of the lamp written", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.LightComponent).?.intensity = 0.4;
+        }
+    }.make },
+    .{ .name = "the sun back", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.LightComponent).?.intensity = 2.5;
+        }
+    }.make },
+    .{ .name = "a glow that is no lamp's", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.crate, components.NightLight);
+        }
+    }.make },
     .{ .name = "a clip that plays", .make = struct {
         fn make(pair: *Pair, stage: *Stage) !void {
             var animator = components.Animator{ .time = 0.4 };
@@ -909,6 +930,50 @@ test "kept draws: more lights with shadows, and contact shadows, are the same ke
 
 test "kept draws: probes, culling and occluders say where a draw goes, kept or not" {
     for (Way.all) |way| try expectEach(&view_changes, way);
+}
+
+/// Rain and snow are on every surface, by its own share of them, which is in
+/// what a kept draw keeps; and a project's shader is another program with them.
+const weather_changes = [_]Change{
+    .{ .name = "a sky", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.sun, components.Environment, .{});
+        }
+    }.make },
+    .{ .name = "wet ground after rain", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.sun, components.Weather, .{ .begun = true, .wetness = 1 });
+        }
+    }.make },
+    .{ .name = "a mesh moved in the wet", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.at(stage.crate).position = .{ -2, 0.6, 7, 0 };
+        }
+    }.make },
+    .{ .name = "snow", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Weather).?.snow_depth = 0.15;
+        }
+    }.make },
+    .{ .name = "a material that turns the weather away", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.wear(stage.crate, .{ .weather = 0 });
+        }
+    }.make },
+    .{ .name = "one that takes half of it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.crate, components.MaterialComponent).?.weather = 0.5;
+        }
+    }.make },
+    .{ .name = "no weather any more", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.sun, components.Weather);
+        }
+    }.make },
+};
+
+test "kept draws: a weather wets them and snows on them, each by its own share" {
+    for (Way.all) |way| try expectEach(&weather_changes, way);
 }
 
 /// Fog and the full sky are looked up by every surface as it is drawn, through

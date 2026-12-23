@@ -19,7 +19,6 @@
 //! draws on without it.
 const std = @import("std");
 const wgpu = @import("wgpu");
-const zm = @import("zmath");
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const World = @import("../ecs/world.zig").World;
@@ -59,7 +58,7 @@ const cell_format = wgpu.WGPUTextureFormat_RGBA16Float;
 
 /// `AirParams` in `shaders/air.wgsl`.
 const Params = extern struct {
-    inv_view_proj: [16]f32,
+    rays: numbers.Rays,
     previous_view_proj: [16]f32,
     cells: [4]u32,
     jitter: [4]f32,
@@ -67,11 +66,12 @@ const Params = extern struct {
     wind: [4]f32,
     previous_eye: [4]f32,
     previous_forward: [4]f32,
-    range: [4]f32,
+    /// How many volumes there are, and the light from all around.
+    others: [4]f32,
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Params) == 240);
+    std.debug.assert(@sizeOf(Params) == 256);
 }
 
 /// Whose history a frame goes on with.
@@ -106,7 +106,6 @@ pub const Frame = struct {
     forward: [3]f32,
     view_proj: Mat,
     near: f32,
-    far: f32,
     sun: numbers.Sun,
     /// The mean light from all around.
     sky_light: [3]f32,
@@ -230,21 +229,7 @@ const Pipelines = struct {
     sampler: wgpu.WGPUSampler,
 
     fn init(device: wgpu.WGPUDevice) Pipelines {
-        const depth = wgpu.WGPUTextureSampleType_Depth;
-        const scene_layout = groupLayout(device, "air_scene_bgl", &.{
-            bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform),
-            bufferEntry(1, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
-            bufferEntry(2, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
-            bufferEntry(3, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
-            bufferEntry(4, wgpu.WGPUBufferBindingType_Uniform),
-            textureEntry(5, depth, wgpu.WGPUTextureViewDimension_2DArray),
-            textureEntry(6, depth, wgpu.WGPUTextureViewDimension_CubeArray),
-            samplerEntry(7, wgpu.WGPUSamplerBindingType_Comparison),
-            bufferEntry(8, wgpu.WGPUBufferBindingType_Uniform),
-            textureEntry(13, depth, wgpu.WGPUTextureViewDimension_2DArray),
-            samplerEntry(15, wgpu.WGPUSamplerBindingType_Comparison),
-            bufferEntry(16, wgpu.WGPUBufferBindingType_Uniform),
-        });
+        const scene_layout = sceneLayout(device, "air_scene_bgl");
         const light_layout = groupLayout(device, "air_light_bgl", &.{
             bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform),
             bufferEntry(1, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
@@ -388,7 +373,7 @@ const SkyPasses = struct {
 };
 
 const scene_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl");
-const light_source = scene_source ++ @embedFile("../shaders/air.wgsl");
+pub const light_source = scene_source ++ @embedFile("../shaders/air.wgsl");
 const sum_source = light_source ++ @embedFile("../shaders/air_sum.wgsl");
 const sky_source = scene_source ++ @embedFile("../shaders/sky_tables.wgsl");
 
@@ -504,9 +489,9 @@ pub const Air = struct {
 
         view.rested = if (known and rests(view, &frame)) @min(view.rested + 1, longest_rest) else 0;
         const spread = numbers.jitter(view.frames);
-        const drift = numbers.windOffset(&medium, frame.time);
+        const drift = numbers.windOffset(&medium, frame.time, numbers.carriedIn(frame.world));
         const params = Params{
-            .inv_view_proj = math.matToColMajor(zm.inverse(frame.view_proj)),
+            .rays = .of(frame.view_proj, frame.eye, frame.forward),
             .previous_view_proj = math.matToColMajor(if (known) view.view_proj else frame.view_proj),
             .cells = .{ grid.width, grid.height, grid.slices, if (alone) @max(grid.fresh_samples, numbers.picture_samples) else grid.fresh_samples },
             .jitter = .{ spread[0], spread[1], spread[2], if (known) numbers.keptShare(view.rested) else 0 },
@@ -514,7 +499,7 @@ pub const Air = struct {
             .wind = .{ drift[0], drift[1], drift[2], medium.noise_size },
             .previous_eye = .{ view.eye[0], view.eye[1], view.eye[2], medium.light },
             .previous_forward = .{ view.forward[0], view.forward[1], view.forward[2], view.reach },
-            .range = .{ frame.near, @max(frame.far, frame.near + 0.01), @floatFromInt(volume_count), medium.ambient },
+            .others = .{ @floatFromInt(volume_count), medium.ambient, 0, 0 },
         };
         wgpu.wgpuQueueWriteBuffer(self.queue, view.params, 0, &params, @sizeOf(Params));
 
@@ -755,7 +740,27 @@ fn makeView(air: *const Air, name: ViewName, shape: Shape, generation: u32) ?Vie
 
 /// The scene's group 0 as a compute pass may name it: everything but the
 /// pictures, the atlas above all, which the pass itself writes.
-fn sceneGroup(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, scene: *const forward.ForwardPipeline) wgpu.WGPUBindGroup {
+/// Group 0 of a compute pass that asks what light reaches a place: a twin of
+/// the scene's own, without its pictures (`air.wgsl`'s look-ups).
+pub fn sceneLayout(device: wgpu.WGPUDevice, name: []const u8) wgpu.WGPUBindGroupLayout {
+    const depth = wgpu.WGPUTextureSampleType_Depth;
+    return groupLayout(device, name, &.{
+        bufferEntry(0, wgpu.WGPUBufferBindingType_Uniform),
+        bufferEntry(1, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
+        bufferEntry(2, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
+        bufferEntry(3, wgpu.WGPUBufferBindingType_ReadOnlyStorage),
+        bufferEntry(4, wgpu.WGPUBufferBindingType_Uniform),
+        textureEntry(5, depth, wgpu.WGPUTextureViewDimension_2DArray),
+        textureEntry(6, depth, wgpu.WGPUTextureViewDimension_CubeArray),
+        samplerEntry(7, wgpu.WGPUSamplerBindingType_Comparison),
+        bufferEntry(8, wgpu.WGPUBufferBindingType_Uniform),
+        textureEntry(13, depth, wgpu.WGPUTextureViewDimension_2DArray),
+        samplerEntry(15, wgpu.WGPUSamplerBindingType_Comparison),
+        bufferEntry(16, wgpu.WGPUBufferBindingType_Uniform),
+    });
+}
+
+pub fn sceneGroup(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, scene: *const forward.ForwardPipeline) wgpu.WGPUBindGroup {
     return group(device, "air_scene_bg", layout, &.{
         bufferBinding(0, scene.uniform_buffer, whole_buffer),
         bufferBinding(1, scene.light_buffer, whole_buffer),
@@ -772,11 +777,11 @@ fn sceneGroup(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, scene: 
     });
 }
 
-fn groups(cells: u32, side: u32) u32 {
+pub fn groups(cells: u32, side: u32) u32 {
     return (cells + side - 1) / side;
 }
 
-fn computePipeline(device: wgpu.WGPUDevice, name: []const u8, source: []const u8, entry: []const u8, layouts: []const wgpu.WGPUBindGroupLayout) wgpu.WGPUComputePipeline {
+pub fn computePipeline(device: wgpu.WGPUDevice, name: []const u8, source: []const u8, entry: []const u8, layouts: []const wgpu.WGPUBindGroupLayout) wgpu.WGPUComputePipeline {
     var wgsl = wgpu.WGPUShaderSourceWGSL{
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = label(source),
@@ -797,28 +802,28 @@ fn computePipeline(device: wgpu.WGPUDevice, name: []const u8, source: []const u8
     });
 }
 
-fn groupLayout(device: wgpu.WGPUDevice, name: []const u8, entries: []const wgpu.WGPUBindGroupLayoutEntry) wgpu.WGPUBindGroupLayout {
+pub fn groupLayout(device: wgpu.WGPUDevice, name: []const u8, entries: []const wgpu.WGPUBindGroupLayoutEntry) wgpu.WGPUBindGroupLayout {
     return pipeline_share.bindGroupLayout(device, &.{ .nextInChain = null, .label = label(name), .entryCount = entries.len, .entries = entries.ptr });
 }
 
-fn group(device: wgpu.WGPUDevice, name: []const u8, layout: wgpu.WGPUBindGroupLayout, entries: []const wgpu.WGPUBindGroupEntry) wgpu.WGPUBindGroup {
+pub fn group(device: wgpu.WGPUDevice, name: []const u8, layout: wgpu.WGPUBindGroupLayout, entries: []const wgpu.WGPUBindGroupEntry) wgpu.WGPUBindGroup {
     return wgpu.wgpuDeviceCreateBindGroup(device, &.{ .nextInChain = null, .label = label(name), .layout = layout, .entryCount = entries.len, .entries = entries.ptr });
 }
 
-fn emptyEntry(binding: u32) wgpu.WGPUBindGroupLayoutEntry {
+pub fn emptyEntry(binding: u32) wgpu.WGPUBindGroupLayoutEntry {
     var entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
     entry.binding = binding;
     entry.visibility = wgpu.WGPUShaderStage_Compute;
     return entry;
 }
 
-fn bufferEntry(binding: u32, kind: wgpu.WGPUBufferBindingType) wgpu.WGPUBindGroupLayoutEntry {
+pub fn bufferEntry(binding: u32, kind: wgpu.WGPUBufferBindingType) wgpu.WGPUBindGroupLayoutEntry {
     var entry = emptyEntry(binding);
     entry.buffer.type = kind;
     return entry;
 }
 
-fn textureEntry(binding: u32, sample: wgpu.WGPUTextureSampleType, dimension: wgpu.WGPUTextureViewDimension) wgpu.WGPUBindGroupLayoutEntry {
+pub fn textureEntry(binding: u32, sample: wgpu.WGPUTextureSampleType, dimension: wgpu.WGPUTextureViewDimension) wgpu.WGPUBindGroupLayoutEntry {
     var entry = emptyEntry(binding);
     entry.texture.sampleType = sample;
     entry.texture.viewDimension = dimension;
@@ -833,29 +838,29 @@ fn storageEntry(binding: u32, dimension: wgpu.WGPUTextureViewDimension) wgpu.WGP
     return entry;
 }
 
-fn samplerEntry(binding: u32, kind: wgpu.WGPUSamplerBindingType) wgpu.WGPUBindGroupLayoutEntry {
+pub fn samplerEntry(binding: u32, kind: wgpu.WGPUSamplerBindingType) wgpu.WGPUBindGroupLayoutEntry {
     var entry = emptyEntry(binding);
     entry.sampler.type = kind;
     return entry;
 }
 
-fn bufferBinding(binding: u32, buffer: wgpu.WGPUBuffer, size: u64) wgpu.WGPUBindGroupEntry {
+pub fn bufferBinding(binding: u32, buffer: wgpu.WGPUBuffer, size: u64) wgpu.WGPUBindGroupEntry {
     return .{ .nextInChain = null, .binding = binding, .buffer = buffer, .offset = 0, .size = size, .sampler = null, .textureView = null };
 }
 
-fn viewBinding(binding: u32, view: wgpu.WGPUTextureView) wgpu.WGPUBindGroupEntry {
+pub fn viewBinding(binding: u32, view: wgpu.WGPUTextureView) wgpu.WGPUBindGroupEntry {
     return .{ .nextInChain = null, .binding = binding, .buffer = null, .offset = 0, .size = 0, .sampler = null, .textureView = view };
 }
 
-fn samplerBinding(binding: u32, sampler: wgpu.WGPUSampler) wgpu.WGPUBindGroupEntry {
+pub fn samplerBinding(binding: u32, sampler: wgpu.WGPUSampler) wgpu.WGPUBindGroupEntry {
     return .{ .nextInChain = null, .binding = binding, .buffer = null, .offset = 0, .size = 0, .sampler = sampler, .textureView = null };
 }
 
-fn createBuffer(device: wgpu.WGPUDevice, name: []const u8, usage: u64, size: u64) wgpu.WGPUBuffer {
+pub fn createBuffer(device: wgpu.WGPUDevice, name: []const u8, usage: u64, size: u64) wgpu.WGPUBuffer {
     return wgpu.wgpuDeviceCreateBuffer(device, &.{ .nextInChain = null, .label = label(name), .usage = usage, .size = size, .mappedAtCreation = @intFromBool(false) });
 }
 
-fn label(text: []const u8) wgpu.WGPUStringView {
+pub fn label(text: []const u8) wgpu.WGPUStringView {
     return .{ .data = text.ptr, .length = text.len };
 }
 
