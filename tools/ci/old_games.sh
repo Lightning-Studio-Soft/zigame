@@ -11,7 +11,10 @@
 #   3. its upgrade is taken, and its tests pass on this build.
 #
 # Each of them: `zigame upgrade --try` plays it on both, and nothing breaks, plays differently or
-# looks different. Speed is printed and never judged: a shared runner stalls where it likes.
+# looks different. Speed is printed and never judged: a shared runner stalls where it likes. 1.0.0
+# ends where it has to draw and cannot (a Windows runner without a graphics card), and one play test
+# that asks for a picture then takes the others of its game with it: such a game has its recording
+# alone, and more than half of the games may not.
 #
 # Only a build made with -Drelease=true hands a project over, so this is a step of release.yml. It
 # downloads the older zigame once, and needs git and jq.
@@ -30,6 +33,8 @@ end_within="${OLD_GAMES_END:-20}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 failed=0
+# Games of which no play test could be compared, as 1.0.0 cannot draw here.
+undrawn=()
 fail() {
     echo "::error::$1"
     failed=1
@@ -87,7 +92,10 @@ judge() {
     jq -e '.report.one_sided | not' "$2" >/dev/null || fail "$1: only one side played: $(jq -r .report.one_sided_reason "$2")"
     jq -e '[.report.differences[] | select(.severity | IN("broken", "diverged", "looks"))] | length == 0' "$2" >/dev/null ||
         fail "$1: this zigame changes the game"
-    jq -e '.report.compared | .tests > 0 and .replays > 0' "$2" >/dev/null || fail "$1: no test or no recording was compared"
+    jq -e '.report.compared.replays > 0' "$2" >/dev/null || fail "$1: no recording was compared"
+    if jq -e '.report.compared.tests == 0' "$2" >/dev/null; then
+        if jq -e '.report.compared.pictures > 0' "$2" >/dev/null; then fail "$1: no test was compared"; else undrawn+=("$1"); fi
+    fi
 }
 
 "$ZIGAME" engine fetch 1.0.0 || exit 1
@@ -122,5 +130,7 @@ for game in "${games[@]}"; do
     judge "$game" "$work/$game.json"
     "$ZIGAME" upgrade "$work/$game" leave >/dev/null
 done
+[ "${#undrawn[@]}" = 0 ] || echo "1.0.0 cannot draw here, so no test was compared of: ${undrawn[*]}"
+[ $((${#undrawn[@]} * 2)) -le "${#games[@]}" ] || fail "of more than half of the games no test was compared"
 [ "$failed" = 0 ] && echo "${#games[@]} games of 1.0.0 play as they did"
 exit "$failed"

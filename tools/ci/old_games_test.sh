@@ -29,19 +29,21 @@ OLDER
 cat > "$scratch/zigame.sh" <<'NEWER'
 #!/usr/bin/env bash
 dir="${2:-}"
-answer() { # <state> <one-sided> <differences> <tests> <replays>
-    printf '{"state":"%s","note":"the disk is full","report":{"from":"1.0.0","to":"1.2.0","one_sided":%s,"one_sided_reason":"zigame 1.0.0 is not on this computer","differences":[%s],"compared":{"pictures":2,"screens":3,"tests":%s,"replays":%s,"missed":0}}}\n' "$@"
+answer() { # <state> <one-sided> <differences> <pictures> <tests> <replays>
+    printf '{"state":"%s","note":"the disk is full","report":{"from":"1.0.0","to":"1.2.0","one_sided":%s,"one_sided_reason":"zigame 1.0.0 is not on this computer","differences":[%s],"compared":{"pictures":%s,"screens":3,"tests":%s,"replays":%s,"missed":0}}}\n' "$@"
 }
 row() { printf '{"severity":"%s","kind":"test","name":"jumps","what":"%s"}' "$1" "$2"; }
 tried() {
     case "$FAKE" in
-        refused) answer failed false "" 4 1 ;;
-        one_sided) answer reported true "" 4 1 ;;
-        broken | diverged | looks) answer reported false "$(row note "fine"),$(row "$FAKE" "it is not what it was")" 4 1 ;;
-        slower) answer reported false "$(row slower "a stall")" 4 1 ;;
-        no_tests) answer reported false "" 0 1 ;;
-        no_replays) answer reported false "" 4 0 ;;
-        *) answer reported false "" 4 1 ;;
+        refused) answer failed false "" 2 4 1 ;;
+        one_sided) answer reported true "" 2 4 1 ;;
+        broken | diverged | looks) answer reported false "$(row note "fine"),$(row "$FAKE" "it is not what it was")" 2 4 1 ;;
+        slower) answer reported false "$(row slower "a stall")" 2 4 1 ;;
+        no_tests) answer reported false "" 2 0 1 ;;
+        no_replays) answer reported false "" 2 4 0 ;;
+        one_undrawn) if [[ "$dir" == */sandbox3d ]]; then answer reported false "" 0 0 1; else answer reported false "" 0 4 1; fi ;;
+        all_undrawn) answer reported false "" 0 0 1 ;;
+        *) answer reported false "" 2 4 1 ;;
     esac
 }
 case "$1" in
@@ -99,8 +101,10 @@ check one_sided 1 "sandbox3d: only one side played: zigame 1.0.0 is not on this 
 for severity in broken diverged looks; do
     check "$severity" 1 "sandbox3d: this zigame changes the game"
 done
-check no_tests 1 "platformer: no test or no recording was compared"
-check no_replays 1 "platformer: no test or no recording was compared"
+check no_tests 1 "platformer: no test was compared"
+check no_replays 1 "platformer: no recording was compared"
+check one_undrawn 0 "1.0.0 cannot draw here, so no test was compared of: sandbox3d"
+check all_undrawn 1 "of more than half of the games no test was compared"
 check not_taken 1 "platformer: the upgrade was not taken"
 check fails_here 1 "platformer: its tests fail once it is upgraded"
 
