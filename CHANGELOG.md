@@ -21,6 +21,15 @@ commits; the next release lists the commits since that tag.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-23
+
+### Fixed
+
+- **"Delete unused" keeps every file the game uses:** `/assets` → Delete unused, and `zigame asset rm`, called a file unused when only a screen, a theme, a moveset, a state graph, a table in `data/`, a package or native code named it, or when a script puts its name together from parts, and deleted it. They count as users now. What was deleted this way is still in the project's history: go back to a version from before it.
+- **A game that is a folder takes its updates:** one built with `--update` and without `--single-file` refused every new version, because of the licences beside it. The next version you publish reaches the copies players already have.
+- **`zigame.require` takes the longest name it allows:** a module's name of 117 to 120 letters wrote past the end of a buffer.
+- **A model reads only files in its own folder:** a file name encoded twice (`%252e%252e/x`) passed the check and opened a file one folder up.
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed
@@ -207,6 +216,7 @@ by area.
 
 - **For work on the engine itself:** this changelog kept from the commit history (`zig build changelog`), a docs site with a link checker (`zig build docs-site`), the version written in one place, a per-machine performance gate, and the editor's layout measured as numbers (`zigame ui dump`, `zigame ui lint`).
 
-[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.0
