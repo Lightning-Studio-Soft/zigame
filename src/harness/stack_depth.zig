@@ -19,11 +19,15 @@ const std = @import("std");
 /// down; `room` when it was that much or more. The caller's stack has to have
 /// `room` left.
 pub fn of(comptime room: usize, context: anytype, comptime work: anytype) !usize {
+    // Counted from here: the painted area begins a little lower, below what
+    // `paint` itself keeps on the stack, and how much that is depends on which
+    // compiler made it.
+    var above: u8 = undefined;
     const lowest = paint(room);
     const result = @call(.never_inline, work, .{context});
-    const depth = written(room, lowest);
+    const deepest = lowestWritten(room, lowest);
     try result;
-    return depth;
+    return @min(room, @intFromPtr(&above) - deepest);
 }
 
 /// No value that code writes by habit: not zero, not a small number, not the
@@ -43,12 +47,14 @@ noinline fn paint(comptime room: usize) usize {
     return @intFromPtr(&area);
 }
 
-noinline fn written(comptime room: usize, lowest: usize) usize {
+/// The address of the lowest word that no longer has its paint; the end of the
+/// `room` bytes when each still has.
+noinline fn lowestWritten(comptime room: usize, lowest: usize) usize {
     const words: [*]const volatile u64 = @ptrFromInt(lowest);
     for (0..room / @sizeOf(u64)) |index| {
-        if (words[index] != paint_word) return room - index * @sizeOf(u64);
+        if (words[index] != paint_word) return lowest + index * @sizeOf(u64);
     }
-    return 0;
+    return lowest + room;
 }
 
 test {
