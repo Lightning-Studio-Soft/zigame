@@ -332,7 +332,8 @@ pub fn build(options: Options, report: ?*Report) !Result {
     };
 
     try out_folder.begin(io, root, &.{launch_mod.file_name});
-    errdefer out_folder.abandon(io, root);
+    var whole = false;
+    errdefer if (!whole) out_folder.abandon(io, root);
 
     // 1. The executable, renamed after the game (its `.exe` suffix kept).
     const executable_name = try std.fmt.allocPrint(allocator, "{s}{s}", .{ sanitised, executable_extension });
@@ -458,6 +459,8 @@ pub fn build(options: Options, report: ?*Report) !Result {
     defer allocator.free(launch_path);
     try Dir.cwd().writeFile(io, .{ .sub_path = launch_path, .data = launch_json });
     try out_folder.finish(io, root);
+    // A game that runs: it stays when it cannot be signed or published.
+    whole = true;
 
     // 4. Optionally the same bundle as one file (the folder is its source).
     var single = if (options.single_file)

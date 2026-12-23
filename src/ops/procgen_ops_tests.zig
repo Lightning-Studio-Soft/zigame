@@ -9,6 +9,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
 const save_ops = @import("save_ops.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
 const scene_ops = @import("scene_ops.zig");
 const behaviour = @import("../project/behaviour.zig");
 const components = @import("../components/mod.zig");
@@ -581,6 +582,40 @@ test "behaviour saves_follow_origin: a game of 1.0.0 comes back as far off as it
         try ops.loadGame("far");
         try expectEqual(saved_at - 2900, pastRock(session, player, rock));
     }
+}
+
+test "a save whose entities cannot be read leaves the world and its origin where they were" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+    const player = try ops.spawn(.{ .name = "Player", .components_json = "{\"Transform\":{\"position\":[0,2,0]},\"Persist\":{\"key\":\"player\"}}" });
+    const rock = try ops.spawn(.{ .name = "Rock", .components_json = "{\"Transform\":{\"position\":[2900,2,0]}}" });
+    var origin_buffer: [64]u8 = undefined;
+    _ = try ops.spawn(.{ .name = "Origin", .components_json = try std.fmt.bufPrint(&origin_buffer, "{{\"FloatingOrigin\":{{\"focus\":{d}}}}}", .{player}) });
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    try walk(session, player, 3000);
+    try ops.saveGame(.{ .slot = "far" });
+    try spoilEntities(session, "far");
+
+    try walk(session, player, -3000);
+    const rock_at = session.world.getComponent(rock, components.Transform).?.position;
+    const origin_at = floating_origin.placeOf(&session.world).?;
+    try std.testing.expectError(error.InvalidJson, ops.loadGame("far"));
+    try expectEqual(rock_at, session.world.getComponent(rock, components.Transform).?.position);
+    try expectEqual(origin_at, floating_origin.placeOf(&session.world).?);
+}
+
+/// The save in `slot`, readable but for its entities.
+fn spoilEntities(session: *Session, slot: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const path = try save_ops.saveFilePath(session, arena.allocator(), try std.fmt.allocPrint(arena.allocator(), "{s}.json", .{slot}));
+    const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, arena.allocator(), .unlimited);
+    var save = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{});
+    save.object.getPtr("entities").?.* = .{ .string = "gone" };
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = try std.json.Stringify.valueAlloc(arena.allocator(), save, .{}) });
 }
 
 /// The save in `slot` as 1.0.0 wrote one: without the origin it counts from.

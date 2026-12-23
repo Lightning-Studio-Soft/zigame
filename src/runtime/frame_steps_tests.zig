@@ -216,6 +216,14 @@ test "behaviour even_mouse_look: in its own window a game of 1.0.0 turns the vie
     }
 }
 
+test "the same movement of the mouse turns the view as far on a computer too slow for the game" {
+    // A step costs more than the time it simulates, so a picture that owes two steps runs one of them.
+    var fixture = try Fixture.init(heavy_source);
+    defer fixture.deinit();
+    // As on a fast one: 15 full deflections, less what the last picture still holds back.
+    try std.testing.expectApproxEqAbs(@as(f32, 15), turnedAt(fixture.session, 30), 1.5);
+}
+
 /// How far half a second of a hand that moves 600 pixels a second turns the view, on a screen of
 /// `rate` pictures a second: each picture as `standalone.zig` plays it, without its window.
 fn turnedAt(session: *Session, rate: u32) f32 {

@@ -2025,10 +2025,10 @@ validates against):
   `paddle4` under the left, which no browser reports.
 - **axes** — `leftx`, `lefty`, `rightx`, `righty`, `lefttrigger`,
   `righttrigger`, plus the pointer's movement `mousedx` / `mousedy` (20 pixels in one
-  simulation step are a full deflection, and what moved in a frame without a step is the next
-  one's, so the same movement turns a view as far on every screen; this is `even_mouse_look`,
-  which a game from 1.0.0 keeps off until you turn it on, "Behaviour": there a faster screen
-  turns a view less), and
+  simulation step are a full deflection, and what moved in a frame without a step, or with fewer
+  than were due on a slow computer, is the next one's, so the same movement turns a view as far on
+  every screen; this is `even_mouse_look`, which a game from 1.0.0 keeps off until you turn it on,
+  "Behaviour": there a faster screen turns a view less), and
   `gyrox` / `gyroy`, how fast the controller itself is turned to the right and tilted down
   (1 is 180 degrees a second), for a game that is played by tilting. A game that only looks
   around leaves them out: looking by tilting is each player's own choice, `gyro.aim`

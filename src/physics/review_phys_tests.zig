@@ -625,3 +625,25 @@ test "review_phys_p11: a Transform that is no place at all, or one out of all re
     };
     try expectEqual(@as(u32, 0), wrong);
 }
+
+test "review_phys_p12: a rotation that is no number leaves a body as it stands" {
+    for (engines) |engine| {
+        var world = World.init(std.testing.allocator);
+        defer world.deinit();
+        const sim = try PhysicsWorld.createWith(std.testing.allocator, engine);
+        defer sim.destroy();
+        const crate = try addBox(&world, "Crate", math.vec3_zero, .static, 0.5);
+        const turned: Transform = .{ .rotation = math.quatFromAxisAngle(math.vec3(0, 0, 1), std.math.pi / 4.0) };
+        try world.setComponent(crate, Transform, turned);
+        sim.sync(&world);
+        sim.step(physics.fixed_dt);
+        const before = sim.raycast(math.vec3(-5, 0, 0), math.vec3(1, 0, 0), 10).?.distance;
+
+        try world.setComponent(crate, Transform, .{ .rotation = .{ nan, 0, 0, 1 } });
+        sim.sync(&world);
+        sim.step(physics.fixed_dt);
+        const after = sim.raycast(math.vec3(-5, 0, 0), math.vec3(1, 0, 0), 10).?.distance;
+        // Its corner points at the ray; upright it is a flat side, 0.2 m farther in.
+        try std.testing.expectApproxEqAbs(before, after, 0.01);
+    }
+}

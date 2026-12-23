@@ -164,6 +164,21 @@ test "the same movement of the hand turns the view as far on every screen, or as
     try expectApproxEqAbs(@as(f32, 0), host.axis("mousedx"), 0.0001);
 }
 
+test "what the steps a slow computer dropped would have turned is the next pictures', and no more" {
+    // A flick of five full deflections in one picture that owes two steps turns the view by two.
+    for ([_]u32{ 2, 1 }, [_]usize{ 1, 12 }) |ran, pictures| {
+        var look = input_map.Look{};
+        var sum: f32 = 0;
+        for (0..pictures) |picture| {
+            var host = input_map.HostInput{};
+            look.into(&host, .{ if (picture == 0) 100 else 0, 0 }, 2, true);
+            sum += host.axis("mousedx") * @as(f32, @floatFromInt(ran));
+            look.stepped(ran);
+        }
+        try expectApproxEqAbs(@as(f32, 2), sum, 0.01);
+    }
+}
+
 test "two controllers reporting the same axis do not fight: the bigger one wins" {
     var pad = input_map.HostInput{};
     pad.setAxis("leftx", 0.2);

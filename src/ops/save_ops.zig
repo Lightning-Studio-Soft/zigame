@@ -337,6 +337,7 @@ fn moveToSavedOrigin(self: *Session, text: []const u8) void {
 /// calls the save. What is left out is also told to `lost`.
 pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *save_mod.RestoredExtras, lost: ?*sample.Losses) api.Error!save_mod.Applied {
     const way = behaviour.of(self.project.manifest());
+    const before = floating_origin.placeOf(&self.world);
     if (way.saves_follow_origin) moveToSavedOrigin(self, text);
     const applied = save_mod.readBy(self.allocator, &self.world, &self.registry, text, .{
         .strict_keys = way.strict_save_keys,
@@ -344,10 +345,14 @@ pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *sa
         .start = if (self.start_variables) |*start| &start.table else null,
         .extras = restored,
         .lost = lost,
-    }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.UnsupportedVersion => return newer_file.refused(self.allocator, "load", .save, slot, text),
-        else => return fail("load: not a save this engine reads", slot, error.InvalidJson),
+    }) catch |err| {
+        // A save that is refused leaves the world where it was.
+        if (before) |place| procgen_ops.moveOriginTo(self, place);
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.UnsupportedVersion => return newer_file.refused(self.allocator, "load", .save, slot, text),
+            else => return fail("load: not a save this engine reads", slot, error.InvalidJson),
+        }
     };
     // The load may have made the entity the variables are on anew.
     if (self.start_variables) |*start| start.owner = variables_mod.owner(&self.world) orelse start.owner;

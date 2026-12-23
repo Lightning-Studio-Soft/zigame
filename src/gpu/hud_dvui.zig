@@ -1196,9 +1196,15 @@ const ImageFile = struct {
 
     /// What dvui draws, and keeps the texture of by its address; null when
     /// the file could not be read.
-    fn source(self: *const ImageFile, name: []const u8) ?dvui.ImageSource {
+    pub fn source(self: *const ImageFile, name: []const u8) ?dvui.ImageSource {
         if (self.halved) |half| return .{ .pixelsPMA = .{ .rgba = half.pixels, .width = half.width, .height = half.height } };
         return .{ .imageFile = .{ .bytes = self.bytes orelse return null, .name = name } };
+    }
+
+    /// The memory it takes beside its texture.
+    pub fn heldBytes(self: *const ImageFile) u64 {
+        if (self.halved) |half| return std.mem.sliceAsBytes(half.pixels).len;
+        return if (self.bytes) |bytes| bytes.len else 0;
     }
 
     fn free(self: *ImageFile, allocator: std.mem.Allocator) void {

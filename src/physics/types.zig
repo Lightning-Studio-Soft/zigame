@@ -23,8 +23,10 @@ pub fn withinReach(position: math.Vec) math.Vec {
 
 /// Where an engine may put the body of an entity that stands at `transform`. Null while a lane of
 /// its place or its rotation is no number (a NaN, an infinity), which both engines call a mistake.
+/// Such a rotation shows in the scale: `hierarchy.decompose` turns it upright and leaves the scale none.
 pub fn bodyPlace(transform: Transform) ?Transform {
     inline for (0..3) |axis| if (!std.math.isFinite(transform.position[axis])) return null;
+    inline for (0..3) |axis| if (!std.math.isFinite(transform.scale[axis])) return null;
     inline for (0..4) |lane| if (!std.math.isFinite(transform.rotation[lane])) return null;
     var place = transform;
     place.position = withinReach(transform.position);

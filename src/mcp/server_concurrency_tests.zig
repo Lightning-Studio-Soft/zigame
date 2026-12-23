@@ -142,6 +142,27 @@ test "stop ends a stalled client and a waiting card itself, when its cancel reac
     try testing.expectEqual(@as(u32, 1), approver.canceled.load(.acquire));
 }
 
+test "stop ends a stalled client's read through its socket, when no cancel reaches anybody at all" {
+    // On Windows only a cancel may end a read (`Exchange.end`).
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    // The race a connection waits on is ended by a cancel too, and that one can
+    // pass its reader by just as the group's can pass a connection by.
+    var deaf: DeafGroup = .init();
+    defer deaf.deinit();
+    DeafGroup.every = true;
+    var harness = try Harness.start(.{ .io = deaf.deafIo(), .read_timeout_ms = std.math.maxInt(u32) });
+    defer harness.stop();
+    var stalled = try StalledClient.open(harness.server.port());
+    defer stalled.close();
+    waitActive(harness.server, 1, "the server to take the stalled client");
+
+    var stopping: Stopper = .{ .server = harness.server };
+    try stopping.start();
+    stopping.waitDone("stop with no cancel that reaches anybody");
+    stopping.join();
+    harness.stopped = true;
+}
+
 test "a connection that comes to a server that is stopping is closed unread" {
     var harness = try Harness.start(.{ .read_timeout_ms = std.math.maxInt(u32) });
     defer harness.stop();
@@ -268,6 +289,8 @@ const DeafGroup = struct {
     vtable: *std.Io.VTable,
 
     var group: ?*std.Io.Group = null;
+    /// No cancel tells anybody, whatever group it is for.
+    var every = false;
 
     fn init() DeafGroup {
         const vtable = testing.allocator.create(std.Io.VTable) catch @panic("out of memory");
@@ -278,6 +301,7 @@ const DeafGroup = struct {
 
     fn deinit(self: *DeafGroup) void {
         group = null;
+        every = false;
         testing.allocator.destroy(self.vtable);
     }
 
@@ -286,7 +310,7 @@ const DeafGroup = struct {
     }
 
     fn cancelNobody(userdata: ?*anyopaque, asked: *std.Io.Group, token: *anyopaque) void {
-        if (asked != group) return io.vtable.groupCancel(userdata, asked, token);
+        if (asked != group and !every) return io.vtable.groupCancel(userdata, asked, token);
         io.vtable.groupAwait(userdata, asked, token) catch {};
     }
 };

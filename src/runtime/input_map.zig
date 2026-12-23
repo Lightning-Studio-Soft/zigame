@@ -155,6 +155,8 @@ pub const Quick = struct {
 pub const Look = struct {
     /// Pixels no step has had.
     moved: [2]f32 = .{ 0, 0 },
+    /// How many steps this picture shares them out to.
+    share: f32 = 1,
 
     /// Pixels in one step that are a full deflection.
     pub const full_deflection: f32 = 20;
@@ -164,17 +166,21 @@ pub const Look = struct {
     /// the `steps` this one runs, so the same movement of the hand turns the view as far on every
     /// screen. Otherwise as it is, whole in every step, and lost in a picture without one.
     pub fn into(self: *Look, held: *HostInput, motion: [2]f32, steps: u32, even: bool) void {
-        const share: f32 = if (even) @floatFromInt(@max(1, steps)) else 1;
+        self.share = if (even) @floatFromInt(@max(1, steps)) else 1;
         for (&self.moved, motion, [_][]const u8{ "mousedx", "mousedy" }) |*moved, now, axis| {
             moved.* = if (even) moved.* + now else now;
-            const value = std.math.clamp(moved.* / (full_deflection * share), -1, 1);
+            const value = std.math.clamp(moved.* / (full_deflection * self.share), -1, 1);
             if (value != 0) held.setAxis(axis, value);
         }
     }
 
-    /// This frame ran `steps` steps: any at all, and they had it.
+    /// This frame ran `steps` steps, and each had its share. A computer too slow for the game runs
+    /// fewer than were due (`frame_steps.zig`): what the others would have had is the next picture's.
     pub fn stepped(self: *Look, steps: u64) void {
-        if (steps > 0) self.moved = .{ 0, 0 };
+        if (steps == 0) return;
+        const most = full_deflection * self.share;
+        const left = @max(0, 1 - @as(f32, @floatFromInt(steps)) / self.share);
+        for (&self.moved) |*moved| moved.* = std.math.clamp(moved.*, -most, most) * left;
     }
 };
 

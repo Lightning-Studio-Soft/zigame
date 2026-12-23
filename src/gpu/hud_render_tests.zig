@@ -20,6 +20,7 @@ const project_fonts = @import("../project/fonts.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
 const ui_layout = @import("../ui/layout.zig");
 const png = @import("../image/png.zig");
+const held_memory = @import("held_memory.zig");
 const reference_picture = @import("reference_picture.zig");
 
 const allocator = std.testing.allocator;
@@ -400,6 +401,14 @@ test "an Image and a Panel draw a picture longer than a texture may be, its fram
     defer target.deinit();
     for (0..3) |_| overlay.drawScreens(&nodes, target.view, width, height);
     try std.testing.expectEqual(@as(u64, 1), overlay.image_reads);
+    // What it holds is told by its file, not as letters (`zigame perf`).
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var list: held_memory.List = .init(arena.allocator());
+    try held_memory.screens(&list, overlay);
+    try std.testing.expectEqualStrings("long.png", list.held.items[0].name);
+    try std.testing.expectEqual(@as(u32, long / 2), list.held.items[0].about.texture.width);
+    try std.testing.expectEqual(@as(u64, long / 2 * high / 2 * 4), list.held.items[0].room.beside);
     const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
     defer allocator.free(pixels);
     const at = struct {
