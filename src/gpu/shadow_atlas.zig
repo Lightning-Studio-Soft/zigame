@@ -99,8 +99,8 @@ pub const GpuEntry = extern struct {
     /// Its place when its maps were drawn, and how far the shader is from the
     /// maps before to those of now.
     position_blend: [4]f32,
-    now: [8]u32,
-    before: [8]u32,
+    /// A row an axis: its map towards + and towards -, then the two before.
+    maps: [3][4]u32,
 };
 
 pub const GpuAtlas = extern struct {
@@ -280,8 +280,9 @@ pub const Atlas = struct {
             const blend: f32 = if (slot.before[0] == null) 1 else @as(f32, @floatFromInt(slot.faded + 1)) / (fade_frames + 1);
             entry.position_blend = .{ lamp.position[0], lamp.position[1], lamp.position[2], blend };
             for (slot.now, slot.before, 0..) |now, before, face| {
-                if (now) |known| entry.now[face] = known.bits();
-                if (before) |known| entry.before[face] = known.bits();
+                const row = &entry.maps[face / 2];
+                if (now) |known| row[face % 2] = known.bits();
+                if (before) |known| row[2 + face % 2] = known.bits();
             }
         }
     }

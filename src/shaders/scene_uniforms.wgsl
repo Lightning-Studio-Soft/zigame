@@ -99,11 +99,11 @@ struct ShadowAtlasLight {
     view_proj: mat4x4<f32>,
     // Near, far, the tangent of half its angle, its radius.
     lens: vec4<f32>,
-    // xyz=where it was when its maps were drawn, w=how far from `before` to `now`
+    // xyz=where it was when its maps were drawn, w=how far from the maps before to those of now
     position_blend: vec4<f32>,
     // A map a face, one for a spot: x and y in cells of 64 texels, page, side.
-    now: array<vec4<u32>, 2>,
-    before: array<vec4<u32>, 2>,
+    // x=towards +, y=towards - of the X, the Y or the Z axis; z, w=those before.
+    maps: array<vec4<u32>, 3>,
 };
 struct ShadowAtlas {
     head: vec4<u32>,  // x=1 when there is one
@@ -122,32 +122,6 @@ fn shadow_atlas_entry(light_idx: u32) -> i32 {
     return i32((four >> ((light_idx & 3u) * 8u)) & 255u) - 1;
 }
 
-/// The cube face `to` goes through: +X -X +Y -Y +Z -Z.
-fn shadow_atlas_face(to: vec3<f32>) -> u32 {
-    let size = abs(to);
-    if (size.x >= size.y && size.x >= size.z) {
-        return select(1u, 0u, to.x > 0.0);
-    }
-    if (size.y >= size.z) {
-        return select(3u, 2u, to.y > 0.0);
-    }
-    return select(5u, 4u, to.z > 0.0);
-}
-
-/// Where in that face's map, 0 to 1.
-fn shadow_atlas_uv(to: vec3<f32>, face: u32) -> vec2<f32> {
-    var across: vec3<f32>;
-    switch (face) {
-        case 0u: { across = vec3<f32>(-to.z, -to.y, to.x); }
-        case 1u: { across = vec3<f32>(to.z, -to.y, to.x); }
-        case 2u: { across = vec3<f32>(to.x, to.z, to.y); }
-        case 3u: { across = vec3<f32>(to.x, -to.z, to.y); }
-        case 4u: { across = vec3<f32>(to.x, -to.y, to.z); }
-        default: { across = vec3<f32>(-to.x, -to.y, to.z); }
-    }
-    return across.xy / abs(across.z) * 0.5 + 0.5;
-}
-
 /// Where a point is in one of a light's maps.
 struct ShadowAtlasAt {
     uv: vec2<f32>,  // in the map, 0 to 1
@@ -161,29 +135,42 @@ struct ShadowAtlasAt {
 /// Where `position` is in the maps of `entry`, those of now or those before. A
 /// lamp's face is looked up as a spot of 90 degrees. What is put off keeps the
 /// place its maps were drawn from.
+///
+/// The face and the way across it are chosen, not branched to, and no lane is
+/// picked by a running number: Direct3D 12's FXC takes long over either
+/// (docs/RENDERING.md -> "What a lit pixel costs").
 fn shadow_atlas_at(entry: i32, latest: bool, spot: bool, position: vec3<f32>) -> ShadowAtlasAt {
     let lens = shadow_atlas.lights[entry].lens;
-    var at = ShadowAtlasAt(vec2<f32>(0.0), 0.0, 0, vec3<f32>(0.0));
-    var face = 0u;
+    var across: vec2<f32>;
     var distance: f32;
+    var axis = 0u;
+    var behind = false;
     if (spot) {
         let clip = shadow_atlas.lights[entry].view_proj * vec4<f32>(position, 1.0);
+        across = vec2<f32>(clip.x, -clip.y);
         distance = clip.w;
-        at.uv = vec2<f32>(clip.x, -clip.y) / max(clip.w, lens.x) * 0.5 + 0.5;
     } else {
+        // The cube face it goes through.
         let to = position - shadow_atlas.lights[entry].position_blend.xyz;
-        face = shadow_atlas_face(to);
-        distance = max(max(abs(to.x), abs(to.y)), abs(to.z));
-        at.uv = shadow_atlas_uv(to, face);
+        let size = abs(to);
+        let by_x = size.x >= size.y && size.x >= size.z;
+        let by_y = !by_x && size.y >= size.z;
+        let along = select(select(to.z, to.y, by_y), to.x, by_x);
+        let turn = select(-1.0, 1.0, along > 0.0);
+        across = select(select(vec2<f32>(to.x * turn, -to.y), vec2<f32>(to.x, to.z * turn), by_y), vec2<f32>(-to.z * turn, -to.y), by_x);
+        distance = abs(along);
+        axis = select(select(2u, 1u, by_y), 0u, by_x);
+        behind = along <= 0.0;
     }
-    let packed = select(shadow_atlas.lights[entry].before[face >> 2u][face & 3u], shadow_atlas.lights[entry].now[face >> 2u][face & 3u], latest);
-    let side = packed >> 24u;
-    if (side == 0u || distance <= lens.x || distance >= lens.y || at.uv.x < 0.0 || at.uv.x > 1.0 || at.uv.y < 0.0 || at.uv.y > 1.0) {
-        return at;
-    }
-    at.distance = distance;
+    let row = shadow_atlas.lights[entry].maps[axis];
+    let pair = select(row.zw, row.xy, latest);
+    let packed = select(pair.x, pair.y, behind);
+    var at: ShadowAtlasAt;
+    at.uv = across / max(distance, lens.x) * 0.5 + 0.5;
     at.page = i32((packed >> 16u) & 255u);
-    at.place = vec3<f32>(f32(packed & 255u), f32((packed >> 8u) & 255u), f32(side)) * 64.0 / f32(textureDimensions(spot_shadow_maps).x);
+    at.place = vec3<f32>(vec3<u32>(packed, packed >> 8u, packed >> 24u) & vec3<u32>(255u)) * 64.0 / f32(textureDimensions(spot_shadow_maps).x);
+    let inside = (packed >> 24u) != 0u && distance > lens.x && distance < lens.y && all(abs(at.uv - 0.5) <= vec2<f32>(0.5));
+    at.distance = select(0.0, distance, inside);
     return at;
 }
 
