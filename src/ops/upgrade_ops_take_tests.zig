@@ -2,10 +2,12 @@
 //! somebody plays in the copy, a scene that is open, and what zigame and other
 //! programs write into both folders by themselves (`upgrade_ops.zig`, take).
 const std = @import("std");
+const builtin = @import("builtin");
 const api = @import("api.zig");
 const migrate = @import("../project/upgrade_migrate.zig");
 const renamed_fixture = @import("../ecs/renamed_fixture.zig");
 const common = @import("upgrade_ops_tests.zig");
+const take_mod = @import("upgrade_ops_take.zig");
 
 const allocator = std.testing.allocator;
 const Allocator = std.mem.Allocator;
@@ -77,6 +79,41 @@ test "upgrade project: a save that a step of the upgrade writes anew is taken as
     try playByHand(arena, &bench);
     try expectEqualStrings("project.json\nsaves/auto.json", try taken(arena, &bench));
     try expectEqualStrings("the person's, as 1.2.0 writes it\n", try read(arena, bench.root, "saves/auto.json"));
+}
+
+test "upgrade project: a file marked as read-only on Windows stays so when an upgrade writes it, and when it is put back" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bench: Bench = .{};
+    try bench.init(.{ .git = true });
+    defer bench.deinit();
+    try write(arena, bench.root, "scripts/kept.lua", "-- before\n");
+    try write(arena, bench.root, "scripts/plain.lua", "-- before\n");
+    try bench.checkpoint();
+    const io = std.testing.io;
+    const manifest = try std.fs.path.join(arena, &.{ bench.root, "project.json" });
+    const kept = try std.fs.path.join(arena, &.{ bench.root, "scripts/kept.lua" });
+    const plain = try std.fs.path.join(arena, &.{ bench.root, "scripts/plain.lua" });
+    try take_mod.markReadOnly(io, manifest);
+    try take_mod.markReadOnly(io, kept);
+    allocator.free(try bench.tryAndWait(.{}));
+    try write(arena, try bench.copy(), "scripts/kept.lua", "-- after\n");
+    try write(arena, try bench.copy(), "scripts/plain.lua", "-- after\n");
+
+    // Git takes the files and then not the checkpoint, a signature it cannot make: all is put back.
+    _ = try bench.git(arena, &.{ "config", "commit.gpgSign", "true" });
+    _ = try bench.git(arena, &.{ "config", "gpg.program", "no-such-program" });
+    try expectSays(try ask(arena, &bench, .take), "no-such-program");
+    try expectEqualStrings("-- before\n", try read(arena, bench.root, "scripts/kept.lua"));
+    try expect(take_mod.isReadOnly(io, manifest) and take_mod.isReadOnly(io, kept));
+    _ = try bench.git(arena, &.{ "config", "commit.gpgSign", "false" });
+
+    try expectSays(try ask(arena, &bench, .take), "\"state\": \"taken\"");
+    try expectEqualStrings("-- after\n", try read(arena, bench.root, "scripts/kept.lua"));
+    try expect(take_mod.isReadOnly(io, manifest) and take_mod.isReadOnly(io, kept));
+    try expect(!take_mod.isReadOnly(io, plain));
 }
 
 /// Whether the scene that is open has an entity of that name.

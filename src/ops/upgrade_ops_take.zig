@@ -166,10 +166,21 @@ pub const Files = struct {
         return if (same(now, files_mod.digestIn(self.wrote, change.path))) .written else .other;
     }
 
-    /// `path` of the folder `from`, into the project, with its permissions.
+    /// `path` of the folder `from`, into the project, with its permissions. On
+    /// Windows no copy has a file's read-only mark, so it is the one that the
+    /// project's own file has.
     fn put(self: *const Files, from: []const u8, path: []const u8) !void {
         const io = self.session.io;
         const native = try files_mod.nativePath(self.arena, path);
+        const target = try std.fs.path.join(self.arena, &.{ self.session.project.root, native });
+        const marked = isReadOnly(io, target);
+        try self.writeIn(from, path, native);
+        // The file is there; a mark that cannot be set is no reason to take it back.
+        if (marked) markReadOnly(io, target) catch {};
+    }
+
+    fn writeIn(self: *const Files, from: []const u8, path: []const u8, native: []const u8) !void {
+        const io = self.session.io;
         if (std.mem.eql(u8, path, manifest_mod.file_name)) {
             const bytes = try Dir.cwd().readFileAlloc(io, try std.fs.path.join(self.arena, &.{ from, native }), self.arena, .unlimited);
             // Through the project, so the watcher does not apply it twice.
@@ -186,6 +197,28 @@ pub const Files = struct {
         try files_mod.deleteOne(self.session.io, try std.fs.path.join(self.arena, &.{ self.session.project.root, try files_mod.nativePath(self.arena, path) }));
     }
 };
+
+/// Whether Windows has the file at `path` marked as read-only, which the pinned
+/// std's `stat` does not say. Elsewhere that is one of its permissions: false.
+pub fn isReadOnly(io: std.Io, path: []const u8) bool {
+    if (comptime builtin.os.tag != .windows) return false;
+    const windows = std.os.windows;
+    const file = Dir.cwd().openFile(io, path, .{}) catch return false;
+    defer file.close(io);
+    var status: windows.IO_STATUS_BLOCK = undefined;
+    var info: windows.FILE.BASIC_INFORMATION = undefined;
+    if (windows.ntdll.NtQueryInformationFile(file.handle, &status, &info, @sizeOf(@TypeOf(info)), .Basic) != .SUCCESS) return false;
+    return info.FileAttributes.READONLY;
+}
+
+/// Mark the file at `path` as read-only, on Windows.
+pub fn markReadOnly(io: std.Io, path: []const u8) !void {
+    if (comptime builtin.os.tag != .windows) return;
+    const file = try Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+    defer file.close(io);
+    const marked: std.os.windows.FILE.ATTRIBUTE = .{ .READONLY = true, .ARCHIVE = true };
+    try file.setPermissions(io, @fromBackingInt(@bitCast(marked)));
+}
 
 /// Whether two digests are one; no file is as no file.
 pub fn same(left: ?[]const u8, right: ?[]const u8) bool {
