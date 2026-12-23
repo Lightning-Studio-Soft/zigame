@@ -101,6 +101,7 @@ pub fn adoptWorld(self: *Session, fresh: World) void {
     audio_ops.stopAudio(self);
     self.world.deinit();
     self.world = fresh;
+    procgen_ops.tellSky(self);
     if (self.snapshot) |snapshot| self.allocator.free(snapshot);
     self.snapshot = null;
     play_ops.dropSceneSetSnapshot(self);

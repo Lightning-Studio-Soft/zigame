@@ -8,6 +8,7 @@
 //! - `recipe.zig` — the `<file>.recipe.json` sidecar a made file is re-made from.
 //! - `wave_file.zig` — float samples to a 16-bit WAVE.
 //! - `analysis.zig` — how loud, how long, what pitch, which notes.
+//! - `weather_sound.zig` — thunder, made as it is heard.
 //! - `synth.zig` — the parts: oscillators, a filter, the scale, a seeded
 //!   random stream, a sine with no libm (the same bytes everywhere).
 //!
@@ -22,6 +23,7 @@ pub const music = @import("music.zig");
 pub const recipe = @import("recipe.zig");
 pub const wave_file = @import("wave_file.zig");
 pub const analysis = @import("analysis.zig");
+pub const weather_sound = @import("weather_sound.zig");
 
 test {
     std.testing.refAllDecls(@This());
@@ -31,5 +33,6 @@ test {
     _ = @import("recipe.zig");
     _ = @import("wave_file.zig");
     _ = @import("analysis.zig");
+    _ = @import("weather_sound.zig");
     _ = @import("golden_tests.zig");
 }

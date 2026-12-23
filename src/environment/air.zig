@@ -10,7 +10,10 @@
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
+const World = @import("../ecs/world.zig").World;
+const clouds = @import("clouds.zig");
 const uniforms = @import("uniforms.zig");
+const weather_rules = @import("weather.zig");
 
 const Environment = components.Environment;
 const FogVolume = components.FogVolume;
@@ -131,6 +134,74 @@ fn cross(left: [3]f32, right: [3]f32) [3]f32 {
     };
 }
 
+/// **The rays the cells of a view's grid lie on**, as `cell_point` in
+/// `shaders/air.wgsl` reads them. They are solved from the rows of the camera's
+/// matrix, and never come from a point of the far plane: its `w` out of the whole
+/// inverse is one over that distance, left of two numbers near one over the near
+/// plane's. Between 0.1 and 60,000 m 32 bits get it wrong by a tenth, another
+/// tenth at every turn of the camera, and every cell with it.
+pub const Rays = extern struct {
+    /// `.xyz` the camera, `.w` 1 when all rays go its way (orthographic).
+    eye: [4]f32,
+    /// `.xyz` the camera's forward axis.
+    forward: [4]f32,
+    /// `.xyz` in the middle of the picture, and what a whole NDC x and y add to it:
+    /// the way for a metre of view depth, or, orthographic, from the camera to
+    /// where the ray begins.
+    middle: [4]f32,
+    across: [4]f32,
+    up: [4]f32,
+
+    pub fn of(view_proj: math.Mat, eye: [3]f32, forward: [3]f32) Rays {
+        const to_x = [3]f32{ view_proj[0][0], view_proj[1][0], view_proj[2][0] };
+        const to_y = [3]f32{ view_proj[0][1], view_proj[1][1], view_proj[2][1] };
+        const to_w = [3]f32{ view_proj[0][3], view_proj[1][3], view_proj[2][3] };
+        // A perspective view divides by the view depth, an orthographic one by 1.
+        const parallel = dot(to_w, to_w) == 0;
+        const ahead = if (parallel) forward else to_w;
+        const across = cross(to_y, ahead);
+        const up = cross(ahead, to_x);
+        const middle = cross(to_x, to_y);
+        const size = dot(to_x, across);
+        // Where the picture has the camera itself: not in its middle for a shifted view.
+        const own = [2]f32{ dot(to_x, eye) + view_proj[3][0], dot(to_y, eye) + view_proj[3][1] };
+        var out = Rays{
+            .eye = .{ eye[0], eye[1], eye[2], if (parallel) 1 else 0 },
+            .forward = .{ forward[0], forward[1], forward[2], 0 },
+            .middle = @splat(0),
+            .across = @splat(0),
+            .up = @splat(0),
+        };
+        // A matrix that shows nothing: every ray is the camera's.
+        const shows = std.math.isFinite(size) and size != 0;
+        for (0..3) |axis| {
+            if (shows) {
+                out.across[axis] = across[axis] / size;
+                out.up[axis] = up[axis] / size;
+            }
+            out.middle[axis] = if (parallel)
+                -(own[0] * out.across[axis] + own[1] * out.up[axis])
+            else if (shows) middle[axis] / size else forward[axis];
+        }
+        return out;
+    }
+
+    /// The point of the world at `ndc` (y up) and `depth` metres of view depth.
+    pub fn point(self: *const Rays, ndc: [2]f32, depth: f32) [3]f32 {
+        var out: [3]f32 = undefined;
+        for (&out, 0..) |*lane, axis| {
+            const ray = self.middle[axis] + self.across[axis] * ndc[0] + self.up[axis] * ndc[1];
+            const from_eye = if (self.eye[3] > 0.5) ray + self.forward[axis] * depth else ray * depth;
+            lane.* = self.eye[axis] + from_eye;
+        }
+        return out;
+    }
+};
+
+fn dot(left: [3]f32, right: [3]f32) f32 {
+    return left[0] * right[0] + left[1] * right[1] + left[2] * right[2];
+}
+
 /// What the scene's own air is made of, clean numbers only.
 pub const Medium = struct {
     /// Fog per metre at `height`.
@@ -193,15 +264,27 @@ pub const Medium = struct {
 };
 
 /// The noise's drift after `time` seconds, wrapped so that hours of play keep
-/// the fractions a cell needs (the lattice repeats every 256 cells).
-pub fn windOffset(medium: *const Medium, time: f32) [3]f32 {
+/// the fractions a cell needs (the lattice repeats every 256 cells). `carried`
+/// is what else has moved it (`carriedIn`).
+pub fn windOffset(medium: *const Medium, time: f32, carried: [3]f64) [3]f32 {
     const period = medium.noise_size * 256;
     var out: [3]f32 = undefined;
     for (0..3) |axis| {
-        const moved = @as(f64, medium.wind[axis]) * finite(time, 0);
+        const way = if (std.math.isFinite(carried[axis])) carried[axis] else 0;
+        const moved = @as(f64, medium.wind[axis]) * finite(time, 0) + way;
         out[axis] = @floatCast(@mod(moved, period));
     }
     return out;
+}
+
+/// How far the noise has come besides its own wind, metres: the way of the
+/// weather's wind, and against the way a `FloatingOrigin` went, so that every
+/// lump stays where it is over the land. The weather's way knows where the origin
+/// is along X and Z (`weather.shiftOrigin`), and nothing of its height.
+pub fn carriedIn(world: *const World) [3]f64 {
+    const zero = clouds.zeroOf(world);
+    if (weather_rules.windOf(world)) |wind| return .{ wind.carried[0], 0 - zero[1], wind.carried[1] };
+    return .{ 0 - zero[0], 0 - zero[1], 0 - zero[2] };
 }
 
 /// How far a ray to the sky is followed through the fog, metres: fog that

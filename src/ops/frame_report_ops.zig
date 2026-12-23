@@ -503,6 +503,12 @@ fn gather(arena: Allocator, session: *Session, seen: *const Seen) error{OutOfMem
     if (components.environment_mod.owner(&session.world)) |entity| {
         facts.environment = .{ .entity = entity, .name = try nameOf(arena, &session.world, entity) };
     }
+    if (components.clouds_mod.owner(&session.world)) |entity| {
+        facts.clouds = .{ .entity = entity, .name = try nameOf(arena, &session.world, entity) };
+    }
+    if (components.weather_mod.owner(&session.world)) |entity| {
+        facts.weather = .{ .entity = entity, .name = try nameOf(arena, &session.world, entity) };
+    }
     return facts;
 }
 

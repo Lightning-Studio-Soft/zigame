@@ -33,6 +33,7 @@ const newer_file = @import("../project/newer_file.zig");
 const behaviour = @import("../project/behaviour.zig");
 const world_mod = @import("../ecs/world.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
+const weather_rules = @import("../environment/weather.zig");
 const components = @import("../components/mod.zig");
 const camera_component = @import("../components/camera.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
@@ -186,6 +187,13 @@ pub fn noteFilesOrigin(session: *Session) void {
     session.procgen.files_origin = floating_origin.placeOf(&session.world) orelse .{};
 }
 
+/// Whether this project's sky keeps its height over the land when the origin moves: told to the
+/// world, which is all that a renderer sees. As a run begins, and whenever another world takes the
+/// session's place.
+pub fn tellSky(session: *Session) void {
+    session.world.sky_follows_origin = behaviour.of(session.project.manifest()).sky_follows_origin;
+}
+
 /// **A scene that has just been read, before it joins the world** (docs/PROCGEN.md → "The floating
 /// origin"): once a game has moved its origin, the scene is counted from there too
 /// (`scenes_follow_origin`). A stopped one keeps every file's own numbers: a save writes them back.
@@ -199,8 +207,10 @@ pub fn bringScene(session: *Session, scene: *world_mod.World) void {
     floating_origin.bringTo(scene, session.procgen.files_origin, now);
 }
 
-/// Move what the Session keeps in the world's numbers outside its components.
+/// Move what is kept in the world's numbers beside its places.
 fn followOrigin(session: *Session, cells: floating_origin.Cells, cell: f32) void {
+    // The gusts stay where they are over the land.
+    weather_rules.shiftOrigin(&session.world, floating_origin.shifted(0, cells[0], cell), floating_origin.shifted(0, cells[2], cell));
     if (session.cloths.instances.count() > 0) {
         const delta_x = floating_origin.shifted(0, cells[0], cell);
         const delta_y = floating_origin.shifted(0, cells[1], cell);

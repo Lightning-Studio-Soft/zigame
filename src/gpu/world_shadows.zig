@@ -24,6 +24,7 @@ const shadow_atlas = @import("shadow_atlas.zig");
 const shadow_contact = @import("shadow_contact.zig");
 const shadow_cull = @import("shadow_cull.zig");
 const shadow_keep = @import("shadow_keep.zig");
+const world_downfall = @import("world_downfall.zig");
 const world_renderer = @import("world_renderer.zig");
 
 const Allocator = std.mem.Allocator;
@@ -446,6 +447,7 @@ pub fn planShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *const shad
         .whose = .{ .light = spot.light_index },
     });
     if (maps.atlas_active) try planAtlas(self, arena, &work, moving);
+    try world_downfall.planMap(self, arena, &work);
     maps.settle();
     try drawer.prepare(arena, &work);
     if (self.views.shown == .shadows) maps.triangles_by_mesh = try trianglesByMesh(arena, &work);
@@ -466,6 +468,7 @@ fn trianglesByMesh(arena: Allocator, work: *const shadow_cull.Work) !std.AutoHas
     var moving: f64 = 0;
     var moving_lists: [forward.indirect_shadow_lists]u64 = @splat(0);
     for (work.passes.items) |*pass| {
+        if (pass.from_above) continue;
         // A page of the atlas has many lights' maps, one after another.
         var moved_in: u64 = 0;
         var last_at: ?[2]u32 = null;

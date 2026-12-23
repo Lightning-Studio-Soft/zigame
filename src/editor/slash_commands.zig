@@ -87,6 +87,7 @@ pub const Option = enum {
     high,
     pad,
     seconds,
+    in_seconds,
     volume,
     pitch,
     bus,
@@ -191,6 +192,7 @@ pub const Option = enum {
             .high => "--high",
             .pad => "--pad",
             .seconds => "--seconds",
+            .in_seconds => "--in",
             .volume => "--volume",
             .pitch => "--pitch",
             .bus => "--bus",
@@ -298,6 +300,7 @@ pub const Option = enum {
             .high => invocation.high != null,
             .pad => invocation.pad != null,
             .seconds => invocation.seconds != null,
+            .in_seconds => invocation.in_seconds != null,
             .volume => invocation.volume != null,
             .pitch => invocation.pitch != null,
             .bus => invocation.bus != null,
@@ -397,6 +400,8 @@ pub const Builder = enum {
     debug_draw,
     /// `/checkpoint <caption>`: a checkpoint of the person's own, `edit:`.
     checkpoint,
+    /// `/weather rain --in 10`: `set_environment`'s `weather`.
+    weather,
     /// `/play_look "90 up:hold" "jump until=landed"`: a word for each moment, the
     /// same words `zigame play-look` takes.
     moments,
@@ -676,6 +681,7 @@ pub const commands = [_]Command{
     .{ .name = "set_net_settings", .tool = "set_net_settings", .usage = "/set_net_settings {\"tick_rate\":30}", .positionals = &.{"settings"}, .required = 1 },
     .{ .name = "get_environment", .tool = "get_environment", .usage = "/get_environment" },
     .{ .name = "set_environment", .tool = "set_environment", .usage = "/set_environment <noon|sunset|night> | {\"fog\":…}", .positionals = &.{ "preset", "environment" } },
+    .{ .name = "weather", .tool = "set_environment", .usage = "/weather [ls] | <clear|cloudy|overcast|rain|storm|snow|fog|sandstorm> [--in seconds]", .help = "Give the scene a weather, or read what it has (set_environment).", .positionals = &.{"kind"}, .options = &.{opt(.in_seconds, "blend_seconds")}, .builder = .weather },
     // The art style (docs/RENDERING.md -> "Art styles"). Reached only WITH a
     // name: a bare `/style` is the built-in swatch sheet. The op makes its
     // own checkpoint, so the row makes none.
@@ -1071,6 +1077,7 @@ pub fn build(arena: Allocator, command: *const Command, tail: []const u8, entiti
         .variable => buildVariable(arena, positionals, false),
         .vars => buildVars(arena, positionals),
         .debug_draw => buildDebugDraw(arena, positionals),
+        .weather => buildWeather(arena, positionals, invocation.in_seconds),
         .moments => buildMoments(arena, positionals, &invocation),
         .checkpoint => unreachable,
     };
@@ -1307,6 +1314,7 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         .high => .{ .float = invocation.high.? },
         .pad => .{ .integer = invocation.pad.? },
         .seconds => .{ .float = invocation.seconds.? },
+        .in_seconds => .{ .float = invocation.in_seconds.? },
         .peers => .{ .integer = invocation.peers.? },
         .players => .{ .integer = invocation.players.? },
         .net_model => .{ .string = @tagName(invocation.net_model.?) },
@@ -1524,6 +1532,22 @@ fn buildVars(arena: Allocator, positionals: []const []const u8) !Built {
     if (std.mem.eql(u8, positionals[0], "set")) return buildVariable(arena, positionals[1..], false);
     if (std.mem.eql(u8, positionals[0], "add")) return buildVariable(arena, positionals[1..], true);
     return .{ .problem = try std.fmt.allocPrint(arena, "vars takes ls, set or add, not \"{s}\"", .{positionals[0]}) };
+}
+
+/// `ls`, or a kind (or an object of `Weather` fields) and how long it takes.
+fn buildWeather(arena: Allocator, positionals: []const []const u8, seconds: ?f64) !Built {
+    if (positionals.len > 1) return .{ .problem = "too many words" };
+    if (positionals.len == 0 or std.mem.eql(u8, positionals[0], "ls")) {
+        if (seconds != null) return .{ .problem = "--in wants a weather: /weather rain --in 10" };
+        return .{ .call = .{ .tool = "get_environment", .arguments = .empty } };
+    }
+    const wanted = @import("../ops/weather_part.zig").wanted(arena, positionals[0], seconds) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidJson => return .{ .problem = "that {…} is not valid JSON" },
+    };
+    var arguments: ObjectMap = .empty;
+    try arguments.put(arena, "weather", wanted);
+    return .{ .call = .{ .tool = "set_environment", .arguments = arguments } };
 }
 
 /// `show|hide|only <layers>` or `view <name>` for `set_debug_draw`.

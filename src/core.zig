@@ -472,6 +472,7 @@ test {
     _ = @import("editor/frame_phases.zig");
     _ = @import("environment/environment.zig");
     _ = @import("project/environment_check.zig");
+    _ = @import("project/weather_check.zig");
     // `check` for Lod and the other scene-feature render components.
     _ = @import("project/render_check.zig");
     // `check` for a model's skins against the joint cap one draw can pose.

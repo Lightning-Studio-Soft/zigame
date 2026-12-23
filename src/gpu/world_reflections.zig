@@ -25,8 +25,8 @@ pub fn planReflections(self: *WorldRenderer, params: ?post_pipeline_mod.Params, 
     const asked = params orelse return .{};
     if (asked.ssr <= 0) return .{};
     const plan = Plan{
-        .solid = post_reflections.anyGlossy(self.draws.items[0..self.opaque_count], self.instances.items, asked.ssr_max_roughness),
-        .translucent = post_reflections.anyGlossy(self.draws.items[self.opaque_count..], self.instances.items, asked.ssr_max_roughness),
+        .solid = post_reflections.anyGlossy(&self.pipeline, self.draws.items[0..self.opaque_count], self.instances.items, asked.ssr_max_roughness),
+        .translucent = post_reflections.anyGlossy(&self.pipeline, self.draws.items[self.opaque_count..], self.instances.items, asked.ssr_max_roughness),
     };
     if (!plan.any()) return plan;
     if (self.reflections == null) self.reflections = .init(self.device, self.queue);

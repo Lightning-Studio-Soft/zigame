@@ -507,3 +507,27 @@ test "a garment that hangs on a character's skeleton follows its animation layer
     try std.testing.expectApproxEqAbs(@as(f32, 0.1), reach[0], 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 0), reach[1], 1e-3);
 }
+
+/// How far along Z the middle of a hung sheet is after a second of `weather`.
+fn hungInWind(weather: ?components.Weather, share: f32) !f32 {
+    const alloc = std.testing.allocator;
+    var world = World.init(alloc);
+    defer world.deinit();
+    var cloths = system.Cloths.init(alloc, std.testing.io);
+    defer cloths.deinit();
+    const sheet = try addSheet(&world, "Flag", .{ 0, 2, 0, 0 }, .{ .cols = 8, .rows = 8, .drag = 0.1, .weather_wind = share });
+    if (weather) |one| try world.setComponent(try world.createNamedEntity("Weather"), components.Weather, one);
+    for (0..60) |_| try cloths.tick(&world, null, dt);
+    var sum: f32 = 0;
+    const positions = cloths.instanceOf(sheet).?.sim.positions;
+    for (positions) |position| sum += position[2];
+    return sum / @as(f32, @floatFromInt(positions.len));
+}
+
+test "the weather's wind blows a sheet, and one with no share of it hangs as before" {
+    // Along Z, at right angles to the sheet.
+    const windy = components.Weather{ .kind = .overcast, .wind = 12, .wind_direction = .{ 0, 0, 1, 0 } };
+    const still = try hungInWind(null, 1);
+    try std.testing.expect(try hungInWind(windy, 1) > still + 0.05);
+    try std.testing.expectEqual(still, try hungInWind(windy, 0));
+}

@@ -66,11 +66,16 @@ const ShaderDir = struct {
 };
 
 /// `stripes_wgsl` by helpers the engine's part has a name of too: `skin_matrix`
-/// and `vs_main`'s structure, and `clamp`, which it calls.
+/// and `vs_main`'s structure, and `clamp`, which it calls; and names the lit
+/// shader has got since for the weather, one of each sort.
 const helpers_wgsl =
     \\const clamp = 0.5;
     \\struct VertexIn { edge: f32 }
-    \\fn skin_matrix(x: f32) -> bool { let stripe = VertexIn(clamp); return fract(x) < stripe.edge; }
+    \\const ENV_SNOW = 0.5;
+    \\const LIT_WEATHER = 1.0;
+    \\struct Weathered { edge: f32 }
+    \\fn env_weathered(edge: f32) -> Weathered { return Weathered(edge * LIT_WEATHER * ENV_SNOW * 2.0); }
+    \\fn skin_matrix(x: f32) -> bool { let stripe = VertexIn(env_weathered(clamp).edge); return fract(x) < stripe.edge; }
     \\fn surface(in: Surface) -> vec4<f32> {
     \\    return vec4<f32>(select(vec3<f32>(0.03, 0.03, 0.03), vec3<f32>(1.0, 0.85, 0.05), skin_matrix(in.world_position.x)), 1.0);
     \\}

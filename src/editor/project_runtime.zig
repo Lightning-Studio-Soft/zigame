@@ -283,7 +283,7 @@ pub const ProjectRuntime = struct {
         runtime.shell.preview.scene.renderer.setAssetUse(.live);
         // The pipelines built on first use, built now: Play never stalls on
         // a shader compile (`WorldRenderer.warmUp`).
-        runtime.shell.preview.scene.renderer.warmUp();
+        runtime.shell.preview.scene.renderer.warmUpFor(&session.world, session.project.manifest().rendering orelse .{});
         // The chat owns the card from here (and frees it when answered).
         runtime.shell.chat.trust_prompt = trust_prompt;
         if (trust_prompt == null) runtime.shell.chat.restoreChat();

@@ -49,6 +49,8 @@ struct DecalFrame {
 
 @group(1) @binding(0) var decal_texture: texture_2d<f32>;
 @group(1) @binding(1) var decal_sampler: sampler;
+// The map from above, as the lit shader reads it (`pbr.wgsl`, `gpu/downfall.zig`).
+@group(0) @binding(17) var<storage, read> env_rain_map: array<f32>;
 @group(2) @binding(0) var scene_depth: texture_depth_2d;
 @group(2) @binding(1) var<uniform> decal_frame: DecalFrame;
 
@@ -94,6 +96,28 @@ fn vs_main(in: DecalIn) -> DecalOut {
     return out;
 }
 
+/// How much of a mark on the ground the snow hides, 0 to 1: what lies on the
+/// ground itself (`pbr.wgsl`, `env_weathered`) at the mean of its patches, with
+/// one read of the map, for a decal is a thin thing on what is lit already.
+fn under_snow(point: vec3<f32>, facing: vec3<f32>) -> f32 {
+    if (env.wet_state.y <= 0.0) {
+        return 0.0;
+    }
+    let size = env.wet_map.w;
+    let here = vec4<f32>(point + facing * 0.15, 1.0);
+    let flat = vec2<f32>(dot(env.wet_map_u, here), dot(env.wet_map_v, here)) / env.wet_map.x + 0.5;
+    var open = 1.0;
+    if (size > 0.0 && all(abs(flat - 0.5) < vec2<f32>(0.49))) {
+        let at = vec2<u32>(flat * size);
+        let top = env.wet_map.y - env_rain_map[at.y * u32(size) + at.x] * env.wet_map.z;
+        let away = point - scene.camera_pos;
+        let edge = max(abs(dot(env.wet_map_u.xyz, away)), abs(dot(env.wet_map_v.xyz, away))) * 2.0 / env.wet_map.x;
+        open = 1.0 - saturate((top - dot(env.wet_map_up, here) - 0.25) * 4.0) * saturate((0.81 - edge) * 8.0);
+    }
+    let hold = smoothstep(0.35, 0.75, dot(facing, env.wet_map_up.xyz));
+    return smoothstep(0.275, 0.575, env.wet_state.y * open * hold);
+}
+
 /// What one decal puts on one pixel, before a blend mode reads it: its
 /// colour (linear), how much of it (0 outside the box, faded on turned
 /// surfaces), and how much fog the surface under it is in.
@@ -133,7 +157,7 @@ fn project(in: DecalOut) -> Projected {
     // projection axis, 0 turned 90 degrees or more away from it.
     let facing = saturate(dot(normal, in.axis) * 2.0);
     let fade = mix(1.0, facing, in.params.x);
-    let alpha = select(0.0, in.color.a * texel.a * fade, inside);
+    let alpha = select(0.0, in.color.a * texel.a * fade * (1.0 - under_snow(world, normal)), inside);
     return Projected(in.color.rgb * texel.rgb, alpha, fog_factor(world), world);
 }
 

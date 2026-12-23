@@ -60,6 +60,7 @@ What the cloth does with numbers it cannot simulate (a stranger's glTF or scene,
 - **Pause.** A paused cloth that has stepped stays where it is, `cloth_stats` included; only a stopped preview, never stepped, follows its entity.
 - **Digest.** The cloth digest covers every cloth, in entity order.
 - **Settings.** Every frame steps with settings held to ranges wider than the inspector's: a value that is not finite takes its default; wind, turbulence and gravity stop at 100 m/s; drag at 10. `impulse` holds the speed it gives to `max_speed` (18 m/s); `pin` and `grab` refuse a position farther than 1e9 m. A frame that still leaves a particle not finite puts the garment back on its reference pose at rest.
+- **The weather.** Where the scene has a `Weather`, its wind at the cloth's entity is added to `wind`, gusts and all. `weather_wind` is the share of it: 0 for a cape or a curtain indoors.
 - **Broadphase.** Each self-collision gather keeps at most 16 pairs per particle and examines at most 256 candidates per particle; a layer gather has the same budget. A cloth scaled to zero or collapsed into one spot stays bounded, and one far from the origin keeps its own hash cells.
 - **Floating origin.** A shift moves the cached body mesh colliders with the cloths.
 

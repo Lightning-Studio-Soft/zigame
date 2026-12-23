@@ -9,12 +9,24 @@
 // so it need not be known. Lights are looked up as `pbr.wgsl` does, which this
 // is compiled with, so a point in a map's shadow loses nothing twice. Nothing
 // here differs from pixel to pixel by itself: a scene may have no TAA.
+//
+// Every place is counted from the camera, on the rays of `environment/air.zig`'s
+// `Rays`: out of the camera's whole inverse a surface is centimetres off once the
+// camera is some hundred metres from zero.
 
 struct ContactFrame {
+    // The camera turned as it is and standing at zero.
     view_proj: mat4x4<f32>,
-    inv_view_proj: mat4x4<f32>,
-    // .xyz the way the camera looks, .w how far a shadow reaches, in metres.
+    // .xyz the camera, .w 1 when all rays go its way (orthographic).
+    eye: vec4<f32>,
+    // .xyz the way the camera looks.
     forward: vec4<f32>,
+    // .xyz in the middle of the picture, and what a whole NDC x and y add to it.
+    ray_middle: vec4<f32>,
+    ray_across: vec4<f32>,
+    ray_up: vec4<f32>,
+    // .xy what a depth is made of, .z how far a shadow reaches, in metres.
+    depths: vec4<f32>,
     // .xy the target's size in pixels.
     screen: vec4<f32>,
 };
@@ -43,29 +55,39 @@ fn contact_depth_at(pixel: vec2<i32>) -> f32 {
     return textureLoad(contact_depth, clamp(pixel, vec2<i32>(0), vec2<i32>(contact.screen.xy) - 1), 0);
 }
 
-fn contact_world(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
+/// How deep the picture is where it holds `depth`, in metres along the camera's way.
+fn contact_metres(depth: f32) -> f32 {
+    if (contact.eye.w > 0.5) {
+        return (contact.depths.y - depth) / contact.depths.x;
+    }
+    return contact.depths.y / (depth + contact.depths.x);
+}
+
+/// From the camera to what a pixel shows.
+fn contact_place(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     let at = (vec2<f32>(pixel) + 0.5) / contact.screen.xy;
-    let place = contact.inv_view_proj * vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, depth, 1.0);
-    return place.xyz / place.w;
+    let ray = contact.ray_middle.xyz + contact.ray_across.xyz * (at.x * 2.0 - 1.0) + contact.ray_up.xyz * (1.0 - at.y * 2.0);
+    let metres = contact_metres(depth);
+    if (contact.eye.w > 0.5) {
+        return ray + contact.forward.xyz * metres;
+    }
+    return ray * metres;
 }
 
 /// From one pixel to the next, on the side that is the same surface.
-fn contact_step(pixel: vec2<i32>, depth: f32, world: vec3<f32>, by: vec2<i32>) -> vec3<f32> {
+fn contact_step(pixel: vec2<i32>, depth: f32, place: vec3<f32>, by: vec2<i32>) -> vec3<f32> {
     let after = contact_depth_at(pixel + by);
     let before = contact_depth_at(pixel - by);
     if (abs(after - depth) <= abs(before - depth)) {
-        return contact_world(pixel + by, after) - world;
+        return contact_place(pixel + by, after) - place;
     }
-    return world - contact_world(pixel - by, before);
+    return place - contact_place(pixel - by, before);
 }
 
-/// A light's way through the picture. A step on it is a step in clip space too,
-/// and how deep a pixel lies is two of the numbers its place is made from.
+/// A light's way through the picture. A step on it is a step in clip space too.
 struct ContactWay {
     from_clip: vec4<f32>,
     way_clip: vec4<f32>,
-    deep: vec4<f32>,
-    divide: vec4<f32>,
     from_deep: f32,
     way_deep: f32,
     // Behind a thing is from the first of these to the second, in metres.
@@ -93,16 +115,16 @@ fn contact_state(way: ContactWay, along: f32) -> u32 {
     if (depth >= 1.0) {
         return CONTACT_BEFORE;
     }
-    let place = vec4<f32>(at, depth, 1.0);
-    let behind = way.from_deep + way.way_deep * along - dot(way.deep, place) / dot(way.divide, place);
+    let behind = way.from_deep + way.way_deep * along - contact_metres(depth);
     if (behind <= way.near) {
         return CONTACT_BEFORE;
     }
     return select(CONTACT_PAST, CONTACT_BEHIND, behind < way.far);
 }
 
-/// How much something on the way from `start` along `towards` hides: 1 close
-/// by, 0 at the end of the reach. `width` is a pixel's on the surface.
+/// How much something on the way from `start`, counted from the camera, along
+/// `towards` hides: 1 close by, 0 at the end of the reach. `width` is a pixel's
+/// on the surface.
 ///
 /// Every pixel takes the same steps. An offset of its own for each would leave
 /// dots wherever a step can miss what the next pixel's finds, and nothing but
@@ -110,13 +132,10 @@ fn contact_state(way: ContactWay, along: f32) -> u32 {
 /// looked for: a surface the light went through is found there, however long the
 /// step was, and past the edge of a thing in front there is none.
 fn contact_hidden(start: vec3<f32>, towards: vec3<f32>, width: f32) -> f32 {
-    let reach = contact.forward.w;
-    let back = transpose(contact.inv_view_proj);
+    let reach = contact.depths.z;
     var way: ContactWay;
     way.from_clip = contact.view_proj * vec4<f32>(start, 1.0);
     way.way_clip = contact.view_proj * vec4<f32>(towards * reach, 0.0);
-    way.deep = back * vec4<f32>(contact.forward.xyz, 0.0);
-    way.divide = back[3];
     way.from_deep = dot(start, contact.forward.xyz);
     way.way_deep = dot(towards, contact.forward.xyz) * reach;
     way.near = width * 0.6;
@@ -167,19 +186,20 @@ fn contact_factor(position: vec4<f32>) -> vec3<f32> {
     if (depth >= 1.0) {
         return vec3<f32>(1.0);
     }
-    let world = contact_world(pixel, depth);
-    let across = contact_step(pixel, depth, world, vec2<i32>(1, 0));
-    let down = contact_step(pixel, depth, world, vec2<i32>(0, 1));
+    let place = contact_place(pixel, depth);
+    let across = contact_step(pixel, depth, place, vec2<i32>(1, 0));
+    let down = contact_step(pixel, depth, place, vec2<i32>(0, 1));
     let width = max(length(across), length(down));
     // Where a pixel is as wide as the shadow is long there is nothing to see.
-    let strength = 1.0 - smoothstep(0.2, 0.5, width / contact.forward.w);
+    let strength = 1.0 - smoothstep(0.2, 0.5, width / contact.depths.z);
     let facing = cross(across, down);
     if (strength <= 0.0 || dot(facing, facing) <= 0.0) {
         return vec3<f32>(1.0);
     }
     var normal = normalize(facing);
-    let view = contact_world(pixel, depth * 0.5) - world;
-    normal = select(-normal, normal, dot(normal, view) > 0.0);
+    let away = select(place, contact.forward.xyz, contact.eye.w > 0.5);
+    normal = select(-normal, normal, dot(normal, away) < 0.0);
+    let world = contact.eye.xyz + place;
     // The sun, and the brightest lamps, as if no map had a shadow here.
     var follow = array<u32, 3>(0u, 0u, 0u);
     var brings = array<f32, 3>(0.0, 0.0, 0.0);
@@ -206,7 +226,7 @@ fn contact_factor(position: vec4<f32>) -> vec3<f32> {
             brings[2] = much;
         }
     }
-    let start = world + normal * (width * 0.25 + 0.001);
+    let start = place + normal * (width * 0.25 + 0.001);
     let all = brings[0] + brings[1] + brings[2];
     var hidden = array<f32, 3>(0.0, 0.0, 0.0);
     var any = 0.0;

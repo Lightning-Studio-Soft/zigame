@@ -35,11 +35,13 @@ fn sky_direction(ndc: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
-    let color = aces_filmic(sky_radiance(sky_direction(in.ndc)));
+    let direction = sky_direction(in.ndc);
+    let color = aces_filmic(env_haze_over(sky_radiance(direction), direction, 1.0));
     return vec4<f32>(pow(saturate(color), vec3<f32>(1.0 / 2.2)), 1.0);
 }
 
 @fragment
 fn fs_sky_hdr(in: SkyOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(sky_radiance(sky_direction(in.ndc)), 1.0);
+    let direction = sky_direction(in.ndc);
+    return vec4<f32>(env_haze_over(sky_radiance(direction), direction, 1.0), 1.0);
 }

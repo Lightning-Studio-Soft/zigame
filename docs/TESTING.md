@@ -947,7 +947,8 @@ OVER BUDGET: The game's own files take 70 MB in a build, and the download budget
   in it: two at 33.3 ms. The CPU's wait for the GPU is not in it, since a game's window does not wait,
   and nor is what other programs had the processor for ("On a busy computer"), nor the frames that stood
   out, the first pictures above all: it is less than the `ms/frame` above. Without `--render` the picture
-  is in neither side, and the row says `(no picture)`.
+  is in neither side, and the row says `(no picture)`. With it one picture is drawn before the first frame that
+  counts, so no shader of the scene is made in a number.
 - **The memory** is what the game holds at the end of the run, counted as the perf monitor counts it.
 - **The download** is what `zigame check` counts.
 
@@ -1015,7 +1016,9 @@ of the budget or more, its next step is there too, for a slower computer than th
   (`harness/frame_report_pixels.zig`): with no `resolution`, or one at 1 or above. Not in a flat game, whose
   pixels are its look, nor where a `frame_rate` chooses the scale.
 - **The air and the sky** have rows of their own: "The air that light shines through" is the passes `air_light`
-  and `air_sum`, and its next step begins with a lower `air_quality`; "The full sky" is `sky_tables`. What the
+  and `air_sum`, and its next step begins with a lower `air_quality`; "The full sky" is `sky_tables`;
+  "The clouds in the sky" is `cloud_march`, and `cloud_noise` in the first frame alone (what lays them over the
+  scene is in `main`). What the
   processor does for the two, the `FogVolume`s it sorts and the sky's tables it works out, is a part with a time
   of its own.
 - **A frame that stood out is not what a frame takes.** A new picture is drawn cold: its shaders are
@@ -1217,7 +1220,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); and "the full sky" |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a

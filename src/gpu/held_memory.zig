@@ -406,6 +406,10 @@ fn effects(list: *List, renderer: *WorldRenderer) Error!void {
 /// probe's capture each have their own air.
 pub const air_row = "the air that light shines through";
 pub const full_sky_row = "the full sky";
+/// The row of `gpu/clouds.zig`: their shapes, and a picture of them for each view.
+pub const cloud_row = "the clouds";
+/// The row of `gpu/downfall.zig`: the drops, and a map from above for each view.
+pub const downfall_row = "rain, snow and sand";
 
 fn sky(list: *List, renderer: *WorldRenderer) Error!void {
     const maps = &renderer.environment_maps;
@@ -416,6 +420,18 @@ fn sky(list: *List, renderer: *WorldRenderer) Error!void {
         try list.use(air_row, .{ &air.fog, &air.numbers });
         if (list.held.items.len != before) list.held.items[before].about = .{ .setting = "`air_quality` in the project's rendering settings" };
         try list.use(full_sky_row, &air.sky);
+    }
+    if (renderer.clouds) |*state| {
+        const clouds = state.clouds.held();
+        const before = list.held.items.len;
+        try list.use(cloud_row, .{ clouds.shapes, &clouds.pictures, &clouds.numbers });
+        if (list.held.items.len != before) list.held.items[before].about = .{ .setting = "`cloud_quality` in the project's rendering settings" };
+    }
+    if (renderer.downfall) |*state| {
+        const falling = state.downfall.held();
+        const before = list.held.items.len;
+        try list.use(downfall_row, .{ &falling.maps, &falling.numbers, &falling.buffers });
+        if (list.held.items.len != before) list.held.items[before].about = .{ .setting = "`weather_quality` in the project's rendering settings" };
     }
     var captures = renderer.probes.valueIterator();
     var bytes: u64 = 0;
@@ -443,6 +459,7 @@ fn gatherParts(list: *List, name: []const u8, gather: *kept_gather.Gather) Error
     var bytes = try list.bytesOf(.{
         gather.rows.handle,     gather.changed.handle,         gather.places.handle, gather.picks.handle,
         gather.gathered.handle, gather.gathered_before.handle, gather.scatter_sizes, gather.gather_sizes,
+        gather.models.handle,
     });
     if (gather.hider) |*hider| {
         bytes += try list.bytesOf(.{ hider.runs.handle, hider.work.handle, hider.arguments.handle });

@@ -104,6 +104,9 @@ pub const ShadowQuality = enum(u8) {
 /// 4096², or four of 2048² and most lamps.
 pub const default_shadow_memory: u32 = 128;
 
+/// Whether the sun was up in the step before, as far as anybody looked.
+pub const SunWas = enum(u8) { unknown, up, down };
+
 /// The defaults are a clear daytime sky — the `noon` preset's colours, so
 /// adding the component and picking noon agree: what `Environment{}` looks like
 /// is what a person adding the component expects to see.
@@ -155,6 +158,9 @@ pub const Environment = struct {
     time_of_day: f32 = 12,
     /// Atmosphere: seconds a whole day takes while playing; 0 holds the clock.
     day_length: f32 = 0,
+    /// Runtime only (never in a file or a digest): what `environment/daylight.zig`
+    /// last saw of the sun, so that `dawn` and `dusk` are told once each.
+    sun_was: SunWas = .unknown,
     /// Atmosphere: degrees the sun's path leans from straight overhead, toward +Z.
     sun_tilt: f32 = 25,
     /// Atmosphere: how bright the sunlight the air scatters is.

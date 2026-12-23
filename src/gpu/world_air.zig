@@ -20,6 +20,7 @@ const pipeline_share = @import("pipeline_share.zig");
 const cluster = @import("cluster.zig");
 const shadow = @import("shadow_system.zig");
 const air_mod = @import("air.zig");
+const world_downfall = @import("world_downfall.zig");
 const world_renderer = @import("world_renderer.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
 
@@ -28,8 +29,13 @@ const WorldRenderer = world_renderer.WorldRenderer;
 /// window's own air is left as it was.
 const measured_view = std.math.maxInt(u32);
 
+/// The view drawn frame after frame that this frame is of.
+pub fn liveView(self: *const WorldRenderer) u32 {
+    return if (self.measured) measured_view else self.air_view;
+}
+
 /// The band-0 basis constant: the first SH coefficient times it is the mean.
-const mean_of_sh: f32 = 0.282095;
+pub const mean_of_sh: f32 = 0.282095;
 
 /// Everything the air keeps for a renderer; null in one that draws none.
 pub const State = struct {
@@ -88,6 +94,11 @@ pub const Input = struct {
     settings: rendering_settings.Settings,
     lights: []const GpuLight,
     hdr: bool,
+    /// Lines the scene is drawn with, fewer or more than `target` has under a
+    /// render scale.
+    drawn_height: u32,
+    /// Onto which picture this frame's rain and snow are laid.
+    drops: world_downfall.Onto = .{},
 };
 
 /// What the frame's `EnvUniforms` gets of it.
@@ -165,7 +176,7 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
     const sky_scale = mean_of_sh * env_uniforms.skyIntensity(input.environment) * std.math.clamp(env_uniforms.finite(input.environment.ambient_intensity, 1), 0, 10);
     const mean = input.maps.sh[0];
     const begun = state.air.begin(.{
-        .view = if (self.capturing) .capture else if (self.readback) .picture else .{ .live = if (self.measured) measured_view else self.air_view },
+        .view = if (self.capturing) .capture else if (self.readback) .picture else .{ .live = liveView(self) },
         .size = .{ input.target.width, input.target.height },
         .world = input.world,
         .world_identity = input.world.write_revision >> 40,
@@ -179,7 +190,6 @@ pub fn begin(self: *WorldRenderer, input: Input) ?Begun {
         .forward = ahead[0..3].*,
         .view_proj = input.view_proj,
         .near = planes.near,
-        .far = planes.far,
         .sun = sunOf(input.lights),
         .sky_light = .{ mean[0] * sky_scale, mean[1] * sky_scale, mean[2] * sky_scale },
     }) orelse {
@@ -214,7 +224,7 @@ fn recordAir(context: *anyopaque, encoder: wgpu.WGPUCommandEncoder, pipeline: *c
 }
 
 /// The first directional light: the one with the shadows.
-fn sunOf(lights: []const GpuLight) numbers.Sun {
+pub fn sunOf(lights: []const GpuLight) numbers.Sun {
     for (lights) |light| {
         if (light.dir_w != 0) continue;
         const along = [3]f32{ light.dir_x, light.dir_y, light.dir_z };

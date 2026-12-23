@@ -263,3 +263,35 @@ test "an event a script raised on the captured frame is still delivered after th
         try expectEqual(first_digest, session.stateDigest());
     }
 }
+
+test "the weather and the hour go back with the rest: its changes and a dusk are the same the second time" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    const ops = session.ops();
+    _ = try ops.spawn(.{ .name = "Sky", .components_json =
+        \\{"Environment":{"sky":"atmosphere","time_of_day":17.95,"day_length":120},
+        \\ "Weather":{"kind":"overcast","changes_minutes":0.03,"blend_seconds":1.5,"seed":5},
+        \\ "Variables":{"vars":[{"name":"dusks","number":0}]},
+        \\ "Timer":{"duration":3600,"reactions":[{"on":"custom","event":"dusk","do":"add_to_variable","target":"dusks","value":"1"}]}}
+    });
+    try ops.setPlayState(.playing);
+    session.setNetworkInputs(&.{ InputFrame.empty, InputFrame.empty });
+    // Each of these ticks, the one of the dusk too, is one a match may go back to.
+    for (0..20) |_| {
+        try ops.step(1);
+        const snapshot = try StateSnapshot.capture(allocator, session);
+        defer snapshot.destroy(session);
+        try ops.step(200);
+        const digest = session.stateDigest();
+        const weather = components.weather_mod.active(&session.world).?.*;
+        try expect(weather.turn > 0);
+        try expectEqual(@as(f64, 1), components.variables_mod.getNumber(&session.world, "dusks").?);
+        try snapshot.restore(session);
+        try ops.step(200);
+        try expectEqual(digest, session.stateDigest());
+        try std.testing.expectEqualDeep(weather, components.weather_mod.active(&session.world).?.*);
+        try expectEqual(@as(f64, 1), components.variables_mod.getNumber(&session.world, "dusks").?);
+        try snapshot.restore(session);
+    }
+}

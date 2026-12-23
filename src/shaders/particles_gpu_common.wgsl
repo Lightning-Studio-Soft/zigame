@@ -40,6 +40,8 @@ struct GpuParams {
     // the spawn number of the first new particle, reset (1 empties every
     // slot first), unused, unused.
     more: vec4<u32>,
+    // The weather's wind there (xyz), along the axes the particles are kept in.
+    wind: vec4<f32>,
 };
 
 fn gpu_particle_alive(p: GpuParticle) -> bool {

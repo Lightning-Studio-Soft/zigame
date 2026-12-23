@@ -15,6 +15,7 @@ const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const Camera = @import("../scene/camera/camera.zig").Camera;
 const components = @import("../components/mod.zig");
+const daylight = @import("../environment/daylight.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const texture_mod = @import("../assets/texture.zig");
 const report = @import("../harness/frame_report.zig");
@@ -365,10 +366,11 @@ const Alike = struct { light: report.Light, members: std.ArrayList(u32) = .empty
 
 /// Every light that shines, by kind and name: "Lamp 1" to "Lamp 40" are one row.
 pub fn lights(arena: Allocator, world: *const World) ![]report.Light {
+    const day = daylight.Day.of(world);
     var rows: [@typeInfo(report.LightKind).@"enum".field_names.len]std.StringArrayHashMapUnmanaged(Alike) = @splat(.empty);
     for (world.entitiesWith(components.LightComponent)) |entity| {
         const light = world.getComponent(entity, components.LightComponent) orelse continue;
-        if (light.intensity <= 0) continue;
+        if (light.intensity <= 0 or daylight.levelIn(world, &day, entity) == 0) continue;
         const kind: report.LightKind = switch (light.kind) {
             .directional => .sun,
             .point => .point,

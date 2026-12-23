@@ -33,7 +33,7 @@ src/
 │                       reactions.zig + reaction_columns.zig are the tick's behaviour phase ("The tick order" below)
 ├── scene/              serialization.zig (scene JSON from the registry), prefab.zig, scene_set.zig, smooth_motion.zig, hierarchy.zig,
 │                       world_matrices.zig, entity_remap.zig; camera/ light/ mesh/
-├── environment/        the `Environment`'s sky (docs/RENDERING.md -> "Environment"): sky.zig, ibl.zig (IBL maps built on the CPU), atmosphere.zig, presets.zig
+├── environment/        the `Environment`'s sky (docs/RENDERING.md -> "Environment"): sky.zig, ibl.zig (IBL maps built on the CPU), atmosphere.zig, presets.zig; weather.zig and wind.zig, the `Weather`'s rules, moved in the tick; plant_wind.zig, how far that wind leans what grows; daylight.zig, whether the sun is up: `dawn`, `dusk` and `NightLight`; clouds.zig, which clouds stand in the sky; downfall.zig, what falls out of it
 ├── shaders/            every WGSL shader the gpu/ passes build (pbr, shadow_pass, postprocess, post_effects, outline, custom_material, crowd_*, …)
 ├── procgen/planet.zig  the procedural worlds: graph.zig (a .gen.json of noise/combine/curve/warp/erosion/
 │                       caves/biome nodes: reader with `check` diagnostics, evaluator — f32 + integer hashing only), field.zig (a Planet or a

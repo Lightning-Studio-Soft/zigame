@@ -12,6 +12,8 @@ const scene_ops = @import("scene_ops.zig");
 const native_ops = @import("native_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
 const environment_atmosphere = @import("../environment/atmosphere.zig");
+const environment_weather = @import("../environment/weather.zig");
+const environment_daylight = @import("../environment/daylight.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const net_ops = @import("net_ops.zig");
 const physics = @import("../physics/physics.zig");
@@ -392,6 +394,9 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     if (!world_frozen) procgen_ops.recentreOrigin(self);
     // The atmosphere sky's day passes (docs/RENDERING.md -> "Atmosphere").
     if (!world_frozen) environment_atmosphere.advanceDay(&self.world, dt);
+    if (!world_frozen) environment_daylight.tick(&self.world, &self.bus);
+    // And its weather (docs/RENDERING.md -> "Weather").
+    if (!world_frozen) environment_weather.tick(&self.world, dt);
     lapSystem(self, .particles, &clock);
     if (!world_frozen) {
         const began = timing.begin(self.world.entitiesWith(components.Spinner).len != 0);

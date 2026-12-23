@@ -71,6 +71,10 @@ fn zg_surface(in: VertexOut) -> Surface {
     return s;
 }
 
+/// The packed flags of a surface that takes none of the weather
+/// (`env_weather_share`).
+const ZG_NO_WEATHER: f32 = 2032.0;
+
 /// The engine's own PBR lighting of `s` (linear radiance, emission included),
 /// so a custom material can start from the standard look and change it. Call
 /// it once and unconditionally: it samples the material maps.
@@ -81,7 +85,9 @@ fn pbr_lighting(s: Surface) -> vec3<f32> {
     v.world_normal = s.normal;
     v.uv = vec4<f32>(s.uv, 0.0, 0.0);
     v.material = vec4<f32>(s.base_factor, s.alpha);
-    v.pbr = vec4<f32>(s.metallic, s.roughness, 0.0, 0.0);
+    // Turning all of the weather away: `zg_weather` lays it over what the
+    // material makes of this.
+    v.pbr = vec4<f32>(s.metallic, s.roughness, 0.0, ZG_NO_WEATHER);
     v.receive_shadows = s.receive_shadows;
     v.emissive = vec4<f32>(s.emissive_factor, 0.0);
     v.unlit = 0.0;
@@ -120,6 +126,37 @@ fn ambient_light(s: Surface) -> vec3<f32> {
     return vec3<f32>(scene.ambient);
 }
 
+/// What the weather leaves on a custom material, over the colour its own
+/// `surface` gave: darker where it soaks, a film of water that shines, snow.
+/// A shader need know nothing of it. `Material.weather` is in `in`'s flags.
+fn zg_weather(in: VertexOut, s: Surface, color: vec3<f32>) -> vec3<f32> {
+    if (!LIT_WEATHER) {
+        return color;
+    }
+    // What becomes of a middling grey says how much darker this gets.
+    let dry = Weathered(vec3<f32>(0.4), s.metallic, s.roughness, s.occlusion, s.normal, 0.0, 0.0);
+    let out = env_weathered(s.world_position, s.normal, env_weather_share(in.pbr.w), dry);
+    let over = max(out.film, out.snow);
+    if (over <= 0.0) {
+        return color;
+    }
+    // The film and the snow lit as a surface of their own.
+    var v: VertexOut;
+    v.clip_position = s.clip_position;
+    v.world_position = s.world_position;
+    v.world_normal = out.normal;
+    v.material = vec4<f32>(ENV_SNOW * (out.snow / over), 1.0);
+    v.pbr = vec4<f32>(0.0, out.roughness, 0.0, ZG_NO_WEATHER);
+    v.receive_shadows = s.receive_shadows;
+    var maps: Maps;
+    maps.base = vec4<f32>(1.0);
+    maps.surface = vec3<f32>(1.0);
+    maps.occlusion = out.occlusion;
+    maps.tangent_normal = vec3<f32>(0.0, 0.0, 1.0);
+    let left = max(out.albedo - ENV_SNOW * out.snow, vec3<f32>(0.0)) / 0.4;
+    return color * left + shade_maps(v, maps).color * over;
+}
+
 /// The occluder fade (docs/RENDERING.md -> "Fading what is in the way"): a
 /// custom material in front of the game camera's target drops pixels through
 /// the same screen door `shade` does. After `zg_surface`, which samples.
@@ -135,7 +172,7 @@ fn fs_custom(in: VertexOut) -> @location(0) vec4<f32> {
     let s = zg_surface(in);
     zg_occluder_fade(in);
     let out = surface(s);
-    var color = out.rgb;
+    var color = zg_weather(in, s, out.rgb);
     let fog = fog_factor(in.world_position);
     if (fog > 0.0) {
         color = mix(color, env.fog_color.rgb, fog);
@@ -151,7 +188,7 @@ fn fs_custom_hdr(in: VertexOut) -> @location(0) vec4<f32> {
     let s = zg_surface(in);
     zg_occluder_fade(in);
     let out = surface(s);
-    var color = out.rgb;
+    var color = zg_weather(in, s, out.rgb);
     let fog = fog_factor(in.world_position);
     if (fog > 0.0) {
         color = mix(color, env.fog_color.rgb, fog);

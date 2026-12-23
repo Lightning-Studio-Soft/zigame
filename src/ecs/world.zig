@@ -199,6 +199,10 @@ pub const World = struct {
     /// What whoever looks at this world has asked of its picture
     /// (`viewer.zig`): only the hosts' renderers read it.
     viewer: viewer_mod.Viewer = .{},
+    /// `sky_follows_origin` in `project/behaviour.zig`, for the same renderers:
+    /// whether an atmosphere keeps its height over flat land when a
+    /// `FloatingOrigin` moves up or down. No scene, save or digest has it.
+    sky_follows_origin: bool = true,
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.

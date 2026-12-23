@@ -10,6 +10,10 @@ const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const particles = @import("../particles/particles.zig");
 const reference_picture = @import("reference_picture.zig");
+const wgpu = @import("wgpu");
+const compute = @import("compute.zig");
+const submit = @import("submit.zig");
+const gpu_particles = @import("gpu_particles.zig");
 
 const allocator = std.testing.allocator;
 const width: u32 = 128;
@@ -136,4 +140,61 @@ test "GPU simulation: playing = false births nothing" {
         allocator.free(pixels);
     }
     try std.testing.expectEqual(@as(u32, 0), try renderer.gpu_particles.aliveCount(device.instance, scene.entity));
+}
+
+/// Where the first particle of `entity` is, read back from the GPU.
+fn placeOf(device: *headless.HeadlessDevice, renderer: *const world_renderer.WorldRenderer, entity: u32) ![3]f32 {
+    const state = renderer.gpu_particles.stateOf(entity) orelse return error.NoEmitter;
+    const size: u64 = @as(u64, state.capacity) * @sizeOf(gpu_particles.GpuParticle);
+    const readback = compute.createReadbackBuffer(device.device, "particles_gpu_readback", size);
+    defer wgpu.wgpuBufferRelease(readback);
+    const encoder_desc = wgpu.WGPUCommandEncoderDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "particles_gpu_copy", .length = 18 } };
+    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, &encoder_desc);
+    wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, state.particles, 0, readback, 0, size);
+    if (!submit.submitEncoderChecked(device.queue, encoder, "particles_gpu_copy")) return error.ReadbackFailed;
+    const mapped = compute.mapBufferSync(device.instance, readback, size) orelse return error.ReadbackFailed;
+    defer wgpu.wgpuBufferUnmap(readback);
+    const slots: [*]const gpu_particles.GpuParticle = @ptrCast(@alignCast(mapped));
+    if (!(slots[0].lifetime > 0)) return error.NoParticle;
+    return slots[0].position;
+}
+
+test "GPU simulation: the weather's wind carries a particle as far as it does on the CPU" {
+    const device = try headless.sharedDevice();
+    for ([_]bool{ false, true }) |local_space| {
+        var ends: [2][3]f32 = undefined;
+        for (&ends, [_]components.particle_emitter_mod.ParticleSimulation{ .cpu, .gpu }) |*end, simulation| {
+            var emitter = streamEmitter();
+            emitter.simulation = simulation;
+            emitter.rate = 0;
+            emitter.burst = 1;
+            emitter.speed = 0;
+            emitter.speed_jitter = 0;
+            emitter.lifetime = 10;
+            emitter.drag = 2;
+            emitter.local_space = local_space;
+            var scene = try Scene.init(emitter);
+            defer scene.deinit();
+            try scene.world.setComponent(scene.entity, Transform, .{ .position = math.vec3(3, 1, -2), .rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), std.math.pi / 2.0) });
+            try scene.world.setComponent(try scene.world.createNamedEntity("Weather"), components.Weather, .{ .kind = .overcast, .wind = 12 });
+            var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+            defer renderer.deinit();
+            for (0..61) |frame| {
+                // A burst on the CPU moves in the tick it is born in, one on the GPU in the frame after.
+                if (frame > 0) particles.tick(&scene.world, 1.0 / 60.0);
+                allocator.free(try renderAt(device, &renderer, &scene.world, @as(f32, @floatFromInt(frame)) / 60.0));
+            }
+            if (simulation == .gpu) {
+                end.* = try placeOf(device, &renderer, scene.entity);
+            } else {
+                const place: [4]f32 = scene.world.getComponent(scene.entity, particles.Pool).?.slots[0].position;
+                end.* = place[0..3].*;
+            }
+        }
+        errdefer std.debug.print("a second of the wind, {s} space: on the CPU at {any}, on the GPU at {any}\n", .{ if (local_space) "local" else "world", ends[0], ends[1] });
+        const start: [3]f32 = if (local_space) .{ 0, 0, 0 } else .{ 3, 1, -2 };
+        const along: usize = if (local_space) 2 else 0;
+        try std.testing.expect(@abs(ends[0][along] - start[along]) > 1);
+        for (ends[0], ends[1]) |cpu, gpu| try std.testing.expectApproxEqAbs(cpu, gpu, 0.05);
+    }
 }

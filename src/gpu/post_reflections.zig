@@ -485,8 +485,8 @@ pub const Reflections = struct {
 };
 
 /// Whether any of `draws` can mirror the screen.
-pub fn anyGlossy(draws: []const forward.DrawCommand, instances: []const gpu_types.InstanceData, max_roughness: f32) bool {
-    for (draws) |draw| if (surface_pass.isGlossy(draw, instances, max_roughness)) return true;
+pub fn anyGlossy(pipeline: *const forward.ForwardPipeline, draws: []const forward.DrawCommand, instances: []const gpu_types.InstanceData, max_roughness: f32) bool {
+    for (draws) |draw| if (surface_pass.isGlossy(draw, instances, surface_pass.smoothUnder(pipeline, draw, max_roughness))) return true;
     return false;
 }
 

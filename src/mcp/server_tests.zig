@@ -229,9 +229,23 @@ test "the environment crosses MCP: a preset, fields, a refusal, and reading it b
     try std.testing.expect((try bad.field(&.{ "result", "isError" })).bool);
     const after = try harness.resultTextJson(try harness.callTool("get_environment", "{}"));
     try std.testing.expectEqualStrings("linear", after.object.get("environment").?.object.get("fog").?.string);
-    // Neither preset nor fields is a malformed call.
+    // The weather is the same tool's.
+    const rain = try harness.callTool("set_environment", "{\"weather\":{\"kind\":\"rain\"}}");
+    try std.testing.expect((try rain.field(&.{"result"})).object.get("isError") == null);
+    const wet = try harness.resultTextJson(try harness.callTool("get_environment", "{}"));
+    try std.testing.expectEqualStrings("rain", wet.object.get("weather").?.object.get("weather").?.object.get("kind").?.string);
+    // Nothing to set is a malformed call.
     const empty = try harness.callTool("set_environment", "{}");
     _ = try empty.field(&.{"error"});
+}
+
+test "a weather in a scene that has no sky to draw it is answered with what is missing" {
+    var harness = try Harness.start();
+    defer harness.stop();
+    const rain = try harness.callTool("set_environment", "{\"weather\":{\"kind\":\"rain\"}}");
+    const said = (try rain.field(&.{ "result", "content", "0", "text" })).string;
+    errdefer std.debug.print("set_environment, weather alone and no Environment: {s}\n", .{said});
+    try std.testing.expect(std.mem.find(u8, said, "no Environment") != null);
 }
 
 /// A JSON number as f64, whichever spelling the writer chose (`45` parses as

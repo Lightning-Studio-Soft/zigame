@@ -1041,6 +1041,46 @@ test "frame report: the ground, a crowd and what is nobody's are told by their n
     try testing.expectEqualStrings(words.undrawn_row, rows[2].name);
 }
 
+test "frame report: the clouds are told by their entity, or by nobody's while the weather brings them, with a step to take" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const passes = [_]report.Pass{ .{ .name = "main", .ms = 2 }, .{ .name = "cloud_march", .ms = 11 }, .{ .name = "cloud_noise", .ms = 1 } };
+    var facts = report.Facts{ .budget_ms = 16.6, .gpu_ms = 18, .passes = &passes, .environment = .{ .entity = 4, .name = "Weather" }, .clouds = .{ .entity = 7, .name = "Sky" } };
+    const own = (try report.judge(arena, &facts)).culprit().?;
+    try testing.expectEqual(report.Kind.effect, own.kind);
+    try testing.expectEqual(@as(?u32, 7), own.entity);
+    try testing.expectEqualStrings("The clouds in the sky take 12.0 ms of the GPU a frame (`coverage` on Sky's Clouds).", own.what);
+    try testing.expectEqualStrings("Lower `cloud_quality` in the project's rendering settings (`medium` takes about half of what `high` does), or set `coverage` and `high_clouds` to 0 on the Clouds of Sky.", own.next);
+    facts.clouds = .{};
+    const brought = (try report.judge(arena, &facts)).culprit().?;
+    try testing.expectEqualStrings("The clouds in the sky take 12.0 ms of the GPU a frame (`coverage`).", brought.what);
+    try testing.expect(@hasField(@import("../project/rendering_settings.zig").Settings, "cloud_quality"));
+    const components = @import("../components/mod.zig");
+    try testing.expect(@hasField(components.Clouds, "coverage") and @hasField(components.Clouds, "high_clouds"));
+    try testing.expectEqualStrings("the clouds (`Clouds`)", try words.passName(arena, "cloud_march"));
+    try testing.expectEqualStrings("the shapes of the clouds, made once (`Clouds`)", try words.passName(arena, "cloud_noise"));
+}
+
+test "frame report: rain is told by its Weather, all of its passes together, with a step to take" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const passes = [_]report.Pass{ .{ .name = "main", .ms = 2 }, .{ .name = "rain_map", .ms = 1 }, .{ .name = "rain_drops", .ms = 4 }, .{ .name = "rain", .ms = 9 } };
+    const facts = report.Facts{ .budget_ms = 16.6, .gpu_ms = 18, .passes = &passes, .weather = .{ .entity = 7, .name = "Sky" } };
+    const falls = (try report.judge(arena, &facts)).culprit().?;
+    try testing.expectEqual(report.Kind.effect, falls.kind);
+    try testing.expectEqual(@as(?u32, 7), falls.entity);
+    try testing.expectEqualStrings("What falls out of the sky takes 14.0 ms of the GPU a frame (`kind` on Sky's Weather).", falls.what);
+    try testing.expectEqualStrings("Lower `weather_quality` in the project's rendering settings (each step has half as many drops), or lower `intensity` on the Weather of Sky.", falls.next);
+    try testing.expect(@hasField(@import("../project/rendering_settings.zig").Settings, "weather_quality"));
+    const components = @import("../components/mod.zig");
+    try testing.expect(@hasField(components.Weather, "kind") and @hasField(components.Weather, "intensity"));
+    // Laid over a whole picture it goes by the window, in the scene by the scene.
+    try testing.expect(words.goesByWindow("rain_whole", &passes) and !words.goesByWindow("rain", &passes));
+    for ([_][]const u8{ "rain", "rain_whole", "rain_drops", "rain_map" }) |pass| try testing.expect(std.mem.indexOf(u8, try words.passName(arena, pass), "`Weather`") != null);
+}
+
 test "frame report: the air and the full sky are told by their settings, with a step to take" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

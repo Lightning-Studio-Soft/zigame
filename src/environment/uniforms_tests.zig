@@ -5,6 +5,7 @@ const std = @import("std");
 const uniforms = @import("uniforms.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
+const zm = @import("zmath");
 
 const Environment = components.Environment;
 const zero_sh: [9][3]f32 = @splat(.{ 0, 0, 0 });
@@ -126,4 +127,36 @@ test "exponential fog: 1 - e^(-density x distance), thinning with height" {
 test "the colour a component stores is linear radiance: the gradient is read straight through" {
     const gradient = uniforms.gradientOf(&Environment{ .zenith_color = math.vec4(0.1, 0.2, 0.3, 1) });
     try std.testing.expectApproxEqAbs(@as(f32, 0.2), gradient.zenith[1], 1e-6);
+}
+
+/// The way a pixel at `ndc` looks, as `sky_direction` in `shaders/sky.wgsl` has it.
+fn wayOf(inverse: math.Mat, ndc: [2]f32) math.Vec {
+    const near = math.mul(math.vec4(ndc[0], ndc[1], 0, 1), inverse);
+    const far = math.mul(math.vec4(ndc[0], ndc[1], 1, 1), inverse);
+    return math.normalize3(far / math.splat(far[3]) - near / math.splat(near[3]));
+}
+
+/// Degrees between two unit vectors that are close to each other.
+fn between(one: math.Vec, other: math.Vec) f32 {
+    return math.length3(one - other)[0] * (180.0 / std.math.pi);
+}
+
+test "a pixel of the sky looks the same way five kilometres from zero as at zero" {
+    const near: f32 = 0.1;
+    const far: f32 = 60_000;
+    const lenses = [_]math.Mat{ math.perspectiveFovRh(math.toRadians(55.0), 16.0 / 9.0, near, far), math.orthographicOffCenterRh(-35, 35, 20, -20, near, far) };
+    for (lenses, 0..) |lens, kind| for (0..200) |turn| {
+        const angle = std.math.tau * @as(f32, @floatFromInt(turn)) / 200;
+        const forward = math.normalize3(math.vec3(@sin(angle), 0.3 * @sin(3 * angle), -@cos(angle)));
+        const here = zm.inverse(uniforms.skyProjection(math.lookToRh(math.vec3(3, 2, -5), forward, math.vec3_up), lens));
+        const away = zm.inverse(uniforms.skyProjection(math.lookToRh(math.vec3(5003, 2, -5005), forward, math.vec3_up), lens));
+        for ([_][2]f32{ .{ 0, 0 }, .{ 0.8, -0.6 }, .{ -0.9, 0.9 } }) |ndc| {
+            const off = between(wayOf(here, ndc), wayOf(away, ndc));
+            errdefer std.debug.print("[sky] lens {d}, turn {d}, at {d:.1},{d:.1}: {d:.4} degrees apart\n", .{ kind, turn, ndc[0], ndc[1], off });
+            try std.testing.expect(off < 0.002);
+        }
+        const ahead = between(wayOf(away, .{ 0, 0 }), forward);
+        errdefer std.debug.print("[sky] lens {d}, turn {d}: {d:.4} degrees from straight ahead\n", .{ kind, turn, ahead });
+        try std.testing.expect(ahead < 0.002);
+    };
 }

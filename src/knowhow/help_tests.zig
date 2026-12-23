@@ -77,10 +77,27 @@ test "help: an answer begins with what was asked for, which is where its link le
         .{ "make the game slower", "play" },
         .{ "how do I slow it down", "play" },
         .{ "please slow the game down", "play" },
+        .{ "make it a bit slower", "play" },
+        .{ "it is too fast, make it slower", "play" },
         .{ "the game got slower", "performance" },
         .{ "why does it slow down", "performance" },
+        // Whatever somebody blames, why the game is slow is what they ask.
         .{ "rain makes my game slow", "performance" },
+        .{ "shadows make my game slow", "performance" },
+        .{ "the crowd makes it lag", "performance" },
+        .{ "since the storm the game stutters", "performance" },
+        .{ "the game is slow when it rains", "performance" },
+        .{ "rain causes lag", "performance" },
+        .{ "fps drops in the rain", "performance" },
+        .{ "the game freezes when a zombie spawns", "performance" },
+        // A slow thing is a question about the thing.
         .{ "make my car slower", "vehicles" },
+        .{ "the car in my game is too slow", "vehicles" },
+        .{ "make the rain slower", "weather" },
+        .{ "slow rain", "weather" },
+        .{ "the rain in my game is too slow", "weather" },
+        .{ "how do I make it rain", "weather" },
+        .{ "how do I make the wolves slower", "performance" },
         .{ "put it on itch.io", "itch" },
     }) |pair| {
         const found = try help.find(arena, &list, pair[0]);
