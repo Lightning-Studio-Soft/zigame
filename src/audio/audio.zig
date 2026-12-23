@@ -60,5 +60,6 @@ test {
     _ = @import("meter_tests.zig");
     _ = @import("reverb_tests.zig");
     _ = @import("occlusion_tests.zig");
+    _ = @import("weather_audio.zig");
     _ = @import("held_clips.zig");
 }

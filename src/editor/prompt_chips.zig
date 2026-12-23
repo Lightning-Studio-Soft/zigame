@@ -16,6 +16,9 @@
 //! sent in this pane (`/clear` brings them back) and nothing is typed. The
 //! second half is what keeps a click from ever overwriting a message being
 //! written — and once a chip fills the box, the chips step aside for it.
+//!
+//! Under them is **See what zigame can do**, which opens that sheet
+//! (`features_sheet.zig`): three prompts don't say what else there is.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
@@ -34,30 +37,43 @@ pub const chip_tags = [prompts.max_prompts][]const u8{
 
 /// The group's own tag.
 pub const group_tag = "chat-prompts";
+/// "See what zigame can do", under the prompts.
+pub const features_tag = "chat-prompt-features";
 
-/// Whether the chips belong on screen: there are some, the conversation has
-/// no user message yet and the composer is empty.
-pub fn shouldShow(count: usize, has_user_message: bool, composer_empty: bool) bool {
-    return count > 0 and !has_user_message and composer_empty;
+/// Whether the chips belong on screen: the conversation has no user message
+/// yet and the composer is empty.
+pub fn shouldShow(has_user_message: bool, composer_empty: bool) bool {
+    return !has_user_message and composer_empty;
 }
 
-/// Draw the heading and one chip per prompt. Answers the index of the chip
-/// pressed this frame, or null.
-pub fn draw(list: *const prompts.Prompts) ?usize {
-    if (list.count == 0) return null;
+/// What was pressed this frame.
+pub const Pressed = union(enum) {
+    none,
+    /// A prompt, by its place in the list: into the box.
+    prompt: usize,
+    /// The sheet "What zigame can do".
+    features,
+};
+
+/// Draw the heading and one chip per prompt, and under them the way to
+/// everything else. A project without prompts has that one alone.
+pub fn draw(list: *const prompts.Prompts) Pressed {
     const theme = ds.tokens.current;
     var group = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
         .expand = .horizontal,
         .tag = group_tag,
     });
     defer group.deinit();
-    heading(@src(), 0, "Try one of these", ds.fontMedium(theme.font_size_md), theme.text_secondary);
-    heading(@src(), 1, "A click puts it in the box below. Nothing is sent until you press Enter.", ds.font(theme.font_size_md), theme.text_muted);
-
-    var pressed: ?usize = null;
-    for (0..list.count) |index| {
-        if (chip(index, list.get(index))) pressed = index;
+    var pressed: Pressed = .none;
+    if (list.count > 0) {
+        heading(@src(), 0, "Try one of these", ds.fontMedium(theme.font_size_md), theme.text_secondary);
+        heading(@src(), 1, "A click puts it in the box below. Nothing is sent until you press Enter.", ds.font(theme.font_size_md), theme.text_muted);
+        for (0..list.count) |index| {
+            if (chip(index, list.get(index))) pressed = .{ .prompt = index };
+        }
     }
+    // No chip: it opens a sheet and puts nothing in the box.
+    if (ds.button(@src(), "See what zigame can do").icon("compass", ds.icons.compass).iconFirst().tag(features_tag).variant(.ghost).size(.sm).draw()) pressed = .features;
     return pressed;
 }
 

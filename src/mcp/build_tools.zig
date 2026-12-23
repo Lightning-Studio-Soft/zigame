@@ -81,13 +81,21 @@ pub fn writeAgentFiles(ctx: Context, out: *Stringify) CallError!void {
 // the model reads why and the chat opens the setup card on the sentence
 // (`blender_ops.not_set_up_sentence`).
 
-/// The `blender_status` tool.
-pub fn blenderStatus(ctx: Context, out: *Stringify) CallError!void {
-    var status = ctx.ops.blenderStatus(ctx.arena) catch |err| return writeOpsError(out, err);
+/// The `blender_status` tool; with `job`, that job alone and whole.
+pub fn blenderStatus(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const job: u32 = @intCast(@min((try args.optionalU64("job")) orelse 0, std.math.maxInt(u32)));
+    var status = ctx.ops.blenderStatusWith(ctx.arena, .{
+        .wait = (try args.optionalBool("wait")) orelse false,
+        .job = job,
+    }) catch |err| return writeOpsError(out, err);
     defer status.deinit();
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
-    try blender_json.writeStatus(&json, &status);
+    if (job == 0) {
+        try blender_json.writeStatus(&json, &status);
+    } else if (status.jobs.len > 0) {
+        try blender_json.writeJob(&json, &status.jobs[0], true);
+    } else return args.fail("no Blender job {d}: blender_status without job lists the last ones", .{job});
     try writeTextResult(out, document.written());
 }
 
@@ -107,6 +115,7 @@ pub fn blenderRun(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .params_json = (try args.optionalObjectJson("params")) orelse "{}",
         .save = (try args.optionalBool("save")) orelse true,
         .background = (try args.optionalBool("background")) orelse false,
+        .wait = (try args.optionalBool("wait")) orelse true,
     }) catch |err| return writeOpsError(out, err);
     defer result.deinit();
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
@@ -120,18 +129,23 @@ pub fn blenderRun(ctx: Context, args: Args, out: *Stringify) CallError!void {
 /// The `blender_stage` tool: `blender_run`'s op with a shipped stage and no
 /// script, always headless — only the engine's own script runs, so the tool
 /// is approved without asking (`agent/api.zig` → `auto_approved_mutators`).
+/// Unlike that one it answers at the start unless told to wait: a CLI makes its
+/// calls one after another, and eight models would take as long as eight. A
+/// stage that is run for what it answers waits by itself (`Named.answers`).
 pub fn blenderStage(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const stage = try args.requiredString("stage");
     const file = try args.requiredString("file");
-    if (blender_scripts.stage(stage) == null) {
+    const shipped = blender_scripts.stage(stage) orelse {
         var names: [512]u8 = undefined;
         return args.fail("argument \"stage\" must be one of {s}", .{blender_scripts.stageNames(&names)});
-    }
+    };
     var result = ctx.ops.blenderRun(ctx.arena, .{
         .file = file,
         .stage = stage,
         .params_json = (try args.optionalObjectJson("params")) orelse "{}",
         .background = true,
+        .wait = (try args.optionalBool("wait")) orelse shipped.answers,
+        .spawn_json = (try args.optionalJson("spawn")) orelse "",
     }) catch |err| return writeOpsError(out, err);
     defer result.deinit();
     var document: std.Io.Writer.Allocating = .init(ctx.arena);

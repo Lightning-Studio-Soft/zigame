@@ -91,7 +91,8 @@ const soft_texels = 68;
 /// anything is collected.
 pub fn reachForCustom(self: *WorldRenderer, world: *const World) void {
     if (!mayDrawCustom(self, world)) return;
-    for (self.cull_lights[0..self.cull_reach.lights.len]) |*light| light.seen = .{};
+    // Where `prepareCulling` wrote them: a frame that let the atlas go since has another room now.
+    for (@constCast(self.cull_reach.lights)) |*light| light.seen = .{};
 }
 
 fn mayDrawCustom(self: *WorldRenderer, world: *const World) bool {
@@ -107,6 +108,15 @@ pub fn wearsCustom(self: *WorldRenderer, world: *const World, entity: Entity) bo
     if (!renderer.visible) return false;
     const worn = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(renderer.getMaterial()) orelse return false;
     return worn.getShader().len > 0;
+}
+
+/// Where a frame's lights with maps are written down.
+pub fn roomOf(self: *WorldRenderer) struct { lights: []culling.ShadowLight, volumes: []culling.Frustum } {
+    if (self.shadow_maps.atlas_active) {
+        const atlas = self.shadow_maps.atlas.?;
+        return .{ .lights = &atlas.cull_lights, .volumes = &atlas.cull_volumes };
+    }
+    return .{ .lights = &self.cull_lights, .volumes = &self.cull_volumes };
 }
 
 /// Set this frame's culling volumes (docs/RENDERING.md → "Culling"): the
@@ -127,10 +137,11 @@ pub fn prepareCulling(self: *WorldRenderer, view_proj: Mat, frame: *const shadow
     }
     self.cull_view = culling.Frustum.fromViewProj(view_proj);
     const sight = culling.Sight.of(view_proj);
+    const room = roomOf(self);
     var count: usize = 0;
     if (frame.has_directional) {
         const cascades = frame.cascades[0..std.math.clamp(frame.cascade_count, 1, constants.MAX_SUN_CASCADES)];
-        const volumes = self.cull_volumes[0..cascades.len];
+        const volumes = room.volumes[0..cascades.len];
         var texel: f32 = 0;
         for (cascades, volumes) |*cascade, *volume| {
             volume.* = .fromViewProj(cascade.view_proj);
@@ -139,17 +150,17 @@ pub fn prepareCulling(self: *WorldRenderer, view_proj: Mat, frame: *const shadow
         // The sun shines the way the depth of its maps grows.
         const depth = &cascades[0].view_proj;
         const margin = texel * @as(f32, if (frame.sun_penumbra > 0) soft_texels else hard_texels);
-        self.cull_lights[count] = .{ .seen = culling.castersInto(&sight, .{ -depth[0][2], -depth[1][2], -depth[2][2], 0 }, margin), .holds = .{ .boxes = volumes } };
+        room.lights[count] = .{ .seen = culling.castersInto(&sight, .{ -depth[0][2], -depth[1][2], -depth[2][2], 0 }, margin), .holds = .{ .boxes = volumes } };
         count += 1;
     }
     for (frame.spot_shadows[0..@min(frame.spot_shadow_count, constants.MAX_SPOT_SHADOWS)], 0..) |*spot, slot| {
         if (spot.light_index >= lights.len) continue;
         const light = lights[spot.light_index];
-        const volume = &self.cull_volumes[constants.MAX_SUN_CASCADES + slot];
+        const volume = &room.volumes[constants.MAX_SUN_CASCADES + slot];
         volume.* = .fromViewProj(spot.view_proj);
         const texel = 2 * spot.far * spot.tan_half_fov / @as(f32, constants.SPOT_SHADOW_SIZE);
         const margin = texel * @as(f32, if (spot.radius > 0) soft_texels else hard_texels);
-        self.cull_lights[count] = .{ .seen = culling.castersInto(&sight, .{ light.pos_x, light.pos_y, light.pos_z, 1 }, margin), .holds = .{ .boxes = volume[0..1] } };
+        room.lights[count] = .{ .seen = culling.castersInto(&sight, .{ light.pos_x, light.pos_y, light.pos_z, 1 }, margin), .holds = .{ .boxes = volume[0..1] } };
         count += 1;
     }
     for (frame.local_shadows[0..@min(frame.local_shadow_count, constants.MAX_SHADOW_CASTING_LIGHTS)]) |local| {
@@ -159,13 +170,27 @@ pub fn prepareCulling(self: *WorldRenderer, view_proj: Mat, frame: *const shadow
         // `shadow_system.buildPointLightMatrices` clamps it).
         const range = @max(local.range, 0.2);
         const margin = 2 * range / @as(f32, constants.POINT_SHADOW_SIZE) * hard_texels;
-        self.cull_lights[count] = .{
+        room.lights[count] = .{
             .seen = culling.castersInto(&sight, .{ light.pos_x, light.pos_y, light.pos_z, 1 }, margin),
             .holds = .{ .ball = .{ .center = .{ light.pos_x, light.pos_y, light.pos_z }, .radius = range } },
         };
         count += 1;
     }
-    self.cull_reach = .{ .lights = self.cull_lights[0..count] };
+    // A probe's capture draws none of the atlas's maps.
+    if (self.shadow_maps.atlas_active and !self.capturing) for (&self.shadow_maps.atlas.?.slots, 0..) |*slot, index| {
+        if (!slot.used or slot.side == 0) continue;
+        const lamp = &slot.wanted;
+        const texel = 2 * lamp.range * lamp.lens[2] / @as(f32, @floatFromInt(slot.side));
+        const margin = texel * @as(f32, if (lamp.lens[3] > 0) soft_texels else hard_texels);
+        const volume = &room.volumes[constants.MAX_SUN_CASCADES + constants.MAX_SPOT_SHADOWS + index];
+        if (lamp.spot) volume.* = .fromViewProj(lamp.matrices[0]);
+        room.lights[count] = .{
+            .seen = culling.castersInto(&sight, lamp.position ++ [1]f32{1}, margin),
+            .holds = if (lamp.spot) .{ .boxes = volume[0..1] } else .{ .ball = .{ .center = lamp.position, .radius = lamp.range } },
+        };
+        count += 1;
+    };
+    self.cull_reach = .{ .lights = room.lights[0..count] };
 }
 
 /// Where a draw bounded by `local_bounds` (null: never culled) placed by

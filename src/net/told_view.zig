@@ -5,12 +5,12 @@
 const std = @import("std");
 const components = @import("../components/mod.zig");
 const net_settings = @import("../project/net_settings.zig");
+const math = @import("../math/vec.zig");
 const physics_mod = @import("../physics/physics.zig");
 const player_slot = @import("../components/player_slot.zig");
 const relevance = @import("relevance.zig");
 const rooms_mod = @import("rooms.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
-const world_matrices = @import("../scene/world_matrices.zig");
 const World = @import("../ecs/world.zig").World;
 
 const Allocator = std.mem.Allocator;
@@ -67,7 +67,8 @@ pub const Rules = struct {
     /// The room a thing stands in, by name, "" for none.
     pub fn roomOf(self: *const Rules, entity: Entity) []const u8 {
         if (self.world.getComponent(entity, components.Transform) == null) return "";
-        return self.rooms.nameAt(self.world, world_matrices.positionOf(self.world, entity)) orelse "";
+        const at = relevance.whereIs(self.world, entity);
+        return self.rooms.nameAt(self.world, math.vec3(at[0], at[1], at[2])) orelse "";
     }
 };
 

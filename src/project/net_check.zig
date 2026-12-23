@@ -374,17 +374,30 @@ fn Look(comptime Collector: type) type {
             for (self.world.entitiesWith(Replicated)) |entity| {
                 const replicated = self.world.getComponent(entity, Replicated).?;
                 if (replicated.always or !(everywhere or replicated.sight) or !self.has(entity, components.Transform)) continue;
-                if (self.isUnderReplicated(entity)) continue;
+                if (replicated.audience == .parts or self.isUnderReplicated(entity)) continue;
                 if (self.modelWithoutBody(entity)) |model| found.add(self.world, entity, model);
             }
             if (found.count > 0) try self.collector.add(.info, self.rel, null, "everybody is told of what is meant to be told when seen: {s}. The host knows how big a model from a file is by its body: give {s} a RigidBody and a Collider", .{ found.words(), found.them() });
         }
 
+        /// Whether one above it decides who is told of it.
         fn isUnderReplicated(self: Self, entity: Entity) bool {
             var above = self.world.getParent(entity);
             for (0..max_tree) |_| {
                 const at = above orelse return false;
-                if (self.has(at, Replicated)) return true;
+                if (self.world.getComponent(at, Replicated)) |replicated| {
+                    if (replicated.audience != .parts) return true;
+                }
+                above = self.world.getParent(at);
+            }
+            return false;
+        }
+
+        fn isUnder(self: Self, entity: Entity, root: Entity) bool {
+            var above = self.world.getParent(entity);
+            for (0..max_tree) |_| {
+                const at = above orelse return false;
+                if (at == root) return true;
                 above = self.world.getParent(at);
             }
             return false;
@@ -542,6 +555,12 @@ fn Look(comptime Collector: type) type {
                         if (!named) try self.say("{s} is told to its {t} only, and no Team on it or above it names one: nobody hears of it", .{ label, replicated.audience });
                     },
                     .owner => if (player_slot.ownerOf(self.world, entity) == 0) try self.say("{s} is told to its owner only, and it is under no PlayerSlot: only the host has it", .{label}),
+                    .parts => {
+                        const has_one = for (self.world.entitiesWith(Replicated)) |other| {
+                            if (other != entity and self.isUnder(other, entity)) break true;
+                        } else false;
+                        if (!has_one) try self.say("{s} is told to whoever is told of one of its parts, and nothing under it has a Replicated: only the host has it", .{label});
+                    },
                 }
             }
             for (self.world.entitiesWith(components.Shooter)) |entity| {

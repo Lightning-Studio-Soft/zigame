@@ -575,6 +575,52 @@ test "frame report: a light that costs more to shine than to cast its shadow say
     );
 }
 
+test "frame report: a shadow that is kept is told by what was drawn of it again, and one that stands still costs nothing" {
+    const lamp = report.Light{ .who = .{ .entity = 2, .name = "Lamp" }, .kind = .point, .ms = 12, .shadow_ms = 12, .shadow_pictures = 6, .shadow_kept = true };
+    try expectFirst(
+        .light,
+        "The light Lamp takes 12.0 ms of the GPU a frame: its shadow is kept from frame to frame, and 6 pictures of it had to be drawn again in the last one, where something moved.",
+        "Let Lamp stand still, or turn `cast_shadows` off on the small things that move in its light: what stands still costs nothing.",
+        &.{ .budget_ms = 16.6, .gpu_ms = 24, .lights = &.{lamp} },
+    );
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("point, 6 shadow pictures drawn again", try words.lightNote(arena, &lamp));
+    var still = lamp;
+    still.ms = 0;
+    still.shadow_ms = 0;
+    still.shadow_pictures = 0;
+    try testing.expectEqualStrings("point, its shadow is kept and not drawn again", try words.lightNote(arena, &still));
+    const found = try report.judge(arena, &.{ .budget_ms = 16.6, .gpu_ms = 4, .lights = &.{still} });
+    for (found.findings) |*finding| try testing.expect(finding.kind != .light);
+    // Finding the casters is a part of drawing the shadows, and nobody else's.
+    try testing.expectEqual(words.Work.shadows, words.workOf(words.shadow_cull_pass));
+}
+
+test "frame report: many lamps' shadows in one pass are told as such, and contact shadows by their setting" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const sun = report.Light{ .who = .{ .entity = 1, .name = "Sun" }, .kind = .sun, .ms = 2, .shadow_ms = 2, .shadow_pictures = 1, .shadow_kept = true };
+    const lamp = report.Light{ .who = .{ .entity = 2, .name = "Lamp" }, .kind = .point, .ms = 0, .shadow_kept = true, .shadow_shared = true };
+    // The sun answers for its own passes, not for the lamps'.
+    const found = try report.judge(arena, &.{
+        .budget_ms = 16.6,
+        .gpu_ms = 24,
+        .lights = &.{ sun, lamp },
+        .passes = &.{ .{ .name = "sun_shadow", .ms = 2 }, .{ .name = words.lamp_shadows_pass, .ms = 11 }, .{ .name = "contact_shadows", .ms = 9 } },
+        .post_process = .{ .entity = 3, .name = "Camera" },
+        .environment = .{ .entity = 4, .name = "Weather" },
+    });
+    try testing.expectEqualStrings("Drawing the lamps' shadows takes 11.0 ms of the GPU a frame.", found.findings[0].what);
+    try testing.expectEqualStrings("Lower `shadow_lights` on the Environment, or let lamps and what moves in their light stand still.", found.findings[0].next);
+    try testing.expectEqualStrings("The contact shadows take 9.0 ms of the GPU a frame (`contact_shadows` on Weather's Environment).", found.findings[1].what);
+    try testing.expectEqualStrings("Lower `contact_shadows`, or set it to 0 on the Environment of Weather.", found.findings[1].next);
+    try testing.expectEqual(@as(?u32, 4), found.findings[1].entity);
+    try testing.expectEqualStrings("point, its shadow is kept, and drawn with the other lamps' in `lamp_shadows`", try words.lightNote(arena, &lamp));
+}
+
 test "frame report: what is done to the whole picture goes by its size, and no model is looked for" {
     for ([_][]const u8{ "postprocess_composite", "postprocess_fxaa" }) |pass| {
         var buffer: [96]u8 = undefined;
@@ -748,6 +794,7 @@ test "frame report: each thing made for a picture says what to do about it, with
         .{ .drawn_crowds, "Drawing the crowds takes 9.0 ms of the CPU a frame: 12,000 units, all of Home.", "`capacity`" },
         .{ .decals, "The decals take 9.0 ms of the CPU a frame: 12,000 Decals, all of Home.", "Take out the Decals" },
         .{ .probes, "The reflection probes take 9.0 ms of the CPU a frame: 12,000 `realtime` ReflectionProbes, all of Home.", "Turn `realtime` off" },
+        .{ .air, "The air and the full sky take 9.0 ms of the CPU a frame: 12,000 Environments, all of Home.", "Have fewer FogVolumes" },
     };
     var told: std.EnumSet(parts.Kind) = .empty;
     for (expected) |one| {
@@ -992,4 +1039,68 @@ test "frame report: the ground, a crowd and what is nobody's are told by their n
     const rows = found.passes[0].rows;
     try testing.expectEqualStrings("90,000 triangles of ground", rows[0].note);
     try testing.expectEqualStrings(words.undrawn_row, rows[2].name);
+}
+
+test "frame report: the clouds are told by their entity, or by nobody's while the weather brings them, with a step to take" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const passes = [_]report.Pass{ .{ .name = "main", .ms = 2 }, .{ .name = "cloud_march", .ms = 11 }, .{ .name = "cloud_noise", .ms = 1 } };
+    var facts = report.Facts{ .budget_ms = 16.6, .gpu_ms = 18, .passes = &passes, .environment = .{ .entity = 4, .name = "Weather" }, .clouds = .{ .entity = 7, .name = "Sky" } };
+    const own = (try report.judge(arena, &facts)).culprit().?;
+    try testing.expectEqual(report.Kind.effect, own.kind);
+    try testing.expectEqual(@as(?u32, 7), own.entity);
+    try testing.expectEqualStrings("The clouds in the sky take 12.0 ms of the GPU a frame (`coverage` on Sky's Clouds).", own.what);
+    try testing.expectEqualStrings("Lower `cloud_quality` in the project's rendering settings (`medium` takes about half of what `high` does), or set `coverage` and `high_clouds` to 0 on the Clouds of Sky.", own.next);
+    facts.clouds = .{};
+    const brought = (try report.judge(arena, &facts)).culprit().?;
+    try testing.expectEqualStrings("The clouds in the sky take 12.0 ms of the GPU a frame (`coverage`).", brought.what);
+    try testing.expect(@hasField(@import("../project/rendering_settings.zig").Settings, "cloud_quality"));
+    const components = @import("../components/mod.zig");
+    try testing.expect(@hasField(components.Clouds, "coverage") and @hasField(components.Clouds, "high_clouds"));
+    try testing.expectEqualStrings("the clouds (`Clouds`)", try words.passName(arena, "cloud_march"));
+    try testing.expectEqualStrings("the shapes of the clouds, made once (`Clouds`)", try words.passName(arena, "cloud_noise"));
+}
+
+test "frame report: rain is told by its Weather, all of its passes together, with a step to take" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const passes = [_]report.Pass{ .{ .name = "main", .ms = 2 }, .{ .name = "rain_map", .ms = 1 }, .{ .name = "rain_drops", .ms = 4 }, .{ .name = "rain", .ms = 9 } };
+    const facts = report.Facts{ .budget_ms = 16.6, .gpu_ms = 18, .passes = &passes, .weather = .{ .entity = 7, .name = "Sky" } };
+    const falls = (try report.judge(arena, &facts)).culprit().?;
+    try testing.expectEqual(report.Kind.effect, falls.kind);
+    try testing.expectEqual(@as(?u32, 7), falls.entity);
+    try testing.expectEqualStrings("What falls out of the sky takes 14.0 ms of the GPU a frame (`kind` on Sky's Weather).", falls.what);
+    try testing.expectEqualStrings("Lower `weather_quality` in the project's rendering settings (each step has half as many drops), or lower `intensity` on the Weather of Sky.", falls.next);
+    try testing.expect(@hasField(@import("../project/rendering_settings.zig").Settings, "weather_quality"));
+    const components = @import("../components/mod.zig");
+    try testing.expect(@hasField(components.Weather, "kind") and @hasField(components.Weather, "intensity"));
+    // Laid over a whole picture it goes by the window, in the scene by the scene.
+    try testing.expect(words.goesByWindow("rain_whole", &passes) and !words.goesByWindow("rain", &passes));
+    for ([_][]const u8{ "rain", "rain_whole", "rain_drops", "rain_map" }) |pass| try testing.expect(std.mem.indexOf(u8, try words.passName(arena, pass), "`Weather`") != null);
+}
+
+test "frame report: the air and the full sky are told by their settings, with a step to take" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const passes = [_]report.Pass{ .{ .name = "main", .ms = 2 }, .{ .name = "air_light", .ms = 9 }, .{ .name = "air_sum", .ms = 3 }, .{ .name = "sky_tables", .ms = 4 } };
+    const found = try report.judge(arena, &.{ .budget_ms = 16.6, .gpu_ms = 18, .passes = &passes, .environment = .{ .entity = 4, .name = "Weather" } });
+    const air = found.culprit().?;
+    try testing.expectEqual(report.Kind.effect, air.kind);
+    try testing.expectEqualStrings("air", air.name);
+    try testing.expectEqual(@as(?u32, 4), air.entity);
+    try testing.expectEqualStrings("The air that light shines through takes 12.0 ms of the GPU a frame (`air` on Weather's Environment).", air.what);
+    try testing.expectEqualStrings("Lower `air_quality` in the project's rendering settings, have fewer lights that shine into it or give them a shorter `range`, or turn `air` off on the Environment of Weather.", air.next);
+    try testing.expectEqualStrings("atmosphere_model", found.findings[1].name);
+    try testing.expectEqualStrings("Set `atmosphere_model` to `simple` on the Environment of Weather.", found.findings[1].next);
+    // The settings are there under these names, and each pass has one of its own.
+    try testing.expect(@hasField(@import("../project/rendering_settings.zig").Settings, "air_quality"));
+    const components = @import("../components/mod.zig");
+    try testing.expect(@hasField(components.Environment, "air") and @hasField(components.Environment, "atmosphere_model"));
+    try testing.expect(@hasField(components.LightComponent, "range"));
+    for (passes[1..], [_][]const u8{ "the light in the air (`air`)", "the air between the eye and the scene (`air`)", "the full sky (`atmosphere_model`)" }) |pass, name| {
+        try testing.expectEqualStrings(name, try words.passName(arena, pass.name));
+    }
 }

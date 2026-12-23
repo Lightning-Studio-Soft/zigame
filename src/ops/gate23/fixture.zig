@@ -12,12 +12,14 @@
 //!     every argument list it is started with (`blender-calls.txt` beside it),
 //!     answers `--version` with the version the test names, and plays the
 //!     part of the engine's own Python runner (`src/blender/scripts/bootstrap.py`)
-//!     for each job kind zigame passes after `--`: `run` echoes the job's
-//!     `params.json` between the result markers, `render` and `check_rig`
+//!     for each job kind zigame passes after `--`: `run` and `stage` echo the
+//!     job's `params.json` between the result markers (or `answer.json`, when it
+//!     is beside it), save the `.blend` when a `saved.blend` is beside it, and
+//!     make the `.glb` the job folder asks for (`twin.json`); `render` and `check_rig`
 //!     copy a stand-in PNG per named view or pose into `--out`, `export`
 //!     copies a real GLB (the fixture cube) to `--out`, and each `check_*`
 //!     prints the canned JSON the test wrote beside it. A file named `fail`
-//!     beside it makes every job exit 1 with a line on stderr. The ARGV the
+//!     beside it makes every job exit 1 with its words on stderr. The ARGV the
 //!     engine passes is the contract with Blender (`--background
 //!     --disable-autoexec --python-exit-code … --python <bootstrap> --`), so
 //!     recording it is the whole check of that half.
@@ -42,8 +44,17 @@ const io = std.testing.io;
 pub const default_version = "5.2.2";
 /// The file the fake Blender appends its argument lists to.
 pub const calls_file = "blender-calls.txt";
-/// With this file beside it, every job the fake runs exits 1.
+/// With this file beside it, every job the fake runs says what is in it on
+/// stderr and exits 1.
 pub const fail_file = "fail";
+/// The exit code of a job that `fail_file` ends, where it is not 1.
+pub const fail_code_file = "fail-code";
+/// With this file beside it, every job the fake runs says what is in it on
+/// stderr and is then killed (SIGKILL). Not on Windows, which has no signals.
+pub const killed_file = "killed";
+/// With this file beside it, a `run` or a `stage` answers it, not its own
+/// parameters.
+pub const answer_file = "answer.json";
 /// The stand-in model `export` copies to `--out`: the fixture cube GLB.
 pub const glb_file = "fake.glb";
 /// The stand-in picture `render` and `check_rig` copy per view or pose.
@@ -54,6 +65,14 @@ pub const png_file = "fake.png";
 /// test whose folder is deleted leaves nothing running.
 pub const hold_file = "hold";
 pub const release_file = "release";
+/// With this file beside it, every job takes as many whole seconds as it says.
+pub const seconds_file = "seconds";
+/// With this file beside it, a `run` that saves writes it as its `.blend`, its
+/// time kept (`saveAs`).
+pub const saved_file = "saved.blend";
+/// Which `.blend` the `.glb` of a `run` says it was made from
+/// (`blender/bridge.zig` → `Job.twin`).
+pub const twin_from_file = "twin-from.json";
 
 /// The fake Blender's file name on this OS.
 pub const fake_blender_name = if (builtin.os.tag == .windows) "blender.cmd" else "blender";
@@ -101,15 +120,21 @@ pub fn fakeScript(buffer: []u8, version: []const u8) ![]const u8 {
     if (builtin.os.tag == .windows) {
         return std.fmt.bufPrint(buffer, "@echo off\r\n" ++
             "set \"here=%~dp0\"\r\n" ++
-            "echo %*>>\"%here%" ++ calls_file ++ "\"\r\n" ++
+            // Two at once: cmd cannot append while another does, and says so by `||`.
+            "set tries=0\r\n" ++
+            ":note\r\n" ++
+            "set /a tries+=1\r\n" ++
+            "2>nul (>>\"%here%" ++ calls_file ++ "\" echo %*) || if %tries% lss 2000 goto note\r\n" ++
             "if \"%~1\"==\"--version\" (\r\n" ++
             "  echo Blender {s}\r\n" ++
             "  echo \tbuild date: 2026-09-15\r\n" ++
             "  exit /b 0\r\n" ++
             ")\r\n" ++
+            "set \"code=1\"\r\n" ++
+            "if exist \"%here%" ++ fail_code_file ++ "\" set /p code=<\"%here%" ++ fail_code_file ++ "\"\r\n" ++
             "if exist \"%here%" ++ fail_file ++ "\" (\r\n" ++
-            "  echo fake blender failed: the file named fail is beside it 1>&2\r\n" ++
-            "  exit /b 1\r\n" ++
+            "  type \"%here%" ++ fail_file ++ "\" 1>&2\r\n" ++
+            "  exit /b %code%\r\n" ++
             ")\r\n" ++
             "if not exist \"%here%" ++ hold_file ++ "\" goto released\r\n" ++
             ":holding\r\n" ++
@@ -118,24 +143,37 @@ pub fn fakeScript(buffer: []u8, version: []const u8) ![]const u8 {
             "ping -n 2 127.0.0.1 >nul\r\n" ++
             "goto holding\r\n" ++
             ":released\r\n" ++
+            "if not exist \"%here%" ++ seconds_file ++ "\" goto timed\r\n" ++
+            "set /p seconds=<\"%here%" ++ seconds_file ++ "\"\r\n" ++
+            "set /a pings=seconds+1\r\n" ++
+            "ping -n %pings% 127.0.0.1 >nul\r\n" ++
+            ":timed\r\n" ++
             "set \"kind=\"\r\n" ++
             "set \"out=\"\r\n" ++
             "set \"job=\"\r\n" ++
             "set \"views=\"\r\n" ++
+            "set \"file=\"\r\n" ++
+            "set \"save=\"\r\n" ++
             ":loop\r\n" ++
             "if \"%~1\"==\"\" goto run\r\n" ++
             "if \"%~1\"==\"--kind\" (set \"kind=%~2\" & shift & shift & goto loop)\r\n" ++
             "if \"%~1\"==\"--out\" (set \"out=%~2\" & shift & shift & goto loop)\r\n" ++
             "if \"%~1\"==\"--job\" (set \"job=%~2\" & shift & shift & goto loop)\r\n" ++
             "if \"%~1\"==\"--views\" (set \"views=%~2\" & shift & shift & goto loop)\r\n" ++
+            "if \"%~1\"==\"--file\" (set \"file=%~2\" & shift & shift & goto loop)\r\n" ++
+            "if \"%~1\"==\"--save\" (set \"save=%~2\" & shift & shift & goto loop)\r\n" ++
             "shift\r\n" ++
             "goto loop\r\n" ++
             ":run\r\n" ++
+            "if \"%kind%\"==\"stage\" set \"kind=run\"\r\n" ++
             "if \"%kind%\"==\"run\" (\r\n" ++
             "  echo ZIGAME_RESULT_BEGIN\r\n" ++
-            "  type \"%job%\\params.json\"\r\n" ++
+            "  if exist \"%here%" ++ answer_file ++ "\" (type \"%here%" ++ answer_file ++ "\") else type \"%job%\\params.json\"\r\n" ++
             "  echo.\r\n" ++
             "  echo ZIGAME_RESULT_END\r\n" ++
+            "  if \"%save%\"==\"1\" if exist \"%here%" ++ saved_file ++ "\" copy /y \"%here%" ++ saved_file ++ "\" \"%file%\" >nul\r\n" ++
+            "  if exist \"%job%\\twin.json\" copy /y \"%here%" ++ glb_file ++ "\" \"%job%\\twin.glb\" >nul\r\n" ++
+            "  if exist \"%job%\\twin.json\" copy /y \"%here%" ++ twin_from_file ++ "\" \"%job%\\" ++ twin_from_file ++ "\" >nul\r\n" ++
             "  exit /b 0\r\n" ++
             ")\r\n" ++
             "if \"%kind%\"==\"render\" (\r\n" ++
@@ -171,20 +209,27 @@ pub fn fakeScript(buffer: []u8, version: []const u8) ![]const u8 {
         "here=\"$(dirname \"$0\")\"\n" ++
         "printf '%s\\n' \"$*\" >> \"$here/" ++ calls_file ++ "\"\n" ++
         "if [ \"$1\" = \"--version\" ]; then echo \"Blender {s}\"; printf '\\tbuild date: 2026-09-15\\n'; exit 0; fi\n" ++
-        "if [ -f \"$here/" ++ fail_file ++ "\" ]; then echo 'fake blender failed: the file named fail is beside it' >&2; exit 1; fi\n" ++
+        "if [ -f \"$here/" ++ killed_file ++ "\" ]; then cat \"$here/" ++ killed_file ++ "\" >&2; kill -9 $$; fi\n" ++
+        "code=1; if [ -f \"$here/" ++ fail_code_file ++ "\" ]; then code=$(cat \"$here/" ++ fail_code_file ++ "\"); fi\n" ++
+        "if [ -f \"$here/" ++ fail_file ++ "\" ]; then cat \"$here/" ++ fail_file ++ "\" >&2; exit \"$code\"; fi\n" ++
         "if [ -f \"$here/" ++ hold_file ++ "\" ]; then while [ -f \"$here/" ++ hold_file ++ "\" ] && [ ! -f \"$here/" ++ release_file ++ "\" ]; do sleep 0.025; done; fi\n" ++
-        "kind=; out=; job=; views=\n" ++
+        "if [ -f \"$here/" ++ seconds_file ++ "\" ]; then sleep \"$(cat \"$here/" ++ seconds_file ++ "\")\"; fi\n" ++
+        "kind=; out=; job=; views=; file=; save=\n" ++
         "while [ $# -gt 0 ]; do\n" ++
         "  case \"$1\" in\n" ++
         "    --kind) kind=\"$2\"; shift; shift;;\n" ++
         "    --out) out=\"$2\"; shift; shift;;\n" ++
         "    --job) job=\"$2\"; shift; shift;;\n" ++
         "    --views) views=\"$2\"; shift; shift;;\n" ++
+        "    --file) file=\"$2\"; shift; shift;;\n" ++
+        "    --save) save=\"$2\"; shift; shift;;\n" ++
         "    *) shift;;\n" ++
         "  esac\n" ++
         "done\n" ++
         "case \"$kind\" in\n" ++
-        "  run) echo ZIGAME_RESULT_BEGIN; cat \"$job/params.json\"; echo; echo ZIGAME_RESULT_END;;\n" ++
+        "  run|stage) echo ZIGAME_RESULT_BEGIN; if [ -f \"$here/" ++ answer_file ++ "\" ]; then cat \"$here/" ++ answer_file ++ "\"; else cat \"$job/params.json\"; fi; echo; echo ZIGAME_RESULT_END\n" ++
+        "    if [ \"$save\" = 1 ] && [ -f \"$here/" ++ saved_file ++ "\" ]; then cp -p \"$here/" ++ saved_file ++ "\" \"$file\"; fi\n" ++
+        "    if [ -f \"$job/twin.json\" ]; then cp \"$here/" ++ glb_file ++ "\" \"$job/twin.glb\"; cp \"$here/" ++ twin_from_file ++ "\" \"$job/" ++ twin_from_file ++ "\"; fi;;\n" ++
         "  render) mkdir -p \"$out\"; IFS=,; for v in $views; do cp \"$here/" ++ png_file ++ "\" \"$out/$v.png\"; done; unset IFS; echo ZIGAME_RESULT_BEGIN; echo \"{{\\\"rendered\\\": \\\"$views\\\"}}\"; echo ZIGAME_RESULT_END;;\n" ++
         "  export) cp \"$here/" ++ glb_file ++ "\" \"$out\"; echo ZIGAME_RESULT_BEGIN; echo '{{\"exported\": true, \"objects\": 2, \"actions\": 2}}'; echo ZIGAME_RESULT_END;;\n" ++
         "  check_rig) mkdir -p \"$out\"; for v in arms_up squat twist; do cp \"$here/" ++ png_file ++ "\" \"$out/$v.png\"; done; echo ZIGAME_RESULT_BEGIN; cat \"$here/$kind.json\"; echo; echo ZIGAME_RESULT_END;;\n" ++
@@ -213,6 +258,7 @@ pub fn writeFakeBlender(allocator: Allocator, dir: []const u8, options: FakeOpti
     const picture = try standInPng(allocator);
     defer allocator.free(picture);
     try directory.writeFile(io, .{ .sub_path = png_file, .data = picture });
+    try directory.writeFile(io, .{ .sub_path = twin_from_file, .data = "{\"size\": 0, \"mtime_ns\": 0}" });
     try directory.writeFile(io, .{ .sub_path = "check_mesh.json", .data = options.mesh_json });
     try directory.writeFile(io, .{ .sub_path = "check_rig.json", .data = options.rig_json });
     try directory.writeFile(io, .{ .sub_path = "check_animation.json", .data = options.animation_json });
@@ -234,9 +280,38 @@ pub fn standInPng(allocator: Allocator) ![]u8 {
 
 /// Make every job the fake in `dir` runs fail (`fail_file`).
 pub fn makeFail(allocator: Allocator, dir: []const u8) !void {
-    const path = try std.fs.path.join(allocator, &.{ dir, fail_file });
+    return makeFailWith(allocator, dir, "fake blender failed: the file named fail is beside it\n");
+}
+
+/// Make every job the fake in `dir` runs fail, saying `words` on stderr.
+pub fn makeFailWith(allocator: Allocator, dir: []const u8, words: []const u8) !void {
+    return writeBeside(allocator, dir, fail_file, words);
+}
+
+/// `makeFailWith`, the fake ending with `code` in the place of 1.
+pub fn makeFailCode(allocator: Allocator, dir: []const u8, code: u8, words: []const u8) !void {
+    var text: [8]u8 = undefined;
+    try writeBeside(allocator, dir, fail_code_file, try std.fmt.bufPrint(&text, "{d}\n", .{code}));
+    return makeFailWith(allocator, dir, words);
+}
+
+/// Make every job the fake in `dir` runs say `words` on stderr and be killed
+/// (`killed_file`; not on Windows).
+pub fn killWith(allocator: Allocator, dir: []const u8, words: []const u8) !void {
+    return writeBeside(allocator, dir, killed_file, words);
+}
+
+fn writeBeside(allocator: Allocator, dir: []const u8, name: []const u8, data: []const u8) !void {
+    const path = try std.fs.path.join(allocator, &.{ dir, name });
     defer allocator.free(path);
-    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "fail\n" });
+    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+}
+
+/// Make every `run` and `stage` of the fake in `dir` answer `json` (`answer_file`).
+pub fn answerWith(allocator: Allocator, dir: []const u8, json: []const u8) !void {
+    const path = try std.fs.path.join(allocator, &.{ dir, answer_file });
+    defer allocator.free(path);
+    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = json });
 }
 
 /// Make every job the fake in `dir` runs wait until `release` (`hold_file`).
@@ -256,11 +331,34 @@ pub fn release(allocator: Allocator, dir: []const u8) !void {
     try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "release\n" });
 }
 
+/// Make every job the fake in `dir` runs take `seconds` whole seconds.
+pub fn take(allocator: Allocator, dir: []const u8, seconds: u32) !void {
+    const path = try std.fs.path.join(allocator, &.{ dir, seconds_file });
+    defer allocator.free(path);
+    var text: [16]u8 = undefined;
+    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try std.fmt.bufPrint(&text, "{d}\n", .{seconds}) });
+}
+
+/// Make every `run` of the fake in `dir` that saves write `data` as its
+/// `.blend`, and say its `.glb` was made from that.
+pub fn saveAs(allocator: Allocator, dir: []const u8, data: []const u8) !void {
+    const path = try std.fs.path.join(allocator, &.{ dir, saved_file });
+    defer allocator.free(path);
+    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+    const stat = try Dir.cwd().statFile(io, path, .{});
+    const from = try std.fs.path.join(allocator, &.{ dir, twin_from_file });
+    defer allocator.free(from);
+    var text: [96]u8 = undefined;
+    try Dir.cwd().writeFile(io, .{ .sub_path = from, .data = try std.fmt.bufPrint(&text, "{{\"size\": {d}, \"mtime_ns\": {d}}}", .{ stat.size, stat.mtime.nanoseconds }) });
+}
+
 /// Let the fake in `dir` succeed again.
 pub fn clearFail(allocator: Allocator, dir: []const u8) !void {
-    const path = try std.fs.path.join(allocator, &.{ dir, fail_file });
-    defer allocator.free(path);
-    Dir.cwd().deleteFile(io, path) catch {};
+    for ([_][]const u8{ fail_file, fail_code_file, killed_file }) |name| {
+        const path = try std.fs.path.join(allocator, &.{ dir, name });
+        defer allocator.free(path);
+        Dir.cwd().deleteFile(io, path) catch {};
+    }
 }
 
 /// What the fake Blender in `dir` recorded, with the quotes a shell may have

@@ -33,6 +33,7 @@ const log = @import("../util/log.zig").scoped(.render);
 
 const world_renderer = @import("world_renderer.zig");
 const world_materials = @import("world_materials.zig");
+const world_lighting = @import("world_lighting.zig");
 const world_skinning = @import("world_skinning.zig");
 const world_spawner_ghosts = @import("world_spawner_ghosts.zig");
 const Primitive = world_renderer.Primitive;
@@ -312,6 +313,8 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     const outline = Stores.get(components.Outline, stores.outline, entity);
     const face = Stores.get(components.FaceShading, stores.face, entity);
     const flash = Stores.get(components.HitFlash, stores.flash, entity);
+    // A lamp's glow goes with the sun (docs/RENDERING.md → "Lamps at dusk").
+    const glow = world_lighting.nightLevel(self, world, entity);
     const head_model = if (face) |shading| self.headMatrix(world, shading, entity, model) else model;
     // Only glTF primitives can be skinned; a primitive mesh (cube, ...)
     // never reads this.
@@ -357,6 +360,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     if (Primitive.fromName(mesh_name)) |primitive| {
         const mesh = try self.meshBuffer(primitive);
         var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+        if (glow != 1) material.params.emissive *= math.splat(glow);
         self.stylizeMaterial(&material, overrides, face, head_model, flash, false);
         const bounds = self.mesh_bounds[@backingInt(primitive)];
         const visibility = try self.pushDrawWithin(mesh, model, previous_model, material, flags, renderer.cast_shadows, camera_pos, null, 0, bounds, self.withLine(bounds, model, line_width));
@@ -473,6 +477,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             const skin_vertex_buffer = if (skinned_offset != null) buffer.skin_vertex_buffer else null;
             // It could not be posed after all: it stands as the file has it.
             if (animated and skinned_offset == null) bounds = self.withLine(animation.pose_reach.boxOf(&asset.model, primitive, box, null, null, weights), placed, line_width);
+            if (glow != 1) material.params.emissive *= math.splat(glow);
             self.motion.notePose(self, entity, &asset.model, primitive.skin, skinned_offset);
             self.stylizeMaterial(&material, overrides, face, head_model, flash, skin_vertex_buffer != null);
             // A custom material's vertex colours ride the instance's
@@ -802,8 +807,29 @@ pub fn collectCrowds(self: *WorldRenderer, world: *const World) !void {
             .attack_range = if (attacking) sim.settings.attack_range else 0,
             .climb_threshold = if (clips.climb.len > 0) @max(settings.unit_height, 0.01) * crowd_draw_mod.climb_share else 0,
         }, &self.crowd_cull, self.crowd_hdr, &self.pipeline);
-        try self.draws.appendSlice(self.allocator, prepared.slice());
+        const box = unitsBox(rows, settings);
+        for (prepared.slice()) |draw| {
+            var placed = draw;
+            placed.shadow_box = box;
+            try self.draws.append(self.allocator, placed);
+        }
     }
+}
+
+/// Where all of a crowd is. A model's clips may swing out of a unit's own box:
+/// twice as tall and as wide is room for them.
+fn unitsBox(rows: anytype, settings: *const components.Crowd) ?culling.Box {
+    if (rows.count == 0) return null;
+    const count: usize = rows.count;
+    const room = 2 * @max(settings.unit_height, 0.01) + 2 * @max(settings.radius, 0.01) + 1;
+    var box: culling.Box = undefined;
+    inline for (.{ rows.x, rows.y, rows.z }, 0..) |places, axis| {
+        const least, const greatest = std.mem.minMax(f32, places[0..count]);
+        if (!std.math.isFinite(least) or !std.math.isFinite(greatest)) return null;
+        box.min[axis] = least - room;
+        box.max[axis] = greatest + room;
+    }
+    return box;
 }
 
 /// Part 1's crowd path (`crowd_gpu_driven` off): every live row walked
@@ -1028,6 +1054,7 @@ pub fn pushDrawWithin(
     command.previous_vertex_buffer = mesh.previous_vertex_buffer;
     command.previous_joint_offset = if (skin_vertex_buffer != null) self.motion.pose_before else null;
     command.shadow_only = visibility == .shadow_only;
+    command.shadow_box = if (casts and within != null) culling.transformBox(within.?, model) else null;
     if (batched) {
         try self.opaque_pending.append(self.allocator, .{
             .draw = command,

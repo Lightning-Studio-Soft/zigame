@@ -197,6 +197,10 @@ test "net simulate, host and join take the action first, then the project, and t
     try expectEqual(api.NetModel.lockstep, join.net_model.?);
 
     try expectError(error.MissingArgument, parse(&.{ "net", "join", "demo" }));
+    // An address without its port reaches nobody: refused before anything opens, and told how.
+    try expectError(error.MissingPort, parse(&.{ "net", "join", "demo", "192.168.0.20" }));
+    try expectError(error.MissingPort, parse(&.{ "net", "join", "demo", "localhost", "--headless" }));
+    try std.testing.expect(std.mem.indexOf(u8, args.describeError(error.MissingPort), "`zigame net join . 192.168.0.20:4242`") != null);
     try expectError(error.TooManyArguments, parse(&.{ "net", "host", "demo", "extra" }));
     try expectError(error.UnknownNetAction, parse(&.{ "net", "relay", "demo" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--peers", "1" }));
@@ -857,6 +861,28 @@ test "a Finder launch's process serial number is not an argument: the bare app o
     try expectEqual(@as(usize, 0), launched.positional_count);
 }
 
+test "every command the help names is one the parser knows" {
+    // A name with a hyphen is mapped by hand (`commandFromName`): one left out
+    // stands in the help and answers "unknown command".
+    var help: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer help.deinit();
+    try args.usage(&help.writer);
+    var lines = std.mem.splitScalar(u8, help.written(), '\n');
+    var named: usize = 0;
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "  zigame ")) continue;
+        var words = std.mem.tokenizeAny(u8, line["  zigame ".len..], " |");
+        const name = words.next() orelse continue;
+        if (name[0] == '[' or name[0] == '<' or name[0] == '-') continue;
+        named += 1;
+        _ = parse(&.{name}) catch |err| if (err == error.UnknownCommand) {
+            std.debug.print("the help names \"zigame {s}\", an unknown command\n", .{name});
+            return err;
+        };
+    }
+    try expect(named > 50);
+}
+
 test "publish-workflow takes a directory, checked --targets and --force" {
     const bare = try parse(&.{ "publish-workflow", "games/demo" });
     try expectEqual(args.Command.publish_workflow, bare.command);
@@ -1145,6 +1171,7 @@ test "vars reads and writes the game's variables, and docs prints the component 
     try expect(docs.dir == null);
     const written_docs = try parse(&.{ "docs", "components", "--out", "docs/PROJECT_FORMAT.md" });
     try expectEqualStrings("docs/PROJECT_FORMAT.md", written_docs.out.?);
+    try expectEqual(args.DocsWhat.features, (try parse(&.{ "docs", "features" })).docs_what.?);
     try expectError(error.UnknownDocsWhat, parse(&.{ "docs", "everything" }));
     try expectError(error.MissingArgument, parse(&.{"docs"}));
 }
@@ -1267,6 +1294,24 @@ test "environment has CLI read, field patch and preset commands" {
     try expectError(error.MissingArgument, parse(&.{ "environment", "demo", "preset" }));
     try expectError(error.TooManyArguments, parse(&.{ "environment", "demo", "ls", "extra" }));
     try expectError(error.UnknownEnvironmentAction, parse(&.{ "environment", "demo", "rm" }));
+}
+
+test "weather has CLI read and change commands, and --in the seconds a change takes" {
+    try expectEqual(args.WeatherAction.ls, (try parse(&.{ "weather", "demo", "ls" })).weather_action.?);
+    const rain = try parse(&.{ "weather", "demo", "set", "rain", "--in", "12.5" });
+    try expectEqual(args.Command.weather, rain.command);
+    try expectEqual(args.WeatherAction.set, rain.weather_action.?);
+    try expectEqualStrings("rain", rain.rest()[0]);
+    try expectEqual(@as(?f64, 12.5), rain.in_seconds);
+    // At once is a time like any other.
+    try expectEqual(@as(?f64, 0), (try parse(&.{ "weather", "demo", "set", "snow", "--in", "0" })).in_seconds);
+    for ([_][]const u8{ "-1", "3601", "nan", "soon" }) |bad| {
+        try expectError(error.InvalidOptionValue, parse(&.{ "weather", "demo", "set", "snow", "--in", bad }));
+    }
+    try expectError(error.MissingArgument, parse(&.{ "weather", "demo", "set" }));
+    try expectError(error.TooManyArguments, parse(&.{ "weather", "demo", "ls", "extra" }));
+    try expectError(error.SecondsWithoutWeather, parse(&.{ "weather", "demo", "ls", "--in", "5" }));
+    try expectError(error.UnknownWeatherAction, parse(&.{ "weather", "demo", "rain" }));
 }
 
 test "scenes manages the scene files: every action checks its arity, and delete keeps its --force" {
@@ -1627,4 +1672,35 @@ test "update channel prints the channel, or takes stable or pre-release" {
     defer out.deinit();
     try args.usage(&out.writer);
     try expect(std.mem.indexOf(u8, out.written(), "zigame update channel [stable|pre-release]") != null);
+}
+
+test "a line nobody can read is answered with what is wrong, how its command is written, and no more" {
+    const Typed = struct { words: []const []const u8, says: []const []const u8, never: []const u8 };
+    for ([_]Typed{
+        .{ .words = &.{ "net", "join", "demo", "192.168.0.20" }, .says = &.{ "zigame: net join needs the host's port", "\n  zigame net join <dir> <host:port" }, .never = "  zigame net host" },
+        .{ .words = &.{ "prefab", "demo", "apply" }, .says = &.{ "zigame: missing argument\n", "\n  zigame prefab <dir> apply <id>\n" }, .never = "zigame prefab <dir> ls" },
+        // Not one of its words: all of them.
+        .{ .words = &.{ "net", "relay", "demo" }, .says = &.{ "zigame: net action must be", "\n  zigame net host <dir>", "\n  zigame net join <dir>" }, .never = "zigame scene" },
+        .{ .words = &.{ "--agnet", "claude" }, .says = &.{ "zigame: unknown option\n", "\n  zigame [editor] [dir]" }, .never = "zigame new" },
+        .{ .words = &.{"publsih"}, .says = &.{"zigame: unknown command\n"}, .never = "\n  zigame " },
+    }) |typed| {
+        var said: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer said.deinit();
+        if (parse(typed.words)) |_| return error.TestUnexpectedResult else |err| try args.writeMistake(&said.writer, typed.words, err);
+        errdefer std.debug.print("{s}\n", .{said.written()});
+        try expect(std.mem.startsWith(u8, said.written(), typed.says[0]));
+        for (typed.says) |part| try expect(std.mem.indexOf(u8, said.written(), part) != null);
+        try expect(std.mem.indexOf(u8, said.written(), typed.never) == null);
+        try expect(std.mem.endsWith(u8, said.written(), "`zigame --help` lists every command.\n"));
+    }
+    // Whichever command it is, what is wrong stays in a window of 24 lines.
+    for (args.usage_lines) |line| {
+        var words = std.mem.tokenizeAny(u8, line.syntax["zigame ".len..], " []");
+        var said: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer said.deinit();
+        try args.writeMistake(&said.writer, &.{words.next().?}, error.UnknownOption);
+        errdefer std.debug.print("{s}\n", .{said.written()});
+        try expect(std.mem.indexOf(u8, said.written(), "\n  zigame ") != null);
+        try expect(std.mem.count(u8, said.written(), "\n") < 24);
+    }
 }

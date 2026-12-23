@@ -52,6 +52,9 @@ pub const Kind = enum {
     decals,
     /// The pictures a `ReflectionProbe` takes for itself.
     probes,
+    /// The `air` of an `Environment` and its full sky: which lights and clouds
+    /// of fog there are, and the tables of a new sky.
+    air,
 
     /// The system it runs with.
     pub fn system(self: Kind) bench.System {
@@ -61,7 +64,7 @@ pub const Kind = enum {
             .texts, .saving => .animation,
             .cloth => .particles,
             .spinners => .audio,
-            .drawn_particles, .waves, .drawn_ground, .drawn_cloth, .poses, .sprites, .drawn_crowds, .decals, .probes => .render,
+            .drawn_particles, .waves, .drawn_ground, .drawn_cloth, .poses, .sprites, .drawn_crowds, .decals, .probes, .air => .render,
         };
     }
 };

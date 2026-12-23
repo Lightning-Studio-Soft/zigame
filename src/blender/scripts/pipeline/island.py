@@ -11,20 +11,20 @@
 #
 # params:
 #   name: string = "Island" -- the object's name in the file
-#   radius: number = 2.0 -- the grass top's half-width (m)
-#   depth: number = 0.85 -- the top's depth, as a share of the radius
-#   height: number = 3.2 -- grass top to the lowest tip (m)
+#   radius: number(>0) = 2.0 -- the grass top's half-width (m)
+#   depth: number(>0) = 0.85 -- the top's depth, as a share of the radius
+#   height: number(>0) = 3.2 -- grass top to the lowest tip (m)
 #   seed: integer = 3 -- another seed, another island
-#   facets: integer = 14 -- facets of the cliff band
-#   lobes: integer = 3 -- spikes hanging off the main one
-#   lip: number = 0.18 -- how far the grass drips over the lip (m)
+#   facets: integer(0..1000) = 14 -- facets of the cliff band
+#   lobes: integer(0..100) = 3 -- spikes hanging off the main one
+#   lip: number(0..) = 0.18 -- how far the grass drips over the lip (m)
 #   hummocks: number = 0.03 -- the top's roll, as a share of the radius
 #   noise: number = 0.004 -- surface noise, as a share of the radius
-#   bevel: number -- the edge rounding (m); default 3.5 % of the radius
-#   palette: object{grass, dirt, rock, rock_dark} = {"grass": "#86c95b", "dirt": "#9a7457", "rock": "#b39b84", "rock_dark": "#7b6a72"} -- colours
+#   bevel: number(0..) -- the edge rounding (m); default 3.5 % of the radius
+#   palette: object{grass, dirt, rock, rock_dark} of colour = {"grass": "#86c95b", "dirt": "#9a7457", "rock": "#b39b84", "rock_dark": "#7b6a72"} -- colours
 #       (#rrggbb) laid over these, region by region
-#   triangle_budget: integer = 4000 -- the most triangles to keep
-#   voxel: number -- the remesh voxel size (m); default 1/48 of the radius
+#   triangle_budget: integer(0..) = 4000 -- the most triangles to keep; 0 keeps every one
+#   voxel: number(>0) -- the remesh voxel size (m); default 1/48 of the radius
 #
 import math
 
@@ -155,7 +155,7 @@ parts = [lib.Noisy(part, noise, radius * 0.5, 3, seed) for part in parts]
 # The grass rolls in gentle hummocks, never a table top.
 parts.append(lib.Noisy(turf, float(p.get("hummocks", 0.03)) * radius, radius * 0.45, 2, seed + 7))
 # The colour borders' cuts add about a tenth.
-body, field = lib.fuse(name, parts, voxel, budget=int(budget * 0.82), symmetric=False, blend=voxel * 2.0,
+body, field = lib.fuse(name, parts, voxel, budget=lib.share_of(budget, 0.82), symmetric=False, blend=voxel * 2.0,
                        reach=noise * 2.5 + voxel * 3.0)
 regions = lib.Regions(parts, surface=field)
 rules = [

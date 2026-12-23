@@ -29,6 +29,8 @@ const Allocator = std.mem.Allocator;
 pub const sheet_tag = "style-sheet";
 /// The line that says what the last click changed.
 pub const result_tag = "style.result";
+/// The first swatch, which is always in sight (the tour points at it).
+pub const first_tag = thumbTag(choices[0]);
 /// A swatch's size in pixels: a 16:9 frame of the swatch scene, the plate's
 /// physical size at 200 % so no scale blows it up (`thumbnail.zig`).
 pub const thumb_width: u32 = 352;
@@ -54,6 +56,11 @@ pub const choices = blk: {
 /// The button tag of a choice: `style.toon`, `style.none`.
 pub fn buttonTag(comptime choice: art_styles.Choice) []const u8 {
     return "style." ++ comptime choice.name();
+}
+
+/// The tag of a choice's picture.
+fn thumbTag(comptime choice: art_styles.Choice) []const u8 {
+    return "style.thumb." ++ comptime choice.name();
 }
 
 pub const Outcome = enum { none, close, changed };
@@ -228,7 +235,7 @@ pub const StyleSheet = struct {
                 .background = true,
                 .color_fill = .{ .color = theme.surface_2 },
                 .corners = dvui.CornerRect.round(theme.radius_sm),
-                .tag = "style.thumb." ++ comptime choice.name(),
+                .tag = comptime thumbTag(choice),
             });
             defer plate.deinit();
             if (self.thumbs[index]) |picture| {

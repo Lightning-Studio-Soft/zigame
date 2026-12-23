@@ -139,11 +139,27 @@ pub const Resolution = struct {
     }
 };
 
+/// `rendering.air_quality` in `project.json`.
+pub const AirQuality = @import("../environment/air.zig").Quality;
+/// `rendering.cloud_quality` in `project.json`.
+pub const CloudQuality = @import("../environment/cloud_cover.zig").Quality;
+/// `rendering.weather_quality` in `project.json`.
+pub const WeatherQuality = @import("../environment/downfall.zig").Quality;
+
 pub const Settings = struct {
     /// Null keeps the renderer's existing path when the camera has no override.
     post_process: ?PostProcess = null,
     /// Null draws the scene at the size of the screen.
     resolution: ?Resolution = null,
+    /// How fine the grid behind `Environment.air` is (`environment/air.zig`):
+    /// `auto` asks the graphics card. Null, left out of the file, is `auto`.
+    air_quality: ?AirQuality = null,
+    /// How large the picture of the clouds is and how closely it looks
+    /// (`environment/cloud_cover.zig`), the same way.
+    cloud_quality: ?CloudQuality = null,
+    /// How many drops and flakes fall around the camera, and how fine the map
+    /// is that knows the roofs (`environment/downfall.zig`), the same way.
+    weather_quality: ?WeatherQuality = null,
 
     pub fn validate(self: Settings) Error!void {
         if (self.post_process) |post| try post.validate();
@@ -183,6 +199,8 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json: []const u8) (Error || e
     if (value != .object) return error.InvalidRenderingSettings;
     var entries = value.object.iterator();
     while (entries.next()) |entry| {
+        // Its value is checked with the merged manifest, like every other.
+        if (std.mem.eql(u8, entry.key_ptr.*, "air_quality") or std.mem.eql(u8, entry.key_ptr.*, "cloud_quality") or std.mem.eql(u8, entry.key_ptr.*, "weather_quality")) continue;
         const known = if (std.mem.eql(u8, entry.key_ptr.*, "post_process"))
             onlyFieldsOf(PostProcess, entry.value_ptr.*)
         else if (std.mem.eql(u8, entry.key_ptr.*, "resolution"))

@@ -78,6 +78,21 @@ test "the how_to tool answers from the engine and from the project's own files" 
     try says(empty, "Ask how to do something in plain words");
 }
 
+test "the how_to tool answers what a person asks about zigame itself, and repeats what they said to an offer" {
+    var fixture: Fixture = undefined;
+    try fixture.start();
+    defer fixture.deinit();
+    const sell, const sell_failed = try fixture.ask("{\"about\":\"can i sell my game\"}");
+    try expect(!sell_failed);
+    try expect(std.mem.startsWith(u8, sell, "1. Selling your game"));
+
+    try fixture.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "DESIGN.md", .data = "# Proj\n\n## Decisions\n\n- Tripo: no\n" });
+    const photo, _ = try fixture.ask("{\"about\":\"can it make a 3d model from a photo\"}");
+    try expect(photo.len <= answer_budget.ceiling);
+    try says(photo, "Where: Settings → Art tools");
+    try says(photo, "don't offer it");
+}
+
 test "the how_to tool is read-only, takes no prompt, and asks the client to keep it loaded" {
     const listed_free = for (agent_api.engine_tool_names) |name| {
         if (std.mem.endsWith(u8, name, "how_to")) break true;

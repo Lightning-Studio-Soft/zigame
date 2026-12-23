@@ -799,7 +799,7 @@ fn runGate(scale: f32) !void {
     gate.scene.tour.start();
     try gate.settle(ui_dump.Run.settle_frames);
     try expect(gate.scene.tour.isOpen());
-    for (0..tour.Step.count) |_| try gate.pressKey(.enter);
+    for (0..gate.scene.tour.count()) |_| try gate.pressKey(.enter);
     try expect(!gate.scene.tour.isOpen());
     try expect(gate.scene.tour_done);
 
@@ -861,12 +861,15 @@ fn runGate(scale: f32) !void {
 
     // ── Turn 2: "make it blue", while it plays ─────────────────────────────
     const turns_before_blue = chat.turn;
+    // What came with an update, still up: the next message takes it away.
+    chat.news_card = .up;
     try gate.send("make it blue");
     try gate.startTurn(&turn_blue);
     try gate.waitFor("the colour change", modelHeld);
     // The reply is still being written, the game still runs, and the ball in
     // the picture is blue.
     try expect(chat.busy);
+    try expectEqual(.none, chat.news_card);
     try expectEqual(api.PlayState.playing, gate.session.play_state);
     try gate.settle(2);
     const blue_playing = try gate.probe();

@@ -208,6 +208,9 @@ pub const ParticleEmitter = struct {
     /// Where the particles are simulated: `cpu` (in the world, the default)
     /// or `gpu` (a compute pass, outside the world — billboards only).
     simulation: ParticleSimulation = .cpu,
+    /// The share of the scene's `Weather` wind that carries particles with
+    /// `drag`; 0 where a roof is.
+    weather_wind: f32 = 1,
     /// Runtime-only: monotonic sequences consumed by `GpuParticles.update` so
     /// `zigame.particles.burst` / `burst_at` / `clear` work on GPU emitters too.
     gpu_burst_seq: u32 = 0,
@@ -282,6 +285,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "spin_axis", .display_name = "Spin Axis", .field_type = .vec3, .speed = 0.01, .tooltip = "The axis a mesh particle spins about (world space). Zero: each particle tumbles about its own." },
     .{ .name = "trail_seconds", .display_name = "Trail Seconds", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.01, .tooltip = "Render trail: how far back along its path each particle's streak reaches, in seconds." },
     .{ .name = "simulation", .display_name = "Simulation", .field_type = .enum_field, .tooltip = "cpu: in the world, deterministic (the default). gpu: a compute pass outside the world, billboards only, never in a replay." },
+    .{ .name = "weather_wind", .display_name = "Weather Wind", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .omit_default = true, .since = "1.1.0", .tooltip = "How much of the scene's Weather wind carries particles that have Drag. 0 is indoors." },
 };
 
 pub const meta = component_meta.describe(ParticleEmitter, .{

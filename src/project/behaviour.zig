@@ -101,6 +101,13 @@ pub const table = [_]Change{
         .before = "zigame.time.set_scale changes how fast the game runs in the editor and the browser, and does nothing in the game's own window",
     },
     .{
+        .name = "day_events",
+        .title = "Dawn and dusk are told to the game",
+        .since = "1.1.0",
+        .now = "under an atmosphere sky the events dawn and dusk are sent when the sun rises and sets, for zigame.on and for reactions on the entity with the Environment",
+        .before = "nothing is said when the sun rises or sets, so only a script's own dawn and dusk are heard",
+    },
+    .{
         .name = "scenes_follow_origin",
         .title = "Scenes loaded later stand right in a big world",
         .since = "1.1.0",
@@ -121,6 +128,13 @@ pub const table = [_]Change{
         .now = "the same movement of the mouse turns the view as far on every screen",
         .before = "the faster the screen, the less a movement of the mouse turns the view: 2.4 times less at 144 Hz than at 60, and twice as far at 30 pictures a second",
     },
+    .{
+        .name = "sky_follows_origin",
+        .title = "The sky keeps its height in a big world",
+        .since = "1.1.0",
+        .now = "under an atmosphere sky the air is as high over flat land after a FloatingOrigin has moved up or down as before",
+        .before = "under an atmosphere sky the air starts at y = 0 wherever a FloatingOrigin has moved, so the sky and its light change at once when the origin goes up or down",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -132,9 +146,11 @@ pub const Set = struct {
     clients_act_at_once: bool = true,
     hear_script_variables: bool = true,
     slow_motion_in_window: bool = true,
+    day_events: bool = true,
     scenes_follow_origin: bool = true,
     saves_follow_origin: bool = true,
     even_mouse_look: bool = true,
+    sky_follows_origin: bool = true,
 };
 
 comptime {

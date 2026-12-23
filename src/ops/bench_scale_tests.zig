@@ -161,8 +161,9 @@ test "bench with a render size renders every measured frame and bills it to the 
     const result = try fixture.bench(.{ .scene = scale_scene.scene_path, .frames = 30, .render_width = 1920, .render_height = 1080 });
     defer Session.freeBenchResult(allocator, result);
 
-    // One render per measured frame, at the size asked for.
-    try expectEqual(@as(u32, 30), stub.frames);
+    // One render per measured frame, at the size asked for, after one that
+    // makes the scene's shaders and is in no number.
+    try expectEqual(@as(u32, 31), stub.frames);
     try expectEqual(@as(u32, 1920), stub.last_width);
     try expectEqual(@as(u32, 1080), stub.last_height);
     // Every render is billed to a frame: 2 ms each, exactly, on this clock.

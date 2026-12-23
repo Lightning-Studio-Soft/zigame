@@ -1670,7 +1670,8 @@ export async function startGame(options = {}) {
   };
 
   if (typeof navigator === "undefined" || !navigator.gpu) {
-    return fail("This browser cannot run the game: it has no WebGPU. Use a current Chrome or Edge (or Firefox with WebGPU turned on), then reload this page.");
+    // Outside: https://github.com/gpuweb/gpuweb/wiki/Implementation-Status, checked 2026-12-22
+    return fail("This browser cannot run the game: it has no WebGPU. Use a current Chrome, Edge or Firefox, or Safari 26 or later, then reload this page. On Linux it also depends on the graphics card.");
   }
   showMessage(message, "Loading…");
 

@@ -486,6 +486,12 @@ fn handleId(lua: *Lua, absolute: i32) u32 {
     return std.math.cast(u32, raw) orelse 0;
 }
 
+/// Where `math.random` keeps its state in `runtime`, to read it and put it
+/// back; null when it is not the one this engine ships.
+pub fn randomState(runtime: *ScriptRuntime) ?*[4]u64 {
+    return randomStatePointer(runtime.lua);
+}
+
 /// A pointer to Lua 5.4's `RanState` (four u64) behind `math.random`, or null
 /// when the library is not there or is not the one this engine ships. Leaves
 /// the stack as it found it.

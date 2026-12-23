@@ -44,6 +44,7 @@ const math = @import("../math/vec.zig");
 const session_mod = @import("session.zig");
 const channel_mod = @import("channel.zig");
 const input_frame_mod = @import("input_frame.zig");
+const relevance = @import("relevance.zig");
 const replication = @import("replication.zig");
 const quantize = @import("quantize.zig");
 const sync = @import("state_sync.zig");
@@ -1168,6 +1169,7 @@ pub const Client = struct {
         for (self.owned.items) |host_id| {
             if (part_count == max_owned) break;
             const remote = self.remotes.getPtr(host_id) orelse continue;
+            if (relevance.isForParts(world, remote.local)) continue;
             const at: [4]f32 = world_matrices.positionOf(world, remote.local);
             parts[part_count] = .{ at[0], at[1], at[2] };
             part_count += 1;

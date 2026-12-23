@@ -287,6 +287,8 @@ test "frame views: shadows is a mesh's triangles, times its copies, times the pi
     var world: World = .init(allocator);
     defer world.deinit();
     const wall = try addWall(&world, 0, .{});
+    // With every map drawn anew in every frame.
+    rig.renderer.keep_shadow_maps = false;
     // A cube has 12 triangles, and a lamp draws six pictures.
     const lamp = try addLight(&world, math.vec3(0, 0, 4), .{ .kind = .point, .range = 30, .cast_shadows = true });
     const lit = try rig.take(&world, camera, .shadows);
@@ -310,6 +312,40 @@ test "frame views: shadows is a mesh's triangles, times its copies, times the pi
     const dark = try rig.take(&world, camera, .shadows);
     defer dark.deinit();
     try expectEqual(@as(f64, 0), dark.seen.mean());
+}
+
+test "frame views: of shadows that are kept, only what is drawn again counts" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    var world: World = .init(allocator);
+    defer world.deinit();
+    _ = try addWall(&world, 0, .{});
+    _ = try addLight(&world, math.vec3(0, 0, 4), .{ .kind = .point, .range = 30, .cast_shadows = true });
+    const crate = try addMesh(&world, "sphere", Transform.ident.translate(math.vec3(0, 1, 2)));
+    const still = try rig.take(&world, camera, .shadows);
+    defer still.deinit();
+    try expectEqual(@as(f64, 0), still.seen.sum);
+    try expect(still.seen.shadows_kept);
+
+    // One moves: its own triangles count, and a part of what is drawn again
+    // under it, which is less than all of the lamp's maps.
+    rig.renderer.views.shown = .shadows;
+    defer rig.renderer.views.shown = .none;
+    for (0..3) |step| {
+        world.getComponentMut(crate, Transform).?.position[0] = @as(f32, @floatFromInt(step)) * 0.1;
+        try rig.renderer.render(&world, camera.camera(), &rig.target, clock);
+    }
+    const numbers = try headless.readbackTexture(allocator, rig.device.instance, rig.device.device, rig.device.queue, rig.renderer.views.numbers().?, size, size, frame_views.numbers_pixel_bytes);
+    defer allocator.free(numbers);
+    var most: f16 = 0;
+    var least: f16 = std.math.inf(f16);
+    for (std.mem.bytesAsSlice([4]f16, numbers)) |pixel| if (pixel[3] > 0) {
+        most = @max(most, pixel[0]);
+        least = @min(least, pixel[0]);
+    };
+    // The wall's cube has 12 triangles, and every map whole would be 0.072.
+    try expect(least > 0 and least < 0.05);
+    try expect(most > least);
 }
 
 fn plainPicture(side: u32) ![]u8 {
@@ -436,6 +472,20 @@ fn differing(one: []const u8, other: []const u8) usize {
     return count;
 }
 
+/// How many layers lie over all the pixels of the view `overdraw`.
+fn layersIn(numbers: []const u8) usize {
+    var layers: f32 = 0;
+    for (std.mem.bytesAsSlice([4]f16, numbers)) |number| layers += number[0];
+    return @round(layers);
+}
+
+/// How many pixels are drawn in one of two views and not in the other.
+fn drawnInOne(one: []const u8, other: []const u8) usize {
+    var count: usize = 0;
+    for (std.mem.bytesAsSlice([4]f16, one), std.mem.bytesAsSlice([4]f16, other)) |left, right| count += @intFromBool((left[3] > 0) != (right[3] > 0));
+    return count;
+}
+
 test "frame views: a view of a window stands still while its picture is rebuilt from frames that do not" {
     var world: World = .init(allocator);
     defer world.deinit();
@@ -502,7 +552,7 @@ const Kind = enum {
     }
 };
 
-fn addKind(world: *World, crowds: *crowd.Crowds, kind: Kind) !void {
+fn addKind(world: *World, crowds: *crowd.Crowds, kind: Kind, people: u32) !void {
     const middle: Transform = .ident;
     switch (kind) {
         .mesh => _ = try addMesh(world, "sphere", middle),
@@ -546,7 +596,7 @@ fn addKind(world: *World, crowds: *crowd.Crowds, kind: Kind) !void {
         .crowd, .crowd_followers, .crowd_animated, .crowd_mid, .crowd_cards => {
             const swarm = try world.createEntity();
             try world.setComponent(swarm, Transform, .{ .position = math.vec3(0, -1, 0) });
-            var settings: components.Crowd = .{ .capacity = 64, .spawn_at_start = 12, .spawn_radius = 2, .region_size = 20, .radius = 0.4, .unit_height = 2 };
+            var settings: components.Crowd = .{ .capacity = 64, .spawn_at_start = people, .spawn_radius = if (people == 1) 0 else 2, .region_size = 20, .radius = 0.4, .unit_height = 2 };
             switch (kind) {
                 .crowd_followers => settings.followers = 2,
                 .crowd_cards => settings.impostor_distance = 1,
@@ -595,7 +645,7 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
         defer crowds.deinit();
         crowds.threads = 1;
         _ = try addSun(&world);
-        try addKind(&world, &crowds, kind);
+        try addKind(&world, &crowds, kind, 12);
         const picture = try rig.picture(&world, near_camera);
         defer allocator.free(picture);
 
@@ -620,9 +670,18 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
             defer rig.settings = .{};
             const smaller = try rig.take(&world, near_camera, view);
             defer smaller.deinit();
-            const apart = differing(taken.numbers, smaller.numbers);
+            // The card puts a crowd's people in order, not the same twice, and
+            // how often one is drawn over another goes by that (`crowd_cull.wgsl`).
+            const in_any_order = view == .overdraw and kind.isCrowd();
+            const apart = if (in_any_order) drawnInOne(taken.numbers, smaller.numbers) else differing(taken.numbers, smaller.numbers);
             errdefer std.debug.print("{d} pixels have another number where the scene is drawn at half the size\n", .{apart});
             try expectEqual(@as(usize, 0), apart);
+            // By that order a third of the pixels have another number, at one
+            // size too, but all the layers together are no more than a sixth
+            // apart. "one person of a crowd" has no order to go by.
+            const layers = [2]usize{ layersIn(taken.numbers), layersIn(smaller.numbers) };
+            errdefer std.debug.print("{d} layers, and {d} at half the size\n", .{ layers[0], layers[1] });
+            if (in_any_order) try expect(2 * @max(layers[0], layers[1]) <= 3 * @min(layers[0], layers[1]));
             if (!there) {
                 try expectEqual(@as(usize, 0), drawn);
                 continue;
@@ -636,4 +695,73 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
             try expect(extra <= drawn / 50);
         }
     }
+}
+
+test "frame views: one person of a crowd has as many layers in a scene drawn at half the size" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    try rig.write("swarmling.glb", @embedFile("../templates/swarmfall/assets/creatures/swarmling.glb"));
+    try rig.write("swarmling_lod.glb", @embedFile("../templates/swarmfall/assets/creatures/swarmling_lod.glb"));
+    for ([_]Kind{ .crowd, .crowd_animated, .crowd_mid, .crowd_cards }) |kind| {
+        errdefer std.debug.print("a {s}\n", .{@tagName(kind)});
+        var world: World = .init(allocator);
+        defer world.deinit();
+        var crowds: crowd.Crowds = .init(allocator, std.testing.io);
+        defer crowds.deinit();
+        crowds.threads = 1;
+        _ = try addSun(&world);
+        try addKind(&world, &crowds, kind, 1);
+        const picture = try rig.picture(&world, near_camera);
+        defer allocator.free(picture);
+        const whole = try rig.take(&world, near_camera, .overdraw);
+        defer whole.deinit();
+        rig.settings = .{ .resolution = .{ .scale = 0.5 } };
+        defer rig.settings = .{};
+        const half = try rig.take(&world, near_camera, .overdraw);
+        defer half.deinit();
+        var drawn: usize = 0;
+        for (std.mem.bytesAsSlice([4]f16, whole.numbers)) |number| drawn += @intFromBool(number[3] > 0);
+        const layers = layersIn(whole.numbers);
+        errdefer std.debug.print("{d} pixels, {d} layers, and {d} at half the size\n", .{ drawn, layers, layersIn(half.numbers) });
+        try expect(drawn > 20);
+        try expectEqual(@as(usize, 0), differing(whole.numbers, half.numbers));
+        // A box and a card are one layer everywhere.
+        if (kind == .crowd or kind == .crowd_cards) try expectEqual(drawn, layers);
+    }
+}
+
+test "frame views: thick air and the full sky lie over the game, not over a view of it" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    var world: World = .init(allocator);
+    defer world.deinit();
+    _ = try addSun(&world);
+    _ = try addWall(&world, -5, .{});
+    _ = try addMesh(&world, "sphere", .ident);
+    _ = try addLight(&world, math.vec3(2, 2, 3), .{ .kind = .point, .intensity = 9, .range = 9 });
+    const weather = try world.createEntity();
+    try world.setComponent(weather, components.Environment, .{ .sky = .atmosphere });
+    const clear = try rig.picture(&world, camera);
+    defer allocator.free(clear);
+    for (View.all) |view| {
+        errdefer std.debug.print("the view {t}\n", .{view});
+        const environment = world.getComponentMut(weather, components.Environment).?;
+        environment.air = false;
+        environment.atmosphere_model = .simple;
+        const without = try rig.take(&world, camera, view);
+        defer without.deinit();
+        const again = world.getComponentMut(weather, components.Environment).?;
+        again.air = true;
+        again.air_density = 0.5;
+        again.atmosphere_model = .full;
+        const with = try rig.take(&world, camera, view);
+        defer with.deinit();
+        try std.testing.expectEqualSlices(u8, without.numbers, with.numbers);
+        try std.testing.expectEqualSlices(u8, without.pixels, with.pixels);
+        try expectEqual(without.seen, with.seen);
+    }
+    // And the game's own picture has it.
+    const foggy = try rig.picture(&world, camera);
+    defer allocator.free(foggy);
+    try expect(!std.mem.eql(u8, clear, foggy));
 }

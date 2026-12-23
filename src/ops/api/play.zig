@@ -781,6 +781,10 @@ pub const RunLuaRequest = struct {
     /// While the game plays: change the running game only, so Stop throws the
     /// change away (a test's set-up). Ignored when stopped.
     running_only: bool = false,
+    /// The agent's chunk that fails keeps what it had changed, instead of
+    /// being taken back (`ops/lua_take_back.zig`). A person's own door always
+    /// keeps it.
+    keep_changes: bool = false,
     /// A checkpoint of its own when the chunk changed the STOPPED world
     /// (`edit:` for the command line). Null for the agent — the turn's
     /// checkpoint carries the change — and for a `/lua` row, which makes its own.
@@ -821,8 +825,16 @@ pub const RunLuaResult = struct {
     value_json: []const u8 = "null",
     /// Why it has no answer ("" when it has one): the Lua error with its line
     /// (`run_lua:3: …`), the budget, the memory cap. What the chunk changed
-    /// before it failed stays changed, and is in `changes`.
+    /// before it failed was taken back (`taken_back`), or it is in `changes`.
     err: []const u8 = "",
+    /// How many changes to the scene a chunk that failed had made when all it
+    /// did was taken back; null when nothing was: it finished, or it keeps
+    /// what it did (`keep_changes`, a person's door).
+    taken_back: ?u32 = null,
+    /// The calls of that chunk whose effect is out of the game's hands and
+    /// stays: a save on the disk, a sound. And in words what could not be put
+    /// back: "the bodies' speeds".
+    not_taken_back: []const []const u8 = &.{},
     /// Everything it changed, by entity (the World read before and after).
     changes: []const LuaChange = &.{},
     /// While playing: where the changes went.

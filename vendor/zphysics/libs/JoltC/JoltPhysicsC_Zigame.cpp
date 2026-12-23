@@ -606,6 +606,29 @@ JPC_API bool JPC_ZG_Character_RestoreState(JPC_CharacterVirtual *in_character, c
     return !recorder.IsFailed();
 }
 
+/// **Take a body back as if it had never been made.** It is destroyed, and its
+/// slot forgets it. A new body gets the slot given back last, and each slot
+/// numbers its bodies from 0 to 255 and round again; the solver sorts by those
+/// IDs. So a body made and merely destroyed leaves the next one another ID than
+/// it would have had, and the simulation parts from one where nothing happened.
+/// Jolt has no way to set a slot's count back, so it is turned the rest of the
+/// way round. The LAST body made goes first, then the one before it, and the
+/// slots lie in the order they were taken in.
+JPC_API void JPC_ZG_Body_Unmake(JPC_PhysicsSystem *in_system, uint32_t in_body_id)
+{
+    JPH::BodyInterface &bodies = reinterpret_cast<JPH::PhysicsSystem *>(in_system)->GetBodyInterfaceNoLock();
+    const JPH::BodyID id(in_body_id);
+    if (bodies.IsAdded(id)) bodies.RemoveBody(id);
+    JPH::Body *body = bodies.UnassignBodyID(id);
+    for (int turn = 0; turn < JPH::BodyID::cMaxSequenceNumber; ++turn)
+    {
+        if (!bodies.AssignBodyID(body)) break;
+        const JPH::BodyID next = body->GetID();
+        bodies.UnassignBodyID(next);
+    }
+    bodies.DestroyBodyWithoutID(body);
+}
+
 } // extern "C"
 
 // ─── Buoyancy ───────────────────────────────────────────────────────────────────

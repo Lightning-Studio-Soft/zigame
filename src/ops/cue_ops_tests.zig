@@ -29,7 +29,7 @@ pub const sparks =
     \\      "Transform": { "scale": [0.5, 0.5, 0.5] },
     \\      "MeshRenderer": { "mesh": "sphere", "material": "gold" },
     \\      "ParticleEmitter": { "rate": 0, "burst": 12, "lifetime": 0.4, "spread_deg": 40, "seed": 7 },
-    \\      "RigidBody": {}, "Collider": {}, "Camera": {},
+    \\      "RigidBody": {}, "Collider": {}, "Camera": {}, "Weather": {"kind": "storm"}, "Clouds": {},
     \\      "Script": { "path": "scripts/count.lua" },
     \\      "Health": { "current": 1 },
     \\      "Replicated": {} } },
@@ -130,7 +130,7 @@ test "a cue's effect is what is seen of its prefab, where it is told, and ends b
     try expectEqual(before + 2, world.entityCount());
     const root = game.newest();
     // What would change the game is gone, what is seen stays.
-    for ([_][]const u8{ "RigidBody", "Collider", "Camera", "Script", "Health", "Replicated" }) |name| {
+    for ([_][]const u8{ "RigidBody", "Collider", "Camera", "Weather", "Clouds", "Script", "Health", "Replicated" }) |name| {
         try expect(!game.has(root, name));
     }
     try expect(game.has(root, "MeshRenderer") and game.has(root, "ParticleEmitter"));

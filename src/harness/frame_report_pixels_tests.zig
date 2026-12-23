@@ -58,6 +58,23 @@ test "fewer pixels: a game the card is slow with is told of them, under the sett
     try testing.expectEqual(report.Kind.resolution, both.findings[2].kind);
 }
 
+test "fewer pixels: the air and the full sky go by the window, also where the card counts nothing" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const passes = [_]report.Pass{
+        .{ .name = "main", .ms = 5 },
+        .{ .name = "air_light", .ms = 13 },
+        .{ .name = "air_sum", .ms = 5 },
+        .{ .name = "sky_tables", .ms = 1 },
+        .{ .name = "hud", .ms = 1 },
+    };
+    var facts = slow();
+    facts.passes = &passes;
+    facts.drawn = &.{};
+    const asked: Asked = try .of(arena_state.allocator(), &facts);
+    try testing.expectEqual(null, asked.place);
+}
+
 test "fewer pixels: a scene with more of them than the picture is told to come down" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

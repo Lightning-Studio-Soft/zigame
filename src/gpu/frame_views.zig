@@ -27,6 +27,7 @@ const particle_pipeline = @import("particle_pipeline.zig");
 const passes = @import("passes.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const shadow_system = @import("shadow_system.zig");
+const meshKey = @import("world_shadows.zig").meshKey;
 const sprite_pipeline = @import("sprite_pipeline.zig");
 const submit = @import("submit.zig");
 const world_renderer = @import("world_renderer.zig");
@@ -535,14 +536,11 @@ fn trianglesOf(indexed: bool, index_count: u32, vertex_count: u32) u64 {
     return (if (indexed) index_count else vertex_count) / 3;
 }
 
-/// Whose shadow a draw's is: its mesh's, or its crowd's as a whole.
-fn meshKey(draw: *const DrawCommand) usize {
-    return @intFromPtr(if (draw.indirect) |indirect| indirect.args else draw.vertex_buffer);
-}
-
-/// Every pass of a shadow draws every caster whole, so what a mesh adds is its
-/// triangles, times its copies, times the passes.
+/// Of maps that are kept, what this frame drew of them. Of any other, every pass
+/// draws every caster whole: what a mesh adds is its triangles, times its
+/// copies, times the passes.
 fn shadowTriangles(arena: Allocator, renderer: *const WorldRenderer, shadows: *const shadow_system.ShadowFrameData) error{OutOfMemory}!std.AutoHashMapUnmanaged(usize, f64) {
+    if (renderer.shadow_maps.triangles_by_mesh) |drawn| return drawn;
     const cascades: u32 = if (shadows.has_directional) @min(shadows.cascade_count, renderer.pipeline.sun_shadow_layers) else 0;
     var others: u32 = shadows.spot_shadow_count;
     for (shadows.local_shadows[0..shadows.local_shadow_count]) |*local| others += local.face_count;

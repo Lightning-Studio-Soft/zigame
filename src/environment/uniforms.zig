@@ -1,4 +1,4 @@
-//! The `Environment` component as the shader reads it: one 400-byte uniform
+//! The `Environment` component as the shader reads it: one 768-byte uniform
 //! block (`EnvUniforms`, `shaders/scene_uniforms.wgsl`'s `EnvUniforms`, group 0
 //! binding 8), plus the CPU mirror of the fog formula the shaders apply.
 //!
@@ -17,13 +17,18 @@ const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
 const sky = @import("sky.zig");
 const atmosphere = @import("atmosphere.zig");
+const air = @import("air.zig");
+const sky_model = @import("sky_model.zig");
+const cloud_cover = @import("cloud_cover.zig");
+const wet_ground = @import("wet_ground.zig");
 
 const Environment = components.Environment;
 
 /// Mirrors `EnvUniforms` in `shaders/scene_uniforms.wgsl` byte for byte.
 pub const EnvUniforms = extern struct {
     /// The camera's inverse view-projection (column-major), so the sky pass
-    /// can turn a pixel into the direction it looks along.
+    /// can turn a pixel into the direction it looks along. In a frame with air
+    /// or the full sky it is `skyProjection`'s: there the camera stands at zero.
     inv_view_proj: [16]f32 = @splat(0),
     /// Sky zenith radiance (× `sky_intensity`); `.w` is the sky kind:
     /// 0 none, 1 analytic (colour or gradient), 2 HDRI.
@@ -44,7 +49,10 @@ pub const EnvUniforms = extern struct {
     /// `.x` start, `.y` end (linear), `.z` density, `.w` height falloff
     /// (exponential).
     fog_params: [4]f32 = @splat(0),
-    /// `.x` the fog's reference height; the rest is padding.
+    /// `.x` the fog's reference height, `.y` the share of the full sky's haze
+    /// that a closed layer of clouds leaves without light, `.z` the weather's haze
+    /// before the sky straight up (`haze.zig`), `.w` how much brighter
+    /// `clouds_under` is straight up.
     fog_params2: [4]f32 = @splat(0),
     /// Irradiance ÷ π, nine RGB coefficients (`ibl.projectSh`) — already
     /// scaled by `sky_intensity`.
@@ -59,16 +67,37 @@ pub const EnvUniforms = extern struct {
     atmosphere_scatter: [4]f32 = @splat(0),
     /// `.xyz` the unit vector toward the sun.
     sun: [4]f32 = @splat(0),
+    /// The air (`Environment.air`), written by `gpu/world_air.zig`.
+    air: air.Lookup = .{},
+    /// The full sky (`Environment.atmosphere_model`).
+    full_sky: sky_model.Lookup = .{},
+    /// The clouds (`Clouds`, `Weather`), written by `gpu/world_clouds.zig`.
+    clouds: cloud_cover.Lookup = .{},
+    /// What the weather leaves on every surface (`Weather`), written by
+    /// `gpu/world_downfall.zig`.
+    wet: wet_ground.Lookup = .{},
+    /// Lightning (`lightning.zig`), written by `gpu/world_lightning.zig`:
+    /// `.xyz` where in the clouds, `.w` how much light it sends; 0 is none.
+    lightning: [4]f32 = @splat(0),
+    /// A closed sky from below (`cloud_cover.zig`'s `Under`): `.rgb` the
+    /// clouds' own light, `.w` how much of the sky it takes the place of, in
+    /// what mirrors it.
+    clouds_under: [4]f32 = @splat(0),
 };
 
 comptime {
-    std.debug.assert(@sizeOf(EnvUniforms) == 400);
+    std.debug.assert(@sizeOf(EnvUniforms) == 768);
     std.debug.assert(@offsetOf(EnvUniforms, "sky_zenith") == 64);
     std.debug.assert(@offsetOf(EnvUniforms, "lighting") == 128);
     std.debug.assert(@offsetOf(EnvUniforms, "fog_color") == 144);
     std.debug.assert(@offsetOf(EnvUniforms, "sh") == 192);
     std.debug.assert(@offsetOf(EnvUniforms, "atmosphere_camera") == 336);
     std.debug.assert(@offsetOf(EnvUniforms, "sun") == 384);
+    std.debug.assert(@offsetOf(EnvUniforms, "air") == 400);
+    std.debug.assert(@offsetOf(EnvUniforms, "full_sky") == 512);
+    std.debug.assert(@offsetOf(EnvUniforms, "clouds") == 592);
+    std.debug.assert(@offsetOf(EnvUniforms, "lightning") == 736);
+    std.debug.assert(@offsetOf(EnvUniforms, "clouds_under") == 752);
 }
 
 /// What a scene with no `Environment` uploads.
@@ -89,7 +118,7 @@ pub fn finite(value: f32, fallback: f32) f32 {
 }
 
 /// A colour field (`math.Vec`, alpha ignored) times `scale`, sanitised.
-fn radiance(color: math.Vec, scale: f32) [3]f32 {
+pub fn radiance(color: math.Vec, scale: f32) [3]f32 {
     var out: [3]f32 = undefined;
     const lanes: [4]f32 = color;
     for (0..3) |index| out[index] = std.math.clamp(finite(lanes[index], 0) * scale, 0, max_radiance);
@@ -174,6 +203,16 @@ pub fn packAtmosphere(out: *EnvUniforms, frame: *const atmosphere.Frame) void {
     out.atmosphere_shape = .{ frame.top_radius, frame.sun_intensity, frame.rayleigh_height, frame.mie_height };
     out.atmosphere_scatter = .{ frame.rayleigh[0], frame.rayleigh[1], frame.rayleigh[2], frame.mie };
     out.sun = .{ frame.sun[0], frame.sun[1], frame.sun[2], 0 };
+}
+
+/// `view` then `projection` for a direction instead of a point: the camera
+/// turned as it is and standing at zero. Its inverse gives the way a pixel looks
+/// within a thousandth of a degree wherever the camera is; out of the whole one
+/// 32 bits get it wrong by up to a degree five kilometres from zero.
+pub fn skyProjection(view: math.Mat, projection: math.Mat) math.Mat {
+    var turned = view;
+    turned[3] = math.vec4(0, 0, 0, 1);
+    return math.mul(turned, projection);
 }
 
 /// The fog the shaders apply at `point` seen from `camera`: 0 clear, 1 all fog.

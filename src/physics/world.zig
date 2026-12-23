@@ -22,7 +22,9 @@ const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const types = @import("types.zig");
 const jolt_world = @import("jolt_world.zig");
+const jolt_trial = @import("jolt_trial.zig");
 const box2d_world = @import("box2d_world.zig");
+const box2d_trial = @import("box2d_trial.zig");
 const layers = @import("layers.zig");
 const mesh_shapes = @import("mesh_shapes.zig");
 const jolt_height_field = @import("jolt_height_field.zig");
@@ -287,6 +289,52 @@ pub const PhysicsWorld = struct {
         return switch (self.use()) {
             inline else => |backend| backend.restoreState(bytes),
         };
+    }
+
+    // ─── A trial (docs/PHYSICS.md → "A trial") ──────────────────────────
+
+    /// **From here a break and a dig can be taken back**: until `keepTrial`
+    /// or `undoTrial` no body is destroyed, what goes is set aside. Between a
+    /// `saveState` and the `restoreState` that may follow. A `sync` or a
+    /// `reset` ends the trial, and so does a simulation with no place left for
+    /// one more body: what it changed stands then.
+    pub fn beginTrial(self: *PhysicsWorld) void {
+        switch (self.use()) {
+            .three_d => |backend| jolt_trial.begin(backend),
+            .two_d => |backend| box2d_trial.begin(backend),
+        }
+    }
+
+    /// What the trial changed stands. Nothing without one.
+    pub fn keepTrial(self: *PhysicsWorld) void {
+        switch (self.use()) {
+            .three_d => |backend| jolt_trial.keep(backend),
+            .two_d => |backend| box2d_trial.keep(backend),
+        }
+    }
+
+    /// The bodies are the ones there were when the trial began, so that
+    /// `restoreState` fits them again. False, and they are not, when it has
+    /// ended before.
+    pub fn undoTrial(self: *PhysicsWorld) bool {
+        return switch (self.use()) {
+            .three_d => |backend| jolt_trial.undo(backend),
+            .two_d => |backend| box2d_trial.undo(backend),
+        };
+    }
+
+    /// **`broken` came apart into `pieces`** (`destruction.shatter`): they have
+    /// bodies from here on, and it has none. In a trial those are the only
+    /// bodies touched; in a game it is a whole `sync`.
+    pub fn exchange(self: *PhysicsWorld, world: *World, broken: Entity, pieces: []const Entity) error{OutOfMemory}!void {
+        switch (self.use()) {
+            .three_d => |backend| {
+                jolt_trial.makeRoom(backend, pieces.len);
+                if (backend.trial != null) return jolt_trial.exchange(backend, world, broken, pieces);
+            },
+            .two_d => |backend| if (backend.trial != null) return box2d_trial.exchange(backend, world, broken, pieces),
+        }
+        self.sync(world);
     }
 
     /// A file under `assets/` changed on disk (or its import sidecar did):
@@ -768,6 +816,7 @@ pub const PhysicsWorld = struct {
     /// never the old one's place and speed (docs/PHYSICS.md -> "Where physics
     /// runs in a frame").
     pub fn sync(self: *PhysicsWorld, world: *World) void {
+        self.keepTrial();
         const now = world.write_revision;
         switch (self.use()) {
             inline else => |backend| {

@@ -83,6 +83,7 @@ const signing = @import("../package/signing.zig");
 const web = @import("../package/web.zig");
 const native_compiler = @import("../native/compiler.zig");
 const log = @import("../util/log.zig").scoped(.publish);
+const child_run = @import("../util/child_run.zig");
 
 const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;
@@ -1840,7 +1841,7 @@ pub fn connect(session: *Session, allocator: Allocator, request: api.ConnectRequ
         const program_path = @import("../util/program_path.zig");
         var environ = program_path.childEnviron(scratch) catch null;
         defer if (environ) |*map| map.deinit();
-        var child = std.process.spawn(session.io, .{
+        var child = child_run.start(session.io, .{
             .argv = argv,
             .environ_map = if (environ) |*map| map else null,
             .stdin = .inherit,

@@ -10,6 +10,8 @@ const history_cards = @import("history_cards.zig");
 const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
+const tip_line = @import("tip_line.zig");
+const ThisComputer = @import("../ops/this_computer.zig");
 const ChatPane = chat_pane.ChatPane;
 const ConfirmClick = chat_pane.ConfirmClick;
 const Followup = chat_pane.Followup;
@@ -113,7 +115,7 @@ pub fn rebuildHistory(self: *ChatPane) void {
     const log_result = ops.history(self.allocator, .{ .limit = history_cards.list_limit, .main_line = false }) catch |err| {
         // A detached HEAD or a half-finished merge is a state to NAME, not
         // an empty strip: the person can act on the words.
-        self.history_problem = historyProblemText(err);
+        self.history_problem = whyNoHistory(err, ThisComputer.of(self.session).has(.git));
         return;
     };
     defer log_result.deinit();
@@ -121,6 +123,15 @@ pub fn rebuildHistory(self: *ChatPane) void {
         log.err("history model: {s}", .{@errorName(err)});
         return;
     };
+}
+
+/// What every refusal comes from on a computer without git.
+pub const no_git = "undo and the history need Git, a free program (git-scm.com)";
+
+/// What the strip says where the history cannot be read. `has_git` is null when
+/// nobody could look.
+pub fn whyNoHistory(err: anyerror, has_git: ?bool) []const u8 {
+    return if (has_git orelse true) historyProblemText(err) else no_git;
 }
 
 /// What a history refusal says in the strip. Every one of these is a state
@@ -368,6 +379,7 @@ pub fn applyUndo(self: *ChatPane) !void {
     };
     defer Session.freeUndoResult(self.allocator, result);
     self.latest_checkpoint = null;
+    tip_line.noteUndo(self);
     try self.convo.appendSystemFmt("Undone — \"{s}\" ({d} file{s} reverted, scene reloaded)", .{
         result.subject,
         result.files_changed,

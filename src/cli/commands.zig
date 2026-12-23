@@ -24,6 +24,7 @@ const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const agent_files = @import("../project/agent_files.zig");
 const play_look_command = @import("play_look_command.zig");
+const features_command = @import("features_command.zig");
 const game = @import("../game.zig");
 const headless = @import("../gpu/headless.zig");
 const trusted_projects = @import("../editor/trusted_projects.zig");
@@ -135,8 +136,7 @@ pub fn run(init: std.process.Init) u8 {
         return exit_usage;
     };
     const invocation = parsed catch |err| {
-        out.print("zigame: {s}\n\n", .{args_mod.describeError(err)}) catch {};
-        args_mod.usage(out) catch {};
+        args_mod.writeMistake(out, argv, err) catch {};
         return exit_usage;
     };
     // The person's answer to the trust question, given ahead (`openSessionWith`).
@@ -239,6 +239,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .sfx => return game_commands.runSfx(init, invocation, out),
         .music => return game_commands.runMusic(init, invocation, out),
         .texture => return game_commands.runTexture(init, invocation, out),
+        .remove_file => return asset_commands.runRemoveFile(init, invocation, out),
         .scene => return scene_commands.runScene(init, invocation, out),
         .mcp => return runMcp(init, invocation, out),
         .schema => return runSchema(init, invocation, out),
@@ -291,6 +292,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .metadata => return settings_commands.runMetadataSettings(init, invocation, out),
         .snap => return settings_commands.runSnapSettings(init, invocation, out),
         .environment => return settings_commands.runEnvironment(init, invocation, out),
+        .weather => return settings_commands.runWeather(init, invocation, out),
         .style => return settings_commands.runStyle(init, invocation, out),
         .camera => return settings_commands.runCameraBookmarks(init, invocation, out),
         .tags => return settings_commands.runTagColors(init, invocation, out),
@@ -300,6 +302,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .subtitles => return subtitle_commands.runSubtitles(init, invocation, out),
         .colorblind => return color_commands.runColorblind(init, invocation, out),
         .docs => return runDocs(init, invocation, out),
+        .features => return features_command.run(init, invocation, out),
         .ui => return ui_command.runUi(init, invocation, out),
         .update_check => return launched_game.runUpdateCheck(init, invocation, out),
         .update => return runUpdate(init, invocation, out),
@@ -329,7 +332,9 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
 /// `zigame docs components [--out <file>]` — the built-in component table, from
 /// the component metadata this binary carries (`components/docs.zig`). No
 /// project and no session: it is documentation of the ENGINE, not of a game.
+/// `zigame docs features` is the page on what zigame can do.
 fn runDocs(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    if (invocation.docs_what == .features) return features_command.writePage(init, invocation, out);
     const table = try component_docs.componentTable(init.gpa, &components.builtin_metas);
     defer init.gpa.free(table);
     const path = invocation.out orelse {
@@ -668,6 +673,7 @@ fn runBlender(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 
         .script = script,
         .stage = if (named_stage) (if (words.len > 0) words[0] else null) else invocation.stage,
         .params = invocation.params,
+        .spawn = invocation.spawn,
         .views = invocation.views,
         .to = invocation.to,
         .object = invocation.object,
@@ -880,7 +886,11 @@ fn runMcp(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .io = init.io,
         .project_dir = session.project.root,
         .lanes = lane_workers.router(),
+        // Blender's jobs run beside the calls (docs/ASSETS.md → "Side by side"):
+        // this loop steps them, and an answer says what they came to.
+        .job_note = .{ .ctx = &session.blender_jobs.news, .take = @import("../ops/blender_background.zig").takeNews },
     }, session.threadSafeOps(), .terminal);
+    session.blender_jobs.host_steps = true;
     const server = launched.server;
     defer server.stop();
     defer session.mailbox.close();

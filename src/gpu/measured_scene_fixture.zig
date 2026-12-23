@@ -4,6 +4,7 @@
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
+const components = @import("../components/mod.zig");
 const headless = @import("headless.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const png = @import("../image/png.zig");
@@ -74,6 +75,7 @@ pub const Scene = struct {
             .{ "Lamp", "{\"Transform\":{\"position\":[0,3,0]},\"Light\":{\"kind\":\"point\",\"cast_shadows\":true}}" },
             .{ "Torch", "{\"Transform\":{\"position\":[1,3,0]},\"Light\":{\"kind\":\"spot\",\"cast_shadows\":true}}" },
             .{ "Score", "{\"Label\":{\"text\":\"1,200\"}}" },
+            .{ "Mist", "{\"Transform\":{},\"FogVolume\":{}}" },
             // Far behind all of that, something behind a wall, for a view's boxes.
             .{ "Wall", "{\"Transform\":{\"position\":[0,-4,-30],\"scale\":[9,9,1]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Occluder\":{}}" },
             .{ "Unseen", "{\"Transform\":{\"position\":[0,-4,-34]},\"MeshRenderer\":{\"mesh\":\"sphere\"}}" },
@@ -84,6 +86,7 @@ pub const Scene = struct {
         };
         const camera = @import("../ui/bindings.zig").findByName(&scene.session.world, "Camera").?;
         try scene.session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json = "{\"bloom\":0.5,\"ssao\":0.5,\"ssr\":0.5,\"depth_of_field\":0.5,\"motion_blur\":0.5,\"taa\":true,\"edges\":0.5,\"painterly\":0.5,\"god_rays\":0.5,\"fxaa\":true,\"lut\":\"assets/warm.cube\"}" });
+        try scene.session.ops().setComponent(.{ .entity = try scene.weather(), .component = "Environment", .fields_json = "{\"sky\":\"atmosphere\",\"atmosphere_model\":\"full\",\"air\":true}" });
 
         try scene.session.ops().setPlayState(.playing);
         return scene;
@@ -102,6 +105,12 @@ pub const Scene = struct {
         defer allocator.free(path);
         try std.Io.Dir.cwd().createDirPath(testing.io, std.fs.path.dirname(path).?);
         try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = bytes });
+    }
+
+    /// Whose Environment the scene is drawn in, a new one's where it has none.
+    pub fn weather(self: *Scene) !api.Entity {
+        if (components.environment_mod.owner(&self.session.world)) |entity| return entity;
+        return self.spawn("Weather", "{\"Environment\":{}}");
     }
 
     pub fn spawn(self: *Scene, name: []const u8, components_json: []const u8) !api.Entity {

@@ -26,6 +26,7 @@ const components = @import("../components/mod.zig");
 const ops_api = @import("../ops/api.zig");
 const cli_args = @import("../cli/args.zig");
 const agent_recipes = @import("agent_recipes.zig");
+const offers = @import("offers.zig");
 const agent_files = @import("agent_files.zig");
 const harness_events = @import("../harness/events.zig");
 const action_map = @import("../runtime/action_map.zig");
@@ -54,7 +55,7 @@ pub const guide_budget_bytes: usize = 16 * 1024 + 640;
 
 /// Bytes one topic file the guide points at may take: each must go in one
 /// Read too, with room to spare.
-pub const topic_budget_bytes: usize = 8 * 1024;
+pub const topic_budget_bytes: usize = 12 * 1024;
 
 /// The file a drawer category's components are described in:
 /// `.zigame/components/<category, lower case>.md`.
@@ -471,6 +472,27 @@ test "the guide sends many similar things to one spawner, never a spawn each" {
     const guide = try readGuide(&project, "AGENTS.md");
     defer allocator.free(guide);
     try expect(std.mem.indexOf(u8, guide, "many similar things are ONE `Spawner`**,\n   never a `spawn` each") != null);
+}
+
+test "the guide sends a question about zigame itself to how_to, and offers what the person lacks once, the answer kept where how_to reads it" {
+    // Asked "can I sell my game", an agent answered from memory; asked for a
+    // model of the person's own picture, it never said that Tripo makes one.
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var project = try sandbox.project("Questions");
+    defer project.deinit();
+    const guide = try readGuide(&project, "AGENTS.md");
+    defer allocator.free(guide);
+    for ([_][]const u8{
+        "A question about zigame itself", "never to memory", "where to click", // a question
+        "offered once", "what it costs", "goes on without it", // an offer
+        "`" ++ offers.path ++ "`", "`" ++ offers.line ++ "`", // where the answer is kept, in the form `how_to` reads
+    }) |needle| {
+        if (std.mem.indexOf(u8, guide, needle) == null) {
+            std.debug.print("the guide does not say \"{s}\"\n", .{needle});
+            return error.OfferRuleMissing;
+        }
+    }
 }
 
 test "the guide says a saved script's on_start does not run again, and where its setup goes instead" {

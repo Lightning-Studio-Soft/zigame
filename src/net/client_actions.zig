@@ -947,8 +947,8 @@ pub const ClientActions = struct {
 
     /// **What it did here to a thing the host left alone** goes back, and the
     /// pieces of it go: the blow fell on another there, one that a refused
-    /// action had broken on this machine alone. The picture tells by a component
-    /// the action took off here and the host has.
+    /// action had broken on this machine alone. The snapshots tell by a component
+    /// the action took off here and the host never did.
     fn mend(self: *ClientActions, session: *Session, prediction: *Prediction) void {
         const world = &session.world;
         const journal = &prediction.undo.journal;
@@ -957,7 +957,7 @@ pub const ClientActions = struct {
             if (change.after != null) continue;
             const thing = change.who.get(world) orelse continue;
             const remote = self.remoteOf(thing) orelse continue;
-            if (!isShown(remote, change.type_id)) continue;
+            if (!stayed(remote, prediction.decided orelse continue, change.type_id)) continue;
             for (prediction.pieces.items) |one| {
                 if (!one.of.eql(change.who)) continue;
                 if (one.who.get(world)) |piece| neverWas(session, piece);
@@ -969,11 +969,17 @@ pub const ClientActions = struct {
         }
     }
 
-    /// Whether the snapshot drawn says that the host's has this component.
-    fn isShown(remote: *const client_mod.Remote, type_id: u64) bool {
+    /// Whether the host's has this component, and had it in every snapshot since
+    /// its tick `decided`. One that was without it for a while was not left
+    /// alone: a later action, or a script, put the component back.
+    fn stayed(remote: *const client_mod.Remote, decided: u64, type_id: u64) bool {
         const drawn = remote.shown() orelse return false;
-        for (remote.layout.slots, drawn.record.values) |slot, value| {
-            if (slot.source == .presence and slot.meta.type_id == type_id) return value != 0;
+        for (remote.layout.slots, 0..) |slot, index| {
+            if (slot.source != .presence or slot.meta.type_id != type_id) continue;
+            for (remote.history[0..remote.count]) |*received| {
+                if (received.tick >= decided and received.record.values[index] == 0) return false;
+            }
+            return drawn.record.values[index] != 0;
         }
         return false;
     }
@@ -1023,6 +1029,9 @@ pub const ClientActions = struct {
     pub fn isPicture(self: *ClientActions, session: *const Session, entity: Entity, component: []const u8) bool {
         const remote = self.remoteOf(entity) orelse return false;
         if (remote.mode == .owned or self.isOwn(&session.world, entity)) return false;
+        // Where a thing that an action made here is no snapshot says before it is
+        // handed over (`Client.drawHeld`): until then it goes its own way.
+        if (remote.mode == .held and remote.born != null and std.mem.eql(u8, component, "Transform")) return false;
         const meta = session.registry.getMetaByName(component) orelse return false;
         return remote.layout.sends(meta);
     }

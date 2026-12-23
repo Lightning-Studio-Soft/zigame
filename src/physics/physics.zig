@@ -79,6 +79,8 @@ test {
     _ = @import("rewind_tests.zig");
     // Streamed terrain chunks as static mesh bodies (docs/PROCGEN.md).
     _ = @import("static_mesh_tests.zig");
+    // A break or a dig of the agent's that is taken back.
+    _ = @import("trial_tests.zig");
     // The ground of a height map (docs/PHYSICS.md).
     _ = @import("height_field_tests.zig");
     _ = @import("state.zig");

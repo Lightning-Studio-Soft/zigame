@@ -938,7 +938,7 @@ pub const Host = struct {
             });
         }
         for (self.links.items) |*link| {
-            try self.sendSnapshot(session, link, current.items);
+            try self.sendSnapshot(link, current.items);
             try self.cues.send(session, self.net, link.hearer(), self.tick);
         }
         self.cues.sweep(self.tick);
@@ -997,20 +997,6 @@ pub const Host = struct {
         self.stats.relevant_max = @intCast(most);
     }
 
-    /// Where a client's player is: the mass-weighted centre of what it owns.
-    fn anchorOf(session: *Session, slot: u8, current: []const Current) ?[3]f32 {
-        var sum: [3]f32 = .{ 0, 0, 0 };
-        var weight: f32 = 0;
-        for (current) |entry| {
-            if (entry.owner != slot) continue;
-            const mass: f32 = if (session.world.getComponent(entry.entity, components.RigidBody)) |body| body.mass else 1;
-            for (&sum, entry.position) |*lane, value| lane.* += value * mass;
-            weight += mass;
-        }
-        if (!(weight > 0)) return null;
-        return .{ sum[0] / weight, sum[1] / weight, sum[2] / weight };
-    }
-
     const Candidate = struct {
         index: usize,
         forced: bool,
@@ -1058,10 +1044,11 @@ pub const Host = struct {
         return found.value_ptr;
     }
 
-    fn sendSnapshot(self: *Host, session: *Session, link: *Link, current: []const Current) error{OutOfMemory}!void {
+    fn sendSnapshot(self: *Host, link: *Link, current: []const Current) error{OutOfMemory}!void {
         const seq = link.seq;
         link.seq +%= 1;
-        const anchor = anchorOf(session, link.slot, current);
+        // Looked for just now, for who is told of what (`lookAround`).
+        const anchor = link.viewer.anchor;
         const answered_within = self.answeredWithin(link);
         var candidates: std.ArrayList(Candidate) = .empty;
         defer candidates.deinit(self.allocator);

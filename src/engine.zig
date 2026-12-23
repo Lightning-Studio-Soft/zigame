@@ -427,6 +427,7 @@ test {
     _ = @import("editor/console_card.zig");
     _ = @import("editor/drawer_states.zig");
     _ = @import("editor/environment_card.zig");
+    _ = @import("editor/feature_doors_tests.zig");
     _ = @import("editor/gizmo.zig");
     _ = @import("editor/history_cards.zig");
     _ = @import("editor/history_thumbs.zig");
@@ -462,6 +463,9 @@ test {
     _ = @import("gpu/passes.zig");
     _ = @import("gpu/post_effects.zig");
     _ = @import("gpu/post_pipeline.zig");
+    _ = @import("gpu/shadow_atlas.zig");
+    _ = @import("gpu/shadow_contact.zig");
+    _ = @import("gpu/shadow_cull.zig");
     _ = @import("gpu/small_particles.zig");
     _ = @import("gpu/sprite_motion.zig");
     _ = @import("gpu/sprite_pipeline.zig");
@@ -471,6 +475,7 @@ test {
     _ = @import("gpu/world_camera.zig");
     _ = @import("gpu/world_instances.zig");
     _ = @import("gpu/world_lighting.zig");
+    _ = @import("gpu/world_lightning.zig");
     _ = @import("gpu/world_motion.zig");
     _ = @import("lanes/person_door.zig");
     _ = @import("lanes/workers.zig");
@@ -489,6 +494,7 @@ test {
     // executable and this tier, never the core tier.
     _ = @import("assets/fbx.zig");
     _ = @import("ops/model_import_tests.zig");
+    _ = @import("ops/tripo_fbx_tests.zig");
     // Two lanes with real worker processes: it starts the zigame
     // executable this build makes, which only this tier builds.
     _ = @import("lanes/workers_e2e_tests.zig");

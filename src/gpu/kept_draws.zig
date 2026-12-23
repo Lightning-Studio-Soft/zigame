@@ -27,6 +27,7 @@ const builtin = @import("builtin");
 const math = @import("../math/vec.zig");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const caster_changes = @import("caster_changes.zig");
+const shadow_casters = @import("shadow_casters.zig");
 const culling = @import("culling.zig");
 const occlusion = @import("occlusion.zig");
 const forward = @import("forward_pipeline.zig");
@@ -173,6 +174,7 @@ const Making = struct {
     primitive: u32,
     receives: bool,
     second_uv: u4,
+    turned_away: u7,
 };
 
 const Row = struct {
@@ -214,6 +216,7 @@ pub const Recorded = struct {
     by_scale: bool = false,
     receives: bool = true,
     second_uv: u4 = 0,
+    turned_away: u7 = 0,
     primitive: u32 = 0,
     /// Its detail levels, finest first, when the distance chooses among them.
     levels: []const forward.MeshLevel = &.{},
@@ -234,6 +237,8 @@ pub const State = struct {
     } = .absent,
     /// It was flashing when it was last looked at.
     flashing: bool = false,
+    /// How far up its lamp was then (`world_lighting.nightLevel`).
+    glow: f32 = 1,
     /// It had an animator, layers or a bent limb then.
     animated: bool = false,
     /// Styles it could need this frame (`style_room`).
@@ -258,6 +263,8 @@ const Batch = struct {
     key: BatchKey,
     /// Holds the mesh of every row there was, in its own frame.
     bounds: ?culling.Box,
+    /// Another number for every batch there ever was: its place is handed out again.
+    serial: u32,
 };
 
 /// A `Lod`'s distances, looked at every frame.
@@ -411,6 +418,7 @@ pub const Kept = struct {
     states: std.ArrayList(State) = .empty,
     batches: std.ArrayList(Batch) = .empty,
     free_batches: std.ArrayList(u32) = .empty,
+    batches_made: u32 = 0,
     batch_places: std.AutoHashMapUnmanaged(BatchKey, u32) = .empty,
     /// What the rows' instances name by number. The frame's own table begins
     /// with these, one place up: 0 is the plain surface's.
@@ -435,6 +443,9 @@ pub const Kept = struct {
     moved: std.ArrayList(u32) = .empty,
     /// Where a row that throws a shadow came, went, moved or changed its mesh.
     casters: caster_changes.Log = .{},
+    /// The same rows, by whether they stand still: what the kept shadow maps
+    /// are drawn from (docs/RENDERING.md → "Kept shadow maps").
+    throwers: shadow_casters.Casters = .{},
     /// The threads that look, made when there is enough to look at.
     pool: ?jobs.Pool = null,
 
@@ -461,6 +472,7 @@ pub const Kept = struct {
         inline for (.{ &self.free, &self.states, &self.batches, &self.free_batches, &self.watches, &self.levelled, &self.touched, &self.stale, &self.moved, &self.picks, &self.shown, &self.batch_shown, &self.batches_seen }) |list| list.deinit(allocator);
         if (self.pool) |*pool| pool.deinit();
         self.casters.deinit(allocator);
+        self.throwers.deinit(allocator);
         self.* = undefined;
     }
 
@@ -479,6 +491,7 @@ pub const Kept = struct {
         self.style_room = 0;
         self.custom = 0;
         self.casters.lose();
+        self.throwers.clear();
         self.beginFrame(false);
         self.batch_shown.clearRetainingCapacity();
     }
@@ -667,12 +680,14 @@ pub const Kept = struct {
             .primitive = record.primitive,
             .receives = record.receives,
             .second_uv = record.second_uv,
+            .turned_away = record.turned_away,
         };
         if (record.levels.len > 0) try self.addLevels(allocator, choices, row, entity, record, probe, batch);
         self.stand(row, record.model);
         try self.noteWritten(allocator, row);
         const now = self.shadowOf(row);
         if (shadow != null and now != null and shadow.?.isThatOf(&now.?)) return;
+        self.throwers.touch(allocator, row);
         for ([_]?Shadow{ shadow, now }) |thrown| if (thrown) |known| self.casters.note(allocator, known.box);
     }
 
@@ -715,7 +730,26 @@ pub const Kept = struct {
 
     /// A shadow is thrown from where `row` is.
     fn noteCaster(self: *Kept, allocator: Allocator, row: u32) void {
-        if (self.shadowOf(row)) |shadow| self.casters.note(allocator, shadow.box);
+        const shadow = self.shadowOf(row) orelse return;
+        self.casters.note(allocator, shadow.box);
+        self.throwers.touch(allocator, row);
+    }
+
+    /// The shadow of `row` that comes from this table: null when it throws none,
+    /// or when the frame draws the mesh itself while it fades.
+    pub fn shadowThrown(self: *const Kept, row: u32) ?shadow_casters.Thrown {
+        if (row >= self.rows.len) return null;
+        const flags = self.rows.items(.flags)[row];
+        if (flags.blended or flags.fading) return null;
+        const shadow = self.shadowOf(row) orelse return null;
+        if (self.stateOf(self.rows.items(.entity)[row]).faded) return null;
+        return .{ .box = shadow.box, .batch = self.batches.items[shadow.batch].serial, .model = shadow.model, .by_material = shadow.by_material };
+    }
+
+    /// The world box of `row`, null when it has none.
+    pub fn whereRowIs(self: *const Kept, row: u32) ?culling.Box {
+        if (!self.rows.items(.flags)[row].bounded) return null;
+        return self.standsIn(row);
     }
 
     /// `entity` goes from the kept draws to what the frame draws itself, or comes
@@ -839,7 +873,8 @@ pub const Kept = struct {
         kept.shadow_only = false;
         kept.toon = false;
         kept.holes = false;
-        self.batches.items[place] = .{ .draw = kept, .probe = probe, .rows = 1, .key = key, .bounds = bounds };
+        self.batches_made +%= 1;
+        self.batches.items[place] = .{ .draw = kept, .probe = probe, .rows = 1, .key = key, .bounds = bounds, .serial = self.batches_made };
         slot.value_ptr.* = place;
         return place;
     }
@@ -1283,4 +1318,5 @@ fn depthStep(depth: f32) u8 {
 test {
     _ = @import("kept_draws_tests.zig");
     _ = @import("caster_changes.zig");
+    _ = @import("shadow_casters.zig");
 }

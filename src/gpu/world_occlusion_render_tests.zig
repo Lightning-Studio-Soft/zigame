@@ -145,6 +145,49 @@ test "hiding: down the street the picture is the same, and nearly nothing behind
     }
 }
 
+test "hiding: thick air and the full sky over the street are the same with what is hidden left out" {
+    const rig = try Rig.create(480, 270);
+    defer rig.destroy();
+    try rig.sun();
+    for (0..4_000) |index| {
+        const item = street_scene.object(@intCast(index));
+        _ = try rig.mesh(item.mesh, item.material, .{
+            .position = math.vec3(item.position[0], item.position[1], item.position[2]),
+            .rotation = math.quatFromNormAxisAngle(math.vec3_up, item.yaw),
+            .scale = math.vec3(item.scale[0], item.scale[1], item.scale[2]),
+        });
+    }
+    // A lamp in the first house, whose light its walls keep out of the street's fog.
+    const lamp = try rig.world.createNamedEntity("Lamp");
+    try rig.world.setComponent(lamp, Transform, Transform.ident.translate(.{ 10, 2, -5, 0 }));
+    try rig.world.setComponent(lamp, components.LightComponent, .{ .kind = .spot, .intensity = 80, .range = 20, .cast_shadows = true });
+    const weather = try rig.world.createNamedEntity("Weather");
+    try rig.world.setComponent(weather, components.Environment, .{ .sky = .atmosphere });
+    var clear: []u8 = &.{};
+    defer allocator.free(clear);
+    // Neither, the fog, the sky, both by day, at dusk and at night.
+    for ([_]struct { bool, bool, f32 }{ .{ false, false, 10 }, .{ true, false, 10 }, .{ false, true, 10 }, .{ true, true, 10 }, .{ true, true, 18 }, .{ true, true, 23 } }, 0..) |scene, index| {
+        const environment = rig.world.getComponentMut(weather, components.Environment).?;
+        environment.air = scene[0];
+        environment.air_density = 0.15;
+        environment.atmosphere_model = if (scene[1]) .full else .simple;
+        environment.time_of_day = scene[2];
+        for (0..4) |step| {
+            const along: f32 = @floatFromInt(step * 2);
+            rig.look(.{ @sin(along) * 2, 1.7, 2 - along }, .{ @sin(along * 0.9) * 6, 1.4, -10 - along });
+            rig.time += 1.0 / 60.0;
+            try rig.same("the street in the fog");
+            const hidden = rig.hidden();
+            try expect(hidden.instances * 10 > hidden.tested * 8);
+        }
+        // From one place each time, or the walk alone would tell them apart.
+        rig.look(.{ 0, 1.7, 2 }, .{ 0, 1.4, -10 });
+        const picture = try rig.frame("the street in the fog, from its end");
+        defer allocator.free(picture);
+        if (index == 0) clear = try allocator.dupe(u8, picture) else try expect(!std.mem.eql(u8, clear, picture));
+    }
+}
+
 fn placed(position: [3]f32, scale: [3]f32) Transform {
     return .{ .position = math.vec3(position[0], position[1], position[2]), .scale = math.vec3(scale[0], scale[1], scale[2]) };
 }

@@ -260,11 +260,14 @@ fn fs_ground(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(
         if (shaded.fog > 0.0) {
             color = mix(color, env.fog_color.rgb, shaded.fog);
         }
-        color = aces_filmic(color);
-    } else if (shaded.fog > 0.0) {
-        color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog);
+        color = aces_filmic(air_over(color, in.world_position));
+    } else {
+        if (shaded.fog > 0.0) {
+            color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog);
+        }
+        color = air_over_shown(color, in.world_position);
     }
-    return vec4<f32>(pow(saturate(color), vec3<f32>(1.0 / 2.2)), shaded.alpha);
+    return vec4<f32>(air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position), shaded.alpha);
 }
 
 @fragment
@@ -274,8 +277,9 @@ fn fs_ground_hdr(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
         surf.world_normal = -surf.world_normal;
     }
     let shaded = shade_ground(surf);
+    var color = shaded.color;
     if (shaded.fog > 0.0) {
-        return vec4<f32>(mix(shaded.color, env.fog_color.rgb, shaded.fog), shaded.alpha);
+        color = mix(color, env.fog_color.rgb, shaded.fog);
     }
-    return vec4<f32>(shaded.color, shaded.alpha);
+    return vec4<f32>(air_over(color, in.world_position), shaded.alpha);
 }

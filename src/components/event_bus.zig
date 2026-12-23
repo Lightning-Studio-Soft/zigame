@@ -155,6 +155,9 @@ pub const Bus = struct {
     /// Whether `noteWritten` is heard, and a script's `zigame.on("variable")`:
     /// `hear_script_variables` in `project/behaviour.zig`, set as a run begins.
     hears_written: bool = true,
+    /// Whether `dawn` and `dusk` are told (`environment/daylight.zig`):
+    /// `day_events` in `project/behaviour.zig`, set as a run begins.
+    tells_day: bool = true,
 
     pub fn init(allocator: std.mem.Allocator) Bus {
         return .{ .allocator = allocator };

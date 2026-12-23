@@ -49,8 +49,46 @@ pub fn writeStatus(json: *Stringify, status: *const api.BlenderStatus) Stringify
         try json.endObject();
     }
     try json.endArray();
+    if (status.jobs.len > 0) {
+        try json.objectField("jobs");
+        try json.beginArray();
+        for (status.jobs) |*job| try writeJob(json, job, false);
+        try json.endArray();
+    }
     try json.objectField("problem");
     try json.write(status.problem);
+    try json.endObject();
+}
+
+/// One Blender job; `whole` with what its script answered and Blender's words.
+pub fn writeJob(json: *Stringify, job: *const api.BlenderJob, whole: bool) Stringify.Error!void {
+    try json.beginObject();
+    try json.objectField("job");
+    try json.write(job.id);
+    try json.objectField("what");
+    try json.write(job.what);
+    try json.objectField("file");
+    try json.write(job.file);
+    if (job.asset_path.len > 0) {
+        try json.objectField("asset_path");
+        try json.write(job.asset_path);
+    }
+    if (job.to.len > 0) {
+        try json.objectField("to");
+        try json.write(job.to);
+    }
+    try json.objectField("state");
+    try json.write(@tagName(job.state));
+    try json.objectField("milliseconds");
+    try json.write(job.milliseconds);
+    if (whole and job.result_json.len > 0) {
+        try json.objectField("result");
+        try writeRawOrNull(json, job.result_json);
+    }
+    if (job.problem.len > 0) {
+        try json.objectField("problem");
+        try json.write(tailText(job.problem, if (whole) 4 * max_stream_chars else max_stream_chars / 8));
+    }
     try json.endObject();
 }
 
@@ -95,7 +133,11 @@ fn tailText(text: []const u8, limit: usize) []const u8 {
 
 const max_stream_chars: usize = 1024;
 
+/// `blender_run`'s and `blender_stage`'s answer: at the start of a job that
+/// goes on beside the next calls what it is and where its model will be; at
+/// the end everything.
 pub fn writeRun(json: *Stringify, result: *const api.BlenderRunResult) Stringify.Error!void {
+    if (result.started) return writeStarted(json, result);
     try json.beginObject();
     try json.objectField("ok");
     try json.write(result.ok);
@@ -113,6 +155,16 @@ pub fn writeRun(json: *Stringify, result: *const api.BlenderRunResult) Stringify
         try json.objectField("script_path");
         try json.write(result.script_path);
     }
+    if (result.asset_path.len > 0) {
+        try json.objectField("asset_path");
+        try json.write(result.asset_path);
+        try json.objectField("asset_bytes");
+        try json.write(result.asset_bytes);
+    }
+    if (result.asset_problem.len > 0) {
+        try json.objectField("asset_problem");
+        try json.write(tailText(result.asset_problem, max_stream_chars));
+    }
     try json.objectField("result");
     try writeRawOrNull(json, result.result_json);
     try json.objectField("stdout");
@@ -121,6 +173,45 @@ pub fn writeRun(json: *Stringify, result: *const api.BlenderRunResult) Stringify
     try json.write(tailText(result.stderr, max_stream_chars));
     try json.objectField("milliseconds");
     try json.write(result.milliseconds);
+    try writeSpawned(json, result);
+    try json.endObject();
+}
+
+/// The entities a stage's `spawn` made, in the order of its rows, or why none.
+fn writeSpawned(json: *Stringify, result: *const api.BlenderRunResult) Stringify.Error!void {
+    if (result.spawned.len > 0) {
+        try json.objectField("spawned");
+        try json.write(result.spawned);
+    }
+    if (result.spawn_note.len > 0) {
+        try json.objectField("spawn_note");
+        try json.write(result.spawn_note);
+    }
+}
+
+fn writeStarted(json: *Stringify, result: *const api.BlenderRunResult) Stringify.Error!void {
+    try json.beginObject();
+    try json.objectField("started");
+    try json.write(true);
+    try json.objectField("job");
+    try json.write(result.job);
+    try json.objectField("what");
+    try json.write(if (result.stage.len > 0) result.stage else "script");
+    try json.objectField("file");
+    try json.write(result.file);
+    if (result.script_path.len > 0) {
+        try json.objectField("script_path");
+        try json.write(result.script_path);
+    }
+    if (result.asset_path.len > 0) {
+        try json.objectField("asset_path");
+        try json.write(result.asset_path);
+    }
+    if (result.to.len > 0) {
+        try json.objectField("to");
+        try json.write(result.to);
+    }
+    try writeSpawned(json, result);
     try json.endObject();
 }
 
@@ -206,9 +297,22 @@ pub fn writeCheck(json: *Stringify, result: *const api.ArtCheckResult) Stringify
     try json.endObject();
 }
 
+/// One key of an object: its default, then what it does.
+fn writeKey(json: *Stringify, key: api.BlenderStageParam) Stringify.Error!void {
+    if (key.default.len == 0) return json.write(key.about);
+    try json.beginWriteRaw();
+    try json.writer.writeByte('"');
+    try Stringify.encodeJsonStringChars(key.default, json.options, json.writer);
+    try json.writer.writeAll("; ");
+    try Stringify.encodeJsonStringChars(key.about, json.options, json.writer);
+    try json.writer.writeByte('"');
+    json.endWriteRaw();
+}
+
 /// `blender_stages`' answer: `{"stages": [{"name", "summary"}]}`, and for one
-/// stage its `params` (`name`, `type`, `default`, `about`) and the stages it
-/// `runs`. Lean: what is empty is left out.
+/// stage its `params` (`name`, `type`, `default`, `about`), an object's
+/// `keys` (`"ear_length": "fox 0.19, kit 0.2; the ears"`: the default, then
+/// what it does) and the stages it `runs`. Lean: what is empty is left out.
 pub fn writeStages(json: *Stringify, result: *const api.BlenderStagesResult) Stringify.Error!void {
     try json.beginObject();
     try json.objectField("stages");
@@ -238,6 +342,15 @@ pub fn writeStages(json: *Stringify, result: *const api.BlenderStagesResult) Str
                 }
                 try json.objectField("about");
                 try json.write(param.about);
+                if (param.keys.len > 0) {
+                    try json.objectField("keys");
+                    try json.beginObject();
+                    for (param.keys) |key| {
+                        try json.objectField(key.name);
+                        try writeKey(json, key);
+                    }
+                    try json.endObject();
+                }
                 try json.endObject();
             }
             try json.endArray();

@@ -40,6 +40,7 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const components = @import("../components/mod.zig");
 const environment = @import("../environment/environment.zig");
+const sky_model = @import("../environment/sky_model.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const decode = @import("../assets/decode.zig");
 const sky_build = @import("../assets/sky_build.zig");
@@ -95,6 +96,8 @@ pub const Prepared = struct {
     /// released by a rebuild can come back at the SAME address, and a bind
     /// group still pointing at the destroyed texture is a wgpu panic.
     generation: u32,
+    /// The full sky's `Sky.level` when the maps were made; null for any other.
+    level: ?[3]f32 = null,
 };
 
 /// Where the sky's files are and how they load, for one `prepare`.
@@ -107,6 +110,12 @@ pub const Source = struct {
     /// the asset cache's `Loading.background`. False resolves everything
     /// before the frame: every synchronous host, and every readback.
     background: bool = false,
+    /// The full sky's moment (docs/RENDERING.md → "The full sky"): the maps are
+    /// built from it, and from nothing of the component.
+    moment: ?sky_model.Moment = null,
+    /// The sun of `moment` is not where a day going by would have it: its maps
+    /// are built before the frame, on `background` too.
+    jumped: bool = false,
 };
 
 pub const EnvironmentMaps = struct {
@@ -118,6 +127,7 @@ pub const EnvironmentMaps = struct {
     brdf_lut: ?GpuTexture = null,
     sh: [9][3]f32 = @splat(.{ 0, 0, 0 }),
     hdri_ready: bool = false,
+    level: ?[3]f32 = null,
     /// What the maps on the GPU were built from.
     key: ?Key = null,
     hdri_revision: u32 = 0,
@@ -176,22 +186,26 @@ pub const EnvironmentMaps = struct {
                 self.key = finished.key;
             };
         }
-        const key = Key.of(value, self.hdri_revision);
-        // A build of some other sky is no longer wanted.
+        // A sun that jumped shows no light of where it was.
+        const background = source.background and !(source.jumped and source.moment != null);
+        const key: Key = if (source.moment) |moment| .fullSky(moment) else .of(value, self.hdri_revision);
+        // A build of some other sky is no longer wanted. A sun that never
+        // stands still would else throw away every build before it lands.
         if (self.building.pendingKey()) |pending| {
-            if (!pending.eql(key)) self.building.abandon();
+            const follows = background and pending.kind == .full_sky and key.kind == .full_sky;
+            if (!pending.eql(key) and !follows) self.building.abandon();
         }
         const current = if (self.key) |built| built.eql(key) else false;
         if (!current) {
             if (self.building.pendingKey() != null) {
-                if (source.background) {
+                if (background) {
                     try self.showWhileLoading(value, key, source);
                 } else {
                     // A readback never shows a fallback: finish it now.
                     const finished = self.building.finishNow(blocking_io.io()).?;
                     try self.land(finished);
                 }
-            } else if (!(source.background and try self.submit(value, key, source))) {
+            } else if (!(background and try self.submit(value, key, source))) {
                 try self.rebuild(value, key, source);
             }
         }
@@ -203,6 +217,7 @@ pub const EnvironmentMaps = struct {
             .sh = self.sh,
             .hdri_ready = self.hdri_ready,
             .generation = self.builds,
+            .level = self.level,
         };
     }
 
@@ -261,6 +276,11 @@ pub const EnvironmentMaps = struct {
     /// read, so its gradient is built right here (and the path named once).
     /// False when the caller must build it inline: not an HDRI, or no worker.
     fn submit(self: *EnvironmentMaps, value: *const Environment, key: Key, source: Source) error{OutOfMemory}!bool {
+        if (key.kind == .full_sky) {
+            // The first one is built here: there is nothing to show meanwhile.
+            if (self.key == null or self.key.?.kind != .full_sky) return false;
+            return self.building.submit(key, requestFor(value, &key, null), source.reader);
+        }
         if (key.kind != .hdri) return false;
         const absolute = self.hdriAbsolute(key, source.root) orelse {
             // Nothing to read: the gradient, inline, as it always was.
@@ -319,6 +339,7 @@ pub const EnvironmentMaps = struct {
             self.hdri_ready = true;
         }
         self.sh = built.maps.sh;
+        self.level = built.level;
         self.key = key;
         self.builds +%= 1;
     }
@@ -331,6 +352,7 @@ pub const EnvironmentMaps = struct {
             .hdri_absolute = if (key.kind == .hdri) absolute else null,
             .hdri_key = key.hdriPath(),
             .max_background_width = max_background_width,
+            .moment = key.moment,
         };
     }
 

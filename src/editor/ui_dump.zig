@@ -54,6 +54,7 @@ const welcome_mod = @import("welcome.zig");
 const context_mod = @import("context.zig");
 const window_keys = @import("window_keys.zig");
 const tour_mod = @import("tour.zig");
+const chat_model_picker = @import("chat_model_picker.zig");
 const closing_question = @import("closing_question.zig");
 const lane_views_demo = @import("lane_views_demo.zig");
 const state_graph_demo = @import("state_graph_demo.zig");
@@ -898,8 +899,6 @@ pub const Scene = struct {
         }
         var root = title_bar.windowRoot(@src(), true, title_bar.edgeFor(host_look.system, true, false));
         if (self.claim_window_keys) window_keys.claim(&self.ctx, &self.chat, &self.preview, root.data());
-        self.tour.claimKeys(&self.ctx);
-        if (self.title_bar) self.drawTitleBar();
         // Photo mode (F11; docs/RENDERING.md → "Capture"), as `Shell.draw`
         // draws it: the picture alone at the window's size — no chat, no
         // split — and the window chords above still run, so F11 brings the
@@ -910,6 +909,8 @@ pub const Scene = struct {
             self.endFrame();
             return;
         }
+        self.tour.claimKeys(&self.ctx, self.preview.keepsKeys(&self.ctx));
+        if (self.title_bar) self.drawTitleBar();
         // The SAME snapping the real shell lays itself out with
         // (`shell.Shell.draw`): a dump of a layout the editor does not have
         // measures the wrong thing, and the pane boundary is the number every
@@ -926,31 +927,47 @@ pub const Scene = struct {
             .split_ratio = &self.ratio,
             .handle_size = Shell.handle_size,
         }, .{ .expand = .both, .background = false });
-        self.ctx.composer_empty = self.chat.composerIsEmpty();
+        self.ctx.composer_empty = self.chat.composerIsEmpty() and !self.tour.caret_lent;
         if (panes.showFirst()) self.chat.draw(&self.ctx);
         if (panes.showSecond()) self.preview.draw(&self.ctx);
         const panes_rect = panes.data().rectScale().r;
         panes.deinit();
-        // The shell's own order (`Shell.update` then `Shell.draw`): the two
-        // doors that start the tour, then the tour over both panes.
-        if (self.chat.takeTourRequest()) self.tour.start();
-        if (self.preview.takeTourRequest()) self.tour.start();
-        // The keyboard's focus ring, then the tour over it (`Shell.draw`'s order).
-        keyboard_focus.drawRing();
+        // The tour over both panes, then the keyboard's focus ring
+        // (`Shell.draw`'s order).
         self.tour.draw(tour_mod.Anchors.read(panes_rect, self.preview.viewport_rect));
         _ = tour_mod.remember(&self.tour, &self.tour_done);
+        keyboard_focus.drawRing();
         root.deinit();
 
+        // What `Shell.update` does between two frames, where no window is
+        // current: what asks dvui for something there does it in the next one.
+        const window = dvui.current_window;
+        dvui.current_window = null;
         if (self.hand_over) Shell.handOverSheets(&self.chat, &self.preview);
+        self.tour.follow(&self.chat, &self.preview);
+        dvui.current_window = window;
         self.endFrame();
     }
 
     fn drawTitleBar(self: *Scene) void {
+        var agent_clicked = false;
+        // As `Shell.agentCaption` says it where none runs.
+        const none_runs = switch (self.chat.mode) {
+            .live => |agent| agent.status != .starting and agent.status != .ready,
+            .demo => false,
+        };
         title_bar.draw(&self.ctx, self.session.project.manifest().name, &.{
             .{ .text = "MCP :4141", .mono = true },
-            .{ .text = "Claude · Opus", .icon = ds.Source.namedIcon("bot", ds.icons.bot) },
+            .{
+                .text = if (none_runs) "Agent: none" else "Claude · Opus",
+                .dim = none_runs,
+                .icon = ds.Source.namedIcon("bot", ds.icons.bot),
+                .tag = chat_model_picker.caption_tag,
+                .clicked = &agent_clicked,
+            },
         });
-        // As `Shell.drawTitleBar` answers it.
+        // As `Shell.drawTitleBar` answers them.
+        if (agent_clicked) self.chat.toggleAgentPicker(title_bar.pressable_caption);
         if (title_bar.takeSettingsPress()) self.preview.toggleSettings();
     }
 
@@ -1278,7 +1295,7 @@ pub const Shot = struct {
 };
 
 /// Cut `rect` (physical pixels) out of a full-window readback, clamped to it.
-fn crop(
+pub fn crop(
     allocator: std.mem.Allocator,
     pixels: []const u8,
     width: u32,

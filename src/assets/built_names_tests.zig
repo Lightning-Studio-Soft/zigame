@@ -18,6 +18,13 @@ test "built names: what is on a line, and a star for what is not" {
         // Two names, and one with a choice in it: as wide as they can be.
         .{ .line = "swap(\"a/\" .. x, \"b/\" .. y)", .names = &.{ "a/*", "b/*" } },
         .{ .line = "\"a/\" .. (x == 1 and \"b\" or \"c\") .. \".png\"", .names = &.{ "a/*", "b", "c*.png" } },
+        // What a bracket or a function gives is not always the text in it.
+        .{ .line = "sprite((x == 1 and \"b\" or \"c\") .. \".png\")", .names = &.{ "b", "*.png" } },
+        .{ .line = "folder .. (x == 1 and \"b\" or \"c\") .. \".png\"", .names = &.{ "b", "*.png" } },
+        .{ .line = "play(table.concat({ \"a\", name }, \"/\") .. \".wav\")", .names = &.{ "a", "*.wav" } },
+        .{ .line = "play(\"a/\" .. table.concat(parts, \"/\") .. \".wav\")", .names = &.{ "a/*", "/*.wav" } },
+        .{ .line = "pick(\"assets/\" .. x) .. \"/ship.glb\"", .names = &.{"*/ship.glb"} },
+        .{ .line = "return (\"assets/\" .. x) .. \"/ship.glb\"", .names = &.{"assets/*/ship.glb"} },
         .{ .line = "string.format(\"assets/%s/%02d.png\", side, number)", .names = &.{"assets/*/*.png"} },
         .{ .line = "bufPrint(&buffer, \"assets/{s}.glb\", .{name})", .names = &.{"assets/*.glb"} },
         .{ .line = "`assets/${side}.glb` '100% sure' 'a}{'", .names = &.{ "100*ure", "a}{" } },
@@ -51,6 +58,29 @@ test "built names: what is on a line, and a star for what is not" {
         var names: built_names.Names = .{ .line = case.line };
         for (case.names) |expected| try testing.expectEqualStrings(expected, names.next() orelse return error.TooFew);
         try testing.expectEqual(null, names.next());
+    }
+}
+
+test "built names: where there can be another text than the one that is written, both are told" {
+    const cases = [_]struct { line: []const u8, name: []const u8, written: []const u8 }{
+        .{ .line = "(self.folder or \"assets/foes\") .. \"/\" .. name", .name = "*/*", .written = "assets/foes*/*" },
+        .{ .line = "(big and \"assets/boss\" or \"assets/foe\") .. \"/\" .. name", .name = "*/*", .written = "assets/foe*/*" },
+        .{ .line = "skin(\"assets/foes/\") .. kind .. \"_\" .. n", .name = "*_*", .written = "assets/foes/*_*" },
+        .{ .line = "skin(first(\"assets/\") .. \"foes\") .. \"/ship.glb\"", .name = "*/ship.glb", .written = "assets/*foes*/ship.glb" },
+        // Nothing else can stand there, or nothing of it does.
+        .{ .line = "(\"assets/\" .. side) .. \"/\" .. name", .name = "assets/*/*", .written = "assets/*/*" },
+        .{ .line = "path:gsub(\"%.png$\", \"\") .. \"/\" .. name", .name = "*/*", .written = "*/*" },
+        // The bracket that ends is one in the search's, or the search's own.
+        .{ .line = "path:gsub(\"hero\", (folder or \"foes\") .. \"/\" .. name)", .name = "*/*", .written = "foes*/*" },
+        .{ .line = "path:gsub(\"hero\", (folder or \"foes\")) .. \"/\" .. name", .name = "*/*", .written = "*/*" },
+    };
+    for (&cases) |*case| {
+        errdefer std.debug.print("of {s}\n", .{case.line});
+        var names: built_names.Names = .{ .line = case.line };
+        while (names.next()) |_| {}
+        try testing.expectEqualStrings(case.name, names.name());
+        var again: built_names.Names = undefined;
+        try testing.expectEqualStrings(case.written, names.withText(&again).name());
     }
 }
 
@@ -155,8 +185,10 @@ test "built names: one longer than any path is cut, and fits what it began as" {
     try testing.expectStringEndsWith(name, "x*");
 }
 
-/// What it takes to read a line of `part` over and over, `bytes` long.
-fn reading(part: []const u8, bytes: usize) !u64 {
+/// What it takes to read a line of `part` over and over, `bytes` long: the
+/// quickest of a few times, for another program can have the processor
+/// meanwhile. One that takes less than `enough` is the last.
+fn reading(part: []const u8, bytes: usize, enough: u64) !u64 {
     const line = try testing.allocator.alloc(u8, bytes);
     defer testing.allocator.free(line);
     for (line, 0..) |*byte, at| byte.* = part[at % part.len];
@@ -164,27 +196,30 @@ fn reading(part: []const u8, bytes: usize) !u64 {
     var clock: WorkClock = .init(.{ .real = testing.io });
     defer clock.deinit();
     var quickest: u64 = std.math.maxInt(u64);
-    // The quickest of a few: another program can have the processor meanwhile.
     for (0..8) |_| {
         const began = clock.clock().now();
         var names: built_names.Names = .{ .line = line };
         while (names.next()) |_| {
+            var again: built_names.Names = undefined;
+            std.mem.doNotOptimizeAway(names.withText(&again).name());
             var buffer: [built_names.Names.max_put_in]u8 = undefined;
             std.mem.doNotOptimizeAway(names.putIn(&buffer));
             std.mem.doNotOptimizeAway(names.isTest());
         }
         quickest = @min(quickest, @as(u64, @intCast(clock.clock().now() - began)));
+        if (quickest < enough) break;
     }
     return @max(quickest, 1);
 }
 
 test "built names: a line of nothing but quotes or braces is read in a time that goes by its length" {
-    for ([_][]const u8{ "\\\"", "\\'", "\"", "'", "{", "${", "%", "\"{", "\\\"{", "[", "[=", "[[", "\"(", "a\"", "assets/a\"):gsub(\"" }) |part| {
-        const short = try reading(part, 4 * 1024);
-        const long = try reading(part, 128 * 1024);
-        errdefer std.debug.print("of {s}: 4 KB takes {d} ns, 128 KB {d} ns\n", .{ part, short, long });
+    for ([_][]const u8{ "\\\"", "\\'", "\"", "'", "{", "${", "%", "\"{", "\\\"{", "[", "[=", "[[", "\"(", "a\"", "assets/a\"):gsub(\"", "a\") .. \"/\", x(\"" }) |part| {
+        const short = try reading(part, 4 * 1024, 0);
         // 32 times as long. Read to its end once for each, it is 1,000 times.
-        try testing.expect(long / short < 200);
+        const most = 200 * short;
+        const long = try reading(part, 128 * 1024, most);
+        errdefer std.debug.print("of {s}: 4 KB takes {d} ns, 128 KB {d} ns\n", .{ part, short, long });
+        try testing.expect(long < most);
     }
 }
 

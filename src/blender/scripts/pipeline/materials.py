@@ -5,8 +5,8 @@
 #
 # params:
 #   object: string = "" -- the mesh to colour; empty takes the largest mesh
-#   colors: object{skin, top, bottom, shoes, hair} -- region colours as [r, g, b] (0 to 1), laid
-#       over the defaults
+#   colors: object{skin, top, bottom, shoes, hair} of colour -- region colours laid over the defaults: "#rrggbb",
+#       or [r, g, b] from 0 to 1 as the material keeps them
 #
 import bpy
 from mathutils import Vector
@@ -20,8 +20,17 @@ defaults = {
     "shoes": [0.1, 0.1, 0.1],
     "hair": [0.25, 0.14, 0.08],
 }
+
+
+def rgb_of(value):
+    """"#rrggbb", or [r, g, b] as the material keeps them."""
+    if isinstance(value, dict):
+        value = value["color"]
+    return lib.srgb(value) if isinstance(value, str) else [float(channel) for channel in list(value)[:3]]
+
+
 colors = dict(defaults)
-colors.update(p.get("colors") or {})
+colors.update({key: rgb_of(value) for key, value in (p.get("colors") or {}).items()})
 
 lib.ensure_object_mode()
 obj = lib.find_mesh(p.get("object", ""))

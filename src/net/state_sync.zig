@@ -327,32 +327,17 @@ pub fn ownerSlot(world: *const World, entity: Entity) u8 {
 /// it has no `Replicated`: a ragdoll's root, which does not move. The server
 /// clears every slot and makes its things anew for who takes it (`server.zig`),
 /// and else no client could know that the scene's root went, or what the new
-/// parts are under. Both ends ask for this as their game enters a scene.
+/// parts are under. It is told to whoever is told of one of them, and each of
+/// them is judged by itself, as in a match that a person hosts. Both ends ask
+/// for this as their game enters a scene.
 pub fn tellOfRoots(world: *World) error{OutOfMemory}!void {
     for (world.entitiesWith(components.PlayerSlot)) |entity| {
         if (world.getComponent(entity, components.Replicated) != null) continue;
         if (world.getParent(entity)) |above| if (ownerSlot(world, above) != 0) continue;
-        const told = toldUnder(world, entity, 0) orelse continue;
-        world.setComponent(entity, components.Replicated, told) catch return error.OutOfMemory;
+        var parts = relevance.Parts.under(world, entity);
+        if (parts.next() == null) continue;
+        world.setComponent(entity, components.Replicated, .{ .audience = .parts }) catch return error.OutOfMemory;
     }
-}
-
-/// Its place, for whoever is told of any of what is under `entity`; null when
-/// nobody is told of anything there.
-fn toldUnder(world: *const World, entity: Entity, depth: usize) ?components.Replicated {
-    if (depth > 64) return null;
-    var told: ?components.Replicated = null;
-    for (world.getChildren(entity) orelse &.{}) |child| {
-        const one = if (world.getComponent(child, components.Replicated)) |found| found.* else toldUnder(world, child, depth + 1) orelse continue;
-        const other = told orelse one;
-        told = .{
-            .relevance = if (one.relevance > 0 and other.relevance > 0) @max(one.relevance, other.relevance) else 0,
-            .audience = if (one.audience == other.audience) one.audience else .everyone,
-            .sight = one.sight and other.sight,
-            .always = one.always or other.always,
-        };
-    }
-    return told;
 }
 
 /// **How a body moves, as the wire says it**, in m/s; null when nothing moving
@@ -491,6 +476,7 @@ pub fn hush(world: *World, entity: Entity, replicated: bool) void {
 test {
     _ = @import("state_sync_tests.zig");
     _ = @import("next_level_tests.zig");
+    _ = @import("weather_match_tests.zig");
     _ = relevance;
     _ = lag_comp;
 }

@@ -263,8 +263,9 @@ const StubOps = struct {
         return try allocator.dupe(u8, request.about);
     }
     // ─── Blender: arena answers cross the hop like any other ────────
-    fn blenderStatus(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error!api.BlenderStatus {
+    fn blenderStatus(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.BlenderStatusRequest) api.Error!api.BlenderStatus {
         _ = from(ctx);
+        _ = request;
         return .{ .arena = try api.newArena(allocator), .found = true, .version = "5.2.2" };
     }
     fn setupBlender(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.BlenderSetupRequest) api.Error!api.BlenderSetupResult {

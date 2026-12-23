@@ -72,7 +72,8 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
 
 1. **The same input gives the same game, on every machine.** Replays and multiplayer depend on it. A
    field that only changes what is drawn is marked `.presentation = true`.
-2. **A new capability goes through `src/ops/`**, so a person, the command line and an agent all get it.
+2. **A new capability goes through `src/ops/`**, so a person, the command line and an agent all get it,
+   and has its row in `src/project/features.zig`, so a person who asks hears of it.
 3. **A project is plain files.** Nothing a game needs lives only in the editor.
 4. **Nothing goes to the network by itself**, and a project's own code runs only after the person
    trusts the project ([privacy](docs/PRIVACY.md)).

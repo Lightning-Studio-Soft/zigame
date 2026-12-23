@@ -60,11 +60,12 @@ pub const max_turns_allowed: u32 = 200;
 pub const max_cost_allowed: f64 = 1000;
 
 /// The built-in policy, as a file would say it. Nothing beyond what runs
-/// without a card today, plus the sandboxed Lua console: no network, no code
-/// as the person, no money past $5, an hour at most.
+/// without a card today, plus the sandboxed Lua console and the removal of a
+/// file nothing uses, which Undo brings back: no network, no code as the
+/// person, no money past $5, an hour at most.
 pub const safe_json =
     \\{ "version": 1, "projects": ["*"],
-    \\  "allow": ["run_lua"], "code_as_you": [],
+    \\  "allow": ["run_lua", "remove_file"], "code_as_you": [],
     \\  "questions": "decide",
     \\  "max_minutes": 60, "max_cost_usd": 5, "max_tokens": 20000000, "max_turns": 20 }
 ;
@@ -377,7 +378,7 @@ pub const safe_file =
     \\{
     \\  "version": 1,
     \\  "projects": ["*"],
-    \\  "allow": ["run_lua"],
+    \\  "allow": ["run_lua", "remove_file"],
     \\  "code_as_you": [],
     \\  "questions": "decide",
     \\  "max_minutes": 60,

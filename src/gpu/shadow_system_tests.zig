@@ -317,7 +317,8 @@ test "GpuShadowData matches the WGSL uniform layout" {
     try std.testing.expectEqual(@as(usize, 816), @offsetOf(shadow.GpuShadowData, "camera_forward"));
     try std.testing.expectEqual(@as(usize, 832), @offsetOf(shadow.GpuShadowData, "cascade_view_proj"));
     try std.testing.expectEqual(@as(usize, 1088), @offsetOf(shadow.GpuShadowData, "cascade_params"));
-    try std.testing.expectEqual(@as(usize, 1152), @sizeOf(shadow.GpuShadowData));
+    try std.testing.expectEqual(@as(usize, 1152), @offsetOf(shadow.GpuShadowData, "cascade_offsets"));
+    try std.testing.expectEqual(@as(usize, 1216), @sizeOf(shadow.GpuShadowData));
 }
 
 test "a spot's shadow projection holds its whole outer cone, just inside the edge" {
@@ -503,14 +504,38 @@ test "what a toon pixel costs: a light's shadow is looked up only where the pict
     // band is 0 already, and lights that stop short of it. A fifth of
     // Lamplighter's main pass (docs/RENDERING.md -> "What a lit pixel costs").
     const pbr = @embedFile("../shaders/pbr.wgsl");
-    const start = std.mem.find(u8, pbr, "fn shade_toon(").?;
+    const start = std.mem.find(u8, pbr, "fn shade_lights(").?;
     const toon = pbr[start..std.mem.findPos(u8, pbr, start, "\n}\n").?];
     const reach = std.mem.find(u8, toon, "all(radiance == vec3<f32>(0.0))") orelse return error.LightOutOfReachIsLookedUp;
-    const reads = std.mem.find(u8, toon, "if (use_ramp || band > 0.0 ||") orelse return error.ShadowSideIsLookedUp;
+    const reads = std.mem.find(u8, toon, "reads = use_ramp || band > 0.0 ||") orelse return error.ShadowSideIsLookedUp;
     const lookup = std.mem.find(u8, toon, "light_shadow_tent(").?;
     try std.testing.expect(reach < reads and reads < lookup);
     // Nor is the 128-byte style copied into every pixel's registers.
     try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, pbr, "style: StyleParams"));
+}
+
+test "what a lit shader costs to compile: one copy of the shadow lookup, and one of the atlas in it" {
+    // Every call is a copy, and Direct3D 12's FXC pays more than in proportion:
+    // with a lookup each for toon and plain, a copy of the atlas for each size of
+    // a light's maps and a `switch` over the cube's faces, it took more than twice
+    // as long over every lit pipeline (docs/RENDERING.md -> "What a lit pixel costs").
+    const count = std.mem.count;
+    const pbr = @embedFile("../shaders/pbr.wgsl");
+    // Its definition alone: it is there for the modules after this one.
+    try std.testing.expectEqual(@as(usize, 1), count(u8, pbr, "light_shadow("));
+    const start = std.mem.find(u8, pbr, "fn shade_maps(").?;
+    try std.testing.expectEqual(@as(usize, 2), count(u8, pbr[start..], "light_shadow_tent(") + count(u8, pbr[start..], " shade_lights(in, LIT_TOON"));
+    // One definition and one call each.
+    for ([_][]const u8{ "shadow_atlas_lit(", "shadow_atlas_map(", "shadow_atlas_soft(" }) |name| {
+        errdefer std.debug.print("\n[lit shader] more than one copy of {s})\n", .{name});
+        try std.testing.expectEqual(@as(usize, 2), count(u8, pbr, name));
+    }
+    // Where a map lies is chosen, not branched to.
+    const scene = @embedFile("../shaders/scene_uniforms.wgsl");
+    const at = std.mem.find(u8, scene, "fn shadow_atlas_at(").?;
+    const place = scene[at..std.mem.findPos(u8, scene, at, "\n}\n").?];
+    try std.testing.expectEqual(@as(usize, 1), count(u8, place, "return "));
+    try std.testing.expectEqual(@as(usize, 0), count(u8, scene, "switch (face)"));
 }
 
 test "the tent's taps weigh every texel as the comparisons they stand for" {

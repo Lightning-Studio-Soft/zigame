@@ -112,6 +112,27 @@ test "frame view reading: a crowd's shadows are counted in the first picture ask
     try expectEqual(first, second);
 }
 
+test "frame view reading: shadows of what stands still cost nothing in a picture asked for, however many lamps there are" {
+    for ([_][]const u8{ "{}", "{\"shadow_lights\":40}" }) |weather| {
+        var scene = try Scene.init();
+        defer scene.deinit();
+        _ = try scene.spawn("Floor", "{\"Transform\":{\"scale\":[9,1,9]},\"MeshRenderer\":{\"mesh\":\"cube\"}}");
+        _ = try scene.spawn("Lamp", "{\"Transform\":{\"position\":[0,3,0]},\"Light\":{\"kind\":\"point\",\"cast_shadows\":true}}");
+        _ = try scene.spawn("Torch", "{\"Transform\":{\"position\":[1,3,0]},\"Light\":{\"kind\":\"spot\",\"cast_shadows\":true}}");
+        try scene.session.ops().setComponent(.{ .entity = try scene.weather(), .component = "Environment", .fields_json = weather });
+        for (0..2) |_| {
+            // The game's own picture between two of them.
+            var picture = try shoot(&scene, .none, null);
+            picture.deinit(allocator);
+            var seen: views.Seen = .{};
+            picture = try shoot(&scene, .shadows, &seen);
+            picture.deinit(allocator);
+            try expect(seen.shadows_kept);
+            try expectEqual(@as(f64, 0), seen.sum);
+        }
+    }
+}
+
 test "frame view reading: a picture that is drawn live keeps its own detail levels, in the middle of a change too" {
     var scene = try Scene.init();
     defer scene.deinit();

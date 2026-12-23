@@ -204,6 +204,10 @@ pub const World = struct {
     /// predicted action runs (`world_journal.zig`), so it can be taken back;
     /// null the rest of the time. Every writing call below tells it first.
     journal: ?*WorldJournal = null,
+    /// `sky_follows_origin` in `project/behaviour.zig`, for the same renderers:
+    /// whether an atmosphere keeps its height over flat land when a
+    /// `FloatingOrigin` moves up or down. No scene, save or digest has it.
+    sky_follows_origin: bool = true,
 
     pub const Error = error{
         /// `createEntityWithId`: that id is already alive.
@@ -424,6 +428,8 @@ pub const World = struct {
     /// entity would otherwise pass to the new one. A world put back from a
     /// snapshot keeps the births of its entities, but for one whose id
     /// another had since: that one is born then (`world_snapshot.zig`).
+    /// Whoever goes on as if nothing had happened since gives the older ones
+    /// back (`EntityTable.putBirthsBack`, `ops/lua_take_back.zig`).
     pub fn bornAfter(self: *const World, entity: Entity, revision: u64) bool {
         return self.entity_table.birth(entity) > revision;
     }

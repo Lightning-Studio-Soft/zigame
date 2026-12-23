@@ -70,7 +70,7 @@ pub const View = enum {
             .overdraw => "how many times each pixel is drawn: meshes, sprites and particles over one another",
             .lights => "how many lights reach each pixel",
             .detail => "which detail level each model is drawn at, and which dense models have none",
-            .shadows => "how many triangles each mesh, with all its copies, adds to the shadows of a frame",
+            .shadows => "how many triangles each mesh, with all its copies, adds to the shadow maps this frame draws; what stands still is kept in them and adds none",
             .textures => "how many texels of its base colour picture lie under each pixel, along one side",
             .hidden => "the boxes of what stands behind an Occluder and is not drawn (what the graphics card leaves out by itself has none)",
         };
@@ -230,6 +230,8 @@ pub const Seen = struct {
     hidden: u32 = 0,
     hidden_of_crowd: u32 = 0,
     can_hide: bool = false,
+    /// Of `shadows`: the maps are kept, and only what changed in them is drawn.
+    shadows_kept: bool = false,
 
     /// Count one pixel something was drawn on.
     pub fn count(self: *Seen, number: f32) void {
@@ -293,6 +295,7 @@ pub const Seen = struct {
             .shadows => {
                 const dear = self.shareFrom(last - 1);
                 if (dear > 0) return writer.print("Meshes that add 2 million triangles of shadow a frame or more cover {f} of what is drawn.", .{percent(dear)});
+                if (self.shadows_kept and self.sum == 0) return writer.writeAll("No shadow is drawn again for this picture: nothing that casts one moves, and the shadow maps are kept.");
                 try writer.writeAll("No mesh in the picture is dear in the shadows.");
             },
             .textures => {

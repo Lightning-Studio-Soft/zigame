@@ -11,6 +11,7 @@ const std = @import("std");
 const sdl3 = @import("sdl3");
 const appearance = @import("appearance.zig");
 const engine_release = @import("../package/engine_release.zig");
+const tips = @import("tips.zig");
 
 /// Blocking file access; nothing here needs the async machinery.
 var threaded_io: std.Io.Threaded = .init_single_threaded;
@@ -89,6 +90,13 @@ pub const Settings = struct {
     /// shows the question only when the test asks for it (`update_notice_tests`
     /// hands its chat a state of its own).
     update_check: engine_release.State = if (@import("builtin").is_test) .{ .choice = .off } else .{},
+    /// **The offers over the chat box** (`tips.zig`, docs/EDITOR.md → "What zigame can do"):
+    /// whether they come (Settings → Appearance), and which this person had.
+    tips: tips.State = .{},
+    /// **The version whose news this person had** (`whats_new.zig`): "New in
+    /// 1.1" comes once after an update, and never on a first launch. A test
+    /// build's editor had every one, so its chat holds only what a test puts there.
+    news_seen: engine_release.Version = if (@import("builtin").is_test) .of("99") else .{},
 
     /// What `appearance.apply` needs out of this file.
     pub fn appearancePreferences(self: Settings) appearance.Preferences {
@@ -116,7 +124,8 @@ pub const Store = struct {
     path: ?[:0]u8,
     /// Live values the shell reads and writes.
     current: Settings,
-    /// What the file holds, so `save` can skip when nothing changed.
+    /// What the file held when this window last read or wrote it, so `save` can
+    /// skip when nothing changed.
     saved: Settings,
 
     /// Read the file (or fall back to defaults). Never fails. A test reads the
@@ -164,6 +173,7 @@ pub const Store = struct {
     pub fn save(self: *Store) void {
         if (std.meta.eql(self.current, self.saved)) return;
         const path = self.path orelse return;
+        self.hearOthers();
         const json = encode(self.allocator, self.current) catch |err| {
             log.warn("settings: encode failed ({s})", .{@errorName(err)});
             return;
@@ -178,12 +188,48 @@ pub const Store = struct {
         log.info("settings: saved {s}", .{path});
     }
 
+    /// Take over what another window wrote, since this one read the file, about
+    /// what is said **once to a person** and not once in a window (`SaidOnce`).
+    /// Each window keeps its own copy of the settings and writes all of it: the
+    /// one that saves last would switch the tips on again and repeat what was had.
+    pub fn hearOthers(self: *Store) void {
+        const path = self.path orelse return;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(threaded_io.io(), path, self.allocator, .limited(max_file_bytes)) catch return;
+        defer self.allocator.free(bytes);
+        const parsed = std.json.parseFromSlice(SaidOnce, self.allocator, bytes, .{ .ignore_unknown_fields = true }) catch return;
+        defer parsed.deinit();
+        const written = parsed.value;
+        if (written.tips) |tips_there| {
+            // The switch as it was last set, unless it was just set here.
+            if (self.current.tips.on == self.saved.tips.on) self.current.tips.on = tips_there.on;
+            self.current.tips.seen.addAll(&tips_there.seen);
+            self.saved.tips = tips_there;
+        }
+        if (written.news_seen) |version| {
+            if (std.meta.eql(self.current.news_seen, self.saved.news_seen)) self.current.news_seen = version;
+            self.saved.news_seen = version;
+        }
+        if (written.tour_done) {
+            self.current.tour_done = true;
+            self.saved.tour_done = true;
+        }
+    }
+
     /// Save pending changes and release the path.
     pub fn deinit(self: *Store) void {
         self.save();
         if (self.path) |path| self.allocator.free(path);
         self.path = null;
     }
+};
+
+/// What a person is told once: the tips and their switch, what a version brought,
+/// the first tour. A file without one of the keys (an older zigame wrote it) says
+/// nothing about it.
+const SaidOnce = struct {
+    tips: ?tips.State = null,
+    news_seen: ?engine_release.Version = null,
+    tour_done: bool = false,
 };
 
 fn resolvePath(allocator: std.mem.Allocator) ![:0]u8 {

@@ -10,6 +10,8 @@ const chat_links = @import("chat_links.zig");
 const chat_images = @import("chat_images.zig");
 const chat_pictures = @import("chat_pictures.zig");
 const chat_log = @import("chat_log.zig");
+const tour_steps = @import("tour_steps.zig");
+const features = @import("../project/features.zig");
 const document_sheet = @import("document_sheet.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
@@ -106,7 +108,7 @@ pub fn consumeDocumentKeys(self: *ChatPane) void {
 /// either mode (no agent is involved). True when `followup` was one.
 pub fn applyDocument(self: *ChatPane, followup: Followup) bool {
     switch (followup) {
-        .open_document => |path| {
+        .open_document => |path| if (!showFeature(self, path)) {
             openDocument(self, path);
             chat_pictures.notePlace(self, null, path);
         },
@@ -123,10 +125,31 @@ pub fn applyDocument(self: *ChatPane, followup: Followup) bool {
     return true;
 }
 
+/// **A link to a place of zigame**, as an answer of the agent writes it:
+/// `[Connect Tripo](zigame:show/tripo)` shows that feature where it is
+/// (`tour.zig`), and `features.list_link` opens the sheet that lists them all.
+/// Only the list's own keys go anywhere: any other says so, and nothing opens.
+/// True when `target` was one.
+fn showFeature(self: *ChatPane, target: []const u8) bool {
+    if (!std.mem.startsWith(u8, target, features.link_scheme)) return false;
+    if (std.mem.eql(u8, target, features.list_link)) {
+        self.sheet_request = .{ .which = .features };
+        return true;
+    }
+    const found = if (std.mem.startsWith(u8, target, features.show_link)) tour_steps.find(target[features.show_link.len..]) else null;
+    if (found) |feature| {
+        self.tour_requested = .{ .feature = feature };
+        return true;
+    }
+    self.convo.appendSystemFmt("{s} leads nowhere. /features lists what zigame can show.", .{chat_pane.clipBytes(target, 60)}) catch {};
+    return true;
+}
+
 /// A link clicked inside the open document: a file of the project (from the
 /// document's folder first) opens in its place; a web address goes on the
 /// clipboard, since the chat opens no browser on its own.
 fn openLink(self: *ChatPane, target: []const u8) void {
+    if (showFeature(self, target)) return;
     const folder = if (self.document) |*sheet| chat_links.folderOf(sheet.path) else "";
     var cache: chat_links.Cache = .{};
     const links: chat_links.Links = .{ .project = &self.session.project, .cache = &cache, .folder = folder };

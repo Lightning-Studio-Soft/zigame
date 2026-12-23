@@ -16,6 +16,9 @@ const Term = words.Term;
 
 const Posting = struct { entry: u32, weight: f32 };
 
+/// Whether a word says nothing, so no entry is found by it.
+pub const Skips = *const fn (word: []const u8) bool;
+
 /// How much a word counts by where it stands.
 const name_weight: f32 = 6;
 const signature_weight: f32 = 1.5;
@@ -48,6 +51,11 @@ pub const Index = struct {
 
     /// `arena` keeps the index and must outlive it, like `entries`.
     pub fn build(arena: Allocator, entries: []const Entry) error{OutOfMemory}!Index {
+        return buildSkipping(arena, entries, &words.isStopWord);
+    }
+
+    /// `build` over every word but the ones `skips` answers true for.
+    pub fn buildSkipping(arena: Allocator, entries: []const Entry, skips: Skips) error{OutOfMemory}!Index {
         var index: Index = .{ .entries = entries, .lengths = try arena.alloc(f32, entries.len), .average = 1 };
         var counts: std.AutoArrayHashMapUnmanaged(Term, f32) = .empty;
         var sum: f64 = 0;
@@ -55,19 +63,19 @@ pub const Index = struct {
             counts.clearRetainingCapacity();
             var length: f32 = 0;
             for (entry.names) |name| {
-                length += try count(arena, &counts, name, name_weight);
+                length += try count(arena, skips, &counts, name, name_weight);
                 const slot = try index.names.getOrPut(arena, try std.ascii.allocLowerString(arena, name));
                 if (!slot.found_existing) slot.value_ptr.* = @intCast(at);
             }
-            length += try count(arena, &counts, entry.signature, signature_weight);
-            length += try count(arena, &counts, entry.section, if (entry.kind == .doc) doc_section_weight else section_weight);
+            length += try count(arena, skips, &counts, entry.signature, signature_weight);
+            length += try count(arena, skips, &counts, entry.section, if (entry.kind == .doc) doc_section_weight else section_weight);
             const first = headEnd(entry.text);
-            length += try count(arena, &counts, entry.text[0..first], head_weight);
-            length += try count(arena, &counts, entry.text[first..], text_weight);
+            length += try count(arena, skips, &counts, entry.text[0..first], head_weight);
+            length += try count(arena, skips, &counts, entry.text[first..], text_weight);
             // A component of forty fields is not a long text about nothing:
             // its fields' words count little towards its length.
-            length += field_length * try countOnce(arena, &counts, entry.fields, fields_weight);
-            length += field_length * try count(arena, &counts, entry.also, also_weight);
+            length += field_length * try countOnce(arena, skips, &counts, entry.fields, fields_weight);
+            length += field_length * try count(arena, skips, &counts, entry.also, also_weight);
             index.lengths[at] = length;
             sum += length;
             for (counts.keys(), counts.values()) |term, weight| {
@@ -87,17 +95,18 @@ pub const Index = struct {
         return self.names.get(std.ascii.lowerString(&buffer, name));
     }
 
-    fn known(self: *const Index, term: Term) usize {
+    /// How many entries have `term`.
+    pub fn known(self: *const Index, term: Term) usize {
         return if (self.postings.getPtr(term)) |list| list.items.len else 0;
     }
 };
 
 /// Adds each word of `text` to `counts` at `weight`; answers the length added.
-fn count(arena: Allocator, counts: *std.AutoArrayHashMapUnmanaged(Term, f32), text: []const u8, weight: f32) error{OutOfMemory}!f32 {
+fn count(arena: Allocator, skips: Skips, counts: *std.AutoArrayHashMapUnmanaged(Term, f32), text: []const u8, weight: f32) error{OutOfMemory}!f32 {
     var tokens: words.Tokens = .{ .text = text };
     var length: f32 = 0;
     while (tokens.next()) |word| {
-        if (words.isStopWord(word)) continue;
+        if (skips(word)) continue;
         const slot = try counts.getOrPutValue(arena, words.termOf(word), 0);
         slot.value_ptr.* += weight;
         length += 1;
@@ -107,13 +116,13 @@ fn count(arena: Allocator, counts: *std.AutoArrayHashMapUnmanaged(Term, f32), te
 
 /// `count`, each word once however often it is said: `glow_size`, `glow_color`
 /// and `glow_strength` are one thing a Text does.
-fn countOnce(arena: Allocator, counts: *std.AutoArrayHashMapUnmanaged(Term, f32), text: []const u8, weight: f32) error{OutOfMemory}!f32 {
+fn countOnce(arena: Allocator, skips: Skips, counts: *std.AutoArrayHashMapUnmanaged(Term, f32), text: []const u8, weight: f32) error{OutOfMemory}!f32 {
     var said: std.AutoHashMapUnmanaged(Term, void) = .empty;
     defer said.deinit(arena);
     var tokens: words.Tokens = .{ .text = text };
     var length: f32 = 0;
     while (tokens.next()) |word| {
-        if (words.isStopWord(word)) continue;
+        if (skips(word)) continue;
         const term = words.termOf(word);
         if ((try said.getOrPut(arena, term)).found_existing) continue;
         const slot = try counts.getOrPutValue(arena, term, 0);
@@ -324,6 +333,8 @@ pub const Hit = struct {
     score: f32,
     /// The share of the question's weight its words cover, 0 to 1.
     covered: f32,
+    /// A row about zigame in an answer about something else: said in a line.
+    aside: bool = false,
 };
 
 /// What one kind is worth beside another at the same match: the thing that
@@ -340,6 +351,8 @@ fn kindShare(kind: Kind) f32 {
         .game => 0.8,
         .command => 0.75,
         .doc => 0.7,
+        // Ranked among themselves (`about.zig`).
+        .feature, .fact => 1.0,
     };
 }
 
@@ -415,10 +428,11 @@ pub fn rank(arena: Allocator, indexes: []const *const Index, question: *const Qu
             try hits.append(arena, .{ .entry = entry, .score = score * share * (0.4 + 0.6 * covered), .covered = covered });
         }
     }
-    std.mem.sort(Hit, hits.items, {}, struct {
-        fn before(_: void, left: Hit, right: Hit) bool {
-            return left.score > right.score;
-        }
-    }.before);
+    std.mem.sort(Hit, hits.items, {}, isBefore);
     return hits.items;
+}
+
+/// Whether `left` is the better hit.
+pub fn isBefore(_: void, left: Hit, right: Hit) bool {
+    return left.score > right.score;
 }

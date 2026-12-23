@@ -110,7 +110,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
             p.lifetime = 0.0;
         } else {
             let drag = max(0.0, 1.0 - params.gravity.w * dt);
-            p.velocity = (p.velocity + params.gravity.xyz * dt) * drag;
+            p.velocity = (p.velocity + params.gravity.xyz * dt) * drag + params.wind.xyz * (1.0 - drag);
             p.position = p.position + p.velocity * dt;
             p.rotation = p.rotation + p.spin * dt;
         }

@@ -4,15 +4,19 @@
 //! sign-in check may take 20 s, a Blender run minutes) or leaving it running
 //! behind.
 //!
-//! `run` is `std.process.run`, and is exactly that everywhere but in the
-//! editor (`open`): a command's child stays in the terminal's process group,
-//! where Ctrl+C reaches it. Once `open` was called, a child leads a tree of
-//! its own (`agent/process_tree.zig`) and is held in a table until it is
-//! reaped; `endAll` kills what the table holds, and nothing starts after it.
+//! `run` is `std.process.run` with a time limit for the whole run, and no more
+//! than that everywhere but in the editor (`open`): a command's child stays in
+//! the terminal's process group, where Ctrl+C reaches it. Once `open` was
+//! called, a child leads a tree of its own (`agent/process_tree.zig`) and is
+//! held in a table until it is reaped; `endAll` kills what the table holds,
+//! and nothing starts after it.
 //!
 //! What the person opened is never in the table: a browser, a game's window,
 //! a file manager live on. Git is not either: killed half way it leaves its
 //! lock file behind.
+//!
+//! **Every program zigame starts is started here**, one at a time (`start`):
+//! two started at the same moment would hold each other's output open.
 const std = @import("std");
 const builtin = @import("builtin");
 const process_tree = @import("../agent/process_tree.zig");
@@ -23,6 +27,54 @@ const Child = std.process.Child;
 const possible = !builtin.single_threaded and switch (builtin.os.tag) {
     .freestanding, .emscripten, .wasi => false,
     else => true,
+};
+
+/// **A run another thread may end** (`runHeld`): whoever asked for it keeps
+/// the handle, and `end` kills the child with what it started, or keeps it
+/// from starting at all. In the editor or out of it.
+pub const Handle = struct {
+    guard: std.atomic.Mutex = .unlocked,
+    ended: bool = false,
+    child: ?Child = null,
+    tree: process_tree.ProcessTree = .{},
+
+    fn acquireHandle(self: *Handle) void {
+        while (!self.guard.tryLock()) std.atomic.spinLoopHint();
+    }
+
+    /// Any thread, any time, once or more. Waits for nothing: the run then
+    /// answers as for any child a signal ended, or with `error.Canceled`.
+    pub fn end(self: *Handle) void {
+        if (comptime !possible) return;
+        self.acquireHandle();
+        defer self.guard.unlock();
+        self.ended = true;
+        if (self.child) |*child| self.tree.kill(child, true);
+    }
+
+    pub fn isEnded(self: *Handle) bool {
+        self.acquireHandle();
+        defer self.guard.unlock();
+        return self.ended;
+    }
+
+    /// The child runs; ended already, it goes at once.
+    fn hold(self: *Handle, started: *const Started) void {
+        if (comptime !possible) return;
+        self.acquireHandle();
+        defer self.guard.unlock();
+        self.child = started.child;
+        self.tree = started.tree;
+        if (self.ended) self.tree.kill(&self.child.?, true);
+    }
+
+    /// The child is about to be reaped: its id may be another's from then on.
+    fn drop(self: *Handle) void {
+        self.acquireHandle();
+        defer self.guard.unlock();
+        self.child = null;
+        self.tree = .{};
+    }
 };
 
 /// Children held at once; one past them runs unheld.
@@ -97,6 +149,22 @@ pub fn count() usize {
     return found;
 }
 
+/// Held while a program is being started (`start`).
+var starting: std.Io.Mutex = .init;
+
+/// **`std.process.spawn`, one start at a time** in this process, whichever
+/// thread asks. While a program is being started its ends of the pipes may be
+/// inherited, and Windows gives a new process whatever may be: one started at
+/// that moment held them too, so the first one's output had no end until the
+/// second was gone. (On a Mac the same moment is there, only shorter. Zig's
+/// master has a lock for this; with such a Zig this one can go.)
+pub fn start(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Child {
+    if (comptime !possible) return std.process.spawn(io, options);
+    starting.lockUncancelable(io);
+    defer starting.unlock(io);
+    return std.process.spawn(io, options);
+}
+
 /// A child `spawn` started. `wait` or `kill` ends it, one of them.
 pub const Started = struct {
     child: Child,
@@ -104,6 +172,8 @@ pub const Started = struct {
     slot: ?usize = null,
     /// It leads a tree of its own, which `kill` ends with it.
     leads: bool = false,
+    /// Who may end it from another thread (`runHeld`).
+    handle: ?*Handle = null,
 
     /// Reap the child, whose pipes are at their end.
     pub fn wait(self: *Started, io: std.Io) Child.WaitError!Child.Term {
@@ -123,6 +193,8 @@ pub const Started = struct {
     }
 
     fn letGo(self: *Started) void {
+        if (self.handle) |handle| handle.drop();
+        self.handle = null;
         const slot = self.slot orelse return;
         self.slot = null;
         acquire();
@@ -135,23 +207,33 @@ pub const Started = struct {
     }
 };
 
-/// `std.process.spawn`, held while the editor is open; `error.Canceled` once
-/// it is closing.
+/// `start`, the child held while the editor is open; `error.Canceled` once it
+/// is closing.
 pub fn spawn(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Started {
-    if (stateNow() == .off) return .{ .child = try std.process.spawn(io, options) };
+    if (stateNow() == .off) return .{ .child = try start(io, options) };
     return spawnTree(io, options);
 }
 
 /// `spawn`, whose child leads a tree of its own outside the editor too: for one
 /// that `kill` has to end whole anywhere (`tied_child.zig`).
 pub fn spawnTree(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Started {
-    if (comptime !possible) return .{ .child = try std.process.spawn(io, options) };
+    return spawnHeld(io, options, null);
+}
+
+/// `spawnTree`, with a `handle` to end the child by from another thread.
+fn spawnHeld(io: std.Io, options: std.process.SpawnOptions, handle: ?*Handle) std.process.SpawnError!Started {
+    if (comptime !possible) return .{ .child = try start(io, options) };
     if (closing()) return error.Canceled;
+    if (handle) |held_by| if (held_by.isEnded()) return error.Canceled;
     var with_tree = options;
     with_tree.pgid = process_tree.spawn_pgid;
     with_tree.start_suspended = process_tree.start_suspended;
-    var started: Started = .{ .child = try std.process.spawn(io, with_tree), .leads = true };
+    var started: Started = .{ .child = try start(io, with_tree), .leads = true };
     started.tree = process_tree.ProcessTree.adopt(&started.child, std.fs.path.basename(options.argv[0]));
+    if (handle) |held_by| {
+        started.handle = held_by;
+        held_by.hold(&started);
+    }
     acquire();
     defer lock.unlock();
     for (&held, 0..) |*slot, index| if (slot.* == null) {
@@ -165,15 +247,22 @@ pub fn spawnTree(io: std.Io, options: std.process.SpawnOptions) std.process.Spaw
 }
 
 /// `std.process.run`, held while the editor is open: `endAll` ends it early,
-/// and it then answers as for any child a signal ended.
+/// and it then answers as for any child a signal ended. Its time limit is for
+/// the whole run: the standard library's starts anew at every read, so a
+/// program that prints now and then never reaches that one.
 pub fn run(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) std.process.RunError!std.process.RunResult {
-    return collect(gpa, io, options, try spawn(io, piped(options)));
+    return runHeld(gpa, io, options, null);
+}
+
+/// `run`, which another thread may end by `handle` (null: `run`).
+pub fn runHeld(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions, handle: ?*Handle) std.process.RunError!std.process.RunResult {
+    return collect(gpa, io, options, if (handle == null) try spawn(io, piped(options)) else try spawnHeld(io, piped(options), handle));
 }
 
 /// `run` of a program that the closing editor waits for: never held, so only
 /// its own limits end it.
 pub fn runUnheld(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) std.process.RunError!std.process.RunResult {
-    return collect(gpa, io, options, .{ .child = try std.process.spawn(io, piped(options)) });
+    return collect(gpa, io, options, .{ .child = try start(io, piped(options)) });
 }
 
 fn piped(options: std.process.RunOptions) std.process.SpawnOptions {
@@ -194,6 +283,7 @@ fn piped(options: std.process.RunOptions) std.process.SpawnOptions {
 /// What `child` prints until it ends, or an error once it is over a limit.
 fn collect(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions, child: Started) std.process.RunError!std.process.RunResult {
     var started = child;
+    const time_up = options.timeout.toDeadline(io);
     var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var reader: std.Io.File.MultiReader = undefined;
     reader.init(gpa, io, buffer.toStreams(), &.{ started.child.stdout.?, started.child.stderr.? });
@@ -203,7 +293,7 @@ fn collect(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions, 
     defer started.kill(io);
     const stdout_reader = reader.reader(0);
     const stderr_reader = reader.reader(1);
-    while (reader.fill(options.reserve_amount, options.timeout)) |_| {
+    while (reader.fill(options.reserve_amount, time_up)) |_| {
         if (options.stdout_limit.toInt()) |limit| if (stdout_reader.buffered().len > limit) return error.StreamTooLong;
         if (options.stderr_limit.toInt()) |limit| if (stderr_reader.buffered().len > limit) return error.StreamTooLong;
     } else |err| switch (err) {

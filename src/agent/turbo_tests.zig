@@ -162,6 +162,8 @@ test "the built-in safe policy loads and grants nothing that runs code as the pe
     const policy = &loaded.policy;
     try expect(policy.built_in);
     try expectEqual(turbo.Grant.allow, policy.grants("run_lua").?);
+    // One file nothing uses, which Undo brings back.
+    try expectEqual(turbo.Grant.allow, policy.grants("remove_file").?);
     try expectEqual(@as(usize, 0), policy.code_as_you.len);
     try expectEqual(@as(?turbo.Grant, null), policy.grants("fetch_asset"));
     try expectEqual(@as(?turbo.Grant, null), policy.grants("allow_game_network"));
@@ -258,7 +260,7 @@ test "a new policy is a copy of safe for the person to edit: it loads with safe'
     // A file for a person to edit: one key to a line.
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(turbo.max_policy_bytes));
     defer allocator.free(bytes);
-    try expect(std.mem.indexOf(u8, bytes, "\n  \"allow\": [\"run_lua\"],\n") != null);
+    try expect(std.mem.indexOf(u8, bytes, "\n  \"allow\": [\"run_lua\", \"remove_file\"],\n") != null);
     try expect(std.mem.indexOf(u8, bytes, "\n  \"code_as_you\": [],\n") != null);
 
     // The list carries each policy that loads, for the page to show its rules.

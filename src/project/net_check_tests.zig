@@ -255,6 +255,27 @@ test "a model that is told only when seen and has no body is named: nothing says
     );
 }
 
+test "what is told of for its parts is asked for them, and each of them for itself" {
+    const glb = try fixtures.boxGlb(allocator, .{ 1, 1, 1 });
+    defer allocator.free(glb);
+    try expectSaid(&.{}, &.{
+        .{
+            "scenes/main.json",
+            \\{"zigame_scene":1,"entities":[
+            \\{"id":0,"name":"Camera","components":{"Transform":{},"Camera":{}}},
+            \\{"id":1,"name":"Doll","components":{"Transform":{},"Replicated":{"audience":"parts","sight":true}}},
+            \\{"id":2,"name":"Head","parent":1,"components":{"Transform":{},"MeshRenderer":{"mesh":"assets/head.glb"},"Replicated":{"sight":true}}},
+            \\{"id":3,"name":"Bare","components":{"Transform":{},"Replicated":{"audience":"parts"}}}
+            \\]}
+        },
+        .{ "assets/head.glb", glb },
+    },
+        \\warn scenes/main.json "Bare" (id 3) is told to whoever is told of one of its parts, and nothing under it has a Replicated: only the host has it
+        \\info scenes/main.json everybody is told of what is meant to be told when seen: Head (assets/head.glb). The host knows how big a model from a file is by its body: give it a RigidBody and a Collider
+        \\
+    );
+}
+
 test "a game that is not played by state sync is not asked" {
     try expectSaid(&.{
         .{ "Game", numbers },

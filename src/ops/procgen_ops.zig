@@ -34,6 +34,7 @@ const newer_file = @import("../project/newer_file.zig");
 const behaviour = @import("../project/behaviour.zig");
 const world_mod = @import("../ecs/world.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
+const weather_rules = @import("../environment/weather.zig");
 const components = @import("../components/mod.zig");
 const camera_component = @import("../components/camera.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
@@ -198,6 +199,13 @@ pub fn noteFilesOrigin(session: *Session) void {
     session.procgen.files_origin = floating_origin.placeOf(&session.world) orelse .{};
 }
 
+/// Whether this project's sky keeps its height over the land when the origin moves: told to the
+/// world, which is all that a renderer sees. As a run begins, and whenever another world takes the
+/// session's place.
+pub fn tellSky(session: *Session) void {
+    session.world.sky_follows_origin = behaviour.of(session.project.manifest()).sky_follows_origin;
+}
+
 /// **A scene that has just been read, before it joins the world** (docs/PROCGEN.md → "The floating
 /// origin"): once a game has moved its origin, the scene is counted from there too
 /// (`scenes_follow_origin`). A stopped one keeps every file's own numbers: a save writes them back.
@@ -211,8 +219,10 @@ pub fn bringScene(session: *Session, scene: *world_mod.World) void {
     floating_origin.bringTo(scene, session.procgen.files_origin, now);
 }
 
-/// Move what is kept in the world's numbers outside its `Transform`s.
+/// Move what is kept in the world's numbers beside its places.
 fn followOrigin(session: *Session, cells: floating_origin.Cells, cell: f32) void {
+    // The gusts stay where they are over the land.
+    weather_rules.shiftOrigin(&session.world, floating_origin.shifted(0, cells[0], cell), floating_origin.shifted(0, cells[2], cell));
     cue_ops.shiftOrigin(session, cells, cell);
     shiftUnsaved(session, cells, cell);
 }
@@ -1023,7 +1033,7 @@ fn applyScriptChange(session: *Session, instance: *planet.Instance, change: plan
         if (live.edit_sync) |*es| {
             if (live.edit_entity == instance.entity) {
                 const before = instance.world.edits.count();
-                es.request(change, @intFromFloat(@max(live.now_ms, 0))) catch return null;
+                es.request(change, live.netNow()) catch return null;
                 if (instance.world.edits.count() != before) {
                     instance.edits_dirty = true;
                     syncPhysics(session);
@@ -1208,6 +1218,115 @@ pub fn rewindGround(session: *Session, marks: *const GroundMarks) error{OutOfMem
     var noise = marks.noise.iterator();
     while (noise.next()) |entry| state.terrain_bodies.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
     try state.height_maps.rewind(session, &marks.mapped);
+}
+
+/// **Every world as it was before a chunk of the agent's Lua**
+/// (`lua_take_back.zig`). More than a rollback's marks: a chunk may also drop
+/// a world or have it made anew (it gave the `Planet` another radius, then
+/// asked for its density). Until `deinit` such a one is only set aside
+/// (`Registry.beginTrial`), with its edits and the chunks it had built.
+pub const WorldsBefore = struct {
+    allocator: Allocator,
+    registry: *planet.Registry,
+    worlds: std.ArrayList(Marked) = .empty,
+    /// What `State` says of the bodies in the physics world, which a dig
+    /// brings in step at once.
+    bodies: std.AutoHashMapUnmanaged(State.BodyKey, u32) = .empty,
+    terrain_bodies: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
+    bodies_stale: bool,
+
+    const Marked = struct { entity: Entity, mark: planet.ChunkWorld.Mark, edits_dirty: bool };
+
+    /// Remember every world. The components are matched first: a world that
+    /// only the chunk's own first dig would have made is there to be marked.
+    pub fn take(session: *Session) error{OutOfMemory}!WorldsBefore {
+        syncInstances(session);
+        const allocator = session.allocator;
+        const state = &session.procgen;
+        var self: WorldsBefore = .{ .allocator = allocator, .registry = &state.registry, .bodies_stale = state.bodies_stale };
+        errdefer self.deinit();
+        try self.worlds.ensureTotalCapacity(allocator, state.registry.count());
+        var instances = state.registry.iterator();
+        while (instances.next()) |entry| {
+            const instance = entry.*;
+            self.worlds.appendAssumeCapacity(.{
+                .entity = instance.entity,
+                .mark = try instance.world.mark(allocator),
+                .edits_dirty = instance.edits_dirty,
+            });
+        }
+        self.bodies = try state.bodies.clone(allocator);
+        self.terrain_bodies = try state.terrain_bodies.clone(allocator);
+        try state.registry.beginTrial();
+        return self;
+    }
+
+    /// Free what was remembered.
+    pub fn deinit(self: *WorldsBefore) void {
+        self.registry.keepTrial();
+        for (self.worlds.items) |*world| world.mark.deinit(self.allocator);
+        self.worlds.deinit(self.allocator);
+        self.bodies.deinit(self.allocator);
+        self.terrain_bodies.deinit(self.allocator);
+    }
+
+    /// Put every world back, after the components and after the bodies. Where
+    /// those are not the ones that were there (`PhysicsWorld.undoTrial`), the
+    /// next step gives all the ground its bodies anew. A dig that the host of a
+    /// networked game orders is not this session's to take back
+    /// (`digsAreShared`).
+    pub fn putBack(self: *const WorldsBefore, session: *Session, bodies_are_back: bool) void {
+        const state = &session.procgen;
+        state.registry.undoTrial();
+        // Their material, their shadows and whether they are solid.
+        syncInstances(session);
+        for (self.worlds.items) |*was| {
+            if (isShared(session, was.entity)) continue;
+            const instance = state.registry.get(was.entity) orelse continue;
+            instance.world.putBack(&was.mark);
+            instance.edits_dirty = was.edits_dirty;
+        }
+        if (bodies_are_back) {
+            putMapBack(&state.bodies, &self.bodies);
+            putMapBack(&state.terrain_bodies, &self.terrain_bodies);
+        } else {
+            // No chunk is ever of this version (`ChunkWorld.next_version`).
+            var versions = state.bodies.valueIterator();
+            while (versions.next()) |version| version.* = 0;
+            var signatures = state.terrain_bodies.valueIterator();
+            while (signatures.next()) |signature| signature.* = 0;
+        }
+        state.bodies_stale = self.bodies_stale;
+    }
+
+    /// `map` says what `saved` says. In place, so that it is walked in the
+    /// order it would have been: that order is the order bodies go in.
+    fn putMapBack(map: anytype, saved: anytype) void {
+        while (addedKey(map, saved)) |key| _ = map.remove(key);
+        // What went makes room for itself: a table never gets smaller.
+        var entries = saved.iterator();
+        while (entries.next()) |entry| map.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+    }
+
+    fn addedKey(map: anytype, saved: anytype) ?@FieldType(@TypeOf(saved.*).KV, "key") {
+        var keys = map.keyIterator();
+        while (keys.next()) |key| {
+            if (!saved.contains(key.*)) return key.*;
+        }
+        return null;
+    }
+};
+
+/// Whether the host of a networked game orders the edits of some world here:
+/// a script's dig is then sent, and stays whatever becomes of the script.
+pub fn digsAreShared(session: *const Session) bool {
+    const live = session.net_live orelse return false;
+    return live.edit_sync != null;
+}
+
+fn isShared(session: *const Session, entity: Entity) bool {
+    const live = session.net_live orelse return false;
+    return live.edit_sync != null and live.edit_entity == entity;
 }
 
 /// `zigame.planet.ground`: the (edited) ground under or over a world point,

@@ -244,19 +244,14 @@ test "server_joints: the workers a server makes for its players hang together as
     try std.testing.expectEqualStrings(wanted, try jointsOf(arena.allocator(), session));
 }
 
-test "server_roots: what stands above a slot's told things is told to whoever is told of one of them" {
+test "server_roots: what stands above a slot's told things is told for them, and what the game says of one itself stays" {
     var world = World.init(allocator);
     defer world.deinit();
     const Told = components.Replicated;
     const Case = struct { parts: []const Told, own: ?Told = null, wanted: ?Told };
     const cases = [_]Case{
-        .{ .parts = &.{ .{}, .{} }, .wanted = .{} },
+        .{ .parts = &.{ .{}, .{ .relevance = 40, .always = true, .rate = 5 } }, .wanted = .{ .audience = .parts } },
         .{ .parts = &.{}, .wanted = null },
-        .{ .parts = &.{ .{ .relevance = 40 }, .{ .relevance = 60 } }, .wanted = .{ .relevance = 60 } },
-        .{ .parts = &.{ .{ .relevance = 40 }, .{} }, .wanted = .{} },
-        .{ .parts = &.{ .{ .audience = .team, .sight = true }, .{ .audience = .team, .sight = true } }, .wanted = .{ .audience = .team, .sight = true } },
-        .{ .parts = &.{ .{ .audience = .team, .sight = true }, .{ .audience = .owner } }, .wanted = .{} },
-        .{ .parts = &.{ .{}, .{ .always = true, .priority = 4, .rate = 5 } }, .wanted = .{ .always = true } },
         .{ .parts = &.{.{}}, .own = .{ .rate = 10 }, .wanted = .{ .rate = 10 } },
     };
     var roots: [cases.len]Entity = undefined;

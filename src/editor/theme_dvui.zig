@@ -125,7 +125,8 @@ pub fn onGlass(style: ds.LabelStyle) Color {
 /// control, an empty state and a card's explanation no longer fitted the rows
 /// a 12 px label had fitted (`ui_lint.wordsCut`, held to zero by the
 /// type-scale sweep and every blessed surface). A sentence goes through here;
-/// `options` adds the id, font, colour, padding or tag on top.
+/// `options` adds the id, font, colour, padding or tag on top. A line ends
+/// between two words, however narrow the column.
 pub fn words(src: std.builtin.SourceLocation, text: []const u8, options: dvui.Options) void {
     _ = wordsAt(src, text, options);
 }
@@ -146,11 +147,95 @@ pub const left_out_tag = "list.left-out";
 
 /// The same words, and the place they took in the window.
 pub fn wordsAt(src: std.builtin.SourceLocation, text: []const u8, options: dvui.Options) dvui.Rect.Physical {
-    const base: dvui.Options = .{ .expand = .horizontal, .background = false, .margin = dvui.Rect.all(0) };
-    var layout_words = dvui.textLayout(src, .{ .break_lines = true }, base.override(options));
+    var layout_words = dvui.textLayout(src, .{ .break_lines = true }, words_options.override(options));
     defer layout_words.deinit();
-    layout_words.addText(text, .{});
+    addWords(layout_words, text);
     return layout_words.data().borderRectScale().r;
+}
+
+const words_options: dvui.Options = .{ .expand = .horizontal, .background = false, .margin = dvui.Rect.all(0) };
+
+/// **`words` with a file's path among them.** One that is longer than the line
+/// loses folders in its middle (".github/…/zigame-publish.yml"), where dvui would
+/// break it at a letter. Not for what has to be read whole, a command.
+pub fn wordsAndPaths(src: std.builtin.SourceLocation, text: []const u8, options: dvui.Options) void {
+    var layout_words = dvui.textLayout(src, .{ .break_lines = true }, words_options.override(options));
+    defer layout_words.deinit();
+    const data = layout_words.data();
+    const measure: TextWidth = .{ .font = data.options.fontGet() };
+    addWords(layout_words, shortenPaths(dvui.currentWindow().arena(), text, data.contentRect().w, measure) catch text);
+}
+
+const TextWidth = struct {
+    font: dvui.Font,
+
+    fn of(self: TextWidth, text: []const u8) f32 {
+        return self.font.textSize(text).w;
+    }
+};
+
+/// `text`, its paths without as many folders after the first as it takes for each
+/// to be no wider than `room`. `measure.of(text)` is a text's width.
+pub fn shortenPaths(arena: std.mem.Allocator, text: []const u8, room: f32, measure: anytype) error{OutOfMemory}![]const u8 {
+    // The first frame has no room yet, and most sentences have no path.
+    if (room <= 0 or std.mem.count(u8, text, "/") + std.mem.count(u8, text, "\\") < 2) return text;
+    var shortened: std.ArrayList(u8) = .empty;
+    var each = std.mem.splitScalar(u8, text, ' ');
+    while (each.next()) |word| {
+        if (word.ptr != text.ptr) try shortened.append(arena, ' ');
+        try shortened.appendSlice(arena, if (measure.of(word) <= room) word else try shorterPath(arena, word, room, measure));
+    }
+    return shortened.items;
+}
+
+fn shorterPath(arena: std.mem.Allocator, path: []const u8, room: f32, measure: anytype) error{OutOfMemory}![]const u8 {
+    const separators = "/\\";
+    // Without its middle a link leads nowhere.
+    if (std.mem.indexOf(u8, path, "://") != null) return path;
+    const first = std.mem.indexOfAny(u8, path, separators) orelse return path;
+    var shorter = path;
+    var from = first + 1;
+    while (std.mem.indexOfAnyPos(u8, path, from, separators)) |next| : (from = next + 1) {
+        shorter = try std.mem.concat(arena, u8, &.{ path[0 .. first + 1], "…", path[next..] });
+        if (measure.of(shorter) <= room) break;
+    }
+    return shorter;
+}
+
+/// dvui looks for a space only where ten letters M fit, and breaks at any letter
+/// in a narrower column ("net/work"): the lines of such a column are made here.
+fn addWords(layout_words: *dvui.TextLayoutWidget, text: []const u8) void {
+    const data = layout_words.data();
+    const font = data.options.fontGet();
+    const room = data.contentRect().w;
+    // No room at all is the first frame, for which dvui assumes a wide column.
+    if (room <= 0 or room > font.sizeM(10, 1).w) return layout_words.addText(text, .{});
+    const lines = dvui.currentWindow().arena().dupe(u8, text) catch return layout_words.addText(text, .{});
+    // dvui forgives a line the pixel that rounding took from its column.
+    const pixel = 1 / data.contentRectScale().s;
+    var start: usize = 0;
+    while (start < lines.len) : (start += 1) {
+        start += lineEnd(font, lines[start..], room + pixel);
+        if (start < lines.len) lines[start] = '\n';
+    }
+    layout_words.addText(lines, .{});
+    // A box as wide as its words is as wide as they are on one line, not as the
+    // lines it has now, or it would never grow back.
+    data.minSizeMax(data.options.padSize(.{ .w = font.textSize(text).w }));
+}
+
+/// Where the first line of `text` ends in a column `room` wide: where its
+/// paragraph does, or at the last space that leaves only whole words, one at
+/// least.
+fn lineEnd(font: dvui.Font, text: []const u8, room: f32) usize {
+    const paragraph = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+    if (paragraph.len == 0) return 0;
+    var fits: usize = 0;
+    _ = font.textSizeEx(paragraph, .{ .max_width = room, .end_idx = &fits });
+    if (fits >= paragraph.len) return paragraph.len;
+    // The space after the last letter that fits takes no room of its own.
+    if (std.mem.lastIndexOfScalar(u8, paragraph[1 .. fits + 1], ' ')) |space| return space + 1;
+    return std.mem.indexOfScalarPos(u8, paragraph, 1, ' ') orelse paragraph.len;
 }
 
 /// **Words that stay on one line**, cut with "…" when the row is narrower than
@@ -204,6 +289,16 @@ pub fn drewOneLine(id: u64) bool {
 /// `ui_dump.clearText`).
 pub fn clearOneLines() void {
     one_line_count = 0;
+}
+
+/// **As much of `text` as a text field's buffer holds**, and the zero that ends
+/// it. Never half a letter: dvui draws a field to its last byte and reads on past
+/// a letter that is not whole.
+pub fn fillField(field: []u8, text: []const u8) void {
+    var kept = @min(text.len, field.len - 1);
+    while (kept > 0 and kept < text.len and (text[kept] & 0xC0) == 0x80) kept -= 1;
+    @memcpy(field[0..kept], text[0..kept]);
+    @memset(field[kept..], 0);
 }
 
 // ── Tinted surfaces ─────────────────────────────────────────────────────────
@@ -418,4 +513,8 @@ pub fn focusGlassOnPress(panel: ds.GlassHandle) void {
         if (mouse.action != .press or !rect.contains(mouse.p)) continue;
         dvui.focusSubwindow(id, event.num);
     }
+}
+
+test {
+    _ = @import("theme_dvui_tests.zig");
 }

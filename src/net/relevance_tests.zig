@@ -164,6 +164,102 @@ test "relevance: a tree decides as one: by its topmost replicated entity's radiu
     try expect(try told(&world, wheel, 2, false));
 }
 
+test "relevance: what is there for its parts decides for none of them, and is told with the first that is" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const player = try thing(&world, "Two", 50, 0);
+    try world.setComponent(player, components.PlayerSlot, .{ .slot = 2 });
+    // One part went off with a hand on it, the other stayed.
+    const root = try thing(&world, "Doll", 0, 0);
+    try world.setComponent(root, components.PlayerSlot, .{ .slot = 1 });
+    world.getComponentMut(root, components.Replicated).?.audience = .parts;
+    const gone = try thing(&world, "Gone", 60, 20);
+    const hand = try thing(&world, "Hand", 1, 500);
+    const left = try thing(&world, "Left", 5, 20);
+    try world.setParent(gone, root);
+    try world.setParent(hand, gone);
+    try world.setParent(left, root);
+    const Kept = ?relevance.Kept;
+    const Case = struct { at: f32, was_in: bool, wanted: [4]Kept };
+    for ([_]Case{
+        .{ .at = 50, .was_in = false, .wanted = .{ null, null, null, .distance } },
+        .{ .at = 0, .was_in = false, .wanted = .{ null, .distance, .distance, null } },
+        // 23 m from the one, 32 m from the other: who had it has it still.
+        .{ .at = 28, .was_in = true, .wanted = .{ null, .distance, .distance, null } },
+        .{ .at = 28, .was_in = false, .wanted = .{ .distance, .distance, .distance, .distance } },
+    }) |case| {
+        world.getComponentMut(player, components.Transform).?.position = math.vec3(case.at, 0, 0);
+        for ([_]u32{ root, gone, hand, left }, case.wanted) |entity, wanted| {
+            try expectEqual(wanted, try keptFrom(&world, entity, 2, case.was_in, 0));
+        }
+    }
+    // It is as near as the nearest of them.
+    try expectApproxEqAbs(@as(f32, 7), relevance.distanceTo(&world, root, .{ -2, 0, 0 }), 1e-5);
+    // For whoever one of them is for.
+    world.getComponentMut(player, components.Transform).?.position = math.vec3(28, 0, 0);
+    for ([_]u32{ gone, left }) |part| world.getComponentMut(part, components.Replicated).?.* = .{ .audience = .owner };
+    try expectEqual(@as(Kept, .audience), try keptFrom(&world, root, 2, true, 0));
+    world.getComponentMut(left, components.Replicated).?.audience = .everyone;
+    try expectEqual(@as(Kept, null), try keptFrom(&world, root, 2, false, 0));
+    try expectEqual(@as(Kept, .audience), try keptFrom(&world, hand, 2, false, 0));
+    // On a cart that is told of, the cart decides for all of it.
+    world.getComponentMut(gone, components.Replicated).?.audience = .everyone;
+    const cart = try thing(&world, "Cart", 100, 10);
+    try world.setParent(root, cart);
+    for ([_]u32{ root, gone, hand, left }) |entity| {
+        try expectEqual(cart, relevance.rootOf(&world, entity));
+        try expectEqual(@as(Kept, .distance), try keptFrom(&world, entity, 2, false, 0));
+    }
+}
+
+test "relevance: when no part of it is left, who had what held them has it still, and nobody else" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const player = try thing(&world, "Two", 0, 0);
+    try world.setComponent(player, components.PlayerSlot, .{ .slot = 2 });
+    const root = try thing(&world, "Doll", 1, 0);
+    try world.setComponent(root, components.PlayerSlot, .{ .slot = 1 });
+    world.getComponentMut(root, components.Replicated).?.audience = .parts;
+    try expect(try told(&world, root, 2, true));
+    try expect(!try told(&world, root, 2, false));
+    try expect(try told(&world, root, 1, false));
+}
+
+test "relevance: a player whose root only holds its parts together is where those are" {
+    const Told = components.Replicated;
+    // As a person hosts it, and as a server tells of it.
+    for ([_]?Told{ null, .{ .audience = .parts } }) |root_told| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const root = try world.createNamedEntity("Doll");
+        try world.setComponent(root, components.Transform, .{});
+        try world.setComponent(root, components.PlayerSlot, .{ .slot = 2 });
+        if (root_told) |replicated| try world.setComponent(root, Told, replicated);
+        for ([_]f32{ 28, 32 }, [_]f32{ 1, 3 }) |x, mass| {
+            const part = try thing(&world, "Part", x, 0);
+            try world.setParent(part, root);
+            try world.setComponent(part, components.RigidBody, .{ .mass = mass });
+        }
+        try expectApproxEqAbs(@as(f32, 31), relevance.anchorOf(&world, 2).?[0], 1e-4);
+        try expectApproxEqAbs(@as(f32, 31), relevance.placeOf(&world, root, 2).?[0], 1e-4);
+        // The rooms it sees into are those round its parts.
+        for ([_][]const u8{ "Cell", "Hall" }, [_][]const u8{ "Bed", "Chair" }, [_]f32{ 0, 31 }, [_]?relevance.Kept{ .room, null }) |room_name, name, x, wanted| {
+            const room = try world.createNamedEntity(room_name);
+            try world.setComponent(room, components.Transform, .{ .position = math.vec3(x, 0, 0) });
+            try world.setComponent(room, components.Room, .{ .size = math.vec3(5, 5, 5) });
+            const stands = try thing(&world, name, x, 0);
+            try expectEqual(wanted, try keptFrom(&world, stands, 2, false, 0));
+        }
+        // One that the game tells of itself, or that has a body, has a place of
+        // its own.
+        try world.setComponent(root, Told, .{});
+        try expectApproxEqAbs(@as(f32, 0), relevance.placeOf(&world, root, 2).?[0], 1e-4);
+        world.removeComponent(root, Told);
+        try world.setComponent(root, components.CharacterBody, .{});
+        try expectApproxEqAbs(@as(f32, 0), relevance.placeOf(&world, root, 2).?[0], 1e-4);
+    }
+}
+
 test "relevance: the anchor is the mass-weighted centre of the slot's replicated entities" {
     var world = World.init(allocator);
     defer world.deinit();

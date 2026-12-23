@@ -363,6 +363,10 @@ from where it belongs as the origin has moved, and the game moves its root entit
 the origin has moved between the save and the load, and the game keeps `origin_x/y/z` in variables
 and moves it by the difference. Take that code out of the game when you turn them on.
 
+**The sky** keeps its height over flat land when the origin goes up or down with a camera that
+flies. In a game from 1.0.0 an atmosphere without a `Planet` starts at y = 0 wherever the origin
+is, until you turn `sky_follows_origin` on.
+
 ## Structures by rule
 
 A **tile set** (`assets/<name>.wfc.json`, named by `Planet.structures` or

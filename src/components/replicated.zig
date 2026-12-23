@@ -23,8 +23,9 @@
 //! all: farther than that from the client's player, it leaves that client's
 //! world, and it comes back whole once it is near again; 0 is always, or what
 //! the project says (`project.json` → `net`). `audience` tells it to a team, a
-//! party or its owner only, `sight` only to who could see it, `always` to
-//! everyone wherever they are, and `rate` sends it less often.
+//! party or its owner only, or to whoever is told of one of its parts, `sight`
+//! only to who could see it, `always` to everyone wherever they are, and `rate`
+//! sends it less often.
 const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 
@@ -45,6 +46,10 @@ pub const Audience = enum(u8) {
     party = 2,
     /// The player whose it is (`PlayerSlot` above it); no one's: the host alone.
     owner = 3,
+    /// Whoever is told of one of the things under it, and each of those is judged
+    /// by itself, not by this one: what only holds them together and does not
+    /// go where they go, a ragdoll's root.
+    parts = 4,
 };
 
 pub const Replicated = struct {
@@ -55,8 +60,9 @@ pub const Replicated = struct {
     precision: f32 = 0.001,
     /// How far from a client's player this is sent at all, metres; 0 is
     /// always (the score, a round timer), or as far as the project says of
-    /// everything. Its topmost `Replicated` ancestor's decides for a whole tree
-    /// (docs/NETWORKING.md → "Who is told").
+    /// everything. Its topmost `Replicated` ancestor's decides for a whole tree,
+    /// but for one whose `audience` is its parts (docs/NETWORKING.md → "Who is
+    /// told").
     relevance: f32 = 0,
     audience: Audience = .everyone,
     /// Told only to a client whose player could see it.
@@ -104,7 +110,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "priority", .display_name = "Priority", .field_type = .float, .min = 0.0, .max = 100.0, .speed = 0.1, .tooltip = "How much this entity matters next to the others when a snapshot is full; nearer the player and longer unsent count too." },
     .{ .name = "precision", .display_name = "Precision", .field_type = .float, .min = 0.0001, .max = 1.0, .speed = 0.0001, .tooltip = "The step a position is sent in, metres: 0.001 is a millimetre." },
     .{ .name = "relevance", .display_name = "Relevance", .field_type = .float, .min = 0.0, .max = 100000.0, .speed = 0.5, .tooltip = "How far from a client's player this is sent at all, metres; 0 is always (the score, a round timer), or the project's own number. Farther, that client does not have it: it leaves and comes back whole when near." },
-    .{ .name = "audience", .display_name = "Audience", .field_type = .enum_field, .omit_default = true, .since = "1.1.0", .tooltip = "Who is told of it: everyone, its team, its party (Team), or only the player it belongs to." },
+    .{ .name = "audience", .display_name = "Audience", .field_type = .enum_field, .omit_default = true, .since = "1.1.0", .tooltip = "Who is told of it: everyone, its team, its party (Team), only the player it belongs to, or whoever is told of one of its parts (a ragdoll's root)." },
     .{ .name = "sight", .display_name = "Only when seen", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Told only to a client whose player could see it: no wall between them. Team mates always have it." },
     .{ .name = "always", .display_name = "Always", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Told wherever the player is: no distance, room or wall keeps it back (the score, a round timer)." },
     .{ .name = "rate", .display_name = "Rate", .field_type = .float, .min = 0.0, .max = max_rate, .speed = 0.5, .omit_default = true, .since = "1.1.0", .tooltip = "Times a second it is sent at most; 0 is every snapshot (30). A client draws it that much later, so it still moves smoothly." },

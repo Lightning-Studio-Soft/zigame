@@ -3,7 +3,8 @@
 Every build step and every `zigame` subcommand, one line each with what it does. This was the
 command reference. `zigame --help` is generated from the same op
 contract (`cli/args.zig`'s usage lines, the tool rows in `api.tools`), so it is the authority on
-a command's flags; the doc named at the end of a line explains the behaviour. Every command is
+a command's flags; the doc named at the end of a line explains the behaviour. A line it cannot read
+is answered with what is wrong and how that command is written, and ends with exit code 2. Every command is
 one op with an MCP tool and a `/` row in the editor's chat beside it (AGENTS.md → "Adding a
 capability"). Run every `zig` through `tools/zig`, which runs whatever `.zigversion` names.
 
@@ -66,7 +67,9 @@ tools/zig build fixtures -- --scale <project> [--static N] [--scripted N] [--ass
 tools/zig build fixtures -- --crowd <project>   # the 100,000-unit crowd demo as scenes/crowd.json (docs/SCALE.md)
 tools/zig build fixtures -- --dense <project>   # a town in a forest: a few thousand placed models, 36 distinct, with pictures (docs/TESTING.md -> "Targets")
 tools/zig build fixtures -- --street <project> [--objects N]   # a street of 100,000 still objects, nearly all behind the walls of its houses (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --town <project> [--objects N]   # that street with a turning sun, forty lamps and a crowd: what shadow maps are measured on
 tools/zig build fixtures -- --land <project> [--side N]   # an 8 km landscape with a forest, rocks and bushes grown on it; its map is 134 MB (docs/TESTING.md -> "Targets")
+tools/zig build fixtures -- --air <project>   # four scenes made of air and sky: a night street of a hundred lamps, a valley, a church, a cave
 tools/zig build -Dtracy=true -Dtracy-src=../tracy   # the Tracy profiler client in zigame (zones in the tick and the render; free when off) — docs/TESTING.md
 tools/graph show|outline|def|refs|callers|calls|examples|cap|tests|imports|importers|doc <name|path>… [--limit N] [--all] [--full] [--json] [-- <query> …]
                                 # the code in one short answer, from the pinned compiler's own parser: a declaration's source, a
@@ -153,7 +156,8 @@ zig-out/bin/zigame mcp <dir> [--port N]        # headless MCP host on the port .
 zig-out/bin/zigame how-to <dir> "<question>" [--detail]   # how the engine does something ("make a door open when the player is near"), or a name
                                                # ("Door", "zigame.ui", "t."): the component and its fields, the Lua function, the tool or the recipe, the
                                                # smallest real example in a bundled game, and the lines to read for more; says so when the engine has no such
-                                               # feature. The same text as the `how_to` tool and /how_to
+                                               # feature. A question about zigame itself ("can I sell my game", "where are the settings") answers where
+                                               # to click, what it needs and whether this computer has it. The same text as the `how_to` tool and /how_to
 zig-out/bin/zigame schema <dir> [Component|ImportSettings]   # JSON Schema of one component, the import sidecar, or the scene
 zig-out/bin/zigame permissions <dir> ls [--json] | rm <tool> | reset   # what you ALWAYS ALLOW the agent in this project: kept per user in
                                                # %APPDATA%\zigame\permissions.json, never in the project; rm makes one tool ask again,
@@ -164,6 +168,10 @@ zig-out/bin/zigame permissions <dir> add|deny <tool> [--all-projects]   # your o
 zig-out/bin/zigame permissions <dir> bypass on|off   # skip EVERY permission prompt in this project (dangerous): trusted projects only,
                                                # kept per user (never in the project), says what will run unasked; off asks again
 zig-out/bin/zigame docs components [--out <file>]            # the component reference, generated from the registry
+zig-out/bin/zigame docs features [--out docs/FEATURES.md]    # what zigame can do, as a page; a test says when the list has moved on
+zig-out/bin/zigame features [words]                          # what zigame can do; with words (`zigame features photo to 3d`, no quotes needed)
+                                               # where that is, what it needs and whether this computer has it: the chat's `/help <words>`,
+                                               # with no project and no agent. Both read one list, src/project/features.zig
 zig-out/bin/zigame --version                                 # `zigame <engine version>` (src/version.zig; `zigame version` is the NAMED versions)
 zig-out/bin/zigame update check [--json]                     # is a newer zigame out? asks GitHub once, now (the editor's Check for updates):
                                                # this version, the newest and its release page; installs nothing; exit 1 when
@@ -312,6 +320,7 @@ zig-out/bin/zigame tags <dir> ls [--json] | set <tag> <color|auto>   # the scene
                                                # list_tag_colors / set_tag_color, and `select` with a filter ("@enemy",
                                                # "%player") selects a whole tag or collision layer
 zig-out/bin/zigame environment <dir> ls|set <json-object>|preset <noon|sunset|night>   # the scene's Environment (sky, IBL, fog, shadow quality); saves the scene
+zig-out/bin/zigame weather <dir> ls|set <kind|json-object> [--in <seconds>]   # the scene's Weather (clear, cloudy, overcast, rain, storm, snow, fog, sandstorm); --in: how long its changes take; saves the scene
 zig-out/bin/zigame style <dir> ls [--json] | set <realistic|low_poly|toon|anime|comic|pixel|painterly|retro|none> [--json]
                                                # the art style the whole game is drawn in (docs/RENDERING.md -> "Art styles"): ls marks
                                                # the one project.json names; set dresses every scene, prefab and material file and writes
@@ -332,13 +341,18 @@ zig-out/bin/zigame blender <dir> run [script.py] --file art/hero.blend [--stage 
                                                # your own Python (asks in the editor; kept as art/scripts/hero-<n>.py,
                                                # the answer names it), or a shipped stage, headless with autoexec off
                                                # or in the connected window
-zig-out/bin/zigame blender <dir> stage rock art/rock.blend [--params '{"seed":3}']   # a shipped pipeline stage (base_mesh, retopo,
+zig-out/bin/zigame blender <dir> stage rock art/rock.blend [--params '{"seed":3}'] [--spawn '{"position":[2,0,0]}']   # a shipped pipeline stage (base_mesh, retopo,
                                                # uvs, materials, rig, poses, export, character, report; made to a bar:
                                                # creature, rock, island, tree, bush, crystal, lantern; lods: levels of
                                                # detail by on-screen error), always headless: the blender_stage tool,
-                                               # which needs no approval. A key the stage does not take is refused
-zig-out/bin/zigame blender <dir> stages [rock]  # the stages, one line each; or one stage's parameters: type, default,
-                                               # what each does (the blender_stages tool, /blender_stages)
+                                               # which needs no approval. A key the stage does not take, or a value it
+                                               # cannot use, is refused in words before Blender starts. --spawn stands the
+                                               # model in the open scene: a row of `place`'s, or a list of rows for copies.
+                                               # The command waits for Blender and makes the .glb with it; the tool answers
+                                               # at once and several run side by side (docs/ASSETS.md -> "Side by side")
+zig-out/bin/zigame blender <dir> stages [rock]  # the stages, one line each; or one stage's parameters: type and range,
+                                               # default, what each does, and a table's keys one by one, by preset
+                                               # (the blender_stages tool, /blender_stages)
 zig-out/bin/zigame blender <dir> render art/hero.blend [--views front,three_quarter,turntable] [--size WxH]   # PNGs under .zigame/blender/renders/
 zig-out/bin/zigame blender <dir> export art/hero.blend [--to assets/models/hero.glb]   # glTF into assets/, read back: primitives, skins, clips, morph targets
 zig-out/bin/zigame blender <dir> check mesh|rig|animation art/hero.blend [--params <json>]   # the stage checks: numbers and findings (the rig's worst bent poses rendered; --params sets thresholds)
@@ -350,10 +364,10 @@ zig-out/bin/zigame tripo <dir> generate <preset> <picture>... [--name JOB]   # t
                                                # each step printed as it starts ("uploading … (1 of 4)", "creating the task"; download: "downloading the model");
                                                # the terminal waits on each (in the editor they run in the background, on the chat's Tripo card)
 zig-out/bin/zigame tripo <dir> poll|download <job>     # one look at the task; bring a finished one into art/tripo/<job>/
-zig-out/bin/zigame tripo <dir> clean <job> [--fit-height M] [--turn DEGREES]   # free, headless Blender on this machine: the download (a quad
+zig-out/bin/zigame tripo <dir> clean <job> [--fit-height M] [--turn DEGREES]   # free, headless Blender on this machine: the download (GLB, or a quad
                                                # model's FBX) becomes art/tripo/<job>/clean/<job>.glb, feet at the origin, seams welded, and <job>.blend;
                                                # then drawn the engine's way (three_quarter, front, left, back) into .zigame/captures/views/tripo-<job>/, its sheet printed
-zig-out/bin/zigame tripo <dir> import <job> [--into F] [--fit-height M]   # into assets/models/tripo/ through import_assets, credited
+zig-out/bin/zigame tripo <dir> import <job> [--into F] [--fit-height M]   # into assets/models/tripo/ through import_assets, credited; cleaned or not
 zig-out/bin/zigame tripo <dir> jobs | budget [credits] # every job, the presets and what is spent; the project's cap (500 until you set one; yours alone)
 zig-out/bin/zigame asset <dir> add <file> [--kind texture|model|sound|font|hdri] [--at x,y,z] [--onto <id>] [--fit-height M] [--license L --author A --source S] [--json]
                                                # bring a picture/model/sound/font into assets/ (deduplicated by
@@ -373,12 +387,18 @@ zig-out/bin/zigame asset <dir> credit <path> [--license L --author A --source S 
                                                # credits.json -> CREDITS.md (shipped beside a packaged game's exe);
                                                # `check` warns about a CC-BY asset with no attribution
 zig-out/bin/zigame asset <dir> ls [--json]     # every asset: kind, size, sidecar, how often the project names it and
-                                               # where first ("may be used": a name put together fits it)
-zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one; refuses while something uses it, or may (no MCP tool: a
-                                               # person's file is the person's to throw away)
+                                               # where first ("may be used": a name put together fits it, or a
+                                               # note has its name)
+zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one; refuses while something uses it, or may (no MCP tool: --force
+                                               # is the person's; the agent has remove_file, below)
                                                # In the editor the same three ops are a DROP on the picture, the
                                                # drawer's "Import settings" card and the `/assets` sheet
                                                # (docs/ASSETS.md -> "The editor's half")
+zig-out/bin/zigame remove-file <dir> <path> [--json]  # any one file nothing uses out of the project (remove_file; the chat's
+                                               # /remove_file): one `edit:` checkpoint Undo reverts, or exit 1 and who uses
+                                               # it, scenes/main.json (Fox), scripts/game.lua:12. A file no checkpoint has
+                                               # as it is gets a commit of its own first, no step of Undo's
+                                               # (docs/PROJECT_FORMAT.md -> "Removing a file")
 zig-out/bin/zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--frames N] [--size WxH] [--out .zigame/<folder>] [--json]
                                                # the ENGINE's own views of one model file (render_asset): PNGs and a
                                                # labelled sheet under .zigame/captures/views/<name>/, framed to its
@@ -429,7 +449,7 @@ zig-out/bin/zigame theme <dir> fonts [--json] | fonts add <name>...   # every fa
 zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/size/fullscreen/vsync; partial patches, null resets a field
 zig-out/bin/zigame physics <dir> ls|set <json-object>       # mode/gravity/collision matrix; partial patches, apply only while stopped
 zig-out/bin/zigame audio <dir> ls|set <json-object>         # saved bus names/starting gains; null resets/removes a bus; stopped Apply
-zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback; camera overrides keep priority; {"resolution": {"scale": 0.67}} draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale")
+zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback (camera overrides keep priority), air_quality, cloud_quality and weather_quality, and {"resolution": {"scale": 0.67}}, which draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale")
 zig-out/bin/zigame perf <dir> [--frames N | --replay R] [--frame N] [--scene S] [--render WxH] [--json]   # why a game is slow: the verdict, what
                                                # costs the most (the script and its line, the light, the texture, the effect)
                                                # and the next step, then the tables. Plays the saved scene (300 frames) or a
@@ -583,10 +603,11 @@ zig-out/bin/zigame net told <dir> [--player N] [--entity ID] [--max N] [--second
                                                # `who_is_told` tool and `/who_is_told` (docs/NETWORKING.md → "Who is told")
 zig-out/bin/zigame net host <dir> [--port N] [--ws-port N] [--model M] [--players N] [--delay N] [--headless] [--seconds N]   # host a match over UDP
                                                # (4242); --ws-port N also takes WebSocket joiners (a browser page, ?join=ws://<host>:N) into
-                                               # the same match, plain ws:// (wss:// through a TLS proxy); 0 picks a free port, both are printed.
+                                               # the same match, plain ws:// (wss:// through a TLS proxy); 0 picks a free port, both are printed,
+                                               # and under them what the others type: this machine's own address and the port.
                                                # The window (or --headless) waits for --players, then runs; a digest line every 5 s of ticks in the log
 zig-out/bin/zigame net join <dir> <host:port|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]   # join one over UDP, or
-                                               # over WebSocket by its ws:// URL (same project; it plays the host's model, which the
+                                               # over WebSocket by its ws:// URL (an address without its port is refused; same project; it plays the host's model, which the
                                                # host names as it lets it in, so a join line names none; --model names one, refused by a host on another). The
                                                # person's commands; no tool hosts or joins on its own (`allow_game_network` opens only what the
                                                # game asked in the agent's run, on the person's yes; docs/PRIVACY.md); `net_status` / `/net_status`

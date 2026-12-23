@@ -1,5 +1,5 @@
 //! **zigame's own miniaudio nodes** (docs/AUDIO.md → "Meters", "Reverb
-//! zones", "Occlusion"): three small effects written in Zig and hung in
+//! zones", "Occlusion"): small effects written in Zig and hung in
 //! miniaudio's node graph between the mix groups and the output.
 //!
 //! - `Meter` — a pass-through that measures what goes through it: RMS and peak
@@ -11,6 +11,8 @@
 //! - `Lowpass` — two cascaded one-pole low-passes with a cutoff the game thread
 //!   moves (what an occluded sound is heard through). Wide open it is a
 //!   bit-exact copy too.
+//! - `Weather` — the only one that has nothing going in: what the weather
+//!   sounds like, made as it is heard. There only in a scene with a `Weather`.
 //!
 //! **Threads.** miniaudio calls `process` on the audio thread when a device is
 //! open and inside `readFrames` otherwise; the game thread only ever writes a
@@ -25,6 +27,7 @@
 //! guard the engine and sound structs have: translate-c drops `_Alignas`.
 const std = @import("std");
 const ma = @import("miniaudio");
+const weather_sound = @import("../sound_design/weather_sound.zig");
 
 /// The callback shape miniaudio's `ma_node_vtable.onProcess` wants.
 const ProcessFn = fn (?*ma.ma_node, [*c][*c]const f32, [*c]ma.ma_uint32, [*c][*c]f32, [*c]ma.ma_uint32) callconv(.c) void;
@@ -441,5 +444,102 @@ pub const Lowpass = struct {
                 output[at] = self.second[channel];
             }
         }
+    }
+};
+
+// ─── Weather ────────────────────────────────────────────────────────────────
+
+/// Where the weather's sound comes into the mix: `sound_design/weather_sound.zig`
+/// makes it, this hands over what the game thread says of it.
+pub const Weather = struct {
+    base: ma.ma_node_base = .{},
+    channels: u32,
+    /// Audio thread only.
+    sound: weather_sound.WeatherSound,
+    heard: u32 = 0,
+    forgotten: u32 = 0,
+    /// Set by the game thread.
+    level: AtomicFloat = .{},
+    roof: AtomicFloat = .{},
+    rain: AtomicFloat = .{},
+    sand: AtomicFloat = .{},
+    wind: AtomicFloat = .{},
+    forget_count: std.atomic.Value(u32) = .init(0),
+    /// Claps told so far; `waiting` holds the last of them. One is written
+    /// before it is counted.
+    told: std.atomic.Value(u32) = .init(0),
+    taken: std.atomic.Value(u32) = .init(0),
+    waiting: [8]weather_sound.Clap = undefined,
+
+    const vtable = ma.ma_node_vtable{
+        .onProcess = process,
+        .onGetRequiredInputFrameCount = null,
+        .inputBusCount = 0,
+        .outputBusCount = 1,
+        .flags = 0,
+    };
+
+    pub fn create(allocator: std.mem.Allocator, graph: [*c]ma.ma_node_graph, channels: u32, sample_rate: u32) !*Weather {
+        const self = try allocator.create(Weather);
+        errdefer allocator.destroy(self);
+        self.* = .{ .channels = channels, .sound = .init(sample_rate) };
+        self.level.store(1);
+        self.roof.store(0);
+        if (!initBase(graph, &self.base, &vtable, &self.channels)) return error.AudioInitFailed;
+        return self;
+    }
+
+    /// Detach and free it.
+    pub fn destroy(self: *Weather, allocator: std.mem.Allocator) void {
+        ma.ma_node_uninit(@ptrCast(&self.base), null);
+        allocator.destroy(self);
+    }
+
+    /// The node miniaudio attaches from.
+    pub fn node(self: *Weather) *ma.ma_node {
+        return @ptrCast(&self.base);
+    }
+
+    /// Thunder that arrives now. One too many before the mixer looks is lost.
+    pub fn thunder(self: *Weather, clap: weather_sound.Clap) void {
+        const told = self.told.load(.monotonic);
+        if (told -% self.taken.load(.acquire) >= self.waiting.len) return;
+        self.waiting[told % self.waiting.len] = clap;
+        self.told.store(told +% 1, .release);
+    }
+
+    /// How loud all of it is, how much of the sky is roofed over, 0 to 1, and
+    /// what is in the air.
+    pub fn set(self: *Weather, level: f32, roof: f32, air: weather_sound.Air) void {
+        self.level.store(level);
+        self.roof.store(roof);
+        self.rain.store(air.rain);
+        self.sand.store(air.sand);
+        self.wind.store(air.wind);
+    }
+
+    /// Nothing that was told is heard any more.
+    pub fn forget(self: *Weather) void {
+        _ = self.forget_count.fetchAdd(1, .acq_rel);
+    }
+
+    fn process(node_ptr: ?*ma.ma_node, frames_in: [*c][*c]const f32, count_in: [*c]ma.ma_uint32, frames_out: [*c][*c]f32, count_out: [*c]ma.ma_uint32) callconv(.c) void {
+        _ = frames_in;
+        _ = count_in;
+        const self = owner(Weather, node_ptr);
+        const channel_count: usize = self.channels;
+        const forgotten = self.forget_count.load(.acquire);
+        const told = self.told.load(.acquire);
+        if (forgotten != self.forgotten) {
+            self.forgotten = forgotten;
+            self.sound.claps = @splat(null);
+            self.heard = told;
+        }
+        while (self.heard != told) : (self.heard +%= 1) self.sound.thunder(self.waiting[self.heard % self.waiting.len]);
+        self.taken.store(self.heard, .release);
+        self.sound.level_to = self.level.load();
+        self.sound.roof_to = self.roof.load();
+        self.sound.air_to = .{ .rain = self.rain.load(), .sand = self.sand.load(), .wind = self.wind.load() };
+        self.sound.fill(frames_out[0][0 .. count_out[0] * channel_count], channel_count);
     }
 };

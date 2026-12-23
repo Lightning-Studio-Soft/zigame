@@ -4,8 +4,9 @@
 //!
 //! It fills the window (the two panes only exist once a project is open). On
 //! top, always: the wordmark and the version, then the actions — **New
-//! project**, **Open folder…** (the system's folder picker), **Examples** and
-//! **Documentation**. Under them, one page at a time:
+//! project**, **Open folder…** (the system's folder picker), **Examples**,
+//! **What zigame can do** (`features_sheet.zig`) and **Documentation**. Under
+//! them, one page at a time:
 //!
 //! 1. **Recent projects** (`welcome_recent.zig`) — the projects this person
 //!    opened, newest first, in their own scrolling box: name, short path, when.
@@ -113,6 +114,7 @@ pub const tags = struct {
     pub const new_project = "welcome-new-project";
     pub const open_folder = "welcome-open-folder";
     pub const examples = "welcome-examples";
+    pub const features = "welcome-features";
     pub const docs = "welcome-docs";
     pub const back = "welcome-back";
     pub const create = "welcome-create";
@@ -1126,7 +1128,7 @@ pub const Welcome = struct {
         // Esc goes back to the first page, taken before any widget draws
         // because a focused field would eat it. Tab is never taken.
         // Settings has it first while it is up.
-        if (!self.settings.sheet.open and (self.page != .home or self.engine != null)) {
+        if (!self.settings.isOpen() and (self.page != .home or self.engine != null)) {
             for (dvui.events()) |*event| {
                 if (event.handled or event.evt != .key) continue;
                 const key = event.evt.key;
@@ -1202,7 +1204,7 @@ pub const Welcome = struct {
     /// The actions, then the page they chose.
     fn drawPages(self: *Welcome, column_width: f32) void {
         const theme = ds.tokens.current;
-        self.drawActions();
+        self.drawActions(column_width);
         if (self.notice) |text| _ = drawBanner(text, false, null);
         self.drawStatusAt(.top);
         if (self.show_path_field) {
@@ -1311,24 +1313,48 @@ pub const Welcome = struct {
     }
 
     /// **The actions**, on every page: New project and Open folder… first,
-    /// both filled — the two ways in — then Examples, and the docs at the end.
-    fn drawActions(self: *Welcome) void {
+    /// both filled — the two ways in — then Examples and what zigame can do, and
+    /// the docs at the end. A narrow window leaves out the icons, and in the
+    /// narrowest the docs are an icon alone.
+    fn drawActions(self: *Welcome, column_width: f32) void {
         const theme = ds.tokens.current;
+        const icons = column_width >= icons_from;
         var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
         defer row.deinit();
-        if (ds.button(@src(), "New project").variant(.filled).size(.md).icon("plus", ds.icons.plus).iconFirst().tag(tags.new_project).draw()) {
+        if (action(@src(), "New project", "plus", ds.icons.plus, icons).variant(.filled).tag(tags.new_project).draw()) {
             self.goTo(.new_project);
         }
-        if (ds.button(@src(), "Open folder…").variant(.filled).size(.md).icon("folder-open", ds.icons.folder_open).iconFirst().disabled(self.asking != null).tag(tags.open_folder).draw()) {
+        if (action(@src(), "Open folder…", "folder-open", ds.icons.folder_open, icons).variant(.filled).disabled(self.asking != null).tag(tags.open_folder).draw()) {
             self.pick(.open);
         }
-        if (ds.button(@src(), "Examples").variant(.outlined).size(.md).icon("gamepad", ds.icons.gamepad_2).iconFirst().tag(tags.examples).draw()) {
+        if (action(@src(), "Examples", "gamepad", ds.icons.gamepad_2, icons).variant(.outlined).tag(tags.examples).draw()) {
             self.goTo(.examples);
         }
-        ds.spacer(@src());
-        if (ds.button(@src(), "Documentation").variant(.ghost).size(.md).icon("book-open", ds.icons.book_open).iconFirst().tag(tags.docs).draw()) {
-            self.openDocs();
+        if (action(@src(), "What zigame can do", "compass", ds.icons.compass, icons).variant(.outlined).tag(tags.features).draw()) {
+            self.settings.showFeatures();
         }
+        ds.spacer(@src());
+        const reads = if (column_width >= docs_words_from)
+            action(@src(), "Documentation", "book-open", ds.icons.book_open, icons).variant(.ghost).tag(tags.docs).draw()
+        else docs: {
+            const wrap = dvui.box(@src(), .{}, .{ .gravity_y = 0.5 });
+            const wrap_rect = wrap.data().rectScale().r;
+            const pressed = ds.iconButton(@src(), "book-open", ds.icons.book_open).variant(.ghost).size(.md).tag(tags.docs).draw();
+            wrap.deinit();
+            ds.tooltip(@src(), wrap_rect).text("Documentation").draw();
+            break :docs pressed;
+        };
+        if (reads) self.openDocs();
+    }
+
+    /// The widths from which the actions keep their icons, and the docs their word.
+    const icons_from: f32 = 776;
+    const docs_words_from: f32 = 648;
+
+    /// One of the actions, its icon in front where there is room for icons.
+    fn action(src: std.builtin.SourceLocation, words: []const u8, comptime name: [:0]const u8, svg: []const u8, with_icon: bool) layout.Button {
+        const plain = ds.button(src, words).size(.md);
+        return if (with_icon) plain.icon(name, svg).iconFirst() else plain;
     }
 
     /// The typed-path field: shown when a path came from the command line or

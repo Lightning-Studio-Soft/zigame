@@ -13,6 +13,7 @@ const device_mod = @import("device.zig");
 const sdl3 = @import("sdl3");
 const platform = @import("../platform/window_sdl3.zig");
 const World = @import("../ecs/world.zig").World;
+const gltf = @import("../assets/gltf.zig");
 const world_renderer = @import("world_renderer.zig");
 const hud_dvui = @import("hud_dvui.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
@@ -24,6 +25,7 @@ const pipeline_share = @import("pipeline_share.zig");
 
 const WorldRenderer = world_renderer.WorldRenderer;
 const ColorTarget = world_renderer.ColorTarget;
+const adapter_class = @import("adapter_class.zig");
 const log = @import("../util/log.zig").scoped(.headless);
 const gpu_errors = @import("gpu_errors.zig");
 const submit = @import("submit.zig");
@@ -126,6 +128,7 @@ pub const HeadlessDevice = struct {
             defer wgpu.wgpuAdapterInfoFreeMembers(info);
             software = info.adapterType == wgpu.WGPUAdapterType_CPU;
             repeats = info.backendType != wgpu.WGPUBackendType_Metal;
+            adapter_class.note(info.adapterType);
             log.info("adapter: {s} ({s}), backend {d}{s}", .{
                 info.device.data[0..info.device.length],
                 info.description.data[0..info.description.length],
@@ -741,7 +744,7 @@ pub const SessionRenderer = struct {
         return .{ .ctx = self, .vtable = &vtable };
     }
 
-    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .renderPose = renderPose, .renderFrame = renderFrame, .describeFrame = describeFrame, .describeMemory = describeMemory };
+    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .expectAsset = expectAsset, .renderPose = renderPose, .renderFrame = renderFrame, .describeFrame = describeFrame, .describeMemory = describeMemory };
 
     /// `bench --render` (docs/TESTING.md → "Targets"): the session from its
     /// game camera, with its screens, into the kept offscreen target — then
@@ -827,6 +830,11 @@ pub const SessionRenderer = struct {
     fn invalidateAsset(ctx: *anyopaque, path: []const u8) void {
         const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
         self.world.invalidateAsset(path);
+    }
+
+    fn expectAsset(ctx: *anyopaque, path: []const u8, box: gltf.Bounds) void {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        self.world.expectAsset(path, box);
     }
 };
 

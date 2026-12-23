@@ -79,8 +79,8 @@ pub const Turns = struct {
         for (world.entitiesWith(components.Replicated)) |thing| {
             const replicated = world.getComponent(thing, components.Replicated) orelse continue;
             if (!scene.sight and !replicated.sight) continue;
-            // A tree is seen as one.
-            if (relevance.rootOf(world, thing) == thing) try self.lineUp(scene, viewers, thing);
+            // A tree is seen as one; of what is told for its parts, each is.
+            if (relevance.rootOf(world, thing) == thing and !relevance.isForParts(world, thing)) try self.lineUp(scene, viewers, thing);
         }
         try self.share(scene, viewers, budget);
     }

@@ -8,6 +8,7 @@
 const std = @import("std");
 const kept_growth = @import("kept_growth.zig");
 const height_scatter = @import("height_scatter.zig");
+const headless = @import("headless.zig");
 const kept_tests = @import("kept_draws_render_tests.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const world_renderer = @import("world_renderer.zig");
@@ -18,6 +19,7 @@ const fixtures = @import("../assets/fixtures.zig");
 const height_map = @import("../terrain/height_map.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -370,6 +372,7 @@ test "kept growth: a flight over a land that changes is the same film" {
 
 test "kept growth: and so with what is hidden left out" {
     try fly(.hiding, null, null, null, 40, 0x7ee5);
+    try fly(.shadows, null, null, null, 16, 0x7ee5);
 }
 
 test "kept growth: motion vectors and the eye's history see the same" {
@@ -486,7 +489,7 @@ test "kept growth: a cell that is let go gives its rows back, and the last one t
     try expect(cache.growth.gather != null);
     try expect(cache.growth.ranges.size > 0);
     land.pair.world.removeComponent(land.entity, components.TerrainScatter);
-    for (0..700) |_| cache.begin(allocator);
+    for (0..700) |_| cache.begin(allocator, &land.pair.world, 0);
     _ = try land.frame("bare hills");
     try expectEqual(0, cache.cells.count());
     try expectEqual(0, cache.growth.ranges.size);
@@ -504,4 +507,123 @@ test "kept growth: a few things are not worth a pass of their own" {
     land.rule(0).density = 0.05;
     _ = try land.frame("and many");
     try expect(land.growth_of().gather != null);
+}
+
+/// How many pixels of two pictures are not nearly the same.
+fn apart(one: []const u8, other: []const u8) usize {
+    var count: usize = 0;
+    var at: usize = 0;
+    while (at < one.len) : (at += 4) {
+        for (one[at..][0..3], other[at..][0..3]) |a, b| if (@max(a, b) - @min(a, b) > 24) {
+            count += 1;
+            break;
+        };
+    }
+    return count;
+}
+
+/// The two renderers' pictures of the world as it is.
+fn bothPictures(pair: *Pair) ![2][]u8 {
+    return picturesWith(pair, .{});
+}
+
+fn picturesWith(pair: *Pair, settings: rendering_settings.Settings) ![2][]u8 {
+    var pictures: [2][]u8 = undefined;
+    for (&pair.renderers, &pair.targets, &pictures, 0..) |*renderer, *target, *picture, index| {
+        errdefer for (pictures[0..index]) |made| allocator.free(made);
+        try renderer.renderWithSettings(&pair.world, pair.view.camera(), target, pair.time, settings);
+        picture.* = try headless.readback(allocator, pair.device.instance, pair.device.device, pair.device.queue, target);
+    }
+    return pictures;
+}
+
+test "kept growth: the wind leans what is kept as it leans what is composed, and writes nothing for it" {
+    for ([_]Way{ .gpu, .hiding }) |way| for ([_]bool{ false, true }) |blurred| {
+        var land = try Land.create(way);
+        defer land.destroy();
+        try land.build();
+        const pair = land.pair;
+        if (blurred) {
+            const eye = try pair.world.createNamedEntity("Camera");
+            try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
+            try pair.world.setComponent(eye, components.PostProcess, .{ .motion_blur = 1 });
+        }
+        const sky = try pair.world.createNamedEntity("Sky");
+        try pair.world.setComponent(sky, components.Weather, .{ .kind = .clear, .begun = true, .now_wind = .{ 22, 6, 0, 0 } });
+        var last: ?[]u8 = null;
+        defer if (last) |picture| allocator.free(picture);
+        var written: u64 = 0;
+        for (0..6) |step| {
+            const weather = pair.world.getComponentMut(sky, components.Weather).?;
+            weather.age += 9;
+            weather.now_wind[2] += 22.0 * 9.0 / 60.0;
+            weather.now_wind[3] += 6.0 * 9.0 / 60.0;
+            const pictures = try bothPictures(pair);
+            defer allocator.free(pictures[1]);
+            const pixels = pictures[0].len / 4;
+            errdefer std.debug.print("\n[kept growth] {s}, blurred {}, step {d}: {d} of {d} pixels apart\n", .{ @tagName(way), blurred, step, apart(pictures[0], pictures[1]), pixels });
+            // The two work it out on two processors: an edge may fall on the
+            // other side of a pixel's middle here and there.
+            if (pair.renderers[0].kept.ready) try expect(apart(pictures[0], pictures[1]) < pixels / 400);
+            if (last) |before| {
+                // They moved, and nothing was written again for it.
+                try expect(apart(before, pictures[0]) > pixels / 400);
+                if (step > 2) try expectEqual(written, land.growth_of().written);
+                allocator.free(before);
+            }
+            last = pictures[0];
+            written = land.growth_of().written;
+        }
+        try expect(land.growth_of().picks.items.len > 0);
+    };
+}
+
+test "kept growth: what the wind leans says where it was to a picture that follows only what moves" {
+    for ([_]Way{ .gpu, .hiding }) |way| {
+        var land = try Land.create(way);
+        defer land.destroy();
+        try land.build();
+        const pair = land.pair;
+        const eye = try pair.world.createNamedEntity("Camera");
+        try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
+        try pair.world.setComponent(eye, components.PostProcess, .{ .motion_blur = 1 });
+        const sky = try pair.world.createNamedEntity("Sky");
+        try pair.world.setComponent(sky, components.Weather, .{ .kind = .clear, .begun = true, .now_wind = .{ 22, 6, 0, 0 } });
+        const settings = rendering_settings.Settings{ .resolution = .{ .upscaler = .spatial } };
+        for (0..5) |step| {
+            const weather = pair.world.getComponentMut(sky, components.Weather).?;
+            if (step < 4) weather.age += 9;
+            const pictures = try picturesWith(pair, settings);
+            defer for (pictures) |picture| allocator.free(picture);
+            const pixels = pictures[0].len / 4;
+            errdefer std.debug.print("\n[kept growth] {s}, step {d}: {d} of {d} pixels apart\n", .{ @tagName(way), step, apart(pictures[0], pictures[1]), pixels });
+            // The one composed anew has each instance and where it was on the CPU.
+            if (pair.renderers[0].kept.ready) try expect(apart(pictures[0], pictures[1]) < pixels / 400);
+            if (step == 0) continue;
+            // Wind that stands still moves nothing, and draws no vector.
+            try expectEqual(step < 4, pair.renderers[0].velocity.?.drew);
+        }
+    }
+}
+
+test "kept growth: a rule that takes no wind stands still in it, as it does without weather" {
+    var land = try Land.create(.gpu);
+    defer land.destroy();
+    try land.build();
+    const pair = land.pair;
+    for (0..3) |rule| land.rule(rule).weather_wind = 0;
+    try land.settle();
+    const sky = try pair.world.createNamedEntity("Sky");
+    try pair.world.setComponent(sky, components.Weather, .{ .kind = .clear, .begun = true, .now_wind = .{ 22, 6, 0, 0 } });
+    const written = land.growth_of().written;
+    _ = try land.frame("wind that nothing takes");
+    try expectEqual(written, land.growth_of().written);
+    pair.world.getComponentMut(sky, components.Weather).?.age += 40;
+    try expect(!try land.frame("and later"));
+    // With its share again the trees are written once, and lean.
+    land.rule(0).weather_wind = 1;
+    const pictures = try bothPictures(pair);
+    defer for (pictures) |picture| allocator.free(picture);
+    try expect(land.growth_of().written > written);
+    try expect(apart(pictures[0], pair.last) > pictures[0].len / 4 / 400);
 }

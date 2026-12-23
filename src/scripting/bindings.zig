@@ -51,6 +51,7 @@ const save_loaded = @import("save_loaded.zig");
 const player_bindings = @import("player_bindings.zig");
 const pad_bindings = @import("pad_bindings.zig");
 const subtitle_bindings = @import("subtitle_bindings.zig");
+const row_tables = @import("row_tables.zig");
 
 /// Standard-library names copied into the shared base environment. Everything
 /// left out is out on purpose: `load`/`loadstring`/`dofile`/`loadfile` (a script
@@ -693,8 +694,13 @@ fn readOnlyError(lua: *Lua) i32 {
 /// read-only is the runtime's rule, not the shape of the
 /// environment the line runs in, so an entity handle found INSIDE a component
 /// (`Cam.FollowCamera.target`) or handed back by a raycast is held to it too.
+/// `what` is a literal: a chunk that may be taken back keeps it
+/// (`writing_calls.zig`), and a new one is said to stay until
+/// `ops/lua_take_back.zig` lists it.
 pub fn refuseReadOnly(lua: *Lua, what: []const u8) void {
-    if (ScriptRuntime.fromState(lua).read_only) raise(lua, "read-only: {s} would change the game", .{what});
+    const self = ScriptRuntime.fromState(lua);
+    if (self.read_only) raise(lua, "read-only: {s} would change the game", .{what});
+    if (self.writing_calls) |calls| calls.note(what);
 }
 
 /// Take a registry reference to the value on top of *this* state's stack (the
@@ -1252,9 +1258,8 @@ fn commitComponent(
 }
 
 /// Build the Lua table for one component by walking its descriptors. A row
-/// table (`Reactions`, `Variables`) becomes an array of row tables, so a script
-/// can READ what a reaction row says; writing rows from Lua is refused (see
-/// `applyComponentTable`) because a half-written table would be a silent bug.
+/// table (`Trigger.reactions`, `Variables.vars`) becomes an array of row
+/// tables, the shape `applyComponentTable` takes back.
 fn pushComponentTable(self: *ScriptRuntime, lua: *Lua, meta: *const ComponentMeta, ptr: [*]const u8) void {
     lua.createTable(0, @intCast(meta.fields.len + meta.rows.len));
     for (meta.fields) |*descriptor| {
@@ -1286,6 +1291,12 @@ fn pushComponentTable(self: *ScriptRuntime, lua: *Lua, meta: *const ComponentMet
 fn fieldNamed(lua: *Lua, meta: *const ComponentMeta, name: []const u8) ?*const FieldDescriptor {
     if (!meta.renamed_inside) return meta.field(name);
     return old_lua.hearing(lua, ComponentMeta.field, .{ meta, name });
+}
+
+/// `meta.rowTable(name)`, the same way.
+fn rowTableNamed(lua: *Lua, meta: *const ComponentMeta, name: []const u8) ?*const core.ecs.RowsDescriptor {
+    if (!meta.renamed_inside) return meta.rowTable(name);
+    return old_lua.hearing(lua, ComponentMeta.rowTable, .{ meta, name });
 }
 
 fn pushFieldValue(self: *ScriptRuntime, lua: *Lua, descriptor: *const FieldDescriptor, ptr: [*]const u8) void {
@@ -1329,25 +1340,18 @@ fn pushVector(lua: *Lua, descriptor: *const FieldDescriptor, lanes: [4]f32) void
 /// after the whole table applied, so a rejected table leaves the component as
 /// it was, and the table is read once: checking every value in a first pass
 /// and writing in a second read it twice (and ran a metatable's `__index`
-/// twice) for nothing the copy did not already give.
+/// twice) for nothing the copy did not already give. A row table's list is
+/// replaced whole, as a scene file and `set_component` do (`row_tables.zig`).
 fn applyComponentTable(lua: *Lua, meta: *const ComponentMeta, ptr: [*]u8, table_index: i32) void {
     const table = lua.absIndex(table_index);
     lua.pushNil();
     while (lua.next(table)) {
         const key = fieldName(lua, meta);
-        const descriptor = fieldNamed(lua, meta, key) orelse {
-            if (meta.rowTable(key) != null) {
-                if (std.mem.eql(u8, meta.name, "AnimationLayers")) {
-                    raise(lua, "{s}.{s} is a row table: change a layer with zigame.animation.set_layer(entity, layer, fields)", .{ meta.name, key });
-                }
-                if (std.mem.eql(u8, meta.name, "LimbIk")) {
-                    raise(lua, "{s}.{s} is a row table: change a limb with zigame.animation.set_limb(entity, limb, fields)", .{ meta.name, key });
-                }
-                raise(lua, "{s}.{s} is a row table: edit it in the scene file or the drawer, not from a script", .{ meta.name, key });
-            }
-            raise(lua, "{s} has no field \"{s}\"", .{ meta.name, key });
-        };
-        if (!saidAnew(lua, table, key, descriptor)) applyField(lua, meta, descriptor, ptr, lua.getTop());
+        if (fieldNamed(lua, meta, key)) |descriptor| {
+            if (!saidAnew(lua, table, key, descriptor)) applyField(lua, meta, descriptor, ptr, lua.getTop());
+        } else if (rowTableNamed(lua, meta, key)) |rows| {
+            if (!saidAnew(lua, table, key, rows)) applyRowTable(lua, meta, rows, ptr);
+        } else raise(lua, "{s} has no field \"{s}\"", .{ meta.name, key });
         lua.pop(1);
     }
 }
@@ -1402,10 +1406,11 @@ fn applyScriptTable(self: *ScriptRuntime, lua: *Lua, meta: *const ComponentMeta,
     }
 }
 
-/// Whether `key`, which the script's `table` says, is an old name of a field
-/// the table says by a newer one too: that one counts.
-fn saidAnew(lua: *Lua, table: i32, key: []const u8, descriptor: *const FieldDescriptor) bool {
-    return old_name.isSaidAnew(Keys{ .lua = lua, .table = table }, key, descriptor.name, descriptor.was);
+/// Whether `key`, which the script's `table` says, is an old name of what it
+/// names (a field, a list of rows) and the table says that by a newer one too:
+/// that one counts.
+fn saidAnew(lua: *Lua, table: i32, key: []const u8, named: anytype) bool {
+    return old_name.isSaidAnew(Keys{ .lua = lua, .table = table }, key, named.name, named.was);
 }
 
 /// The names a script's table says, for `old_name.isSaidAnew`.
@@ -1419,6 +1424,23 @@ const Keys = struct {
         return self.lua.getTableRaw(self.table) != .nil;
     }
 };
+
+/// Replace every row of `rows` in the staged copy with the list at the top of
+/// the stack, and say the old names in it. Nothing is held when it raises.
+fn applyRowTable(lua: *Lua, meta: *const ComponentMeta, rows: *const core.ecs.RowsDescriptor, ptr: [*]u8) void {
+    lua.checkStackErr(row_tables.stack_slots, "the rows are nested too deep");
+    var diag: core.serialization.Diag = .{};
+    const allocator = ScriptRuntime.fromState(lua).allocator;
+    const applied = if (meta.renamed_inside)
+        old_lua.hearing(lua, row_tables.apply, .{ allocator, lua, meta, rows, ptr, -1, &diag })
+    else
+        row_tables.apply(allocator, lua, meta, rows, ptr, -1, &diag);
+    applied catch |err| switch (err) {
+        error.OutOfMemory => raise(lua, "not enough memory for the rows of {s}.{s}", .{ meta.name, rows.name }),
+        // `raise` keeps a byte of its own at the end.
+        error.Refused => raise(lua, "{s}", .{diag.message()[0..@min(diag.message().len, 255)]}),
+    };
+}
 
 fn applyField(
     lua: *Lua,
@@ -2119,7 +2141,7 @@ const Batch = struct {
         const field_name = lua.checkString(3);
         const descriptor = fieldNamed(lua, meta, field_name) orelse {
             if (meta.rowTable(field_name) != null) {
-                raise(lua, what ++ ": {s}.{s} is a row table: edit it in the scene file or the drawer, not from a script", .{ meta.name, field_name });
+                raise(lua, what ++ ": {s}.{s} is a row table: read it with entity:get and write it whole with entity:set", .{ meta.name, field_name });
             }
             raise(lua, what ++ ": {s} has no field \"{s}\"", .{ meta.name, field_name });
         };

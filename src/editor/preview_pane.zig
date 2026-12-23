@@ -54,6 +54,7 @@ const model_bounds = @import("../assets/model_bounds.zig");
 const assets_sheet_mod = @import("assets_sheet.zig");
 const input_sheet_mod = @import("input_sheet.zig");
 const settings_sheet_mod = @import("settings_sheet.zig");
+const features_sheet_mod = @import("features_sheet.zig");
 const glass_capture = @import("glass_capture.zig");
 const theme_sheet_mod = @import("theme_sheet.zig");
 const style_sheet_mod = @import("style_sheet.zig");
@@ -107,7 +108,7 @@ pub const notice_share: f32 = 0.4;
 /// that a person who stops to look has already been saved.
 const checkpoint_quiet_seconds: f64 = 0.7;
 /// Longest status-strip note.
-const notice_bytes: usize = context_mod.DirectEdits.caption_bytes;
+pub const notice_bytes: usize = context_mod.DirectEdits.caption_bytes;
 /// The `F1` sheet: how wide it is, how much of that the chord column takes, and
 /// the scroll bar the rows must not run under.
 ///
@@ -504,6 +505,10 @@ pub fn planBar(room: BarRoom) BarPlan {
 pub const shortcut_sheet_tag = "preview-shortcut-sheet";
 /// The F1 sheet's "Take the tour" button (`tour.zig`).
 pub const shortcut_tour_tag = "preview-shortcut-tour";
+/// Beside it: the sheet "What zigame can do".
+pub const shortcut_features_tag = "preview-shortcut-features";
+/// The first key on that sheet: what the tour points at there.
+pub const shortcut_first_key_tag = "preview-shortcut-first-key";
 /// The engine's name and version in the F1 sheet's header.
 pub const version_caption_tag = "preview-shortcut-version";
 /// What that caption says: `zigame 1.0.0`, from `version.zig`.
@@ -675,6 +680,7 @@ const preview_recording = @import("preview_recording.zig");
 const recordings_mod = @import("recordings.zig");
 const preview_toolbar = @import("preview_toolbar.zig");
 const preview_status = @import("preview_status.zig");
+const tour_steps = @import("tour_steps.zig");
 
 /// Every file the preview pane's code lives in: this one and the siblings its methods
 /// moved to. What a test means by "drawn by this pane" when it filters widgets or
@@ -691,6 +697,7 @@ pub const source_files = [_][]const u8{
     "recording_card.zig",
     "preview_toolbar.zig",
     "preview_status.zig",
+    "help_menu.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -874,9 +881,9 @@ pub const PreviewPane = struct {
     keep_offer: ?u32 = null,
     /// The F1 / `?` shortcut sheet is showing.
     show_shortcuts: bool = false,
-    /// The F1 sheet's "Take the tour" was pressed, waiting for the shell,
-    /// which owns the tour (`tour.zig`).
-    tour_requested: bool = false,
+    /// What a sheet's button asked the tour for, waiting for the shell, which
+    /// owns the tour (`tour.zig`).
+    tour_requested: ?tour_steps.Request = null,
     /// Direct edits waiting to become one checkpoint (`PendingCheckpoint`), and
     /// this frame's clock, so every verb can reach it without threading `ctx`
     /// through five call sites.
@@ -933,6 +940,11 @@ pub const PreviewPane = struct {
     /// (`bar_overflow_width`), and closed again the moment the pane is wide
     /// enough for the buttons themselves.
     show_overflow: bool = false,
+    /// The help button's menu is open, and where the button is.
+    show_help_menu: bool = false,
+    help_anchor: dvui.Rect.Natural = .{},
+    /// The last page a press opened in the browser. A test opens none and reads this.
+    opened_page: ?[]const u8 = null,
     /// The debug-draw menu is open.
     show_debug_menu: bool = false,
     /// The project's debug-draw layers have been read from its
@@ -964,6 +976,12 @@ pub const PreviewPane = struct {
     /// **The `/settings` sheet**: the editor's own preferences and the
     /// project's mix.
     settings_sheet: settings_sheet_mod.SettingsSheet = .{},
+    /// "What zigame can do" (`/features`).
+    features_sheet: features_sheet_mod.FeaturesSheet = .{},
+    /// Words a sheet's button has for the chat box, waiting for the shell.
+    words_requested: ?[]const u8 = null,
+    /// The Publish sheet built the game since the shell last asked (`takeBuilt`).
+    built: bool = false,
     /// Settings → Art tools asked for the chat's Set up Blender card;
     /// the shell takes it (`takeBlenderCardRequest`).
     blender_card_request: bool = false,
@@ -1331,6 +1349,7 @@ pub const PreviewPane = struct {
         if (!self.photo_mode) {
             self.drawStatusStrip(ctx);
             if (self.show_logs) self.drawLogDrawer();
+            self.drawHelpMenu();
         }
     }
 
@@ -1658,6 +1677,11 @@ pub const PreviewPane = struct {
                 .close => self.upgrade_card.open = false,
                 .taken => self.still_revision +%= 1,
             }
+        }
+        if (motion.present("features", self.features_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawFeaturesSheet(fade.lift(area), scene);
         }
         // The drop pill last of the panels: it is the answer to a gesture
         // in progress and must not be under anything.
@@ -2103,9 +2127,14 @@ pub const PreviewPane = struct {
     pub const toggleShortcuts = preview_sheets.toggleShortcuts;
     pub const toggleSnapshots = preview_sheets.toggleSnapshots;
     pub const sheetOpen = preview_sheets.sheetOpen;
+    pub const openedSheet = preview_sheets.openedSheet;
+    pub const openSheet = preview_sheets.openSheet;
+    pub const putAway = preview_sheets.putAway;
+    pub const bringBack = preview_sheets.bringBack;
     pub const openInput = preview_sheets.openInput;
     pub const openSettings = preview_sheets.openSettings;
     pub const openPermissions = preview_sheets.openPermissions;
+    pub const openSettingsAt = preview_sheets.openSettingsAt;
     pub const toggleSettings = preview_sheets.toggleSettings;
     pub const openTheme = preview_sheets.openTheme;
     pub const openStyle = preview_sheets.openStyle;
@@ -2122,6 +2151,9 @@ pub const PreviewPane = struct {
     pub const openScenes = preview_sheets.openScenes;
     pub const openPublish = preview_sheets.openPublish;
     pub const openUpgrade = preview_sheets.openUpgrade;
+    pub const openFeatures = preview_sheets.openFeatures;
+    pub const openNews = preview_sheets.openNews;
+    pub const drawFeaturesSheet = preview_sheets.drawFeaturesSheet;
     const drawPublishSheet = preview_sheets.drawPublishSheet;
     const drawScenesSheet = preview_sheets.drawScenesSheet;
     const noteSceneTarget = preview_sheets.noteSceneTarget;
@@ -2217,6 +2249,7 @@ pub const PreviewPane = struct {
     pub const setNotice = preview_status.setNotice;
     pub const shownNotice = preview_status.shownNotice;
     const drawStatusStrip = preview_status.drawStatusStrip;
+    const drawHelpMenu = preview_status.drawHelpMenu;
     pub const netSummary = preview_status.netSummary;
     pub const nowPlaying = preview_status.nowPlaying;
     pub const drawPerfTable = preview_status.drawPerfTable;
@@ -2224,11 +2257,33 @@ pub const PreviewPane = struct {
 
     // ─── Play-mode edits ────────────────────────────────────────────────────
 
-    /// "Take the tour" was pressed on the F1 sheet since the last call.
-    pub fn takeTourRequest(self: *PreviewPane) bool {
-        const asked = self.tour_requested;
-        self.tour_requested = false;
-        return asked;
+    /// **Whether the next key is the preview's**, whatever else is up: the game
+    /// plays and the person turned to it last, an action waits for the key it is
+    /// to have, a drag that Esc cancels is under way, or a menu of its bars is
+    /// open.
+    pub fn keepsKeys(self: *const PreviewPane, ctx: *const Context) bool {
+        return preview_input.gameHasKeys(self, ctx) or self.input.isListening() or
+            self.gizmo.isDragging() or self.screen_drag != null or
+            self.show_time_menu or self.show_overflow or self.show_debug_menu or self.show_help_menu or
+            (if (self.lane_views) |views| views.menuOpen() else false);
+    }
+
+    /// What the tour was asked for since the last call (`Tour.follow`).
+    pub fn takeTourRequest(self: *PreviewPane) ?tour_steps.Request {
+        defer self.tour_requested = null;
+        return self.tour_requested;
+    }
+
+    /// Words for the chat box since the last call: a feature's sentence to try.
+    pub fn takeWordsRequest(self: *PreviewPane) ?[]const u8 {
+        defer self.words_requested = null;
+        return self.words_requested;
+    }
+
+    /// Whether the game was built on the Publish sheet since the last call.
+    pub fn takeBuilt(self: *PreviewPane) bool {
+        defer self.built = false;
+        return self.built;
     }
 
     /// The pending "you changed N things while playing" offer, taken once.

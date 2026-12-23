@@ -53,6 +53,8 @@ test "the changelog is the captions since the last release, oldest first, net of
         .{ .id = "8", .subject = "Reapply \"agent: Added a boss\"" },
         .{ .id = "7", .subject = "Revert \"agent: Added a boss\"" },
         .{ .id = "6", .subject = "agent: Added a boss" },
+        // Kept for Undo by `remove_file`: no change to the game.
+        .{ .id = "5b", .subject = "agent: Kept ui/old.json before removing it" },
         .{ .id = "5", .subject = "Revert \"edit: Moved Cube\"" },
         .{ .id = "4", .subject = "edit: Moved Cube" },
         .{ .id = "3", .subject = "edit: Publish settings: windows, linux" },

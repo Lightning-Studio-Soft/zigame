@@ -59,6 +59,8 @@ test "a Replicated round-trips through a scene file" {
     try world.setComponent(entity, components.Replicated, replicated);
     const guard = try world.createNamedEntity("Guard");
     try world.setComponent(guard, components.Replicated, .{ .audience = .party, .sight = true, .always = true, .rate = 10 });
+    const doll = try world.createNamedEntity("Doll");
+    try world.setComponent(doll, components.Replicated, .{ .audience = .parts });
     const json = try serialization.worldToJson(allocator, &world, &registry);
     defer allocator.free(json);
     var loaded = world_mod.World.init(allocator);
@@ -74,6 +76,7 @@ test "a Replicated round-trips through a scene file" {
     try expectEqual(components.Audience.party, guarded.audience);
     try expect(guarded.sight and guarded.always);
     try expectEqual(@as(f32, 10), guarded.rate);
+    try expectEqual(components.Audience.parts, loaded.getComponent(doll, components.Replicated).?.audience);
 }
 
 test "a Replicated that says nothing of who is told is written as it was before it could" {

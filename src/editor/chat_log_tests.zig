@@ -75,6 +75,8 @@ test "a project reopened shows what its chat showed: the words, the calls, the p
     const convo = &f.pane.convo;
     try convo.appendUser("Make a lantern \u{2014} \"warm\",\nplease.");
     try convo.appendAssistant("Done. See `scripts/lantern.lua`.");
+    try convo.appendSystem("Playing.");
+    try convo.appendAnswer("/help lamps", "### Lamps\n\n- **Where:** `/spawn` lamp");
     const rgba: [4 * 8 * 4]u8 = @splat(200);
     const picture = try png.encodeRgba(allocator, 8, 4, &rgba);
     defer allocator.free(picture);
@@ -96,7 +98,13 @@ test "a project reopened shows what its chat showed: the words, the calls, the p
     var users: usize = 0;
     var tools: usize = 0;
     var pictures: usize = 0;
+    var answers: usize = 0;
     for (f.entries()) |*entry| switch (entry.*) {
+        .system => |note| if (note.answer) {
+            answers += 1;
+            try expectEqualStrings("/help lamps", note.question);
+            try expectEqualStrings("### Lamps\n\n- **Where:** `/spawn` lamp", note.text);
+        },
         .user => |user| {
             users += 1;
             try expectEqualStrings("Make a lantern \u{2014} \"warm\",\nplease.", user.text);
@@ -120,6 +128,7 @@ test "a project reopened shows what its chat showed: the words, the calls, the p
     try expectEqual(@as(usize, 1), users);
     try expectEqual(@as(usize, 2), tools);
     try expectEqual(@as(usize, 1), pictures);
+    try expectEqual(@as(usize, 1), answers);
     try expectEqual(@as(u32, 7), f.pane.turn);
 
     // Opened and closed with nothing written: the same chat the next time.

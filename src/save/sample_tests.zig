@@ -141,7 +141,7 @@ test "sample: a component that is gone, one that is refused, a variable gained s
     var text = try game.saved(null);
     text = try game.with(text, "\"max\": 100,", "\"max\": 100, \"armor\": 5,");
     text = try game.with(text, "\"name\": \"Lever\",", "\"name\": \"Lever\", \"note\": 1,");
-    text = try std.mem.replaceOwned(u8, game.arena.allocator(), text, "\"Persist\": {", "\"Weather\": {},\n        \"Persist\": {");
+    text = try std.mem.replaceOwned(u8, game.arena.allocator(), text, "\"Persist\": {", "\"Gossip\": {},\n        \"Persist\": {");
 
     // The game has moved on: another variable, another marked entity.
     const table = components.variables_mod.table(&game.world).?;
@@ -153,7 +153,7 @@ test "sample: a component that is gone, one that is refused, a variable gained s
     try expectEqual(@as(f64, 50), components.variables_mod.getNumber(&game.world, "stamina").?);
     try expectLost(&losses,
         \\Hero: Health: Health has no field "armor", so none of it is read
-        \\Hero and 2 more: Weather: the game has no such component
+        \\Hero and 2 more: Gossip: the game has no such component
         \\
     );
     try expectEqual(@as(usize, 1), losses.removed.items.len);
@@ -437,7 +437,7 @@ test "sample: a player's progress loses the record of a scene the game no longer
 test "sample: a check in words" {
     const lost = [_]sample.Loss{
         .{ .of = "Hero", .what = "Health", .why = "Health has no field \"armor\", so none of it is read" },
-        .{ .of = "Enemy", .count = 3, .what = "Weather", .why = "the game has no such component" },
+        .{ .of = "Enemy", .count = 3, .what = "Gossip", .why = "the game has no such component" },
         .{ .of = "Lever", .why = "the game does not save it after the load" },
     };
     const checks = [_]struct { check: sample.Check, words: []const u8 }{
@@ -458,7 +458,7 @@ test "sample: a check in words" {
             .words =
             \\tests/saves/a.json: a saved game of scenes/a.json, 9 entities
             \\  lost: Hero: Health: Health has no field "armor", so none of it is read
-            \\  lost: Enemy and 2 more: Weather: the game has no such component
+            \\  lost: Enemy and 2 more: Gossip: the game has no such component
             \\  … and 5 more lost
             \\  a script fails: scripts/hero.lua:4: no gold
             \\  taken away, as the player used it up or the game has gained it since: Coin (the save makes one of its own), Lantern and 1 more

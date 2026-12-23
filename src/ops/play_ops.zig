@@ -134,8 +134,10 @@ fn beginRun(self: *Session) void {
     const behaves = behaviour.of(self.project.manifest());
     self.actions.from_components = behaves.clients_act_at_once;
     self.bus.hears_written = behaves.hear_script_variables;
+    self.bus.tells_day = behaves.day_events;
     self.window_has_scale = behaves.slow_motion_in_window;
     self.even_look = behaves.even_mouse_look;
+    procgen_ops.tellSky(self);
     // A snapshot that was loaded has its origin where a game had moved it.
     if (self.play_start_override == null) procgen_ops.noteFilesOrigin(self);
     // Whose own controls and options count.
@@ -205,6 +207,7 @@ fn restoreSnapshot(self: *Session) api.Error!void {
     serialization.worldFromJsonDiag(self.allocator, &fresh, &self.registry, json, &diag) catch |err| return Session.mapLoadError(err, &diag);
     self.world.deinit();
     self.world = fresh;
+    procgen_ops.tellSky(self);
     self.allocator.free(json);
     self.snapshot = null;
     // The scenes as they were at Play: a level a door loaded is gone,

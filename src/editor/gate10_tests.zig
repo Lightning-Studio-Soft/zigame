@@ -393,11 +393,8 @@ const Gate = struct {
         var turns: usize = 0;
         while (turns < 40) : (turns += 1) {
             const wanted_item = self.tagged(inspect_drawer.item_tags[index]) orelse break;
-            if (wanted_item.visible) break;
-            const anchor = for (inspect_drawer.item_tags[0..entries.len]) |tag| {
-                const item = self.tagged(tag) orelse continue;
-                if (item.visible) break item.rect.center();
-            } else break;
+            if (wanted_item.visible and self.nextIsVisible(index, entries.len)) break;
+            const anchor = self.insideMenu(entries.len) orelse break;
             try self.harness.open();
             try self.harness.moveTo(anchor.x, anchor.y);
             try self.harness.wheel(-100);
@@ -407,6 +404,31 @@ const Gate = struct {
         }
         try self.clickTag(inspect_drawer.item_tags[index]);
         try self.settle(3);
+    }
+
+    /// Whether the menu shows the entry after `index` too, or there is none. An
+    /// entry cut by the menu's lower edge is visible as well, and a click on its
+    /// middle lands outside the menu.
+    fn nextIsVisible(self: *Gate, index: usize, count: usize) bool {
+        for (inspect_drawer.item_tags[index + 1 .. count]) |tag| {
+            // A heading carries no tag.
+            if (self.tagged(tag)) |next| return next.visible;
+        }
+        return true;
+    }
+
+    /// The middle of an entry well inside the open menu, for the wheel: the first
+    /// and the last visible one can be cut by an edge.
+    fn insideMenu(self: *Gate, count: usize) ?Point {
+        var shown: [inspect_drawer.max_tagged_items]Point = undefined;
+        var len: usize = 0;
+        for (inspect_drawer.item_tags[0..count]) |tag| {
+            const item = self.tagged(tag) orelse continue;
+            if (!item.visible) continue;
+            shown[len] = item.rect.center();
+            len += 1;
+        }
+        return if (len == 0) null else shown[len / 2];
     }
 
     // ─── Reading the answer ─────────────────────────────────────────────────

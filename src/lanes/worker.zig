@@ -26,6 +26,7 @@
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
+const blender_background = @import("../ops/blender_background.zig");
 const server_mod = @import("../mcp/server.zig");
 const headless = @import("../gpu/headless.zig");
 const command_session = @import("../cli/command_session.zig");
@@ -205,12 +206,16 @@ pub fn run(init: std.process.Init, folder: []const u8, out: *Writer) !u8 {
         // What the person changes in this lane, told on its agent's next answer;
         // its calls open and close their windows on this lane's own trail.
         .edit_trail = &session.edit_trail,
+        // What Blender made meanwhile, the same.
+        .job_note = .{ .ctx = &session.blender_jobs.news, .take = blender_background.takeNews },
     }, session.threadSafeOps()) catch |err| {
         try out.print("zigame worker: cannot serve: {s}\n", .{@errorName(err)});
         return exit_failure;
     };
     defer server.stop();
     defer session.mailbox.close();
+    // The loop below steps Blender's jobs, with a picture to draw or none.
+    session.blender_jobs.host_steps = true;
 
     var door: person_door.Door = .{ .allocator = gpa, .io = io };
     defer door.deinit();

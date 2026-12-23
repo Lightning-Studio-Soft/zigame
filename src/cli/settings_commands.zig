@@ -330,6 +330,34 @@ pub fn runEnvironment(init: std.process.Init, invocation: Invocation, out: *Writ
     return exit_ok;
 }
 
+/// `zigame weather <dir> ls | set <kind|json-object> [--in <seconds>]`: the
+/// `weather` of the same two ops (docs/RENDERING.md → "Weather"). A change is
+/// saved into the default scene.
+pub fn runWeather(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    const session = (try openScene(init, invocation.dir.?, out)) orelse return exit_failure;
+    defer session.deinit();
+    const arena = init.arena.allocator();
+    if (invocation.weather_action.? == .ls) {
+        const json = session.ops().getEnvironment(arena) catch |err| return describeOpsError(err, out);
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{});
+        try out.print("{f}\n", .{std.json.fmt(parsed.object.get("weather") orelse .null, .{})});
+        return exit_ok;
+    }
+    const wanted = @import("../ops/weather_part.zig").wanted(arena, invocation.rest()[0], invocation.in_seconds) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidJson => return describeOpsError(error.InvalidJson, out),
+    };
+    const request = try std.fmt.allocPrint(arena, "{{\"weather\":{f}}}", .{std.json.fmt(wanted, .{})});
+    session.ops().setEnvironment(request) catch |err| return describeOpsError(err, out);
+    const scene_path = session.project.defaultScenePath();
+    session.ops().saveScene(scene_path) catch |err| return describeOpsError(err, out);
+    try out.print("Weather updated (saved {s}).\n", .{scene_path});
+    if (@import("../components/environment.zig").owner(&session.world) == null) {
+        try out.writeAll("The scene has no Environment, and nothing of a weather is drawn without one: `zigame environment <dir> preset noon` gives it a sky.\n");
+    }
+    return exit_ok;
+}
+
 /// `zigame style <dir> ls|set <name>` — the `get_art_style` /
 /// `set_art_style` ops (docs/RENDERING.md → "Art styles"): the styles with
 /// the one the project wears marked, or the whole game dressed in one as ONE

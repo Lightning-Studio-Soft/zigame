@@ -7,6 +7,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const reactions_mod = @import("../components/reactions.zig");
 const variables_mod = @import("../components/variables.zig");
+const environment_mod = @import("../components/environment.zig");
 const save_mod = @import("../save/save.zig");
 const sample = @import("../save/sample.zig");
 const save_paths = @import("../save/paths.zig");
@@ -50,8 +51,9 @@ pub fn scriptSaveWrite(ctx: *anyopaque, slot: []const u8) bool {
 
 /// `zigame.save` reading a slot: defers until end-of-script-phase when called
 /// from inside a running Lua callback (so a load never tears down the world
-/// while scripts are iterating), or runs immediately otherwise. False when the
-/// slot name is invalid or the file does not exist.
+/// while scripts are iterating) and to the end of an agent's chunk (so one that
+/// fails has loaded nothing, `run_lua_ops.run`), or runs immediately otherwise.
+/// False when the slot name is invalid or the file does not exist.
 pub fn scriptSaveRead(ctx: *anyopaque, slot: []const u8) bool {
     const self = from(ctx);
     const path = savePath(self, self.allocator, slot) catch return false;
@@ -59,7 +61,7 @@ pub fn scriptSaveRead(ctx: *anyopaque, slot: []const u8) bool {
     const file = std.Io.Dir.cwd().openFile(self.io, path, .{}) catch return false;
     file.close(self.io);
     if (self.scripts) |scripts| {
-        if (scripts.current != null) {
+        if (scripts.current != null or scripts.writing_calls != null) {
             const len = @min(slot.len, save_mod.max_slot_len);
             @memcpy(self.pending_save_load[0..len], slot[0..len]);
             self.pending_save_load[len] = 0;
@@ -357,6 +359,8 @@ pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *sa
     // The load may have made the entity the variables are on anew.
     if (self.start_variables) |*start| start.owner = variables_mod.owner(&self.world) orelse start.owner;
     self.elapsed = @floatCast(applied.playtime);
+    // Nobody lived the hours between the two: they are no dawn and no dusk.
+    if (environment_mod.owner(&self.world)) |sky| self.world.getComponentMut(sky, environment_mod.Environment).?.sun_was = .unknown;
     // Reset physics so stale body positions/velocities from before load never persist.
     if (self.physics) |sim| sim.reset();
     self.procgen.bodies_stale = true;

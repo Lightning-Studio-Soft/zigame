@@ -24,6 +24,7 @@ const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const components = @import("../components/mod.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
+const weather_rules = @import("../environment/weather.zig");
 const math = @import("../math/vec.zig");
 const bench = @import("../harness/bench.zig");
 const animation = @import("../animation/animation.zig");
@@ -217,6 +218,24 @@ pub const Cloths = struct {
     /// Look up the live `Instance` for `entity`, if present.
     pub fn instanceOf(self: *const Cloths, entity: Entity) ?*Instance {
         return self.instances.get(entity);
+    }
+
+    /// Point every hidden `Handle` of a world put back from its bytes
+    /// (`ecs/world_snapshot.zig`) at the instance its entity has now: the one
+    /// the bytes name may be gone. A sync next.
+    pub fn rebind(self: *Cloths, world: *World) void {
+        const holders = world.entitiesWith(Handle);
+        // Backwards: a handle removed shortens the list from its end.
+        var index = holders.len;
+        while (index > 0) {
+            index -= 1;
+            const entity = holders[index];
+            const instance = self.instances.get(entity) orelse {
+                world.removeComponent(entity, Handle);
+                continue;
+            };
+            if (world.getComponentMut(entity, Handle)) |handle| handle.instance = instance;
+        }
     }
 
     /// Synchronise all `Cloth` components while the scene is stopped (builds
@@ -487,8 +506,11 @@ pub const Cloths = struct {
             if (!cloth_comp.enabled) continue;
 
             const sig = structuralHash(cloth_comp);
-            const settings = settingsOf(cloth_comp);
+            var settings = settingsOf(cloth_comp);
             const model_mat = world_matrices.worldOf(world, entity);
+            // The weather's wind where it hangs, on top of its own.
+            const blown = weather_rules.windOn(world, .{ model_mat[3][0], model_mat[3][1], model_mat[3][2] }, cloth_comp.weather_wind);
+            for (&settings.wind, blown) |*lane, more| lane.* += more;
             const mat_hash = matrixHash(model_mat);
 
             if (self.instances.get(entity)) |existing| {

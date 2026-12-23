@@ -54,6 +54,7 @@ const occluder_fade = @import("occluder_fade.zig");
 const velocity_pass = @import("velocity_pass.zig");
 const world_detail = @import("world_detail.zig");
 const world_instances = @import("world_instances.zig");
+const world_lighting = @import("world_lighting.zig");
 const world_materials = @import("world_materials.zig");
 const world_renderer = @import("world_renderer.zig");
 const world_visibility = @import("world_visibility.zig");
@@ -109,6 +110,9 @@ pub const Keeping = struct {
     /// This frame's picks for `gather`, in the frame's arena; null when the CPU
     /// laid them out.
     gathering: ?[]const u32 = null,
+    /// Which of `WorldRenderer.draws` are the picks; the opaque ones around
+    /// them the frame makes itself.
+    picked_draws: struct { first: usize = 0, end: usize = 0 } = .{},
     /// How many entities were made and moved, ever: what a test asserts stands
     /// still when the world does.
     made: u64 = 0,
@@ -179,6 +183,7 @@ pub const Recorder = struct {
             .by_scale = made.layers != null,
             .receives = flags.receive_shadows,
             .second_uv = material.params.second_uv,
+            .turned_away = material.params.turned_away,
             .primitive = self.primitive,
             .levels = self.levels,
         });
@@ -225,6 +230,13 @@ fn fromNow(self: *const WorldRenderer, world: *const World) From {
     };
 }
 
+/// More lamps with shadows than eight of each are drawn from the table alone,
+/// and a picture taken once has to show them.
+fn asksForAtlas(world: *const World) bool {
+    const environment = components.environment_mod.active(world) orelse return false;
+    return environment.shadow_lights > 0;
+}
+
 /// Whether the table is this frame's now.
 fn bringUp(self: *WorldRenderer, arena: Allocator, world: *const World, eye: Vec, now: From) Allocator.Error!bool {
     const kept = &self.kept;
@@ -239,7 +251,7 @@ fn bringUp(self: *WorldRenderer, arena: Allocator, world: *const World, eye: Vec
         const before = kept.from.?.probes;
         if (self.capturing) next.probes = before else if (before != now.probes) try placeInProbes(self, world);
     } else {
-        if (kept.patient and !(if (kept.passed) |passed| tellsApart(self, world, passed, now) else false)) {
+        if (kept.patient and !asksForAtlas(world) and !(if (kept.passed) |passed| tellsApart(self, world, passed, now) else false)) {
             // Another world in between: the rows wait for theirs to come back.
             if (kept.from) |from| if (isSameWorld(from, now)) {
                 // The levels it shows go back to where this frame looks for them.
@@ -287,7 +299,7 @@ fn hearSince(self: *WorldRenderer, world: *const World, stores: *const Stores, f
     if (from.assets != now.assets) return false;
     const table = &self.kept.table;
     if (from.world != now.world) {
-        inline for (.{ components.MeshRenderer, components.MaterialComponent, components.Lod, components.Outline, components.FaceShading, components.Morph }) |T| {
+        inline for (.{ components.MeshRenderer, components.MaterialComponent, components.Lod, components.Outline, components.FaceShading, components.Morph, components.NightLight }) |T| {
             var changes = world.changesSince(T, from.world);
             switch (changes) {
                 .none => {},
@@ -314,6 +326,10 @@ fn hearSince(self: *WorldRenderer, world: *const World, stores: *const Stores, f
                 if (isFlashing(stores, entity) != table.stateOf(entity).flashing) try table.touchMade(self.allocator, entity);
             },
         }
+    }
+    // The sun moves, and nothing of a lamp was written.
+    for (world.entitiesWith(components.NightLight)) |entity| {
+        if (world_lighting.nightLevel(self, world, entity) != table.stateOf(entity).glow) try table.touchMade(self.allocator, entity);
     }
     if (from.matrices != now.matrices) {
         var moves = self.world_matrices.movedSince(from.matrices);
@@ -357,6 +373,7 @@ fn makeRows(self: *WorldRenderer, recorder: *Recorder, world: *const World, stor
     const state = &table.states.items[entity];
     state.animated = isAnimated(world, stores, entity);
     state.flashing = isFlashing(stores, entity);
+    state.glow = world_lighting.nightLevel(self, world, entity);
     recorder.begin(state.animated);
     const renderer = world.getComponent(entity, components.MeshRenderer) orelse {
         table.unwatch(entity);
@@ -460,6 +477,8 @@ pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, 
     const entities = world.entitiesWith(components.MeshRenderer);
     try table.picks.ensureTotalCapacity(self.allocator, entities.len);
     const fading = self.faded_count > 0;
+    // The kept shadow maps find their casters in the table themselves.
+    const maps_find_theirs = self.shadow_maps.choosing;
     const states = table.states.items;
     const rows = table.rows.slice();
     const flags = rows.items(.flags);
@@ -495,6 +514,7 @@ pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, 
                 if (here.hidden) self.views.noteHidden(self.allocator, table.standsIn(row));
                 if (!here.shadow) continue;
                 stats.shadow_only += 1;
+                if (maps_find_theirs) continue;
             } else {
                 triangles += rows.items(.triangles)[row];
                 floor = @min(floor, rows.items(.lowest)[row]);
@@ -583,10 +603,11 @@ fn pushFading(self: *WorldRenderer, row: u32, stats: *culling.Stats, triangles: 
         draw.scene_bind_group = groupOf(self, batch);
         draw.shadow_only = !here.drawn;
         draw.cast_shadows = part.casts;
+        draw.shadow_box = table.whereRowIs(row);
         draw.toon = flags.toon;
         draw.holes = true;
         var instance = rows.items(.instance)[row];
-        instance.flags[0] = occluder_fade.packFlag(making.receives, part.fade) + 512 * @as(f32, @floatFromInt(making.second_uv));
+        instance.flags[0] = occluder_fade.packFlag(making.receives, part.fade) + gpu_types.InstanceData.packRest(making.second_uv, making.turned_away);
         try self.opaque_pending.append(self.allocator, .{
             .draw = draw,
             .instance = instance,
@@ -697,6 +718,7 @@ pub fn flushKept(self: *WorldRenderer, arena: Allocator) !void {
         try layOut(self, picked.ids);
     }
     try self.draws.ensureUnusedCapacity(self.allocator, picked.runs.len);
+    self.kept.picked_draws = .{ .first = self.draws.items.len, .end = self.draws.items.len + picked.runs.len };
     const runs = try arena.alloc(kept_hide.Run, if (hiding.testing) picked.runs.len else 0);
     const arguments = if (hiding.testing) (try self.kept.gather.?.hiding(self.allocator)).target(runs.len) else null;
     hiding.runs = runs;

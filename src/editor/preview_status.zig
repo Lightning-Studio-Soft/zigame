@@ -4,6 +4,7 @@
 //! Methods of `PreviewPane`, re-declared on it (`preview_pane.zig`), so `pane.name()` works as before.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const motion = @import("motion.zig");
@@ -11,6 +12,7 @@ const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const shortcuts = @import("shortcuts.zig");
+const help_menu = @import("help_menu.zig");
 const bench = @import("../harness/bench.zig");
 const console_mod = @import("console.zig");
 const frame_readout = @import("frame_readout.zig");
@@ -22,6 +24,7 @@ const PreviewPane = preview_pane.PreviewPane;
 const drawer_height = preview_pane.drawer_height;
 const notice_seconds = preview_pane.notice_seconds;
 const notice_share = preview_pane.notice_share;
+const notice_bytes = preview_pane.notice_bytes;
 const NowPlaying = preview_pane.NowPlaying;
 const sound_pill_tag = preview_pane.sound_pill_tag;
 const net_pill_tag = preview_pane.net_pill_tag;
@@ -73,6 +76,26 @@ pub fn updatePerfLine(self: *PreviewPane) void {
     self.perf_frames = timings.frames;
     self.perf_len = harness_cards.writePerfLine(&self.perf_text, timings).len;
     self.perf_warm = harness_cards.overBudgetOf(timings, self.scene.session.perf.budget_ms);
+}
+
+/// The help button's menu, over the strip, and what was picked in it.
+pub fn drawHelpMenu(self: *PreviewPane) void {
+    const item = help_menu.draw(self.help_anchor, &self.show_help_menu) orelse return;
+    switch (item) {
+        .features => self.openFeatures(""),
+        .tour => self.tour_requested = .basics,
+        .shortcuts => self.openSheet(.shortcuts),
+        .docs, .problem => openPage(self, item.page().?),
+    }
+}
+
+/// Open `page` in the person's browser: they pressed a button that says so.
+fn openPage(self: *PreviewPane, page: []const u8) void {
+    self.opened_page = page;
+    if (builtin.is_test) return;
+    if (dvui.openURL(.{ .url = page })) return;
+    var buffer: [notice_bytes]u8 = undefined;
+    self.setNotice(std.fmt.bufPrint(&buffer, "The browser did not open: {s}", .{page}) catch "The browser did not open.");
 }
 
 /// A one-line note in the status strip, for a few seconds.
@@ -151,16 +174,15 @@ pub fn drawStatusStrip(self: *PreviewPane, ctx: *Context) void {
     {
         var wrap = dvui.box(@src(), .{}, .{ .gravity_x = 1, .gravity_y = 0.5 });
         const wrap_rect = wrap.data().rectScale().r;
-        const clicked = ds.iconButton(@src(), "shortcuts", ds.icons.keyboard)
-            .variant(if (self.show_shortcuts) .accent_ghost else .ghost)
+        const clicked = ds.iconButton(@src(), "help", ds.icons.circle_question_mark)
+            .variant(if (self.show_help_menu) .accent_ghost else .ghost)
             .size(.sm)
+            .tag(help_menu.button_tag)
             .draw();
         wrap.deinit();
-        var tip_buffer: [48]u8 = undefined;
-        var key_buffer: [16]u8 = undefined;
-        const key = shortcuts.chordText(&key_buffer, .show_shortcuts);
-        ds.tooltip(@src(), wrap_rect).text(std.fmt.bufPrint(&tip_buffer, "Shortcuts ({s})", .{key}) catch "Shortcuts").draw();
-        if (clicked) self.toggleShortcuts();
+        self.help_anchor = .cast(dvui.windowRectScale().rectFromPhysical(wrap_rect));
+        if (!self.show_help_menu) ds.tooltip(@src(), wrap_rect).text("Help").draw();
+        if (clicked) self.show_help_menu = !self.show_help_menu;
     }
 
     // **A lane is being merged into main** (docs/HISTORY.md → "Merging"): git

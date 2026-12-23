@@ -198,6 +198,38 @@ Values are range-checked against the component's metadata (the same limits the i
 uses), and a rejected `set` writes **nothing** — a bad field cannot leave a half-applied
 component.
 
+### Rows
+
+Some components hold a **list of rows**: `Screens.screens`, `Trigger.reactions`,
+`Variables.vars`, a `Mover`'s `points`. In Lua it is an array of tables, one per row, with the
+names the scene file uses (docs/PROJECT_FORMAT.md → "Row tables"):
+
+```lua
+local menus = zigame.world.spawn("Menus")
+menus:add("Screens", { pause_screen = "pause", screens = {
+  { name = "title", show_on_start = true },
+  { name = "pause" },
+} })
+
+local list = menus:get("Screens").screens   -- one row more: read, change, write back
+list[#list + 1] = { name = "win" }
+menus:set("Screens", { screens = list })
+
+self:add("Trigger", { reactions = {
+  { on = "enter", ["do"] = "add_to_variable", target = "coins", value = "1" },
+} })
+```
+
+A written list **replaces every row**: a field a row leaves out takes its default, and `{}`
+clears the list. It is checked as the scene file's is and refused in the same words, rows
+counted from 1: `Variables.vars[2].number must be a number`. (`do` is a word of Lua's own, so
+that key needs its brackets.) To change **one** thing in a row there are better calls:
+`zigame.vars.set` for a variable (reactions `on` `variable` hear it, and never hear a written
+list), `zigame.animation.set_layer` and `set_limb` for a layer or a limb, which leave the
+others' fades running.
+
+### Native components
+
 A project's own **native** components (Zig in `src/`, docs/PROJECT_FORMAT.md → "Native code")
 are registered components like any other: `self:get("Wobble").amplitude`, `self:set("Wobble",
 { amplitude = 2 })`, and `Buoy.Wobble.amplitude` in the console, with their own descriptors'
@@ -242,7 +274,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `SettingsPage` | `pages` (string: which, commas between), `player`, `rows` (ints), `row_height`, `gap` (numbers), `back_button` (bool), where it is as any widget + `reactions` — the player's own controls and options as a page; emits `click` and `focus` (docs/CONTROLS.md → "The controls page") |
 | `InputContext` | `on`, `off` (strings), `player` (int) — which contexts of the input map are on for a player, by name with commas between (docs/PROJECT_FORMAT.md → "Contexts") |
 | `Team` | `team`, `party` (strings, ≤ 23 bytes) — whose side the entity and what is under it is on; the nearest one above counts, and no name is no team (docs/NETWORKING.md → "Who is told") |
-| `Replicated` | `fields` (string), `velocity`, `sight`, `always` (bools), `priority`, `precision`, `relevance`, `rate`, `audience` (`"everyone"`/`"team"`/`"party"`/`"owner"`) — what a state-sync host sends of the entity, how often and to whom, docs/NETWORKING.md → "`Replicated`" |
+| `Replicated` | `fields` (string), `velocity`, `sight`, `always` (bools), `priority`, `precision`, `relevance`, `rate`, `audience` (`"everyone"`/`"team"`/`"party"`/`"owner"`/`"parts"`) — what a state-sync host sends of the entity, how often and to whom, docs/NETWORKING.md → "`Replicated`" |
 | `Room` | `size` (vec3, half of it), `offset` (vec3), `margin`, `opens_to` (string, the names of rooms, `outside`) — a box whose things are told only to the players in it or in a room that opens to it, docs/NETWORKING.md → "Who is told" |
 | `SaveTrigger` | `slot` (string), `mode` (`"save"`/`"load"`), `size`/`offset` (vec3), `filter_tag` (string), `cooldown`, `now`, `enabled` (bools) + `reactions` — a save point you walk into; emits `saved` / `loaded` |
 | `Prefab` | `source` (string), `root` (entity), `local` (int) — which prefab instance this entity belongs to (docs/PROJECT_FORMAT.md → "Prefabs"). Read it; do not write it — `make_prefab` and `instantiate` do |
@@ -262,7 +294,11 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `Sprite` | `texture` (string), `size`/`pivot` (vec2), `color`, `flip_x`/`flip_y` (bools), `frame` (int), `frames` (vec2), `layer` (int), `billboard` (bool), `filter` (`"linear"`/`"nearest"`) — a flat textured quad, docs/RENDERING.md → "Sprites and tilemaps" |
 | `Tilemap` | `tileset` (string), `tile_size` (vec2), `columns`/`width`/`height` (int), `cell_size` (vec2), `layer` (int), `map` (string), `filter` (`"linear"`/`"nearest"`) — a grid of tiles cut from one sheet, docs/RENDERING.md → "Sprites and tilemaps" |
 | `PostProcess` | `enabled` (bool), `exposure` (float, EV), `tonemap` (`"aces"`/`"reinhard"`/`"none"`), `bloom`/`bloom_threshold`, `vignette`, `saturation`, `contrast`, `color_tint` (color), `chromatic_aberration`, `film_grain`, `grain_seed`, `fxaa` (bool) — screen-space post-processing on a camera entity, docs/RENDERING.md → "Post-processing" |
-| `Environment` | `sky` (`"color"`/`"gradient"`/`"hdri"`/`"atmosphere"`), `sky_color`/`zenith_color`/`horizon_color`/`ground_color` (colors, linear light), `hdri` (string), `hdri_rotation`, `sky_intensity`/`ambient_intensity`/`reflection_intensity`, `fog` (`"none"`/`"linear"`/`"exponential"`), `fog_color`, `fog_start`/`fog_end`/`fog_density`/`fog_height`/`fog_height_falloff`, `shadow_quality` (`"low"`/`"medium"`/`"high"`), and for the atmosphere sky `time_of_day` (hours; the tick advances it by `day_length`), `day_length`, `sun_tilt`, `sun_intensity`, `atmosphere_height`, `atmosphere_density` — the scene's sky, sky lighting, fog and shadow quality, one per scene, docs/RENDERING.md → "Environment" |
+| `Environment` | `sky` (`"color"`/`"gradient"`/`"hdri"`/`"atmosphere"`), `sky_color`/`zenith_color`/`horizon_color`/`ground_color` (colors, linear light), `hdri` (string), `hdri_rotation`, `sky_intensity`/`ambient_intensity`/`reflection_intensity`, `fog` (`"none"`/`"linear"`/`"exponential"`), `fog_color`, `fog_start`/`fog_end`/`fog_density`/`fog_height`/`fog_height_falloff`, `atmosphere_model` (`"simple"`/`"full"`), `aerial_perspective`, `sun_size`, `moon_phase`, `moon_intensity`, `stars`, `shadow_quality` (`"low"`/`"medium"`/`"high"`), `shadow_memory` (megabytes, 128; 0 for none), `shadow_lights` (0 to 64; 0 is eight point lights and eight spots), `contact_shadows` (metres, 0 is off), and for the atmosphere sky `time_of_day` (hours; the tick advances it by `day_length`), `day_length`, `sun_tilt`, `sun_intensity`, `atmosphere_height`, `atmosphere_density`; the lit fog: `air` (bool), `air_density`, `air_color`, `air_height`, `air_height_falloff`, `air_anisotropy`, `air_distance`, `air_ambient`, `air_light`, `air_noise`, `air_noise_size`, `air_wind` (vec3; docs/RENDERING.md → "Air that light shines through") — the scene's sky, sky lighting, fog and shadow quality, one per scene, docs/RENDERING.md → "Environment" |
+| `FogVolume` | `shape` (`"box"`/`"sphere"`), `size` (vec3), `density` (below 0 clears the air), `color`, `softness` — fog of its own shape that light shines through, while `Environment.air` is on, docs/RENDERING.md → "Air that light shines through" |
+| `Weather` | `kind` (`"clear"`/`"cloudy"`/`"overcast"`/`"rain"`/`"storm"`/`"snow"`/`"fog"`/`"sandstorm"`), `intensity`, `blend_seconds`, `wind` (0: the kind's own), `wind_direction` (vec3), `changes_minutes`, `climate` (`"mild"`/`"cold"`/`"dry"`), `seed`, `sound`; to read: `change`, `wetness`, `snow_depth` — write `kind` and the weather changes over `blend_seconds`; the rest of its fields are the engine's own, docs/RENDERING.md → "Weather" |
+| `NightLight` | `sun_below`, `fade`, `spread` (degrees of the sun), `in_storms` — beside a lamp's `Light` or glowing mesh: on at dusk, off at dawn, docs/RENDERING.md → "Lamps at dusk" |
+| `Clouds` | `coverage`, `kind` (0 a sheet, 0.5 heaps, 1 towers), `bottom`/`top` (metres), `density`, `color`, `detail`, `wind` (vec3), `seed`, `high_clouds`, `shadow` — the scene's own clouds; a `Weather` brings its own over them, docs/RENDERING.md → "Clouds" |
 | `FloatingOrigin` | `enabled` (bool), `focus` (entity), `threshold`, `cell`, `origin_x`/`origin_y`/`origin_z` (ints, cells), `shifts` (int) — keeps a big world near zero while playing: past the threshold every root `Transform` shifts back by whole cells, so a world position is `origin × cell + position`; one per scene, docs/PROCGEN.md → "The floating origin" |
 | `Crowd` | `capacity`, `spawn_at_start` (ints), `spawn_radius`, `region_size`, `cell_size`, `tick_rate`, `speed`, `radius`, `separation`, `climb_density`/`climb_height`/`climb_speed`, `max_slope`, `health`, `target_tag`/`avoid_layers` (strings), `mesh`/`material` (strings), `unit_height`, `seed` (int), `attack_damage`, `attack_range`, `attack_tags` (string, comma list) — the settings of up to a million units; the units themselves are `zigame.crowd.*` (below, docs/SCALE.md) |
 | `CrowdWaves` | `crowd` (entity), `enabled` (bool), `count`/`growth` (ints), `interval`, `next_in` (seconds), `radius`, `waves`/`wave` (ints) — a spawn point sending a crowd growing waves on the crowd's clock; `wave` is how many came, docs/SCALE.md → "Waves" |
@@ -274,7 +310,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `SpriteLighting` | `normal_map` (string), `normal_strength`, `lit` (bool) — how the `Sprite`/`Tilemap` beside it takes the 2D lights |
 | `Terrain` | `size`, `resolution` (int), `height`, `frequency`, `octaves` (int), `seed` (int), `material` (string), `cast_shadows`/`receive_shadows` (bools) — ground generated from noise, docs/RENDERING.md → "Terrain and water" |
 | `TerrainMaterials` | `materials` (a row table: `material`/`mask` (strings), `tile`, `mask_channel` (`"red"`/`"green"`/`"blue"`/`"alpha"`), `slope_min`/`slope_max`/`slope_blend`, `height_min`/`height_max`/`height_blend`) — up to eight materials painted over a height-mapped `Terrain` by slope, height and mask, docs/RENDERING.md → "Ground materials" |
-| `TerrainScatter` | `rules` (a row table: `mesh`/`material`/`mask` (strings), `density`, `spacing`, `slope_min`/`slope_max`, `height_min`/`height_max`, `mask_channel`, `on_material` (int), `scale` (vec3), `scale_jitter`, `sink`, `tilt`, `seed` (int), `draw_distance`, `cast_shadows` (bool)) — grass, rocks and trees grown on a height-mapped `Terrain` by rule, docs/RENDERING.md → "What grows on the ground" |
+| `TerrainScatter` | `rules` (a row table: `mesh`/`material`/`mask` (strings), `density`, `spacing`, `slope_min`/`slope_max`, `height_min`/`height_max`, `mask_channel`, `on_material` (int), `scale` (vec3), `scale_jitter`, `sink`, `tilt`, `seed` (int), `draw_distance`, `cast_shadows` (bool), `weather_wind`) — grass, rocks and trees grown on a height-mapped `Terrain` by rule, docs/RENDERING.md → "What grows on the ground" |
 | `Water` | `size` (vec2), `resolution` (int), `color`, `wave_height`, `wave_length`, `wave_speed`, `direction` (degrees), `roughness` — moving water driven by the scene clock |
 | `ReflectionProbe` | `size` (vec3), `intensity`, `resolution` (int), `realtime` (bool) — a local reflection captured at the entity, docs/RENDERING.md → "Reflection probes" |
 | `Occluder` | `enabled` (bool) — marks an opaque cube or plane as hiding what is behind it from the draw lists, docs/RENDERING.md → "Occlusion culling" |
@@ -315,7 +351,7 @@ end
 ```
 
 What plays *over* that is `AnimationLayers` (docs/RENDERING.md → "Animation" → "Layers"). Its
-layers are a row table, so a script changes one with `zigame.animation.set_layer`. Give the
+layers are rows, and a script changes one of them with `zigame.animation.set_layer`. Give the
 character a layer called `Arms` with `bones` `Spine, -Head` and an empty `clip`; the legs keep
 walking under the swing, and `once` fades the arms back to the walk at its end:
 
@@ -590,6 +626,7 @@ the data-only behaviours say without any of them knowing it exists:
 | `saved` / `loaded` | `SaveTrigger` | — |
 | `out_of_lives` | `Respawn`, for the death after the last of its `lives` | — |
 | `level_started` / `level_completed` / `game_completed` | `Levels` | — (`value` is the level's number) |
+| `dawn` / `dusk` | the entity with the `Environment` | — (`value` is the hour): the sun of an `atmosphere` sky rose or set, docs/RENDERING.md → "Lamps at dusk" |
 | `screen_shown` / `screen_hidden` | a screen coming up or going down; the payload is `{ screen }`, its name | — |
 
 ```lua
@@ -1380,11 +1417,12 @@ several entities, which is also how each gets its own anchor. `visible = false` 
 label without removing it. The full reference is `docs/HUD.md`.
 
 `world = true` makes it a **name tag** instead: the label is placed over the entity's own
-position (plus `world_offset`, a metre up by default) and follows it, clamped to the edge
-of the frame rather than drawn outside it.
+position (plus `world_offset`, a metre up by default) and follows it. When the entity
+leaves the picture its tag waits at the edge, half of it cut; `keep_inside = true` keeps
+the whole line in the picture, and `hide_offscreen = true` draws nothing.
 
 ```lua
-self:set("Label", { text = "Boss", world = true, world_offset = { 0, 2.2, 0 } })
+self:set("Label", { text = "Boss", world = true, world_offset = { 0, 2.2, 0 }, keep_inside = true })
 ```
 
 ## Screens
@@ -1799,10 +1837,27 @@ The tool answers one JSON object:
   is its id (the conversions of "Project tools"). An answer past 256 KiB is refused with the
   reason: return a count or a few fields, not the world. A chunk up to 64 KiB is compiled; a
   lone expression is returned without `return`, as in the console.
-- **An error** is the tool's error — `run_lua:3: attempt to index a nil value` — followed by
-  the same JSON, because **what the chunk changed before the error stays changed** (there is
-  no transaction, as there is none for a script). `touched` says what. The command line does
-  not commit a failed chunk, and its process ends with the change unsaved.
+- **A chunk that fails changes nothing.** The answer is the tool's error, `run_lua:3: attempt to
+  index a nil value`, and everything the chunk did before that line is **taken back**, so the
+  chunk, corrected and sent whole, makes each thing once. That is every entity it spawned,
+  destroyed, reparented or changed, the bodies it pushed, what it broke with `break_now` (whole
+  again, its joints on it: docs/PHYSICS.md → "A trial"), a crowd's units, a planet's digs, the
+  screens, the events and scene changes still waiting, the time scale and `math.random`: the
+  world goes back as bytes, a rollback's way (`ops/lua_take_back.zig`), so a running game goes on
+  as if the chunk had never been sent, and a match with other machines stays in step. The JSON
+  says how many changes went (`"taken_back": 3`) and names the calls whose effect had left the
+  game and stays (`"not_taken_back": ["zigame.save.write"]`): saves, sounds, the network,
+  rumble, a push on a cloth, and a dig in a match whose host orders the digs. What could not be
+  put back is named there in words, as `the bodies' speeds` after a chunk that dug up more ground
+  than there are places for bodies. A table a `zigame.require` module keeps is not taken back
+  either.
+- `zigame.save.read` loads its save when the chunk has finished, as it waits for the end of the
+  script phase in a game's own script: a chunk that fails has loaded nothing. While the game
+  plays, what the save puts back is the running game's: it never reaches the scene Stop restores.
+- `"keep_changes": true` keeps what the chunk did before the error, and `touched` says what. A
+  person's own door, `/lua` and `zigame lua`, always keeps it; the command line does not commit
+  a failed chunk, and its process ends with the change unsaved. A machine without the memory to
+  take a chunk back keeps it too, whole, and the error says so.
 - **A read-only turn refuses it** (Explain; `AgentSession.toolGate`), like every mutating tool.
 - **Stopped**, the world is the scene: the change is made and the **next checkpoint carries
   it** — the turn's own at the end of the agent's reply, a `/lua` row's `edit:` one, or the

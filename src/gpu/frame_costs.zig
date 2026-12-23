@@ -15,6 +15,7 @@ const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const Camera = @import("../scene/camera/camera.zig").Camera;
 const components = @import("../components/mod.zig");
+const daylight = @import("../environment/daylight.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const texture_mod = @import("../assets/texture.zig");
 const report = @import("../harness/frame_report.zig");
@@ -165,7 +166,12 @@ pub fn collect(self: *WorldRenderer, arena: Allocator, world: *const World, view
     // the models have the copies one draw covers.
     picture.casting_triangles = @max(picture.casting_triangles, all_casting);
     picture.drawn = drawn;
+    picture.shadows_kept = self.shadow_maps.choosing;
     picture.lights = try lights(arena, world);
+    if (picture.shadows_kept) for (picture.lights) |*light| {
+        light.shadow_kept = castsAny(world, light.members);
+        light.shadow_shared = light.shadow_kept and light.kind != .sun and self.shadow_maps.atlas_active;
+    };
     picture.textures = try textures(&walk);
     picture.tiles = try tiles(&walk);
     return picture;
@@ -360,10 +366,11 @@ const Alike = struct { light: report.Light, members: std.ArrayList(u32) = .empty
 
 /// Every light that shines, by kind and name: "Lamp 1" to "Lamp 40" are one row.
 pub fn lights(arena: Allocator, world: *const World) ![]report.Light {
+    const day = daylight.Day.of(world);
     var rows: [@typeInfo(report.LightKind).@"enum".field_names.len]std.StringArrayHashMapUnmanaged(Alike) = @splat(.empty);
     for (world.entitiesWith(components.LightComponent)) |entity| {
         const light = world.getComponent(entity, components.LightComponent) orelse continue;
-        if (light.intensity <= 0) continue;
+        if (light.intensity <= 0 or daylight.levelIn(world, &day, entity) == 0) continue;
         const kind: report.LightKind = switch (light.kind) {
             .directional => .sun,
             .point => .point,
@@ -388,6 +395,14 @@ pub fn lights(arena: Allocator, world: *const World) ![]report.Light {
         try out.append(arena, alike.light);
     };
     return out.items;
+}
+
+fn castsAny(world: *const World, members: []const u32) bool {
+    for (members) |entity| {
+        const light = world.getComponent(entity, components.LightComponent) orelse continue;
+        if (light.cast_shadows) return true;
+    }
+    return false;
 }
 
 /// Every picture on the graphics card, with who wears it.

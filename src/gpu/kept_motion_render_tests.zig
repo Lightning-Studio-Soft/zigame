@@ -131,7 +131,7 @@ const Street = struct {
 const aspect: f32 = @as(f32, kept_tests.width) / @as(f32, kept_tests.height);
 
 test "kept motion: what moves in a street that stands still, at every scale and however it is laid out" {
-    for (Way.all) |way| {
+    for (Way.layouts) |way| {
         var street = try Street.init(way);
         defer street.deinit();
         for ([_]f32{ 0.33, 0.5, 0.67, 0.8, 1, 1.5 }) |scale| {
@@ -149,7 +149,7 @@ test "kept motion: what moves in a street that stands still, at every scale and 
 }
 
 test "kept motion: from the first frame it moves until it rests, and none where it was not seen before" {
-    for (Way.all) |way| {
+    for (Way.layouts) |way| {
         var street = try Street.init(way);
         defer street.deinit();
         street.pair.settings.resolution = .{ .scale = 0.5 };
@@ -176,7 +176,7 @@ test "kept motion: from the first frame it moves until it rests, and none where 
 }
 
 test "kept motion: out from behind a wall it has the way it came" {
-    for (Way.all) |way| {
+    for (Way.layouts) |way| {
         var street = try Street.init(way);
         defer street.deinit();
         const pair = street.pair;
@@ -196,7 +196,7 @@ test "kept motion: out from behind a wall it has the way it came" {
                 if (own == 0) gone += 1 else if (seen > all * 0.85) whole += 1 else part += 1;
                 if (own == 0) switch (way) {
                     .here => try expect(pair.kept().frameStats().culled.occluded > 0),
-                    .gpu => {},
+                    .gpu, .shadows => {},
                     .hiding => try expect(pair.hidden().instances > 0),
                 };
             }
@@ -208,7 +208,7 @@ test "kept motion: out from behind a wall it has the way it came" {
 }
 
 test "kept motion: from one level to the next it goes on" {
-    for (Way.all) |way| {
+    for (Way.layouts) |way| {
         var street = try Street.init(way);
         defer street.deinit();
         const pair = street.pair;
@@ -227,7 +227,7 @@ test "kept motion: from one level to the next it goes on" {
 }
 
 test "kept motion: both levels move while one fades into the next" {
-    for (Way.all) |way| {
+    for (Way.layouts) |way| {
         const pair = try Pair.create(way);
         defer pair.destroy();
         try kept_tests.writeFiles(pair);
@@ -250,7 +250,7 @@ test "kept motion: both levels move while one fades into the next" {
 }
 
 test "kept motion: a picture or a film between a window's frames leaves the window its own past" {
-    for (Way.all) |way| {
+    for (Way.layouts) |way| {
         var street = try Street.init(way);
         defer street.deinit();
         const pair = street.pair;

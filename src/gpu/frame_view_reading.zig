@@ -15,6 +15,9 @@ const world_renderer = @import("world_renderer.zig");
 
 const WorldRenderer = world_renderer.WorldRenderer;
 
+/// Pictures until the shadow maps hold what stands still.
+const kept_after = 3;
+
 /// One picture of a view, from before its render until `end`.
 pub const Shot = struct {
     renderer: *WorldRenderer,
@@ -51,14 +54,17 @@ pub const Shot = struct {
     }
 
     /// What the picture just rendered says. A crowd's counts come back a frame
-    /// late (`crowd_draw.zig`), so with one in the picture it is drawn again.
+    /// late (`crowd_draw.zig`), so with one in the picture it is drawn again;
+    /// and the first picture draws the shadow maps that every later one keeps.
     pub fn read(self: *const Shot, allocator: std.mem.Allocator, instance: wgpu.WGPUInstance, world: *const World, camera: camera_mod.Camera, target: *const world_renderer.ColorTarget, time: f32, settings: Settings) headless.RenderError!views.Seen {
         const renderer = self.renderer;
-        for (renderer.draws.items) |draw| {
-            if (draw.indirect == null) continue;
+        const with_crowd = for (renderer.draws.items) |*draw| {
+            if (draw.indirect != null) break true;
+        } else false;
+        const more: usize = if (self.view == .shadows) kept_after else @intFromBool(with_crowd);
+        for (0..more) |_| {
             _ = wgpu.wgpuDevicePoll(renderer.device, @intFromBool(true), null);
             renderer.renderWithSettings(world, camera, target, time, settings) catch return error.RenderFailed;
-            break;
         }
         const numbers = renderer.views.numbers() orelse return error.RenderFailed;
         const bytes = try headless.readbackTexture(allocator, instance, renderer.device, renderer.queue, numbers, target.width, target.height, frame_views.numbers_pixel_bytes);
@@ -70,6 +76,7 @@ pub const Shot = struct {
             .hidden = @intCast(renderer.cull_stats.occluded),
             .hidden_of_crowd = of_crowd,
             .can_hide = renderer.occlusion_active or of_crowd != 0,
+            .shadows_kept = self.view == .shadows and renderer.shadow_maps.triangles_by_mesh != null,
         };
         for (std.mem.bytesAsSlice([4]f16, bytes)) |pixel| {
             if (pixel[3] > 0) seen.count(pixel[0]) else seen.empty += 1;

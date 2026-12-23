@@ -25,9 +25,12 @@ const install = @import("../blender/install.zig");
 const addon = @import("../blender/addon.zig");
 const scripts = @import("../blender/scripts.zig");
 const bridge = @import("../blender/bridge.zig");
+const seats = @import("../blender/seats.zig");
 const report = @import("../blender/report.zig");
 const art = @import("../blender/art.zig");
 const stage_params = @import("../blender/stage_params.zig");
+const stage_spawn = @import("stage_spawn.zig");
+const blender_news = @import("blender_news.zig");
 const gltf = @import("../assets/gltf.zig");
 const newer_file = @import("../project/newer_file.zig");
 
@@ -46,14 +49,23 @@ pub const Host = struct {
     fetcher: ?update.Fetcher = null,
     /// The release to install; null is this engine's pin for this platform.
     pin: ?install.Pin = null,
-    /// Export a saved `.blend` on the watcher's own (owner) thread rather
-    /// than a worker: what tests do, so the twin is there when they look.
+    /// Export a saved `.blend` on the watcher's own (owner) thread, in a Blender
+    /// of its own, rather than beside the frame: what tests do, so the twin is
+    /// there when they look.
     synchronous_exports: bool = false,
     /// The add-on's session file; null derives it from `env`.
     session_file: ?[]const u8 = null,
     /// How long one headless job may take.
     budget_ms: u32 = bridge.default_budget_ms,
+    /// How many jobs run at once; null is as many as this machine takes
+    /// (`blender_background.zig`).
+    at_once: ?u32 = null,
+    /// What this machine has, where a test says so; null looks.
+    machine: ?Machine = null,
 };
+
+/// What decides how many Blenders a machine takes.
+pub const Machine = struct { threads: usize, free_bytes: u64 };
 
 /// What every Blender tool answers when there is no Blender: who can fix it.
 pub const not_set_up_sentence = "Blender is not set up on this machine, so the art pipeline cannot run. Only the person can set it up: /blender in the chat (the Set up Blender card), or `zigame blender <dir> setup`.";
@@ -118,13 +130,18 @@ fn sessionFile(session: *const Session, arena: Allocator, env: discover.Env) err
 
 // ─── blender_status ─────────────────────────────────────────────────────────
 
-/// `blender_status`: what this machine has, and every `art/*.blend`.
-pub fn opBlenderStatus(ctx: *anyopaque, allocator: Allocator) api.Error!api.BlenderStatus {
+/// `blender_status`: what this machine has, every `art/*.blend`, and Blender's
+/// jobs. A call that waits is answered here once they are done
+/// (`blender_wait.zig`); one made in line waits here itself.
+pub fn opBlenderStatus(ctx: *anyopaque, allocator: Allocator, request: api.BlenderStatusRequest) api.Error!api.BlenderStatus {
     const session = from(ctx);
+    if (request.wait) session.blender_jobs.finishAll(session);
     const arena = try api.newArena(allocator);
     errdefer api.freeArena(arena);
     const scratch = arena.allocator();
     var status = api.BlenderStatus{ .arena = arena };
+    status.jobs = try session.blender_jobs.describe(scratch, session.io, request.job);
+    if (request.job != 0) return status;
     var environment = try Environment.init(session);
     defer environment.deinit();
     const env = environment.env;
@@ -292,6 +309,9 @@ pub const Launch = struct {
     executable: []const u8,
     /// The connected window's session file, or null: headless.
     window: ?[]const u8 = null,
+    /// How a headless one is started: Blender's compiled scripts kept between
+    /// runs, and who may end it.
+    start: bridge.Start = .{},
 
     /// A copy whose strings live in `arena` (a worker's own).
     pub fn copy(self: Launch, arena: Allocator) error{OutOfMemory}!Launch {
@@ -303,10 +323,12 @@ pub const Launch = struct {
         job.out = try arena.dupe(u8, job.out);
         job.views = try arena.dupe(u8, job.views);
         job.project_root = try arena.dupe(u8, job.project_root);
+        if (job.twin) |twin| job.twin = .{ .to = try arena.dupe(u8, twin.to), .object = try arena.dupe(u8, twin.object) };
         return .{
             .job = job,
             .executable = try arena.dupe(u8, self.executable),
             .window = if (self.window) |window| try arena.dupe(u8, window) else null,
+            .start = .{ .python_cache = try arena.dupe(u8, self.start.python_cache), .handle = self.start.handle },
         };
     }
 };
@@ -317,20 +339,47 @@ pub fn launchFor(session: *const Session, scratch: Allocator, env: discover.Env,
         .job = job,
         .executable = located.path,
         .window = if (background_only) null else try sessionFile(session, scratch, env),
+        .start = .{ .python_cache = if (env.tools_dir) |tools| try std.fs.path.join(scratch, &.{ tools, python_cache_folder }) else "" },
     };
 }
 
+/// Where the Blenders of every zigame of this user's are counted
+/// (`blender/seats.zig`), `allocator`'s; "" where no folder is the user's own,
+/// and in a test that did not say which.
+pub fn seatsFolder(session: *const Session, allocator: Allocator) error{OutOfMemory}![]const u8 {
+    if (builtin.is_test and session.blender_host.env == null) return "";
+    var environment = try Environment.init(session);
+    defer environment.deinit();
+    const tools = environment.env.tools_dir orelse return "";
+    return std.fs.path.join(allocator, &.{ tools, seats.folder_name });
+}
+
+/// Where Blender's Python keeps its compiled scripts between runs, in zigame's
+/// per-user tools folder (`bridge.Start.python_cache`).
+pub const python_cache_folder = "blender-python-cache";
+
 /// **Run a launch** with `io` and `arena` and no Session: the job folder
 /// written, the connected window when there is one, else headless; the
-/// folder removed on success, kept for reading on a failure.
+/// folder removed on success (or when the script refused in words), kept for
+/// reading on a failure, with what Blender said in `stderr.txt`.
 pub fn runLaunch(arena: Allocator, io: std.Io, launch: Launch) !bridge.Outcome {
     const job_dir = try bridge.writeJob(arena, io, launch.job);
+    var job = launch.job;
+    if (job.lands_whole) job.out = try std.fs.path.join(arena, &.{ job_dir, std.fs.path.basename(job.out) });
     var outcome: ?bridge.Outcome = null;
-    if (launch.window) |file| outcome = try bridge.runWindow(arena, io, file, launch.job, job_dir);
-    const done = outcome orelse try bridge.runBackground(arena, io, launch.executable, launch.job, job_dir);
-    if (done.ok()) {
+    if (launch.window) |file| outcome = try bridge.runWindow(arena, io, file, job, job_dir);
+    var done = outcome orelse try bridge.runBackground(arena, io, launch.executable, job, job_dir, launch.start);
+    if (job.lands_whole and done.ok()) {
+        if (try bridge.moveInto(arena, io, job.out, launch.job.out)) |problem| {
+            done.result_json = null;
+            done.stderr = problem;
+        }
+    }
+    const stopped = if (launch.start.handle) |handle| handle.isEnded() else false;
+    if (done.ok() or stopped or done.refused.len > 0) {
         bridge.removeJob(io, job_dir);
     } else {
+        if (std.fs.path.join(arena, &.{ job_dir, "stderr.txt" })) |path| Dir.cwd().writeFile(io, .{ .sub_path = path, .data = done.stderr }) catch {} else |_| {}
         log.warn("blender job {s} kept for reading: {s} (exit {d})", .{ launch.job.kind, job_dir, done.exit_code });
     }
     return done;
@@ -443,9 +492,16 @@ pub fn opBlenderRun(ctx: *anyopaque, allocator: Allocator, request: api.BlenderR
     var result = api.BlenderRunResult{ .arena = try api.newArena(allocator), .stage = request.stage };
     errdefer api.freeArena(result.arena);
     const scratch = result.arena.allocator();
+    session.blender_jobs.finishFor(session, request.file);
     const launch = (try planRun(session, scratch, request, &result)) orelse return result;
     const outcome = runLaunch(scratch, session.io, launch) catch |err| return launchError("blender_run", err);
-    try finishRun(&result, request, outcome);
+    try finishRun(session, &result, outcome);
+    if (result.ok and request.spawn_json.len > 0) {
+        // In line the model comes first, and it stays when a row is refused.
+        const stood = try stage_spawn.stand(session, scratch, request, result.asset_path);
+        result.spawned = stood.entities;
+        result.spawn_note = if (stood.refused.len > 0) stood.refused else stood.note;
+    }
     return result;
 }
 
@@ -469,7 +525,7 @@ pub fn planRun(session: *Session, scratch: Allocator, request: api.BlenderRunReq
         result.refused = "give a script (Python with zigame.params and zigame.result in scope) or a stage to run";
         return null;
     }
-    const params = switch (try checkParams(scratch, request.params_json)) {
+    var params = switch (try checkParams(scratch, request.params_json)) {
         .ok => |text| text,
         .refused => |words| {
             result.refused = words;
@@ -488,8 +544,10 @@ pub fn planRun(session: *Session, scratch: Allocator, request: api.BlenderRunReq
             result.refused = words;
             return null;
         }
+        params = try stage_params.withoutNulls(scratch, params);
     }
     result.file = path.relative;
+    if (scripts.stage(request.stage)) |stage| result.to = try stageTarget(scratch, stage, path.relative, params);
     var environment = try Environment.init(session);
     defer environment.deinit();
     const located = switch (try requireBlender(session, scratch, environment.env)) {
@@ -503,8 +561,11 @@ pub fn planRun(session: *Session, scratch: Allocator, request: api.BlenderRunReq
         if (std.fs.path.dirname(path.absolute)) |parent| Dir.cwd().createDirPath(session.io, parent) catch {};
     }
     if (request.stage.len == 0) result.script_path = try keepScript(session, scratch, path.relative, source);
+    // What stands in the scene needs its `.glb`, whoever exports the others.
+    const twin = if (request.save) try twinOf(session, scratch, path.relative, request.spawn_json.len > 0) else null;
+    if (twin) |kept| result.asset_path = kept.relative;
     return try launchFor(session, scratch, environment.env, located, .{
-        .kind = "run",
+        .kind = if (request.stage.len > 0) "stage" else "run",
         .script = source,
         .params_json = params,
         .file = path.absolute,
@@ -512,29 +573,80 @@ pub fn planRun(session: *Session, scratch: Allocator, request: api.BlenderRunReq
         .save = request.save,
         .project_root = session.project.root,
         .budget_ms = session.blender_host.budget_ms,
+        .twin = if (twin) |kept| kept.twin else null,
     }, request.background);
+}
+
+/// The `.glb` a save of `source` keeps up to date, or null: this host exports
+/// no saved file by itself (a one-shot command, a test), or the file's sidecar
+/// says it exports nothing or cannot be read (the export says so when asked).
+fn twinOf(session: *Session, scratch: Allocator, source: []const u8, wanted: bool) error{OutOfMemory}!?struct { relative: []const u8, twin: bridge.Twin } {
+    if (!wanted and !exportsOnSave(session)) return null;
+    const mapping = art.mappingFor(scratch, session.io, session.project.root, source) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    if (!mapping.exports) return null;
+    const absolute = session.project.resolveForWrite(scratch, mapping.to) catch return null;
+    return .{ .relative = mapping.to, .twin = .{ .to = absolute, .object = mapping.object } };
+}
+
+/// The `.glb` a save of `source` is exported to, project-relative; "" when its
+/// sidecar says none or does not read (the export says so when it is made).
+pub fn exportTarget(session: *const Session, scratch: Allocator, source: []const u8) []const u8 {
+    const mapping = art.mappingFor(scratch, session.io, session.project.root, source) catch return "";
+    return if (mapping.exports) mapping.to else "";
+}
+
+/// Whether a `.blend` saved in this session's project is exported by itself:
+/// the watcher sees it (`art_ops.onArtChanged`), and does not export it in line.
+pub fn exportsOnSave(session: *const Session) bool {
+    return session.watcher != null and session.trusted and !session.blender_host.synchronous_exports;
 }
 
 /// `blender_run`'s answer from what Blender did, its words copied into the
 /// answer's arena (a worker's outcome is freed after).
-pub fn finishRun(result: *api.BlenderRunResult, request: api.BlenderRunRequest, outcome: bridge.Outcome) error{OutOfMemory}!void {
+pub fn finishRun(session: *const Session, result: *api.BlenderRunResult, outcome: bridge.Outcome) error{OutOfMemory}!void {
     const scratch = result.arena.allocator();
+    result.started = false;
+    if (outcome.twin) |twin| {
+        result.asset_bytes = twin.bytes;
+    } else if (outcome.mode == .background or !exportsOnSave(session)) {
+        // In the connected window the watcher exports the file once it is saved.
+        result.asset_path = "";
+        result.asset_problem = try scratch.dupe(u8, outcome.twin_problem);
+    }
     result.ok = outcome.ok();
+    if (!result.ok) result.to = "";
     result.exit_code = outcome.exit_code;
     result.result_json = if (outcome.result_json) |json| try scratch.dupe(u8, json) else "";
     result.stdout = try scratch.dupe(u8, report.tail(outcome.stdout, 64 * 1024));
-    result.stderr = try scratch.dupe(u8, report.tail(outcome.stderr, 64 * 1024));
+    result.stderr = try scratch.dupe(u8, report.tail(if (result.stage.len > 0) try stageWords(scratch, outcome.stderr) else outcome.stderr, 64 * 1024));
     result.milliseconds = outcome.milliseconds;
     result.mode = outcome.mode;
-    if (!result.ok and result.refused.len == 0 and outcome.result_json == null and outcome.exit_code == 0) {
+    if (outcome.ended.len > 0) {
+        result.refused = try scratch.dupe(u8, outcome.ended);
+    } else if (outcome.refused.len > 0) {
+        result.refused = try std.fmt.allocPrint(scratch, "stage {s}: {s}", .{ result.stage, outcome.refused });
+    } else if (!result.ok and result.refused.len == 0 and outcome.result_json == null and outcome.exit_code == 0) {
         result.refused = "Blender ran but the script answered nothing (it did not reach zigame.result)";
     }
-    log.info("blender_run {s} on {s}: exit {d} ({s}, {d} ms)", .{ if (request.stage.len > 0) request.stage else "script", result.file, outcome.exit_code, @tagName(outcome.mode), outcome.milliseconds });
+    log.info("blender_run {s} on {s}: exit {d} ({s}, {d} ms)", .{ if (result.stage.len > 0) result.stage else "script", result.file, outcome.exit_code, @tagName(outcome.mode), outcome.milliseconds });
+}
+
+/// What Blender said about a stage. A stage is the engine's own script: where in
+/// it Python stopped says nothing to whoever gave the parameters, the line under
+/// the traceback does. The whole is kept with the job (`runLaunch`).
+fn stageWords(scratch: Allocator, stderr: []const u8) error{OutOfMemory}![]const u8 {
+    const at = std.mem.indexOf(u8, stderr, "Traceback (most recent call last):") orelse return stderr;
+    return std.fmt.allocPrint(scratch, "{s}{s}\n", .{ stderr[0..at], blender_news.lastWords(stderr[at..], "") });
 }
 
 /// Why `params_json` does not suit the shipped stage `stage_name`, or null
 /// (docs/ASSETS.md → "A stage's parameters"): a key its header does not
-/// say, or a `to` (export, lods) outside the project's `assets/`. A stage
+/// say, a value of another type or out of its range, a preset turned into a
+/// kind it has no numbers for (`stage_params.refusal`), or a `to` (export,
+/// lods) outside the project's `assets/`. A stage
 /// runs only the engine's own script, so this is all that is checked before
 /// `blender_stage` runs one without asking.
 fn stageRefusal(scratch: Allocator, stage_name: []const u8, params_json: []const u8) error{OutOfMemory}!?[]const u8 {
@@ -557,6 +669,25 @@ fn stageRefusal(scratch: Allocator, stage_name: []const u8, params_json: []const
     };
     if (ok) return null;
     return try std.fmt.allocPrint(scratch, "stage {s}'s to must be assets/<name>.glb inside the project", .{stage_name});
+}
+
+/// The `.glb` a run of `stage` on `source` writes itself, project-relative: its
+/// `to`, or the one its script takes by itself; "" for a stage that only saves
+/// its file.
+fn stageTarget(scratch: Allocator, stage: *const scripts.Named, source: []const u8, params_json: []const u8) error{OutOfMemory}![]const u8 {
+    if (stage.writes.len == 0) return "";
+    const own = try std.fmt.allocPrint(scratch, "assets/models/{s}{s}", .{ art.stem(source), stage.writes });
+    const value = std.json.parseFromSliceLeaky(std.json.Value, scratch, params_json, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return own,
+    };
+    const to = if (value == .object) value.object.get("to") orelse return own else return own;
+    if (to != .string or to.string.len == 0) return own;
+    return art.checkTarget(scratch, to.string) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // Refused before this (`stageRefusal`).
+        else => "",
+    };
 }
 
 /// Where a `blender_run` script is kept (docs/ASSETS.md → "A script is
@@ -638,12 +769,18 @@ pub fn blenderStages(allocator: Allocator, request: api.BlenderStagesRequest) ap
     };
     const header = stage_params.parse(scratch, named.source) catch |err| return headerError(named.name, err);
     const params = (stage_params.paramsOf(scratch, named.name) catch |err| return headerError(named.name, err)).?;
-    const out = try scratch.alloc(api.BlenderStageParam, params.len);
-    for (params, out) |param, *entry| entry.* = .{ .name = param.name, .kind = param.kind, .default = param.default, .about = param.about };
     const info = try scratch.alloc(api.BlenderStageInfo, 1);
-    info[0] = .{ .name = named.name, .summary = named.summary, .params = out, .runs = header.from };
+    info[0] = .{ .name = named.name, .summary = named.summary, .params = try listedParams(scratch, params), .runs = header.from };
     result.stages = info;
     return result;
+}
+
+fn listedParams(scratch: Allocator, params: []const stage_params.Param) error{OutOfMemory}![]const api.BlenderStageParam {
+    const out = try scratch.alloc(api.BlenderStageParam, params.len);
+    for (params, out) |param, *entry| {
+        entry.* = .{ .name = param.name, .kind = param.kind, .default = param.default, .about = param.about, .keys = try listedParams(scratch, param.parts) };
+    }
+    return out;
 }
 
 fn headerError(stage_name: []const u8, err: stage_params.ParseError) api.Error {
@@ -676,6 +813,7 @@ pub fn opBlenderRender(ctx: *anyopaque, allocator: Allocator, request: api.Blend
     var result = api.BlenderRenderResult{ .arena = try api.newArena(allocator) };
     errdefer api.freeArena(result.arena);
     const scratch = result.arena.allocator();
+    session.blender_jobs.finishFor(session, request.file);
     const launch = (try planRender(session, scratch, request, &result)) orelse return result;
     const outcome = runLaunch(scratch, session.io, launch) catch |err| return launchError("blender_render", err);
     try finishRender(session, &result, request, outcome);
@@ -770,6 +908,10 @@ pub fn finishRender(session: *Session, result: *api.BlenderRenderResult, request
         if (!session.project.exists(relative)) all_there = false;
         try paths.append(scratch, relative);
     }
+    if (outcome.why().len > 0) {
+        result.refused = try scratch.dupe(u8, outcome.why());
+        return;
+    }
     result.paths = try paths.toOwnedSlice(scratch);
     result.ok = outcome.ok() and all_there;
     if (!result.ok and outcome.exit_code == 0 and !all_there) result.refused = "Blender ran but not every picture was written; its output says why";
@@ -783,9 +925,10 @@ pub fn opBlenderExport(ctx: *anyopaque, allocator: Allocator, request: api.Blend
     var result = api.BlenderExportResult{ .arena = try api.newArena(allocator) };
     errdefer api.freeArena(result.arena);
     const scratch = result.arena.allocator();
+    session.blender_jobs.finishFor(session, request.file);
     const launch = (try planExport(session, scratch, request, &result)) orelse return result;
     const outcome = runLaunch(scratch, session.io, launch) catch |err| return launchError("blender_export", err);
-    try finishExport(session, &result, request, outcome);
+    try finishExport(session, &result, request.file, outcome);
     return result;
 }
 
@@ -854,20 +997,22 @@ pub fn planExport(session: *Session, scratch: Allocator, request: api.BlenderExp
         .file = path.absolute,
         .file_exists = true,
         .out = out_absolute,
+        .lands_whole = true,
         .project_root = session.project.root,
         .budget_ms = session.blender_host.budget_ms,
     }, true);
 }
 
-/// `blender_export`'s answer: what the engine reads in the file it wrote.
-pub fn finishExport(session: *Session, result: *api.BlenderExportResult, request: api.BlenderExportRequest, outcome: bridge.Outcome) error{OutOfMemory}!void {
+/// `blender_export`'s answer: what the engine reads in the file it wrote from
+/// `source`.
+pub fn finishExport(session: *Session, result: *api.BlenderExportResult, source: []const u8, outcome: bridge.Outcome) error{OutOfMemory}!void {
     const scratch = result.arena.allocator();
     const target = result.asset_path;
     result.exit_code = outcome.exit_code;
     result.stderr = try scratch.dupe(u8, report.tail(outcome.stderr, 64 * 1024));
     result.milliseconds = outcome.milliseconds;
     if (!outcome.ok()) {
-        result.refused = if (outcome.exit_code == 0) "Blender ran but the exporter answered nothing" else try std.fmt.allocPrint(scratch, "Blender exited with exit {d}; its output says why", .{outcome.exit_code});
+        result.refused = if (outcome.why().len > 0) try scratch.dupe(u8, outcome.why()) else if (outcome.exit_code == 0) try std.fmt.allocPrint(scratch, "Blender ran but {s}", .{if (outcome.stderr.len > 0 and outcome.stderr.len < 200) outcome.stderr else "the exporter answered nothing"}) else try std.fmt.allocPrint(scratch, "Blender exited with exit {d}; its output says why", .{outcome.exit_code});
         return;
     }
     // What the engine reads in it.
@@ -894,7 +1039,7 @@ pub fn finishExport(session: *Session, result: *api.BlenderExportResult, request
         result.refused = warnings.items[warnings.items.len - 1];
     }
     result.warnings = try warnings.toOwnedSlice(scratch);
-    log.info("blender_export {s} -> {s}: {d} bytes, {d} primitives, {d} skins, {d} clips", .{ request.file, target, result.bytes, result.primitives, result.skins, result.animations });
+    log.info("blender_export {s} -> {s}: {d} bytes, {d} primitives, {d} skins, {d} clips", .{ source, target, result.bytes, result.primitives, result.skins, result.animations });
 }
 
 test {

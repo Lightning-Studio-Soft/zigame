@@ -83,6 +83,9 @@ pub const Row = struct {
 pub const MergeSheet = struct {
     allocator: ?Allocator = null,
     page: Page = .closed,
+    /// Off the screen for a moment, with all that was chosen
+    /// (`PreviewPane.putAway`).
+    away: bool = false,
     waiting: Waiting = .none,
     lane: source_mod.Name = .{},
     answer: ?api.MergeLaneAnswer = null,
@@ -102,7 +105,7 @@ pub const MergeSheet = struct {
     window: ?dvui.Id = null,
 
     pub fn isOpen(self: *const MergeSheet) bool {
-        return self.page != .closed;
+        return self.page != .closed and !self.away;
     }
 
     /// **Open on lane `name`**: ask for its plan; the sheet shows a spinner
@@ -120,6 +123,7 @@ pub const MergeSheet = struct {
         self.lane = .of(name);
         self.waiting = .plan;
         self.page = .planning;
+        self.away = false;
     }
 
     /// Close the sheet. A plan still coming is dropped when it comes; a
@@ -127,6 +131,7 @@ pub const MergeSheet = struct {
     /// reopen the sheet with the parts it was sent with).
     pub fn close(self: *MergeSheet) void {
         self.page = .closed;
+        self.away = false;
         self.drop();
         if (self.waiting != .merge) self.dropKept();
     }
@@ -424,7 +429,7 @@ pub const MergeSheet = struct {
 
     pub fn holdPointer(self: *const MergeSheet) Held {
         var held: Held = .{};
-        if (self.page == .closed) return held;
+        if (!self.isOpen()) return held;
         const window = self.window orelse return held;
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .mouse or held.count == held.events.len) continue;
@@ -448,7 +453,7 @@ pub const MergeSheet = struct {
     /// draw: they come first in the frame and have an Esc of their own (the
     /// grid back, the drawer shut).
     pub fn takeEscape(self: *MergeSheet) void {
-        if (self.page == .closed) return;
+        if (!self.isOpen()) return;
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
             const key = event.evt.key;
@@ -461,7 +466,7 @@ pub const MergeSheet = struct {
 
     /// The sheet in `rect` (the pane's lane grid), when it is open.
     pub fn draw(self: *MergeSheet, source: Source, rect: dvui.Rect) void {
-        if (self.page == .closed) return;
+        if (!self.isOpen()) return;
         const theme = ds.tokens.current;
         const padding = layout.snap(theme.space_lg);
         var sheet = ds.glass(@src())

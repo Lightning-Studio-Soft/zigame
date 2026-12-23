@@ -109,6 +109,10 @@ pub const Material = struct {
     /// Skip lighting entirely: the pixel is the base colour plus emission, with
     /// no shadows cast or received. For UI-ish props and flat-colour blockouts.
     unlit: bool = false,
+    /// How much of the scene's `Weather` this takes: rain wets it, snow lies on
+    /// it. 1 all of it, 0 none, as of what stands under glass. The weather
+    /// changes no unlit and no blended surface.
+    weather: f32 = 1.0,
     /// PNG under `assets/` multiplied into the base colour (sRGB). Empty = none.
     base_color_texture: [texture_path_capacity]u8 = @splat(0),
     base_color_texture_len: u8 = 0,
@@ -336,6 +340,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "uv_offset", .display_name = "UV Offset", .field_type = .vec2, .min = -1000.0, .max = 1000.0, .speed = 0.01, .tooltip = "Added after UV Scale — slides the texture across the surface." },
     .{ .name = "double_sided", .display_name = "Double Sided", .field_type = .bool, .tooltip = "Draw back faces too (leaf cards, single-sided walls seen from behind)." },
     .{ .name = "unlit", .display_name = "Unlit", .field_type = .bool, .tooltip = "Skip lighting: the pixel is base colour + emission, no shadows cast or received." },
+    .{ .name = "weather", .display_name = "Weather", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .since = "1.1.0", .presentation = true, .omit_default = true, .tooltip = "How much of the scene's Weather this takes: 1 rain wets it and snow lies on it, 0 it stays dry and bare. Changes nothing without a Weather." },
     .{ .name = "base_color_texture", .display_name = "Base Color Texture", .field_type = .string, .len_field = "base_color_texture_len", .tooltip = "PNG or JPEG under assets/ multiplied into the base colour (sRGB). Empty = none." },
     .{ .name = "metallic_roughness_texture", .display_name = "Metallic Roughness Texture", .field_type = .string, .len_field = "metallic_roughness_texture_len", .tooltip = "PNG or JPEG under assets/, read linearly: green = roughness, blue = metallic, multiplied into the fields above. Empty = none." },
     .{ .name = "normal_texture", .display_name = "Normal Texture", .field_type = .string, .len_field = "normal_texture_len", .tooltip = "Tangent-space normal map (PNG or JPEG under assets/, read linearly). Empty = the model's own, if it has one." },

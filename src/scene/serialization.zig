@@ -114,6 +114,9 @@ pub const Diag = struct {
     component: ?[]const u8 = null,
     /// Field name (static lifetime), when known.
     field: ?[]const u8 = null,
+    /// What a message calls a table's first row: 0, as JSON counts, or 1 for
+    /// rows a script wrote.
+    first_row: usize = 0,
     /// Set by whoever reads what a RUNNING world wrote (a save, a snapshot, an
     /// entity a host sends): a number past its field's range is held to it, where
     /// a person's file is refused. The engine's own clocks pass theirs: a looping
@@ -125,7 +128,8 @@ pub const Diag = struct {
         return self.buffer[0..self.len];
     }
 
-    fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
+    /// Say why, in place of what was said.
+    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
         var writer: std.Io.Writer = .fixed(&self.buffer);
         // A message longer than the buffer is simply cut.
         writer.print(fmt, args) catch {};
@@ -792,7 +796,7 @@ fn applyRows(
         const row_object = switch (item) {
             .object => |row_object| row_object,
             else => {
-                diag.set("{s}.{s}[{d}] must be an object", .{ meta.name, table.name, index });
+                diag.set("{s}.{s}[{d}] must be an object", .{ meta.name, table.name, index + diag.first_row });
                 return error.InvalidValue;
             },
         };
@@ -808,13 +812,13 @@ fn applyRows(
         var row_iter = row_object.iterator();
         while (row_iter.next()) |entry| {
             const field_descriptor = rowField(table, entry.key_ptr.*) orelse {
-                diag.set("{s}.{s}[{d}] has no field \"{s}\"", .{ meta.name, table.name, index, entry.key_ptr.* });
+                diag.set("{s}.{s}[{d}] has no field \"{s}\"", .{ meta.name, table.name, index + diag.first_row, entry.key_ptr.* });
                 return error.UnknownField;
             };
             if (saidAnew(row_object, entry.key_ptr.*, field_descriptor)) continue;
             diag.field = field_descriptor.name;
             applyField(meta, field_descriptor, row, entry.value_ptr.*, diag, false) catch |err| {
-                nameRow(diag, meta.name, table.name, index, field_descriptor.name);
+                nameRow(diag, meta.name, table.name, index + diag.first_row, field_descriptor.name);
                 return err;
             };
             diag.field = table.name;

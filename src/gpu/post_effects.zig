@@ -24,6 +24,7 @@ const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const zm = @import("zmath");
 const post_pipeline = @import("post_pipeline.zig");
+const Over = @import("forward_pipeline.zig").Over;
 
 const Mat = math.Mat;
 
@@ -99,6 +100,9 @@ pub const Inputs = struct {
     /// The sun for god rays, when there is a directional light in front of
     /// the camera; null draws no rays.
     sun: ?Sun = null,
+    /// What is drawn once `taa` has smoothed the picture, and never gets into the
+    /// next frame's history. Without `taa` it is in `scene`.
+    over: ?Over = null,
 };
 
 /// An edge is a depth step past this share of the depth, or two normals
@@ -347,7 +351,7 @@ pub const PostEffects = struct {
         const history_valid = params.taa and self.history_ready and self.history_frame +% 1 == inputs.frame and self.history_world == inputs.world;
         self.uploadUniforms(inputs, history_valid);
 
-        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = label("post_effects") });
+        var encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = label("post_effects") });
         var groups: BindGroups = .{};
         var source = inputs.scene;
         var next_scratch: usize = 0;
@@ -370,12 +374,24 @@ pub const PostEffects = struct {
             const read = self.history_written;
             const write = 1 - read;
             const out = self.historyView(write);
-            self.pass(encoder, &groups, "taa", moving.taa, out, .{ .source = source, .depth = inputs.depth, .aux = if (self.history_ready) self.historyView(read) else null, .exact = inputs.velocity, .layers = inputs.layers });
+            const from = Bindings{ .source = source, .depth = inputs.depth, .aux = if (self.history_ready) self.historyView(read) else null, .exact = inputs.velocity, .layers = inputs.layers };
+            self.pass(encoder, &groups, "taa", moving.taa, out, from);
             self.history_written = write;
             self.history_frame = inputs.frame;
             self.history_world = inputs.world;
             self.history_ready = true;
             source = out;
+            if (inputs.over) |over| {
+                // The same once more, in a picture of this frame alone: in the
+                // history it would leave a trace.
+                const alone = self.scratchView(next_scratch);
+                self.pass(encoder, &groups, "taa", moving.taa, alone, from);
+                submit.submitEncoder(self.queue, encoder, "post_effects");
+                over.draw(over.context, alone);
+                encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = label("post_effects") });
+                source = alone;
+                next_scratch = 1 - next_scratch;
+            }
         }
 
         if (params.motion_blur > 0) {
@@ -521,7 +537,7 @@ pub const PostEffects = struct {
 
 /// The frame's bind groups, released once its commands are submitted.
 const BindGroups = struct {
-    list: [16]wgpu.WGPUBindGroup = undefined,
+    list: [18]wgpu.WGPUBindGroup = undefined,
     count: usize = 0,
 
     fn add(self: *BindGroups, group: wgpu.WGPUBindGroup) void {

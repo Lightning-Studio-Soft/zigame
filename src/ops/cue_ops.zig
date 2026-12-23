@@ -592,8 +592,9 @@ pub fn isForShow(meta: *const component_meta.ComponentMeta) bool {
 const shown_categories = [_][]const u8{ "Transform", "Rendering", "Effects", "Audio", "Animation" };
 const shown_parts = [_][]const u8{ "Mover", "SpriteAnimator", "Label", "Text", "Bar", "Image", "Panel" };
 const never_shown = [_][]const u8{
-    "Camera", "Environment", "PostProcess", "FloatingOrigin", "ReflectionProbe", "Planet",     "Terrain",
-    "Water",  "Tilemap",     "Crowd",       "CrowdWaves",     "Music",           "ReverbZone", "AudioListener",
+    "Camera",  "Environment", "PostProcess", "FloatingOrigin", "ReflectionProbe", "Planet",     "Terrain",
+    "Water",   "Tilemap",     "Crowd",       "CrowdWaves",     "Music",           "ReverbZone", "AudioListener",
+    "Weather", "Clouds",
 };
 
 /// Its row in the trace and its words come without a mixer too, as those of

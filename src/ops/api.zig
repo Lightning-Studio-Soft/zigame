@@ -43,6 +43,7 @@ const api_authoring = @import("api/authoring.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
 const api_play_look = @import("api/play_look.zig");
 const api_spawners = @import("api/spawners.zig");
+const api_remove_file = @import("api/remove_file.zig");
 const api_upgrade = @import("api/upgrade.zig");
 const tool_table = @import("api/tool_table.zig");
 
@@ -176,6 +177,8 @@ pub const MadeTexture = api_authoring.MadeTexture;
 pub const ImportResult = api_media.ImportResult;
 pub const AssetSummary = api_media.AssetSummary;
 pub const RemoveAssetRequest = api_media.RemoveAssetRequest;
+pub const RemoveFileRequest = api_remove_file.RemoveFileRequest;
+pub const RemovedFile = api_remove_file.RemovedFile;
 pub const BusVolume = api_media.BusVolume;
 pub const SetBusVolumeRequest = api_media.SetBusVolumeRequest;
 
@@ -408,6 +411,9 @@ pub const CompareRequest = api_project.CompareRequest;
 // api/blender.zig
 pub const BlenderSource = api_blender.BlenderSource;
 pub const ArtFile = api_blender.ArtFile;
+pub const BlenderJobState = api_blender.BlenderJobState;
+pub const BlenderJob = api_blender.BlenderJob;
+pub const BlenderStatusRequest = api_blender.BlenderStatusRequest;
 pub const BlenderStatus = api_blender.BlenderStatus;
 pub const BlenderSetupRequest = api_blender.BlenderSetupRequest;
 pub const BlenderSetupResult = api_blender.BlenderSetupResult;
@@ -836,6 +842,13 @@ fn editEntitiesUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, reques
     return error.NotSupported;
 }
 
+fn removeFileUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: RemoveFileRequest) Error!RemovedFile {
+    _ = ctx;
+    _ = allocator;
+    _ = request;
+    return error.NotSupported;
+}
+
 fn placeUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed {
     _ = ctx;
     _ = allocator;
@@ -1004,6 +1017,8 @@ pub const Ops = struct {
         listAssets: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]AssetSummary,
         /// Delete a file from `assets/` (refused while something uses it).
         removeAsset: *const fn (ctx: *anyopaque, request: RemoveAssetRequest) Error!void,
+        /// One file nothing uses, out of the project (`remove_file_ops.zig`).
+        removeFile: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: RemoveFileRequest) Error!RemovedFile = removeFileUnsupported,
         setPlayState: *const fn (ctx: *anyopaque, state: PlayState) Error!void,
         getPlayState: *const fn (ctx: *anyopaque) PlayState,
         step: *const fn (ctx: *anyopaque, frames: u32) Error!void,
@@ -1032,7 +1047,7 @@ pub const Ops = struct {
         buildNative: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NativeBuildRequest) Error!NativeBuildResult,
         // ─── Blender (docs/ASSETS.md → "The art pipeline") ──────────
         /// What this machine has: Blender, its version, the add-on, `art/`.
-        blenderStatus: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!BlenderStatus,
+        blenderStatus: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BlenderStatusRequest) Error!BlenderStatus,
         /// Install the pinned Blender for this user and enable the add-on (the person's).
         setupBlender: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BlenderSetupRequest) Error!BlenderSetupResult,
         /// A Python script or a shipped stage against a `.blend` under `art/`.
@@ -1657,6 +1672,11 @@ pub const Ops = struct {
     pub fn removeAsset(self: Ops, request: RemoveAssetRequest) Error!void {
         return self.vtable.removeAsset(self.ctx, request);
     }
+    /// Take one file nothing uses out of the project; refused with the names of
+    /// its users (docs/PROJECT_FORMAT.md → "Removing a file"). Free with `deinit`.
+    pub fn removeFile(self: Ops, allocator: std.mem.Allocator, request: RemoveFileRequest) Error!RemovedFile {
+        return self.vtable.removeFile(self.ctx, allocator, request);
+    }
     pub fn setPlayState(self: Ops, state: PlayState) Error!void {
         return self.vtable.setPlayState(self.ctx, state);
     }
@@ -1739,7 +1759,11 @@ pub const Ops = struct {
     /// whether a window with it is listening, what `setup_blender` would
     /// install, and every `.blend` under `art/` with its `assets/` twin.
     pub fn blenderStatus(self: Ops, allocator: std.mem.Allocator) Error!BlenderStatus {
-        return self.vtable.blenderStatus(self.ctx, allocator);
+        return self.blenderStatusWith(allocator, .{});
+    }
+    /// `blenderStatus`, which may wait until Blender is done with the agent's jobs.
+    pub fn blenderStatusWith(self: Ops, allocator: std.mem.Allocator, request: BlenderStatusRequest) Error!BlenderStatus {
+        return self.vtable.blenderStatus(self.ctx, allocator, request);
     }
     /// **Set up Blender** (the person's; never a tool): find one, or download
     /// the pinned release from blender.org, check its SHA-256 against the

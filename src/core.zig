@@ -474,6 +474,7 @@ test {
     _ = @import("editor/frame_phases.zig");
     _ = @import("environment/environment.zig");
     _ = @import("project/environment_check.zig");
+    _ = @import("project/weather_check.zig");
     // `check` for Lod and the other scene-feature render components.
     _ = @import("project/render_check.zig");
     // `check` for a model's skins against the joint cap one draw can pose.
@@ -559,6 +560,7 @@ test {
     // The crowd tools (Phase 25) through the agent's handler, same reason.
     _ = @import("mcp/crowd_tool_tests.zig");
     _ = @import("cli/lua_command.zig");
+    _ = @import("cli/features_command.zig");
     // The command line's trust question.
     _ = @import("cli/trust_prompt.zig");
     _ = @import("cli/trust_open.zig");
@@ -570,6 +572,10 @@ test {
     _ = @import("project/permissions.zig");
     // An upgrade tried on a copy: the comparison, the chain, the files.
     _ = @import("project/upgrade.zig");
+    _ = @import("project/features.zig");
+    _ = @import("project/facts.zig");
+    _ = @import("project/offers.zig");
+    _ = @import("project/features_page.zig");
     _ = @import("knowhow/knowhow.zig");
     _ = @import("ops/how_to_ops.zig");
     _ = @import("ops/permission_ops.zig");
@@ -582,6 +588,7 @@ test {
     // The art pipeline (Phase 23): Blender found, installed, driven; the
     // ops over it and the command line's door. Named so a filter finds them.
     _ = @import("blender/blender.zig");
+    _ = @import("util/free_memory.zig");
     _ = @import("ops/blender_ops.zig");
     _ = @import("ops/art_ops.zig");
     _ = @import("cli/blender_command.zig");
@@ -669,6 +676,7 @@ test {
     _ = @import("ops/gpu_times.zig");
     _ = @import("ops/budget_readings.zig");
     _ = @import("ops/play_look_report.zig");
+    _ = @import("ops/stage_spawn.zig");
     _ = @import("procgen/noise.zig");
     _ = @import("procgen/terrain.zig");
     _ = @import("project/procgen_check.zig");

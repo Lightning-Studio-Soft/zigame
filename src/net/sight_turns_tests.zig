@@ -196,6 +196,24 @@ test "what stands right before a player takes no ray, and of what nobody looked 
     for (field.things.items) |thing| try expect(field.all(thing, .sight));
 }
 
+test "of what is there for its parts each part is looked for, and it is told with the first that is seen" {
+    const field = try Field.start(2, 3, 0);
+    defer field.deinit();
+    // It stands in plain view itself, and has nothing to show there.
+    const root = try field.make(.{ 0, 1, 0 });
+    field.world.getComponentMut(root, components.Replicated).?.audience = .parts;
+    const parts = [_]Entity{ try field.make(.{ -5, 0, -12 }), try field.make(.{ 5, 0, -12 }) };
+    for (parts) |part| try field.world.setParent(part, root);
+    for (0..10) |_| try field.snapshot(plenty);
+    for ([_]Entity{ root, parts[0], parts[1] }) |thing| try expectEqual(@as(?Kept, .sight), field.kept(0, thing));
+    // One steps out before the wall.
+    field.put(parts[1], .{ 5, 0, -4 });
+    for (0..10) |_| try field.snapshot(plenty);
+    for ([_]Entity{ root, parts[1] }) |thing| try expectEqual(@as(?Kept, null), field.kept(0, thing));
+    try expectEqual(@as(?Kept, .sight), field.kept(0, parts[0]));
+    try expect(!field.viewers[0].sight.looks.contains(root));
+}
+
 test "a thing that shows on one side only is found when its turn comes, however few the rays" {
     const field = try Field.start(2, 3, 41);
     defer field.deinit();

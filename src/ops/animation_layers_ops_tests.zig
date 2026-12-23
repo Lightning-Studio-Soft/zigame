@@ -157,5 +157,5 @@ test "animation layers: a wrong layer, field, clip or bone is an error that name
     try expectError("function on_start(self) zigame.animation.set_layer(self, 'Arms', { weight = 3 }) end", "AnimationLayers.weight must be between 0 and 1");
     try expectError("function on_start(self) zigame.animation.set_layer(self, 'Arms', { clip = 'Slahs' }) end", "no clip and no BlendTree called \"Slahs\" (did you mean \"Slash\"?)");
     try expectError("function on_start(self) zigame.animation.set_layer(self, 'Arms', { bones = 'spine' }) end", "no bone called \"spine\" (did you mean \"Spine\"?)");
-    try expectError("function on_start(self) self:set('AnimationLayers', { layers = {} }) end", "zigame.animation.set_layer(entity, layer, fields)");
+    try expectError("function on_start(self) self:set('AnimationLayers', { layers = { { clip = 'Slash' }, { wieght = 0 } } }) end", "AnimationLayers.layers[2] has no field \"wieght\"");
 }

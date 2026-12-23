@@ -5,6 +5,8 @@ const std = @import("std");
 const headless = @import("headless.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const report = @import("../harness/memory_report.zig");
+const components = @import("../components/mod.zig");
+const held_memory = @import("held_memory.zig");
 const world_renderer = @import("world_renderer.zig");
 const measured_scene = @import("measured_scene_fixture.zig");
 const Scene = measured_scene.Scene;
@@ -49,6 +51,19 @@ const cases = [_]Case{
     .{ .rendering = "{\"resolution\":null}", .turns = &.{.window}, .half = false, .has = &.{"how fast each pixel moves"}, .has_not = &.{ rebuilt_rows[0], rebuilt_rows[1], rebuilt_rows[2] } },
 };
 
+fn expectAll(before: headless.Census, after: headless.Census, list: anytype) !void {
+    const textures = after.textures - before.textures;
+    const buffers = after.buffers - before.buffers;
+    if (textures != list.textures or buffers != list.buffers) {
+        std.debug.print(
+            "the renderer has {d} textures and {d} buffers, and the list has {d} and {d}: a part that keeps one is not named in gpu/held_memory.zig (`parts`, or `grounds` for what is made for an entity)\n",
+            .{ textures, buffers, list.textures, list.buffers },
+        );
+        for (list.held.items) |*held| std.debug.print("  {t} \"{s}\" {d} bytes\n", .{ held.kind, held.name, held.room.card });
+        return error.NotInTheList;
+    }
+}
+
 test "every texture and every buffer the renderer made is in the list, once" {
     const device = try headless.sharedDevice();
     // What a window shows its frames on is not the renderer's.
@@ -59,7 +74,10 @@ test "every texture and every buffer the renderer made is in the list, once" {
     defer scene.deinit();
     const renderer = scene.session.renderer.?;
     scene.renderer.world.views.shown = .hidden;
-    for (0..3) |_| {
+    // The crowd walks through the lights: their maps have what stands still a
+    // second time, however little that is.
+    scene.renderer.world.shadow_maps.worth_a_back = 1;
+    for (0..6) |_| {
         try scene.session.ops().step(1);
         _ = try renderer.renderFrame(scene.session, width, height);
     }
@@ -79,19 +97,9 @@ test "every texture and every buffer the renderer made is in the list, once" {
         };
         try testing.expect(scene.renderer.world.views.made.?.box_buffer != null);
         const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
-        const after = headless.census(device.instance);
-        const textures = after.textures - before.textures;
-        const buffers = after.buffers - before.buffers;
-        if (textures != list.textures or buffers != list.buffers) {
-            std.debug.print(
-                "the renderer has {d} textures and {d} buffers, and the list has {d} and {d}: a part that keeps one is not named in gpu/held_memory.zig (`parts`, or `grounds` for what is made for an entity)\n",
-                .{ textures, buffers, list.textures, list.buffers },
-            );
-            for (list.held.items) |*held| std.debug.print("  {t} \"{s}\" {d} bytes\n", .{ held.kind, held.name, held.room.card });
-            return error.NotInTheList;
-        }
+        try expectAll(before, headless.census(device.instance), &list);
         for ([_][]const u8{ "the ground of Hills", "the water of Lake", "the cloth of Flag", "the chunks of Moon", "the particles of Sparks", "the crowd of Swarm" }) |name| _ = try find(list.held.items, .models, name);
-        for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
+        for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "the shadows of what stands still, a second time", "what the kept shadows are drawn from", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
         _ = try find(list.held.items, .textures, "assets/warm.cube");
         for (case.has) |name| _ = try find(list.held.items, .picture, name);
         for (case.has_not) |name| for (list.held.items) |*held| {
@@ -109,6 +117,25 @@ test "every texture and every buffer the renderer made is in the list, once" {
         // pictures so far, and more for every drawn pixel.
         if (case.turns.len == 2) try testing.expect((try find(list.held.items, .picture, "what the window goes on from")).room.card > width * height * 8 * 2);
     }
+}
+
+test "the maps of many lamps and the contact shadows are in the list too" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    _ = try scene.spawn("Crate", "{\"Transform\":{\"position\":[0,1,0]},\"MeshRenderer\":{\"mesh\":\"cube\"}}");
+    _ = try scene.spawn("Lamp", "{\"Transform\":{\"position\":[0,3,0]},\"Light\":{\"kind\":\"point\",\"cast_shadows\":true}}");
+    _ = try scene.spawn("Air", "{\"Environment\":{\"shadow_lights\":16,\"contact_shadows\":0.3}}");
+    const renderer = scene.session.renderer.?;
+    for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+    try testing.expect(scene.renderer.world.shadow_maps.atlas_active);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+    try expectAll(before, headless.census(device.instance), &list);
+    _ = try find(list.held.items, .picture, "the numbers of the contact shadows");
+    _ = try find(list.held.items, .picture, "the picture before its contact shadows");
 }
 
 test "a texture and a model are told by their file, with what the renderer counts for them" {
@@ -150,4 +177,114 @@ test "a texture and a model are told by their file, with what the renderer count
     // from: 12 bytes for each corner of the box and of the plane.
     const outlines = (24 + 4) * @sizeOf([3]f32);
     try testing.expectEqual(counted.meshes + outlines, models + (try find(held, .picture, "the built-in shapes")).room.card);
+}
+
+test "the air and the full sky are in the list at every quality, and gone from it when they are off" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const weather = try scene.weather();
+    _ = try scene.spawn("Mirror", "{\"Transform\":{\"position\":[0,1,0]},\"ReflectionProbe\":{\"resolution\":32}}");
+    const renderer = scene.session.renderer.?;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var fog_bytes: [3]u64 = undefined;
+    const steps = [_]struct { bool, bool, usize }{ .{ true, true, 0 }, .{ true, true, 1 }, .{ true, true, 2 }, .{ true, false, 2 }, .{ false, true, 2 }, .{ false, false, 2 } };
+    for (steps) |step| {
+        const quality = ([_][]const u8{ "low", "medium", "high" })[step[2]];
+        const environment = scene.session.world.getComponentMut(weather, components.Environment).?;
+        environment.sky = .atmosphere;
+        environment.air = step[0];
+        environment.atmosphere_model = if (step[1]) .full else .simple;
+        try scene.session.ops().setRenderingSettings(try std.fmt.allocPrint(arena.allocator(), "{{\"air_quality\":\"{s}\"}}", .{quality}));
+        for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+        // The window's alone, where what was turned off is gone from the last
+        // screenshot's and the mirror's as well; then with a new screenshot,
+        // which has air of its own.
+        for ([_]bool{ false, true }) |pictured| {
+            if (pictured) allocator.free(try renderer.vtable.renderSession.?(renderer.ctx, allocator, scene.session, .game, width, height));
+            const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+            const after = headless.census(device.instance);
+            try testing.expectEqual(after.textures - before.textures, list.textures);
+            try testing.expectEqual(after.buffers - before.buffers, list.buffers);
+            var fog: u64 = 0;
+            var sky: u64 = 0;
+            for (list.held.items) |*held| {
+                if (std.mem.eql(u8, held.name, held_memory.air_row)) fog = held.room.card;
+                if (std.mem.eql(u8, held.name, held_memory.full_sky_row)) sky = held.room.card;
+            }
+            std.debug.print("memory of the air at {s}, fog {}, full sky {}, a screenshot {}: {d} and {d} bytes\n", .{ quality, step[0], step[1], pictured, fog, sky });
+            try testing.expectEqual(step[0], fog != 0);
+            try testing.expectEqual(step[1], sky != 0);
+            if (step[0] and step[1]) fog_bytes[step[2]] = fog;
+        }
+    }
+    try testing.expect(fog_bytes[0] < fog_bytes[1] and fog_bytes[1] < fog_bytes[2]);
+}
+
+test "the clouds are in the list at every quality, a window's and a screenshot's, and gone from it when they are off" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const weather = try scene.weather();
+    _ = try scene.spawn("Mirror", "{\"Transform\":{\"position\":[0,1,0]},\"ReflectionProbe\":{\"resolution\":32}}");
+    const renderer = scene.session.renderer.?;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var taken: [4]u64 = @splat(0);
+    for ([_][]const u8{ "low", "medium", "high", "high" }, 0..) |quality, step| {
+        const some = step < 3;
+        try scene.session.world.setComponent(weather, components.Clouds, .{ .coverage = if (some) 0.5 else 0, .high_clouds = 0 });
+        try scene.session.ops().setRenderingSettings(try std.fmt.allocPrint(arena.allocator(), "{{\"cloud_quality\":\"{s}\"}}", .{quality}));
+        for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+        for ([_]bool{ false, true }) |pictured| {
+            if (pictured) allocator.free(try renderer.vtable.renderSession.?(renderer.ctx, allocator, scene.session, .game, width, height));
+            const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+            const after = headless.census(device.instance);
+            try testing.expectEqual(after.textures - before.textures, list.textures);
+            try testing.expectEqual(after.buffers - before.buffers, list.buffers);
+            var clouds: u64 = 0;
+            for (list.held.items) |*held| {
+                if (std.mem.eql(u8, held.name, held_memory.cloud_row)) clouds = held.room.card;
+            }
+            std.debug.print("memory of the clouds at {s}, some {}, a screenshot {}: {d} bytes\n", .{ quality, some, pictured, clouds });
+            try testing.expectEqual(some, clouds != 0);
+            if (!pictured) taken[step] = clouds;
+        }
+    }
+    try testing.expect(taken[0] < taken[1] and taken[1] < taken[2]);
+}
+
+test "rain is in the list with its map from above, a window's and a screenshot's, and gone from it when it ends" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const sky = try scene.weather();
+    const renderer = scene.session.renderer.?;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    for ([_]bool{ true, false }) |some| {
+        try scene.session.world.setComponent(sky, components.Weather, .{ .begun = true, .now_fall = .{ if (some) 1 else 0, 0, 0, 0 } });
+        for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+        var alone: u64 = 0;
+        for ([_]bool{ false, true }) |pictured| {
+            if (pictured) allocator.free(try renderer.vtable.renderSession.?(renderer.ctx, allocator, scene.session, .game, width, height));
+            const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+            const after = headless.census(device.instance);
+            try testing.expectEqual(after.textures - before.textures, list.textures);
+            try testing.expectEqual(after.buffers - before.buffers, list.buffers);
+            var rain: u64 = 0;
+            for (list.held.items) |*held| {
+                if (std.mem.eql(u8, held.name, held_memory.downfall_row)) rain = held.room.card;
+            }
+            errdefer std.debug.print("rain {}, a screenshot {}: {d} bytes\n", .{ some, pictured, rain });
+            try testing.expectEqual(some, rain != 0);
+            // A screenshot has a map of its own.
+            if (pictured and some) try testing.expect(rain > alone);
+            alone = rain;
+        }
+    }
 }

@@ -288,6 +288,12 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     const post = &renderer.post;
     try list.useTexture("the sun's shadows", pipeline.csm_texture);
     try list.use("the lamps' shadows", .{ pipeline.point_shadow_texture, pipeline.spot_shadow_texture });
+    try list.use("the shadows of what stands still, a second time", &renderer.shadow_maps.backs);
+    if (renderer.shadow_maps.drawer) |*drawer| try list.use("what the kept shadows are drawn from", .{
+        drawer.casters.handle, drawer.runs.handle, drawer.listed.handle, drawer.arguments.handle, drawer.views.handle, drawer.lights.handle,
+    });
+    if (renderer.contact_pass) |*made| try list.use("the numbers of the contact shadows", .{made.buffer});
+    if (renderer.contact_pass) |*made| try list.use("the picture before its contact shadows", .{made.picture});
     const screen: ?screen_pass.Surface = if (renderer.upscaler) |*made| made.screen else null;
     if (renderer.frame_size.resized()) try list.use("the scene at its own resolution", .{ post.hdr, pipeline.depth_texture, screen });
     // What was not counted above.
@@ -396,9 +402,37 @@ fn effects(list: *List, renderer: *WorldRenderer) Error!void {
     try list.use("lines over the picture", .{ overlay.uniform_buffer, overlay.vertex_buffer, overlay.surface.multisampled, overlay.surface.resolved });
 }
 
+/// The rows of `gpu/air.zig`: a picture of the scene, a screenshot and a
+/// probe's capture each have their own air.
+pub const air_row = "the air that light shines through";
+pub const full_sky_row = "the full sky";
+/// The row of `gpu/clouds.zig`: their shapes, and a picture of them for each view.
+pub const cloud_row = "the clouds";
+/// The row of `gpu/downfall.zig`: the drops, and a map from above for each view.
+pub const downfall_row = "rain, snow and sand";
+
 fn sky(list: *List, renderer: *WorldRenderer) Error!void {
     const maps = &renderer.environment_maps;
     try list.use("the sky and its light", .{ maps.specular, maps.background, maps.brdf_lut, &maps.retired });
+    if (renderer.air) |*state| {
+        const air = state.air.held();
+        const before = list.held.items.len;
+        try list.use(air_row, .{ &air.fog, &air.numbers });
+        if (list.held.items.len != before) list.held.items[before].about = .{ .setting = "`air_quality` in the project's rendering settings" };
+        try list.use(full_sky_row, &air.sky);
+    }
+    if (renderer.clouds) |*state| {
+        const clouds = state.clouds.held();
+        const before = list.held.items.len;
+        try list.use(cloud_row, .{ clouds.shapes, &clouds.pictures, &clouds.numbers });
+        if (list.held.items.len != before) list.held.items[before].about = .{ .setting = "`cloud_quality` in the project's rendering settings" };
+    }
+    if (renderer.downfall) |*state| {
+        const falling = state.downfall.held();
+        const before = list.held.items.len;
+        try list.use(downfall_row, .{ &falling.maps, &falling.numbers, &falling.buffers });
+        if (list.held.items.len != before) list.held.items[before].about = .{ .setting = "`weather_quality` in the project's rendering settings" };
+    }
     var captures = renderer.probes.valueIterator();
     var bytes: u64 = 0;
     while (captures.next()) |capture| bytes += try list.bytesOf(.{ capture.cube, capture.panorama, capture.rotation_buffer, capture.env_buffer });
@@ -425,6 +459,7 @@ fn gatherParts(list: *List, name: []const u8, gather: *kept_gather.Gather) Error
     var bytes = try list.bytesOf(.{
         gather.rows.handle,     gather.changed.handle,         gather.places.handle, gather.picks.handle,
         gather.gathered.handle, gather.gathered_before.handle, gather.scatter_sizes, gather.gather_sizes,
+        gather.models.handle,
     });
     if (gather.hider) |*hider| {
         bytes += try list.bytesOf(.{ hider.runs.handle, hider.work.handle, hider.arguments.handle });
@@ -440,14 +475,14 @@ fn small(list: *List, renderer: *WorldRenderer) Error!void {
     const post = &renderer.post;
     const crowd = &renderer.crowd_draw;
     var bytes = try list.bytesOf(.{
-        pipeline.style_buffer,                  pipeline.env_uniform_buffer,          pipeline.uniform_buffer,
-        pipeline.light_buffer,                  pipeline.cluster_indices_buffer,      pipeline.cluster_offsets_buffer,
-        pipeline.shadow_data_buffer,            pipeline.shadow_pass_uniform_buffer,  pipeline.env_placeholder,
-        pipeline.white_texture,                 pipeline.flat_normal_texture,         renderer.particle_pipeline.default_dot_texture,
-        renderer.sprite_pipeline.lights_buffer, renderer.decal_pipeline.frame_buffer, post.fxaa_uniform_buffer,
-        post.blur_uniform_buffer,               post.composite_uniform_buffer,        post.identity_lut,
-        renderer.probe_prefilter.level_buffer,  crowd.dummy_vat,                      renderer.height_terrains.frames,
-        &renderer.height_terrains.indices,
+        pipeline.style_buffer,                          pipeline.env_uniform_buffer,            pipeline.uniform_buffer,
+        pipeline.light_buffer,                          pipeline.cluster_indices_buffer,        pipeline.cluster_offsets_buffer,
+        pipeline.shadow_data_buffer,                    pipeline.shadow_pass_uniform_buffer,    pipeline.env_placeholder,
+        pipeline.shadow_atlas_buffer,                   pipeline.white_texture,                 pipeline.flat_normal_texture,
+        renderer.particle_pipeline.default_dot_texture, renderer.sprite_pipeline.lights_buffer, renderer.decal_pipeline.frame_buffer,
+        post.fxaa_uniform_buffer,                       post.blur_uniform_buffer,               post.composite_uniform_buffer,
+        post.identity_lut,                              renderer.probe_prefilter.level_buffer,  crowd.dummy_vat,
+        renderer.height_terrains.frames,                &renderer.height_terrains.indices,
     });
     if (crowd.dummy_atlas) |*atlas| bytes += try list.bytesOf(.{ atlas.texture, atlas.albedo_texture, atlas.glow_texture });
     if (pipeline.layered.made) |*made| bytes += try list.bytesOf(.{ made.blank.colors, made.blank.numbers, made.blank_behind, made.params });

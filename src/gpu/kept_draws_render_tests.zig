@@ -54,8 +54,14 @@ pub const Way = enum {
     /// On the GPU, and what others hide is left out (docs/RENDERING.md → "What
     /// hides what").
     hiding,
+    /// Both keep their draws and their shadow maps; one draws the maps only
+    /// where something changed, the other whole every frame (docs/RENDERING.md
+    /// → "Kept shadow maps").
+    shadows,
 
-    pub const all = [_]Way{ .here, .gpu, .hiding };
+    pub const all = [_]Way{ .here, .gpu, .hiding, .shadows };
+    /// Those that lay the draws out differently: whose motion is asked for, say.
+    pub const layouts = [_]Way{ .here, .gpu, .hiding };
 
     /// Have `renderer` lay its draws out so.
     pub fn take(self: Way, renderer: *WorldRenderer) void {
@@ -110,7 +116,12 @@ pub const Pair = struct {
             renderer.setAssetUse(.measured);
             target.* = try .create(device.device, width, height);
         }
-        pair.renderers[1].keep_draws = false;
+        const by_shadow = way == .shadows;
+        pair.renderers[1].keep_draws = by_shadow;
+        pair.renderers[1].shadow_maps.whole = true;
+        for (&pair.renderers) |*renderer| renderer.keep_shadow_maps = by_shadow;
+        // Some maps have a second picture of what stands still, some don't.
+        pair.renderers[0].shadow_maps.worth_a_back = 20;
         way.take(&pair.renderers[0]);
         return pair;
     }
@@ -169,7 +180,7 @@ pub const Pair = struct {
         errdefer std.debug.print("\n[kept draws] {s}\n", .{what});
         // A program's own keeps nothing of a world it has not drawn twice.
         try expect(self.renderers[0].kept.ready or self.renderers[0].kept.patient);
-        try expect(!self.renderers[1].kept.ready);
+        try expect(self.way == .shadows or !self.renderers[1].kept.ready);
         try expectSameDraws(&self.renderers[0], &self.renderers[1]);
         try expectSameMotion(&self.renderers[0], &self.renderers[1]);
         var counted = self.renderers[0].frameStats();
@@ -230,9 +241,16 @@ fn expectSameDraws(kept: *const WorldRenderer, plain: *const WorldRenderer) !voi
             if (draw.skin_vertex_buffer != null) " skinned" else "",
         });
     };
-    try expectEqual(plain.draws.items.len, kept.draws.items.len);
-    try expectEqual(plain.opaque_count, kept.opaque_count);
-    for (plain.draws.items, kept.draws.items) |left, right| {
+    // What is drawn for its shadow alone, kept shadow maps take from the table.
+    const of_picture = kept.shadow_maps.choosing;
+    var lists: [2]std.ArrayList(forward.DrawCommand) = @splat(.empty);
+    defer for (&lists) |*list| list.deinit(allocator);
+    for (&lists, [_]*const WorldRenderer{ plain, kept }) |*list, renderer| for (renderer.draws.items) |draw| {
+        if (!of_picture or !draw.shadow_only) try list.append(allocator, draw);
+    };
+    try expectEqual(lists[0].items.len, lists[1].items.len);
+    if (!of_picture) try expectEqual(plain.opaque_count, kept.opaque_count);
+    for (lists[0].items, lists[1].items) |left, right| {
         inline for (.{ "vertex_count", "index_count", "instance_count", "cast_shadows", "shadow_only", "translucent", "double_sided", "toon", "holes", "alpha_cutoff", "occlusion_map", "roughness_map", "joint_offset" }) |field| {
             try expectEqual(@field(left, field), @field(right, field));
         }
@@ -640,6 +658,27 @@ const look_changes = [_]Change{
             pair.world.getComponentMut(stage.crate, components.HitFlash).?.tick(10);
         }
     }.make },
+    .{ .name = "a lamp by day", .shows = false, .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.crate, components.MaterialComponent, .{ .emissive = .{ 1, 0.8, 0.2, 1 } });
+            try pair.world.setComponent(stage.crate, components.NightLight, .{});
+        }
+    }.make },
+    .{ .name = "the sun gone, and nothing of the lamp written", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.LightComponent).?.intensity = 0.4;
+        }
+    }.make },
+    .{ .name = "the sun back", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.LightComponent).?.intensity = 2.5;
+        }
+    }.make },
+    .{ .name = "a glow that is no lamp's", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.crate, components.NightLight);
+        }
+    }.make },
     .{ .name = "a clip that plays", .make = struct {
         fn make(pair: *Pair, stage: *Stage) !void {
             var animator = components.Animator{ .time = 0.4 };
@@ -843,8 +882,294 @@ const view_changes = [_]Change{
     }.make },
 };
 
+const shadow_changes = [_]Change{
+    .{ .name = "a lamp, and an Environment", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            const lamp = try pair.world.createEntity();
+            try pair.world.setComponent(lamp, Transform, .{ .position = .{ -2, 4, 4, 1 } });
+            try pair.world.setComponent(lamp, components.LightComponent, .{ .kind = .point, .intensity = 20, .range = 12, .cast_shadows = true });
+            try pair.world.setComponent(try pair.world.createEntity(), components.Environment, .{});
+        }
+    }.make },
+    // What these two do to the picture, their own tests say: without kept maps
+    // the first does nothing, and the second is small.
+    .{ .name = "more lights with shadows", .shows = false, .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            environmentOf(pair).shadow_lights = 16;
+        }
+    }.make },
+    .{ .name = "a transform under them", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.at(stage.crate).position[1] += 0.7;
+        }
+    }.make },
+    .{ .name = "contact shadows", .shows = false, .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            environmentOf(pair).contact_shadows = 0.4;
+        }
+    }.make },
+    .{ .name = "eight of each again, and no contact shadows", .shows = false, .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            _ = stage;
+            environmentOf(pair).shadow_lights = 0;
+            environmentOf(pair).contact_shadows = 0;
+        }
+    }.make },
+};
+
+fn environmentOf(pair: *Pair) *components.Environment {
+    return pair.world.getComponentMut(pair.world.entitiesWith(components.Environment)[0], components.Environment).?;
+}
+
+test "kept draws: more lights with shadows, and contact shadows, are the same kept or not" {
+    for (Way.all) |way| try expectEach(&shadow_changes, way);
+}
+
 test "kept draws: probes, culling and occluders say where a draw goes, kept or not" {
     for (Way.all) |way| try expectEach(&view_changes, way);
+}
+
+/// Rain and snow are on every surface, by its own share of them, which is in
+/// what a kept draw keeps; and a project's shader is another program with them.
+const weather_changes = [_]Change{
+    .{ .name = "a sky", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.sun, components.Environment, .{});
+        }
+    }.make },
+    .{ .name = "wet ground after rain", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.sun, components.Weather, .{ .begun = true, .wetness = 1 });
+        }
+    }.make },
+    .{ .name = "a mesh moved in the wet", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.at(stage.crate).position = .{ -2, 0.6, 7, 0 };
+        }
+    }.make },
+    .{ .name = "snow", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Weather).?.snow_depth = 0.15;
+        }
+    }.make },
+    .{ .name = "a material that turns the weather away", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.wear(stage.crate, .{ .weather = 0 });
+        }
+    }.make },
+    .{ .name = "one that takes half of it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.crate, components.MaterialComponent).?.weather = 0.5;
+        }
+    }.make },
+    .{ .name = "no weather any more", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.sun, components.Weather);
+        }
+    }.make },
+};
+
+test "kept draws: a weather wets them and snows on them, each by its own share" {
+    for (Way.all) |way| try expectEach(&weather_changes, way);
+}
+
+/// Fog and the full sky are looked up by every surface as it is drawn, through
+/// the group they are bound in, and a kept draw knows only its own.
+const air_changes = [_]Change{
+    .{ .name = "fog in the air", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.world.setComponent(stage.sun, components.Environment, .{ .air = true, .air_density = 0.12, .air_ambient = 0.5 });
+        }
+    }.make },
+    .{ .name = "a mesh moved in the fog", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.at(stage.crate).position = .{ -2, 0.6, 7, 0 };
+        }
+    }.make },
+    .{ .name = "fog on glass, and glass gone solid", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            try pair.wear(stage.pane, .{ .alpha = 1 });
+        }
+    }.make },
+    .{ .name = "a cloud of it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const cloud = try pair.world.createNamedEntity("Cloud");
+            try pair.world.setComponent(cloud, Transform, Transform.ident.translate(.{ 0, 1, 4, 0 }));
+            try pair.world.setComponent(cloud, components.FogVolume, .{ .size = .{ 6, 4, 6, 0 }, .density = 0.6 });
+            stage.hand = cloud;
+        }
+    }.make },
+    .{ .name = "the cloud moved", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.at(stage.hand).position = .{ 4, 1, 2, 0 };
+        }
+    }.make },
+    .{ .name = "a lamp that joins the grid", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const lamp = try pair.world.createNamedEntity("Second lamp");
+            try pair.world.setComponent(lamp, Transform, Transform.ident.translate(.{ -4, 2, 5, 0 }));
+            try pair.world.setComponent(lamp, components.LightComponent, .{ .kind = .spot, .intensity = 60, .range = 12 });
+            stage.arm = lamp;
+        }
+    }.make },
+    .{ .name = "the lamp out", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.destroyEntity(stage.arm);
+        }
+    }.make },
+    .{ .name = "a probe in the fog", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const probe = try pair.world.createNamedEntity("Probe");
+            try pair.world.setComponent(probe, Transform, Transform.ident.translate(.{ 0, 2, 4, 0 }));
+            try pair.world.setComponent(probe, components.ReflectionProbe, .{ .size = .{ 14, 8, 14, 0 }, .resolution = 16 });
+            stage.arm = probe;
+        }
+    }.make },
+    .{ .name = "the full sky over it", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const sky = pair.world.getComponentMut(stage.sun, components.Environment).?;
+            sky.sky = .atmosphere;
+            sky.atmosphere_model = .full;
+            sky.time_of_day = 9;
+        }
+    }.make },
+    .{ .name = "an hour later", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Environment).?.time_of_day = 10;
+        }
+    }.make },
+    .{ .name = "night", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Environment).?.time_of_day = 23;
+        }
+    }.make },
+    .{ .name = "the fog gone, the sky still full", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Environment).?.air = false;
+        }
+    }.make },
+    .{ .name = "the simple sky", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.getComponentMut(stage.sun, components.Environment).?.atmosphere_model = .simple;
+        }
+    }.make },
+    .{ .name = "the full sky and the fog at once", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            const sky = pair.world.getComponentMut(stage.sun, components.Environment).?;
+            sky.atmosphere_model = .full;
+            sky.time_of_day = 17;
+            sky.air = true;
+        }
+    }.make },
+    .{ .name = "the probe gone", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.destroyEntity(stage.arm);
+        }
+    }.make },
+    .{ .name = "the cloud gone", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.destroyEntity(stage.hand);
+        }
+    }.make },
+    .{ .name = "neither sky nor fog", .make = struct {
+        fn make(pair: *Pair, stage: *Stage) !void {
+            pair.world.removeComponent(stage.sun, components.Environment);
+        }
+    }.make },
+};
+
+test "kept draws: fog and the full sky come and go, and the picture is the one collected anew" {
+    try expectEach(&air_changes, .here);
+}
+
+test "kept draws: and so they do over draws the GPU lays out" {
+    try expectEach(&air_changes, .gpu);
+}
+
+test "kept draws: and over what others hide" {
+    try expectEach(&air_changes, .hiding);
+}
+
+test "kept draws: a frame that is measured is the same picture, and keeps as much" {
+    for (Way.all) |way| {
+        const pair = try Pair.create(way);
+        defer pair.destroy();
+        const stage = try Stage.build(pair);
+        try pair.world.setComponent(stage.sun, components.Environment, .{ .sky = .atmosphere, .atmosphere_model = .full, .time_of_day = 9, .air = true, .air_density = 0.1 });
+        try pair.settle();
+        const kept = pair.kept();
+        const made = kept.kept.made;
+        const moved = kept.kept.moved;
+        // The other one is not measured, and `frame` holds the two together.
+        for (0..4) |_| {
+            kept.frame_clock.begin(allocator, pair.device.device, pair.device.queue);
+            kept.work = .{ .clock = .{ .real = std.testing.io } };
+            _ = try pair.frame("a measured frame");
+            kept.frame_clock.end();
+            kept.frame_clock.finish();
+            if (kept.frame_clock.timers != null) try expect(kept.work.times.get(.air) > 0);
+            kept.work = .{};
+        }
+        try expectEqual(made, kept.kept.made);
+        try expectEqual(moved, kept.kept.moved);
+        try pair.settle();
+    }
+}
+
+/// Every part that reads what another one leaves behind: the air and the full
+/// sky, sixteen lamps and more in one atlas, contact shadows, effects that read
+/// the depth and the motion, and a scene drawn smaller than the picture.
+fn allParts(way: Way, scale: f32) !void {
+    const pair = try Pair.create(way);
+    defer pair.destroy();
+    pair.settings.resolution = .{ .scale = scale };
+    // Every lamp gets what it needs at once, so both ways draw the same ones.
+    for (&pair.renderers) |*renderer| renderer.shadow_maps.budget = std.math.maxInt(u64);
+    var stage = try Stage.build(pair);
+    const eye = try pair.world.createNamedEntity("Camera");
+    try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try pair.world.setComponent(eye, components.PostProcess, .{ .bloom = 0.4, .ssao = 0.6, .ssr = 1, .motion_blur = 0.4, .edges = 0.4, .god_rays = 0.4 });
+    for (0..16) |index| {
+        const angle = @as(f32, @floatFromInt(index)) * 0.8;
+        const lamp = try pair.world.createEntity();
+        try pair.world.setComponent(lamp, Transform, Transform.ident.withRotation(math.vec3(1, 0, 0), -std.math.pi / 2.0).translate(.{ @sin(angle) * 7, 3, @cos(angle) * 7 + 2, 0 }));
+        try pair.world.setComponent(lamp, components.LightComponent, .{ .kind = if (index % 3 == 0) .spot else .point, .intensity = 6, .range = 7 });
+    }
+    for (air_changes) |change| {
+        try change.make(pair, &stage);
+        for (pair.world.entitiesWith(components.Environment)) |entity| {
+            const weather = pair.world.getComponentMut(entity, components.Environment).?;
+            weather.shadow_lights = 40;
+            weather.contact_shadows = 0.4;
+        }
+        for (0..2) |_| {
+            pair.time += 1.0 / 60.0;
+            pair.at(stage.tiled).position[0] += 0.03;
+            _ = try pair.frame(change.name);
+        }
+    }
+    // A picture that is lost takes every part's past with it.
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    try pair.world.setComponent(stage.sun, components.Environment, .{ .air = true, .air_density = 0.05, .shadow_lights = 40, .contact_shadows = 0.4 });
+    for (0..6) |round| {
+        pair.time += 1.0 / 60.0;
+        pair.at(stage.crate).position += .{ 0.2, 0.1, 0.1, 0 };
+        pair.fails = round == 3;
+        _ = try pair.frame(if (pair.fails) "a picture that is lost" else "one that is not");
+    }
+}
+
+test "kept draws: every_part_at_once is the picture collected anew" {
+    for ([_]f32{ 0.6, 1 }) |scale| try allParts(.here, scale);
+}
+
+test "kept draws: every_part_at_once over draws the GPU lays out, and over what others hide" {
+    for ([_]Way{ .gpu, .hiding }) |way| try allParts(way, 0.6);
 }
 
 test "kept draws: a shape that morphs out from behind a wall is not hidden by it" {
@@ -1024,6 +1349,15 @@ test "kept draws: the same flight with the draws laid out by the GPU" {
 
 test "kept draws: the same flight with what is hidden left out" {
     try fly(.hiding, null, null, 40, 0x5ce1e);
+}
+
+test "kept draws: the same flight with the shadow maps drawn only where something changed" {
+    try fly(.shadows, null, null, 40, 0x5ce1e);
+    try fly(.shadows, .{ .motion_blur = 1, .taa = true, .ssr = 1 }, null, 24, 0xb1a7);
+}
+
+test "kept draws: and with those shadow maps in a picture rebuilt from fewer pixels" {
+    try fly(.shadows, null, .{ .scale = 0.5 }, 24, 0x5ca1e);
 }
 
 test "kept draws: motion vectors, reflections and the eye's history over a flight" {

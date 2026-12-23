@@ -133,6 +133,9 @@ test "views: shadows says how much of the picture is dear in them" {
         views.advice.shadows,
         picture(.shadows, &.{ .{ 0.3, 900 }, .{ 48_000, 100 } }),
     );
+    var still = picture(.shadows, &.{.{ 0, 1000 }});
+    still.shadows_kept = true;
+    try expectSays("No shadow is drawn again for this picture: nothing that casts one moves, and the shadow maps are kept.", "", still);
 }
 
 test "views: textures says which is finer than the picture shows, or too small for it" {

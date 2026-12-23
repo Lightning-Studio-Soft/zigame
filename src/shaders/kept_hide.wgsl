@@ -58,6 +58,10 @@ fn is_seen(place: u32) -> bool {
             model[column] = bitcast<vec3<f32>>(kept[row + column].xyz);
         }
     }
+    if ((pick & fresh_bit) == 0u && is_leant(row)) {
+        model[1] = air_axis(sizes.air, row);
+        model[3] = air_middle(row, model[1]);
+    }
     let center = model[0] * run.middle.x + model[1] * run.middle.y + model[2] * run.middle.z + model[3];
     let reach = abs(run.middle.xyz) + run.size.xyz;
     let summed = abs(model[0]) * reach.x + abs(model[1]) * reach.y + abs(model[2]) * reach.z + abs(model[3]);

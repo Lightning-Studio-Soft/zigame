@@ -514,7 +514,7 @@ A component (category *Network*) that puts an entity into the shared state:
 | `priority` | `1` | how much it matters next to the others when a snapshot is full |
 | `precision` | `0.001` | the step a position is sent in, metres |
 | `relevance` | `0` | how far from a client's player it is sent **at all**, metres; 0 is everywhere, or as far as `net.relevance` says — "Who is told" below, like the next four |
-| `audience` | `everyone` | who it is for: `everyone`, its `team`, its `party`, or its `owner` |
+| `audience` | `everyone` | who it is for: `everyone`, its `team`, its `party`, its `owner`, or whoever is told of one of its `parts` |
 | `sight` | `false` | told only to a client whose player could see it |
 | `always` | `false` | no distance, room or wall keeps it back |
 | `rate` | `0` | times a second it is sent at most; 0 is with every snapshot |
@@ -684,15 +684,20 @@ not for others.
   for every replicated entity under it, so a player's or a cart's parts leave and come back
   together. The audience is each thing's own on top of that: a purse under a player everyone sees can be
   that player's alone. It is for whole things, so a secret goes on an entity of its own.
+- **What only holds its parts together decides for none of them**: `audience: parts`. A ragdoll's root
+  stays where it began while the body goes about, so each part is judged by its own place, and the root
+  is told, with all that is on it, to whoever is told of one: nothing secret goes there. A server gives such a root this by itself ("A dedicated server"
+  below). A player who is one stands where its parts are, by weight.
 - **A `Room`** is a box: half its size, and an offset. Its name is the entity's; `opens_to` names the
   rooms seen from it, and it from them (either of the two may say it), and `outside` is where no room
   is. What stands in no room is told everywhere. A player hears of a room `margin` metres (2) before
   they are in it. A door that opens is a `set_field` row that writes `opens_to`. What stands in a level's
   first 256 is kept apart. Of a room past them everybody is told what stands in it, and the log and
   `net_status`'s `note` say so; who is in it sees what it opens to, as in any other.
-- **Rooms and sight go by the player themselves**: of what has their `PlayerSlot`, the one the engine
-  walks or steers (a `CharacterBody`, a `PlayerController`, a `Vehicle`, a `Fighter`), else the
-  oldest. A chest or a turret of theirs in another room opens that room to nobody.
+- **Rooms and sight go by the player themselves**, and so does how far a cue with a `range` carries: of what
+  has their `PlayerSlot`, the one the engine walks or steers (a `CharacterBody`, a `PlayerController`, a
+  `Vehicle`, a `Fighter`), else the oldest. A chest or a turret of theirs in another room opens that room
+  to nobody.
 - **Sight is asked by the host**, with rays from the player's eyes to a thing's middle, top and sides, ten
   times a second. A wall is a solid body no force moves with something opaque to see on it: a shut
   door hides, glass and an invisible fence do not. It looks **ahead by the player's own ping**, the way they run
@@ -708,6 +713,11 @@ not for others.
   whoever comes into plain view is there within half a second, and in a smaller match with the next snapshot.
 - **Leaving has a margin**: 1.2 × the radius, a metre from the room's walls, three quarters of a second after
   it was seen last. One standing on the edge does not leave and come back every snapshot.
+- **The weather is told like anything else**: a `Weather` is state of the game. Lockstep and rollback have it
+  by themselves, and rollback takes a storm back with the tick that called it. In state sync each machine
+  goes on with the scene's own, so what a script changes of it at the host reaches the others by a
+  `Replicated` on the same entity with `fields: "Weather"`, and with `always` where the project sets a
+  distance, for a sky is everybody's. Who joins late then has the weather as it is.
 - **What leaves goes** on that client only, the deepest first, with its parts; the host forgets
   what the client had acknowledged of it. **What comes back is told anew**, as it is by then, the
   nearest first and a thing before what is under it ("What appears and what goes" above). A
@@ -932,9 +942,12 @@ on another wall at the host, the one on this screen stands again.
 **What an action makes and changes is run by whoever runs the rest of it**, so nothing happens twice:
 
 - A thing the host tells of, a turret say, is the host's. On the acting player's machine its script
-  and behaviours run until the host's own is drawn, a few tenths of a second, and then stop there
-  without an `on_destroy`. What makes and gives things (`Shooter`, `Spawner`, `SceneLoader`,
-  `SaveTrigger`, `Switch`, `Collectible`) runs at the host alone from the start.
+  and behaviours run until the snapshots draw the host's in the same place, and then stop there
+  without an `on_destroy`: a few tenths of a second for what stands still. What keeps moving, a raft
+  or a thrown disc, is ahead of the snapshots all the time, so it goes its own way for five seconds
+  after the host's answer, and then slides back to where the host's is drawn, at 20 m/s by a metre in
+  the first frame. What makes and gives things (`Shooter`, `Spawner`, `SceneLoader`, `SaveTrigger`,
+  `Switch`, `Collectible`) runs at the host alone from the start.
 - What it gives a thing of the host's, or switches on there (a lever whose row enables a
   script), works at the host alone.
 - What it makes under its own player, a gun in their hand, is that player's, and works as theirs.
@@ -1309,8 +1322,8 @@ the host's frames replay its digest at every tick. Ten minutes of it, beside the
 
 | Door | What |
 | --- | --- |
-| `zigame net host <dir> [--port N] [--ws-port N] [--model lockstep\|rollback\|state_sync] [--players N] [--delay N] [--headless] [--seconds N]` | host a match on this machine: binds UDP `--port` (4242; 0 for any free one, the address is printed) and, with `--ws-port`, takes WebSocket joiners there too (a browser page; [below](#the-browser-transport)), the window (or `--headless`) waits until `--players` (2) have joined, then the game runs. The person's command: it opens a socket (docs/PRIVACY.md) |
-| `zigame net join <dir> <host:port\|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]` | join one — the same project; it plays the host's model, which the welcome names (`--model` names one, and a host on another refuses the join, ["Sessions"](#sessions)); in lockstep the host's `--delay` is the match's (a joiner's is not used); `--bot` presses a seeded random walk instead of the keys ("A dedicated server") |
+| `zigame net host <dir> [--port N] [--ws-port N] [--model lockstep\|rollback\|state_sync] [--players N] [--delay N] [--headless] [--seconds N]` | host a match on this machine: binds UDP `--port` (4242; 0 for any free one), prints what the others type to join (this machine's own address and the port) and, with `--ws-port`, takes WebSocket joiners there too (a browser page; [below](#the-browser-transport)), the window (or `--headless`) waits until `--players` (2) have joined, then the game runs. The person's command: it opens a socket (docs/PRIVACY.md) |
+| `zigame net join <dir> <host:port\|ws://host:port> [--model M] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]` | join one, by the host's address and its port (one without a port is refused) — the same project; it plays the host's model, which the welcome names (`--model` names one, and a host on another refuses the join, ["Sessions"](#sessions)); in lockstep the host's `--delay` is the match's (a joiner's is not used); `--bot` presses a seeded random walk instead of the keys ("A dedicated server") |
 | `zigame serve <dir> [--port N] [--bind ADDR] [--max-players N] [--seconds N]` | a dedicated server: state sync with no player of its own, headless, up to 16 joiners who come and go ("A dedicated server", below). The person's command: it opens a socket |
 | `net_status` (tool), `/net_status` | the live match: role, model (empty on a joiner until the host's welcome names it), address (and `ws_address`, the `ws://` address a page joins, on a host with `--ws-port`; empty otherwise), players with their round trips and `transport` (`udp`, `ws`, or `sim` in the harness), the tick, the delay, rollbacks / re-simulated ticks or stalls, bytes each way, a desync tick, and the last thing that happened; in state sync a client's corrections (max, mean cm) and interpolation delay and the snapshots sent or received; `NotSupported` with none |
 | `who_is_told` (tool), `zigame net told <dir>`, `/who_is_told [player]` | state sync: which player the host's rules tell of which `Replicated` thing in the open scene, and why not of the rest ("Who is told", above) |
@@ -1651,7 +1664,7 @@ connected; players join late and leave whenever they like.
 
 It is the person's command. It binds UDP `--port` (4242; 0 for any free one) on `--bind`
 (every interface, `0.0.0.0`, unless told otherwise; the tests and the soak bind `127.0.0.1`)
-and prints what to type to join (`zigame net join <dir> <address>`, no model: a joiner plays the
+and prints what to type to join (`zigame net join <dir> <address>:<port>`, no model: a joiner plays the
 server's; bound to
 every interface it says so and leaves this machine's address to the person). Like
 hosting, it is never an MCP tool; `net_status` reads it.
@@ -1687,8 +1700,9 @@ stops.
     part it holds.
   - A `PlayerSlot` entity with no `Replicated` that has something with one under it (a ragdoll's root,
     a script over its parts) gets a `Replicated` as the match begins, on the server and on every client:
-    its place, told to whoever is told of one of the parts. Without it the clients would keep the
-    scene's, and the parts made anew would be under nothing.
+    its place, told to whoever is told of one of the parts (`audience: parts`). Without it the clients would
+    keep the scene's, and the parts made anew would be under nothing. Who is told of a part is what it is
+    when a person hosts.
   - A leaver's entities go at once.
   - In another scene ("The next level" above) the copies are taken anew, and the slots that nobody
     holds are cleared there too: who takes one later gets the body that level gives it.
@@ -1707,7 +1721,7 @@ stops.
   tick time: `tick_p50_us` and `tick_p99_us` over its last 3,600 ticks (a minute) and
   `tick_max_us`, the longest since it started. `zigame serve` prints the same as a line every
   ten seconds, and once at the end (`server done: …`).
-- **Bots.** `zigame net join <dir> <address> --headless --bot [--seed N]`
+- **Bots.** `zigame net join <dir> <address>:<port> --headless --bot [--seed N]`
   joins as a player whose hands are a seeded random walk over the input map (`net/bot.zig`),
   over UDP (`<address>` is `ip:port`) or WebSocket (`ws://ip:port`, a server with `--ws-port`).
   It is the same walk `net simulate`'s peers press, and the same seed presses the same

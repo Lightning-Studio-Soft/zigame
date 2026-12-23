@@ -16,6 +16,7 @@ const cloth_ops = @import("cloth_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const physics_ops = @import("physics_ops.zig");
+const procgen_ops = @import("procgen_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const script_ops = @import("script_ops.zig");
 const replay_run = @import("replay_run.zig");
@@ -461,6 +462,7 @@ pub fn opLoadSnapshot(ctx: *anyopaque, name: []const u8) api.Error!void {
         audio_ops.stopAudio(self);
         self.world.deinit();
         self.world = fresh;
+        procgen_ops.tellSky(self);
         self.elapsed = 0;
         resetHarness(self);
         crowd_ops.sync(self);

@@ -150,6 +150,31 @@ test "a cue goes to who has the thing, one with a range to who is near, one for 
     try expectEqual(@as(usize, 2), match.sent(3, 1).len);
 }
 
+test "a cue carries to where a player's parts are, not to where what holds them began" {
+    var match = try Host.start();
+    defer match.deinit();
+    const world = &match.session.world;
+    // The third player is a body 40 m from the root its script is on.
+    const three = match.find("Three");
+    world.removeComponent(three, components.PlayerSlot);
+    const root = try world.createNamedEntity("Doll");
+    try world.setComponent(root, components.Transform, .{ .position = math.vec3(3, 0, 0) });
+    try world.setComponent(root, components.PlayerSlot, .{ .slot = 3 });
+    const body = try world.createNamedEntity("Body");
+    try world.setComponent(body, components.Transform, .{ .position = math.vec3(37, 0, 0) });
+    try world.setComponent(body, components.Replicated, .{});
+    try world.setParent(body, root);
+    // As a person hosts it, and as a server tells of it.
+    for (1..3) |round| {
+        try match.snapshot();
+        try match.play(.{ .name = "step", .at = math.vec3(41, 0, 0) });
+        try match.play(.{ .name = "step", .at = math.vec3(3, 0, 0) });
+        try expectEqual(round, match.sent(3, 1).len);
+        for (match.sent(3, 1)) |*heard| try expectEqual(@as(f32, 41), heard.at.?[0]);
+        try world.setComponent(root, components.Replicated, .{ .audience = .parts });
+    }
+}
+
 test "under the project's distance a cue at a place goes to who is near, and one that says how far it carries by that" {
     var match = try Host.start();
     defer match.deinit();

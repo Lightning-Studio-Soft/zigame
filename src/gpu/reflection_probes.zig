@@ -198,7 +198,11 @@ pub const Capture = struct {
     brdf_view: wgpu.WGPUTextureView = null,
     /// What the capture shows (the probe's world matrix and resolution, bit
     /// for bit); a change recaptures.
-    captured_key: ?[17]u32 = null,
+    captured_key: ?[18]u32 = null,
+    /// The capture on its way, one face a frame: the next face to draw, and
+    /// what it will show.
+    next_face: usize = 0,
+    coming_key: [18]u32 = @splat(0),
     /// Captures taken, ever — what a test reads.
     captures: u32 = 0,
     /// The box a draw must stand in: its inverse (world → box, a unit cube
@@ -323,6 +327,8 @@ pub fn probeUniforms(scene: ?*const env_uniforms.EnvUniforms, intensity: f32, ma
     if (scene) |uniforms| {
         var out = uniforms.*;
         out.rotation[2] = intensity;
+        // Its picture has the clouds already.
+        out.clouds_under = @splat(0);
         return out;
     }
     var out = env_uniforms.disabled;

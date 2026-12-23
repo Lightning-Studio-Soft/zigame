@@ -86,11 +86,16 @@ fn shaded(in: PartOut, sampled: vec4<f32>) -> vec4<f32> {
     var rgb = painted.rgb;
     var alpha = painted.a;
     if (ADDS) {
-        alpha = alpha * (1.0 - fog) * in.share;
+        alpha = alpha * (1.0 - fog) * air_through(in.world_position) * in.share;
     } else {
         // Two parts, one over the other, hide as much as the whole does.
         alpha = 1.0 - pow(max(1.0 - alpha, 1.0e-4), in.share);
         rgb = mix(rgb, select(env.fog_color.rgb, aces_filmic(env.fog_color.rgb), SHOWN), fog);
+        if (SHOWN) {
+            rgb = air_over_shown(rgb, in.world_position);
+        } else {
+            rgb = air_over(rgb, in.world_position);
+        }
     }
     if (SHOWN) {
         rgb = pow(saturate(rgb), vec3<f32>(1.0 / 2.2));

@@ -8,6 +8,7 @@ const action_ops = @import("../ops/action_ops.zig");
 const components = @import("../components/mod.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const InputFrame = @import("input_frame.zig").InputFrame;
+const math = @import("../math/vec.zig");
 const ops_mod = @import("../ops/ops.zig");
 const sim_harness = @import("sim_harness.zig");
 const test_match = @import("test_match.zig");
@@ -491,6 +492,83 @@ test "what lies where a wall without pieces broke is no piece of it, and stays w
         }
         try expectEqual(@as(usize, 1), there);
     }
+}
+
+/// A lamp to put out, with its light and what it says of itself.
+const lamplighter = playerScript(
+    \\  handle("snuff", function(action)
+    \\    action.target:remove("Light")
+    \\    action.target:set("MeshRenderer", { material = "gray" })
+    \\    action.target:set("Health", { current = action.target:get("Health").current - 10 })
+    \\  end)
+    \\  handle("kindle", function(action) action.target:add("Light", { kind = "point", intensity = 3 }) end)
+);
+const lantern = Extra{ .name = "Lantern", .json = "{\"Transform\":{\"position\":[0,1,-4]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"gold\"},\"Light\":{\"kind\":\"point\",\"intensity\":2},\"Health\":{\"current\":50,\"max\":50},\"Replicated\":{\"fields\":\"Transform,Light\"}}" };
+
+test "what a confirmed action did stays, though the next one puts back what it had taken off" {
+    var stage = try Stage.begin(&.{lantern}, &.{.{ "scripts/player.lua", lamplighter }});
+    defer stage.deinit();
+    try stage.act("snuff Lantern");
+    stage.match.run(10);
+    try stage.act("kindle Lantern");
+    try stage.settle();
+    stage.match.run(60);
+    try expectEqual(@as(u64, 0), stage.refused());
+    for ([_]*Session{ stage.match.host, stage.client }) |session| {
+        const lamp = session.findEntityByName("Lantern").?;
+        try expect(session.world.hasComponent(lamp, components.LightComponent));
+        // Neither is sent: only the action itself did it here.
+        try expectEqualStrings("gray", session.world.getComponent(lamp, components.MeshRenderer).?.getMaterial());
+        const health = if (session == stage.client) try hostHalf(session, "Lantern", components.Health, "Health") else session.world.getComponent(lamp, components.Health).?.*;
+        try expectEqual(@as(f32, 40), health.current);
+    }
+}
+
+// ─── Made here, and moved by itself ─────────────────────────────────────────
+
+fn moverOf(comptime name: []const u8, comptime mover: []const u8) [2][]const u8 {
+    return prefab(name, "\"MeshRenderer\":{\"mesh\":\"cube\"},\"Mover\":{" ++ mover ++ "},\"Replicated\":{}");
+}
+
+test "what an action makes and a Mover moves goes on when the host's word of it comes, however quick it is" {
+    const names = [_][]const u8{ "Raft", "Disc", "Gem" };
+    var stage = try Stage.begin(&.{}, &.{
+        .{
+            "scripts/player.lua",
+            playerScript(
+                \\  handle("launch", function()
+                \\    zigame.world.spawn_prefab("prefabs/Raft.json", { x = 0, y = 2, z = 5 })
+                \\    zigame.world.spawn_prefab("prefabs/Disc.json", { x = 0, y = 3, z = 5 })
+                \\    zigame.world.spawn_prefab("prefabs/Gem.json", { x = 2, y = 2, z = 5 })
+                \\  end)
+            ),
+        },
+        moverOf("Raft", "\"mode\":\"waypoints\",\"speed\":3,\"loop\":\"once\",\"points\":[{\"position\":[900,2,5]}]"),
+        moverOf("Disc", "\"mode\":\"waypoints\",\"speed\":20,\"loop\":\"once\",\"points\":[{\"position\":[900,3,5]}]"),
+        moverOf("Gem", "\"mode\":\"rotate\",\"axis\":[0,1,0],\"degrees_per_second\":90"),
+    });
+    defer stage.deinit();
+    try stage.act("launch");
+    // The host's word comes after some 16 frames.
+    var before: [names.len]?components.Transform = @splat(null);
+    var still: [names.len]usize = @splat(0);
+    var wrong: usize = 0;
+    for (0..90) |frame| {
+        stage.match.run(1);
+        for (names, &before, &still) |name, *last, *count_here| {
+            const now = stage.client.world.getComponent(stage.client.findEntityByName(name) orelse continue, components.Transform).?.*;
+            defer last.* = now;
+            const was = last.* orelse continue;
+            const goes = math.length3(now.position - was.position)[0] > 0.001 or @abs(@reduce(.Add, now.rotation * was.rotation)) < 0.99999;
+            count_here.* = if (goes) 0 else count_here.* + 1;
+            if (count_here.* != 3) continue;
+            std.debug.print("  {s} stands still on its player's screen, {d} frames after it was made\n", .{ name, frame });
+            wrong += 1;
+        }
+    }
+    try expectEqual(@as(usize, 0), wrong);
+    try expectEqual(@as(u64, 0), stage.refused());
+    for (before) |last| try expect(last != null);
 }
 
 // ─── By their own keys ──────────────────────────────────────────────────────

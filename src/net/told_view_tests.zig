@@ -93,6 +93,16 @@ test "one thing is answered for although all have it, and a long list says how m
     ));
 }
 
+test "what is there for its parts is said to be where they are" {
+    var level = try Level.start();
+    defer level.deinit();
+    const root = try level.thing("Doll", 300, .{ .audience = .parts });
+    const chest = try level.thing("Chest", -299, .{});
+    try level.world.setParent(chest, root);
+    const said = try level.ask(.{ .entity = root }, .{});
+    try std.testing.expect(std.mem.endsWith(u8, said, "Doll (7), in Hall: not player 2 (in a room they do not see)\n"));
+}
+
 test "those who are not told for one reason stand together, and a long answer stops where it was asked to" {
     var level = try Level.start();
     defer level.deinit();
