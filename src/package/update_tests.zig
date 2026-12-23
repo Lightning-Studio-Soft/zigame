@@ -1291,6 +1291,8 @@ test "--new-update-key, then --update, publishes a manifest the launch file's ow
     // bundle (entries prefixed with `<Name>/`, `targz.zig`'s convention), and
     // it unpacks back to an equivalent bundle.
     try expectEqual(update.Kind.bundle, update.kindFromUrl(published.artefact_url));
+    // Whoever has published one file until now is told what a folder does beside an older copy.
+    try expect(std.mem.indexOf(u8, published.warning().?, "--single-file") != null);
     var unpack_sandbox = try Sandbox.init();
     defer unpack_sandbox.deinit();
     const unpacked = try unpack_sandbox.sub("unpacked");
@@ -1326,6 +1328,7 @@ test "--single-file --update publishes the single-file executable itself" {
 
     const published = &result.update.?;
     try expectEqual(update.Kind.single_file, update.kindFromUrl(published.artefact_url));
+    try expectEqual(null, published.warning());
     try expectEqual(result.single_file.?.total_bytes, published.size);
     // The published artefact is a COPY under the published name (`update.emit`),
     // not the `--single-file` build in place — a different path that hashes to

@@ -1917,8 +1917,9 @@ already have take the next version too, when it downloads in the three seconds t
 called `beside` has them in `beside_/`, which no update takes: its players keep the ones they have.)
 
 Keep to one of the two, the folder or the one file. A copy of the other kind takes the new
-version as well, but a player who had one file finds a folder's parts beside it afterwards,
-and a copy with something else in their place stays at the version it has.
+version as well, but a player who had one file finds a folder's parts beside it afterwards. A
+copy with something else in their place stays at the version it has, but one made with zigame
+1.0.0 or 1.0.1 replaces it: a player's own folder called `game` would be gone.
 
 and stamps the bundle's own `zigame-launch.json` with two more fields:
 

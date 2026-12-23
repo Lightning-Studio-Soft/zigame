@@ -2045,6 +2045,15 @@ pub const Emitted = struct {
     public_key: ?sign.PublicText,
     target_key: []const u8,
 
+    /// What somebody whose players have the game as one file should read before they publish
+    /// a folder. A copy made with zigame 1.0.0 or 1.0.1 takes it and never looks whose files
+    /// it replaces, and nothing in the version can tell it to.
+    pub fn warning(self: *const Emitted) ?[]const u8 {
+        if (kindFromUrl(self.artefact_url) != .bundle) return null;
+        return "this version is a folder. If your players have the game as one file, as /publish makes it for Windows, build with --single-file: " ++
+            "beside a copy made with zigame 1.0.0 or 1.0.1, this version's game/ would replace anything else called \"game\"";
+    }
+
     pub fn deinit(self: *Emitted) void {
         self.allocator.free(self.manifest_path);
         self.allocator.free(self.artefact_path);
