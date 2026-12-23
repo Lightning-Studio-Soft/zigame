@@ -71,7 +71,7 @@ fn sweep(size: Size) !void {
         preview.openSettings();
         for (std.enums.values(Page)) |page| {
             preview.settings_sheet.go(page, editor.session, allocator);
-            try editor.frames(20);
+            try editor.framesToPicture(20);
             try editor.save("settings/{s}{s}@{d}.png", .{ size.name, @tagName(page), scale });
             wrong += try findings(editor, @tagName(page), scale);
         }
@@ -80,7 +80,7 @@ fn sweep(size: Size) !void {
         for ([_][]const u8{ "volume", "zzz" }) |typed| {
             @memset(&nav.query, 0);
             @memcpy(nav.query[0..typed.len], typed);
-            try editor.frames(20);
+            try editor.framesToPicture(20);
             try editor.save("settings/{s}search-{s}@{d}.png", .{ size.name, typed, scale });
             wrong += try findings(editor, typed, scale);
         }

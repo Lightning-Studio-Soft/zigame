@@ -14,6 +14,7 @@ const builtin = @import("builtin");
 const sdl3 = @import("sdl3");
 const wgpu = @import("wgpu");
 const window_sdl3 = @import("window_sdl3.zig");
+const window_test_support = @import("window_test_support.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -166,16 +167,16 @@ test "a surface with no Metal view destroys nothing" {
     try expect(view.metal == null);
 }
 
+test "a test of a real window steps aside for SDL's offscreen and dummy drivers alone" {
+    for ([_][]const u8{ "offscreen", "dummy" }) |driver| try expect(window_test_support.isWindowless(driver));
+    for ([_]?[]const u8{ "cocoa", "windows", "x11", "wayland", null }) |driver| try expect(!window_test_support.isWindowless(driver));
+}
+
 test "off macOS the surface still comes from the window's own handles and carries no view" {
     if (comptime window_sdl3.surface_route != .window_handles) return error.SkipZigTest;
     sdl3.init(.{ .video = true }) catch return error.SkipZigTest;
     defer sdl3.quit(.{ .video = true });
-    // SDL's offscreen driver (CI's software-GPU jobs: docs/TESTING.md -> "CI") gives a window
-    // no native handles to make a surface from; this needs a real window.
-    if (std.mem.eql(u8, sdl3.video.getCurrentDriverName() orelse "", "offscreen")) {
-        std.debug.print("SDL's offscreen video driver gives a window no native handles; skipping the surface test\n", .{});
-        return error.SkipZigTest;
-    }
+    try window_test_support.needRealWindow("native window handles");
     const handle = sdl3.video.Window.init("zigame surface test", 64, 64, .{ .hidden = true }) catch return error.SkipZigTest;
     defer handle.deinit();
     var window = window_sdl3.Window{ .handle = handle };

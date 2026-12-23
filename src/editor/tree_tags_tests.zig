@@ -19,7 +19,6 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const harness_mod = @import("pane_test_harness.zig");
-const headless = @import("../gpu/headless.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const preview_pane = @import("preview_pane.zig");
 const context_mod = @import("context.zig");
@@ -244,7 +243,7 @@ fn chipCentre(fixture: *Fixture, entity: Entity) !dvui.Point.Physical {
 /// shows and no letter is (the word is centred, with 6 px either side).
 fn chipFill(harness: *Harness, fixture: *Fixture, entity: Entity) ![3]u8 {
     const rect = fixture.drawer.chipRect(entity) orelse return error.NoChipOnRow;
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     const x: usize = @intFromFloat(@floor(rect.x + 3 * harness.scale));
     const y: usize = @intFromFloat(@floor(rect.y + rect.h / 2));
@@ -255,7 +254,7 @@ fn chipFill(harness: *Harness, fixture: *Fixture, entity: Entity) ![3]u8 {
 /// The frame as it is now, saved for a person to read:
 /// `.zig-cache/ui-review/<name>@<scale>.png`.
 fn saveShot(harness: *Harness, name: []const u8) !void {
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path_buffer: [96]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/{s}@{d:.2}.png", .{ name, harness.scale });
@@ -294,6 +293,7 @@ test "a tagged row shows its tag as a chip in the tag's colour, and a click on i
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         try fixture.build();
@@ -333,6 +333,7 @@ test "the row menu colours a tag: one set_tag_color, one edit checkpoint, and th
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         try fixture.build();
@@ -398,6 +399,7 @@ test "%layer filters by collision layer, the chips show the layer, and Select N 
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         try fixture.build();

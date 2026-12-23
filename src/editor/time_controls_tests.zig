@@ -19,7 +19,6 @@ const harness_mod = @import("pane_test_harness.zig");
 const preview_pane = @import("preview_pane.zig");
 const preview_scene = @import("preview_scene.zig");
 const chat_pane = @import("chat_pane.zig");
-const headless = @import("../gpu/headless.zig");
 const engine_tests = @import("../ops/replay_engine_tests.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 // `blessTagged`: the tagged surface's PNG and the lint over the same frame.
@@ -101,7 +100,10 @@ const Shell = struct {
     fn shot(self: *Shell, name: []const u8) !void {
         const folder = std.c.getenv("ZIGAME_RECORD_SHOTS") orelse return;
         const harness = self.harness;
-        const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        harness.drawn = true;
+        defer harness.drawn = false;
+        try self.settle(2);
+        const pixels = try harness.readback(allocator);
         defer allocator.free(pixels);
         var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}@{d:.2}.png", .{ std.mem.span(folder), name, harness.scale });

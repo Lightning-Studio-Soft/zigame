@@ -10,7 +10,6 @@ const ops = @import("../ops/ops.zig");
 const ui_dump = @import("ui_dump.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const theme_dvui = @import("theme_dvui.zig");
-const headless = @import("../gpu/headless.zig");
 const closing_question = @import("closing_question.zig");
 const scene_ops = @import("../ops/scene_ops.zig");
 const restart = @import("../package/update_engine_run.zig").restart;
@@ -128,8 +127,7 @@ const Editor = struct {
 
     /// The whole frame as a picture under `.zig-cache/ui-review/`.
     fn picture(self: *Editor, name: []const u8, scale: f32) !void {
-        const device = self.harness.device;
-        const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &self.harness.target);
+        const pixels = try self.harness.readback(allocator);
         defer allocator.free(pixels);
         var buffer: [96]u8 = undefined;
         const path = try std.fmt.bufPrint(&buffer, ".zig-cache/ui-review/{s}@{d:.2}.png", .{ name, scale });
@@ -359,6 +357,7 @@ test "the dialog and the chat's line are drawn whole, at 100 % and at 175 %, ove
         var editor: Editor = undefined;
         try editor.open(scale);
         defer editor.close();
+        editor.harness.drawn = true;
         _ = try editor.edit("Just added");
         try editor.block();
         editor.scene.preview.flushCheckpoint();

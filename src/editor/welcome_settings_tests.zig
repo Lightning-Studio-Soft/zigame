@@ -55,6 +55,15 @@ const Screen = struct {
         }
     }
 
+    /// `count` frames of which only the last two are drawn: a picture of what has
+    /// come to rest.
+    fn framesToPicture(self: *Screen, count: usize) !void {
+        try self.frames(count - 2);
+        self.harness.drawn = true;
+        defer self.harness.drawn = false;
+        try self.frames(2);
+    }
+
     fn press(self: *Screen, key: dvui.enums.Key, mod: dvui.enums.Mod) !void {
         try self.harness.openSettle();
         try self.harness.pressKeyMod(key, mod);
@@ -148,6 +157,7 @@ test "welcome_settings: the first screen is blurred behind it, at 1.0 and 1.75, 
     for ([_]f32{ 1, 1.75 }) |scale| {
         var screen = try Screen.init(1000, 900, scale);
         defer screen.deinit();
+        screen.harness.drawn = true;
         try screen.frames(20);
         const strip = screen.above(scale);
         const bare = try blur.detail(&screen.harness, strip);
@@ -172,13 +182,13 @@ test "welcome_settings: every page it has is whole and on its pixels, at 1.0 and
     for ([_]f32{ 1, 1.75 }) |scale| {
         var screen = try Screen.init(1280, 720, scale);
         defer screen.deinit();
-        try screen.frames(4);
+        try screen.framesToPicture(4);
         try blur.saveShot(&screen.harness, "settings/welcome@{d}.png", .{scale});
         screen.scene.sheet.settings.toggle(allocator);
         for (std.enums.values(settings_sheet.Page)) |page| {
             if (page.needsProject()) continue;
             screen.sheet().go(page, null, allocator);
-            try screen.frames(20);
+            try screen.framesToPicture(20);
             try blur.saveShot(&screen.harness, "settings/welcome-{s}@{d}.png", .{ @tagName(page), scale });
             var lint = try screen.harness.lintUi(&screen.scene, allocator);
             defer lint.dump.deinit();

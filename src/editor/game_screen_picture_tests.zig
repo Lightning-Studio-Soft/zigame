@@ -28,7 +28,6 @@ const blocking_io = @import("../util/blocking_io.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
-const headless = @import("../gpu/headless.zig");
 
 const Session = ops_mod.Session;
 const Project = project_mod.Project;
@@ -203,7 +202,7 @@ const Fixture = struct {
     /// render), so the outline is the only accent ink inside it.
     fn accentPixels(self: *Fixture) !usize {
         const rect = self.preview().content_rect orelse return error.NoPicture;
-        const pixels = try headless.readback(allocator, self.harness.device.instance, self.harness.device.device, self.harness.device.queue, &self.harness.target);
+        const pixels = try self.harness.readback(allocator);
         defer allocator.free(pixels);
         const accent = ds.tokens.current.accent;
         const x0: usize = @intFromFloat(@max(0, rect.x));
@@ -259,6 +258,7 @@ test "a capturing game screen hides the gizmo and the selection outline; a HUD d
     for (scales) |scale| {
         const fixture = try Fixture.open(scale);
         defer fixture.close();
+        fixture.harness.drawn = true;
         _ = try fixture.playWithPlatformSelected();
 
         // The control: playing, selected, nothing over the picture.

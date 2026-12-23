@@ -23,9 +23,8 @@ tools/zig build -Doptimize=ReleaseFast --prefix zig-out-release   # the zigame t
 tools/zig build zigame -Doptimize=ReleaseFast --prefix zig-out-release   # zigame alone, without game-template: half the time and memory
 tools/zig build run -- <args>   # run zigame; no args = the editor when the cwd is a project
 tools/zig build test            # unit tests — core only, no C deps, fast (CI)
-tools/zig build test:all        # all tests, needs GPU deps (headless render, stb cross-check); also COMPILES the browser
-                                # game (`web`'s wasm32-wasi module): a thread or process spawn reachable from the Session
-                                # fails there and nowhere else — `web-check` covers the core tier only
+tools/zig build test:all        # all tests, needs GPU deps (headless render, stb cross-check); also builds the browser
+                                # game (`web`'s wasm32-wasi module): `web-check` only reads it for the compiler's errors
 tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose name contains this: 30 s, not 17 min
 tools/watch.sh start test:core a_tests b_tests   # keep those tests built and run them again 1 to 5 seconds after every save (`test:engine` for the
                                 # GPU ones); `tools/watch.sh wait` prints what is wrong, `stop` ends it (docs/TESTING.md -> "Seconds after a save")
@@ -735,7 +734,8 @@ zig-out/bin/zigame publish <dir> [--bump none|patch|minor|major|<version>] [--up
 docs/WEB.md is the reference; `web-check` runs whenever the core tier changes.
 
 ```bash
-./tools/zig build web-check                    # compiles the browser-clean tier (src/core_web.zig) for wasm32-freestanding and asserts zero imports — docs/WEB.md
+./tools/zig build web-check                    # compiles the browser-clean tier (src/core_web.zig) for wasm32-freestanding and asserts zero imports, and the whole
+                                               # web game as far as the compiler's errors go (no module) — docs/WEB.md
 ./tools/zig build mac-check                    # compiles AND links the core tier's tests for aarch64-macos, never runs them: the macOS check a non-Mac can make
                                                # (no Apple SDK; miniaudio's CoreAudio left out of that one build) — docs/RENDERING.md -> "The surface, per platform"
 ./tools/zig build web                          # the game for the browser: zig-out/web/zigame.wasm, a wasm32-wasi reactor exporting the zigame_web_* ABI, Jolt in

@@ -22,7 +22,6 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
-const headless = @import("../gpu/headless.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops.Session;
@@ -96,7 +95,7 @@ fn tagged(frame: ui_lint.Frame, tag: []const u8) ?ui_lint.Widget {
 
 fn writeReview(harness: *Harness, body: *Body, name: []const u8) !void {
     try harness.settle(body, 2);
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
     const scale_name: []const u8 = if (harness.scale == 1) "100" else "175";
@@ -131,6 +130,7 @@ test "blender_jobs card: names the step, its time, the .blend and where it runs 
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var machine = try Machine.init("card");
         defer machine.deinit();
         const session = machine.session;

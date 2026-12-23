@@ -750,7 +750,9 @@ test "on a fork, the Forks tab offers the main line back through the confirmatio
 fn sheetCycle(fixture: *Fixture) !void {
     var harness = try harness_mod.openShared(allocator, 520, 700);
     defer harness.deinit();
+    harness.drawn = true;
     try harness.settle(fixture, 3);
+    try expect(harness.picture == .whole);
 }
 
 test "the sheet's frames give the shared device back" {

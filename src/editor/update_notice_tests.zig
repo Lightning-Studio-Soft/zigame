@@ -22,7 +22,6 @@ const engine_release = @import("../package/engine_release.zig");
 const release_tests = @import("../package/engine_release_tests.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
-const headless = @import("../gpu/headless.zig");
 const ui_dump = @import("ui_dump.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
@@ -393,6 +392,7 @@ test "the version question, the line and the Settings rows lint clean at 1.0 and
         resetChecker(&github, &links, start);
         var harness = try harness_mod.openShared(allocator, @intFromFloat(520 * scale), @intFromFloat(720 * scale));
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         var question: Fixture = undefined;
         try question.init(.{});
@@ -415,7 +415,7 @@ test "the version question, the line and the Settings rows lint clean at 1.0 and
             try expectEqual(@as(usize, 0), lint.findings.items.len);
             // The picture, for a person reviewing the look (not a golden): the
             // lint is the measurement, this is what it measured.
-            const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+            const pixels = try harness.readback(allocator);
             defer allocator.free(pixels);
             var path_buffer: [96]u8 = undefined;
             const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/update-{s}@{d}.png", .{ name, scale });
@@ -679,6 +679,7 @@ test "the update rows lint clean at 1.0 and 1.75" {
         update_notice.installer.status = null;
         var harness = try harness_mod.openShared(allocator, @intFromFloat(520 * scale), @intFromFloat(720 * scale));
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         var line: Fixture = undefined;
         try line.init(.{ .choice = .on, .checked_at = start, .newest = .of(far_version), .page = .of(far_page) });
@@ -701,7 +702,7 @@ test "the update rows lint clean at 1.0 and 1.75" {
                 std.debug.print("update {s} @{d}: {s}:{d} {s}: {s} ({s} in {s})\n", .{ name, scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message, finding.widget, finding.parent });
             }
             try expectEqual(@as(usize, 0), lint.findings.items.len);
-            const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+            const pixels = try harness.readback(allocator);
             defer allocator.free(pixels);
             var path_buffer: [96]u8 = undefined;
             const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/update-{s}@{d}.png", .{ name, scale });
@@ -734,6 +735,7 @@ test "a download under way shows how much has arrived with Cancel, which stops i
         world.net.pause_after = 10;
         var harness = try harness_mod.openShared(allocator, @intFromFloat(560 * scale), @intFromFloat(720 * scale));
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         var fixture: Fixture = undefined;
         try fixture.init(.{ .choice = .on, .checked_at = start, .newest = .of(far_version), .page = .of(far_page) });
@@ -768,7 +770,7 @@ test "a download under way shows how much has arrived with Cancel, which stops i
         update_notice.installer.watch.tellTotal(48_000_000);
         update_notice.installer.watch.tellReceived(12_345_678);
         try harness.settle(&fixture, 4);
-        const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const pixels = try harness.readback(allocator);
         defer allocator.free(pixels);
         var path_buffer: [96]u8 = undefined;
         try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/update-downloading@{d}.png", .{scale}));
