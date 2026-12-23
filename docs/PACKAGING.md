@@ -1481,7 +1481,8 @@ from. Delete the folder to take it back.
 
 **Starting one.** A command on an older project is handed to its version (docs/PROJECT_FORMAT.md →
 "The engine version"; `cli/engine_handover.zig`). On Linux and macOS this process becomes that
-engine; on Windows it starts it, waits, and ends with its exit code. The engine started is told so
+engine; on Windows it starts it, waits, and ends with its exit code. Killed there, it takes the
+engine with it, and what the engine started itself goes on. The engine started is told so
 (`ZIGAME_ENGINE_LAUNCH`, the id of the process the mark is for), and a zigame told so never starts
 another, so two versions can't hand a project back and forth. Only a release hands over:
 `release.yml` builds with `-Drelease=true`.

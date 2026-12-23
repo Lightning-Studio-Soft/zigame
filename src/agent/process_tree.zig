@@ -71,21 +71,32 @@ pub const ProcessTree = struct {
     /// Windows, the job object, and the process let run. `label` names the
     /// child in the log ("codex").
     pub fn adopt(child: *const std.process.Child, label: []const u8) ProcessTree {
+        // A process that asks to leave the job may: the job is for the kill,
+        // and an agent may run tools that ask. What is in it when the job is
+        // closed ends with it: the editor's end, by a crash too.
+        return adoptWith(child, label, job_object.limit_breakaway_ok, "a kill ends only its first process");
+    }
+
+    /// `adopt` for the child alone: what it starts is never in the job, and
+    /// lives on after both. For a program that stands in the place of this one
+    /// (`package/engine_store_start.zig`).
+    pub fn adoptAlone(child: *const std.process.Child, label: []const u8) ProcessTree {
+        return adoptWith(child, label, job_object.limit_silent_breakaway_ok, "it goes on when this zigame is killed");
+    }
+
+    fn adoptWith(child: *const std.process.Child, label: []const u8, breakaway: u32, without: []const u8) ProcessTree {
         if (!is_windows) return .{};
         defer _ = std.os.windows.ntdll.NtResumeThread(child.thread_handle, null);
         const process = child.id orelse return .{};
         const job = job_object.CreateJobObjectW(null, null) orelse {
-            log.warn("no job object for {s}: a kill ends only its first process", .{label});
+            log.warn("no job object for {s}: {s}", .{ label, without });
             return .{};
         };
-        // A process that asks to leave the job may: the job is for the kill,
-        // and an agent may run tools that ask. What is in it when the job is
-        // closed ends with it: the editor's end, by a crash too.
-        if (!job_object.setLimits(job, job_object.limit_breakaway_ok | job_object.limit_kill_on_job_close))
+        if (!job_object.setLimits(job, breakaway | job_object.limit_kill_on_job_close))
             log.warn("{s}'s job object took no limits: the editor's end leaves it running", .{label});
         if (job_object.AssignProcessToJobObject(job, process) == 0) {
             std.os.windows.CloseHandle(job);
-            log.warn("{s} is not in its job object: a kill ends only its first process", .{label});
+            log.warn("{s} is not in its job object: {s}", .{ label, without });
             return .{};
         }
         return .{ .job = job };
@@ -158,6 +169,8 @@ const job_object = struct {
     const extended_limit_information: c_int = 9;
     /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`.
     const limit_breakaway_ok: u32 = 0x800;
+    /// `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`.
+    const limit_silent_breakaway_ok: u32 = 0x1000;
     /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
     const limit_kill_on_job_close: u32 = 0x2000;
 

@@ -17,6 +17,8 @@ const forever_seconds = 600;
 const behaviours = .{
     .pair = pair,
     .hold = hold,
+    .leaver = leaver,
+    .until_told = untilTold,
     .answer = answer,
     .print = print,
     .forever = forever,
@@ -46,6 +48,26 @@ fn hold(init: std.process.Init, words: []const [:0]const u8) !u8 {
     _ = words;
     try say(init.io, .stdout(), "started\n");
     try Io.sleep(init.io, .fromSeconds(hold_seconds), .awake);
+    return 0;
+}
+
+/// Starts another one that has its input and output too and waits to be told
+/// (`until_told`), and says so if nobody ended it.
+fn leaver(init: std.process.Init, words: []const [:0]const u8) !u8 {
+    _ = try std.process.spawn(init.io, .{ .argv = &.{ words[0], "until_told" } });
+    try Io.sleep(init.io, .fromSeconds(hold_seconds), .awake);
+    try say(init.io, .stdout(), "survived\n");
+    return 0;
+}
+
+/// Says that it runs, and once its input ends, that it lived until then.
+fn untilTold(init: std.process.Init, words: []const [:0]const u8) !u8 {
+    _ = words;
+    try say(init.io, .stdout(), "started\n");
+    var buffer: [64]u8 = undefined;
+    var reader = Io.File.stdin().readerStreaming(init.io, &buffer);
+    _ = reader.interface.discardRemaining() catch {};
+    try say(init.io, .stdout(), "lived on\n");
     return 0;
 }
 
