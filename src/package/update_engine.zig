@@ -80,7 +80,8 @@ pub const install_marker_name = "zigame-install.json";
 pub const licence_names = [_][]const u8{ "LICENSE", "THIRD_PARTY_NOTICES.md" };
 /// The requests' only `user-agent`: no version, no id.
 pub const user_agent = "zigame-update/1";
-/// How long one download may take: the largest is about 220 MB.
+/// How long a list may take. A version, 220 MB at most, has as long as its
+/// bytes keep coming (`update.download_stall_ms`).
 pub const budget_ms: u32 = 30 * 60 * 1000;
 /// Markers in the work folder.
 pub const pending_name = "pending.json";

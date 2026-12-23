@@ -8,6 +8,7 @@
 //! `<project>/bug.replay` wherever the command was run from, and it may not
 //! climb out of the project with `..`.
 const std = @import("std");
+const json_depth = @import("../util/json_depth.zig");
 
 pub const ResolveError = error{ OutOfMemory, PathEscapesProject };
 
@@ -115,6 +116,8 @@ pub fn traceRows(arena: std.mem.Allocator, text: []const u8, filter: TraceFilter
     while (lines.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (trimmed.len == 0) continue;
+        // What prints a row writes its detail out again, which calls itself once a level.
+        if (json_depth.exceeds(trimmed, json_depth.max_depth)) continue;
         var parsed = std.json.parseFromSlice(std.json.Value, arena, trimmed, .{}) catch continue;
         defer parsed.deinit();
         if (parsed.value != .object) continue;

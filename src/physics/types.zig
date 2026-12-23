@@ -7,6 +7,36 @@
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
+const Transform = @import("../math/transform.zig").Transform;
+const log = @import("../util/log.zig").scoped(.physics);
+
+/// The farthest out a body is put, in metres on each axis. Jolt takes no box past 1e15 m
+/// (`cLargeFloat`: an assert, gone from a release, where its sums overflow instead). Out there a
+/// body meets nothing either way.
+pub const farthest: f32 = 1.0e14;
+
+/// `position`, no farther out than `farthest`.
+pub fn withinReach(position: math.Vec) math.Vec {
+    const edge: math.Vec = @splat(farthest);
+    return @max(@min(position, edge), -edge);
+}
+
+/// Where an engine may put the body of an entity that stands at `transform`. Null while a lane of
+/// its place or its rotation is no number (a NaN, an infinity), which both engines call a mistake.
+/// Such a rotation shows in the scale: `hierarchy.decompose` turns it upright and leaves the scale none.
+pub fn bodyPlace(transform: Transform) ?Transform {
+    inline for (0..3) |axis| if (!std.math.isFinite(transform.position[axis])) return null;
+    inline for (0..3) |axis| if (!std.math.isFinite(transform.scale[axis])) return null;
+    inline for (0..4) |lane| if (!std.math.isFinite(transform.rotation[lane])) return null;
+    var place = transform;
+    place.position = withinReach(transform.position);
+    return place;
+}
+
+/// What an engine says, once a play, of a `Transform` that is no place (`bodyPlace`).
+pub fn warnNoPlace(entity: Entity) void {
+    log.warn("entity {d}: its Transform holds a NaN or an infinity, which is no place: a body it has stays where it is, and a new one waits (docs/PHYSICS.md -> \"Hostile numbers\")", .{entity});
+}
 
 /// Which simulation a project runs (`"physics"` in `project.json`).
 pub const Engine = enum {

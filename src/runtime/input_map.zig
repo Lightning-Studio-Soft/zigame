@@ -149,6 +149,41 @@ pub const Quick = struct {
     }
 };
 
+/// **How far the mouse moved, as the `mousedx` and `mousedy` axes** a first-person `LookX` binds to:
+/// a brisk flick is about a full deflection, and more than one counts as one, so a stick and a mouse
+/// feel like the same knob to everything downstream.
+pub const Look = struct {
+    /// Pixels no step has had.
+    moved: [2]f32 = .{ 0, 0 },
+    /// How many steps this picture shares them out to.
+    share: f32 = 1,
+
+    /// Pixels in one step that are a full deflection.
+    pub const full_deflection: f32 = 20;
+
+    /// What the mouse moved since the last picture, in pixels, into what the host has this frame.
+    /// `even` (`Session.even_look`): added to what the pictures without a step left, and shared by
+    /// the `steps` this one runs, so the same movement of the hand turns the view as far on every
+    /// screen. Otherwise as it is, whole in every step, and lost in a picture without one.
+    pub fn into(self: *Look, held: *HostInput, motion: [2]f32, steps: u32, even: bool) void {
+        self.share = if (even) @floatFromInt(@max(1, steps)) else 1;
+        for (&self.moved, motion, [_][]const u8{ "mousedx", "mousedy" }) |*moved, now, axis| {
+            moved.* = if (even) moved.* + now else now;
+            const value = std.math.clamp(moved.* / (full_deflection * self.share), -1, 1);
+            if (value != 0) held.setAxis(axis, value);
+        }
+    }
+
+    /// This frame ran `steps` steps, and each had its share. A computer too slow for the game runs
+    /// fewer than were due (`frame_steps.zig`): what the others would have had is the next picture's.
+    pub fn stepped(self: *Look, steps: u64) void {
+        if (steps == 0) return;
+        const most = full_deflection * self.share;
+        const left = @max(0, 1 - @as(f32, @floatFromInt(steps)) / self.share);
+        for (&self.moved) |*moved| moved.* = std.math.clamp(moved.*, -most, most) * left;
+    }
+};
+
 /// What `HostInput` used to be called, when it only carried keys. Kept as an
 /// alias so a host that only feeds keys reads the same as it always did.
 pub const HeldKeys = HostInput;

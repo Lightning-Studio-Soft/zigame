@@ -172,7 +172,8 @@ test "gltf_material: a material's layer maps become two arrays, each picture onc
     const wide = try stretched(testing.allocator, .{ .width = 2, .height = 2, .rgba = &held.big }, 4, 2);
     defer testing.allocator.free(wide);
     try testing.expectEqualSlices(u8, &.{ 50, 0, 0, 255, 50, 0, 0, 255, 150, 0, 0, 255, 150, 0, 0, 255 }, wide[0..16]);
-    try testing.checkAllAllocationFailures(testing.allocator, struct {
+    const steady_memory = @import("../util/steady_memory.zig");
+    try testing.checkAllAllocationFailures(steady_memory.allocator, struct {
         fn run(allocator: Allocator, worn: *const gltf.Material, from: Pictures) !void {
             var built = (try LayerMaps.build(allocator, worn, from, false)).?;
             built.deinit(allocator);

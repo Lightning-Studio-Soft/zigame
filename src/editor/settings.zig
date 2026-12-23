@@ -119,8 +119,10 @@ pub const Store = struct {
     /// What the file holds, so `save` can skip when nothing changed.
     saved: Settings,
 
-    /// Read the file (or fall back to defaults). Never fails.
+    /// Read the file (or fall back to defaults). Never fails. A test reads the
+    /// file that `override_variable` names, never this person's own.
     pub fn load(allocator: std.mem.Allocator) Store {
+        if (@import("builtin").is_test and std.c.getenv(override_variable) == null) return .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} };
         const path = resolvePath(allocator) catch |err| {
             log.warn("settings: no pref path ({s}); using defaults", .{@errorName(err)});
             return .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} };

@@ -1249,3 +1249,17 @@ test "zigame.fight.projectiles lists player 2's projectile as side 2" {
     const position = harness.world.getComponent(stage_entity, Transform).?.position;
     try expectEqual([3]f32{ 2, 1, 2 }, [3]f32{ position[0], position[1], position[2] });
 }
+
+test "zigame.require takes a module with the longest name it allows" {
+    var harness: Harness = undefined;
+    try harness.start(.{});
+    defer harness.deinit();
+    // The path made of it, with the folder and the ending, is longer than the
+    // name: it did not fit where the modules being loaded are kept.
+    const name = @as([120]u8, @splat('m'));
+    try harness.write("scripts/" ++ name ++ ".lua", "return { answer = 42 }\n");
+    try harness.write("scripts/reader.lua", "function on_start(self) assert(zigame.require(\"" ++ name ++ "\").answer == 42) end\n");
+    _ = try harness.spawnScript("Reader", "scripts/reader.lua");
+    harness.runtime.update(0);
+    try harness.expectNoErrors();
+}

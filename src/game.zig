@@ -362,11 +362,15 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
         last_time = now;
         var frame_steps: u32 = 0;
         frame_ms_avg += (dt * 1000.0 - frame_ms_avg) * 0.05;
+        // Known before the panes read the game's input: a look with the mouse
+        // is shared by the steps this makes.
+        const game_seconds: f64 = if (project != null) frame_clock.next(@min(interval, max_dt)) else 0;
 
         var ctx = Context{
             .window = &window,
             .now = now - start_time,
             .dt = dt,
+            .game_seconds = game_seconds,
             .settle_pass = true,
             .text_input_active = text_input_active,
             .fps = 1000.0 / frame_ms_avg,
@@ -426,7 +430,7 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
             // live — slow motion and fast-forward change how many steps a
             // real second holds, never how long one is (docs/TESTING.md ->
             // "Time controls").
-            frame_steps = live.shell.stepPreview(frame_clock.next(@min(interval, max_dt)));
+            frame_steps = live.shell.stepPreview(game_seconds);
             if (has_game) try game.update(dt);
             live.shell.update(dt);
             if (has_game) try game.render();

@@ -163,7 +163,7 @@ pub const Fixture = struct {
     /// the layout pass, the steps the game is owed, their picture, and the pass
     /// that is seen.
     pub fn window(self: *Fixture, frames: usize) !void {
-        const scene = &self.run.scene;
+        const scene = self.run.scene;
         defer scene.pass = .only;
         for (0..frames) |_| for ([_]@TypeOf(scene.pass){ .settle, .visible }) |pass| {
             scene.pass = pass;

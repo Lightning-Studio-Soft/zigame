@@ -17,7 +17,8 @@ const old_names = @import("../scene/old_names.zig");
 const json_rewrite = @import("../util/json_rewrite.zig");
 
 const Allocator = std.mem.Allocator;
-const Names = std.StringHashMapUnmanaged(void);
+/// The names an object says, and of each whether it is there more than once.
+const Names = std.StringHashMapUnmanaged(bool);
 
 /// One old name of a struct's key. Of two of one key the newer stands first.
 pub const Was = struct {
@@ -116,11 +117,14 @@ const Walk = struct {
         const before = if (path.len == 0) "" else try std.fmt.allocPrint(self.arena, "{s}.", .{path});
         const olds = try self.arena.alloc(?*const OldKey, members.len);
         var names: Names = .empty;
-        for (members, olds) |member, *old| {
-            // No reader takes a key that is there twice under one name.
-            if ((try names.getOrPut(self.arena, member.key)).found_existing) return;
-            old.* = self.oldKey(before, member.key);
+        for (members) |member| {
+            const name = try names.getOrPut(self.arena, member.key);
+            name.value_ptr.* = name.found_existing;
         }
+        // A file says a key twice and is still read only where nobody knows the
+        // key (`manifest.repeatedKey`): two notes to oneself. It stays, and the
+        // others get their names.
+        for (members, olds) |member, *old| old.* = if (names.get(member.key).?) null else self.oldKey(before, member.key);
         const gone = try self.arena.alloc(bool, members.len);
         var last_kept: usize = 0;
         for (olds, gone, 0..) |old, *is_gone, index| {
@@ -166,12 +170,14 @@ const Walk = struct {
         return null;
     }
 
-    /// `old_name.isSaidAnew` of `old`, which is among `names`.
+    /// `old_name.isSaidAnew` of `old`, which is among `names`. An old name that
+    /// is there twice says nothing here either.
     fn isSaidAnew(self: *const Walk, names: *const Names, old: *const OldKey) bool {
         if (names.contains(old.now)) return true;
         for (self.keys) |*key| {
             if (key == old) return false;
-            if (std.mem.eql(u8, key.now, old.now) and std.mem.eql(u8, key.parent(), old.parent()) and names.contains(key.name())) return true;
+            const twice = names.get(key.name()) orelse continue;
+            if (!twice and std.mem.eql(u8, key.now, old.now) and std.mem.eql(u8, key.parent(), old.parent())) return true;
         }
         unreachable;
     }

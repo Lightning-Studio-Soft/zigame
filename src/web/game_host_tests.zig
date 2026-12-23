@@ -6,6 +6,7 @@ const ops_mod = @import("../ops/ops.zig");
 const device_ops = @import("../ops/device_ops.zig");
 const player_ops = @import("../ops/player_ops.zig");
 const prompt_ops = @import("../ops/prompt_ops.zig");
+const behaviour = @import("../project/behaviour.zig");
 const button_run = @import("../ui/button_run.zig");
 const components = @import("../components/mod.zig");
 const audio = @import("../audio/audio.zig");
@@ -188,6 +189,51 @@ test "the pointer reports its position and buttons, and a click shorter than a f
     host.pointerAt(-1, -1, 0);
     _ = host.frame(frame_ms);
     try std.testing.expectEqual(@as(f32, 0), snapshot.axis("MouseInside"));
+}
+
+test "behaviour even_mouse_look: on a page a game of 1.0.0 turns the view less the faster the screen, as it did, and as far on every one once that is on" {
+    // Half a second of a hand that moves 600 pixels a second: 15 full deflections, had the page one
+    // step a picture. 1.0.0 lost what moved in a picture without a step.
+    const Case = struct { engine: ?[]const u8 = null, block: ?[]const u8 = null, at_144: f32 };
+    for ([_]Case{
+        .{ .at_144 = 15 },
+        .{ .engine = "\"1.0.0\"", .at_144 = 6.25 },
+        .{ .engine = "\"1.0.0\"", .block = "{\"even_mouse_look\":true}", .at_144 = 15 },
+    }) |case| {
+        var project = try TempProject.create("empty");
+        defer project.deinit();
+        {
+            var opened = try ops_mod.Project.open(allocator, project.root);
+            defer opened.deinit();
+            if (case.engine) |version| try opened.setManifestKey(allocator, "engine", version);
+            if (case.block) |said| try opened.setManifestKey(allocator, behaviour.key, said);
+        }
+        for ([_]u32{ 60, 144 }, [_]f32{ 15, case.at_144 }) |rate, wanted| {
+            var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+            defer host.deinit();
+            const turned = turnedAt(&host, rate);
+            std.testing.expectApproxEqAbs(wanted, turned, 0.55) catch |err| {
+                std.debug.print("engine {s}, {s}, at {d} pictures a second: {d:.2} deflections\n", .{ case.engine orelse "this one", case.block orelse "no block", rate, turned });
+                return err;
+            };
+        }
+    }
+}
+
+/// How far half a second of a hand that moves 600 pixels a second turns the view, on a page that
+/// draws `rate` pictures a second.
+fn turnedAt(host: *Host, rate: u32) f32 {
+    const snapshot = host.session.scriptInput().?;
+    var x: f32 = 10;
+    var turned: f32 = 0;
+    host.pointerAt(x, 300, 0);
+    for (0..rate / 2 + 1) |picture| {
+        const steps = host.frame(1000.0 / @as(f64, @floatFromInt(rate))).?;
+        if (picture > 0) turned += snapshot.axis("mousedx") * @as(f32, @floatFromInt(steps));
+        x += 600.0 / @as(f32, @floatFromInt(rate));
+        host.pointerAt(x, 300, 0);
+    }
+    return turned;
 }
 
 test "a pad is held while the page reports it and released the frame it stops" {

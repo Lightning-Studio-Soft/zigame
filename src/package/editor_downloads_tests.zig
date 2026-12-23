@@ -299,6 +299,25 @@ test "the Linux downloads carry zigame without its debug information, as a packa
     try expectFileIs(&.{exe}, elf);
 }
 
+test "a zigame installed read-only makes its own downloads" {
+    // The copy took the program's permissions along, and could then be neither
+    // stripped nor stamped: AccessDenied.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const elf = try strip_fixture.executable(allocator, .tail);
+    defer allocator.free(elf);
+    const exe = try sandbox.file("build/zigame", elf);
+    defer allocator.free(exe);
+    try sandbox.tmp.dir.setFilePermissions(io, "build/zigame", .fromMode(0o555), .{});
+    const out = try sandbox.sub("downloads");
+    defer allocator.free(out);
+
+    var result = try downloads.write(allocator, io, exe, out, .{ .target = .linux_x86_64, .version = "1.0.0" });
+    defer result.deinit();
+    try expect(result.stripped_bytes > 0);
+}
+
 test "a download wraps only an executable for its own platform" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

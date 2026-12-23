@@ -39,6 +39,7 @@ const components = @import("../components/mod.zig");
 const native_mod = @import("../native/native.zig");
 const runtimes = @import("runtimes.zig");
 const notices = @import("notices.zig");
+const out_folder = @import("out_folder.zig");
 const api = @import("../ops/api.zig");
 
 const Allocator = std.mem.Allocator;
@@ -454,7 +455,8 @@ pub fn build(options: Options, report: ?*bundle.Report) !Result {
         break :blk try std.fs.path.join(allocator, &.{ parent, zip_name });
     };
     errdefer if (zip_path) |path| allocator.free(path);
-    try prepareRoot(io, root);
+    try out_folder.begin(io, root, &.{ web_archive.file_name, "zigame.js" });
+    errdefer out_folder.abandon(io, root);
 
     // 1. The page, then the module.
     var page_bytes: u64 = 0;
@@ -504,6 +506,7 @@ pub fn build(options: Options, report: ?*bundle.Report) !Result {
         .out_path = archive_path,
         .exclude = excluded[0..excluded_len],
     });
+    try out_folder.finish(io, root);
 
     // 3. The zip: index.html at its root, which is what itch.io's HTML5 player looks for.
     var zip_bytes: u64 = 0;
@@ -697,42 +700,6 @@ fn outParent(allocator: Allocator, io: std.Io, project: *const project_mod.Proje
     const real = try Dir.cwd().realPathFileAlloc(io, base, allocator);
     defer allocator.free(real);
     return allocator.dupe(u8, real);
-}
-
-/// Empty a previous web build, or refuse a folder that holds something else.
-fn prepareRoot(io: std.Io, root: []const u8) !void {
-    const cwd = Dir.cwd();
-    if (cwd.access(io, root, .{})) |_| {
-        if (isWebBuild(io, root)) {
-            try cwd.deleteTree(io, root);
-        } else if (!try isEmptyDir(io, root)) {
-            return Error.OutputNotEmpty;
-        }
-    } else |err| switch (err) {
-        error.FileNotFound => {},
-        else => |other| return other,
-    }
-    try cwd.createDirPath(io, root);
-}
-
-/// A folder with `game.tar` and `zigame.js` in it is one of ours and may be replaced.
-fn isWebBuild(io: std.Io, root: []const u8) bool {
-    for ([_][]const u8{ web_archive.file_name, "zigame.js" }) |file| {
-        var buffer: [Dir.max_path_bytes]u8 = undefined;
-        const path = std.fmt.bufPrint(&buffer, "{s}{c}{s}", .{ root, std.fs.path.sep, file }) catch return false;
-        Dir.cwd().access(io, path, .{}) catch return false;
-    }
-    return true;
-}
-
-fn isEmptyDir(io: std.Io, path: []const u8) !bool {
-    var dir = Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
-        error.NotDir => return false,
-        else => |other| return other,
-    };
-    defer dir.close(io);
-    var iterator = dir.iterate();
-    return (try iterator.next(io)) == null;
 }
 
 /// `bytes` at `<folder>/<file_name>`; a `/` in the name is a subfolder (`fonts/…`), made first.

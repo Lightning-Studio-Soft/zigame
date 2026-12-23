@@ -384,11 +384,11 @@ fn small(list: *List, renderer: *WorldRenderer) Error!void {
 pub fn screens(list: *List, overlay: *HudOverlay) Error!void {
     var images = overlay.images.iterator();
     while (images.next()) |entry| {
-        const bytes = entry.value_ptr.bytes orelse continue;
-        const source: dvui.ImageSource = .{ .imageFile = .{ .bytes = bytes } };
+        const name = relative(overlay.asset_root, entry.key_ptr.*);
+        const source = entry.value_ptr.source(name) orelse continue;
         // Not `get`: it would keep a picture no screen shows any more.
         const texture: ?dvui.Texture = if (overlay.win.texture_cache.cache.map.get(source.hash())) |kept| kept.inner else null;
-        var held: Held = .{ .kind = .textures, .name = try list.arena.dupe(u8, relative(overlay.asset_root, entry.key_ptr.*)), .room = .{ .beside = bytes.len } };
+        var held: Held = .{ .kind = .textures, .name = try list.arena.dupe(u8, name), .room = .{ .beside = entry.value_ptr.heldBytes() } };
         if (texture) |shown| {
             held.room.card = try list.bytesOf(@as(wgpu.WGPUTexture, @ptrCast(shown.ptr)));
             held.about = .{ .texture = .{ .width = shown.width, .height = shown.height } };

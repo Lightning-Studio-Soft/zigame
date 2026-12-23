@@ -69,6 +69,14 @@ pub fn run(session: *Session, real_seconds: f64, accumulator: *f64, simulated_se
     return stepped;
 }
 
+/// The steps `run` takes for `real_seconds`, when their cost allows: asked before the input they
+/// share is read (`input_map.Look`).
+pub fn due(session: *const Session, accumulator: f64, real_seconds: f64) u32 {
+    var owed = accumulator;
+    owe(session, &owed, real_seconds);
+    return @intFromFloat(@max(0, @floor(owed / Session.fixed_dt)));
+}
+
 /// **Real time as the game's**: at the speed the player and the scripts chose
 /// (`Session.windowScale`), as `Session.advance` counts it for the editor and
 /// the browser. A watched recording goes as fast as it did for who played it.

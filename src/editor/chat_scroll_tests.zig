@@ -521,6 +521,24 @@ test "a picture arriving in a tool's answer leaves the transcript still at its e
     }
 }
 
+test "a row that arrives in the transcript fades in" {
+    var harness = try harness_mod.openShared(allocator, 640, 800);
+    defer harness.deinit();
+    harness.motion = true;
+    harness.drawn = true;
+    const fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.pane.convo.appendUser("Make a small platformer.");
+    try frames(&harness, fixture, 4);
+    const arriving = "A fox hops over the islands.";
+    try fixture.pane.convo.appendUser(arriving);
+    // The design system's `normal` is 12 frames, of two passes each.
+    var pictures: [30][]u8 = undefined;
+    try harness.film(allocator, fixture, &pictures);
+    defer for (pictures) |pixels| allocator.free(pixels);
+    try harness.expectFadesIn(&pictures, try rectOf(&harness, fixture, arriving));
+}
+
 test "a person scrolled up to read is never pulled down by new entries" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);

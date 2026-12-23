@@ -132,6 +132,26 @@ test "old_keys: of two old names of one key the newer counts, and the new one be
     }
 }
 
+test "old_keys: a key that is there twice stays as it is, and the others get their names" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const kept = [_][2][]const u8{
+        .{ "{\"//\":1, \"//\":2, \"window\":{\"fullscreen\":true}}", "{\"//\":1, \"//\":2, \"pane\":{\"full_screen\":true}}" },
+        .{ "{\"window\":{\"//\":1, \"fullscreen\":true, \"//\":2}}", "{\"pane\":{\"//\":1, \"full_screen\":true, \"//\":2}}" },
+        .{ "{\"window\":0, \"pane\":{\"fullscreen\":true}, \"window\":1}", "{\"window\":0, \"pane\":{\"full_screen\":true}, \"window\":1}" },
+    };
+    for (kept) |pair| {
+        const now = try old_keys.rewrite(arena, keys, pair[0]);
+        try expectEqualStrings(pair[1], now);
+        const parsed = try std.json.parseFromSliceLeaky(Made, arena, now, .{ .ignore_unknown_fields = true });
+        try expect(parsed.pane.?.full_screen);
+        try expectEqual(now.ptr, (try old_keys.rewrite(arena, keys, now)).ptr);
+    }
+    // Nor does it stand in the way of an older name of the same key.
+    try expectEqualStrings("{\"window\":1, \"pane\":3, \"window\":2}", try old_keys.rewrite(arena, &twice, "{\"window\":1, \"frame\":3, \"window\":2}"));
+}
+
 test "old_keys: what is no JSON, or not an object, is left as it is" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();

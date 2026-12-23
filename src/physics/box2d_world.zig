@@ -221,6 +221,8 @@ pub const Box2dWorld = struct {
     /// One warning per world for a Vehicle on a body that is not dynamic.
     warned_static_vehicle: bool = false,
     warned_vehicle_wheels: bool = false,
+    /// One warning a play for a `Transform` that is no place at all (`placeOf`).
+    warned_place: bool = false,
 
     pub const InitError = error{ OutOfMemory, PhysicsInitFailed };
 
@@ -303,6 +305,7 @@ pub const Box2dWorld = struct {
         self.touching = .{};
         self.collisions.clearAndFree(allocator);
         self.water.clearAndFree(allocator);
+        self.warned_place = false;
     }
 
     // ─── Sync ───────────────────────────────────────────────────────────
@@ -345,7 +348,7 @@ pub const Box2dWorld = struct {
             // The body is placed at the entity WORLD transform, exactly as the
             // 3D world does (docs/PHYSICS.md -> "Parented bodies").
             if (world.getComponent(entity, Transform) == null) continue;
-            const transform = world_matrices.transformOf(world, entity);
+            const transform = self.placeOf(world, entity) orelse continue;
             self.syncOne(entity, rigid, collider, transform, parentOrigin(world, entity));
         }
         // A `Tilemap` with solid cells is static level geometry: one body per
@@ -357,14 +360,14 @@ pub const Box2dWorld = struct {
             if (tilemap.solid == .none) continue;
             if (world.getComponent(entity, Collider) != null) continue;
             if (world.getComponent(entity, Transform) == null) continue;
-            const transform = world_matrices.transformOf(world, entity);
+            const transform = self.placeOf(world, entity) orelse continue;
             self.syncTilemap(world, entity, tilemap, transform);
         }
 
         for (world.entitiesWith(CharacterBody)) |entity| {
             const character = (world.getComponent(entity, CharacterBody) orelse continue).*;
             if (world.getComponent(entity, Transform) == null) continue;
-            const transform = world_matrices.transformOf(world, entity);
+            const transform = self.placeOf(world, entity) orelse continue;
             self.syncCharacter(entity, character, transform, parentOrigin(world, entity));
         }
 
@@ -423,6 +426,17 @@ pub const Box2dWorld = struct {
     fn parentOrigin(world: *const World, entity: Entity) ?math.Vec {
         const parent = world.getParent(entity) orelse return null;
         return world_matrices.positionOf(world, parent);
+    }
+
+    /// Where `entity` stands, or null while its `Transform` is no place (`types.bodyPlace`), as the
+    /// 3D world does: the body it has stays as it is, and a new one waits for a place.
+    fn placeOf(self: *Box2dWorld, world: *const World, entity: Entity) ?Transform {
+        if (types.bodyPlace(world_matrices.transformOf(world, entity))) |place| return place;
+        if (self.bodies.getPtr(entity)) |record| record.seen = true;
+        if (self.characters.getPtr(entity)) |record| record.seen = true;
+        if (!self.warned_place) types.warnNoPlace(entity);
+        self.warned_place = true;
+        return null;
     }
 
     fn syncOne(

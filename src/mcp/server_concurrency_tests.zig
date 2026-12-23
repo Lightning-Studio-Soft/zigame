@@ -116,6 +116,90 @@ test "stop returns with an approve in flight and a stalled client connected" {
     try testing.expectEqual(@as(u32, 1), approver.canceled.load(.acquire));
 }
 
+test "stop ends a stalled client and a waiting card itself, when its cancel reaches neither" {
+    // On arm64 a group's cancel can pass by a task that has only just begun;
+    // here it always does.
+    var deaf: DeafGroup = .init();
+    defer deaf.deinit();
+    var approver: GatedApprover = .{};
+    var harness = try Harness.start(.{ .io = deaf.deafIo(), .approve = approver.handler(), .read_timeout_ms = std.math.maxInt(u32) });
+    defer harness.stop();
+    DeafGroup.group = &harness.server.connections;
+
+    var asking: Call = .{ .port = harness.server.port(), .body = approve_body };
+    try asking.start();
+    waitForCount(&approver.entered, 1, "the approve to reach its card");
+    var stalled = try StalledClient.open(harness.server.port());
+    defer stalled.close();
+    waitActive(harness.server, 2, "the server to take the stalled client beside the approve");
+
+    var stopping: Stopper = .{ .server = harness.server };
+    try stopping.start();
+    stopping.waitDone("stop with a cancel that reaches nobody");
+    stopping.join();
+    harness.stopped = true;
+    asking.join();
+    try testing.expectEqual(@as(u32, 1), approver.canceled.load(.acquire));
+}
+
+test "stop ends a stalled client's read through its socket, when no cancel reaches anybody at all" {
+    // On Windows only a cancel may end a read (`Exchange.end`).
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    // The race a connection waits on is ended by a cancel too, and that one can
+    // pass its reader by just as the group's can pass a connection by.
+    var deaf: DeafGroup = .init();
+    defer deaf.deinit();
+    DeafGroup.every = true;
+    var harness = try Harness.start(.{ .io = deaf.deafIo(), .read_timeout_ms = std.math.maxInt(u32) });
+    defer harness.stop();
+    var stalled = try StalledClient.open(harness.server.port());
+    defer stalled.close();
+    // Not only taken: a stop that comes before the read begins has nothing to end.
+    DeafGroup.waitHanging(StalledClient.half_request.len, "the server to wait for the rest of the stalled request");
+
+    var stopping: Stopper = .{ .server = harness.server };
+    try stopping.start();
+    stopping.waitDone("stop with no cancel that reaches anybody");
+    stopping.join();
+    harness.stopped = true;
+}
+
+test "a connection that comes to a server that is stopping is closed unread" {
+    var harness = try Harness.start(.{ .read_timeout_ms = std.math.maxInt(u32) });
+    defer harness.stop();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var door = try address.listen(io, .{});
+    defer door.deinit(io);
+    var client = try StalledClient.open(door.socket.address.getPort());
+    defer client.close();
+    const accepted = try door.accept(io);
+    // Accepted a moment before the stop, and begun a moment after it.
+    harness.server.stopping.store(true, .release);
+    harness.server.admit(accepted);
+    waitActive(harness.server, 0, "the connection to be closed");
+}
+
+test "stop says in the log what it still waits for" {
+    var approver: GatedApprover = .{ .deaf = true };
+    var harness = try Harness.start(.{ .approve = approver.handler(), .stop_patience_ms = 20 });
+    defer harness.stop();
+    var asking: Call = .{ .port = harness.server.port(), .body = approve_body };
+    try asking.start();
+    waitForCount(&approver.entered, 1, "the approve to reach its card");
+
+    var stopping: Stopper = .{ .server = harness.server };
+    try stopping.start();
+    waitForFlag(&harness.server.told_open, "the log to say what is still open");
+    var buffer: [128]u8 = undefined;
+    try testing.expectEqualStrings("1 processing", harness.server.stillOpen(&buffer));
+    try testing.expect(!stopping.done.load(.acquire));
+    approver.release();
+    stopping.waitDone("stop once the call has ended");
+    stopping.join();
+    harness.stopped = true;
+    asking.join();
+}
+
 test "a client that stalls mid-request is cut off at its read deadline, not before" {
     var harness = try Harness.start(.{ .read_timeout_ms = 300 });
     defer harness.stop();
@@ -189,7 +273,7 @@ const Harness = struct {
         errdefer stub.destroy();
         var chosen = options;
         chosen.port = 0;
-        chosen.io = io;
+        chosen.io = options.io orelse io;
         const server = try Server.start(testing.allocator, chosen, stub.ops());
         return .{ .stub = stub, .server = server };
     }
@@ -200,12 +284,74 @@ const Harness = struct {
     }
 };
 
+/// The tests' `Io`, but a cancel of `group` tells nobody: it waits for the
+/// tasks to end by themselves.
+const DeafGroup = struct {
+    vtable: *std.Io.VTable,
+
+    var group: ?*std.Io.Group = null;
+    /// No cancel tells anybody, whatever group it is for.
+    var every = false;
+    /// The server's reads from a socket that have not returned yet.
+    var reading: std.atomic.Value(u32) = .init(0);
+    /// The bytes those that returned have brought.
+    var brought: std.atomic.Value(usize) = .init(0);
+
+    fn init() DeafGroup {
+        const vtable = testing.allocator.create(std.Io.VTable) catch @panic("out of memory");
+        vtable.* = io.vtable.*;
+        vtable.groupCancel = cancelNobody;
+        vtable.operate = countReads;
+        reading.store(0, .release);
+        brought.store(0, .release);
+        return .{ .vtable = vtable };
+    }
+
+    fn deinit(self: *DeafGroup) void {
+        group = null;
+        every = false;
+        testing.allocator.destroy(self.vtable);
+    }
+
+    fn deafIo(self: *const DeafGroup) std.Io {
+        return .{ .userdata = io.userdata, .vtable = self.vtable };
+    }
+
+    fn cancelNobody(userdata: ?*anyopaque, asked: *std.Io.Group, token: *anyopaque) void {
+        if (asked != group and !every) return io.vtable.groupCancel(userdata, asked, token);
+        io.vtable.groupAwait(userdata, asked, token) catch {};
+    }
+
+    fn countReads(userdata: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+        if (operation != .net_read) return io.vtable.operate(userdata, operation);
+        _ = reading.fetchAdd(1, .acq_rel);
+        const result = io.vtable.operate(userdata, operation);
+        // In this order, so that who sees the last bytes and then a read sees one that began after them.
+        _ = reading.fetchSub(1, .acq_rel);
+        if (result) |ended| {
+            if (ended.net_read) |bytes| _ = brought.fetchAdd(bytes, .acq_rel) else |_| {}
+        } else |_| {}
+        return result;
+    }
+
+    /// Waits until the server has read `bytes` and hangs in the read after them.
+    fn waitHanging(bytes: usize, what: []const u8) void {
+        var patience: Patience = .start(io, what);
+        while (brought.load(.acquire) < bytes or reading.load(.acquire) == 0) {
+            _ = patience.due();
+            sleepMs(5);
+        }
+    }
+};
+
 /// An `approve` handler that holds its call until the test releases it, or
 /// the call is canceled — the editor's card, waiting for a click.
 const GatedApprover = struct {
     mutex: std.Io.Mutex = .init,
     opened: std.Io.Condition = .init,
     released: bool = false,
+    /// Waits for `release` alone.
+    deaf: bool = false,
     entered: std.atomic.Value(u32) = .init(0),
     canceled: std.atomic.Value(u32) = .init(0),
 
@@ -219,6 +365,10 @@ const GatedApprover = struct {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         while (!self.released) {
+            if (self.deaf) {
+                self.opened.waitUncancelable(io, &self.mutex);
+                continue;
+            }
             self.opened.wait(io, &self.mutex) catch {
                 _ = self.canceled.fetchAdd(1, .acq_rel);
                 return allocator.dupe(u8, "{\"behavior\":\"deny\",\"message\":\"the editor session ended\"}");

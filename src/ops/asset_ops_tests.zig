@@ -328,6 +328,24 @@ test "a photo whose EXIF asks for a turn is imported as stored, and the import s
     } else return error.NothingSaid;
 }
 
+test "a picture longer than a texture may be is imported, and the import says what is drawn" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const rgba = try allocator.alloc(u8, 16_384 * 4 * 4);
+    defer allocator.free(rgba);
+    @memset(rgba, 90);
+    const wide = try @import("../image/png.zig").encodeRgba(allocator, 16_384, 4, rgba);
+    defer allocator.free(wide);
+    const source = try fixture.drop("wide.png", wide);
+    defer allocator.free(source);
+    const says = "16384x4 pixels are more than a texture holds (8192 on a side), so it is drawn from a copy of 8192x2";
+    const alone = try fixture.ops().importAsset(allocator, .{ .source_path = source, .checkpoint = false });
+    defer Session.freeImportResult(allocator, alone);
+    for (alone.warnings) |warning| {
+        if (std.mem.indexOf(u8, warning, says) != null) break;
+    } else return error.NothingSaid;
+}
+
 /// A JPEG from the fuzz corpus: 35 x 27 (`src/image/jpeg_tests.zig`).
 fn jpegSeed(name: []const u8) []const u8 {
     for (@import("fuzz_corpus").seedsOf("jpeg")) |seed| {

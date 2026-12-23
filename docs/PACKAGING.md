@@ -309,6 +309,7 @@ never disagree:
 | `café` | `caf` |
 | `***` | refused — pass `--name` |
 | `CON` | refused — Windows reserves it for a device |
+| `game` | `game.exe`; refused for Linux and macOS — the program would have the name of the folder beside it. For a Mac and for Windows `Game` is the same name, so it is refused for macOS, and for Linux when one of them builds the game |
 
 ## What is copied, and what is not
 
@@ -362,8 +363,10 @@ an older build cannot survive into a new one. The safety rules around that:
 
 - only `<out>/<Name>/` is ever deleted — never its parent, never anything beside it;
 - a folder is only emptied when it holds a `zigame-launch.json`, i.e. when it is a
-  previous bundle. Any other non-empty folder is left untouched and the build stops with
+  previous bundle, or a `.zigame-unfinished`, which a build keeps there until it is done.
+  Any other non-empty folder is left untouched and the build stops with
   "the output folder already holds something that is not a zigame bundle";
+- a build that fails takes its own half-made folder away again;
 - the output folder may not contain the project it packages.
 
 ## Before it builds
@@ -788,6 +791,10 @@ it does on Windows and Linux. The launcher therefore looks in **two** places, in
 1. the executable's own directory — the folder bundle, unchanged;
 2. its sibling `../Resources` — `Contents/Resources` when the executable is in
    `Contents/MacOS`.
+
+The app's launch file has no `update` block, whatever `--update` wrote into the folder's: a
+file that the updater puts into an app ends the app's signature, and macOS may then refuse to
+open it. So a new version of an app is a new download.
 
 A launch file found in the first place wins, and one that is present but broken is still an
 error rather than a reason to look in the second (`launch.findNear`). The rule is not
@@ -1903,6 +1910,17 @@ single-file exe too when `--single-file` is also given) and additionally writes:
                                               bundle (targz.zig)
 ```
 
+In that `.tar.gz` the licences, the credits and the icons lie in a folder, `beside/`, and not at
+the top as in the bundle: a game built with zigame 1.0 takes the one file beside
+`zigame-launch.json` for its launcher, and refuses an update with more. So the copies players
+already have take the next version too, when it downloads in the three seconds they give it. (A game
+called `beside` has them in `beside_/`, which no update takes: its players keep the ones they have.)
+
+Keep to one of the two, the folder or the one file. A copy of the other kind takes the new
+version as well, but a player who had one file finds a folder's parts beside it afterwards. A
+copy with something else in their place stays at the version it has, but one made with zigame
+1.0.0 or 1.0.1 replaces it: a player's own folder called `game` would be gone.
+
 and stamps the bundle's own `zigame-launch.json` with two more fields:
 
 ```json
@@ -1982,15 +2000,22 @@ can fail a launch, and both are silent unless something is worth a log line:
    *can* rename one, which is the whole trick (Chrome and VS Code do the same): the running
    image is renamed to `<Name>.old`, the staged build moves into its place, and the next
    start — by which point the old image is no longer running — deletes `<Name>.old`. A
-   folder bundle's swap also replaces `zigame-launch.json` and `game/`, each staged aside
-   until its own move lands, so a failure half-way still leaves a complete bundle. The
-   re-verification matters because `.update/` sat on disk between the two runs: the marker
+   folder bundle's swap goes in this order: `game/`, which Windows refuses while a file in it
+   is open (a second copy that still plays, a virus scanner), and then nothing has changed;
+   the launcher; `zigame-launch.json`, which says the version; and what `beside/` holds. The
+   old `game/` waits in `.update/` and goes back when the launcher is refused. A start that is
+   stopped anywhere in it leaves the marker, and the next one does the rest. One start at a
+   time does this (`.update/swap.lock`): another that comes meanwhile waits for it. A game of one
+   file has only zigame's two licences beside it, which are replaced: when its next version is a
+   folder and something else with the name of one of its parts lies there, nothing is replaced and
+   that copy keeps its version.
+   The re-verification matters because `.update/` sat on disk between the two runs: the marker
    records the `size` and `sha256` of *the file that will be renamed over the running
    executable* (the artefact for a single-file build, the launcher inside the folder for a
    bundle), and a mismatch — or a marker too old to carry a `size` at all — drops the
    marker and the staging folder instead of running what is there. Any failure
    (`error.FileBusy` and friends) is logged and changes nothing — the installed game keeps
-   playing exactly as it was;
+   playing exactly as it was, and the next start tries again (without downloading it again);
 2. **check** — started on its own thread right beside the window opening, never before it,
    so a slow or unreachable server can never delay a frame: fetch `latest.json` (3 s
    budget) → verify the signature → compare versions (`update.isNewer`: dotted numbers
@@ -1998,7 +2023,10 @@ can fail a launch, and both are silent unless something is worth a log line:
    numbers and pre-releases by SemVer's order (`rc.9` < `rc.10`, `beta` < `rc`), `+build`
    metadata is ignored, and anything unparseable sorts low so a malformed
    manifest can never look newer than what is installed) → download the artefact for this
-   os/arch into `<exe dir>/.update/<version>/` → verify `size` **and** `sha256` → write
+   os/arch into `<exe dir>/.update/<version>/`, for as long as its bytes keep coming and given
+   up after 30 s without any (`update.download_stall_ms`; up to 1.0.1 all of it had the 3 s of
+   `latest.json`, so those copies only take a version that downloads within them) → verify
+   `size` **and** `sha256` → write
    `<exe dir>/.update/pending.json`, the marker step 1 reads on the *next* start. Staging
    takes `<exe dir>/.update/stage.lock` first (created exclusively, taken over after 30
    minutes so one crashed run cannot stop updates for good): two copies of the game started
@@ -2071,10 +2099,14 @@ the freshly downloaded image, another program with it open), the rename is still
 `FileBusy`, and the swap is refused exactly as any other failure is: logged, the installed
 build keeps playing, and the next start tries again.
 
-**On the start that swaps**, the process is still the *old* build's code, and
-`single_file.prepareSelf` opens the executable by path — now the new file — so that one
-run plays the new payload with the old engine. Harmless while both builds share an engine
-version; an update that also moves the engine should relaunch after a swap (not built yet).
+**On the start that swaps**, the process is still the *old* build's code, with the old
+engine. So it starts the new build's program with the arguments it was given, and that one
+plays (`cli/launched_game.playSwapped`): on Linux and macOS the process becomes that program;
+on Windows it waits for it and ends with its exit code. The old one goes on only when that
+program does not start. Up to 1.0.1 it always did, so a copy built with 1.0.0 or 1.0.1 still
+plays the first start after an update with its old engine. When the new version uses something
+that engine does not know, that one start ends with "cannot start: its first scene could not be
+read. Download the game again."; the next one plays.
 
 ## Signing and what players see
 

@@ -136,7 +136,8 @@ test "mentions: a name across two parts of a long file is found, at every place 
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const long = try arena.alloc(u8, (1 << 21) + 100);
+    // The second part is short: every step searches the whole text four times.
+    const long = try arena.alloc(u8, (1 << 20) + 200);
     for (0..40) |step| {
         @memset(long, ' ');
         const at = (1 << 20) + step;

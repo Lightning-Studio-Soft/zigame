@@ -274,6 +274,98 @@ test "adversarial: replication refuses NaN and infinity in float32 and float64 s
     }
 }
 
+test "a looping clip that has played for an hour, or plays backwards, is at the host's moment on a client" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const hero = try host.createNamedEntity("Hero");
+    var replicated = components.Replicated{};
+    replicated.setFields("Animator");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Hero");
+
+    const cycle: f32 = 1.3;
+    const tick: f32 = 1.0 / 20.0;
+    for ([_]f32{ 12.5, 3599.98, 3605.3, 90_000.25, -0.02, -0.4, -7205.1 }) |time| {
+        for ([_]f32{ 1, -1 }) |speed| {
+            var animator = components.Animator{ .time = time, .speed = speed, .cycle = cycle };
+            animator.setClip("Walk");
+            try host.setComponent(hero, components.Animator, animator);
+            var before = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+            defer before.deinit(allocator);
+            const next = time + speed * tick;
+            host.getComponentMut(hero, components.Animator).?.time = next;
+            var after = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+            defer after.deinit(allocator);
+
+            try replication.apply(&client, &layout, copy, &before, .{});
+            try expectSameMoment(time, client.getComponent(copy, components.Animator).?.time, cycle, 0.005);
+            try replication.apply(&client, &layout, copy, &after, .{});
+            try expectSameMoment(next, client.getComponent(copy, components.Animator).?.time, cycle, 0.005);
+            // Between the two it moves on the way the clip runs. Where the clock itself starts
+            // again it is one of the two.
+            try replication.apply(&client, &layout, copy, &before, .{ .toward = &after, .blend = 0.5 });
+            const between = client.getComponent(copy, components.Animator).?.time;
+            try expectSameMoment(time + speed * tick / 2, between, cycle, 0.005 + tick / 2);
+        }
+    }
+
+    // A clip that does not loop stays at its end, however long ago that was.
+    try host.setComponent(hero, components.Animator, .{ .time = 5000, .loop = false });
+    var ended = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+    defer ended.deinit(allocator);
+    try replication.apply(&client, &layout, copy, &ended, .{});
+    try expectEqual(@as(f32, 3600), client.getComponent(copy, components.Animator).?.time);
+}
+
+/// `shown` is within `slack` seconds of `time` on the circle a looping clip of `cycle` seconds is,
+/// and a number the field holds.
+fn expectSameMoment(time: f32, shown: f32, cycle: f32, slack: f32) !void {
+    try expect(shown >= 0 and shown <= 3600);
+    const apart = @mod(@as(f64, shown) - time, cycle);
+    if (@min(apart, cycle - apart) <= slack) return;
+    std.debug.print("the clip is {d:.3} s in at the host and {d:.3} s at the client\n", .{ @mod(time, cycle), @mod(shown, cycle) });
+    return error.TestUnexpectedResult;
+}
+
+test "a clip played backwards moves smoothly on a client, and one started again is never drawn half way" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const hero = try host.createNamedEntity("Hero");
+    var replicated = components.Replicated{};
+    replicated.setFields("Animator, AnimationLayers");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Hero");
+    // From, to, the way it runs, and what is shown half way between two snapshots, a little after.
+    for ([_][4]f32{ .{ 0.6, 0.5, -1, 0.55 }, .{ 0.5, 0.6, 1, 0.55 }, .{ 0.9, 0.1, 1, 0.1 }, .{ 0.1, 0.9, -1, 0.9 } }) |case| {
+        const from, const to, const speed, const shown = case;
+        var stack = components.AnimationLayers{};
+        const arms = stack.add("Arms", "Slash").?;
+        arms.time = from;
+        arms.speed = speed;
+        try host.setComponent(hero, components.AnimationLayers, stack);
+        try host.setComponent(hero, components.Animator, .{ .time = from, .speed = speed });
+        var before = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+        defer before.deinit(allocator);
+        host.getComponentMut(hero, components.AnimationLayers).?.layers[0].time = to;
+        host.getComponentMut(hero, components.Animator).?.time = to;
+        var after = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+        defer after.deinit(allocator);
+        try replication.apply(&client, &layout, copy, &before, .{ .toward = &after, .blend = 0.5 });
+        try std.testing.expectApproxEqAbs(shown, client.getComponent(copy, components.Animator).?.time, 1e-3);
+        try std.testing.expectApproxEqAbs(shown, client.getComponent(copy, components.AnimationLayers).?.layers[0].time, 1e-3);
+    }
+}
+
 test "an animation layer's clock travels, its weight blends, and its clock is never drawn half way back" {
     var reg = try registry();
     defer reg.deinit();

@@ -17,6 +17,7 @@ const cloth_ops = @import("cloth_ops.zig");
 const play_ops = @import("play_ops.zig");
 const prefab_ops = @import("prefab_ops.zig");
 const physics_ops = @import("physics_ops.zig");
+const procgen_ops = @import("procgen_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const screen_ops = @import("screen_ops.zig");
@@ -184,6 +185,7 @@ pub fn loadSceneText(self: *Session, path: []const u8, bytes: []const u8, diag: 
     self.prefabs.deinit();
     self.prefabs = library;
     adoptWorld(self, fresh);
+    procgen_ops.noteFilesOrigin(self);
     // A scene load is the moment the project is re-read, so an edited
     // `project.json` input map is in force from the next Play.
     self.reloadInputMap();

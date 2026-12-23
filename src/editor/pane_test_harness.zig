@@ -348,6 +348,49 @@ pub const Harness = struct {
         return error.FrameNotDrawn;
     }
 
+    /// **The next pictures of `body`, one a frame**: what a test of something that moves or fades
+    /// looks at. Each is `readback`'s, so `drawn` is on; the caller frees them.
+    pub fn film(self: *Harness, allocator: std.mem.Allocator, body: anytype, pictures: [][]u8) !void {
+        for (pictures, 0..) |*picture, taken| {
+            errdefer for (pictures[0..taken]) |earlier| allocator.free(earlier);
+            try self.frame(body);
+            picture.* = try self.readback(allocator);
+        }
+    }
+
+    /// **What is drawn in `rect` fades in over `pictures`** (`film`): some of them show it partly,
+    /// and the last shows it whole. `error.NoFade` for what is there at once, or never.
+    pub fn expectFadesIn(self: *const Harness, pictures: []const []const u8, rect: anytype) !void {
+        const whole = self.contrast(pictures[pictures.len - 1], rect);
+        var partly: usize = 0;
+        for (pictures) |pixels| {
+            const shown = self.contrast(pixels, rect);
+            if (shown > 0.05 * whole and shown < 0.95 * whole) partly += 1;
+        }
+        if (whole > 40 and partly >= 3) return;
+        std.debug.print("the contrast in {d:.0},{d:.0} {d:.0}x{d:.0}, picture by picture:", .{ rect.x, rect.y, rect.w, rect.h });
+        for (pictures) |pixels| std.debug.print(" {d:.0}", .{self.contrast(pixels, rect)});
+        std.debug.print("\n", .{});
+        return error.NoFade;
+    }
+
+    /// The brightest pixel of `rect` less its darkest (0 to 255) in a picture of this window.
+    fn contrast(self: *const Harness, pixels: []const u8, rect: anytype) f32 {
+        const left: usize = @intFromFloat(@max(0, rect.x));
+        const top: usize = @intFromFloat(@max(0, rect.y));
+        const right: usize = @min(self.width, @as(usize, @intFromFloat(@max(0, rect.x + rect.w))));
+        const bottom: usize = @min(self.height, @as(usize, @intFromFloat(@max(0, rect.y + rect.h))));
+        var darkest: f32 = 255;
+        var brightest: f32 = 0;
+        for (top..@max(top, bottom)) |y| for (left..@max(left, right)) |x| {
+            const pixel = pixels[(y * self.width + x) * 4 ..][0..3];
+            const luma = 0.2126 * @as(f32, @floatFromInt(pixel[0])) + 0.7152 * @as(f32, @floatFromInt(pixel[1])) + 0.0722 * @as(f32, @floatFromInt(pixel[2]));
+            darkest = @min(darkest, luma);
+            brightest = @max(brightest, luma);
+        };
+        return @max(0, brightest - darkest);
+    }
+
     /// The timestamp this frame is drawn at: the platform's clock, or the
     /// synthetic one (`fixed_clock`).
     fn frameTime(self: *Harness) i128 {

@@ -40,7 +40,7 @@ pub const dir_name = "engines";
 /// A project's own store.
 pub const project_dir = ".zigame/engine";
 
-/// How long one download may take.
+/// How long a list may take; a version has as long as its bytes keep coming.
 pub const budget_ms: u32 = update_engine.budget_ms;
 /// How long one place may take to serve the list, a few KB: the next place
 /// waits for it.

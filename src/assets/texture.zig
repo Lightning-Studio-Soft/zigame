@@ -81,6 +81,14 @@ pub const Texture = struct {
     coding: mip_chain.Coding = .rgba8,
     /// Pictures in it (`fromChains`).
     layers: u32 = 1,
+    /// `mip_chain.Chain.whole`: the picture's own size, when it is more than a texture's.
+    whole: ?[2]u32 = null,
+
+    /// The size of the picture itself, which whoever counts its pixels (a tile
+    /// of a sheet) goes by. The texture's own, but for one too big to be a texture.
+    pub fn pictureSize(self: *const Texture) [2]u32 {
+        return self.whole orelse .{ self.width, self.height };
+    }
 
     /// Upload tightly packed RGBA8 pixels (rows top to bottom, `width * height * 4`
     /// bytes) in `space`, level 0 only.
@@ -101,7 +109,7 @@ pub const Texture = struct {
         const texture = createTexture(device, chain.width(), chain.height(), chain.wanted, space, chain.coding);
         for (chain.levels(), 0..) |level, index| writeLevel(queue, texture, @intCast(index), level.width, level.height, level.rgba, chain.coding);
         const view = wgpu.wgpuTextureCreateView(texture, null);
-        return .{ .texture = texture, .view = view, .width = chain.width(), .height = chain.height(), .space = space, .mip_levels = chain.built, .coding = chain.coding };
+        return .{ .texture = texture, .view = view, .width = chain.width(), .height = chain.height(), .space = space, .mip_levels = chain.built, .coding = chain.coding, .whole = chain.whole };
     }
 
     /// What it holds on the GPU, every level.

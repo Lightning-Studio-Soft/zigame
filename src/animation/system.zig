@@ -166,6 +166,10 @@ fn advanceAnimator(world: *World, entity: Entity, animator: *Animator, entry: ?*
             }
         } else {
             animator.finished = false;
+            // Looked up only where `Animator.keptTime` asks for it.
+            if (animator.time < 0 or animator.time > components.animator_mod.max_time) {
+                animator.cycle = if (loaded.model.findAnimation(animator.getClip())) |clip| clip.duration else 0;
+            }
         }
     }
     remember(animator);

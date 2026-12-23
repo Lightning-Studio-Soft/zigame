@@ -86,6 +86,27 @@ pub const table = [_]Change{
         .now = "zigame.time.set_scale changes how fast the game runs in its own window too (zigame run, a packaged game)",
         .before = "zigame.time.set_scale changes how fast the game runs in the editor and the browser, and does nothing in the game's own window",
     },
+    .{
+        .name = "scenes_follow_origin",
+        .title = "Scenes loaded later stand right in a big world",
+        .since = "1.1.0",
+        .now = "a scene loaded on top after a FloatingOrigin has moved stands where its file says",
+        .before = "a scene loaded on top after a FloatingOrigin has moved stands as far from where its file says as the origin has moved, so the game has to move it back itself",
+    },
+    .{
+        .name = "saves_follow_origin",
+        .title = "Saves come back where they were, in a big world",
+        .since = "1.1.0",
+        .now = "a game saved after a FloatingOrigin has moved comes back where it was saved",
+        .before = "a game saved after a FloatingOrigin has moved comes back as far from where it was saved as the origin has moved between the save and the load",
+    },
+    .{
+        .name = "even_mouse_look",
+        .title = "The mouse turns the view evenly on any screen",
+        .since = "1.1.0",
+        .now = "the same movement of the mouse turns the view as far on every screen",
+        .before = "the faster the screen, the less a movement of the mouse turns the view: 2.4 times less at 144 Hz than at 60, and twice as far at 30 pictures a second",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -95,6 +116,9 @@ pub const Set = struct {
     online_menus: bool = true,
     hear_script_variables: bool = true,
     slow_motion_in_window: bool = true,
+    scenes_follow_origin: bool = true,
+    saves_follow_origin: bool = true,
+    even_mouse_look: bool = true,
 };
 
 comptime {

@@ -40,6 +40,7 @@ const pe_subsystem = @import("pe_subsystem.zig");
 const strip_mod = @import("strip.zig");
 const native_mod = @import("../native/native.zig");
 const notices_mod = @import("notices.zig");
+const out_folder = @import("out_folder.zig");
 const carried_files = @import("../project/carried_files.zig");
 
 const Allocator = std.mem.Allocator;
@@ -51,6 +52,9 @@ pub const default_out_dir = carried_files.build_folder;
 
 /// The project folder inside the bundle.
 pub const game_dir = launch_mod.default_project_dir;
+
+/// What `Error.NameOfGameDir` says to who asked for the build.
+pub const name_of_game_dir_words = "a game for Linux or macOS cannot be called \"" ++ game_dir ++ "\" (for a Mac and for Windows \"Game\" is the same name): its program would have the name of the folder its files lie in";
 
 /// Longest window title taken from `project.json`.
 pub const max_title_len = manifest_mod.Window.max_title_bytes;
@@ -225,6 +229,8 @@ pub const Error = error{
     EmptyName,
     /// The name is a reserved Windows device name (CON, NUL, COM1 …).
     ReservedName,
+    /// The launcher would have the name of `game_dir`, the folder beside it (`name_of_game_dir_words`).
+    NameOfGameDir,
     /// The output folder would contain the project it packages.
     OutputContainsProject,
     /// The output folder exists, holds files, and is not a previous bundle.
@@ -304,6 +310,7 @@ pub fn build(options: Options, report: ?*Report) !Result {
         break :blk exe_path_buffer[0..length];
     };
     const executable_extension = if (options.target) |wanted| wanted.extension() else std.fs.path.extension(exe_path);
+    if (executable_extension.len == 0 and takesGameDir(sanitised, options.target)) return Error.NameOfGameDir;
     const windows_launcher = options.customize_windows_executable and std.ascii.eqlIgnoreCase(executable_extension, ".exe");
     // A player's Windows executable is a GUI program (`pe_subsystem.zig`): a
     // launcher that cannot become one is refused before anything is written.
@@ -324,7 +331,9 @@ pub fn build(options: Options, report: ?*Report) !Result {
         return err;
     };
 
-    try prepareRoot(io, root);
+    try out_folder.begin(io, root, &.{launch_mod.file_name});
+    var whole = false;
+    errdefer if (!whole) out_folder.abandon(io, root);
 
     // 1. The executable, renamed after the game (its `.exe` suffix kept).
     const executable_name = try std.fmt.allocPrint(allocator, "{s}{s}", .{ sanitised, executable_extension });
@@ -449,6 +458,9 @@ pub fn build(options: Options, report: ?*Report) !Result {
     const launch_path = try std.fs.path.join(allocator, &.{ root, launch_mod.file_name });
     defer allocator.free(launch_path);
     try Dir.cwd().writeFile(io, .{ .sub_path = launch_path, .data = launch_json });
+    try out_folder.finish(io, root);
+    // A game that runs: it stays when it cannot be signed or published.
+    whole = true;
 
     // 4. Optionally the same bundle as one file (the folder is its source).
     var single = if (options.single_file)
@@ -580,9 +592,17 @@ fn emitUpdate(options: EmitUpdateOptions) !update_mod.Emitted {
         try Dir.cwd().createDirPath(io, update_dir);
         const tarball = try std.fs.path.join(allocator, &.{ update_dir, update_scratch_name });
         scratch = tarball;
+        // A game called "beside" has that name for its launcher. Its texts and pictures then lie where no
+        // updater looks, and a player keeps those they have.
+        const others_in: []const u8 = if (std.ascii.eqlIgnoreCase(options.executable_name, update_mod.beside_dir))
+            update_mod.beside_dir ++ "_"
+        else
+            update_mod.beside_dir;
         _ = try targz_mod.write(allocator, io, options.bundle_root, tarball, .{
             .prefix = options.name,
             .executable_name = options.executable_name,
+            .others_in = others_in,
+            .kept_at_root = &.{ options.executable_name, launch_mod.file_name },
         });
         break :blk .{ tarball, .bundle };
     };
@@ -733,6 +753,16 @@ pub fn nativeTarget(target: ?runtimes_mod.Target) native_mod.compiler.Target {
     };
 }
 
+/// True when a launcher of this name and `game_dir` cannot lie in one folder. macOS and Windows do not tell
+/// `Game` from `game`, and a game for another system lies on the disk of the one that builds it first.
+fn takesGameDir(launcher_name: []const u8, target: ?runtimes_mod.Target) bool {
+    const one_name = switch (@import("builtin").os.tag) {
+        .macos, .windows => true,
+        else => if (target) |wanted| wanted == .macos_aarch64 else false,
+    };
+    return if (one_name) std.ascii.eqlIgnoreCase(launcher_name, game_dir) else std.mem.eql(u8, launcher_name, game_dir);
+}
+
 /// Build the project's native code for `target` into `<game_root>/.native/`
 /// (D30 (9)); the library's size, or null for a project without `src/root.zig`.
 /// A build that fails is `ProjectInvalid` with its diagnostics in `report`.
@@ -843,41 +873,6 @@ fn bundleRoot(allocator: Allocator, io: std.Io, project: *const project_mod.Proj
     return std.fs.path.join(allocator, &.{ absolute_parent, bundle_name });
 }
 
-/// Empty a previous bundle, or refuse a folder that holds something else.
-fn prepareRoot(io: std.Io, root: []const u8) !void {
-    const cwd = Dir.cwd();
-    if (cwd.access(io, root, .{})) |_| {
-        if (isBundle(io, root)) {
-            try cwd.deleteTree(io, root);
-        } else if (!try isEmptyDir(io, root)) {
-            return Error.OutputNotEmpty;
-        }
-    } else |err| switch (err) {
-        error.FileNotFound => {},
-        else => |other| return other,
-    }
-    try cwd.createDirPath(io, root);
-}
-
-/// A folder with a launch file in it is one of ours and may be replaced.
-fn isBundle(io: std.Io, root: []const u8) bool {
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const path = std.fmt.bufPrint(&buffer, "{s}{c}{s}", .{ root, std.fs.path.sep, launch_mod.file_name }) catch return false;
-    Dir.cwd().access(io, path, .{}) catch return false;
-    return true;
-}
-
-fn isEmptyDir(io: std.Io, path: []const u8) !bool {
-    var dir = Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
-        // Not a directory at all: refuse rather than delete a file.
-        error.NotDir => return false,
-        else => |other| return other,
-    };
-    defer dir.close(io);
-    var iterator = dir.iterate();
-    return (try iterator.next(io)) == null;
-}
-
 /// True when `path` is `inner` or contains it.
 fn containsPath(path: []const u8, inner: []const u8) bool {
     if (inner.len < path.len) return false;
@@ -972,12 +967,15 @@ fn copyTree(copier: *Copier, source: Dir, target: Dir, depth: usize) !void {
     }
 }
 
-/// Copy one file into `directory` under `file_name`; returns its size.
+/// Copy a program or library into `directory` under `file_name`; returns its
+/// size. It is the game's own from then on: one installed read-only (a system
+/// folder, a package manager's store) must not hand that to its copy, which
+/// the next steps rewrite.
 fn copyInto(allocator: Allocator, io: std.Io, source_path: []const u8, directory: []const u8, file_name: []const u8) !u64 {
     const destination = try std.fs.path.join(allocator, &.{ directory, file_name });
     defer allocator.free(destination);
     const stat = try Dir.cwd().statFile(io, source_path, .{});
-    try copy_file.copyFile(Dir.cwd(), source_path, Dir.cwd(), destination, io, .{});
+    try copy_file.copyFile(Dir.cwd(), source_path, Dir.cwd(), destination, io, .{ .permissions = .executable_file });
     return stat.size;
 }
 

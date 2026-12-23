@@ -306,6 +306,57 @@ test "a Linux bundle's launcher, single file and update artefact ship without th
     try expectEqualSlices(u8, runtime_bytes, cached);
 }
 
+/// What a program installed for everybody carries: nobody may write it (0555,
+/// or Windows' read-only attribute).
+const read_only: std.Io.File.Permissions = if (builtin.os.tag == .windows)
+    @fromBackingInt(@bitCast(std.os.windows.FILE.ATTRIBUTE{ .READONLY = true }))
+else
+    .fromMode(0o555);
+
+fn setPermissions(path: []const u8, permissions: std.Io.File.Permissions) !void {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = if (builtin.os.tag == .windows) .read_write else .read_only });
+    defer file.close(io);
+    try file.setPermissions(io, permissions);
+}
+
+test "a program installed read-only packages a game, and the game's launcher is a file of its own" {
+    // A package manager's store, a system folder or a shared drive gives the
+    // program out read-only. The bundle's copy took that along, so the next
+    // step, which rewrites the copy, stopped the build with AccessDenied.
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project();
+    defer allocator.free(project_dir);
+    try sandbox.tmp.dir.createDirPath(io, "install");
+    const runtime = try sandbox.write("install/zigame-linux", try fixture.executable(allocator, .tail));
+    defer allocator.free(runtime);
+    try setPermissions(runtime, read_only);
+    // …and nothing is written beside it, where files may not be made either.
+    if (builtin.os.tag != .windows) try sandbox.tmp.dir.setFilePermissions(io, "install", read_only, .{});
+    defer if (builtin.os.tag == .windows)
+        setPermissions(runtime, .default_file) catch {}
+    else
+        sandbox.tmp.dir.setFilePermissions(io, "install", .default_dir, .{}) catch {};
+
+    var result = try bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = runtime,
+        .target = .linux_x86_64,
+        .host = .windows_x86_64,
+        .single_file = true,
+    }, null);
+    defer result.deinit();
+    try expect(result.debug_info == .stripped);
+
+    const launcher = try std.fs.path.join(allocator, &.{ result.root, result.executable_name });
+    defer allocator.free(launcher);
+    const file = try std.Io.Dir.cwd().openFile(io, launcher, .{ .mode = .read_write });
+    defer file.close(io);
+    if (builtin.os.tag != .windows) try expect((try file.stat(io)).permissions.toMode() & 0o100 != 0);
+}
+
 test "this machine's own bundle, its single file and its update artefact ship stripped (Linux)" {
     // The running executable is the launcher, as `zigame build` copies it.
     if (builtin.os.tag != .linux) return error.SkipZigTest;

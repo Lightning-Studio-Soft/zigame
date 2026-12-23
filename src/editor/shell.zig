@@ -69,7 +69,10 @@ pub const Shell = struct {
 
     /// Load settings and build both panes over the session. With `agent` the
     /// chat pane renders the agent host's stream; without it, the scripted demo.
+    /// Written straight to where the shell stays (`PreviewPane.initInPlace`
+    /// says why).
     pub fn init(
+        self: *Shell,
         allocator: std.mem.Allocator,
         device: wgpu.WGPUDevice,
         queue: wgpu.WGPUQueue,
@@ -78,7 +81,7 @@ pub const Shell = struct {
         session: *Session,
         mcp_port: ?u16,
         agent: ?*AgentSession,
-    ) !Shell {
+    ) !void {
         var store = settings.Store.load(allocator);
         errdefer store.deinit();
         // **The blur, from the person's own preference.** `ds.glass` asks
@@ -87,33 +90,30 @@ pub const Shell = struct {
         // The environment still wins, so
         // `ZIGAME_GLASS=0` pins the opaque arm whatever the file says.
         theme_dvui.applyPreference(store.current.reduced_transparency);
-        var chat = if (agent) |live| ChatPane.initLive(allocator, session, live) else try ChatPane.initDemo(allocator, session);
-        errdefer chat.deinit();
+        self.* = .{
+            .allocator = allocator,
+            .session = session,
+            .mcp_port = mcp_port,
+            .agent = agent,
+            .settings = store,
+            .chat = if (agent) |live| ChatPane.initLive(allocator, session, live) else try ChatPane.initDemo(allocator, session),
+            .preview = undefined,
+            .layout_ratio = store.current.split_ratio,
+        };
         // The editor asks the CLI's own sign-in status each time it starts
         // one (`ChatPane.checkSignInAtStart`); a test's pane over a stand-in
         // CLI does not.
-        chat.check_sign_in_at_start = true;
-        var preview = PreviewPane.init(allocator, device, queue, instance, renderer, session);
+        self.chat.check_sign_in_at_start = true;
+        self.preview.initInPlace(allocator, device, queue, instance, renderer, session);
         // What a person has to know before their first edit: a newer zigame's
         // project, or a scene that did not open (docs/PROJECT_FORMAT.md →
         // "A file this zigame cannot read"); then an older version's project
         // open in this one.
         var note_buffer: [256]u8 = undefined;
         if (@import("../ops/scene_guard.zig").openingNote(session, &note_buffer) orelse
-            @import("../ops/engine_versions_ops.zig").openingNote(session, &note_buffer)) |note| preview.setNotice(note);
-        var shell: Shell = .{
-            .allocator = allocator,
-            .session = session,
-            .mcp_port = mcp_port,
-            .agent = agent,
-            .settings = store,
-            .chat = chat,
-            .preview = preview,
-            .layout_ratio = store.current.split_ratio,
-        };
+            @import("../ops/engine_versions_ops.zig").openingNote(session, &note_buffer)) |note| self.preview.setNotice(note);
         // Once per person, not per project (`ZIGAME_TOUR=0|1` overrides).
-        if (tour_mod.shouldStart(store.current.tour_done, tour_mod.envValue())) shell.tour.start();
-        return shell;
+        if (tour_mod.shouldStart(store.current.tour_done, tour_mod.envValue())) self.tour.start();
     }
 
     /// Save settings and release the panes.

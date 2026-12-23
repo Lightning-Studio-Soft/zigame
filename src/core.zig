@@ -523,6 +523,8 @@ test {
     _ = @import("util/program_path.zig");
     _ = @import("util/child_run.zig");
     _ = @import("util/held_file.zig");
+    // An HTTP body that stops in the middle is an error, not the program's end.
+    _ = @import("util/http_fetch.zig");
     // A child of the shared blocking Io inherits the process's environment.
     _ = @import("util/blocking_io_tests.zig");
     // A test's git reads none of the person's own settings.
@@ -531,6 +533,8 @@ test {
     _ = @import("util/repo_template_tests.zig");
     // A copy that cannot be written fails with why; std's copyFile panicked.
     _ = @import("util/copy_file_tests.zig");
+    // A test that makes allocations fail counts the same ones on every run.
+    _ = @import("util/steady_memory_tests.zig");
     // libc's environ is detached before SDL can shrink the array std counted.
     _ = @import("util/libc_environ.zig");
     // The JSON depth every reader of a stranger's JSON checks before re-encoding it.

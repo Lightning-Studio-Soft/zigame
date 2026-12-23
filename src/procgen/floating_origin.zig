@@ -40,6 +40,9 @@ const FloatingOrigin = components.FloatingOrigin;
 /// Whole cells along each axis.
 pub const Cells = [3]i32;
 
+/// Where an origin is: whole cells of `cell` metres along each axis.
+pub const Place = struct { cells: Cells = .{ 0, 0, 0 }, cell: f32 = 512 };
+
 /// What `stateOf` answers: the scene's floating origin, read.
 pub const State = struct {
     entity: Entity,
@@ -49,6 +52,12 @@ pub const State = struct {
     origin: Cells,
     shifts: u32,
 };
+
+/// Where `world`'s numbers are counted from, or null when it has no floating origin.
+pub fn placeOf(world: *const World) ?Place {
+    const state = stateOf(world) orelse return null;
+    return .{ .cells = state.origin, .cell = state.cell };
+}
 
 /// The entity carrying the scene's `FloatingOrigin` (the lowest id), or null.
 pub fn owner(world: *const World) ?Entity {
@@ -77,7 +86,7 @@ fn sanitisedThreshold(value: f32) f32 {
     return if (std.math.isFinite(value)) std.math.clamp(value, 16, 1_000_000) else 1024;
 }
 
-fn sanitisedCell(value: f32) f32 {
+pub fn sanitisedCell(value: f32) f32 {
     return if (std.math.isFinite(value)) std.math.clamp(value, 1, 1_000_000) else 512;
 }
 
@@ -144,6 +153,43 @@ pub fn recentre(world: *World) ?Cells {
     live.origin_y +%= cells[1];
     live.origin_z +%= cells[2];
     live.shifts +%= 1;
+    return cells;
+}
+
+/// **Put the world's origin at `place`**, everything shifting with it as in `recentre`: what a save
+/// counts its positions from. Answers the cells moved, or null when nothing moved: it is there
+/// already, there is no component, or the origin has moved in cells of another size.
+pub fn moveTo(world: *World, place: Place) ?Cells {
+    const state = stateOf(world) orelse return null;
+    const cells = between(.{ .cells = state.origin, .cell = state.cell }, place) orelse return null;
+    if (std.mem.eql(i32, &cells, &.{ 0, 0, 0 })) return null;
+    applyShift(world, cells, place.cell);
+    const live = world.getComponentMut(state.entity, FloatingOrigin) orelse return cells;
+    live.origin_x, live.origin_y, live.origin_z = place.cells;
+    live.cell = place.cell;
+    live.shifts +%= 1;
+    return cells;
+}
+
+/// **Count a scene that has just been read from `now`**, where the running world is by then,
+/// and no longer from `start`, where the scene files are: it stands as if it had been there from
+/// the start. A `FloatingOrigin` of its own says so too, for when the world's is gone. Nothing
+/// when `start` is in cells of another size.
+pub fn bringTo(scene: *World, start: Place, now: Place) void {
+    const cells = between(start, now) orelse return;
+    applyShift(scene, cells, now.cell);
+    for (scene.entitiesWith(FloatingOrigin)) |entity| {
+        const own = scene.getComponentMut(entity, FloatingOrigin) orelse continue;
+        own.origin_x, own.origin_y, own.origin_z = now.cells;
+        own.cell = now.cell;
+    }
+}
+
+/// The cells from one place to another, or null when they are of two sizes (zero has any).
+fn between(start: Place, end: Place) ?Cells {
+    if (start.cell != end.cell and !std.mem.eql(i32, &start.cells, &.{ 0, 0, 0 })) return null;
+    var cells: Cells = undefined;
+    for (&cells, end.cells, start.cells) |*moved, to, from| moved.* = to -% from;
     return cells;
 }
 

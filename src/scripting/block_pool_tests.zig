@@ -5,6 +5,7 @@ const std = @import("std");
 const block_pool = @import("block_pool.zig");
 const support = @import("test_support.zig");
 const bench = @import("../harness/bench.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const BlockPool = block_pool.BlockPool;
 const expect = std.testing.expect;
@@ -42,7 +43,7 @@ test "blocks of every size are apart, aligned, and come back" {
 }
 
 test "a host with no memory left is a refused block, and the pool goes on" {
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
+    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{ .fail_index = 1 });
     var pool: BlockPool = .{ .child = failing.allocator() };
     defer pool.deinit();
     const gpa = pool.allocator();

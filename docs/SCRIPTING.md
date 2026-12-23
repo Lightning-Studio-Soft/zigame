@@ -292,7 +292,7 @@ cutting:
 
 ```lua
 function on_update(self, dt)
-  local moving = self.state.speed > 0.1
+  local moving = zigame.input.axis("Horizontal") ~= 0
   local anim = self:get("Animator")
   local wanted = moving and "Run" or "Idle"
   if anim.clip ~= wanted then
@@ -307,7 +307,7 @@ the speed every frame — at 3.5 it is half Walk, half Run, the two kept in step
 
 ```lua
 function on_update(self, dt)
-  self:set("BlendTree", { x = self.state.speed })
+  self:set("BlendTree", { x = 5 * math.abs(zigame.input.axis("Horizontal")) })
 end
 ```
 
@@ -345,8 +345,8 @@ function on_start(self)
 end
 
 function on_update(self, dt)
-  zigame.animation.set_param(self, "speed", self.state.speed)
-  zigame.animation.set_param(self, "grounded", self.state.grounded)
+  zigame.animation.set_param(self, "speed", 5 * math.abs(zigame.input.axis("Horizontal")))
+  zigame.animation.set_param(self, "grounded", zigame.physics.is_grounded(self))
   if zigame.input.pressed("jump") then zigame.animation.fire(self, "jump") end
   local state, seconds = zigame.animation.state(self) -- "Run", 1.25
 end
@@ -710,8 +710,9 @@ editing code.
   The kind is inferred from the default — a number, a boolean, a string, a table
   of 2/3/4 numbers (vec2, vec3, colour) — or named outright with
   `kind = "number" | "bool" | "string" | "color" | "vec2" | "vec3" | "entity"`.
-- **Read them as `self.fields.<name>`**, a snapshot like `self:get(…)`. To
-  change one from Lua, write the component: `self:set("Script", { speed = 9 })`.
+- **Read them as `self.fields.<name>`**, a snapshot like `self:get(…)`. **To
+  change one from Lua, write the component**, this entity's or another's (example below).
+  It is held to `min` and `max` like any field, and Stop puts back what the scene file says.
 - **The order is alphabetical.** A Lua table has no order to read back, so the
   fields sort by name; that is what keeps the layout, and therefore every saved
   scene, identical on every machine.
@@ -723,6 +724,15 @@ editing code.
 - **Saving the file re-reads the declaration**, and every value already set is
   carried across by name: renaming a field forgets its value, adding one starts
   it at its declared default.
+
+```lua
+zigame.fields { speed = { 5, min = 0, max = 20 } }
+
+function on_start(self)
+  self:set("Script", { speed = 9 })
+  zigame.log(self.fields.speed) -- 9.0
+end
+```
 
 ## Input
 

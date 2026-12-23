@@ -134,6 +134,7 @@ pub const folders = [_]Folder{
         seed("project_json", "controllers.json"),
         seed("project_json", "every-section.json"),
         seed("project_json", "old-keys.json"),
+        seed("project_json", "repro-a-key-twice-beside-old-keys.json"),
         seed("project_json", "repro-engine-that-is-no-version.json"),
         seed("project_json", "sandbox3d.json"),
         seed("project_json", "two-old-keys.json"),
