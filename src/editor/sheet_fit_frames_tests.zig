@@ -78,6 +78,16 @@ const Click = struct {
     }
 };
 
+/// The wheel turned down at a point.
+const Wheel = struct {
+    at: dvui.Point.Physical,
+
+    pub fn send(self: Wheel, harness: *Harness) !void {
+        try harness.moveTo(self.at.x, self.at.y);
+        try harness.wheel(-100);
+    }
+};
+
 /// Where the widget tagged `tag` is in the frame just drawn; null when that
 /// frame has none (a tag is kept one frame longer).
 fn drawn(editor: *Editor, tag: []const u8) ?Rect {
@@ -638,6 +648,17 @@ fn cutOff(editor: *Editor, tag: []const u8) !usize {
     return 1;
 }
 
+/// Turns the wheel over the sound designer's list. Where the list was before, from the top of the window.
+fn listScrolledAway(editor: *Editor) !f32 {
+    try editor.frames(settled);
+    const sheet = drawn(editor, sound_sheet.sheet_tag) orelse return error.NoSheet;
+    const top = (drawn(editor, sound_sheet.list_tag) orelse return error.NoList).y;
+    try editor.frameWith(Wheel{ .at = .{ .x = sheet.x + sheet.w / 2, .y = sheet.y + sheet.h / 2 } });
+    try editor.frames(settled);
+    try std.testing.expect((drawn(editor, sound_sheet.list_tag) orelse return error.NoList).y < top - 20);
+    return top;
+}
+
 test "sheet_fit: Screens and the sound designer say whole what went wrong" {
     var failed: usize = 0;
     const windows = [_][2]f32{ .{ 1280, 840 }, .{ Shell.min_window_width, Shell.min_window_height } };
@@ -653,14 +674,18 @@ test "sheet_fit: Screens and the sound designer say whole what went wrong" {
         failed += try cutOff(editor, screens_sheet.problem_tag);
 
         fixture.openSheet(preview, .sound);
-        const sound = &preview.sound_sheet;
-        const refusal = "assets/sounds/a_door_that_closes_slowly.wav could not be written: the disk is full. Free some room, then press Save again.";
-        @memcpy(sound.status[0..refusal.len], refusal);
-        sound.status_len = refusal.len;
-        sound.refused = true;
+        const smallest = window[0] == Shell.min_window_width;
+        const top = if (smallest) try listScrolledAway(editor) else 0;
+        preview.sound_sheet.say(true, "assets/sounds/a_door_that_closes_slowly.wav could not be written: the disk is full. Free some room, then press Save again.", .{});
         try editor.framesToPicture(settled);
         try editor.save("sheets-fit-review/sound-problem-in-{d}.png", .{window[0]});
         failed += try cutOff(editor, sound_sheet.status_tag);
+        if (!smallest) continue;
+        // No room beside the buttons there: it stands first in the list, which is back at its top.
+        const said = drawn(editor, sound_sheet.status_tag) orelse return error.NoLine;
+        const kinds = drawn(editor, "sounds.mode.sound") orelse return error.NoKinds;
+        try std.testing.expectApproxEqAbs(top, said.y, 2);
+        try std.testing.expect(said.y + said.h <= kinds.y);
     }
     try std.testing.expectEqual(@as(usize, 0), failed);
 }

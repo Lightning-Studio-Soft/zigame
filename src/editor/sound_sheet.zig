@@ -205,7 +205,8 @@ pub const SoundSheet = struct {
         self.say(false, "Saved {s}{s}: {d:.2} s. Undo takes it back.", .{ made.path, if (made.remade) " again" else "", made.seconds });
     }
 
-    fn say(self: *SoundSheet, refused: bool, comptime format: []const u8, arguments: anytype) void {
+    /// What Play or Save answers with.
+    pub fn say(self: *SoundSheet, refused: bool, comptime format: []const u8, arguments: anytype) void {
         self.refused = refused;
         self.unread = true;
         const written = std.fmt.bufPrint(&self.status, format, arguments) catch {
@@ -252,7 +253,7 @@ pub const SoundSheet = struct {
             var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{ .tag = list_tag, .expand = .horizontal });
             defer list.deinit();
             if (small) {
-                if (self.status_len > 0) self.drawWords(self.statusText());
+                if (self.status_len > 0) self.drawWords(self.statusText(), 0);
                 self.drawModes();
             }
             switch (self.mode) {
@@ -269,7 +270,7 @@ pub const SoundSheet = struct {
             if (ds.button(@src(), "Play").tag(play_tag).variant(.outlined).size(.sm).draw()) self.run(session, allocator, true);
             if (ds.button(@src(), "Save").tag(save_tag).variant(.filled).size(.sm).draw()) self.run(session, allocator, false);
             // Beside them, not in a row of its own: that room is a slider's.
-            if (!small) self.drawWords(if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.");
+            if (!small) self.drawWords(if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.", 0.5);
         }
         for (dvui.events()) |*event| {
             if (event.handled or event.evt != .key) continue;
@@ -292,13 +293,14 @@ pub const SoundSheet = struct {
         }
     }
 
-    /// What Play or Save answered, or what they do.
-    fn drawWords(self: *const SoundSheet, text: []const u8) void {
+    /// What Play or Save answered, or what they do. In the list `gravity_y` is 0: anything
+    /// between 0 and 1 lays the words over the middle of it.
+    fn drawWords(self: *const SoundSheet, text: []const u8, gravity_y: f32) void {
         const theme = ds.tokens.current;
         chrome.words(@src(), text, .{
             .tag = status_tag,
             .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(layout.text_inset) },
-            .gravity_y = 0.5,
+            .gravity_y = gravity_y,
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = if (self.refused) theme.destructive else chrome.onGlass(.weak) },
         });
