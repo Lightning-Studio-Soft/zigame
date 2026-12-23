@@ -24,9 +24,9 @@
 //!   2. **play** — the game starts. The check runs beside it on a worker, never
 //!      before it: `fetch latest.json` (3 s budget) → verify the Ed25519
 //!      signature → compare versions → download the artefact for this os/arch
-//!      into `.update/<version>/` → verify `size` and `sha256` → write the
-//!      marker. Any failure logs one warning and the current version keeps
-//!      playing;
+//!      into `.update/<version>/`, given up only when nothing comes for 30 s →
+//!      verify `size` and `sha256` → write the marker. Any failure logs one
+//!      warning and the current version keeps playing;
 //!   3. **next start** — step 1 finds the marker and the new version is live.
 //!
 //! Security, deliberately more than "it came over TLS":
@@ -62,11 +62,13 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const copy_file = @import("../util/copy_file.zig");
+const http_fetch = @import("../util/http_fetch.zig");
 const archive = @import("archive.zig");
 const launch_mod = @import("launch.zig");
 const notices = @import("notices.zig");
 const sign = @import("manifest_sign.zig");
 const rename_running = @import("rename_running.zig");
+const single_file = @import("single_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -104,6 +106,12 @@ const beside_files = [_][]const u8{ notices.notices_name, notices.license_name, 
 /// A game must not wait on a slow CDN, and the answer is only needed by the
 /// *next* start anyway.
 pub const default_budget_ms: u32 = 3_000;
+
+/// How long the download of a version may send nothing before it is abandoned
+/// (milliseconds). It runs beside the game and keeps nobody waiting, so all of
+/// it may take as long as the game is played: a budget for all of it is one
+/// that a slow line never meets.
+pub const download_stall_ms: u32 = 30_000;
 
 /// Largest manifest accepted; it is a handful of fields per platform.
 pub const max_manifest_bytes: usize = 256 * 1024;
@@ -583,6 +591,9 @@ pub const Limits = struct {
     budget_ms: ?u32 = null,
     /// Read all the time, so a stop ends it even while nothing arrives.
     watch: ?*const Watch = null,
+    /// Of a file that may take long: how much of it has come
+    /// (`Guarded.arrived`). As long as this grows, the time begins again.
+    arrived: ?*const usize = null,
 };
 
 /// One request beyond a plain download (`Fetcher.send`): a method, a bearer
@@ -610,6 +621,10 @@ pub const HttpFetcher = struct {
     io: std.Io,
     /// Milliseconds for one request. 0 means no budget.
     budget_ms: u32 = default_budget_ms,
+    /// Milliseconds without a byte more of a file that may take long
+    /// (`Limits.arrived`): it has these instead of a budget for all of it. 0
+    /// means no limit.
+    stall_ms: u32 = download_stall_ms,
     /// Sent as the request's only `user-agent`.
     user_agent: []const u8 = "zigame-updater/1",
 
@@ -619,6 +634,8 @@ pub const HttpFetcher = struct {
 
     /// How often a download reads whether it is told to stop.
     const watch_look_ms: u32 = 50;
+    /// Of milliseconds: a download with these is never given up for its time.
+    const no_limit = std.math.maxInt(u32);
 
     /// Which side of `send`'s budget race answered first.
     const SendRace = union(enum) {
@@ -657,7 +674,7 @@ pub const HttpFetcher = struct {
             .{ .override = std.fmt.bufPrint(&authorization_buffer, "Bearer {s}", .{token}) catch return FetchError.BadUrl }
         else
             .default;
-        const result = client.fetch(.{
+        const result = http_fetch.fetch(&client, .{
             .location = .{ .url = call.url },
             .method = call.method,
             .payload = call.body,
@@ -695,9 +712,12 @@ pub const HttpFetcher = struct {
     fn fetchWithinImpl(context: *anyopaque, url: []const u8, sink: *std.Io.Writer, limits: Limits) FetchError!void {
         const self: *HttpFetcher = @ptrCast(@alignCast(context));
         if (!std.mem.startsWith(u8, url, "http://") and !std.mem.startsWith(u8, url, "https://")) return FetchError.BadUrl;
-        const own = if (self.budget_ms == 0) std.math.maxInt(u32) else self.budget_ms;
-        const budget = @min(own, limits.budget_ms orelse own);
-        if (budget == std.math.maxInt(u32) and limits.watch == null) return self.request(url, sink);
+        // For all of it, or, for a file that may take long, for each time that
+        // brings nothing more of it.
+        const own = if (limits.arrived == null) self.budget_ms else self.stall_ms;
+        const most = if (own == 0) no_limit else own;
+        const limit = @min(most, limits.budget_ms orelse most);
+        if (limit == no_limit and limits.watch == null) return self.request(url, sink);
 
         var results: [2]Race = undefined;
         var select: std.Io.Select(Race) = .init(self.io, &results);
@@ -707,7 +727,7 @@ pub const HttpFetcher = struct {
             select.cancelDiscard();
             return self.request(url, sink);
         };
-        select.async(.timer, HttpFetcher.givenUp, .{ self.io, budget, limits.watch });
+        select.async(.timer, HttpFetcher.givenUp, .{ self.io, limit, limits });
         const first = select.await() catch {
             select.cancelDiscard();
             return FetchError.FetchFailed;
@@ -719,21 +739,23 @@ pub const HttpFetcher = struct {
         };
     }
 
-    /// Answers when a download is given up, and why: its time is over, or
-    /// `watch` was told to stop.
-    fn givenUp(io: std.Io, milliseconds: u32, watch: ?*const Watch) FetchError {
-        const told = watch orelse {
-            wait(io, milliseconds);
-            return FetchError.Timeout;
-        };
-        var left = milliseconds;
-        while (left > 0) {
-            if (told.cancelled()) return FetchError.FetchFailed;
-            const look = @min(left, watch_look_ms);
-            std.Io.sleep(io, .fromMilliseconds(look), .awake) catch break;
-            left -= look;
+    /// Answers when a download is given up, and why: `milliseconds` are over,
+    /// or its `watch` was told to stop. With `arrived` they begin again as
+    /// often as it grew meanwhile.
+    fn givenUp(io: std.Io, milliseconds: u32, limits: Limits) FetchError {
+        var before: usize = 0;
+        while (true) {
+            var left = milliseconds;
+            while (left > 0) {
+                if (limits.watch) |told| if (told.cancelled()) return FetchError.FetchFailed;
+                const look = if (limits.watch == null) left else @min(left, watch_look_ms);
+                std.Io.sleep(io, .fromMilliseconds(look), .awake) catch return FetchError.Timeout;
+                left -= look;
+            }
+            const now = @atomicLoad(usize, limits.arrived orelse return FetchError.Timeout, .monotonic);
+            if (now == before) return FetchError.Timeout;
+            before = now;
         }
-        return FetchError.Timeout;
     }
 
     fn wait(io: std.Io, milliseconds: u32) void {
@@ -743,7 +765,7 @@ pub const HttpFetcher = struct {
     fn request(self: *HttpFetcher, url: []const u8, sink: *std.Io.Writer) FetchError!void {
         var client: std.http.Client = .{ .allocator = self.allocator, .io = self.io };
         defer client.deinit();
-        const result = client.fetch(.{
+        const result = http_fetch.fetch(&client, .{
             .location = .{ .url = url },
             .method = .GET,
             .response_writer = sink,
@@ -756,7 +778,7 @@ pub const HttpFetcher = struct {
             error.OutOfMemory => return FetchError.OutOfMemory,
             error.WriteFailed => return FetchError.WriteFailed,
             // `UnexpectedUriComponent` existed on an older pin; this one's
-            // `std.http.Client.fetch` reaches a bad URL through these two.
+            // `http_fetch` reaches a bad URL through these two.
             error.InvalidFormat, error.InvalidPort => return FetchError.BadUrl,
             else => {
                 log.warn("{s}: {s}", .{ url, @errorName(err) });
@@ -833,6 +855,10 @@ pub const Guarded = struct {
     written: u64 = 0,
     /// Told every byte that passes, and read for a stop request.
     watch: ?*Watch = null,
+    /// Grows with `written`, for another thread that waits for it to
+    /// (`Limits.arrived`). Apart from it: 32-bit systems, the browser among
+    /// them, share no 64-bit number between threads.
+    arrived: usize = 0,
     writer: std.Io.Writer,
 
     pub fn init(out: *std.Io.Writer, limit: u64, buffer: []u8) Guarded {
@@ -875,6 +901,7 @@ pub const Guarded = struct {
     fn count(self: *Guarded, bytes: usize) std.Io.Writer.Error!void {
         self.written += bytes;
         if (self.watch) |watch| watch.tellReceived(self.written);
+        @atomicStore(usize, &self.arrived, self.arrived +% bytes, .monotonic);
         if (self.written > self.limit) return error.WriteFailed;
     }
 };
@@ -1285,7 +1312,9 @@ pub fn downloadCounting(
     defer allocator.free(buffer);
     const hash_buffer = try allocator.alloc(u8, buffer_len);
     defer allocator.free(hash_buffer);
-    const guard_buffer = try allocator.alloc(u8, buffer_len);
+    // What has come counts once this is full: small enough that a slow line
+    // fills it well within `download_stall_ms`.
+    const guard_buffer = try allocator.alloc(u8, 8 * 1024);
     defer allocator.free(guard_buffer);
 
     var file = try Dir.cwd().createFile(io, path, .{ .permissions = .executable_file });
@@ -1298,7 +1327,7 @@ pub fn downloadCounting(
     if (watch) |told| told.tellTotal(target.size);
     defer received.* = guard.written + guard.writer.end;
 
-    try fetcher.fetchWithin(target.url, &guard.writer, .{ .watch = watch });
+    try fetcher.fetchWithin(target.url, &guard.writer, .{ .watch = watch, .arrived = &guard.arrived });
     try guard.writer.flush();
     try hashed.writer.flush();
     try file_writer.end();
@@ -1450,6 +1479,9 @@ pub const max_swap_version_len: usize = 64;
 pub const Swap = struct {
     /// True when a new version is now in place.
     swapped: bool = false,
+    /// True when the marker is gone too: a program that is started now does not
+    /// swap this version in again.
+    settled: bool = false,
     kind: Kind = .single_file,
     /// Files replaced beside the executable (the launch file, `game/`).
     replaced: usize = 0,
@@ -1480,9 +1512,11 @@ pub const Swap = struct {
 /// do the same). On Linux and macOS a running binary can simply be replaced;
 /// renaming first works there too, so there is one code path.
 ///
-/// Order: rename the running executable aside, move the new one in, then the
-/// launch file and `game/` for a folder bundle. Best-effort throughout: a
-/// failure logs and leaves the installed game exactly as it was.
+/// Order: rename the running executable aside, move the new one in; for a
+/// folder bundle `swapBundle`. Best-effort throughout: a failure logs, leaves
+/// a game that plays, and leaves the marker, so the next start tries again.
+/// Afterwards the process is still the old version's program: the caller starts
+/// the new one (`cli/launched_game.playSwapped`).
 pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8) Swap {
     var parsed = (readPending(allocator, io, exe_dir) catch return .{}) orelse return .{};
     defer parsed.deinit();
@@ -1492,7 +1526,7 @@ pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe
     defer allocator.free(staged);
     Dir.cwd().access(io, staged, .{}) catch {
         log.warn("update {s}: {s} is gone; the marker is dropped", .{ pending.version, staged });
-        clearPending(allocator, io, exe_dir);
+        _ = clearPending(allocator, io, exe_dir);
         return .{};
     };
 
@@ -1501,19 +1535,20 @@ pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe
     // The staging folder has been sitting on disk since the last run, so what
     // is about to be renamed over the running executable is checked again
     // against what the (signed) manifest promised, exactly as `stage` did.
-    verifyStaged(allocator, io, staged, kind, pending) catch |err| {
+    verifyStaged(allocator, io, exe_dir, exe_name, staged, kind, pending) catch |err| {
         log.warn("update {s}: the staged build no longer matches the manifest ({s}); it is dropped", .{ pending.version, @errorName(err) });
-        clearPending(allocator, io, exe_dir);
+        if (kind == .bundle) takeBackGame(allocator, io, exe_dir, staged);
+        _ = clearPending(allocator, io, exe_dir);
         if (std.fs.path.dirname(staged)) |folder| Dir.cwd().deleteTree(io, folder) catch {};
         return .{};
     };
 
     const result = swapIn(allocator, io, exe_dir, exe_name, staged, kind) catch |err| {
-        log.warn("update {s}: not swapped in ({s}); playing the installed version", .{ pending.version, @errorName(err) });
+        log.warn("update {s}: not swapped in ({s}); the next start tries again", .{ pending.version, @errorName(err) });
         return .{};
     };
 
-    clearPending(allocator, io, exe_dir);
+    const settled = clearPending(allocator, io, exe_dir);
     // The staged copy has been moved into place; what is left of the folder is
     // scaffolding. Failing to delete it costs disk, not correctness.
     if (std.fs.path.dirname(staged)) |folder| Dir.cwd().deleteTree(io, folder) catch {};
@@ -1522,16 +1557,24 @@ pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe
     // valid — the `defer` above already ran `clearPending` but not
     // `parsed.deinit()`, which is still pending and would otherwise free the
     // bytes this slice points to before the caller ever saw them.
-    return Swap.withVersion(.{ .swapped = true, .kind = kind, .replaced = result }, pending.version);
+    return Swap.withVersion(.{ .swapped = true, .settled = settled, .kind = kind, .replaced = result }, pending.version);
 }
 
 /// Re-check the staged file against the marker's `size` and `sha256` before it
 /// is renamed over the running executable. A marker with no `size` (written by
 /// a build from before this check existed) is refused: an unverifiable swap is
 /// exactly what this is here to prevent.
-fn verifyStaged(allocator: Allocator, io: std.Io, staged: []const u8, kind: Kind, pending: Pending) !void {
+///
+/// A bundle without a launcher is one whose swap was stopped after it: then the
+/// installed launcher has to be the one the marker means, and the rest follows.
+/// So a new launcher also ends what an old one began: up to zigame 1.0.1 it
+/// went first, and `game/` could be refused after it.
+fn verifyStaged(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged: []const u8, kind: Kind, pending: Pending) !void {
     if (pending.size == 0 or pending.sha256.len == 0) return error.MarkerNotVerifiable;
-    const swap_path = try swapSourceIn(allocator, io, staged, kind);
+    const swap_path = swapSourceIn(allocator, io, staged, kind) catch |err| switch (err) {
+        StageError.NotABundle => try std.fs.path.join(allocator, &.{ exe_dir, exe_name }),
+        else => return err,
+    };
     defer allocator.free(swap_path);
     const stat = try Dir.cwd().statFile(io, swap_path, .{});
     if (stat.size != pending.size) {
@@ -1573,22 +1616,41 @@ fn swapExecutable(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_nam
     return 1;
 }
 
-/// The folder-bundle swap: the executable, then `zigame-launch.json`, then
-/// `game/`, then the licences, credits and icons (`beside_dir`). The old `game/`
-/// is renamed aside first and deleted afterwards, so a failure half-way still
-/// leaves a complete bundle.
+/// The folder-bundle swap, in this order:
+///
+///   1. `game/`, the one that can be refused: on Windows as long as a file in
+///      it is open, in a second copy that still plays or in a virus scanner.
+///      The old one lies in the staging folder until the end;
+///   2. the launcher. When it is refused, the old `game/` goes back;
+///   3. `zigame-launch.json`, which says the version, so nobody takes the
+///      folder for the new one before it is;
+///   4. the licences, credits and icons (`beside_dir`).
+///
+/// A start that is stopped anywhere in it leaves the marker, and the next one
+/// does what is left.
 fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8) !usize {
-    const staged_exe = (try executableIn(allocator, io, staged_root)) orelse return error.NotABundle;
-    defer allocator.free(staged_exe);
-    var replaced = try swapExecutable(allocator, io, exe_dir, exe_name, staged_exe);
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
 
-    replaced += try replacePath(allocator, io, staged_root, exe_dir, launch_mod.file_name);
-    replaced += try replacePath(allocator, io, staged_root, exe_dir, launch_mod.default_project_dir);
-    const beside = try std.fs.path.join(allocator, &.{ staged_root, beside_dir });
-    defer allocator.free(beside);
+    if (try inTheWay(arena, io, exe_dir, exe_name, staged_root)) |path| {
+        log.warn("{s} is not this game's, and the update would replace it", .{path});
+        return error.PathAlreadyExists;
+    }
+    // Null when it was put in place by a start that was stopped (`verifyStaged`).
+    const staged_exe = try executableIn(arena, io, staged_root);
+    const game: GameSwap = try .of(arena, exe_dir, staged_root);
+    try game.do(io);
+    var replaced: usize = 1;
+    if (staged_exe) |path| replaced += swapExecutable(arena, io, exe_dir, exe_name, path) catch |err| {
+        game.undo(io);
+        return err;
+    };
+    replaced += try replaceFile(arena, io, staged_root, exe_dir, launch_mod.file_name);
+    const beside = try std.fs.path.join(arena, &.{ staged_root, beside_dir });
     for (beside_files) |name| {
         // The new version is in place and whole: without this it has the old one's text or picture.
-        replaced += replacePath(allocator, io, beside, exe_dir, name) catch |err| blk: {
+        replaced += replaceFile(arena, io, beside, exe_dir, name) catch |err| blk: {
             log.warn("{s} of the update was not put in place ({s})", .{ name, @errorName(err) });
             break :blk 0;
         };
@@ -1596,26 +1658,103 @@ fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: [
     return replaced;
 }
 
-/// Move `<from>/<name>` over `<to>/<name>`, keeping the old one aside until the
-/// move has landed. Returns 1 when something was replaced, 0 when the staged
-/// bundle simply does not carry it.
-fn replacePath(allocator: Allocator, io: std.Io, from: []const u8, to: []const u8, name: []const u8) !usize {
-    const source = try std.fs.path.join(allocator, &.{ from, name });
-    defer allocator.free(source);
-    Dir.cwd().access(io, source, .{}) catch return 0;
-    const destination = try std.fs.path.join(allocator, &.{ to, name });
-    defer allocator.free(destination);
-    const aside = try std.fmt.allocPrint(allocator, "{s}{s}", .{ destination, old_suffix });
-    defer allocator.free(aside);
+/// What a staged bundle would replace beside a game of one file. That game has
+/// nothing beside it, so it is somebody else's: the game may lie in a downloads
+/// folder. Null when nothing is there. What a start that was stopped has put
+/// in place already is not staged any more, and not looked at.
+fn inTheWay(arena: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8) !?[]const u8 {
+    if (!isOneFile(arena, io, try std.fs.path.join(arena, &.{ exe_dir, exe_name }))) return null;
+    const beside = try std.fs.path.join(arena, &.{ staged_root, beside_dir });
+    for ([_][]const u8{ launch_mod.default_project_dir, launch_mod.file_name }) |name| {
+        if (try taken(arena, io, staged_root, exe_dir, name)) |path| return path;
+    }
+    for (beside_files) |name| {
+        if (try taken(arena, io, beside, exe_dir, name)) |path| return path;
+    }
+    return null;
+}
 
-    Dir.cwd().deleteTree(io, aside) catch {};
-    const had_old = if (Dir.cwd().access(io, destination, .{})) |_| true else |_| false;
-    if (had_old) try Dir.cwd().rename(destination, Dir.cwd(), aside, io);
-    Dir.cwd().rename(source, Dir.cwd(), destination, io) catch |err| {
-        if (had_old) Dir.cwd().rename(aside, Dir.cwd(), destination, io) catch {};
-        return err;
+/// `<to>/<name>` when it is there, and `<from>` has one to put in its place.
+fn taken(arena: Allocator, io: std.Io, from: []const u8, to: []const u8, name: []const u8) error{OutOfMemory}!?[]const u8 {
+    if (!exists(io, try std.fs.path.join(arena, &.{ from, name }))) return null;
+    const path = try std.fs.path.join(arena, &.{ to, name });
+    return if (exists(io, path)) path else null;
+}
+
+/// Whether an executable carries its game, whole or damaged. One that cannot be
+/// read does not: such a game reads itself to start.
+fn isOneFile(arena: Allocator, io: std.Io, path: []const u8) bool {
+    var file = Dir.cwd().openFile(io, path, .{}) catch return false;
+    defer file.close(io);
+    var reader = file.reader(io, arena.alloc(u8, buffer_len) catch return false);
+    return switch (single_file.locate(&reader) catch return false) {
+        .none => false,
+        .payload, .damaged => true,
     };
-    if (had_old) Dir.cwd().deleteTree(io, aside) catch {};
+}
+
+/// `game/` of a staged bundle and the installed one. The installed one is moved
+/// into the staging folder, not renamed beside the launcher: what lies there is
+/// surely this swap's, and goes with the folder at the end.
+const GameSwap = struct {
+    staged: []const u8,
+    installed: []const u8,
+    aside: []const u8,
+
+    fn of(arena: Allocator, exe_dir: []const u8, staged_root: []const u8) error{OutOfMemory}!GameSwap {
+        return .{
+            .staged = try std.fs.path.join(arena, &.{ staged_root, launch_mod.default_project_dir }),
+            .installed = try std.fs.path.join(arena, &.{ exe_dir, launch_mod.default_project_dir }),
+            .aside = try std.fs.path.join(arena, &.{ std.fs.path.dirname(staged_root) orelse ".", ".old-game" }),
+        };
+    }
+
+    /// Put the staged one in place. What a start that was stopped has done of
+    /// it is not done again.
+    fn do(self: *const GameSwap, io: std.Io) !void {
+        if (!exists(io, self.staged)) return;
+        if (exists(io, self.installed)) {
+            Dir.cwd().deleteTree(io, self.aside) catch {};
+            try Dir.cwd().rename(self.installed, Dir.cwd(), self.aside, io);
+        }
+        Dir.cwd().rename(self.staged, Dir.cwd(), self.installed, io) catch |err| {
+            self.undo(io);
+            return err;
+        };
+    }
+
+    /// The old one in its place again, and the new one where it was staged.
+    fn undo(self: *const GameSwap, io: std.Io) void {
+        if (!exists(io, self.aside)) return;
+        if (exists(io, self.installed)) Dir.cwd().rename(self.installed, Dir.cwd(), self.staged, io) catch return;
+        Dir.cwd().rename(self.aside, Dir.cwd(), self.installed, io) catch |err| {
+            log.warn("{s}: not put back ({s})", .{ self.installed, @errorName(err) });
+        };
+    }
+};
+
+/// Before a staged bundle is dropped: when its `game/` is in place and its
+/// launcher is not, the old `game/` goes back to the old launcher.
+fn takeBackGame(allocator: Allocator, io: std.Io, exe_dir: []const u8, staged_root: []const u8) void {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const staged_exe = executableIn(arena_state.allocator(), io, staged_root) catch return;
+    if (staged_exe == null) return;
+    const game = GameSwap.of(arena_state.allocator(), exe_dir, staged_root) catch return;
+    game.undo(io);
+}
+
+fn exists(io: std.Io, path: []const u8) bool {
+    Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
+}
+
+/// Move the file `<from>/<name>` over `<to>/<name>`, in one step. Returns 1
+/// when it did, 0 when the staged bundle simply does not carry it.
+fn replaceFile(arena: Allocator, io: std.Io, from: []const u8, to: []const u8, name: []const u8) !usize {
+    const source = try std.fs.path.join(arena, &.{ from, name });
+    if (!exists(io, source)) return 0;
+    try Dir.cwd().rename(source, Dir.cwd(), try std.fs.path.join(arena, &.{ to, name }), io);
     return 1;
 }
 
@@ -1651,10 +1790,12 @@ fn liesBeside(name: []const u8) bool {
     return false;
 }
 
-fn clearPending(allocator: Allocator, io: std.Io, exe_dir: []const u8) void {
-    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name }) catch return;
+/// Whether there is no marker any more.
+fn clearPending(allocator: Allocator, io: std.Io, exe_dir: []const u8) bool {
+    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name }) catch return false;
     defer allocator.free(path);
-    Dir.cwd().deleteFile(io, path) catch {};
+    Dir.cwd().deleteFile(io, path) catch |err| return err == error.FileNotFound;
+    return true;
 }
 
 /// Delete the `<Name>.old` a previous swap left behind. Called at every start,
@@ -1696,6 +1837,10 @@ pub fn run(options: RunOptions) Outcome {
         if (result.outcome != .no_public_key) log.info("update check: {s}", .{result.outcome.describe()});
         return result.outcome;
     }
+    if (isStaged(options.allocator, options.io, options.exe_dir, result.version())) {
+        log.info("update {s} was downloaded before; the next start tries to swap it in", .{result.version()});
+        return .available;
+    }
 
     var staged = stage(.{
         .allocator = options.allocator,
@@ -1715,6 +1860,15 @@ pub fn run(options: RunOptions) Outcome {
     defer staged.deinit();
     log.info("update {s} is ready; it is swapped in the next time the game starts", .{result.version()});
     return .available;
+}
+
+/// Whether this version lies ready. A start that cannot swap it in leaves it,
+/// and the next one tries again (`applyPendingIn`, which also drops one that is
+/// not whole any more): without this each of them would download it again.
+fn isStaged(allocator: Allocator, io: std.Io, exe_dir: []const u8, version: []const u8) bool {
+    var pending = (readPending(allocator, io, exe_dir) catch return false) orelse return false;
+    defer pending.deinit();
+    return std.mem.eql(u8, pending.value.version, version);
 }
 
 /// What a launched game calls: the whole job for one bundle, decided from its

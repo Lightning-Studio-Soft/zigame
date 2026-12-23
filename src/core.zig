@@ -520,6 +520,8 @@ test {
     _ = @import("util/program_path.zig");
     _ = @import("util/child_run.zig");
     _ = @import("util/held_file.zig");
+    // An HTTP body that stops in the middle is an error, not the program's end.
+    _ = @import("util/http_fetch.zig");
     // A child of the shared blocking Io inherits the process's environment.
     _ = @import("util/blocking_io_tests.zig");
     // A test's git reads none of the person's own settings.

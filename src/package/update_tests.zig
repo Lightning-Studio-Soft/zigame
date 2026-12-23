@@ -14,6 +14,7 @@ const sign = @import("manifest_sign.zig");
 const launch = @import("launch.zig");
 const targz = @import("targz.zig");
 const bundle = @import("bundle.zig");
+const single_file = @import("single_file.zig");
 const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const png = @import("../image/png.zig");
@@ -688,6 +689,7 @@ test "a folder bundle is unpacked, staged and swapped in whole" {
 
     const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
     try expect(swap.swapped);
+    try expect(swap.settled);
     try expectEqual(update.Kind.bundle, swap.kind);
     try expectEqualStrings(new_executable, try world.read(&.{exe_name}));
     try expectEqualStrings(old_executable, try world.read(&.{exe_name ++ update.old_suffix}));
@@ -695,6 +697,202 @@ test "a folder bundle is unpacked, staged and swapped in whole" {
     try expect(std.mem.indexOf(u8, try world.read(&.{launch.file_name}), "\"version\": \"1.2.0\"") != null);
     // Nothing of the old game is left beside the new one.
     try expect(!world.has(&.{"game.old"}));
+}
+
+/// The installed folder of 1.0.0, with 1.2.0 staged for its next start.
+fn stagedFolder() !World {
+    var world = try World.init("1.0.0", "1.2.0");
+    errdefer world.deinit();
+    try world.write(&.{launch.file_name}, "{\"zigame_launch\":1,\"project\":\"game\",\"version\": \"1.0.0\"}");
+    try world.write(&.{ "game", "project.json" }, "{\"name\":\"old\"}");
+    try world.makeBundleArtefact();
+    try expectEqual(update.Outcome.available, world.run());
+    return world;
+}
+
+const staged_parts = [_][]const u8{ update.dir_name, "1.2.0", "bundle", "My Game" };
+
+/// The steps of a folder's swap, for a start that was stopped in it.
+const Step = enum {
+    game_aside,
+    game_in,
+    launcher,
+    launch_file,
+
+    fn do(self: Step, world: *const World) !void {
+        switch (self) {
+            .game_aside => try world.move(&.{"game"}, &.{ update.dir_name, "1.2.0", "bundle", ".old-game" }),
+            .game_in => try world.move(&(staged_parts ++ .{"game"}), &.{"game"}),
+            .launcher => {
+                try world.move(&.{exe_name}, &.{exe_name ++ update.old_suffix});
+                try world.move(&(staged_parts ++ .{exe_name}), &.{exe_name});
+            },
+            .launch_file => try world.move(&(staged_parts ++ .{launch.file_name}), &.{launch.file_name}),
+        }
+    }
+};
+
+const Installed = enum { old, new };
+
+/// The launcher, the game and the version are all of one of the two.
+fn expectWhole(world: *World, installed: Installed) !void {
+    const executable, const project, const version = switch (installed) {
+        .old => .{ old_executable, "{\"name\":\"old\"}", "\"1.0.0\"" },
+        .new => .{ new_executable, "{\"name\":\"new\"}", "\"1.2.0\"" },
+    };
+    try expectEqualStrings(executable, try world.read(&.{exe_name}));
+    try expectEqualStrings(project, try world.read(&.{ "game", "project.json" }));
+    try expect(std.mem.indexOf(u8, try world.read(&.{launch.file_name}), version) != null);
+}
+
+test "a start that is stopped in a folder's swap is ended by the next one" {
+    const stops = [_][]const Step{
+        &.{},
+        &.{.game_aside},
+        &.{ .game_aside, .game_in },
+        &.{ .game_aside, .game_in, .launcher },
+        &.{ .game_aside, .game_in, .launcher, .launch_file },
+        // The order up to zigame 1.0.1: `game/` was last, and is refused while a file in it is open.
+        &.{.launcher},
+        &.{ .launcher, .launch_file },
+    };
+    for (stops, 0..) |steps, stop| {
+        errdefer std.debug.print("of stop {d}\n", .{stop});
+        var world = try stagedFolder();
+        defer world.deinit();
+        for (steps) |step| try step.do(&world);
+        try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+        try expectWhole(&world, .new);
+        // Nothing of the old game is left, and nothing to do again.
+        try expect(!world.has(&.{ update.dir_name, "1.2.0", "bundle" }));
+        try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+    }
+}
+
+test "a swap whose marker cannot be deleted says so" {
+    // Elsewhere a folder that may not be written in still lets go of its files.
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    var world = try stagedFolder();
+    defer world.deinit();
+    const path = try world.join(&.{update.dir_name});
+    defer allocator.free(path);
+    var staging = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+    defer staging.close(io);
+    try staging.setPermissions(io, .fromMode(0o555));
+    defer staging.setPermissions(io, .fromMode(0o755)) catch {};
+    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    try expect(swap.swapped);
+    try expect(!swap.settled);
+}
+
+test "a folder's swap is refused while a file of the game is open, and changes nothing" {
+    // Elsewhere a file that is open can be moved.
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var world = try stagedFolder();
+    defer world.deinit();
+    const playing = try world.join(&.{ "game", "project.json" });
+    defer allocator.free(playing);
+    {
+        var held = try std.Io.Dir.cwd().openFile(io, playing, .{});
+        defer held.close(io);
+        try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+    }
+    try expectWhole(&world, .old);
+    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+    try expectWhole(&world, .new);
+}
+
+test "a folder's launcher that cannot be replaced keeps its own game" {
+    var world = try stagedFolder();
+    defer world.deinit();
+    // In the way of the old launcher, which goes there while it runs.
+    try world.write(&.{ exe_name ++ update.old_suffix, "in the way" }, "x");
+    for ([_][]const Step{ &.{}, &.{ .game_aside, .game_in } }) |steps| {
+        for (steps) |step| try step.do(&world);
+        try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+        try expectWhole(&world, .old);
+    }
+    const aside = try world.join(&.{exe_name ++ update.old_suffix});
+    defer allocator.free(aside);
+    try std.Io.Dir.cwd().deleteTree(io, aside);
+    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+    try expectWhole(&world, .new);
+}
+
+test "a staged folder that is dropped in the middle of its swap gives the old game back" {
+    var world = try stagedFolder();
+    defer world.deinit();
+    for ([_]Step{ .game_aside, .game_in }) |step| try step.do(&world);
+    try world.write(&(staged_parts ++ .{exe_name}), "cut short as the power went");
+    try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+    try expectWhole(&world, .old);
+    try expect(!world.has(&.{ update.dir_name, "1.2.0", "bundle" }));
+    try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+}
+
+/// A game that its maker published as one file before, and 1.2.0 of it as a
+/// folder, staged for the next start.
+fn stagedFolderForOneFile() !World {
+    var world = try World.init("1.0.0", "1.2.0");
+    errdefer world.deinit();
+    const source = try world.sandbox.sub("one file");
+    defer allocator.free(source);
+    try writeUnder(source, &.{launch.file_name}, "{\"zigame_launch\":1}");
+    try writeUnder(source, &.{ "game", "project.json" }, "{\"name\":\"old\"}");
+    try writeUnder(source, &.{"launcher"}, old_executable);
+    const host = try std.fs.path.join(allocator, &.{ source, "launcher" });
+    defer allocator.free(host);
+    const out_path = try world.join(&.{exe_name});
+    defer allocator.free(out_path);
+    _ = try single_file.pack(.{
+        .allocator = allocator,
+        .io = io,
+        .host = host,
+        .bundle_root = source,
+        .launch_file = launch.file_name,
+        .game_dir = "game",
+        .out_path = out_path,
+    });
+    try world.makeBundleArtefact();
+    try expectEqual(update.Outcome.available, world.run());
+    return world;
+}
+
+test "a game of one file replaces nothing beside it when its next version is a folder" {
+    var world = try stagedFolderForOneFile();
+    defer world.deinit();
+    try world.write(&(staged_parts ++ .{ update.beside_dir, "icon.png" }), "the game's own");
+    const installed = try world.read(&.{exe_name});
+    for ([_][]const []const u8{ &.{ "game", "notes.txt" }, &.{launch.file_name}, &.{"icon.png"} }) |theirs| {
+        errdefer std.debug.print("with {s} in the way\n", .{theirs[0]});
+        try world.write(theirs, "somebody else's");
+        try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+        try expectEqualStrings("somebody else's", try world.read(theirs));
+        try expectEqualStrings(installed, try world.read(&.{exe_name}));
+        // It is not downloaded again at every start that cannot swap it in: one call, for the manifest.
+        try expectEqual(update.Outcome.available, world.run());
+        try expectEqual(@as(usize, 1), world.fetcher.calls);
+        const path = try world.join(theirs[0..1]);
+        defer allocator.free(path);
+        try std.Io.Dir.cwd().deleteTree(io, path);
+    }
+    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+    try expectWhole(&world, .new);
+    try expectEqualStrings("the game's own", try world.read(&.{"icon.png"}));
+}
+
+test "a start that is stopped while a game of one file becomes a folder is ended by the next one" {
+    const stops = [_][]const Step{ &.{.game_in}, &.{ .game_in, .launcher }, &.{ .game_in, .launcher, .launch_file } };
+    for (stops, 0..) |steps, stop| {
+        errdefer std.debug.print("of stop {d}\n", .{stop});
+        var world = try stagedFolderForOneFile();
+        defer world.deinit();
+        for (steps) |step| try step.do(&world);
+        try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
+        try expectWhole(&world, .new);
+        try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+    }
 }
 
 test "a game built as a folder takes the next version, published as a folder" {
@@ -1400,6 +1598,14 @@ const World = struct {
         defer allocator.free(path);
         std.Io.Dir.cwd().access(io, path, .{}) catch return false;
         return true;
+    }
+
+    fn move(self: *const World, from: []const []const u8, to: []const []const u8) !void {
+        const source = try self.join(from);
+        defer allocator.free(source);
+        const destination = try self.join(to);
+        defer allocator.free(destination);
+        try std.Io.Dir.cwd().rename(source, std.Io.Dir.cwd(), destination, io);
     }
 
     /// File contents, kept alive until the world is torn down (so a test can
