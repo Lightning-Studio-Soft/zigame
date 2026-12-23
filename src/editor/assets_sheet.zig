@@ -25,7 +25,9 @@ const api = @import("../ops/api.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const asset_thumbs = @import("asset_thumbs.zig");
+const history_thumbs = @import("history_thumbs.zig");
 const thumbnail = @import("thumbnail.zig");
+const git = @import("../history/git.zig");
 const Session = @import("../ops/ops.zig").Session;
 const blocking_io = @import("../util/blocking_io.zig");
 const program_path = @import("../util/program_path.zig");
@@ -39,6 +41,8 @@ pub const sheet_tag = "assets-sheet";
 pub const filter_tag = "assets-filter";
 /// The row a keyboard cursor is on.
 pub const cursor_tag = "assets-cursor-row";
+/// What "Delete unused" asks before it does.
+pub const question_tag = "assets-question";
 
 /// Sheet size, logical pixels. Wider than the snapshot sheet because a row
 /// carries a thumbnail, a path, a size and two counts.
@@ -216,8 +220,8 @@ pub fn kindIconName(kind: api.AssetKind) [:0]const u8 {
 }
 
 /// What the sheet asks the preview pane to do after a frame. The sheet owns no
-/// selection and makes no checkpoint; both belong to the pane, which is where
-/// every other direct edit is recorded.
+/// selection and makes no checkpoint of what it did; both belong to the pane,
+/// which is where every other direct edit is recorded.
 pub const Outcome = union(enum) {
     /// Nothing happened this frame.
     none,
@@ -323,10 +327,17 @@ pub const AssetsSheet = struct {
 
     /// **Delete every unused file**, through the same `removeAsset` op the CLI
     /// calls — which refuses a used one, so a file that gained a user between
-    /// the list and the click is kept and counted, not forced.
+    /// the list and the click is kept and counted, not forced. A version is
+    /// saved first, and without one nothing is deleted. A file that is not in it
+    /// is kept too: Undo could not bring it back.
     pub fn deleteUnused(self: *AssetsSheet, session: *Session, allocator: Allocator) u32 {
+        const some = unusedCount(self.visible()) != 0;
+        if (some and !self.saveVersion(session, allocator)) return 0;
+        const names = if (some) namesInVersion(session, allocator) else null;
+        defer if (names) |list| allocator.free(list);
         var deleted: u32 = 0;
         var refused: u32 = 0;
+        var kept: u32 = 0;
         // Over a COPY of the paths, because the op invalidates nothing here but
         // `refresh` below rewrites every row.
         for (0..self.row_count) |index| {
@@ -335,6 +346,11 @@ pub const AssetsSheet = struct {
             var path_buffer: [max_path_len]u8 = undefined;
             const path = path_buffer[0..row.path_len];
             @memcpy(path, row.path());
+            if (!isAmong(path, names orelse "")) {
+                log.warn("{s} is kept: no version holds it", .{path});
+                kept += 1;
+                continue;
+            }
             session.ops().removeAsset(.{ .path = path }) catch |err| {
                 log.warn("asset rm {s}: {s}", .{ path, @errorName(err) });
                 refused += 1;
@@ -345,14 +361,46 @@ pub const AssetsSheet = struct {
         }
         self.refresh(session, allocator);
         var buffer: [96]u8 = undefined;
-        if (deleted == 0 and refused == 0) {
+        if (deleted == 0 and refused == 0 and kept == 0) {
             self.setNotice("Nothing to delete: every file has a user");
         } else if (refused > 0) {
-            self.setNotice(std.fmt.bufPrint(&buffer, "Deleted {d}; {d} could not be deleted", .{ deleted, refused }) catch "Deleted some");
+            self.setNotice(std.fmt.bufPrint(&buffer, "Deleted {d}; {d} could not be deleted", .{ deleted, refused + kept }) catch "Deleted some");
+        } else if (kept > 0) {
+            self.setNotice(std.fmt.bufPrint(&buffer, "Deleted {d}; kept {d} that Undo could not bring back", .{ deleted, kept }) catch "Deleted some");
         } else {
             self.setNotice(std.fmt.bufPrint(&buffer, "Deleted {d} unused file(s)", .{deleted}) catch "Deleted them");
         }
         return deleted;
+    }
+
+    /// The files under `assets/` that the last version holds, with a zero after each.
+    /// What `.gitignore` leaves out is not among them, nor what is in a repository of
+    /// its own. Null when git can't say.
+    fn namesInVersion(session: *Session, allocator: Allocator) ?[]u8 {
+        var runner: git.Runner = .{ .io = session.io, .root = session.project.root };
+        return runner.output(allocator, &.{ "ls-tree", "-r", "-z", "--name-only", "HEAD", "assets/" }) catch null;
+    }
+
+    fn isAmong(path: []const u8, names: []const u8) bool {
+        var each = std.mem.splitScalar(u8, names, 0);
+        while (each.next()) |name| if (std.mem.eql(u8, name, path)) return true;
+        return false;
+    }
+
+    /// A file that was added since the last version is in none, and would be
+    /// gone for good.
+    fn saveVersion(self: *AssetsSheet, session: *Session, allocator: Allocator) bool {
+        const saved = session.ops().checkpoint(allocator, .{
+            .summary = "Before deleting the unused assets",
+            .kind = .direct_edit,
+        }) catch |err| {
+            log.warn("nothing is deleted without a version: {s}", .{@errorName(err)});
+            self.setNotice("Nothing was deleted: no version could be saved first");
+            return false;
+        };
+        defer Session.freeCheckpointResult(allocator, saved);
+        history_thumbs.capture(session, allocator, saved.commit);
+        return true;
     }
 
     /// **Re-import**: drop what the engine derived from this file — the
@@ -814,13 +862,14 @@ pub const AssetsSheet = struct {
         });
         defer card.deinit();
 
+        // One line, and what does not fit in it is cut off at the end.
         var question_buffer: [128]u8 = undefined;
-        const question = std.fmt.bufPrint(
-            &question_buffer,
-            "Delete {d} file(s) that nothing points at? The files leave the folder; Undo does not bring them back.",
-            .{unused},
-        ) catch "Delete the unused files?";
+        const question = if (unused == 1)
+            "Delete the one file that nothing points at? Undo brings it back."
+        else
+            std.fmt.bufPrint(&question_buffer, "Delete {d} files that nothing points at? Undo brings them back.", .{unused}) catch unreachable;
         dvui.labelNoFmt(@src(), question, .{}, .{
+            .tag = question_tag,
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = theme_dvui.onGlass(.primary) },
             .expand = .horizontal,

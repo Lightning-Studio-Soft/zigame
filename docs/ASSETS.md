@@ -1183,22 +1183,39 @@ its copy, so a web export has it like any other file.
 ## Where-used
 
 `zigame asset <dir> ls` reports, per file, its kind, its size, whether it has a
-sidecar, and **how many files reference it**. The scan is generic: it parses
-every `scenes/**.json` and `assets/materials/**.json`, plus `project.json`, and
-compares every string value, so it finds `MeshRenderer.mesh`,
+sidecar, and **how often the project names it**. The scan is generic: it parses the
+JSON of the scenes, prefabs, screens, snapshots and packages, of the game's own
+tables in `data/` and of `assets/` itself (materials, state graphs, movesets), plus
+`project.json`, and compares every string value, so it finds `MeshRenderer.mesh`,
 `MeshRenderer.material`, the four `Material` texture slots, `Sprite.texture`,
-`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip` and any component added
-after it was written — with no list of field names to keep in step. Lua scripts
-are scanned as text: a script that mentions the path in a string counts as a
-user, which is what keeps `zigame asset rm` from deleting a sound the game
-plays. **A model's own files count too**: every `.gltf` and `.glb`
+`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font and any
+component added after it was written — with no list of field names to keep in step.
+The Lua of every folder and the native code in `src/` are scanned as text: a script
+that mentions the path in a string counts as a user, which is what keeps `zigame asset
+rm` from deleting a sound the game plays.
+
+**A name put together counts for every file it can be** (`assets/built_names.zig`):
+`"assets/hop" .. n .. ".wav"` is a user of `assets/hop1.wav` and `assets/hop2.wav`,
+`"assets/" .. file` one of every asset, and `path:gsub("%.png$", "_n.png")` one of every
+file with `_n.png` in its name.
+
+**What none of these names is looked for in every other text of the project**
+(`project/mentions.zig`): the keys of a table, `data/*.csv`, a list in a text file, a name in
+other capitals (the same file, on a disk that ignores them). A file whose whole name stands
+there is used, unless another folder is written before it. So is all that is left when a file
+or folder of the project cannot be read. A licence or a README is kept as long as a file is
+there that it can be about, in its folder or below, and a `.blend` always: no model says which
+one it was made from.
+
+**A model's own files count too**: every `.gltf` and `.glb`
 under `assets/` is read for the buffers and images it names (a GLB's JSON chunk
 alone, never its binary), each through `gltf.externalPath`, and each counts one
 user per model naming it — a Kenney kit's `Textures/colormap.png` is named by every
 GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it.
 
 A count of 0 is an unused asset. `zigame asset <dir> rm <path>` deletes it (and
-its sidecar); with a non-zero count it refuses and tells you to pass `--force`.
+its sidecar); with a non-zero count it refuses, says where the file is named, and tells you
+to pass `--force`. A name that is made in a way this cannot follow is still called unused.
 That is why the scan reports running out of memory instead of skipping the file
 it could not read into memory: a short count is a used file called unused
 (`src/assets/out_of_memory_tests.zig` fails every allocation of the scan, the
@@ -1440,9 +1457,11 @@ kind's icon, the file's name, its folder, its size, how many files use it, and a
 
 - **click a row** → select every entity that names that file and close. The scan
   is generic (every string field of every component), like the where-used count;
-- **Delete unused** → a confirmation card, then `ops.removeAsset` per unused
-  file. The op refuses a file that gained a user in between, and the sheet says
-  how many it could not delete;
+- **Delete unused** → a confirmation card, then a version, then `ops.removeAsset`
+  per unused file, so Undo brings them back; where no version can be saved, nothing is
+  deleted, and a file that no version holds (`.gitignore` leaves it out, or it is in a
+  repository of its own) is kept. The op refuses a file that gained a user in between, and
+  the sheet says how many it kept or could not delete;
 - **Reveal** → the platform's file manager, on the current row;
 - **Re-import** → exactly what a hot reload does, through the same door
   (`Session.onAssetChanged`): the renderer's cached texture or mesh, the

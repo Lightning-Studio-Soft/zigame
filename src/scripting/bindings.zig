@@ -1724,13 +1724,13 @@ fn luaWorldSpawnPrefab(lua: *Lua) i32 {
 fn luaRequire(lua: *Lua) i32 {
     const self = ScriptRuntime.fromState(lua);
     const raw_name = lua.checkString(1);
-    if (raw_name.len == 0 or raw_name.len > 120) {
+    if (raw_name.len == 0 or raw_name.len > runtime_mod.max_module_name) {
         raise(lua, "zigame.require: invalid module path \"{s}\"", .{raw_name});
     }
     // Resolve candidate paths (`path`, `path.lua`, `scripts/path.lua`) inside
     // project root. `readScript` reads only `.lua` files, and none through a
     // symbolic link (docs/SCRIPTING.md -> "The sandbox").
-    var cand_bufs: [2][144]u8 = undefined;
+    var cand_bufs: [2][runtime_mod.max_module_path]u8 = undefined;
     var candidates: [3][]const u8 = undefined;
     var candidate_count: usize = 0;
     candidates[candidate_count] = raw_name;
@@ -1745,7 +1745,7 @@ fn luaRequire(lua: *Lua) i32 {
             candidate_count += 1;
         } else |_| {}
     }
-    var resolved_buf: [144]u8 = undefined;
+    var resolved_buf: [runtime_mod.max_module_path]u8 = undefined;
     var resolved_len: usize = 0;
     var source: ?[]u8 = null;
     var through_link = false;

@@ -603,6 +603,7 @@ fn printUpdatePublished(out: *Writer, published: *const package.update.Emitted) 
     } else {
         try out.writeAll("  NOT SIGNED: a game with a public key configured will ignore this manifest\n");
     }
+    if (published.warning()) |text| try out.print("note: {s}\n", .{text});
 }
 
 /// `zigame build <dir> --new-update-key`: a new Ed25519 key pair, its secret

@@ -168,6 +168,11 @@ pub const QueuedEvent = struct {
     payload_ref: i32,
 };
 
+/// The longest name `zigame.require` takes, and the longest path it makes of one:
+/// `scripts/<name>.lua`.
+pub const max_module_name = 120;
+pub const max_module_path = "scripts/".len + max_module_name + ".lua".len;
+
 /// The scripting runtime for one World. Heap-allocated: the Lua state keeps a
 /// pointer to it (the memory limiter is a field, and every binding reads the
 /// runtime back out of the state's extra space), so it must not move.
@@ -339,7 +344,7 @@ pub const ScriptRuntime = struct {
     /// Registry ref of the cached `zigame.require` module table (cleared on Stop).
     modules_ref: i32 = zlua.no_ref,
     /// Active `zigame.require` stack for cycle detection (zero allocation).
-    require_stack: [16][128]u8 = @splat(@splat(0)),
+    require_stack: [16][max_module_path]u8 = @splat(@splat(0)),
     require_lens: [16]u8 = @splat(0),
     require_depth: usize = 0,
 

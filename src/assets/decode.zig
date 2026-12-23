@@ -445,7 +445,9 @@ const PictureShelf = struct {
 };
 
 /// External buffers and images of a `.gltf`, read through the same `Reader`
-/// and `Io` as the file itself.
+/// and `Io` as the file itself. The paths are the ones `gltf.externalPath`
+/// accepted, so it joins and reads: decoding one again would turn
+/// `%252e%252e` into a `..` the check never saw.
 const ReaderResolver = struct {
     dir: []const u8,
     source: Source,
@@ -454,11 +456,9 @@ const ReaderResolver = struct {
         return .{ .ctx = self, .loadFn = load };
     }
 
-    fn load(ctx: *anyopaque, allocator: Allocator, uri: []const u8) anyerror![]u8 {
+    fn load(ctx: *anyopaque, allocator: Allocator, relative: []const u8) anyerror![]u8 {
         const self: *ReaderResolver = @ptrCast(@alignCast(ctx));
-        const decoded = try gltf.percentDecode(allocator, uri);
-        defer allocator.free(decoded);
-        const path = try std.fs.path.join(allocator, &.{ self.dir, decoded });
+        const path = try std.fs.path.join(allocator, &.{ self.dir, relative });
         defer allocator.free(path);
         return self.source.reader.read(self.source.io, allocator, path, gltf.max_file_bytes);
     }

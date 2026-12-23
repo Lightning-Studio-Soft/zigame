@@ -147,6 +147,29 @@ test "a glTF's external buffer comes through the same reader" {
     try std.testing.expectEqual(@as(usize, 1), model.model.dependencies.len);
 }
 
+test "a model's outside file is read by the name the loader checked, and none above its folder" {
+    var disk = MemoryDisk{};
+    defer disk.deinit();
+    const positions = [_]f32{ 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+    try disk.put("/p/assets/tri.gltf",
+        \\{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        \\"buffers":[{"byteLength":36,"uri":"%252e%252e/secret.bin"}],
+        \\"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],
+        \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}
+    );
+    // `%252e` is the name `%2e`, no dot: this one is outside the model's folder.
+    const outside = try std.fs.path.join(allocator, &.{ "/p/assets", "../secret.bin" });
+    defer allocator.free(outside);
+    try disk.put(outside, std.mem.asBytes(&positions));
+    try std.testing.expect(decode.decodeModel(disk.source(), "assets/tri.gltf", "/p/assets/tri.gltf", import_settings.default) == null);
+    const inside = try std.fs.path.join(allocator, &.{ "/p/assets", "%2e%2e/secret.bin" });
+    defer allocator.free(inside);
+    try disk.put(inside, std.mem.asBytes(&positions));
+    var model = decode.decodeModel(disk.source(), "assets/tri.gltf", "/p/assets/tri.gltf", import_settings.default).?;
+    model.deinit(allocator);
+}
+
 test "a model's sidecar keys are applied and its embedded image is decoded" {
     var disk = MemoryDisk{};
     defer disk.deinit();
