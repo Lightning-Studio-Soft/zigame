@@ -183,6 +183,32 @@ test "a machine starts each of its layers in that layer's first state, playing i
     try testing.expectEqual(@as(u8, 0), stage.machine().history_count);
 }
 
+test "a time line holds a layer: the state waits under its clip and is back, faded, when it lets go" {
+    const stage = try Stage.init();
+    defer stage.deinit();
+    stage.set("speed", 1);
+    stage.ticks(30);
+    try testing.expectEqualStrings("Walk", stage.state(""));
+    const waited = stage.machine().findLayer("").?.time;
+    // Asked again every step, as `story/clip_track.zig` does, with its own clip on.
+    for (0..20) |_| {
+        stage.machine().findLayer("").?.held_steps = 2;
+        stage.animator().setClip("Bow");
+        stage.tick(step);
+    }
+    try testing.expectEqualStrings("Bow", stage.animator().getClip());
+    try testing.expectEqualStrings("Walk", stage.state(""));
+    try testing.expectEqual(waited, stage.machine().findLayer("").?.time);
+    // A layer nobody holds goes on.
+    try testing.expect(stage.machine().findLayer("Arms").?.time > waited);
+    // Let go: one step of grace, then its own clip fades in over the other.
+    stage.ticks(2);
+    try testing.expectEqualStrings("Walk", stage.animator().getClip());
+    try testing.expectEqualStrings("Bow", stage.animator().getFromClip());
+    try testing.expectApproxEqAbs(@as(f32, 0.2), stage.animator().fade, 1e-6);
+    try testing.expectEqualStrings("Walk", stage.state(""));
+}
+
 test "a parameter takes the transition whose conditions hold, and the clip cross-fades over its fade" {
     const stage = try Stage.init();
     defer stage.deinit();

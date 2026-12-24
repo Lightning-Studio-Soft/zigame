@@ -338,6 +338,15 @@ pub fn writeAction(writer: *std.Io.Writer, row: *const Row) std.Io.Writer.Error!
         .type_text => try writer.print("type \"{s}\"", .{value}),
         .type_key => try writer.print("press {s} in the field", .{value}),
         .ask => try writer.print("ask \"{s}\"", .{value}),
+        .play_timeline, .stop_timeline, .skip_timeline => {
+            const verb = @tagName(row.do)[0..4];
+            if (target.len == 0) try writer.print("{s} its time line", .{verb}) else try writer.print("{s} the time line {s}", .{ verb, target });
+        },
+        .start_talk, .stop_talk => {
+            const verb = if (row.do == .start_talk) "start" else "stop";
+            if (target.len == 0) try writer.print("{s} its conversation", .{verb}) else try writer.print("{s} the conversation {s}", .{ verb, target });
+        },
+        .start_quest => try writer.print("start the quest {s}", .{target}),
     }
 }
 

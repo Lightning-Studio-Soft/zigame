@@ -1,0 +1,4 @@
+{ "fps": 24, "length": 48,
+  "keys": [ { "at": 0, "entity": "Hero", "field": "Transform.position", "value": [0, 0, 0] }, { "at": 24, "entity": "Hero", "field": "Transform.position", "value": [4, 0, 0], "ease": "bounce" } ],
+  "events": [ { "at": 0, "event": "a" }, { "at": 0, "event": "b" }, { "at": 48, "event": "c" } ],
+  "timelines": [ { "at": 12, "timeline": "timelines/inner.timeline.json", "from": 6 } ] }

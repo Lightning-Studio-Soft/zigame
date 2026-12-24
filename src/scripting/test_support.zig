@@ -95,3 +95,36 @@ pub const Harness = struct {
         return error.ScriptFailed;
     }
 };
+
+/// The files of a game's stories, as a session has them read for its scripts: set
+/// `runtime.story_hook` to `hook()`.
+pub const StoryFiles = struct {
+    timelines: core.story.timeline_cache.Cache,
+    talks: core.story.talk_runner.Cache,
+    quests: core.story.quest_control.Cache,
+
+    pub fn init(root: []const u8) StoryFiles {
+        const allocator = std.testing.allocator;
+        return .{ .timelines = .init(allocator, root), .talks = .init(allocator, root), .quests = .init(allocator, root) };
+    }
+
+    pub fn deinit(self: *StoryFiles) void {
+        self.timelines.deinit();
+        self.talks.deinit();
+        self.quests.deinit();
+    }
+
+    pub fn hook(self: *StoryFiles) ScriptRuntime.StoryHook {
+        return .{ .ctx = self, .plan = plan, .script = script, .quests = &self.quests };
+    }
+
+    fn plan(ctx: *anyopaque, file: []const u8) ?*const core.story.timeline_plan.Plan {
+        const self: *StoryFiles = @ptrCast(@alignCast(ctx));
+        return self.timelines.get(file);
+    }
+
+    fn script(ctx: *anyopaque, file: []const u8) ?*const core.story.talk_file.Script {
+        const self: *StoryFiles = @ptrCast(@alignCast(ctx));
+        return self.talks.get(file);
+    }
+};

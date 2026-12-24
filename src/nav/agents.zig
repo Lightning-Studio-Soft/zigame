@@ -22,6 +22,7 @@ const world_mod = @import("../ecs/world.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const settings_mod = @import("settings.zig");
 const Lay = @import("lay.zig").Lay;
+const Engaged = @import("engaged.zig").Engaged;
 const avoid = @import("avoid.zig");
 const search = @import("search.zig");
 const link_mod = @import("link.zig");
@@ -39,6 +40,9 @@ const Rules = @import("rules.zig").Rules;
 const Gait = @import("gait.zig").Gait;
 const errand_mod = @import("errand.zig");
 const Errand = errand_mod.Errand;
+const told_mod = @import("told.zig");
+const Told = told_mod.Told;
+const Stood = told_mod.Stood;
 
 const Allocator = std.mem.Allocator;
 const World = world_mod.World;
@@ -51,6 +55,8 @@ const View = walker_mod.View;
 const Pair = avoid.Pair;
 const log = @import("../util/log.zig").scoped(.nav);
 
+/// Metres a film may have moved somebody who goes on over the link they were on.
+const stays_near: f32 = 1;
 /// Metres from where the level began past which a place on the ground is rounded
 /// by up to 3 cm, which is more than a body stays clear of a wall by: 500 km.
 const farthest: f32 = 1 << 19;
@@ -91,6 +97,8 @@ pub const Frame = struct {
     /// It is another one than a tick ago: everything in the world was moved.
     shifted: bool = false,
     placing: *const Placing,
+    /// Whom a film or a conversation has now.
+    engaged: Engaged = .{},
 };
 
 /// Prices and abilities agents share.
@@ -181,11 +189,18 @@ pub const Agents = struct {
     /// Where everybody is and what they are about to do, for the state digest.
     pub fn digest(self: *const Agents, hasher: *fold_mod.Hasher) void {
         for (self.order.items) |number| self.walkers.items[number].digest(hasher);
+        for (self.walkers.items) |*walker| if (walker.held) walker.digest(hasher);
         self.far.digest(hasher);
         self.doorways.digest(hasher);
     }
 
+    /// Null for one that does not go its own way, as while a film has it.
     pub fn walkerOf(self: *const Agents, entity: Entity) ?*Walker {
+        const walker = self.knownOf(entity) orelse return null;
+        return if (walker.held) null else walker;
+    }
+
+    fn knownOf(self: *const Agents, entity: Entity) ?*Walker {
         const number = self.numbers.get(entity) orelse return null;
         return &self.walkers.items[number];
     }
@@ -203,10 +218,15 @@ pub const Agents = struct {
             self.loseTarget(world, entity, looked_before);
             const agent = world.getComponent(entity, NavAgent) orelse continue;
             if (!agent.enabled) continue;
+            if (frame.engaged.moves(entity)) {
+                self.hold(frame, entity);
+                continue;
+            }
             const transform = worldTransform(world, entity) orelse continue;
             if (!isSane(.{ transform.position[0], transform.position[1], transform.position[2] })) continue;
             const number = try self.numberOf(entity);
             const walker = &self.walkers.items[number];
+            const was = walker.place;
             walker.seen = frame.now;
             try self.order.append(self.allocator, number);
             try self.measure(frame, grounds, walker, agent, &transform);
@@ -215,6 +235,8 @@ pub const Agents = struct {
                 log.warn("entity {d} is {d:.0} km from where the level began: past {d:.0} km agents get stuck at walls and steps, as places on the ground are rounded by 3 cm there", .{ entity, search.flatDistance(.{ 0, 0, 0 }, walker.place) / 1000, @floor(farthest / 1000 / 100) * 100 });
             }
             self.direct(frame, walker, agent);
+            if (walker.held) self.takeUp(frame, walker, was);
+            if (frame.engaged.halts(entity)) walker.orders.speed = 0;
             try grounds.wantRound(walker.ground, walker.place, walker.radius + 1, frame.now);
         }
         self.forgetGone(frame);
@@ -228,6 +250,65 @@ pub const Agents = struct {
         try self.walkers.append(self.allocator, .{ .entity = entity });
         found.value_ptr.* = number;
         return number;
+    }
+
+    /// A film has it: it is in nobody's way and goes nowhere. What it was about, and
+    /// what it has told, it knows for later.
+    fn hold(self: *Agents, frame: *const Frame, entity: Entity) void {
+        const walker = self.knownOf(entity) orelse return;
+        walker.seen = frame.now;
+        if (walker.held) return;
+        walker.held = true;
+        stop(frame, walker);
+        walker.commanded = false;
+        walker.velocity = .{ 0, 0 };
+        walker.asked = .{ 0, 0 };
+        walker.next = .{ 0, 0 };
+        walker.line = .{};
+        walker.over = null;
+        walker.turnstile = .{};
+        walker.exit = null;
+        walker.behind = others_mod.no_walker;
+        walker.forget();
+    }
+
+    /// It goes on with what it was about from where it stands now, and looks for the
+    /// way anew. What it has told it tells again only once it was taken away from
+    /// there, as after a push (`judge`). Who is still on a ladder goes on climbing.
+    fn takeUp(self: *Agents, frame: *const Frame, walker: *Walker, was: [3]f32) void {
+        walker.held = false;
+        const by = search.distance(was, walker.place);
+        const crossing = if (by < stays_near) walker.crossing else null;
+        self.moved(walker);
+        walker.anchor = walker.place;
+        walker.anchor_at = frame.now;
+        walker.slow = 0;
+        walker.crossing = crossing orelse return;
+        walker.state = .crossing;
+        if (by > 0.01 or walker.body == .character) walker.crossing.?.goOnFrom(walker.place, walker.orders.speed);
+    }
+
+    /// After `reset`, from a saved game: this one has told that already. One that stands
+    /// elsewhere than it says has not.
+    pub fn recall(self: *Agents, world: *const World, told: *const Told) Allocator.Error!void {
+        const agent = world.getComponent(told.entity, NavAgent) orelse return;
+        if (told.stood) |*stood| if (!stood.isStill(&(Stood.of(world, told.entity) orelse return))) return;
+        const errand: Errand = .of(world, told.entity, agent);
+        const walker = &self.walkers.items[try self.numberOf(told.entity)];
+        const key = if (errand.follows != null) keyOfTarget(agent.target) else keyOf(errand.points);
+        walker.trip = .{
+            .key = key,
+            .points = if (errand.follows != null) 0 else key,
+            .stop = .{ .index = agent.next_point, .reverse = told.reverse, .finished = told.finished },
+            .waiting = if (errand.points.len > 1) @min(told.waiting, @max(errand.wait, 0)) else 0,
+        };
+        walker.told_arrived = told.arrived;
+        walker.arrived_away = told.away;
+        walker.told_stuck = told.stuck;
+        if (told.arrived) walker.state = .arrived;
+        walker.held = true;
+        // It is no other one than the save tells of.
+        self.looked_at = world.write_revision;
     }
 
     /// Let go of everybody whose id was handed to somebody else since the last
@@ -270,7 +351,7 @@ pub const Agents = struct {
         const target = (world.getComponent(entity, NavAgent) orelse return).target;
         if (target == null_entity) return;
         if (world.isAlive(target)) {
-            const walker = self.walkerOf(entity) orelse return;
+            const walker = self.knownOf(entity) orelse return;
             if (!isAnother(world, walker, target, looked_before)) return;
         }
         world.getComponentMut(entity, NavAgent).?.target = null_entity;
@@ -279,8 +360,13 @@ pub const Agents = struct {
     /// A script sends `entity` after `target`, who may have been made in this
     /// tick and have the id of whom it followed till now.
     pub fn sendAfter(self: *Agents, world: *const World, entity: Entity, target: Entity) void {
-        const walker = self.walkerOf(entity) orelse return;
+        const walker = self.knownOf(entity) orelse return;
         if (walker.lost_target or world.bornAfter(target, self.looked_at)) walker.trip.key = 0;
+    }
+
+    fn stop(frame: *const Frame, walker: *const Walker) void {
+        if (!walker.commanded or !frame.ctx.world.hasComponent(walker.entity, components.CharacterBody)) return;
+        _ = frame.ctx.moveCharacter(walker.entity, .{ 0, 0, 0, 0 });
     }
 
     /// Let go of agents that are gone or switched off. Their bodies stand still.
@@ -293,9 +379,7 @@ pub const Agents = struct {
                 number += 1;
                 continue;
             }
-            if (walker.commanded and frame.ctx.world.hasComponent(walker.entity, components.CharacterBody)) {
-                _ = frame.ctx.moveCharacter(walker.entity, .{ 0, 0, 0, 0 });
-            }
+            stop(frame, walker);
             _ = self.numbers.swapRemove(walker.entity);
             walker.deinit(self.ways);
             _ = self.walkers.swapRemove(number);
@@ -345,8 +429,8 @@ pub const Agents = struct {
             const place = [3]f32{ position[0], position[1] - under, position[2] };
             if (walker.lift != null and walker.body == .character) {
                 walker.velocity = went / @as(Pair, @splat(frame.dt));
-                // Put somewhere else, not walked there.
-                if (avoid.lengthOf(walker.velocity) > @max(walker.orders.speed, 5) * 4) self.moved(walker);
+                // Put somewhere else, not walked there. What a film did `takeUp` sees to.
+                if (!walker.held and avoid.lengthOf(walker.velocity) > @max(walker.orders.speed, 5) * 4) self.moved(walker);
             }
             walker.lift = under;
             walker.place = place;
@@ -357,7 +441,7 @@ pub const Agents = struct {
             if (by > 0.01) {
                 // Over a link of the game's own the game takes it, bit by bit.
                 const rides = by < 1 and walker.crossing != null and walker.crossing.?.kind == .custom;
-                if (!rides) self.moved(walker);
+                if (!rides and !walker.held) self.moved(walker);
                 walker.place = place;
                 walker.rest = rest;
             }
@@ -480,10 +564,7 @@ pub const Agents = struct {
 
     /// Where somebody stands, for whoever follows them.
     fn placeOf(self: *const Agents, frame: *const Frame, entity: Entity) ?[3]f32 {
-        if (self.numbers.get(entity)) |number| {
-            const walker = &self.walkers.items[number];
-            if (walker.lift != null) return walker.place;
-        }
+        if (self.walkerOf(entity)) |walker| if (walker.lift != null) return walker.place;
         const transform = worldTransform(frame.ctx.world, entity) orelse return null;
         var place = onMesh(frame, transform.position);
         place[1] -= Gait.feetUnder(frame.ctx.world, entity);
@@ -494,7 +575,7 @@ pub const Agents = struct {
     /// goes through them.
     fn touchOf(self: *const Agents, frame: *const Frame, walker: *const Walker, other: Entity) f32 {
         const world = frame.ctx.world;
-        const agent = if (self.numbers.get(other)) |number| &self.walkers.items[number] else null;
+        const agent = self.walkerOf(other);
         // In a side view agents go through each other.
         if (agent != null and frame.lay.flat) return 0;
         const body = world.getComponent(other, components.CharacterBody);
@@ -709,7 +790,7 @@ pub const Agents = struct {
         }
         const world = frame.ctx.world;
         for (world.entitiesWith(components.CharacterBody)) |entity| {
-            if (nav_agent.isWalking(world, entity)) continue;
+            if (nav_agent.isWalking(world, entity) and !frame.engaged.moves(entity)) continue;
             const body = world.getComponent(entity, components.CharacterBody) orelse continue;
             const place = self.placeOf(frame, entity) orelse continue;
             const position = (worldTransform(world, entity) orelse continue).position;
@@ -795,7 +876,7 @@ pub const Agents = struct {
             return goOn(frame, walker);
         }
         // Back from a little way off it does not arrive a second time.
-        if (walker.told_arrived and walker.state != .arrived and walker.hasLeft(1)) walker.told_arrived = false;
+        if (walker.told_arrived and walker.state != .arrived and walker.knowsItsEnd() and walker.hasLeft(1)) walker.told_arrived = false;
         if (walker.there or (walker.crowded and !walker.fallsShort())) {
             if (walker.state == .arrived) return;
             walker.state = .arrived;

@@ -1341,13 +1341,13 @@ sidecar, **how often the project names it**, and the first place that does
 `.git` of a repository inside `assets/`). One scan (`src/assets/usage.zig`) answers for that list and its
 `/assets` → Delete unused, for `zigame asset rm`, and for the agent's `remove_file`, which takes
 files of any kind (docs/PROJECT_FORMAT.md → "Removing a file"). It is generic: it parses the
-JSON of the scenes, prefabs, screens, snapshots and packages, of the game's own
+JSON of the scenes, prefabs, screens, time lines, conversations, snapshots and packages, of the game's own
 tables in `data/`, of its lines in every language (`strings.json`, `strings.de.json`)
 and of `assets/` itself (materials, state graphs, movesets), plus
 `project.json`, and compares every string value, so it finds `MeshRenderer.mesh`,
 `MeshRenderer.material`, the four `Material` texture slots, `Sprite.texture`,
-`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font and any
-component added after it was written — with no list of field names to keep in step.
+`Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font, a time line's sounds, the
+voice of a line and any component added after it was written — with no list of field names to keep in step.
 The Lua of every folder, the native code in `src/` and the Python tools in `tools/` and `art/` are
 scanned as text: a script that mentions the path in a string counts as a user, which is what keeps
 `zigame asset rm` from deleting a sound the game plays (quotes in a comment count too, and

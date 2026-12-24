@@ -13,7 +13,7 @@ const scene = kit_mod.gameScene(
         "\"Variables\":{\"vars\":[{\"name\":\"heard\",\"kind\":\"text\",\"text\":\"\"},{\"name\":\"bought\"}]}",
 );
 /// I opens what is worn and the bag, O the shop, P the options, U the hero on a stand, M the market,
-/// N who is in the party.
+/// N who is in the party, T somebody speaks and the game has the mouse.
 const game_lua =
     \\function on_start()
     \\  local goods = {}
@@ -32,6 +32,7 @@ const game_lua =
     \\  if zigame.input.pressed("U") then zigame.ui.show("stand") end
     \\  if zigame.input.pressed("M") then zigame.ui.show("market") end
     \\  if zigame.input.pressed("N") then zigame.ui.show("party") end
+    \\  if zigame.input.pressed("T") then zigame.input.set_cursor_locked(true) zigame.talk.start("gate") end
     \\end
     \\zigame.on("ui_click", function(event)
     \\  zigame.vars.set("heard", event.widget .. (event.item and (" " .. event.item.name) or ""))
@@ -96,7 +97,13 @@ const files = [_]kit_mod.File{
     .{ .path = "ui/stand.json", .text = stand_json },
     .{ .path = "ui/market.json", .text = market_json },
     .{ .path = "ui/party.json", .text = party_json },
+    .{ .path = "talks/gate.talk.json", .text = gate_json },
 };
+const gate_json =
+    \\{ "speakers": [ { "id": "guard", "name": "Gatekeeper" } ], "lines": [
+    \\  { "who": "guard", "say": "What is it?", "choices": [
+    \\    { "say": "To see the harbour.", "go": "end" }, { "say": "To sleep.", "do": "bought = 7", "go": "end" } ] } ] }
+;
 
 /// What a test does after the game has begun, and what its failure says: "" when it passes.
 const Case = struct { does: []const u8, says: []const u8 = "" };
@@ -122,6 +129,19 @@ fn expectPlayed(cases: []const Case) !void {
         std.debug.print("{s}\n  wanted: {s}\n  got: {s}\n", .{ case.does, if (case.says.len == 0) "it passes" else case.says, played.message });
     }
     try expectEqual(@as(usize, 0), wrong);
+}
+
+test "ops.named_hands: a test picks an answer by what it says, in a game that has the mouse for itself" {
+    try expectPlayed(&.{
+        .{ .does =
+        \\t.key("T")
+        \\t.step(60)
+        \\t.click("To sleep.")
+        \\t.step(10)
+        \\t.expect(t.var("bought") == 7, "the second answer is taken")
+        \\t.expect(t.widget("To sleep.") == nil, "and the conversation is over")
+        },
+    });
 }
 
 test "ops.named_hands: a test opens the bag, drags the sword to the main hand and reads that it is equipped" {

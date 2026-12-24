@@ -128,6 +128,34 @@ test "world-space particles move with the world; local-space ones ride their emi
     try expectEqual(@as(f32, 0.5), world.getComponent(halo, particle_pool.Pool).?.slots[0].position[0]);
 }
 
+test "a place somebody wrote down is found again after the world has moved, and written down again as it was" {
+    var plain = World.init(allocator);
+    defer plain.deinit();
+    try expectEqual([3]f32{ 1, 2, 3 }, floating_origin.driftOf(&plain).now(.{ 1, 2, 3 }));
+
+    // The author began at cell 100; the numbers in the file are from there.
+    var scene = try cameraWorld(.{ 1500, 10, -20 });
+    defer scene.world.deinit();
+    const world = &scene.world;
+    world.getComponentMut(scene.holder, FloatingOrigin).?.origin_x = 100;
+    const rock = try world.createEntity();
+    try world.setComponent(rock, Transform, .{ .position = math.vec3(2000, 5, 0) });
+    for ([_]f32{ 0, 0, 4000, -5500, 0 }, [_]i32{ 3, 3, 11, 0, 0 }) |step, cells| {
+        world.getComponentMut(scene.camera, Transform).?.position[0] += step;
+        _ = floating_origin.recentre(world);
+        const drift = floating_origin.driftOf(world);
+        try expectEqual(floating_origin.Cells{ cells, 0, 0 }, drift.cells);
+        const now = drift.now(.{ 2000, 5, 0 });
+        const there: [4]f32 = world.getComponent(rock, Transform).?.position;
+        try expectEqual(there[0..3].*, now);
+        try expectEqual([3]f32{ 2000, 5, 0 }, drift.written(now));
+    }
+
+    // Read back from a file, it says that it has moved and not from where: from zero.
+    world.setComponent(scene.holder, FloatingOrigin, .{ .origin_x = 6, .shifts = 2 }) catch unreachable;
+    try expectEqual([3]f32{ 2000 - 3072, 5, 0 }, floating_origin.driftOf(world).now(.{ 2000, 5, 0 }));
+}
+
 test "two worlds walked the same way re-centre on the same step by the same cells" {
     var first = try cameraWorld(.{ 0, 0, 0 });
     defer first.world.deinit();

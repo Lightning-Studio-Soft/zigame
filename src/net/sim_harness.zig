@@ -734,6 +734,7 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
             const replayed = try replay(allocator, io, dir, options.scene, options.session_options, .{
                 .players = players,
                 .peers = options.peers,
+                .present = peers[0].session.net_present,
                 .pages = recorded_pages,
                 .frames = recorded.items,
                 .lags = recorded_lags.items,
@@ -825,6 +826,8 @@ const Recorded = struct { at: usize, offered: host_actions.Offered };
 const Match = struct {
     players: u8,
     peers: u8,
+    /// The slots with a peer on them, the same all through a run.
+    present: u32,
     pages: usize,
     frames: []const InputFrame,
     lags: []const u8,
@@ -872,6 +875,7 @@ fn replay(allocator: Allocator, io: std.Io, dir: []const u8, scene: []const u8, 
             try players_actions.offerAgain(&session.world, &match.actions[next_action].offered);
         }
         session.setNetworkFrames(match.frames[start * pages .. (start + players) * pages], pages);
+        session.net_present = match.present;
         try state_sync_host.stepWithHistory(&history, &players_actions, null, session, match.lags[start .. start + players], tick);
         out.compared += 1;
         if (session.stateDigest() != expected and out.first_mismatch == null) out.first_mismatch = tick;

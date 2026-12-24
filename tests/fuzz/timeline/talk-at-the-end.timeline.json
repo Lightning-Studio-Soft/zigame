@@ -1,0 +1,2 @@
+{ "timelines": [ { "at": 1, "timeline":  "timelines/inner.timeline.json", "speed": 0.5, "loop": true, "for": 2 } ],
+  "talks": [ { "at": 4, "talk": "guard", "wait": false } ] }

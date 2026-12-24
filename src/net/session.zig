@@ -464,6 +464,7 @@ pub const NetSession = struct {
     last_edit: ?[]u8 = null,
     /// What each peer (by id) has waiting in each inbox, against `InboxLimit`.
     pending: [3][256]Pending = @splat(@splat(.{})),
+    /// By slot, 0 unused (`seated`).
     slots_taken: [max_peers + 1]bool = @splat(false),
     next_peer_id: u8 = 2,
     /// Bytes sent on links to peers that have since been dropped, so the
@@ -568,6 +569,17 @@ pub const NetSession = struct {
             if (peer.joined) count += 1;
         }
         return count;
+    }
+
+    /// The slots with a player on them, a bit each from slot 1. The host gives them out;
+    /// a client is told who was there before it (`welcome`, `peer_joined`), who comes and
+    /// who goes.
+    pub fn seated(self: *const NetSession) u32 {
+        var bits: u32 = 0;
+        for (self.slots_taken[1..], 0..) |taken, index| {
+            if (taken) bits |= @as(u32, 1) << @intCast(index);
+        }
+        return bits;
     }
 
     pub fn peerById(self: *NetSession, id: u8) ?*Peer {
@@ -867,6 +879,8 @@ pub const NetSession = struct {
                 peer.remote_tick = std.mem.readInt(u64, bytes[3..11], .little);
                 peer.remote_tick_at_ms = now_ms;
                 if (bytes.len >= 12 and bytes[11] <= max_peers) peer.slot = bytes[11];
+                self.slots_taken[given_slot] = true;
+                if (peer.slot != 0) self.slots_taken[peer.slot] = true;
                 if (bytes.len >= 13) self.host_model = bytes[12];
                 peer.about = saidIn(bytes, about_in_welcome);
                 try self.events.append(self.allocator, .{ .joined = .{ .peer = self.local_id, .slot = self.local_slot, .players = given_players } });
@@ -915,11 +929,13 @@ pub const NetSession = struct {
             .peer_joined => {
                 if (self.role != .client or bytes.len < 2) return;
                 if (bytes[1] < 1 or bytes[1] > max_peers) return;
+                self.slots_taken[bytes[1]] = true;
                 try self.events.append(self.allocator, .{ .peer_joined = .{ .peer = bytes[0], .slot = bytes[1] } });
             },
             .peer_left => {
                 if (self.role != .client or bytes.len < 3) return;
                 const reason = std.enums.fromInt(LeaveReason, bytes[2]) orelse return;
+                if (bytes[1] <= max_peers) self.slots_taken[bytes[1]] = false;
                 try self.events.append(self.allocator, .{ .peer_left = .{ .peer = bytes[0], .slot = bytes[1], .reason = reason } });
             },
             .start => {

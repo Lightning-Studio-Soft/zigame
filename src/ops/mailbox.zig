@@ -160,6 +160,10 @@ pub const Mailbox = struct {
         get_entities: struct { allocator: Allocator, request: api.GetEntitiesRequest, result: api.Error!api.EntitiesRead = undefined },
         edit_entities: struct { allocator: Allocator, request: api.EditEntitiesRequest, result: api.Error!api.EditedEntities = undefined },
         make_texture: struct { allocator: Allocator, request: api.MakeTextureRequest, result: api.Error!api.MadeTexture = undefined },
+        get_timeline: struct { allocator: Allocator, request: api.GetTimelineRequest, result: api.Error!api.TimelineAnswer = undefined },
+        set_timeline: struct { allocator: Allocator, request: api.SetTimelineRequest, result: api.Error!api.TimelineAnswer = undefined },
+        timeline_strip: struct { allocator: Allocator, request: api.TimelineStripRequest, result: api.Error!api.TimelineAnswer = undefined },
+        play_timeline: struct { allocator: Allocator, request: api.PlayTimelineRequest, result: api.Error!api.TimelineAnswer = undefined },
         lane_new: struct { allocator: Allocator, request: api.LaneNewRequest, result: api.Error!api.LaneAnswer = undefined },
         lane_ls: struct { allocator: Allocator, result: api.Error!api.LaneList = undefined },
         lane_stop: struct { allocator: Allocator, name: []const u8, result: api.Error!api.LaneAnswer = undefined },
@@ -578,6 +582,10 @@ pub const Mailbox = struct {
             .get_entities => |*call| call.result = self.direct.getEntities(call.allocator, call.request),
             .edit_entities => |*call| call.result = self.direct.editEntities(call.allocator, call.request),
             .make_texture => |*call| call.result = self.direct.makeTexture(call.allocator, call.request),
+            .get_timeline => |*call| call.result = self.direct.getTimeline(call.allocator, call.request),
+            .set_timeline => |*call| call.result = self.direct.setTimeline(call.allocator, call.request),
+            .timeline_strip => |*call| call.result = self.direct.timelineStrip(call.allocator, call.request),
+            .play_timeline => |*call| call.result = self.direct.playTimeline(call.allocator, call.request),
             .lane_new => |*call| call.result = self.direct.laneNew(call.allocator, call.request),
             .lane_ls => |*call| call.result = self.direct.laneLs(call.allocator),
             .lane_stop => |*call| call.result = self.direct.laneStop(call.allocator, call.name),
@@ -807,6 +815,10 @@ pub const Mailbox = struct {
         .getEntities = proxyGetEntities,
         .editEntities = proxyEditEntities,
         .makeTexture = proxyMakeTexture,
+        .getTimeline = proxyGetTimeline,
+        .setTimeline = proxySetTimeline,
+        .timelineStrip = proxyTimelineStrip,
+        .playTimeline = proxyPlayTimeline,
         .laneNew = proxyLaneNew,
         .laneLs = proxyLaneLs,
         .laneStop = proxyLaneStop,
@@ -1449,6 +1461,30 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .make_texture = .{ .allocator = allocator, .request = make } } };
         from(ctx).submit(&request);
         return request.call.make_texture.result;
+    }
+
+    fn proxyGetTimeline(ctx: *anyopaque, allocator: Allocator, get: api.GetTimelineRequest) api.Error!api.TimelineAnswer {
+        var request = Request{ .call = .{ .get_timeline = .{ .allocator = allocator, .request = get } } };
+        from(ctx).submit(&request);
+        return request.call.get_timeline.result;
+    }
+
+    fn proxySetTimeline(ctx: *anyopaque, allocator: Allocator, set: api.SetTimelineRequest) api.Error!api.TimelineAnswer {
+        var request = Request{ .call = .{ .set_timeline = .{ .allocator = allocator, .request = set } } };
+        from(ctx).submit(&request);
+        return request.call.set_timeline.result;
+    }
+
+    fn proxyTimelineStrip(ctx: *anyopaque, allocator: Allocator, strip: api.TimelineStripRequest) api.Error!api.TimelineAnswer {
+        var request = Request{ .call = .{ .timeline_strip = .{ .allocator = allocator, .request = strip } } };
+        from(ctx).submit(&request);
+        return request.call.timeline_strip.result;
+    }
+
+    fn proxyPlayTimeline(ctx: *anyopaque, allocator: Allocator, play: api.PlayTimelineRequest) api.Error!api.TimelineAnswer {
+        var request = Request{ .call = .{ .play_timeline = .{ .allocator = allocator, .request = play } } };
+        from(ctx).submit(&request);
+        return request.call.play_timeline.result;
     }
 
     fn proxyLaneNew(ctx: *anyopaque, allocator: Allocator, lane: api.LaneNewRequest) api.Error!api.LaneAnswer {

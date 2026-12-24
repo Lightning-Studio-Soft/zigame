@@ -146,7 +146,15 @@ pub const plain = [_]Mined{
     .{ .ask = "different buttons while driving a car", .hits = &.{ "Input map", "zigame.input.enter_context" } },
     .{ .ask = "pause when the controller loses its battery", .hits = &.{ "Input map", "The screen of a lost controller" } },
     .{ .ask = "aim by tilting the controller", .hits = &.{"Input map"} },
+    .{ .ask = "make a cutscene", .hits = &.{ "Timeline", "set_timeline", story_recipe } },
+    .{ .ask = "skip the cutscene", .hits = &.{ "Timeline", "Skipping", "zigame.timeline.skip", "play_timeline" } },
+    .{ .ask = "dialogue tree with choices", .hits = &.{ "Talk", story_recipe } },
+    .{ .ask = "talk to a character", .hits = &.{ "Talk", "zigame.talk.start", story_recipe } },
+    .{ .ask = "a quest with steps", .hits = &.{ "Quests", story_recipe } },
+    .{ .ask = "give the player a mission", .hits = &.{ "Quests", "zigame.quest.start", story_recipe } },
+    .{ .ask = "subtitles under the picture", .hits = &.{ "subtitles", "Subtitles", "The picture" } },
 };
+const story_recipe = "A story: a conversation, a quest and a film";
 
 /// What a game with more than a menu asks of its screens (docs/UI.md), in the words of
 /// somebody who does not know what the parts are called.
@@ -156,7 +164,8 @@ const on_screens = [_]Mined{
     .{ .ask = "a turning preview of the item in a shop", .hits = &.{"ModelView"} },
     .{ .ask = "a list with thousands of rows", .hits = &.{ "List", "zigame.ui.set_items", "Lists" } },
     .{ .ask = "show the buffs under each party member", .hits = &.{"A list in a row"} },
-    .{ .ask = "a quest with its goals under it", .hits = &.{"A list in a row"} },
+    .{ .ask = "a quest with its goals under it", .hits = &.{"Quests"} },
+    .{ .ask = "a list of quests with the goals of each in its row", .hits = &.{ "Quests", "zigame.quest.list" } },
     .{ .ask = "a list inside a list", .hits = &.{ "A list in a row", "List" } },
     .{ .ask = "scroll a panel that is too long", .hits = &.{ "Panel", "Scrolling", "zigame.ui.scroll_to" } },
     .{ .ask = "let the player type a name", .hits = &.{ "TextField", "Typing" } },
@@ -333,7 +342,6 @@ const denied = [_]struct { ask: []const u8, says: []const u8 }{
     .{ .ask = "unlock a steam achievement", .says = "achievements, friends, cloud saves, ads and purchases inside a game are not in zigame" },
     .{ .ask = "in app purchases", .says = "purchases inside a game are not in zigame" },
     .{ .ask = "voice chat between players", .says = "No accounts, lobbies, matchmaking, leaderboards or chat" },
-    .{ .ask = "dialogue tree with choices", .says = "A conversation with choices has no tool of its own" },
     .{ .ask = "ray traced global illumination", .says = "There is no ray tracing" },
     .{ .ask = "export to ios", .says = "No app for iPhone or Android" },
     .{ .ask = "nintendo switch build", .says = "No: a game made with zigame runs on" },

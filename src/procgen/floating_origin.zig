@@ -123,6 +123,52 @@ pub fn worldOf(origin: Cells, cell: f32, relative: [3]f32) [3]f64 {
     return out;
 }
 
+/// How far the world has gone from the numbers its scene was written in.
+pub const Drift = struct {
+    cells: Cells = .{ 0, 0, 0 },
+    cell: f32 = 1,
+
+    /// Where a place somebody wrote down is now.
+    pub fn now(self: Drift, written_down: [3]f32) [3]f32 {
+        var place = written_down;
+        for (&place, self.cells) |*value, cells| value.* = shifted(value.*, cells, self.cell);
+        return place;
+    }
+
+    /// What somebody would write down for a place of the world as it is now.
+    pub fn written(self: Drift, place: [3]f32) [3]f32 {
+        var numbers = place;
+        for (&numbers, self.cells) |*value, cells| value.* = shifted(value.*, -%cells, self.cell);
+        return numbers;
+    }
+};
+
+/// **What a place in a file is off by**: a film's camera, its keys and its actors
+/// are written in the scene's own numbers, and the origin may have moved since the
+/// scene was read. Nothing in a scene without a floating origin. A world that was
+/// read back after it had moved (a snapshot's) does not say where it began: it is
+/// taken for one that began at zero, as a scene does unless its author moved the
+/// origin by hand.
+pub fn driftOf(world: *const World) Drift {
+    const entity = owner(world) orelse return .{};
+    const component = world.getComponent(entity, FloatingOrigin) orelse return .{};
+    const origin = originOf(component);
+    const home = component.home orelse homeOf(component);
+    return .{
+        .cells = .{ origin[0] -% home[0], origin[1] -% home[1], origin[2] -% home[2] },
+        .cell = sanitisedCell(component.cell),
+    };
+}
+
+fn originOf(component: *const FloatingOrigin) Cells {
+    return .{ component.origin_x, component.origin_y, component.origin_z };
+}
+
+/// Where the origin was before it ever moved, as far as the component tells.
+fn homeOf(component: *const FloatingOrigin) Cells {
+    return if (component.shifts == 0) originOf(component) else .{ 0, 0, 0 };
+}
+
 /// The world point the scene keeps centred on: the component's `focus`
 /// entity, or the active camera; null when there is neither.
 pub fn focusOf(world: *const World, component: *const FloatingOrigin) ?[3]f32 {
@@ -149,6 +195,7 @@ pub fn recentre(world: *World) ?Cells {
     const cells = shiftFor(focus, cell, threshold) orelse return null;
     applyShift(world, cells, cell);
     const live = world.getComponentMut(entity, FloatingOrigin) orelse return cells;
+    if (live.home == null) live.home = homeOf(live);
     live.origin_x +%= cells[0];
     live.origin_y +%= cells[1];
     live.origin_z +%= cells[2];
@@ -193,9 +240,9 @@ pub fn between(start: Place, end: Place) ?Cells {
     return cells;
 }
 
-/// Move every root `Transform`, every place an agent was sent to and every
-/// world-space particle back by `cells`. Children follow their parents, so
-/// only roots move.
+/// Move every root `Transform`, every place an agent was sent to, every
+/// world-space particle and the pictures a conversation's camera glides on from
+/// back by `cells`. Children follow their parents, so only roots move.
 pub fn applyShift(world: *World, cells: Cells, cell: f32) void {
     for (world.entitiesWith(Transform)) |entity| {
         if (world.getParent(entity) != null) continue;
@@ -224,6 +271,14 @@ pub fn applyShift(world: *World, cells: Cells, cell: f32) void {
             var position: [4]f32 = particle.position;
             for (0..3) |axis| position[axis] = shifted(position[axis], cells[axis], cell);
             particle.position = position;
+        }
+    }
+    for (world.entitiesWith(components.Talk)) |entity| {
+        const spoken = world.getComponent(entity, components.Talk) orelse continue;
+        if (spoken.filmed < 0) continue;
+        const talk = world.getComponentMut(entity, components.Talk) orelse continue;
+        for ([_]*[3]f32{ &talk.picture.position, &talk.own.position, &talk.from.position }) |place| {
+            for (place, cells) |*value, count| value.* = shifted(value.*, count, cell);
         }
     }
 }

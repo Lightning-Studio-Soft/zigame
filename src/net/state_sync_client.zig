@@ -46,6 +46,7 @@ const channel_mod = @import("channel.zig");
 const input_frame_mod = @import("input_frame.zig");
 const relevance = @import("relevance.zig");
 const replication = @import("replication.zig");
+const state_sync_part = @import("state_sync_part.zig");
 const quantize = @import("quantize.zig");
 const sync = @import("state_sync.zig");
 const actions = @import("actions.zig");
@@ -56,6 +57,7 @@ const roster = @import("roster.zig");
 const scene_record = @import("scene_record.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const behaviour = @import("../project/behaviour.zig");
+const story_share = @import("story_share.zig");
 const lag_comp = sync.lag_comp;
 
 const log = @import("../util/log.zig").scoped(.net);
@@ -93,6 +95,20 @@ const Received = struct {
     seq: ?u32,
     tick: u64,
     record: Record,
+    /// What the host sent, where that was a part of a state (`state_sync_part.zig`): `record`
+    /// is that part over what was here.
+    part: ?Record = null,
+
+    fn deinit(self: *Received, allocator: Allocator) void {
+        self.record.deinit(allocator);
+        if (self.part) |*part| part.deinit(allocator);
+        self.* = undefined;
+    }
+
+    /// The state as the host has it down: what its next one may be the difference from.
+    fn asSent(self: *const Received) *const Record {
+        return if (self.part) |*part| part else &self.record;
+    }
 };
 
 /// How a client treats a replicated entity.
@@ -208,7 +224,7 @@ pub const Remote = struct {
     const Seen = struct { at: [3]f32, velocity: [3]f32, render: f64, carried: bool };
 
     pub fn deinit(self: *Remote, allocator: Allocator) void {
-        for (self.history[0..self.count]) |*received| received.record.deinit(allocator);
+        for (self.history[0..self.count]) |*received| received.deinit(allocator);
         self.count = 0;
         if (self.past) |ring| allocator.destroy(ring);
         self.past = null;
@@ -286,35 +302,52 @@ pub const Remote = struct {
         return &self.history[self.count - 1];
     }
 
-    /// Keep `record` in the order of the ticks (the oldest goes when full).
+    /// Keep `new` in the order of the ticks (the oldest goes when full).
     /// There is one a tick: of two the one told later counts, so nothing is
-    /// ever divided by the time between them. False when it was already there
+    /// ever divided by the time between them, but a snapshot's always does, for
+    /// a later one may be the difference from it. False when it was already there
     /// or is older than everything kept; the caller then still owns it.
-    pub fn insert(self: *Remote, allocator: Allocator, seq: ?u32, tick: u64, record: Record) bool {
+    pub fn insert(self: *Remote, allocator: Allocator, new: Received) bool {
         var at: usize = self.count;
         for (self.history[0..self.count], 0..) |*received, index| {
-            if (seq != null and received.seq == seq) return false;
-            if (tick == received.tick) {
-                received.record.deinit(allocator);
-                received.* = .{ .seq = seq, .tick = tick, .record = record };
+            if (new.seq != null and received.seq == new.seq) return false;
+            if (new.tick == received.tick) {
+                if (new.seq == null) return false;
+                received.deinit(allocator);
+                received.* = new;
                 return true;
             }
-            if (tick < received.tick) {
+            if (new.tick < received.tick) {
                 at = index;
                 break;
             }
         }
         if (self.count == remote_history) {
             if (at == 0) return false;
-            self.history[0].record.deinit(allocator);
+            self.history[0].deinit(allocator);
             std.mem.copyForwards(Received, self.history[0 .. remote_history - 1], self.history[1..remote_history]);
             self.count -= 1;
             at -= 1;
         }
         std.mem.copyBackwards(Received, self.history[at + 1 .. self.count + 1], self.history[at..self.count]);
-        self.history[at] = .{ .seq = seq, .tick = tick, .record = record };
+        self.history[at] = new;
         self.count += 1;
         return true;
+    }
+
+    /// **How it was when it was told of**, `told`, which this keeps: what the
+    /// first snapshot with news of it is drawn from. What came of it in parts
+    /// before it was here goes over that; `plain` is what those began with.
+    pub fn begin(self: *Remote, allocator: Allocator, told: Record, plain: *const Record) error{OutOfMemory}!void {
+        var new = Received{ .seq = null, .tick = self.from, .record = told };
+        errdefer new.deinit(allocator);
+        for (self.history[0..self.count]) |*received| {
+            const part = if (received.part) |*part| part else continue;
+            const over = try state_sync_part.lay(allocator, self.layout, part, plain, &new.record);
+            received.record.deinit(allocator);
+            received.record = over;
+        }
+        if (!self.insert(allocator, new)) new.deinit(allocator);
     }
 };
 
@@ -517,6 +550,9 @@ pub const Client = struct {
 
     /// **One frame**: read what arrived; with `run_tick`, send the frame,
     /// draw the others, run one tick of the own player.
+    ///
+    /// What the own player's scripts start by its name is swept away after the
+    /// tick: the host starts it (`story_share.sweep`).
     pub fn frame(self: *Client, session: *Session, local: []const InputFrame, run_tick: bool) error{OutOfMemory}!bool {
         if (!self.started) try self.begin(session) else if (scene_record.epochOf(&session.world) != self.epoch) try self.turn(session);
         if (session.scene_set.count != self.scenes.count or session.scene_set.next_serial != self.scenes.next) self.takeScenes(session);
@@ -544,6 +580,7 @@ pub const Client = struct {
         self.correct(session);
         self.cues.playDue(self, session);
         session.setNetworkFrames(inputs[0 .. @as(usize, @min(self.players, max_players)) * pages], pages);
+        session.net_present = self.net.seated();
         // A prop brought to the present gets its velocity once its body exists.
         session.after_physics = .{ .ctx = self, .call = afterPhysicsHook };
         const scripts = session.scripts;
@@ -553,7 +590,11 @@ pub const Client = struct {
         self.cues.client = self;
         session.cues.sink = self.cues.sink();
         session.cues.local = self.local_slot;
+        const revision = session.world.write_revision;
+        session.net_guest = true;
         session.ops().step(1) catch {};
+        session.net_guest = false;
+        story_share.sweep(&session.world, revision);
         session.cues.sink = null;
         session.cues.local = null;
         self.cues.client = null;
@@ -607,20 +648,24 @@ pub const Client = struct {
     }
 
     /// **Scenes were added on top or taken away** (`additive`, `swap`,
-    /// `unload`). In a game whose host runs every scene, what is not the own
-    /// player's in the new ones is only shown here.
+    /// `unload`). The stories in the new ones are the host's, and in a game whose
+    /// host runs every scene, what is not the own player's there is only shown here.
     fn takeScenes(self: *Client, session: *Session) void {
         const world = &session.world;
         const from = self.scenes.next;
         self.noteScenes(session);
         // What went with a scene, before somebody else has its id for long.
         self.actions.shelf.forgetDead(world);
-        if (!hostRunsAll(session)) return;
-        for (world.entitiesWith(scene_set.SceneMember)) |entity| {
+        var index = world.entitiesWith(scene_set.SceneMember).len;
+        // From the last one on: who goes has its place taken by the last.
+        while (index > 0) {
+            index -= 1;
+            const entity = world.entitiesWith(scene_set.SceneMember)[index];
             const scene = world.getComponent(entity, scene_set.SceneMember).?.scene;
             if (scene -% from >= self.scenes.next -% from) continue;
             if (sync.ownerSlot(world, entity) == self.local_slot) continue;
-            self.actions.strip(session, entity, world.hasComponent(entity, components.Replicated));
+            if (hostRunsAll(session)) self.actions.strip(session, entity, world.hasComponent(entity, components.Replicated));
+            story_share.giveUp(world, entity);
         }
     }
 
@@ -654,6 +699,7 @@ pub const Client = struct {
         self.noteScenes(session);
         self.cues.began = world.write_revision;
         try self.actions.begin(session);
+        try story_share.markScene(world);
         var all: std.ArrayList(Entity) = .empty;
         defer all.deinit(self.allocator);
         var entities = world.entityIterator();
@@ -762,7 +808,7 @@ pub const Client = struct {
         }
     }
 
-    fn defaultFor(self: *Client, layout: *const Layout) error{OutOfMemory}!*const Record {
+    pub fn defaultFor(self: *Client, layout: *const Layout) error{OutOfMemory}!*const Record {
         const found = try self.defaults.getOrPut(self.allocator, layout.key);
         if (!found.found_existing) {
             found.value_ptr.* = replication.defaultRecord(self.allocator, layout) catch |err| {
@@ -800,16 +846,17 @@ pub const Client = struct {
                 self.stats.entries_skipped += 1;
                 continue;
             };
-            const full = reference == 0 or reference > sync.host.max_baseline_age;
-            const baseline: *const Record = if (full) try self.defaultFor(remote.layout) else blk: {
-                const found = remote.find(header.seq -% @as(u32, @intCast(reference))) orelse {
+            // 0, or which thing it is about: a state with nothing before it.
+            const age = sync.host.ageOf(reference) orelse 0;
+            const baseline: *const Record = if (age == 0) try self.defaultFor(remote.layout) else blk: {
+                const found = remote.find(header.seq -% age) orelse {
                     whole = false;
                     self.stats.entries_skipped += 1;
                     continue;
                 };
-                break :blk &found.record;
+                break :blk found.asSent();
             };
-            var record = replication.decode(self.allocator, &payload, remote.layout, baseline) catch |err| switch (err) {
+            var received = self.readEntry(session, remote, &header, &payload, baseline) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => {
                     whole = false;
@@ -818,9 +865,9 @@ pub const Client = struct {
                 },
             };
             digest.update(std.mem.asBytes(&host_id));
-            const record_digest = record.digest();
+            const record_digest = received.asSent().digest();
             digest.update(std.mem.asBytes(&record_digest));
-            if (!remote.insert(self.allocator, header.seq, header.tick, record)) record.deinit(self.allocator);
+            if (!remote.insert(self.allocator, received)) received.deinit(self.allocator);
             entries += 1;
             self.stats.entries_decoded += 1;
         }
@@ -842,6 +889,22 @@ pub const Client = struct {
         if (self.clock_set) return;
         self.clock_set = true;
         self.render_tick = @as(f64, @floatFromInt(tick)) - self.delayTicks();
+    }
+
+    /// One entity's state: whole, or a part of one that goes over what is here of it.
+    fn readEntry(self: *Client, session: *Session, remote: *const Remote, header: *const Header, payload: *quantize.BitReader, baseline: *const Record) replication.DecodeError!Received {
+        const is_part = payload.flag() catch return error.Truncated;
+        var record = try replication.decode(self.allocator, payload, remote.layout, baseline);
+        if (!is_part) return .{ .seq = header.seq, .tick = header.tick, .record = record };
+        errdefer record.deinit(self.allocator);
+        var here: ?Record = null;
+        defer if (here) |*found| found.deinit(self.allocator);
+        const had: *const Record = if (remote.newest()) |newest| &newest.record else if (remote.mode == .waiting) baseline else blk: {
+            here = try replication.capture(self.allocator, remote.layout, &session.world, remote.local, null, self.entityMap());
+            break :blk &here.?;
+        };
+        const over = try state_sync_part.lay(self.allocator, remote.layout, &record, baseline, had);
+        return .{ .seq = header.seq, .tick = header.tick, .record = over, .part = record };
     }
 
     const Header = struct { seq: u32, tick: u64, applied: ?u64, answers: ?actions.Answers, count: u64 };
@@ -886,7 +949,7 @@ pub const Client = struct {
     };
 
     fn viewOf(self: *Client, session: *const Session, remote: *const Remote) View {
-        const cap_ticks = @as(f64, self.options.extrapolation_ms) / (@as(f64, sync.tick_seconds) * 1000);
+        const cap_ticks = self.capTicks();
         const late: f64 = @floatFromInt(remote.late);
         const interval = @as(f64, @floatFromInt(@max(self.options.snapshot_interval, 1))) + late;
         const clock = self.render_tick - late;
@@ -1007,6 +1070,7 @@ pub const Client = struct {
         const carried_ticks = view.carried_ticks;
         self.breakIfBroken(session, remote, record);
         try replication.apply(world, remote.layout, remote.local, record, view.options);
+        self.runStories(world, remote, &view);
         // Proxy transforms are already driven by snapshots; disable root_motion
         // so the animation pass does not double-move the proxy.
         if (world.getComponentMut(remote.local, components.Animator)) |animator| {
@@ -1042,7 +1106,24 @@ pub const Client = struct {
         options.skip_transform = true;
         options.skip = client_actions.ClientActions.movesItself;
         try replication.apply(&session.world, remote.layout, remote.local, record, options);
+        self.runStories(&session.world, remote, &view);
         self.actions.handBack(session, remote, replication.placeOf(remote.layout, record, view.options));
+    }
+
+    /// The clocks of the stories on it run on from the record it is drawn from.
+    fn runStories(self: *const Client, world: *World, remote: *const Remote, view: *const View) void {
+        const older = &remote.history[view.index];
+        const since = self.render_tick - @as(f64, @floatFromInt(remote.late)) - @as(f64, @floatFromInt(older.tick));
+        if (!(since > 0)) return;
+        // Of one it was only told of, the first snapshot is a round trip away.
+        const alone = if (older.seq == null) story_share.alone_ticks else self.capTicks();
+        const most = if (view.index + 1 < remote.count) @as(f64, @floatFromInt(remote.history[view.index + 1].tick - older.tick)) else alone;
+        story_share.runClocks(world, remote.layout, remote.local, &older.record, view.options.toward, @min(since, most));
+    }
+
+    /// The most ticks a thing is carried past its newest record.
+    fn capTicks(self: *const Client) f64 {
+        return @as(f64, self.options.extrapolation_ms) / (@as(f64, sync.tick_seconds) * 1000);
     }
 
     /// What an action made here and the host's are one from now on.

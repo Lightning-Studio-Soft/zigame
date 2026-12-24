@@ -10,6 +10,9 @@
 //!   here nothing runs that was not asked for.
 //! - **`until`**: a moment ends on the frame something happens, so nobody has to guess the
 //!   number of the frame a jump lands on.
+//! - **A film that is skipped is over**: what is left of it is played between two of the
+//!   frames, as between two of a host's own (docs/STORY.md → "Skipping"), and no picture is of
+//!   the dark meanwhile. `step` counts every step of it.
 //! - **What happened, folded**: each different event once with its count, warnings and errors
 //!   once with theirs. The log (`logs`) still holds every line, and so does the trace (`events`)
 //!   when the game is left paused or playing: Stop empties it.
@@ -33,6 +36,7 @@ const entity_batch_ops = @import("entity_batch_ops.zig");
 const harness_ops = @import("harness_ops.zig");
 const log_buffer = @import("log_buffer.zig");
 const play_ops = @import("play_ops.zig");
+const story_ops = @import("story_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
 
 const Allocator = std.mem.Allocator;
@@ -187,6 +191,7 @@ const Drive = struct {
             };
             row.stepped += 1;
             worst_ms = @max(worst_ms, step_began.meanMs(self));
+            if (self.error_trips == trips) story_ops.hurryToEnd(self);
             while (seen < self.event_log.total) : (seen += 1) {
                 const record = self.event_log.bySeq(seen) orelse continue;
                 if (try happened.note(record, moment.until)) row.until_met = true;

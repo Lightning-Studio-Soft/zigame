@@ -1,0 +1,37 @@
+{
+  "generator": "sound",
+  "version": 1,
+  "preset": "step",
+  "seed": 0,
+  "params": {
+    "wave": "saw",
+    "frequency": 74,
+    "slide": 0.3499999940395355,
+    "slide_change": 0,
+    "min_frequency": 0,
+    "vibrato_depth": 0.3199999928474426,
+    "vibrato_rate": 11,
+    "arpeggio": [],
+    "arpeggio_step": 0.10000000149011612,
+    "duty": 0.5,
+    "duty_sweep": 0,
+    "repeat": 0,
+    "attack": 0.11999999731779099,
+    "sustain": 0.44999998807907104,
+    "punch": 0.20000000298023224,
+    "decay": 0.3799999952316284,
+    "phaser_offset": 0,
+    "phaser_sweep": 0,
+    "lowpass": 760,
+    "lowpass_sweep": 0,
+    "resonance": 0.44999998807907104,
+    "highpass": 60,
+    "highpass_sweep": 0,
+    "volume": 0.41999998688697815,
+    "seed": 0
+  },
+  "made": {
+    "bytes": 83834,
+    "sha256": "24e6dc4cde114af17837d32308fe1d001b7002d2d1c8bce48bf0578eb26a3e50"
+  }
+}

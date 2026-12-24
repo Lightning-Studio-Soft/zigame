@@ -92,6 +92,7 @@ const model_bounds = @import("../assets/model_bounds.zig");
 const tilemap_chunks = @import("../assets/tilemap_chunks.zig");
 const procgen_terrain = @import("../procgen/terrain.zig");
 const planet = @import("../procgen/planet.zig");
+const film_lens = @import("../story/film_lens.zig");
 const animation = @import("../animation/animation.zig");
 const particles = @import("../particles/particles.zig");
 const crowd_mod = @import("../crowd/crowd.zig");
@@ -677,6 +678,8 @@ pub const WorldRenderer = struct {
     /// The camera the last velocity frame was seen through (unjittered), and
     /// the same standing at the origin, for the sky.
     previous_view_proj: Mat = math.identity(),
+    /// …in which shot of its films (`shotOf`).
+    previous_shot: u64 = 0,
     previous_sky_proj: Mat = math.identity(),
     previous_eye: math.Vec = math.vec3_zero,
     /// Which sprites moved by themselves since that frame, and from where.
@@ -1377,7 +1380,7 @@ pub const WorldRenderer = struct {
         // A picture rebuilt over time moves it too, and needs no TAA.
         var early_post = activePostParamsWithSettings(world, time, settings);
         if (alone and early_post != null) early_post.?.taa = false;
-        const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = world.write_revision >> 40, .time = time, .readback = self.readback, .size = size, .view = camera.viewMatrix() }) else 0;
+        const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = shotOf(world), .time = time, .readback = self.readback, .size = size, .view = camera.viewMatrix() }) else 0;
         const jitters = rebuilds or (!self.capturing and early_post != null and early_post.?.taa);
         const jitter: [2]f32 = if (rebuilds) temporal_upscaler_mod.TemporalUpscaler.jitter(age, size) else if (jitters) taa_jitter.offset(self.view_frame) else .{ 0, 0 };
         // What is a pixel or two wide and somewhere else on the next frame goes
@@ -1588,9 +1591,13 @@ pub const WorldRenderer = struct {
         // What is kept knows what moved since the last frame there was, which was
         // the other line's: this one goes on from its own.
         if (other_line and history_valid and self.kept.ready) try self.noteKeptMoved();
-        const previous_view_proj = if (history_valid) self.previous_view_proj else view_proj;
+        // Across a film's cut what moved moved, and the camera did not: it is
+        // another picture (docs/STORY.md → "The picture"), with no past of its own.
+        const shot = shotOf(world);
+        const same_shot = history_valid and shot == self.previous_shot;
+        const previous_view_proj = if (same_shot) self.previous_view_proj else view_proj;
         const sky_proj = env_uniforms.skyProjection(view, proj);
-        const previous_sky_proj = if (history_valid) self.previous_sky_proj else sky_proj;
+        const previous_sky_proj = if (same_shot) self.previous_sky_proj else sky_proj;
         if (!self.capturing) self.motion.beginFrame(self.allocator, self.velocity_frame and follows_all, history_valid);
 
         // The crowds' cull passes see what this frame draws: the camera's
@@ -1714,9 +1721,9 @@ pub const WorldRenderer = struct {
         // the opaque picture and lie under the glass.
         const reflects = self.planReflections(post_params, proj, view, size.width, size.height, follows_all, if (follows_all and jitters) .{
             .frame = self.view_frame,
-            .world = world_identity,
+            .world = shot,
             .to_last = zm.mul(zm.inverse(view), previous_view_proj),
-            .follows = history_valid and (age > 0 or !rebuilds),
+            .follows = same_shot and (age > 0 or !rebuilds),
             .motion = if (self.velocity != null and self.velocity.?.drew) self.velocity.?.view else null,
         } else null);
         // What touches what, in the opaque picture alone (docs/RENDERING.md →
@@ -1730,7 +1737,7 @@ pub const WorldRenderer = struct {
         // (docs/RENDERING.md → "Motion vectors"), so it is drawn apart.
         const draws_layers = self.drawsLayers();
         const keeps_history = rebuilds or (follows_all and post_params != null and post_params.?.keepsHistory());
-        const marks_layers = keeps_history and (draws_layers or (self.layer_change != null and self.layer_change.?.lingers(self.view_frame, world_identity)));
+        const marks_layers = keeps_history and (draws_layers or (self.layer_change != null and self.layer_change.?.lingers(self.view_frame, shot)));
         const one_pass = contact_reach == 0 and self.decal_draws.items.len == 0 and steps.len == 1 and steps[0] == .meshes and !reflects.any() and !glass and !marks_layers;
         const main_draws = if (one_pass) self.draws.items else self.draws.items[0..self.opaque_count];
         // The kept draws' instances and the crowds, now that every opaque draw
@@ -1880,7 +1887,7 @@ pub const WorldRenderer = struct {
                 .continues = self.motion.kept,
                 .sprites = self.spritesToFollow(reproject),
                 .eye = camera.position(),
-                .previous_eye = if (history_valid) self.previous_eye else camera.position(),
+                .previous_eye = if (same_shot) self.previous_eye else camera.position(),
                 .width = size.width,
                 .height = size.height,
             });
@@ -1893,7 +1900,7 @@ pub const WorldRenderer = struct {
             .height = size.height,
             .reproject = reproject,
             .frame = self.view_frame,
-            .world = world_identity,
+            .world = shot,
             .any = draws_layers,
             .moved = .of(self.moved_panes.items, view_proj, previous_view_proj, size.width, size.height),
         }) else null;
@@ -1937,7 +1944,7 @@ pub const WorldRenderer = struct {
                 .projection = proj,
                 .reproject = reproject,
                 .frame = self.view_frame,
-                .world = world_identity,
+                .world = shot,
                 // The sun on screen, for the god rays (null: none, or behind).
                 .sun = if (params.god_rays > 0 and !self.first_sun_dark) sunOnScreen(data.gpu_lights[0..data.light_count], camera.position(), view_proj) else null,
             };
@@ -2001,6 +2008,7 @@ pub const WorldRenderer = struct {
             self.previous_assets = self.assets.generation;
             self.previous_screen = screen;
             self.previous_view_proj = view_proj;
+            self.previous_shot = shot;
             self.previous_sky_proj = sky_proj;
             self.previous_eye = camera.position();
             if (follows_all) {
@@ -2033,6 +2041,12 @@ pub const WorldRenderer = struct {
         if (sizing.age != null) self.temporal.?.add(sizing.inputs, whole);
         if (whole) |view| return view;
         return if (sizing.size.resized()) self.upscaler.?.light(sizing.size, sizing.inputs.picture) else sizing.inputs.picture;
+    }
+
+    /// Which world a frame shows, and which shot of its films (`story/film_lens.zig`):
+    /// the past of another picture is not this one's.
+    fn shotOf(world: *const World) u64 {
+        return (world.write_revision >> 40) | @as(u64, film_lens.cutsIn(world)) << 24;
     }
 
     /// 1.0's motion vectors.
@@ -2353,6 +2367,7 @@ test {
     _ = @import("world_clouds.zig");
     _ = @import("world_downfall.zig");
     _ = @import("post_params_tests.zig");
+    _ = @import("world_camera.zig");
     // Crowds drawn GPU-driven (docs/SCALE.md → "Drawing"), and the Phase 25
     // part 2 gate: a million drawn at 1080p.
     _ = @import("crowd_draw.zig");

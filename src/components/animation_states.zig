@@ -77,6 +77,10 @@ pub const LayerState = struct {
     /// was loaded. The first step after a load gives the `Animator` back the
     /// cross-fade it does not keep in a file.
     started: bool = false,
+    /// Runtime only: steps the machine leaves this layer alone for, asked again
+    /// every step by the time line that plays its own clips on it. When nobody
+    /// asks any more the layer fades back to its state.
+    held_steps: u8 = 0,
 
     pub fn getLayer(self: *const LayerState) []const u8 {
         return self.layer[0..self.layer_len];

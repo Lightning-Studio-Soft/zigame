@@ -411,6 +411,28 @@ test "/aim takes a point and /look_at an entity by name, --flat one switch; /pla
     try expectEqualStrings("make_texture {\"shape\":\"dot\"}", try built(arena, "/make_texture dot"));
 }
 
+test "/set_timeline takes shots in words, quoted as in a shell, or a JSON word of edits; /timeline_strip its seconds" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try expectEqualStrings("get_timeline {}", try built(arena, "/get_timeline"));
+    try expectEqualStrings("get_timeline {\"name\":\"intro\",\"at\":2.5}", try built(arena, "/get_timeline intro {\"at\":2.5}"));
+    try expectEqualStrings(
+        "set_timeline {\"name\":\"intro\",\"shots\":\"wide on the gate, 4 s; back to the player\"}",
+        try built(arena, "/set_timeline intro wide on the gate, 4 s; back to the player"),
+    );
+    try expectEqualStrings(
+        "set_timeline {\"name\":\"intro\",\"shots\":\"close on the guard: \\\"Halt!\\\"\"}",
+        try built(arena, "/set_timeline intro 'close on the guard: \"Halt!\"'"),
+    );
+    try expectEqualStrings(
+        "set_timeline {\"name\":\"intro\",\"edits\":[{\"path\":\"keys[3].at\",\"value\":2}]}",
+        try built(arena, "/set_timeline intro {\"edits\":[{\"path\":\"keys[3].at\",\"value\":2}]}"),
+    );
+    try expectEqualStrings("timeline_strip {\"name\":\"intro\",\"at\":[0.5,2],\"out\":\"out/strip.png\"}", try built(arena, "/timeline_strip intro 0.5 2 --out out/strip.png"));
+    try expectEqualStrings("play_timeline {\"name\":\"intro\",\"action\":\"seek\",\"at\":3}", try built(arena, "/play_timeline intro seek 3"));
+}
+
 test "/tool runs a project tool as the person: no approval, and the row's own checkpoint" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

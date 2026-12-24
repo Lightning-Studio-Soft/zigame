@@ -97,6 +97,9 @@ const Pictures = struct {
         out.add(world_camera.activePostParamsWithSettings(world, 0, settings));
         // And every other camera, which may be the active one later.
         for (world.entitiesWith(components.CameraComponent)) |entity| out.add(world_camera.postParamsOf(world, entity, 0, settings));
+        // A shot that blurs what is not in focus does that to a game without any
+        // post-processing, from one frame to the next.
+        if (world.entitiesWith(components.Timeline).len + world.entitiesWith(components.Talk).len > 0) out.add(.{ .depth_of_field = 1 });
         return out;
     }
 

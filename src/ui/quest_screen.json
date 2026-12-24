@@ -1,0 +1,97 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    { "id": 0, "name": "Screen", "parent": null, "components": {
+      "Screen": { "name": "tracker", "pauses_world": false, "captures_input": false, "dim": 0 } } },
+    { "id": 1, "name": "QuestTracker", "parent": 0, "components": {
+      "Panel": { "style": "quest", "padding": 18, "layout": "column", "gap": 8, "anchor": "top_right", "pivot": "top_right", "offset": [-24, 104], "size": [420, 0], "width_mode": "pixels", "height_mode": "fit", "safe_area": true, "visible": false } } },
+    { "id": 2, "name": "QuestTitle", "parent": 1, "components": {
+      "Text": { "text": "", "text_size": 24, "text_align": "left", "weight": "bold", "style": "heading", "size": [100, 0], "width_mode": "percent", "height_mode": "fit" } } },
+    { "id": 3, "name": "QuestResult", "parent": 1, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "left", "size": [100, 0], "width_mode": "percent", "height_mode": "fit", "visible": false } } },
+    { "id": 4, "name": "QuestStep1", "parent": 1, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "layout": "row", "gap": 12, "size": [100, 0], "width_mode": "percent", "height_mode": "fit", "visible": false } } },
+    { "id": 5, "name": "QuestStep1Mark", "parent": 4, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "anchor": "top_left", "pivot": "top_left", "size": [14, 30], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 6, "name": "QuestStep1On", "parent": 5, "components": {
+      "Panel": { "color": "none", "border_color": "text", "border": 2, "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 7, "name": "QuestStep1Done", "parent": 5, "components": {
+      "Panel": { "color": "accent", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 8, "name": "QuestStep1Failed", "parent": 5, "components": {
+      "Panel": { "color": "danger", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 9, "name": "QuestStep1Words", "parent": 4, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "left", "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fill", "height_mode": "fit" } } },
+    { "id": 10, "name": "QuestStep1Count", "parent": 4, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "right", "wrap": false, "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fit", "height_mode": "fit", "visible": false } } },
+    { "id": 11, "name": "QuestStep2", "parent": 1, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "layout": "row", "gap": 12, "size": [100, 0], "width_mode": "percent", "height_mode": "fit", "visible": false } } },
+    { "id": 12, "name": "QuestStep2Mark", "parent": 11, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "anchor": "top_left", "pivot": "top_left", "size": [14, 30], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 13, "name": "QuestStep2On", "parent": 12, "components": {
+      "Panel": { "color": "none", "border_color": "text", "border": 2, "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 14, "name": "QuestStep2Done", "parent": 12, "components": {
+      "Panel": { "color": "accent", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 15, "name": "QuestStep2Failed", "parent": 12, "components": {
+      "Panel": { "color": "danger", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 16, "name": "QuestStep2Words", "parent": 11, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "left", "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fill", "height_mode": "fit" } } },
+    { "id": 17, "name": "QuestStep2Count", "parent": 11, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "right", "wrap": false, "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fit", "height_mode": "fit", "visible": false } } },
+    { "id": 18, "name": "QuestStep3", "parent": 1, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "layout": "row", "gap": 12, "size": [100, 0], "width_mode": "percent", "height_mode": "fit", "visible": false } } },
+    { "id": 19, "name": "QuestStep3Mark", "parent": 18, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "anchor": "top_left", "pivot": "top_left", "size": [14, 30], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 20, "name": "QuestStep3On", "parent": 19, "components": {
+      "Panel": { "color": "none", "border_color": "text", "border": 2, "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 21, "name": "QuestStep3Done", "parent": 19, "components": {
+      "Panel": { "color": "accent", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 22, "name": "QuestStep3Failed", "parent": 19, "components": {
+      "Panel": { "color": "danger", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 23, "name": "QuestStep3Words", "parent": 18, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "left", "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fill", "height_mode": "fit" } } },
+    { "id": 24, "name": "QuestStep3Count", "parent": 18, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "right", "wrap": false, "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fit", "height_mode": "fit", "visible": false } } },
+    { "id": 25, "name": "QuestStep4", "parent": 1, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "layout": "row", "gap": 12, "size": [100, 0], "width_mode": "percent", "height_mode": "fit", "visible": false } } },
+    { "id": 26, "name": "QuestStep4Mark", "parent": 25, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "anchor": "top_left", "pivot": "top_left", "size": [14, 30], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 27, "name": "QuestStep4On", "parent": 26, "components": {
+      "Panel": { "color": "none", "border_color": "text", "border": 2, "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 28, "name": "QuestStep4Done", "parent": 26, "components": {
+      "Panel": { "color": "accent", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 29, "name": "QuestStep4Failed", "parent": 26, "components": {
+      "Panel": { "color": "danger", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 30, "name": "QuestStep4Words", "parent": 25, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "left", "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fill", "height_mode": "fit" } } },
+    { "id": 31, "name": "QuestStep4Count", "parent": 25, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "right", "wrap": false, "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fit", "height_mode": "fit", "visible": false } } },
+    { "id": 32, "name": "QuestStep5", "parent": 1, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "layout": "row", "gap": 12, "size": [100, 0], "width_mode": "percent", "height_mode": "fit", "visible": false } } },
+    { "id": 33, "name": "QuestStep5Mark", "parent": 32, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "anchor": "top_left", "pivot": "top_left", "size": [14, 30], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 34, "name": "QuestStep5On", "parent": 33, "components": {
+      "Panel": { "color": "none", "border_color": "text", "border": 2, "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 35, "name": "QuestStep5Done", "parent": 33, "components": {
+      "Panel": { "color": "accent", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 36, "name": "QuestStep5Failed", "parent": 33, "components": {
+      "Panel": { "color": "danger", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 37, "name": "QuestStep5Words", "parent": 32, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "left", "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fill", "height_mode": "fit" } } },
+    { "id": 38, "name": "QuestStep5Count", "parent": 32, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "right", "wrap": false, "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fit", "height_mode": "fit", "visible": false } } },
+    { "id": 39, "name": "QuestStep6", "parent": 1, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "layout": "row", "gap": 12, "size": [100, 0], "width_mode": "percent", "height_mode": "fit", "visible": false } } },
+    { "id": 40, "name": "QuestStep6Mark", "parent": 39, "components": {
+      "Panel": { "color": "none", "radius": 0, "padding": 0, "anchor": "top_left", "pivot": "top_left", "size": [14, 30], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 41, "name": "QuestStep6On", "parent": 40, "components": {
+      "Panel": { "color": "none", "border_color": "text", "border": 2, "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels" } } },
+    { "id": 42, "name": "QuestStep6Done", "parent": 40, "components": {
+      "Panel": { "color": "accent", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 43, "name": "QuestStep6Failed", "parent": 40, "components": {
+      "Panel": { "color": "danger", "radius": 4, "anchor": "top_left", "pivot": "top_left", "offset": [0, 8], "size": [14, 14], "width_mode": "pixels", "height_mode": "pixels", "visible": false } } },
+    { "id": 44, "name": "QuestStep6Words", "parent": 39, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "left", "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fill", "height_mode": "fit" } } },
+    { "id": 45, "name": "QuestStep6Count", "parent": 39, "components": {
+      "Text": { "text": "", "text_size": 22, "text_align": "right", "wrap": false, "anchor": "top_left", "pivot": "top_left", "size": [0, 0], "width_mode": "fit", "height_mode": "fit", "visible": false } } }
+  ]
+}

@@ -77,6 +77,9 @@ const remove_file_ops = @import("remove_file_ops.zig");
 const entity_batch_ops = @import("entity_batch_ops.zig");
 const spawner_ops = @import("spawner_ops.zig");
 const texture_ops = @import("texture_ops.zig");
+const timeline_ops = @import("timeline_ops.zig");
+const timeline_strip_ops = @import("timeline_strip_ops.zig");
+const open_scenes = @import("open_scenes.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
 const credits_mod = @import("../assets/credits.zig");
 const art_ops = @import("art_ops.zig");
@@ -150,6 +153,8 @@ const animation_graph_ops = @import("animation_graph_ops.zig");
 const limb_ik_ops = @import("limb_ik_ops.zig");
 const nav_ops = @import("nav_ops.zig");
 const nav_report_ops = @import("nav_report_ops.zig");
+const story_ops = @import("story_ops.zig");
+const film_ops = @import("film_ops.zig");
 const schema_mod = @import("../schema/schema.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const footprint = @import("../scene/footprint.zig");
@@ -405,6 +410,8 @@ pub const Session = struct {
     snapshot: ?[]u8 = null,
     /// What the running game's variables started with (`play_ops.noteStartVariables`).
     start_variables: ?play_ops.StartVariables = null,
+    /// And its quests (`play_ops.noteStartOfLevel`).
+    start_quests: ?play_ops.StartQuests = null,
     /// Simulated seconds since Play (shader time; screenshots use it too).
     elapsed: f32 = 0,
     /// **Plays begun since the session opened** (`play_ops.beginRun`). The
@@ -674,6 +681,10 @@ pub const Session = struct {
     nav: navmesh_mod.system.Navigation,
     /// The same ground for whoever only asks about it (`nav_ops.ask`).
     nav_asking: nav_ops.Asking = .{},
+    /// The time lines (docs/STORY.md): their files, and what of them is on
+    /// this machine's screen and in its speakers. Nothing of it is state: the
+    /// `Timeline` components are.
+    stories: story_ops.Stories = undefined,
     /// Bumped by every `play_from_here` that played, whichever door called
     /// it: the editor's preview follows it to the game's camera
     /// (`PreviewPane.followPlayFromHere`), so the agent's call shows what
@@ -1027,6 +1038,13 @@ pub const Session = struct {
     /// **What moments look and sound like**, played by name (`cue_ops.zig`,
     /// docs/NETWORKING.md → "Cues").
     cues: cue_ops.State = .{},
+    /// **This machine is a guest in a match its host decides** (state sync's
+    /// client), set around the steps it runs: a time line goes by the host's
+    /// clock, and what it tells the game the host tells (`net/state_sync_client.zig`).
+    net_guest: bool = false,
+    /// The players in a match right now, a bit each from slot 1, where somebody
+    /// may come and go in it (state sync, at both ends); 0 is every slot.
+    net_present: u32 = 0,
     /// **The live network session** this Session hosts or joined
     /// (`net/live.zig`; `netHost`, `netJoin`, `netLeave`). While one is on,
     /// `advance` runs the frames through it — the match's ticks, in step
@@ -1251,6 +1269,7 @@ pub const Session = struct {
         self.cloths = cloth_mod.Cloths.init(self.allocator, io);
         // The pool's threads make tiles and ways in memory of their own.
         self.nav = .init(self.allocator, self.host_allocator);
+        self.stories = story_ops.Stories.init(self.allocator, self.project.root);
         // Audio is optional the same way. A device only when the host is one
         // a person listens to (`audioModeFor`), and a device that will not
         // open leaves the session silent rather than without a mixer.
@@ -1382,6 +1401,8 @@ pub const Session = struct {
             };
             // …and `zigame.levels.*` queues what a `start_level` row does.
             scripts.level_hook = gameflow_ops.scriptHook(self);
+            // …and `zigame.timeline.*` the files the time lines are read from.
+            scripts.story_hook = story_ops.scriptHook(self);
         }
         // Native code: `src/` built (or a packaged library loaded) and
         // registered after the built-ins, before any scene is read — but none
@@ -1481,6 +1502,7 @@ pub const Session = struct {
         self.nav_asking.deinit(self.allocator);
         self.crowds.deinit();
         self.cloths.deinit();
+        self.stories.deinit();
         if (self.audio) |sound| sound.destroy();
         if (self.snapshot) |snapshot| allocator.free(snapshot);
         self.dropSceneSetSnapshot();
@@ -1721,6 +1743,7 @@ pub const Session = struct {
     pub const tick = tick_ops.tick;
     pub const advance = tick_ops.advance;
     pub const stepsDue = tick_ops.stepsDue;
+    pub const playSkipped = story_ops.playSkipped;
     pub const stepScale = tick_ops.stepScale;
     pub const windowScale = tick_ops.windowScale;
     pub const presentationAt = tick_ops.presentationAt;
@@ -1779,6 +1802,7 @@ pub const Session = struct {
     pub const hideScreenNamed = screen_ops.hideScreenNamed;
     pub const layoutScreen = screen_ops.layoutScreen;
     pub const presentationNodes = screen_ops.presentationNodes;
+    pub const hidesLabels = film_ops.hidesLabels;
     pub const freeScreens = screen_ops.freeScreens;
     pub const freeScreenLayout = screen_ops.freeScreenLayout;
     pub const freeScreenCheck = screen_check.free;
@@ -2011,6 +2035,10 @@ pub const Session = struct {
         .getEntities = entity_batch_ops.opGetEntities,
         .editEntities = entity_batch_ops.opEditEntities,
         .makeTexture = texture_ops.opMakeTexture,
+        .getTimeline = timeline_ops.opGetTimeline,
+        .setTimeline = timeline_ops.opSetTimeline,
+        .timelineStrip = timeline_strip_ops.opTimelineStrip,
+        .playTimeline = timeline_ops.opPlayTimeline,
         .laneNew = lane_ops.opLaneNew,
         .laneLs = lane_ops.opLaneLs,
         .laneStop = lane_ops.opLaneStop,
@@ -2266,7 +2294,7 @@ pub const Session = struct {
         var parts: [4][]api.Diagnostic = undefined;
         var count: usize = 0;
         errdefer for (parts[0..count]) |part| validate_mod.freeDiagnostics(allocator, part);
-        parts[count] = try validate_mod.validateProject(allocator, &self.project, &self.registry);
+        parts[count] = try open_scenes.check(allocator, self);
         count += 1;
         // The screens are judged separately, because they need what the generic
         // validator has no reason to know: the open world and the project's
@@ -2655,6 +2683,8 @@ test {
     _ = @import("entity_batch_ops.zig");
     _ = @import("spawner_ops.zig");
     _ = @import("texture_ops.zig");
+    _ = @import("timeline_ops.zig");
+    _ = @import("timeline_strip_ops.zig");
     // Rumble: every door writes a `rumble` trace row, and the host's device is
     // a seam a test stands in for (docs/PROJECT_FORMAT.md -> "Rumble").
     _ = @import("rumble_tests.zig");
@@ -2806,6 +2836,7 @@ test {
     _ = @import("stream4_upgrades_tests.zig");
     _ = @import("stream5_upgrades_tests.zig");
     _ = @import("cloth_ops_tests.zig");
+    _ = @import("story_ops.zig");
     _ = @import("animation_states_ops_tests.zig");
     _ = @import("animation_graph_ops.zig");
     // Lanes: the ops over the copies, on a stand-in

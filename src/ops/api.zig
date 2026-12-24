@@ -44,6 +44,7 @@ const api_authoring = @import("api/authoring.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
 const api_play_look = @import("api/play_look.zig");
 const api_spawners = @import("api/spawners.zig");
+const api_timelines = @import("api/timelines.zig");
 const api_remove_file = @import("api/remove_file.zig");
 const api_upgrade = @import("api/upgrade.zig");
 const tool_table = @import("api/tool_table.zig");
@@ -176,6 +177,15 @@ pub const max_read_components = api_entity_batch.max_read_components;
 pub const Placed = api_authoring.Placed;
 pub const MakeTextureRequest = api_authoring.MakeTextureRequest;
 pub const MadeTexture = api_authoring.MadeTexture;
+// Time lines from outside the game (`api/timelines.zig`).
+pub const TimelineAnswer = api_timelines.TimelineAnswer;
+pub const GetTimelineRequest = api_timelines.GetTimelineRequest;
+pub const SetTimelineRequest = api_timelines.SetTimelineRequest;
+pub const TimelineEdit = api_timelines.TimelineEdit;
+pub const TimelineStripRequest = api_timelines.TimelineStripRequest;
+pub const PlayTimelineRequest = api_timelines.PlayTimelineRequest;
+pub const max_strip_pictures = api_timelines.max_strip_pictures;
+pub const max_strip_side = api_timelines.max_strip_side;
 pub const ImportResult = api_media.ImportResult;
 pub const AssetSummary = api_media.AssetSummary;
 pub const RemoveAssetRequest = api_media.RemoveAssetRequest;
@@ -885,6 +895,14 @@ fn makeTextureUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request
     return error.NotSupported;
 }
 
+fn timelineUnsupported(comptime Request: type) fn (*anyopaque, std.mem.Allocator, Request) Error!TimelineAnswer {
+    return struct {
+        fn answer(_: *anyopaque, _: std.mem.Allocator, _: Request) Error!TimelineAnswer {
+            return error.NotSupported;
+        }
+    }.answer;
+}
+
 /// The interface. `ctx` is the implementation's state; results allocated with the
 /// passed allocator are owned by the caller (free with `freeSlice`-style helpers on
 /// the implementation, or an arena).
@@ -1360,6 +1378,14 @@ pub const Ops = struct {
         editEntities: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: EditEntitiesRequest) Error!EditedEntities = editEntitiesUnsupported,
         /// A small PNG for a particle or a decal, credited as made (`texture_ops.zig`).
         makeTexture: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: MakeTextureRequest) Error!MadeTexture = makeTextureUnsupported,
+        /// One time line in words, or every story file (`timeline_ops.zig`).
+        getTimeline: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: GetTimelineRequest) Error!TimelineAnswer = timelineUnsupported(GetTimelineRequest),
+        /// Change a time line's file, or write one from shots in words.
+        setTimeline: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: SetTimelineRequest) Error!TimelineAnswer = timelineUnsupported(SetTimelineRequest),
+        /// Play one in a session of its own and take pictures (`timeline_strip_ops.zig`).
+        timelineStrip: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: TimelineStripRequest) Error!TimelineAnswer = timelineUnsupported(TimelineStripRequest),
+        /// Play, hold and move one in the running game.
+        playTimeline: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlayTimelineRequest) Error!TimelineAnswer = timelineUnsupported(PlayTimelineRequest),
         // ─── Lanes (`lane_ops.zig`) ─────────────────
         /// A copy of the project at `.claude/worktrees/<name>`, and its worker.
         laneNew: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: LaneNewRequest) Error!LaneAnswer = laneNewUnsupported,
@@ -2481,6 +2507,20 @@ pub const Ops = struct {
     /// with `deinit`.
     pub fn makeTexture(self: Ops, allocator: std.mem.Allocator, request: MakeTextureRequest) Error!MadeTexture {
         return self.vtable.makeTexture(self.ctx, allocator, request);
+    }
+    /// One time line in words, or every story file (docs/STORY.md). Free with `deinit`,
+    /// as the three below.
+    pub fn getTimeline(self: Ops, allocator: std.mem.Allocator, request: GetTimelineRequest) Error!TimelineAnswer {
+        return self.vtable.getTimeline(self.ctx, allocator, request);
+    }
+    pub fn setTimeline(self: Ops, allocator: std.mem.Allocator, request: SetTimelineRequest) Error!TimelineAnswer {
+        return self.vtable.setTimeline(self.ctx, allocator, request);
+    }
+    pub fn timelineStrip(self: Ops, allocator: std.mem.Allocator, request: TimelineStripRequest) Error!TimelineAnswer {
+        return self.vtable.timelineStrip(self.ctx, allocator, request);
+    }
+    pub fn playTimeline(self: Ops, allocator: std.mem.Allocator, request: PlayTimelineRequest) Error!TimelineAnswer {
+        return self.vtable.playTimeline(self.ctx, allocator, request);
     }
     pub fn laneNew(self: Ops, allocator: std.mem.Allocator, request: LaneNewRequest) Error!LaneAnswer {
         return self.vtable.laneNew(self.ctx, allocator, request);

@@ -189,6 +189,28 @@ fn step(world: *World, entity: Entity, dt: f32) bool {
     return ended;
 }
 
+/// Show the cell the clip `name` is on `seconds` after it began, as if it had
+/// played until then (`story/clip_track.zig`): the animator goes on from there.
+pub fn showAt(world: *World, entity: Entity, name: []const u8, seconds: f64) void {
+    const animator = world.getComponentMut(entity, SpriteAnimator) orelse return;
+    const copy_len = @min(name.len, max_name_len);
+    animator.state = @splat(0);
+    @memcpy(animator.state[0..copy_len], name[0..copy_len]);
+    animator.state_len = @intCast(copy_len);
+    const clip = (animator.current() orelse return).*;
+    const count: u32 = @max(1, clip.count);
+    const fps: f64 = clip.fps * animator.speed;
+    const cells = if (fps > 0) @min(@max(seconds, 0) * fps, 1.0e9) else 0;
+    const cell: u32 = @intFromFloat(@floor(cells));
+    animator.playing = true;
+    animator.playing_state = animator.state;
+    animator.playing_state_len = animator.state_len;
+    animator.finished = !clip.loop and cell >= count;
+    animator.cursor = @intCast(if (clip.loop) cell % count else @min(cell, count - 1));
+    animator.elapsed = if (animator.finished or !(fps > 0)) 0 else @floatCast((cells - @floor(cells)) / fps);
+    write(world, entity, @as(u32, clip.first) + animator.cursor);
+}
+
 fn write(world: *World, entity: Entity, frame: u32) void {
     const sprite = world.getComponentMut(entity, sprite_mod.Sprite) orelse return;
     sprite.frame = frame;

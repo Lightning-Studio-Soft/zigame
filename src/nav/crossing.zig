@@ -82,16 +82,23 @@ pub const Crossing = struct {
             .owner = link.owner,
             .gravity = @max(gravity, 0.1),
         };
-        const far = search.flatDistance(self.from, self.to);
+        self.goOnFrom(place, speed);
+        return self;
+    }
+
+    /// Something else has had the body, and it is at `place` now. A jump begins
+    /// anew from there; a ladder and a door are gone on with.
+    pub fn goOnFrom(self: *Crossing, place: [3]f32, speed: f32) void {
         switch (self.kind) {
             .jump, .drop, .climb => {
+                self.from = place;
+                self.time = 0;
                 const rise = self.to[1] - self.from[1];
-                self.launch = launchFor(self.kind, rise, far, speed, self.gravity);
+                self.launch = launchFor(self.kind, rise, search.flatDistance(self.from, self.to), speed, self.gravity);
                 self.whole = (self.launch + @sqrt(@max(self.launch * self.launch - 2 * self.gravity * rise, 0))) / self.gravity;
             },
             .ladder, .door, .custom => {},
         }
-        return self;
     }
 
     /// One tick on. `place` is where the feet are; `stands` says whether they

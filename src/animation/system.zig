@@ -479,7 +479,7 @@ fn noticeClipChange(animator: *Animator) void {
     const seen = animator.seen_clip[0..animator.seen_clip_len];
     if (seen.len == 0 or std.mem.eql(u8, seen, animator.getClip())) return;
     animator.finished = false;
-    if (!(animator.fade > 0)) {
+    if (!(animator.fadeSeconds() > 0)) {
         animator.from_clip_len = 0;
         return;
     }
@@ -495,7 +495,9 @@ fn advanceFade(animator: *Animator, dt: f32) void {
     if (animator.from_clip_len == 0) return;
     animator.from_time += animator.from_speed * dt;
     animator.fade_elapsed += dt;
-    if (animator.fade_elapsed >= animator.fade) animator.from_clip_len = 0;
+    if (animator.fade_elapsed < animator.fadeSeconds()) return;
+    animator.from_clip_len = 0;
+    animator.fade_over = 0;
 }
 
 fn remember(animator: *Animator) void {

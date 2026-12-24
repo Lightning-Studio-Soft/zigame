@@ -46,12 +46,13 @@ const expect = std.testing.expect;
 /// **And it must go in ONE Read** (finding F10 of the first-hour walk,
 /// 2026-12-05): Claude Code refused the 47,868-byte guide twice, "File content
 /// (16633 tokens) exceeds maximum allowed tokens (10000)". At that measured
-/// 2.9 bytes a token, 16.9 KB is about 6,000 tokens, which leaves a person's own
+/// 2.9 bytes a token, 17.1 KB is about 6,000 tokens, which leaves a person's own
 /// notes around the block room before the limit (16 KB until the recipes
 /// grew past it, a line each; the rest for the names of the components that
-/// came after 1.0). The component reference is
+/// came after 1.0, and for stories, their recipe's line and the three kinds of
+/// file). The component reference is
 /// a file per drawer category (`componentFile`), read when one is needed.
-pub const guide_budget_bytes: usize = 16 * 1024 + 896;
+pub const guide_budget_bytes: usize = 17 * 1024 + 128;
 
 /// Bytes one topic file the guide points at may take: each must go in one
 /// Read too, with room to spare.
@@ -242,6 +243,8 @@ const known_words = [_][]const u8{
     // clip's end and a state machine's event.
     "animation_finished",
     "animation_event",
+    // A film's end (docs/STORY.md).
+    "timeline_end",
 };
 
 /// Whether `schema` (a tool's JSON input schema) has a property called `name`.

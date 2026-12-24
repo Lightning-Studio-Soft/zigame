@@ -126,11 +126,11 @@ const project_edits = [_][]const u8{
     // Blender's export (the engine's own script, autoexec off), terrain, and the drawn textures.
           "blender_export",
     "regenerate_region",      "edit_planet",            "aim",                  "place",
-    "make_texture",
+    "make_texture",           "set_timeline",           "play_timeline",
     // Many of the entity edits above in one call, all or nothing.
-              "edit_entities",
+           "edit_entities",
     // One Spawner's copies made ordinary entities in the scene.
-             "unpack_spawner",
+    "unpack_spawner",
 };
 
 test "a project edit runs without a card, for Claude Code and for Codex" {

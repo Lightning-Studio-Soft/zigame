@@ -670,13 +670,13 @@ test "of two records of one tick a client keeps the one told later, so nothing i
     defer remote.deinit(allocator);
 
     // What it was told of with, a snapshot, and then what no honest host sends:
-    // another of each tick.
-    const told = [_]struct { ?u32, u64, f32 }{ .{ null, 8, 0 }, .{ 4, 10, 1 }, .{ 5, 10, 2 }, .{ 6, 8, 5 } };
+    // another of each tick. What it was told with never takes a snapshot's place.
+    const told = [_]struct { ?u32, u64, f32 }{ .{ null, 8, 0 }, .{ 4, 10, 1 }, .{ 5, 10, 2 }, .{ 6, 8, 5 }, .{ null, 8, 9 } };
     for (told) |one| {
         const seq, const tick, const x = one;
         try world.setComponent(crate, components.Transform, .{ .position = .{ x, 0, 0, 0 } });
         var record = try replication.capture(allocator, &layout, &world, crate, null, .{});
-        if (!remote.insert(allocator, seq, tick, record)) record.deinit(allocator);
+        if (!remote.insert(allocator, .{ .seq = seq, .tick = tick, .record = record })) record.deinit(allocator);
     }
     try expectEqual(@as(usize, 2), remote.count);
     for (remote.history[0..2], [_]u64{ 8, 10 }, [_]u32{ 6, 5 }, [_]f32{ 5, 2 }) |*received, tick, seq, x| {

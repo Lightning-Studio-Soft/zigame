@@ -94,6 +94,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .sfx,
         .music,
         .texture,
+        .timeline,
         .remove_file,
         .screen,
         .planet,

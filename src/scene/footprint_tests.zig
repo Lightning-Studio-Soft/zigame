@@ -45,6 +45,26 @@ test "a primitive's bottom is its box under the entity's scale" {
     try expectEqual(@as(?f32, null), footprint.lowestPoint(&world, cube, null));
 }
 
+test "how high and how low somebody is drawn is their mesh in the world, whatever carries it" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const cube = try place(&world, .{ 1, 3, 0 }, .{ 2, 4, 2 });
+    try expectEqual(@as(?[2]f32, null), footprint.drawnSpan(&world, cube, null));
+    try mesh(&world, cube, "cube");
+    var span = footprint.drawnSpan(&world, cube, null).?;
+    try expectApprox(@as(f32, 1), span[0], 1e-5);
+    try expectApprox(@as(f32, 5), span[1], 1e-5);
+    // A parent's place and scale count.
+    const lift = try place(&world, .{ 0, 10, 0 }, .{ 1, 0.5, 1 });
+    try world.setParent(cube, lift);
+    span = footprint.drawnSpan(&world, cube, null).?;
+    try expectApprox(@as(f32, 10.5), span[0], 1e-4);
+    try expectApprox(@as(f32, 12.5), span[1], 1e-4);
+    // Hidden is not drawn.
+    world.getComponentMut(cube, components.MeshRenderer).?.visible = false;
+    try expectEqual(@as(?[2]f32, null), footprint.drawnSpan(&world, cube, null));
+}
+
 test "a character's capsule is centred on it, upright and unscaled; the lower of mesh and capsule wins" {
     // The platformer's player: a 1 m cube scaled [0.8, 1, 0.8] and a 1 m
     // capsule, both centred at y 0.6 — its feet are at 0.1.

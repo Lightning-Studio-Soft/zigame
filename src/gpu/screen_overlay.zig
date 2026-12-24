@@ -40,5 +40,6 @@ pub fn drawKept(session: *Session, overlay: *HudOverlay, renderer: *WorldRendere
         .clips = &session.animation_library,
     }, nodes.items, width, height);
     // Labels belong to the game beneath its screens, including their dimmers.
-    overlay.drawWorldAndScreens(&session.world, nodes.items, view, width, height);
+    const labelled = if (session.hidesLabels()) null else &session.world;
+    overlay.drawWorldAndScreens(labelled, nodes.items, view, width, height);
 }

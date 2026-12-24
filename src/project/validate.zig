@@ -24,10 +24,13 @@ const asset_usage = @import("../assets/usage.zig");
 const collision_layers = @import("../physics/layers.zig");
 const save_format = @import("../save/save.zig");
 const action_map = @import("../runtime/action_map.zig");
+const action_check = @import("action_check.zig");
 const action_context = @import("../runtime/action_context.zig");
 const input_check = @import("input_check.zig");
 const touch_layout = @import("touch_layout.zig");
 const haptics = @import("../runtime/haptics.zig");
+const quest_control = @import("../story/quest_control.zig");
+const story_check = @import("story_check.zig");
 const pad_light = @import("../runtime/pad_light.zig");
 const rumble_patterns = @import("../runtime/rumble_patterns.zig");
 const environment_check = @import("environment_check.zig");
@@ -80,6 +83,8 @@ const Collector = struct {
     base_variables: ?components.Variables = null,
     /// The start scene's `Levels`, copied: what a `start_level` row names.
     base_levels: ?components.Levels = null,
+    /// The time lines, conversations and quests, read once for every scene.
+    stories: ?*story_check.Check = null,
     /// Who wears which picture, over every scene and prefab.
     textures: texture_check.Uses,
     /// `input.contexts`: what an `InputContext` and an `enter_context` row name.
@@ -155,6 +160,12 @@ pub fn isOk(diagnostics: []const Diagnostic) bool {
 /// `assets/` that parse (and name an existing node), referenced textures are
 /// PNGs that decode, referenced scripts exist. Caller frees with `freeDiagnostics`.
 pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}![]Diagnostic {
+    return validateOpen(allocator, project, registry, &.{});
+}
+
+/// The same with scenes open: what one of `open` plays, and the actions it waits for, are
+/// asked of it as it is there, saved or not.
+pub fn validateOpen(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry, open: []const story_check.Open) error{OutOfMemory}![]Diagnostic {
     var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator) };
     defer collector.looked_into.deinit();
     defer collector.textures.deinit();
@@ -183,6 +194,13 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     // The game's own files against `perf.download_budget_mb`.
     try @import("download_check.zig").checkProject(allocator, project, &collector);
     try fight_check.movesets(allocator, &collector, project);
+    // Time lines, conversations and quests: the files, then what each scene
+    // plays, then the quests nobody starts (docs/STORY.md → "Checking").
+    var stories = story_check.Check.init(allocator, project, registry);
+    defer stories.deinit();
+    stories.open = open;
+    try stories.checkFiles(&collector);
+    collector.stories = &stories;
     // Cues: what a moment looks and sounds like (docs/NETWORKING.md).
     {
         var effects = prefab.Library.init(allocator, registry, projectReader(project));
@@ -193,6 +211,8 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     defer net.deinit();
     collector.net = &net;
     try checkScenes(allocator, &collector, project, registry);
+    collector.stories = null;
+    try stories.checkUnused(&collector);
     try checkPrefabs(allocator, &collector, project, registry);
     try net.finish(&collector);
     collector.net = null;
@@ -669,6 +689,7 @@ fn checkScenes(allocator: std.mem.Allocator, collector: *Collector, project: *co
         try collectLevels(allocator, project, registry, rel, &levels);
     }
     collector.levels = levels.items;
+    if (collector.stories) |stories| stories.scenes = names.items.len;
     try readStartSingletons(allocator, collector, project, registry);
 
     for (names.items) |name| {
@@ -823,6 +844,13 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try procgen_check.check(allocator, collector, project, &world, rel);
     // Fighters and their stages (docs/FIGHTING.md).
     try fight_check.scene(collector, project, &world, rel);
+    // The input actions its switches and films wait for, and what it plays on a time line,
+    // says and asks for (docs/STORY.md): asked of a scene that is open as it is there.
+    if (collector.stories) |stories| {
+        const seen = stories.openAt(rel) orelse &world;
+        try action_check.check(allocator, collector, project, seen, rel);
+        try stories.checkScene(collector, seen, rel, collector.isLevel(rel));
+    }
     // What the clients of a networked game would never hear of (docs/NETWORKING.md).
     if (collector.net) |net| try net.scene(collector, &world, rel, collector.isLevel(rel));
     try collector.textures.gather(project, registry, &world, rel);
@@ -1192,6 +1220,10 @@ pub const RowProblem = struct {
         no_scene,
         /// A scene file that is not in the project.
         missing_scene,
+        missing_timeline,
+        missing_talk,
+        no_quest,
+        missing_quest,
         /// A `load_scene` value that is not one of the four modes.
         bad_scene_mode,
         /// `emit_event` with no event name.
@@ -1238,6 +1270,10 @@ pub const RowProblem = struct {
             .missing_sound => try writer.print("plays \"{s}\", which does not exist", .{self.subject}),
             .no_scene => try writer.writeAll("loads no scene"),
             .missing_scene => try writer.print("loads \"{s}\", which does not exist", .{self.subject}),
+            .missing_timeline => try writer.print("names the time line \"{s}\": no entity with a Timeline is called that, and there is no timelines/{s}.timeline.json", .{ self.subject, self.subject }),
+            .missing_talk => try writer.print("names the conversation \"{s}\": no entity with a Talk is called that, and there is no talks/{s}.talk.json", .{ self.subject, self.subject }),
+            .no_quest => try writer.writeAll("names no quest: put one in the target (harbour is quests/harbour.quest.json)"),
+            .missing_quest => try writer.print("names the quest \"{s}\": there is no quests/{s}.quest.json", .{ self.subject, self.subject }),
             .bad_scene_mode => try writer.print("loads with \"{s}\", which is not replace, additive, unload or swap (empty is replace)", .{self.subject}),
             .unnamed_event => try writer.writeAll("emits an event with no name"),
             .long_event => try writer.print("emits \"{s}\", and an event keeps {d} bytes of its name (\"{s}\"): a script that listens for all of it hears nothing", .{ self.subject, components.event_bus.max_name_len, components.event_bus.kept(self.subject) }),
@@ -1442,6 +1478,30 @@ pub fn diagnoseReactionRow(
             }
         },
         .complete_level, .leave_level, .host_game, .join_game, .leave_game => {},
+        // An entity with a `Timeline`, or a file of `timelines/`.
+        .play_timeline, .stop_timeline, .skip_timeline => {
+            if (story_check.isUnknown(ctx.world, ctx.project, .timeline, target)) {
+                out[count] = .{ .severity = .err, .kind = .missing_timeline, .action = row.do, .subject = target };
+                count += 1;
+            }
+        },
+        // An entity with a `Talk`, or a file of `talks/`.
+        .start_talk, .stop_talk => {
+            if (story_check.isUnknown(ctx.world, ctx.project, .talk, target)) {
+                out[count] = .{ .severity = .err, .kind = .missing_talk, .action = row.do, .subject = target };
+                count += 1;
+            }
+        },
+        .start_quest => {
+            const name = quest_control.nameOf(target);
+            if (name.len == 0) {
+                out[count] = .{ .severity = .err, .kind = .no_quest, .action = row.do };
+                count += 1;
+            } else if (story_check.isUnknown(ctx.world, ctx.project, .quest, name)) {
+                out[count] = .{ .severity = .err, .kind = .missing_quest, .action = row.do, .subject = name };
+                count += 1;
+            }
+        },
         .enter_context, .leave_context => {
             if (target.len == 0) {
                 out[count] = .{ .severity = .err, .kind = .no_context, .action = row.do };

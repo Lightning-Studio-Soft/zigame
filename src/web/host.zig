@@ -314,6 +314,13 @@ export fn zigame_web_touch_len() u32 {
 
 var touch_len: u32 = 0;
 
+/// What the touch controls' Skip button presses now (`touch.codeOf`): 0 while no
+/// film is on that its player may skip (docs/WEB.md -> "Touch controls").
+export fn zigame_web_touch_skip() u32 {
+    const live = &(host orelse return 0);
+    return live.touchSkip();
+}
+
 /// Record what the page feeds the game from now on, as `zigame run --record`
 /// does: 0 recording (or already); -1 before a start; -2 the game has already
 /// stepped (a replay starts from the scene as loaded, so call this before the

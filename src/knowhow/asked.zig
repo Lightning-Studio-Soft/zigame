@@ -668,10 +668,18 @@ pub const all = [_]Asked{
     ask("make the castle bigger", "place"),
     ask("can it talk to me in french", "translate"),
 
+    // What tells a story.
+    ask("how do i make a cutscene", "films"),
+    ask("a cinematic at the start of the level", "films"),
+    ask("a cutscene when the boss dies", "films"),
+    ask("dialogue tree with choices", "talks"),
+    ask("i want to talk to the npc", "talks"),
+    ask("how do i add quests", "talks"),
+    ask("missions and objectives", "talks"),
+
     // What zigame has only in part, or not at all, and the row that says so.
     ask("voice chat between players", "online"),
     ask("can players talk to each other", "online"),
-    ask("dialogue tree with choices", "screens"),
     ask("ray tracing", "light"),
     ask("in app purchases", "stores"),
     ask("vibration", "controls"),

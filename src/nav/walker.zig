@@ -197,6 +197,9 @@ pub const Walker = struct {
     onward: [3]f32 = .{ 0, 0, 0 },
     /// Its body was told to move and has to be told to stop.
     commanded: bool = false,
+    /// A film has it, or it is out of a saved game: it is in nobody's way and goes
+    /// nowhere until it takes up again what it was about (`Agents.takeUp`).
+    held: bool = false,
 
     /// The way: polygons from where it is to where it goes. `at` is the one it is in.
     legs: std.ArrayList(Leg) = .empty,
@@ -394,6 +397,12 @@ pub const Walker = struct {
     /// no nearer to whoever it follows than the two bodies let it.
     pub fn stopsAt(self: *const Walker) f32 {
         return if (self.fallsShort()) self.orders.stop else @max(self.orders.stop, self.orders.touch);
+    }
+
+    /// Whether its way tells how near to its goal it gets. Before that a goal beside
+    /// the ground seems farther off than where it arrived.
+    pub fn knowsItsEnd(self: *const Walker) bool {
+        return self.outcome == .found or (self.planned_at != never and self.wanted_count == 0);
     }
 
     /// Farther from the goal than where it arrived, by more than `margin` metres.

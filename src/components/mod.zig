@@ -146,6 +146,9 @@ pub const nav_agent_mod = @import("nav_agent.zig");
 pub const nav_area_mod = @import("nav_area.zig");
 pub const nav_link_mod = @import("nav_link.zig");
 pub const nav_mesh_mod = @import("nav_mesh.zig");
+pub const timeline_mod = @import("timeline.zig");
+pub const talk_mod = @import("talk.zig");
+pub const quests_mod = @import("quests.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -391,6 +394,10 @@ pub const NavArea = nav_area_mod.NavArea;
 pub const NavLink = nav_link_mod.NavLink;
 /// How the walkable ground of a level is found.
 pub const NavMesh = nav_mesh_mod.NavMesh;
+/// Plays a scene from a time line file: cameras, moves, clips, sounds, subtitles and events (docs/STORY.md).
+pub const Timeline = timeline_mod.Timeline;
+pub const Talk = talk_mod.Talk;
+pub const Quests = quests_mod.Quests;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -534,6 +541,9 @@ pub const nav_agent_meta = nav_agent_mod.meta;
 pub const nav_area_meta = nav_area_mod.meta;
 pub const nav_link_meta = nav_link_mod.meta;
 pub const nav_mesh_meta = nav_mesh_mod.meta;
+pub const timeline_meta = timeline_mod.meta;
+pub const talk_meta = talk_mod.meta;
+pub const quests_meta = quests_mod.meta;
 
 /// How many of `builtin_metas` zigame 1.0.0 had: the first ones. No project has
 /// a component of its own by one of those names, and one may have any that came
@@ -669,6 +679,9 @@ pub const builtin_metas = [_]ComponentMeta{
     nav_area_meta,
     nav_link_meta,
     nav_mesh_meta,
+    timeline_meta,
+    talk_meta,
+    quests_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -793,4 +806,7 @@ test {
     _ = @import("nav_area.zig");
     _ = @import("nav_link.zig");
     _ = @import("nav_mesh.zig");
+    _ = @import("timeline.zig");
+    _ = @import("talk.zig");
+    _ = @import("quests.zig");
 }

@@ -26,7 +26,7 @@ pub const Ask = struct {
 
 /// How much smaller the next try is, and the most anybody can ask for.
 const step: f32 = 0.05;
-const most: f32 = 4;
+const most_wanted: f32 = 4;
 /// A pixel of rounding is nobody's fault.
 const slack: f32 = 1.5;
 /// Past this many widgets only the edges are looked at, not each pair.
@@ -52,7 +52,7 @@ pub fn fitting(allocator: std.mem.Allocator, world: *const layout_mod.World, opt
     defer plain.deinit();
     var larger: Laid = .init(allocator);
     defer larger.deinit();
-    const largest = if (wanted > 1) @min(wanted, most) else 1;
+    const largest = if (wanted > 1) @min(wanted, most_wanted) else 1;
     var smaller: f32 = 0;
     while (largest - smaller * step > 1) : (smaller += 1) {
         const tries = largest - smaller * step;
@@ -65,6 +65,62 @@ pub fn fitting(allocator: std.mem.Allocator, world: *const layout_mod.World, opt
     }
     _ = Prepare.at(prepare, 1);
     return 1;
+}
+
+/// A box that is as big as what is in it, and has to stand in the window as a whole
+/// however much that is (what somebody says, with eight answers).
+pub const Box = struct {
+    entity: layout_mod.Entity,
+    /// What it leaves free over and under it, pixels at 1080p.
+    room: f32 = 24,
+    /// The smallest its screen gets, as a share of how it was made.
+    least: f32 = 0.5,
+    /// What was found the last time: most of the time it is that again.
+    before: f32 = 1,
+};
+
+/// **How large a screen may be for `box` to stand in the window**: `wanted` where there
+/// is room, and smaller than it was made where there is not. It is left prepared for
+/// the answer.
+pub fn standing(allocator: std.mem.Allocator, world: *const layout_mod.World, options: layout_mod.Options, box: Box, wanted: f32, prepare: ?Prepare) std.mem.Allocator.Error!f32 {
+    var laid: Laid = .init(allocator);
+    defer laid.deinit();
+    const most: usize = @intFromFloat(@max(@round((@min(wanted, most_wanted) - box.least) / step), 0));
+    var tries: usize = @min(most, @as(usize, @intFromFloat(@max(@round((box.before - box.least) / step), 0))));
+    var stands = try standsAt(&laid, world, options, box, prepare, tries);
+    if (stands) {
+        while (tries < most) : (tries += 1) {
+            if (try standsAt(&laid, world, options, box, prepare, tries + 1)) continue;
+            stands = false;
+            break;
+        }
+        if (!stands) _ = Prepare.at(prepare, sizeAt(box, tries));
+    } else while (!stands and tries > 0) {
+        tries -= 1;
+        stands = try standsAt(&laid, world, options, box, prepare, tries);
+    }
+    return sizeAt(box, tries);
+}
+
+fn sizeAt(box: Box, tries: usize) f32 {
+    const size = box.least + step * @as(f32, @floatFromInt(tries));
+    // As its file has it, to the last bit.
+    return if (@abs(size - 1) < step / 2) 1 else size;
+}
+
+fn standsAt(laid: *Laid, world: *const layout_mod.World, options: layout_mod.Options, box: Box, prepare: ?Prepare, tries: usize) std.mem.Allocator.Error!bool {
+    const size = sizeAt(box, tries);
+    if (!Prepare.at(prepare, size)) return false;
+    try laid.layOut(world, options, size);
+    const window: Rect = .{ .w = @floatFromInt(options.width), .h = @floatFromInt(options.height) };
+    const clear = layout_mod.clearOf(options.theme, options.edges, window);
+    const free = box.room * layout_mod.scaleOf(options.theme, options.width, options.height) * size;
+    for (laid.nodes.items) |*node| {
+        if (node.entity != box.entity) continue;
+        return node.rect.y >= clear.y + free - slack and node.rect.bottom() <= clear.bottom() - free + slack;
+    }
+    // It is not seen now.
+    return true;
 }
 
 /// A screen as it would be, and what its words are kept in.

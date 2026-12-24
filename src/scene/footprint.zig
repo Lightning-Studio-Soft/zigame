@@ -173,10 +173,27 @@ fn meshBox(world: *const World, entity: Entity, mesh: []const u8, models: ?model
     return .{ .center = (low + high) * math.splat(0.5), .half = (high - low) * math.splat(0.5) };
 }
 
+/// From how low to how high what `entity` itself draws reaches in the world, or
+/// null when it draws nothing with a size: how tall somebody is, for a camera
+/// that frames them (`story/timeline_cast.zig`).
+pub fn drawnSpan(world: *const World, entity: Entity, models: ?model_bounds.Lookup) ?[2]f32 {
+    if (!world.hasComponent(entity, Transform)) return null;
+    const renderer = world.getComponent(entity, components.MeshRenderer) orelse return null;
+    if (!renderer.visible) return null;
+    const box = meshBox(world, entity, renderer.getMesh(), models) orelse return null;
+    return boxSpan(hierarchy.worldTransform(world, entity), box.center, box.half, true);
+}
+
 /// The lowest of the eight corners of `center ± half` in the entity's frame,
 /// scaled by the composed scale when `scaled`.
 fn boxBottom(composed: Transform, center: Vec, half: Vec, scaled: bool) f32 {
+    return boxSpan(composed, center, half, scaled)[0];
+}
+
+/// The lowest and the highest of those corners.
+fn boxSpan(composed: Transform, center: Vec, half: Vec, scaled: bool) [2]f32 {
     var lowest = std.math.inf(f32);
+    var highest = -std.math.inf(f32);
     for (0..8) |corner| {
         var local = center + math.vec3(
             if (corner & 1 != 0) half[0] else -half[0],
@@ -186,8 +203,9 @@ fn boxBottom(composed: Transform, center: Vec, half: Vec, scaled: bool) f32 {
         if (scaled) local *= composed.scale;
         const point = composed.position + math.rotate(composed.rotation, local);
         lowest = @min(lowest, point[1]);
+        highest = @max(highest, point[1]);
     }
-    return lowest;
+    return .{ lowest, highest };
 }
 
 /// A collider's lowest point, or null for the shapes that have none of their

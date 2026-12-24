@@ -99,6 +99,17 @@ pub const Instance = struct {
     told: enum { nothing, shown, hidden } = .nothing,
     /// Nothing has been focused yet, so the first layout picks a widget.
     focus_seeded: bool = false,
+    /// It was up when a film began and leaves the game its input (a HUD, a bag): it
+    /// goes on, and is neither drawn nor worked until the film is over
+    /// (docs/STORY.md → "The picture").
+    behind_film: bool = false,
+    /// It has answers to a conversation on it: a click on one is an answer though the
+    /// game has the input, so the pointer is to be seen (`ops/talk_ops.zig`).
+    asks: bool = false,
+    /// **A story put it up** (`ops/story_screen.zig`), and takes it down: who speaks, or
+    /// the quests' tracker. It shows what the world holds, so it asks for none of the
+    /// game's `max_shown` places and is in no save of a rollback match.
+    by_itself: bool = false,
     /// What the player is doing with it: scrolled, chosen, pointed at.
     view: view_mod.View,
     /// It is what a pad types with (`ops/keyboard_ops.zig`).
@@ -160,14 +171,34 @@ pub const Instance = struct {
         self.captures_input = true;
     }
 
+    /// Whether it is a window over the running game that can be worked now.
+    fn isOpen(self: *const Instance) bool {
+        return self.interactive != .none and !self.behind_film;
+    }
+
     /// Whether it answers the pointer when that is on it.
     pub fn takesPointer(self: *const Instance) bool {
-        return self.captures_input or self.interactive != .none;
+        return self.captures_input or self.isOpen();
     }
 
     /// Whether the keys and the pads can work it.
     pub fn takesKeys(self: *const Instance) bool {
-        return self.captures_input or self.interactive == .focus;
+        return self.captures_input or (self.isOpen() and self.interactive == .focus);
+    }
+
+    /// **A film has the picture**, or gives it back. What the player had open on it, or
+    /// had hold of, is let go: nobody types into what is not seen.
+    pub fn putBehindFilm(self: *Instance, is_behind: bool) void {
+        if (is_behind and !self.behind_film) {
+            const view = &self.view;
+            self.stopTyping();
+            view.closePopup();
+            view.tips.clear(view.allocator);
+            view.windows.letGo(view.allocator, false);
+            view.hold = .{};
+            view.touch();
+        }
+        self.behind_film = is_behind;
     }
 
     /// The keys are no field's here any more. A window that only answers the pointer
@@ -459,15 +490,35 @@ pub const Stack = struct {
     /// load the file into. The caller calls `adopt`/`sort` afterwards, or
     /// `remove` when the file would not load.
     pub fn push(self: *Stack, name: []const u8, path: []const u8) Error!*Instance {
-        if (self.entries.items.len >= max_shown) return error.TooManyScreens;
+        if (self.isFull()) return error.TooManyScreens;
+        const instance = try self.add(name, path);
+        // What has just come up is what a person looks at now.
+        self.worked = null;
+        return instance;
+    }
+
+    /// One a story puts up by itself. There is always a place for it, and the window a
+    /// person works in keeps the keys.
+    pub fn pushByItself(self: *Stack, name: []const u8, path: []const u8) error{OutOfMemory}!*Instance {
+        const instance = try self.add(name, path);
+        instance.by_itself = true;
+        return instance;
+    }
+
+    /// Whether the game has as many up as it may.
+    fn isFull(self: *const Stack) bool {
+        var many: usize = 0;
+        for (self.entries.items) |instance| many += @intFromBool(!instance.by_itself);
+        return many >= max_shown;
+    }
+
+    fn add(self: *Stack, name: []const u8, path: []const u8) error{OutOfMemory}!*Instance {
         try self.entries.ensureUnusedCapacity(self.allocator, 1);
         const instance = try self.allocator.create(Instance);
         instance.* = .init(self.allocator);
         instance.setName(name);
         instance.setPath(path);
         self.entries.appendAssumeCapacity(instance);
-        // What has just come up is what a person looks at now.
-        self.worked = null;
         return instance;
     }
 
@@ -544,11 +595,16 @@ pub const Stack = struct {
 
     /// What is up now, for `goBack`. `forget` lets go of it.
     pub fn save(self: *Stack) error{OutOfMemory}!Moment {
-        const up = try self.allocator.alloc(Moment.Kept, self.entries.items.len);
+        var many: usize = 0;
+        for (self.entries.items) |instance| many += @intFromBool(!instance.by_itself);
+        const up = try self.allocator.alloc(Moment.Kept, many);
         errdefer self.allocator.free(up);
         try self.makeRoom();
-        for (up, self.entries.items) |*one, instance| {
-            one.* = .{ .instance = instance, .own = instance.own };
+        var filled: usize = 0;
+        for (self.entries.items) |instance| {
+            if (instance.by_itself) continue;
+            up[filled] = .{ .instance = instance, .own = instance.own };
+            filled += 1;
             instance.saves += 1;
         }
         return .{ .up = up };
@@ -589,11 +645,14 @@ pub const Stack = struct {
         }
         for (were_up) |instance| {
             if (moment.has(instance)) continue;
-            if (!instance.own) {
+            // A story's goes by what the world says once the ticks have run again.
+            if (instance.by_itself) {
+                self.entries.appendAssumeCapacity(instance);
+            } else if (!instance.own) {
                 instance.saves += 1;
                 instance.away = .not_yet;
                 self.aside.appendAssumeCapacity(instance);
-            } else if (self.entries.items.len >= max_shown or self.isShown(instance.name())) {
+            } else if (self.isFull() or self.isShown(instance.name())) {
                 self.letGo(instance, .closed);
             } else self.entries.appendAssumeCapacity(instance);
         }
@@ -622,7 +681,7 @@ pub const Stack = struct {
     /// playing. Null when it is another file's, or shown for the first time.
     /// The caller sorts.
     pub fn again(self: *Stack, name: []const u8, path: []const u8) ?*Instance {
-        if (self.entries.items.len >= max_shown) return null;
+        if (self.isFull()) return null;
         const kept = path[0..@min(path.len, max_path_len)];
         for (self.aside.items) |instance| {
             if (instance.away != .not_yet or !std.mem.eql(u8, instance.name(), name) or !std.mem.eql(u8, instance.path(), kept)) continue;
@@ -843,7 +902,7 @@ pub const Stack = struct {
     /// Whether anything up answers while the game keeps its input.
     pub fn isInteractive(self: *const Stack) bool {
         for (self.entries.items) |instance| {
-            if (instance.interactive != .none) return true;
+            if (instance.isOpen()) return true;
         }
         return false;
     }
@@ -855,7 +914,7 @@ pub const Stack = struct {
         while (index > 0) {
             index -= 1;
             const instance = self.entries.items[index];
-            if (instance.layer == .window and instance.interactive != .none and !instance.captures_input) return instance;
+            if (instance.layer == .window and instance.isOpen() and !instance.captures_input) return instance;
         }
         return null;
     }
@@ -865,8 +924,8 @@ pub const Stack = struct {
     /// not: it is used with whatever cursor the game shows.
     pub fn wantsCursor(self: *const Stack) bool {
         for (self.entries.items) |instance| {
-            if (instance.captures_input) return true;
-            if (instance.interactive != .none and instance.layer != .hud) return true;
+            if (instance.captures_input or instance.asks) return true;
+            if (instance.isOpen() and instance.layer != .hud) return true;
         }
         return false;
     }
@@ -875,6 +934,26 @@ pub const Stack = struct {
     pub fn top(self: *const Stack) ?*Instance {
         const count = self.entries.items.len;
         return if (count == 0) null else self.entries.items[count - 1];
+    }
+
+    /// The one over all the others but for a story's, which the game does not take down.
+    pub fn topOfGame(self: *const Stack) ?*Instance {
+        var index = self.entries.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (!self.entries.items[index].by_itself) return self.entries.items[index];
+        }
+        return null;
+    }
+
+    /// The names of the game's own that are up, back to front, for what starts with them.
+    pub fn namesOfGame(self: *const Stack, names: [][]const u8) void {
+        var count: usize = 0;
+        for (self.entries.items) |instance| {
+            if (instance.by_itself or count == names.len) continue;
+            names[count] = instance.name();
+            count += 1;
+        }
     }
 
     /// Whether anything up freezes the game.

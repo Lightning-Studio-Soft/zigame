@@ -31,6 +31,8 @@ const fox_bytes = @embedFile("../assets/fixtures/Fox.glb");
 test {
     _ = answer_budget;
     _ = @import("../schema/schema_summary.zig");
+    // The time line tools are held to the same ceiling beside their other tests.
+    _ = @import("timeline_tools_tests.zig");
 }
 
 /// One component's schema, asked for by name, may pass the ceiling: it is

@@ -1,0 +1,20 @@
+{
+  "blend": 0,
+  "speakers": [
+    { "id": "kai", "name": "Kai", "entity": "Kai", "color": [1, 0.76, 0.42], "speaking": "idle", "listening": "idle" },
+    { "id": "rei", "name": "Rei", "entity": "Rei", "color": [1, 0.55, 0.6], "speaking": "idle", "listening": "idle" }
+  ],
+  "lines": [
+    { "if": "quest.evening", "who": "kai", "say": "It is open. Go on in, I am right behind you.", "go": "end" },
+    { "who": "kai", "say": "That is close enough." },
+    { "who": "kai", "say": "The gate opens at sunrise. You are a whole night early." },
+    { "who": "rei", "say": "I could not sleep." },
+    { "who": "kai", "say": "So what do you want in there?", "choices": [
+      { "say": "To fight you. Now.", "do": "bold = true", "go": "fight" },
+      { "say": "To see the yard while it is quiet.", "do": "bold = false", "go": "quiet" }
+    ] },
+    { "id": "fight", "who": "kai", "say": "Good. I was tired of waiting, too.", "go": "open" },
+    { "id": "quiet", "who": "kai", "say": "It is at its best at this hour. Tomorrow it will be full of people." },
+    { "id": "open", "who": "kai", "say": "Come in, then.", "do": "start evening" }
+  ]
+}

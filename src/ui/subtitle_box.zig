@@ -74,6 +74,12 @@ pub const Look = struct {
     /// How dark the box is, 0 to 1.
     background: f32 = 0.6,
     place: file.Place = .bottom,
+    /// How much of the window is dark at its lower and its upper edge, below and over a
+    /// film's picture, in its pixels.
+    dark: f32 = 0,
+    /// How much of it, at the edge they stand at, has something else on it: the box of
+    /// whoever speaks.
+    taken: f32 = 0,
 };
 
 /// The words of one box as they are drawn. The widgets borrow them, so it
@@ -111,7 +117,6 @@ pub fn append(allocator: std.mem.Allocator, out: *std.ArrayList(Node), drawn: *[
     const wide: f32 = @floatFromInt(look.width);
     const tall: f32 = @floatFromInt(look.height);
     const pixel = pixelOf(look);
-    const edge = from_edge * layout.scaleFor(look.height);
     const count = @min(lines.len, drawn.len);
     if (count == 0) return;
     const size = sizeFor(drawn[0..count], lines[0..count], look);
@@ -125,15 +130,27 @@ pub fn append(allocator: std.mem.Allocator, out: *std.ArrayList(Node), drawn: *[
         const box = boxOf(&drawn[first - 1], size, pixel);
         if (first < count and used + box[1] > tall * most_tall) break;
         first -= 1;
-        const top = switch (look.place) {
-            .bottom => tall - edge - used - box[1],
-            .top => edge + used,
-        };
-        boxes[first] = .{ .x = (wide - box[0]) / 2, .y = top, .w = box[0], .h = box[1] };
+        boxes[first] = .{ .x = (wide - box[0]) / 2, .y = used, .w = box[0], .h = box[1] };
         used += box[1] + between * pixel;
     }
+    const edge = edgeFor(used - between * pixel, pixel, look);
+    for (boxes[first..count]) |*box| box.y = switch (look.place) {
+        .bottom => tall - edge - box.y - box.h,
+        .top => edge + box.y,
+    };
     // As they were said, which is how a list of the widgets is read.
     for (first..count) |index| try appendBox(allocator, out, &drawn[index], &lines[index], boxes[index], size, pixel, look);
+}
+
+/// How far from the edge they begin, `used` tall in all: all of them in the dark beside
+/// a film's picture where that has room, else all of them on the picture. Half of a line
+/// on either is hard to read and looks like a mistake.
+fn edgeFor(used: f32, pixel: f32, look: Look) f32 {
+    const usual = from_edge * layout.scaleFor(look.height);
+    if (look.taken > 0) return @max(usual, look.taken + between * pixel);
+    if (!(look.dark > 0)) return usual;
+    if (used + 2 * between * pixel <= look.dark) return (look.dark - used) / 2;
+    return @max(usual, look.dark + between * pixel);
 }
 
 /// How large a pixel at 1080p is here: by the window's height, as everything

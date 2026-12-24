@@ -54,6 +54,7 @@ const crowd_ops = @import("../ops/crowd_ops.zig");
 const subtitle_ops = @import("../ops/subtitle_ops.zig");
 const input_ops = @import("../ops/input_ops.zig");
 const nav_ops = @import("../ops/nav_ops.zig");
+const story_ops = @import("../ops/story_ops.zig");
 const nav_rewind = @import("../nav/rewind.zig");
 const ui = @import("../ui/mod.zig");
 
@@ -115,6 +116,10 @@ pub const StateSnapshot = struct {
     words: subtitle_ops.Moment,
     /// The screens that were up.
     screens: ui.stack.Moment = .{},
+    /// Which of them a film put up, and takes down again.
+    film_screens: []story_ops.Stories.Shown = &.{},
+    /// The sounds films had started, which the mixer has again (`audio/kept.zig`).
+    film_sounds: []story_ops.Stories.Sounding = &.{},
     /// What this frame said and the next frame's reaction rows hear.
     waiting: []event_bus.Event = &.{},
     /// The number each slot's next action takes: it is in its seed.
@@ -171,6 +176,10 @@ pub const StateSnapshot = struct {
         errdefer self.words.deinit(allocator);
         self.screens = try session.screens.save();
         errdefer session.screens.forget(&self.screens);
+        self.film_screens = try allocator.dupe(story_ops.Stories.Shown, session.stories.screens.items);
+        errdefer allocator.free(self.film_screens);
+        self.film_sounds = try allocator.dupe(story_ops.Stories.Sounding, session.stories.sounds.items);
+        errdefer allocator.free(self.film_sounds);
         if (session.crowds.count() > 0) {
             self.crowds = session.crowds.serialize(allocator) catch return error.OutOfMemory;
         }
@@ -215,6 +224,8 @@ pub const StateSnapshot = struct {
         self.level.deinit(allocator);
         self.words.deinit(allocator);
         session.screens.forget(&self.screens);
+        allocator.free(self.film_screens);
+        allocator.free(self.film_sounds);
         if (self.lua) |*lua| {
             if (session.scripts) |scripts| lua.deinit(scripts);
         }
@@ -241,6 +252,7 @@ pub const StateSnapshot = struct {
         try gameflow_ops.goBack(session, &self.level);
         try subtitle_ops.goBack(session, &self.words);
         try session.screens.goBack(&self.screens);
+        try session.stories.goBack(self.film_screens, self.film_sounds);
         if (self.lua) |*lua| {
             if (session.scripts) |scripts| try lua.restore(scripts);
         }

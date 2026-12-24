@@ -494,6 +494,8 @@ src/net/
 ├── description.zig         what it is told of one thing: enough to make it, with the parts under it
 ├── host_roster.zig         what the host holds for what a client has
 ├── client_roster.zig       the client's half: a thing comes and goes when the picture gets there
+├── state_sync_part.zig     a state no snapshot could carry, in parts: what goes, and what a client shows of it
+├── story_share.zig         time lines, conversations and quests: who has them, and a client's clocks between snapshots
 ├── relevance.zig           which entities a client has at all: whose they are, how far, in which room, whether they are seen
 ├── rooms.zig               the level's `Room`s, and what is seen from which
 ├── sight.zig               whether a player could see a thing: rays from their eyes, ahead by their ping
@@ -550,7 +552,9 @@ An entity's state in its slots is a **record** of integers — what both ends co
 bit. A snapshot entry is the record as its difference from a **baseline**: one bit per slot
 (changed or not), then each changed slot's value. The baseline is the newest record that
 client **acknowledged** (the host keeps every snapshot until then; a client acknowledges a
-snapshot only when it read all of it), or the layout's default record for a first send.
+snapshot only when it read all of it), or the layout's default record for a first send. It is
+good however old it is, until the client was sent thirty newer ones of that entity: a client
+keeps the last 32.
 
 ### The host
 
@@ -567,6 +571,10 @@ snapshot only when it read all of it), or the layout's default record for a firs
   `priority` over `1 + distance / 10 m` from that client's player, added up for every
   snapshot the entity waits — until `snapshot_budget` bytes (1,000) are spent. What does not
   fit waits, and its accumulator grows.
+- **What no snapshot could carry goes in parts** (`state_sync_part.zig`: 64 quests that all change
+  in one step, a full table of variables): as many whole rows as there is room for, the same
+  ones until the client has them, then those behind. A client keeps what it has of the rest
+  until it comes, one round trip later for each part.
 - What appears and what goes is told beside the snapshots, out of the same budget: "What
   appears and what goes" below.
 
@@ -750,6 +758,41 @@ comes and goes at its moment. One whose last snapshot was lost is sent again at 
 before its next turn goes on at the speed it had until it went. Leave `rate` at 0
 for what players shoot at: the picture is that much older. `priority` says who goes first when a snapshot is
 full, and `net.bytes_per_second` how much one client is sent (30,000: `snapshot_budget` is a thirtieth of it).
+
+### Stories in a match
+
+Time lines, conversations and quests (docs/STORY.md) are everybody's: the host plays them,
+and every client has them, without a `Replicated` that says so.
+
+- **What travels** is where a story is: a film's clock, the line of a conversation that is on
+  with what may be answered, how far each quest is. What a film does to the world does not
+  travel. Every machine plays the same file by the host's clock, so a gate, a light, a camera,
+  a sound or an actor of a film costs nothing. The clock runs on by itself between two
+  snapshots, for up to 250 ms without one, and from the spawn that brings a film to its first
+  snapshot; a film that ran a little ahead waits, and never goes back.
+- **Everybody plays the files they have.** A line, an answer or a moment of a film that a
+  client's own copy lacks is not shown there, and its log says so once for each story.
+- **It has to come with its entity**: in the scene, or started by its name
+  (`zigame.timeline.play("opening")`, `zigame.talk.start`, `zigame.quest.start`, or a row that
+  does), which makes one for it. A `Timeline`, `Talk` or `Quests` that is put on an entity the
+  clients have already stays the host's alone, and the log says so once.
+- **What a player does** (goes on, answers, holds the skip button) reaches the host as input
+  does, and a client sees its own choice move at once. `waits_for` and `skip_by` count the
+  players who are in the match, and wait for no slot the game plays itself.
+- **The host decides.** What a client does to its own copy reaches nobody and is overwritten
+  by the next snapshot. A client runs its own player's scripts only, as the host does: a story
+  one of them starts by its name comes from the host, for everybody. `timeline_end`,
+  `quest_done` and a story's own events are told on the host; a client's script asks
+  (`zigame.timeline.state`, `zigame.quest.state`).
+- **Who joins late** finds a film at its moment, a conversation on its line and the quests as
+  they are; and after the end of a film, the world it left. What a film moved that was stopped
+  half way, or that another film moved after it, a newcomer finds only where it is
+  `Replicated`.
+- **Variables are not a story.** A line that says `{coins}` shows the client's own: give the
+  entity with the `Variables` a `Replicated` whose `fields` name them.
+- **Measured** (`story_match_tests.zig`, at 150 ms each way, 20 ms of jitter and 5 % loss): a
+  film, its conversation and a quest, all on at once, add about 490 bytes a second a client,
+  and a client's film is at most 0.3 s behind the host's, the time the network takes included.
 
 ### Lag compensation
 
@@ -1512,7 +1555,9 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
     match is on, the scripts of that scene don't run there.
   - A scene that is **added** (`"additive"`, `"swap"`) with `Replicated` things in it is the host's to
     add: the clients are told of those, and one that adds it too has them twice. Walls and the like,
-    which are not `Replicated`, go in a scene that every machine adds.
+    which are not `Replicated`, go in a scene that every machine adds. A film, a conversation or a
+    quest in it is there once either way, the host's ("Stories in a match"); somebody with a body
+    who has a conversation is `Replicated` for that, so they are the host's to add.
 - **In-game lobby reactions:** UI buttons and reaction rows support `host_game` (target = port,
   value = `"model,players"`; the players are the cap, so a row's host admits no one after the start), `join_game` (target = `"host:port"`, value = a model, or empty for the host's), and `leave_game`.
   Local UI/menu presses stay responsive on networked clients via local input routing even while
@@ -1612,7 +1657,9 @@ out of sync.
 
 `zigame.ui.shown` and the `screen_shown` event speak of the machine they run on, and a button's rows
 act on that one alone. In lockstep and rollback nothing in the world may depend on them: a button whose
-row is `load_scene` puts the match out of sync. A row that would change a value of the game, such as
+row is `load_scene` puts the match out of sync. That goes for a `talk` or `tracker` screen of the game's
+own too, which a conversation or a quest puts up on each machine: what every one of them hears in the
+same tick is `talk_start` and `talk_end`. A row that would change a value of the game, such as
 `set_field`, does nothing there (docs/UI.md → "Values"); in a game made with 1.0 it does, on that machine
 alone, until `screens_leave_matches_alone` is turned on.
 

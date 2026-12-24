@@ -242,6 +242,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .sfx => return game_commands.runSfx(init, invocation, out),
         .music => return game_commands.runMusic(init, invocation, out),
         .texture => return game_commands.runTexture(init, invocation, out),
+        .timeline => return @import("timeline_command.zig").run(init, invocation, out),
         .remove_file => return asset_commands.runRemoveFile(init, invocation, out),
         .scene => return scene_commands.runScene(init, invocation, out),
         .mcp => return runMcp(init, invocation, out),

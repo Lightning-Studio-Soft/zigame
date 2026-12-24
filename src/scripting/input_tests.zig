@@ -32,6 +32,21 @@ test "pressed and released are one-frame edges" {
     try expect(!snapshot.released("Space"));
 }
 
+test "any press at all is told apart from what is held, and the frame after it is none" {
+    var snapshot: InputSnapshot = .{};
+    try expect(!snapshot.anyPressed());
+    try snapshot.setKey("Q", true);
+    try expect(snapshot.anyPressed());
+    snapshot.endFrame();
+    try expect(!snapshot.anyPressed());
+    try snapshot.setAction("jump", true);
+    try expect(snapshot.anyPressed());
+    snapshot.endFrame();
+    try snapshot.setAction("jump", false);
+    try snapshot.setKey("Q", false);
+    try expect(!snapshot.anyPressed());
+}
+
 test "key names are case-insensitive and axes default to zero" {
     var snapshot: InputSnapshot = .{};
     try snapshot.setKey("LeftShift", true);

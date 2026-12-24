@@ -19,6 +19,7 @@ const questions = @import("questions.zig");
 const rewind = @import("rewind.zig");
 const Rules = @import("rules.zig").Rules;
 const Lay = @import("lay.zig").Lay;
+const Told = @import("told.zig").Told;
 
 /// Ticks between two looks at the ground that is built ahead: a tile somebody
 /// asked for within `keep_ticks` stays.
@@ -204,6 +205,14 @@ pub const Navigation = struct {
         self.asked = .{};
     }
 
+    /// After `reset`, from a saved game: what these agents had told, each by the id
+    /// it has now.
+    pub fn recall(self: *Navigation, world: *const World, list: []const Told) Allocator.Error!void {
+        if (list.len == 0) return;
+        try self.stand();
+        for (list) |*told| try self.agents.recall(world, told);
+    }
+
     /// Look at the level for the first question about it, when no agent has
     /// had it looked at before. Until all of it was seen no ground is built, and
     /// none from what was let go of since the last tick.
@@ -233,7 +242,7 @@ pub const Navigation = struct {
     /// What the agents are about to do and the ground they do it on, as one
     /// number: two runs that agree on it go on alike. Null without an agent.
     pub fn digest(self: *const Navigation) ?u64 {
-        if (self.agents.order.items.len == 0) return null;
+        if (self.agents.walkers.items.len == 0) return null;
         var hasher = fold_mod.Hasher.init(self.now);
         fold_mod.fold(&hasher, self.grounds.digest());
         self.agents.digest(&hasher);
@@ -300,6 +309,7 @@ pub const Navigation = struct {
             .lay = reader.lay,
             .shifted = !first and !std.meta.eql(self.lay, reader.lay),
             .placing = &self.placing,
+            .engaged = reader.engaged,
         };
         try self.agents.look(&frame, &self.grounds);
         self.lay = reader.lay;

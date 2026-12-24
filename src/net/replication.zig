@@ -528,20 +528,24 @@ pub fn encode(writer: *BitWriter, layout: *const Layout, record: *const Record, 
             text_index += 1;
         };
         if (value == old) continue;
-        switch (slot.codec) {
-            .presence, .boolean => {},
-            .fixed, .integer => writer.signed(@bitCast(value -% old)),
-            .bounded => writer.bits(value, slot.bits),
-            .float32, .quaternion => writer.bits(value, 32),
-            .float64 => writer.bits(value, 64),
-            .enumeration, .entity => writer.varint(value),
-            .colour => writer.bits(value, 8),
-            .text => {
-                const bytes = record.text(text_index);
-                writer.varint(bytes.len);
-                writer.bytes(bytes);
-            },
-        }
+        writeValue(writer, slot, value, old, if (slot.codec == .text) record.text(text_index) else "");
+    }
+}
+
+/// One slot that changed from `old`; `text` is what a text slot says now.
+pub fn writeValue(writer: *BitWriter, slot: Slot, value: u64, old: u64, text: []const u8) void {
+    switch (slot.codec) {
+        .presence, .boolean => {},
+        .fixed, .integer => writer.signed(@bitCast(value -% old)),
+        .bounded => writer.bits(value, slot.bits),
+        .float32, .quaternion => writer.bits(value, 32),
+        .float64 => writer.bits(value, 64),
+        .enumeration, .entity => writer.varint(value),
+        .colour => writer.bits(value, 8),
+        .text => {
+            writer.varint(text.len);
+            writer.bytes(text);
+        },
     }
 }
 

@@ -57,6 +57,7 @@ const art_ops = @import("art_ops.zig");
 const script_ops = @import("script_ops.zig");
 const ui_ops = @import("ui_ops.zig");
 const language_ops = @import("language_ops.zig");
+const story_ops = @import("story_ops.zig");
 const edit_trail_ops = @import("edit_trail_ops.zig");
 const subtitle_ops = @import("subtitle_ops.zig");
 const art = @import("../blender/art.zig");
@@ -665,6 +666,8 @@ fn applyChange(self: *Session, change: watcher_mod.Change) void {
     } else if (std.mem.startsWith(u8, change.path, "scripts/")) {
         if (change.kind != .modified) self.noteBehavioursChanged();
         onScriptChanged(self, change.path, change.kind);
+    } else if (story_ops.isStoryFile(change.path)) {
+        story_ops.onFileChanged(self, change.path, change.kind);
     } else if (std.mem.startsWith(u8, change.path, "src/")) {
         // Native code: marked stale, never built by a file change (D30 (7)).
         native_ops.onSourceChanged(self, change.path, change.kind);
@@ -702,6 +705,7 @@ pub fn onAssetChanged(self: *Session, path: []const u8, kind: watcher_mod.Kind) 
     if (self.audio) |sound| sound.invalidateAsset(path);
     self.animation_library.invalidate(path);
     self.fight_library.invalidate(path);
+    story_ops.modelsChanged(self);
     // A font `project.json` names: the HUD overlays take it on their next
     // frame (docs/ASSETS.md → "Fonts").
     if (kind != .deleted) _ = project_fonts.refreshFile(self.allocator, &self.project, path, self.fonts_held);
@@ -740,6 +744,8 @@ fn onPackageFileChanged(self: *Session, change: watcher_mod.Change) void {
         self.onPrefabChanged(change.path, change.kind);
     } else if (std.mem.startsWith(u8, inner, "assets/")) {
         onAssetChanged(self, change.path, change.kind);
+    } else if (story_ops.isStoryFile(inner)) {
+        story_ops.onFileChanged(self, change.path, change.kind);
     } else {
         ops_log.info("package file {s}: {s}", .{ @tagName(change.kind), change.path });
     }

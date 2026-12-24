@@ -749,6 +749,42 @@ fn touchPad(frame: u64) ?pads.Report {
 
 const touch_last_frame: u64 = 200;
 
+test "while a film is on the touch controls have a button for it, and holding it skips the film" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    const session = host.session;
+    @import("../ops/story_ops_skip_tests.zig").standStill(session);
+    try session.project.writeFile("timelines/intro.timeline.json",
+        \\{ "length": 20, "shots": [ { "at": 0, "position": [0, 2, 9], "look_point": [0, 0, 0] } ] }
+    );
+    _ = host.frame(frame_ms);
+    try std.testing.expectEqual(@as(u32, 0), host.touchSkip());
+    const film = try session.world.createNamedEntity("Film");
+    var line: components.Timeline = .{ .state = .playing };
+    line.setFile("timelines/intro.timeline.json");
+    try session.world.setComponent(film, components.Timeline, line);
+    _ = host.frame(frame_ms);
+    // Esc, Backspace, or a pad's B: the page has the pad's.
+    try std.testing.expectEqual(@as(u32, 2), host.touchSkip());
+    for (0..60) |_| {
+        const code = host.touchSkip();
+        host.gamepad(pads.touch_pad, .{ .buttons = if (code == 0) 0 else @as(u32, 1) << @intCast(code - 1) });
+        _ = host.frame(frame_ms);
+    }
+    try std.testing.expectEqual(components.timeline_mod.State.done, session.world.getComponent(film, components.Timeline).?.state);
+    try std.testing.expectEqual(@as(u32, 0), host.touchSkip());
+    // One of another action has that action's button, and one nobody may skip has none.
+    const again = session.world.getComponentMut(film, components.Timeline).?;
+    again.restart(20);
+    again.setSkipAction("jump");
+    _ = host.frame(frame_ms);
+    try std.testing.expectEqual(@as(u32, 1), host.touchSkip());
+    session.world.getComponentMut(film, components.Timeline).?.skip = .no;
+    try std.testing.expectEqual(@as(u32, 0), host.touchSkip());
+}
+
 test "a touch-played session is recorded as replay rows that replay natively to the same digest on every frame" {
     // docs/WEB.md -> "Touch controls": the page's touch overlay reports a
     // virtual pad; the host records what it fed the game through

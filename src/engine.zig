@@ -424,6 +424,7 @@ test {
     _ = @import("editor/agent_card.zig");
     _ = @import("editor/agent_card_more.zig");
     _ = @import("editor/agent_sign_in.zig");
+    _ = @import("cli/timeline_command.zig");
     _ = @import("editor/asset_drop.zig");
     _ = @import("editor/git_card.zig");
     _ = @import("editor/assets_sheet.zig");
@@ -499,6 +500,8 @@ test {
     // render_asset's pictures (docs/ASSETS.md -> "The engine's own views"): the views on a
     // real device, named here for the same reason as the gate above.
     _ = @import("ops/asset_render_gpu_tests.zig");
+    // A time line's strip on a real device (docs/STORY.md -> "Seeing one"), for the same reason.
+    _ = @import("ops/timeline_strip_render_tests.zig");
     // An upgrade's comparison on one real picture (docs/PACKAGING.md ->
     // "Upgrading a project"), named here for the same reason.
     _ = @import("ops/upgrade_ops_render_tests.zig");

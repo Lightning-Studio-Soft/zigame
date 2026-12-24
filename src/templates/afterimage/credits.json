@@ -1,0 +1,22 @@
+{
+  "credits": [
+    {
+      "path": "assets/sounds/bell.wav",
+      "title": "bell",
+      "source": "made with zigame's make_sound (blip, seed 0)",
+      "license": "own"
+    },
+    {
+      "path": "assets/sounds/gate.wav",
+      "title": "gate",
+      "source": "made with zigame's make_sound (step, seed 0)",
+      "license": "own"
+    },
+    {
+      "path": "assets/sounds/thud.wav",
+      "title": "thud",
+      "source": "made with zigame's make_sound (land, seed 0)",
+      "license": "own"
+    }
+  ]
+}

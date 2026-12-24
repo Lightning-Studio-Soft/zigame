@@ -102,7 +102,14 @@ src/
 │                       Jolt's recorder bit for bit, Box2D's bodies within tolerance), kit.zig (`Session.kit`: ropes before `sync`,
 │                       impacts + destruction after the events), jolt_ragdolls.zig + active_ragdoll.zig + ragdoll_pose.zig
 │                       (ActiveRagdoll, Grab: 3D only), destruction.zig, ropes.zig, impact_audio.zig; gate26a_tests.zig is the gate
-├── animation/          skinned animation (core tier): pose.zig (TRS + blending), motion.zig (the recipe — weighted clip samples, also the renderer's pose-cache key), blend.zig (BlendTree), layers.zig (AnimationLayers: clips over the Animator's), states.zig (AnimationStates: the state machine a `.states.json` describes), root_motion.zig, foot_ik.zig, limb_ik.zig + limb_ik_tick.zig + look_at.zig (LimbIk: hands and feet to targets, planted; the head and eyes look), morph.zig, library.zig (the tick's own glTF models, like physics' mesh cache); system.zig ticks through `Hooks` the Session passes (library, character mover, ground ray); docs/RENDERING.md → "Animation"
+├── animation/          skinned animation (core tier): pose.zig (TRS + blending), motion.zig (the recipe — weighted clip samples, also the renderer's pose-cache key), blend.zig (BlendTree), layers.zig (AnimationLayers: clips over the Animator's), states.zig (AnimationStates: the state machine a `.states.json` describes), root_motion.zig, foot_ik.zig, limb_ik.zig + limb_ik_tick.zig + look_at.zig (LimbIk: hands and feet to targets, planted; the head and eyes look), face.zig (where somebody's eyes are in what they play, for whoever films them), morph.zig, library.zig (the tick's own glTF models, like physics' mesh cache); system.zig ticks through `Hooks` the Session passes (library, character mover, ground ray); docs/RENDERING.md → "Animation"
+├── story/              scenes on a time line (core tier, docs/STORY.md): timeline_file.zig (the *.timeline.json format), timeline_plan.zig (inner time lines unrolled,
+│                       keys grouped into tracks), timeline_eval.zig (what the plan is at a moment), timeline_runner.zig (one step of it in a World), camera_rig.zig +
+│                       camera_path.zig + sway.zig (film cameras), film_stage.zig (who is in the picture, and the camera it is taken with) + film_lens.zig (what the
+│                       renderer asks of such a camera), field_key.zig, clip_track.zig; ops/story_ops.zig is the session's end: input, sounds, screens, skipping;
+│                       ops/film_ops.zig what a film has over the picture (bars, its colour, no HUD);
+│                       talk_file.zig + talk_runner.zig (conversations; ops/talk_ops.zig), quest_file.zig + quest_runner.zig (quests; ops/quest_ops.zig), condition.zig +
+│                       deed.zig (what they ask and do, in words); project/story_check.zig + story_names_check.zig are their `zigame check`
 ├── fighting/           the fighting kit: motion.zig (numpad input buffer, 236/623/[4]6/negative
 │                       edge), frame_data.zig (the *.moves.json format: boxes, hit, cancels; 0.1 mm Units), match.zig (two fighters a frame at a time: a plain
 │                       value, so a copy is a save), training.zig (measured frame data, the advantage readout, the dummy), system.zig (a FightStage's match
@@ -134,7 +141,7 @@ src/
 │                       size of body, built on the job pool a few tiles a tick). Ways: search.zig (A*, the funnel), target.zig (where one ends), far.zig (the
 │                       long look), areas.zig, link.zig, placed.zig (`NavLink`, doors), crossing.zig. Agents: system.zig (`Navigation`, the Session's),
 │                       agents.zig + walker.zig (the phases of a tick), avoid.zig (reciprocal avoidance), others.zig, doorways.zig + manners.zig (a crowd at a
-│                       door), sharing.zig (turns on a ladder). Asking: questions.zig, islands.zig, words.zig, map.zig + picture.zig. grid_nav.zig is `zigame.nav.find_path`'s flat grid, on its own
+│                       door), sharing.zig (turns on a ladder), told.zig (what a save keeps of them). Asking: questions.zig, islands.zig, words.zig, map.zig + picture.zig. grid_nav.zig is `zigame.nav.find_path`'s flat grid, on its own
 ├── audio/              AudioEngine over miniaudio (vendor/miniaudio); AudioSource/AudioListener live in components/; host_mode.zig: a window host (`zigame run`, a packaged game, the editor, `zigame sound`) opens the sound device, everything headless and every test build none, ZIGAME_AUDIO=none mutes a run; nodes.zig: zigame's own miniaudio nodes (per-bus meters behind `get_buses`' rms/peak, the ReverbZone room, the AudioOcclusion low-pass fed by a physics ray the Session hands over as `AudioEngine.occluder`); docs/AUDIO.md
 ├── cues/               cue_file.zig (the `cues/<name>.cue.json` format: an effect, a sound and an animation under one name; docs/PROJECT_FORMAT.md -> "Cues").
 │                       ops/cue_ops.zig plays one, net/cues.zig sends it
@@ -356,6 +363,13 @@ movers           the bus opens; every Mover that MOVES (waypoints, oscillate,
                  rotate) moves — before physics, so the step carries a lift's
                  riders to where the lift is drawn this frame (docs/PHYSICS.md →
                  "Moving platforms"); `behaviours.beforePhysics`
+quests           what was asked of each, and the steps whose conditions hold (docs/STORY.md →
+                 "Quests"); the events a step waits for are counted as they are told
+conversations    every Talk that is on: what the players answered, and what its next line
+                 does (docs/STORY.md → "Talk"); before the time lines, as one may wait for it
+time lines       every playing Timeline's clock runs and tells the open bus its events;
+                 its keys, clips, effects and actors are what the new time says
+                 (docs/STORY.md), so a gate a key opens carries who stands on it too
                  ↑ …and everything from here to `Spinner` is SKIPPED entirely
                    while a shown screen has `pauses_world` on
 navigation       the voxel chunks a body may stand on are built, then the ground
@@ -388,6 +402,8 @@ animation        each AnimationStates machine steps and chooses the clips; Anima
 particles        emitters simulate
 Spinner          (superseded by Mover in `rotate` mode; skipped on an entity
                   that has one)
+film             a time line's camera looks at where everybody is by now, and what its
+                 keys hold in place is put back where physics or a script moved it
 subtitles        the words of the sounds that start below go up in the same frame
 audio            last: every Transform is final, so a spatial sound is placed right;
                  after it the controllers are told what the frame made of their

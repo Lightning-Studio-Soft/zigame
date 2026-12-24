@@ -309,7 +309,9 @@ const Teller = struct {
             if (!reached and row.why.len == 0) row.why = why;
         };
         row.places = places.items;
+        const halted = navmesh.errand.paceOf(errand.speed orelse agent.speed) == 0;
         if (walker) |own| {
+            if (own.holdup == .halted and !halted) row.why = navmesh.words.speaks;
             // It knows that there is no way; this says why.
             if (own.holdup == .no_way and spot != null) {
                 if (row.places.len > 0 and row.places[0].why.len > 0) {
@@ -326,7 +328,6 @@ const Teller = struct {
         } else {
             row.trouble = row.why.len > 0;
             if (ways.len > 0) row.state = if (row.trouble) state_cut_off else state_ready;
-            const halted = navmesh.errand.paceOf(errand.speed orelse agent.speed) == 0;
             if (halted and ways.len > 0 and !row.trouble) row.why = navmesh.words.holdup(.halted);
         }
         // Who is asked about by name was told all that can be said.

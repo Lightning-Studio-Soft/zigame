@@ -36,10 +36,13 @@ const validate = @import("validate.zig");
 const net_check = @import("net_check.zig");
 const audio_buses = @import("../audio/buses.zig");
 const setting_mod = @import("../components/setting.zig");
+const story_check = @import("story_check.zig");
+const story_files = @import("story_files.zig");
 const credits_assets = @import("../assets/credits.zig");
 const bundled_fonts = @import("bundled_fonts.zig");
 const screen_files = @import("screen_files.zig");
 const ui_rules = @import("ui_validate_rules.zig");
+const quest_rules = @import("ui_validate_quests.zig");
 const SpokenNames = @import("spoken_names.zig").SpokenNames;
 const language_rules = @import("ui_validate_languages.zig");
 const Languages = @import("../ui/languages.zig").Languages;
@@ -117,6 +120,11 @@ fn diagnoseWorld(
         const label = world.getComponent(entity, components.Label).?;
         try checkFont(allocator, &list, project, null, world.getName(entity) orelse "a Label", label.getFont());
     }
+    // What the time lines, conversations and quests say with a `@key`.
+    var stories = story_files.Files.init(allocator, project);
+    defer stories.deinit();
+    var told: Finds = .{ .allocator = allocator, .list = &list };
+    try story_check.checkKeys(&told, &stories, table, &known);
 
     var spoken = SpokenNames.init(allocator, project);
     defer spoken.deinit();
@@ -280,9 +288,9 @@ fn checkScreen(
     for (screen.entitiesWith(components.Bar)) |entity| {
         const bar = screen.getComponent(entity, components.Bar).?;
         const who = screen.getName(entity) orelse "a Bar";
-        if (!try judge.checkOwnName(who, bar.getSource(), entity)) try checkSource(allocator, list, registry, game, path, who, bar.getSource());
+        if (!try quest_rules.checkNumber(&judge, who, bar.getSource()) and !try judge.checkOwnName(who, bar.getSource(), entity)) try checkSource(allocator, list, registry, game, path, who, bar.getSource());
         if (bar.max_source_len != 0) {
-            if (!try judge.checkOwnName(who, bar.getMaxSource(), entity)) try checkSource(allocator, list, registry, game, path, who, bar.getMaxSource());
+            if (!try quest_rules.checkNumber(&judge, who, bar.getMaxSource()) and !try judge.checkOwnName(who, bar.getMaxSource(), entity)) try checkSource(allocator, list, registry, game, path, who, bar.getMaxSource());
         } else if (bar.max == bar.min) {
             try add(allocator, list, .err, path, "{s} has min == max, so it can only ever read empty", .{who});
         }
@@ -353,8 +361,9 @@ fn checkGameflow(
         const unknown = screen.getComponent(entity, components.SettingsPage).?.unknownPage() orelse continue;
         try add(allocator, list, .err, path, "{s} has a page called \"{s}\", which is not keyboard, controller, looking, touch, timing, seeing or hearing", .{ screen.getName(entity) orelse "a SettingsPage", unknown });
     }
-    // A `start_level` row on a button: the level it names must be one the
-    // game's list has (a name, a number from 1, or next/current/empty).
+    // A row on a button: a level it starts must be one the game's list has (a
+    // name, a number from 1, or next/current/empty), and a time line, a
+    // conversation or a quest one that is there.
     for (registry.allMetas()) |*meta| {
         const table = meta.rowTable(components.reactions.table_name) orelse continue;
         if (table.stride != @sizeOf(components.Reaction)) continue;
@@ -364,7 +373,21 @@ fn checkGameflow(
             for (0..field_access.rowCount(ptr, table)) |index| {
                 var row: components.Reaction = .{};
                 @memcpy(std.mem.asBytes(&row), field_access.rowPtr(ptr, table, index)[0..@sizeOf(components.Reaction)]);
-                if (row.do != .start_level) continue;
+                switch (row.do) {
+                    .start_level => {},
+                    .play_timeline, .stop_timeline, .skip_timeline, .start_talk, .stop_talk, .start_quest => {
+                        var found: [validate.max_row_problems]validate.RowProblem = undefined;
+                        const count = validate.diagnoseReactionRow(.{ .project = project, .registry = registry, .world = game }, &row, &found);
+                        for (found[0..count]) |problem| {
+                            var buffer: [validate.max_problem_bytes]u8 = undefined;
+                            var writer: std.Io.Writer = .fixed(&buffer);
+                            problem.write(&writer) catch {};
+                            try add(allocator, list, problem.severity, path, "{s}: {s} reaction {d} {s}", .{ screen.getName(entity) orelse meta.name, meta.name, index + 1, writer.buffered() });
+                        }
+                        continue;
+                    },
+                    else => continue,
+                }
                 const target = row.getTarget();
                 if (components.levels_mod.isTargetWord(target)) continue;
                 const known = if (levels) |found| found.find(target) != null else false;

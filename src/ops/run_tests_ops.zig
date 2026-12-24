@@ -18,6 +18,7 @@ const input_ops = @import("input_ops.zig");
 const named_hands = @import("named_hands.zig");
 const prefab_ops = @import("prefab_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
+const story_ops = @import("story_ops.zig");
 const test_children = @import("test_children.zig");
 const tests_background = @import("tests_background.zig");
 const variables_mod = @import("../components/variables.zig");
@@ -155,8 +156,17 @@ pub fn inject(self: *Session, request: inject_mod.Request) anyerror!void {
     harness_ops.recordInjection(self, request);
 }
 
+/// The steps a test counts. What is left of a film it skipped is played at once
+/// between two of them, as a frame of the host plays it.
 fn hostStep(ctx: *anyopaque, frames: u32) anyerror!void {
-    return from(ctx).ops().step(frames);
+    const self = from(ctx);
+    const trips = self.error_trips;
+    for (0..frames) |_| {
+        try self.ops().step(1);
+        // The frame that failed is the last (`pause_on_error`).
+        if (self.error_trips != trips) return;
+        story_ops.hurryToEnd(self);
+    }
 }
 
 fn hostFindEntity(ctx: *anyopaque, name: []const u8) ?Entity {

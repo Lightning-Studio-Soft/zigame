@@ -96,7 +96,7 @@ fn sourceOf(pass: *Pass, entity: sparse_set.Entity, text: *const components.Text
 /// The pieces of the text that is node `index`, and what it says without its marks.
 pub fn layoutPieces(pass: *Pass, text: *const components.Text, index: usize, depth: u16) Error!void {
     if (pass.options.arena == null) return;
-    try layWords(pass, try sourceOf(pass, pass.out.items[index].entity, text), .{ .index = index, .box = pass.out.items[index].rect, .depth = depth, .is_walked = text.visible });
+    try layWords(pass, try sourceOf(pass, pass.out.items[index].entity, text), .{ .index = index, .box = pass.out.items[index].content, .depth = depth, .is_walked = text.visible });
 }
 
 /// Where words go: into `box`, as pieces of node `index`.

@@ -125,6 +125,7 @@ const placement = [_]struct { path: []const u8, group: Group }{
     .{ .path = "docs/PROJECT_FORMAT.md", .group = .making_games },
     .{ .path = components_path, .group = .making_games },
     .{ .path = "docs/SCRIPTING.md", .group = .making_games },
+    .{ .path = "docs/STORY.md", .group = .making_games },
     .{ .path = "docs/COMMANDS.md", .group = .making_games },
     .{ .path = "docs/TESTING.md", .group = .making_games },
     .{ .path = "docs/TEMPLATES.md", .group = .making_games },

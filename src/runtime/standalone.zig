@@ -300,13 +300,14 @@ fn runHeadless(session: *Session, options: Options, window: @import("../project/
     var pacer = frame_pacer.Pacer.start(system_clock.clock().now(), frame_pacer.period_60hz_ns);
     var next_periodic: f64 = if (options.periodic) |periodic| periodic.interval_seconds else 0;
     while (true) {
-        // A live network session runs the ticks at the peers' pace
-        // (docs/NETWORKING.md); the seconds then count the loop's own.
+        // One step a turn, whatever speed the game asks for, and what is left of a
+        // film the player skipped. A live network session runs the ticks at the
+        // peers' pace (docs/NETWORKING.md); the seconds then count the loop's own.
         if (session.net_live != null) {
             summary.steps += session.advance(Session.fixed_dt);
         } else {
             session.tick(Session.fixed_dt);
-            summary.steps += 1;
+            summary.steps += 1 + session.playSkipped(null);
         }
         summary.simulated_seconds += Session.fixed_dt;
         if (options.periodic) |periodic| {
@@ -455,10 +456,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     var pacing_window: FramePacing = .{};
     var pacing_run: FramePacing = .{};
     var last_report = last_time;
-    // A watched recording's next row to inject: each frame's rows go in once,
-    // even when a frame takes more than one tick to step.
-    var watch_next_frame: u64 = 0;
-    var watched_all = false;
+    var watching: ?frame_steps_mod.Watching = if (options.watch) |recording| .{ .recording = recording } else null;
     var last_cursor_locked = false;
     var last_cursor_visible = true;
     var typing: typing_host.TypingHost = .init(session.host_allocator, window.handle);
@@ -561,24 +559,9 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         var over_time = false;
         const steps_before = summary.steps;
         var frame_dropped: u32 = 0;
-        if (options.watch) |recording| {
-            frame_steps_mod.owe(session, &accumulator, real_seconds);
-            while (accumulator >= Session.fixed_dt) {
-                if (session.frame > recording.lastFrame()) {
-                    watched_all = true;
-                    break;
-                }
-                if (session.frame >= watch_next_frame) {
-                    injectRecorded(session, recording, session.frame);
-                    watch_next_frame = session.frame + 1;
-                }
-                // The `replay` op's own step, so a watched run is the same
-                // game as the headless re-run of the same file.
-                try session.ops().step(1);
-                accumulator -= Session.fixed_dt;
-                summary.steps += 1;
-                summary.simulated_seconds += Session.fixed_dt;
-            }
+        if (watching) |*recorded_run| {
+            const stepped = try frame_steps_mod.watch(session, recorded_run, real_seconds, &accumulator, &summary.simulated_seconds);
+            summary.steps += stepped.steps;
         } else if (session.net_live != null) {
             // The live driver decides how many ticks the peers allow; the
             // seconds count the loop's own (a match waiting for a player
@@ -700,6 +683,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             last_report = now;
         }
 
+        const watched_all = if (watching) |*recorded_run| recorded_run.over else false;
         if (over_time or watched_all) break;
     }
     // A frame cut short by a quit is not judged.
@@ -745,9 +729,6 @@ pub fn startWatching(session: *Session, recording: *const harness.Replay) !void 
     for (recording.header.screens) |name| if (name.len != 0) try session.showScreenNamed(name, false);
     player_ops.playAsRecorded(session, &recording.header);
 }
-
-/// A recording's rows for one frame, as the editor's Watch hands them.
-pub const injectRecorded = @import("../ops/replay_watch.zig").inject;
 
 /// Average HUD CPU cost per rendered frame, in milliseconds.
 fn hudMsPerFrame(summary: Summary) f64 {
@@ -992,7 +973,7 @@ fn recordInput(session: *Session, recorded: *local_players.Recorded, held: *cons
 fn recordStartUi(session: *Session) !void {
     const recording = session.recorder orelse return;
     var names: [harness.replay.max_initial_screens][]const u8 = @splat("");
-    for (session.screens.shown(), 0..) |screen, index| names[index] = screen.name();
+    session.screens.namesOfGame(&names);
     try recording.setInitialScreens(names);
     recording.header.viewport = .{ session.ui_width, session.ui_height };
     window_ops.record(session, recording);
@@ -1083,6 +1064,7 @@ test "a recording gets one row when an input goes down and one when it comes up"
 }
 
 test {
+    _ = @import("frame_steps_story_tests.zig");
     _ = @import("standalone_tests.zig");
     // The frame on every swapchain format a surface may offer (Phase 15).
     _ = @import("standalone_surface_tests.zig");

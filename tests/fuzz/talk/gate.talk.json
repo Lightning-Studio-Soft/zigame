@@ -1,0 +1,12 @@
+{ "note": "The guard at the gate.", "skip": true, "waits_for": "any", "blend": 0.5, "reveal": 0.3,
+  "speakers": [ { "id": "guard", "name": "Gatekeeper", "entity": "Guard", "color": [1, 0.78, 0.42], "speaking": "Talk", "listening": "Idle" }, { "id": "hero", "entity": "Hero" } ],
+  "lines": [
+    { "if": "has_key and name != Mira", "who": "guard", "say": "You again, {name}.", "go": "ask" },
+    { "who": "guard", "say": "Halt!", "voice": "assets/halt.wav", "volume": 0.8, "do": ["coins += 1", "start t"], "once": true, "clip": "Salute" },
+    { "id": "ask", "who": "guard", "say": "Do you have the key?", "choices": [
+      { "say": "Here it is.", "if": "has_key or quest.t.first", "do": "emit gate_open 2", "go": "thanks" },
+      { "say": "What key?", "once": true, "do": "done t.first" },
+      { "say": "Not yet.", "go": "end" } ] },
+    { "who": "hero", "say": "I never had one.", "do": "has_key = true", "go": "ask", "shot": { "frame": ["Hero"], "size": "close" } },
+    { "id": "thanks", "who": "guard", "say": "Go through.", "for": 2 },
+    { "do": "coins += 10" } ] }

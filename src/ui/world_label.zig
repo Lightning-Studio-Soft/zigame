@@ -23,6 +23,7 @@ const sparse_set = @import("../ecs/sparse_set.zig");
 const components = @import("../components/mod.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const fight_camera = @import("../fighting/camera.zig");
+const film_lens = @import("../story/film_lens.zig");
 
 pub const World = world_mod.World;
 pub const Entity = sparse_set.Entity;
@@ -55,19 +56,15 @@ pub const CameraView = struct {
     far: f32,
     mode: components.ProjectionMode,
     ortho_size: f32,
+    /// A film's camera shows more above and below in a tall window.
+    lens: film_lens.Lens = .{},
 
     pub fn viewProjection(self: CameraView, aspect: f32) math.Mat {
         const view = math.lookAtRh(self.position, self.position + self.forward, self.up);
+        const half = self.ortho_size * self.lens.taller(aspect);
         const projection = switch (self.mode) {
-            .perspective => math.perspectiveFovRh(self.fov_y, aspect, self.near, self.far),
-            .orthographic => math.orthographicOffCenterRh(
-                -self.ortho_size * aspect,
-                self.ortho_size * aspect,
-                self.ortho_size,
-                -self.ortho_size,
-                self.near,
-                self.far,
-            ),
+            .perspective => math.perspectiveFovRh(self.lens.angleIn(self.fov_y, aspect), aspect, self.near, self.far),
+            .orthographic => math.orthographicOffCenterRh(-half * aspect, half * aspect, half, -half, self.near, self.far),
         };
         return math.mul(view, projection);
     }
@@ -99,6 +96,8 @@ fn cameraWith(world: *const World, share: f32) ?CameraView {
         camera.shake_intensity *= share;
         if (fight_camera.shownAt(world, entity, share)) |calmer| transform = calmer;
     }
+    const lens = film_lens.of(world, entity);
+    if (lens) |known| transform = known.shownAt(transform, share, 1);
     const shake = camera.shakeOffset();
     const right = transform.right();
     const up = transform.up();
@@ -112,6 +111,7 @@ fn cameraWith(world: *const World, share: f32) ?CameraView {
         .far = @max(camera.far, camera.near + 0.01),
         .mode = camera.mode,
         .ortho_size = camera.ortho_size,
+        .lens = lens orelse .{},
     };
 }
 
@@ -144,13 +144,13 @@ pub fn screenToRay(camera: CameraView, x: f32, y: f32, width: u32, height: u32) 
 
     switch (camera.mode) {
         .perspective => {
-            const half_h = @tan(camera.fov_y * 0.5);
+            const half_h = @tan(camera.lens.angleIn(camera.fov_y, aspect) * 0.5);
             const half_w = half_h * aspect;
             const dir = math.normalize3(fwd + right * math.splat3(ndc_x * half_w) + up * math.splat3(ndc_y * half_h));
             return .{ .origin = camera.position, .direction = dir };
         },
         .orthographic => {
-            const half_h = camera.ortho_size;
+            const half_h = camera.ortho_size * camera.lens.taller(aspect);
             const half_w = half_h * aspect;
             const origin = camera.position + right * math.splat3(ndc_x * half_w) + up * math.splat3(ndc_y * half_h);
             return .{ .origin = origin, .direction = fwd };

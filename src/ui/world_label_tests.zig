@@ -117,3 +117,29 @@ test "an orthographic camera places a tag too" {
     // A metre up out of ten is a twentieth of the frame above the middle.
     try expectEqual(@as(f32, 450), placed.y);
 }
+
+test "in a tall window a tag is where a film's wider picture has what it names, and the ray through it finds it" {
+    var built = try scene();
+    defer built.world.deinit();
+    const world = &built.world;
+    world.getComponentMut(built.subject, components.Transform).?.position = .{ 1, 0.5, 0, 1 };
+    world.getComponentMut(built.subject, components.Label).?.world_offset = math.vec3(0, 0, 0);
+    const camera = world.getComponentMut(built.camera, components.CameraComponent).?;
+    camera.fov = 60;
+    const cut_off = world_label.place(world, built.subject, 540, 960).?;
+    try world.setComponent(built.camera, @import("../story/film_lens.zig").Lens, .{ .film = 1 });
+    const placed = world_label.place(world, built.subject, 540, 960).?;
+    // As far to the side as a window of four by three has it, to the pixel.
+    const share = 1.0 / (5.0 * @tan(math.toRadians(30.0)) * 4.0 / 3.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 270 + 270 * share), placed.x, 0.51);
+    try expect(cut_off.x > placed.x + 50);
+    for ([_]components.ProjectionMode{ .perspective, .orthographic }) |mode| {
+        world.getComponentMut(built.camera, components.CameraComponent).?.mode = mode;
+        const at = world_label.place(world, built.subject, 540, 960).?;
+        const ray = world_label.screenToRay(world_label.activeCamera(world).?, at.x, at.y, 540, 960).?;
+        const reach = -ray.origin[2] / ray.direction[2];
+        const hit = ray.origin + ray.direction * math.splat3(reach);
+        try std.testing.expectApproxEqAbs(@as(f32, 1), hit[0], 0.03);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), hit[1], 0.03);
+    }
+}

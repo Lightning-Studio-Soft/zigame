@@ -48,6 +48,7 @@ const input_frame_mod = @import("input_frame.zig");
 const session_mod = @import("session.zig");
 const channel_mod = @import("channel.zig");
 const Shelf = @import("shelf.zig").Shelf;
+const Stripped = @import("../story/timeline_cast.zig").Stripped;
 
 const World = world_mod.World;
 const ComponentRegistry = component_registry.ComponentRegistry;
@@ -445,8 +446,9 @@ pub fn predictedBody(body: *components.RigidBody) void {
 /// client's own: its scripts off, its behaviours and physics drivers gone (to
 /// `shelf`, when there is one, for the actions that need them), a replicated
 /// dynamic body a kinematic trigger (`proxyBody`), a `Breakable` that no local
-/// contact breaks.
+/// contact breaks. A film still knows how tall they are and which way they face.
 pub fn stripForClient(world: *World, registry: *const ComponentRegistry, entity: Entity, replicated: bool, shelf: ?*Shelf) void {
+    Stripped.note(world, entity);
     if (shelf) |kept| kept.put(world, registry, entity) else for (registry.allMetas()) |*meta| {
         if (!world.hasComponentByMeta(entity, meta)) continue;
         if (isKept(meta.name, meta.category)) continue;
@@ -477,6 +479,13 @@ pub fn hush(world: *World, entity: Entity, replicated: bool) void {
 
 test {
     _ = @import("state_sync_tests.zig");
+    _ = @import("state_sync_part.zig");
+    _ = @import("story_share.zig");
+    _ = @import("story_match_tests.zig");
+    _ = @import("story_copies_tests.zig");
+    _ = @import("story_absent_tests.zig");
+    _ = @import("story_quests_tests.zig");
+    _ = @import("evening_scene_tests.zig");
     _ = @import("next_level_tests.zig");
     _ = @import("weather_match_tests.zig");
     _ = relevance;

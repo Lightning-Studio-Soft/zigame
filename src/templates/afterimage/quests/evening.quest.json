@@ -1,0 +1,9 @@
+{
+  "title": "The evening before",
+  "text": "Kai has opened the gate. The ring is at the far end of the yard.",
+  "steps": [
+    { "id": "yard", "text": "Go through the gate", "on": "enter Yard" },
+    { "id": "bell", "text": "Strike the bell", "on": "enter Bell", "optional": true },
+    { "id": "ring", "text": "Step into the ring", "on": "scene_loading Ring" }
+  ]
+}

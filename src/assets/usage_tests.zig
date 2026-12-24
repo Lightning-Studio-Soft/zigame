@@ -91,6 +91,69 @@ test "a material file and a Lua script are users too" {
     try std.testing.expectEqual(@as(u32, 1), index.get("assets/sounds/coin.wav"));
 }
 
+test "what only a time line, a conversation or a screen names is in use" {
+    var host = try Sandbox.init();
+    defer host.deinit();
+    try host.project.writeFile("timelines/gate.timeline.json",
+        \\{ "length": 5, "sounds": [ { "at": 2, "sound": "assets/sfx/gate.wav" } ],
+        \\  "lines": [ { "at": 1, "text": "Halt!", "voice": "assets/voice/halt.ogg" } ] }
+    );
+    try host.project.writeFile("talks/guard.talk.json",
+        \\{ "lines": [ { "say": "@guard.hello", "voice": "assets/voice/hello.wav" } ] }
+    );
+    try host.project.writeFile("ui/title.json",
+        \\{"entities": [{"id": 1, "name": "Logo", "components": {"Image": {"texture": "assets/textures/logo.png"}}}]}
+    );
+
+    var index = try usage.ReferenceIndex.build(allocator, &host.project);
+    defer index.deinit();
+    var missed: usize = 0;
+    for ([_][]const u8{ "assets/sfx/gate.wav", "assets/voice/halt.ogg", "assets/voice/hello.wav", "assets/textures/logo.png" }) |path| {
+        if (index.get(path) == 1) continue;
+        std.debug.print("{s} is used by {d} files, not by 1\n", .{ path, index.get(path) });
+        missed += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), missed);
+    try std.testing.expectEqual(@as(u32, 0), index.get("assets/voice/nobody.wav"));
+}
+
+test "a time line, a conversation, a quest or a screen is in use by the short name a game says" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    var host = try Sandbox.init();
+    defer host.deinit();
+    const Naming = struct { file: []const u8, text: []const u8, uses: []const u8 };
+    const files = [_][]const u8{ "timelines/gate.timeline.json", "talks/guard.talk.json", "quests/harbour.quest.json", "ui/title.json" };
+    for (files) |path| try host.project.writeFile(path, "{}");
+    for ([_]Naming{
+        .{ .file = "scripts/a.lua", .text = "function on_start(self)\n  zigame.timeline.play(\"gate\")\nend\n", .uses = files[0] },
+        .{ .file = "scripts/a.lua", .text = "zigame.talk.start(\"guard\", { from = \"ask\" })\n", .uses = files[1] },
+        .{ .file = "scripts/a.lua", .text = "local talk = zigame.talk\ntalk.start(\"guard\")\n", .uses = files[1] },
+        .{ .file = "scripts/a.lua", .text = "local WHO = { \"guard\", \"smith\" }\nzigame.talk.start(WHO[1])\n", .uses = files[1] },
+        .{ .file = "scripts/a.lua", .text = "zigame.quest.start(\"harbour\")\n", .uses = files[2] },
+        .{ .file = "scenes/b.json", .text = "{\"entities\":[{\"id\":0,\"name\":\"Gate\",\"components\":{\"Switch\":{\"reactions\":[{\"on\":\"enter\",\"do\":\"play_timeline\",\"target\":\"gate\"}]}}}]}", .uses = files[0] },
+        .{ .file = "scenes/b.json", .text = "{\"entities\":[{\"id\":0,\"name\":\"Gate\",\"components\":{\"Switch\":{\"reactions\":[{\"target\":\"guard\",\"do\":\"start_talk\"}]}}}]}", .uses = files[1] },
+        .{ .file = "scenes/b.json", .text = "{\"entities\":[{\"id\":0,\"name\":\"Game\",\"components\":{\"Quests\":{\"quests\":[{\"name\":\"harbour\"}]}}}]}", .uses = files[2] },
+        .{ .file = "timelines/night.timeline.json", .text = "{\"timelines\":[{\"at\":0,\"timeline\":\"gate\"}]}", .uses = files[0] },
+        .{ .file = "timelines/night.timeline.json", .text = "{\"talks\":[{\"at\":0,\"talk\":\"guard\"}]}", .uses = files[1] },
+        .{ .file = "timelines/night.timeline.json", .text = "{\"screens\":[{\"at\":0,\"screen\":\"title\"}]}", .uses = files[3] },
+        .{ .file = "talks/smith.talk.json", .text = "{\"lines\":[{\"do\":[\"coins -= 3\",\"play gate\"]}]}", .uses = files[0] },
+        .{ .file = "quests/early.quest.json", .text = "{\"title\":\"Early\",\"do\":\"start harbour\"}", .uses = files[2] },
+    }) |way| {
+        errdefer std.debug.print("{s} in\n{s}\n", .{ way.file, way.text });
+        _ = arena_state.reset(.retain_capacity);
+        try host.project.writeFile(way.file, way.text);
+        for (files, try usage.usesOf(arena_state.allocator(), &host.project, &.{}, &files)) |path, use| {
+            const is_it = std.mem.eql(u8, path, way.uses);
+            if ((use.times != 0) != is_it) {
+                std.debug.print("{s} is {s}\n", .{ path, if (is_it) "not used" else "used" });
+                return error.WrongUse;
+            }
+        }
+        try host.project.writeFile(way.file, "");
+    }
+}
+
 test "a sound only a cue plays is in use" {
     var host = try Sandbox.init();
     defer host.deinit();

@@ -434,6 +434,25 @@ pub const folders = [_]Folder{
         seed("shader", "refused-a-name-1.0.0-had.wgsl"),
         seed("shader", "refused-cut-off.wgsl"),
     } },
+    .{ .target = "timeline", .seeds = &.{
+        seed("timeline", "frames.timeline.json"),
+        seed("timeline", "refused-inside-itself.timeline.json"),
+        seed("timeline", "repro-a-line-at-next-to-nothing.timeline.json"),
+        seed("timeline", "talk-at-the-end.timeline.json"),
+        seed("timeline", "yard.timeline.json"),
+    } },
+    .{ .target = "talk", .seeds = &.{
+        seed("talk", "aside-round.talk.json"),
+        seed("talk", "gate.talk.json"),
+        seed("talk", "next-to-nothing.talk.json"),
+        seed("talk", "refused-go-nowhere.talk.json"),
+    } },
+    .{ .target = "quest", .seeds = &.{
+        seed("quest", "any-order.quest.json"),
+        seed("quest", "harbour.quest.json"),
+        seed("quest", "next-to-nothing.quest.json"),
+        seed("quest", "refused-no-steps.quest.json"),
+    } },
 };
 
 /// The seeds of `target`, or an empty list.

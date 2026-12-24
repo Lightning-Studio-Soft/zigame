@@ -91,6 +91,7 @@ pub const table = [_]New{
     .{ .command = "strings ls", .flag = "--language", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "strings rm", .flag = "--language", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "subtitles", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "timeline", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "ui dump", .flag = "--live", .since = "1.1.0" },
     .{ .command = "ui lint", .flag = "--live", .since = "1.1.0" },
     .{ .command = "ui shots", .flag = "--live", .since = "1.1.0" },

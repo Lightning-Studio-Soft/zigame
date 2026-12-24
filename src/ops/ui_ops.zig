@@ -14,6 +14,7 @@ const project_fonts = @import("../project/fonts.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const hands_ops = @import("hands_ops.zig");
 const player_ops = @import("player_ops.zig");
+const film_ops = @import("film_ops.zig");
 const typing_ops = @import("typing_ops.zig");
 const question_ops = @import("question_ops.zig");
 const carry_ops = @import("carry_ops.zig");
@@ -188,12 +189,13 @@ pub fn overFrom(nodes: []const Node) usize {
     return from;
 }
 
-/// Moves when the theme, the strings, the fonts, the window's edges or how large the
-/// player wants the words are others.
+/// Moves when the theme, the strings, the fonts, the window's edges, how large the
+/// player wants the words or how much of the window a film's bar has are others.
 fn environmentOf(self: *Session) u64 {
     const edges = std.hash.Wyhash.hash(14, std.mem.asBytes(&self.screen_state.edges));
     const wanted: u32 = @bitCast(player_ops.textSize(self));
-    const parts = [_]u64{ self.theme.stamp(), self.strings.stamp, project_fonts.generation(), edges, wanted };
+    const bar: u32 = @bitCast(film_ops.barBelow(self, self.ui_width, self.ui_height));
+    const parts = [_]u64{ self.theme.stamp(), self.strings.stamp, project_fonts.generation(), edges, wanted, bar };
     return std.hash.Wyhash.hash(13, std.mem.asBytes(&parts));
 }
 

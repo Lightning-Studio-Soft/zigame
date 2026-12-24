@@ -443,6 +443,18 @@ zig-out/bin/zigame texture <dir> <shape> [size] [--params {"color":[1,0.8,0.2,1]
                                                # a small PNG drawn by the engine (make_texture, /make_texture): dot, star, ring, gradient or
                                                # puff, 8-512 px, one colour; written under assets/textures/, credited as made, one checkpoint;
                                                # answers how much of the square the shape covers — docs/ASSETS.md -> "Made assets"
+zig-out/bin/zigame timeline <dir> ls [--json]                       # every time line, conversation and quest, and who plays it (get_timeline)
+zig-out/bin/zigame timeline <dir> show <name> [second|list] [--from N] [--detail] [--json]
+                                               # a scene on a time line in words: its rows in the order of time and what is wrong with them,
+                                               # or what is on at a second; `fields [list]` says what a row can hold (get_timeline)
+zig-out/bin/zigame timeline <dir> shots <name> <words>... [--json] # make its pictures from words, a shot each: "close on the guard, 3 s";
+                                               # `-` reads them from standard input (set_timeline), one checkpoint
+zig-out/bin/zigame timeline <dir> set <name> <path> <value>... | add <name> <list> <row>... | rm <name> <path>... [--json]
+                                               # move a key, change, add or take out rows: 'keys[3].at' 2.5 (set_timeline), one checkpoint
+zig-out/bin/zigame timeline <dir> strip <name> [second]... [--frames N] [--size WxH] [--out strip.png] [--json]
+                                               # play it in a copy of the scene and put pictures of it on one sheet, with who is in each and
+                                               # what the game heard (timeline_strip); `play <name>` says the same without pictures
+                                               # docs/STORY.md -> "From the command line and the agent"
 zig-out/bin/zigame music <dir> [mood] [--key Am] [--tempo N] [--bars N] [--intro N] [--instruments melody,bass,pads,drums,arpeggio] [--lead W] [--seed N] [--volume V] [--params <json>] [--out P] [--from P] [--json]
                                                # a looping track (make_music): in key, on the beat, an intro then a seamless loop whose
                                                # loop_start is in its import sidecar so Music loops past the intro; stereo WAV + recipe + credit

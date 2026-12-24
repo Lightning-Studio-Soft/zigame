@@ -400,8 +400,8 @@ pub const all = [_]Recipe{
         .key = "behaviours",
         .title = "Behaviours: things that act with no script",
         .when = "before a pickup, door, timer, spawner, moving platform or any reaction row",
-        // The reaction table is generated (every action's target and value): 6.4 KB.
-        .budget = 6 * 1024 + 512,
+        // The reaction table is generated (every action's target and value): 6.6 KB.
+        .budget = 6 * 1024 + 640,
         .intro =
         \\A behaviour is a component that acts while the scene plays: a pickup, a door, a timer,
         \\a spawner, a moving platform. Add one with `set_component` or in a `spawn`; what
@@ -531,7 +531,7 @@ pub const all = [_]Recipe{
         .key = "animation",
         .title = "Animation: clips, trees, layers, state machines, limbs",
         .when = "before a clip, gait blends, arms acting as legs walk, idle-walk-run-jump, or a grab",
-        .budget = 7 * 1024 + 512,
+        .budget = 7 * 1024 + 640,
         .intro =
         \\`Animator` plays one clip of the model, or a `BlendTree` by its `name` (idle, walk and run
         \\by speed). What plays OVER it is `AnimationLayers` on the same entity, up to 8 rows, the
@@ -1217,6 +1217,94 @@ pub const all = [_]Recipe{
         \\  `look_height`, or lower `jump_velocity`.
         \\- **Facing left, a model is turned, not mirrored**: `.zigame/fighting/facing.lua`
         \\  on the model plays each clip mirrored.
+        ,
+    },
+    .{
+        .key = "story",
+        .title = "A story: a conversation, a quest and a film",
+        .when = "before a cutscene, a conversation with choices or a quest",
+        .budget = 7 * 1024,
+        .intro =
+        \\Three kinds of file play a story with no script. A **conversation**,
+        \\`talks/<name>.talk.json`: lines, answers, what each line does. A **quest**,
+        \\`quests/<name>.quest.json`: steps the game's events and variables finish. A **film**, a
+        \\time line, `timelines/<name>.timeline.json`: cameras, keys of any component field, clips,
+        \\sounds, subtitles, events. Write the first two whole; make a film with `set_timeline`, its
+        \\shots in words. The formats are in `.zigame/docs/STORY.md`.
+        \\
+        \\- A line without `go` goes on to the next; `"go": "end"` ends it. A row without words does
+        \\  its `do` and goes on: that is how a film starts once the talk is over.
+        \\- `if`, on a line or an answer: `coins >= 3`, `not has_key`, `quest.harbour`,
+        \\  `quest.harbour == done`. A variable is one the scene's `Variables` declares.
+        \\- `do`: `coins += 5`, `has_key = true`, `emit gate_open`, `play gate`, `start harbour`.
+        \\- A step's `on` is an event: a script's or a film's own, `enter Harbour` (a `Trigger` by its
+        \\  name), `timeline_end`; or `when`, a condition.
+        \\- The talk's words, the quest's tracker, bars, subtitles and the skip prompt are the
+        \\  engine's own screens in the game's theme. While a film or a talk is on, the players'
+        \\  actions read as up: a movement script needs no line about it.
+        ,
+        .tools = &.{ "set_timeline", "timeline_strip", "get_timeline", "play_timeline", "play_look", "check" },
+        .files = &.{
+            .{
+                .path = "talks/gate.talk.json",
+                .text =
+                \\{
+                \\  "speakers": [
+                \\    { "id": "guard", "name": "Guard", "entity": "Guard", "color": [1, 0.8, 0.4] },
+                \\    { "id": "hero", "name": "Mira", "entity": "Hero" }
+                \\  ],
+                \\  "lines": [
+                \\    { "if": "quest.harbour", "who": "guard", "say": "The harbour is straight on.", "go": "end" },
+                \\    { "who": "guard", "say": "Nobody goes through here after dark." },
+                \\    { "who": "guard", "say": "What do you want out there?", "choices": [
+                \\      { "say": "My ship leaves tonight.", "go": "open" },
+                \\      { "say": "Nothing. Good night.", "go": "end" }
+                \\    ] },
+                \\    { "id": "open", "who": "guard", "say": "Go through, then.", "do": "start harbour" },
+                \\    { "do": "play gate" }
+                \\  ]
+                \\}
+                ,
+            },
+            .{
+                .path = "quests/harbour.quest.json",
+                .text =
+                \\{
+                \\  "title": "To the harbour",
+                \\  "steps": [
+                \\    { "id": "gate", "text": "Get the gate opened", "on": "gate_open" },
+                \\    { "id": "ship", "text": "Reach the harbour", "on": "enter Harbour" }
+                \\  ]
+                \\}
+                ,
+            },
+        },
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Ground\",\"components\":{\"Transform\":{\"position\":[0,-0.1,0],\"scale\":[24,0.2,24]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"green\"}}}" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Gate\",\"components\":{\"Transform\":{\"position\":[0,1.5,0],\"scale\":[4,3,0.3]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"gold\"}}}" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Guard\",\"components\":{\"Transform\":{\"position\":[-1,0.9,1.2],\"scale\":[0.6,1.8,0.6]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"blue\"},\"Talk\":{\"file\":\"talks/gate.talk.json\"},\"Switch\":{\"trigger\":\"interact\",\"size\":[2,1,2],\"reactions\":[{\"on\":\"enter\",\"do\":\"start_talk\"}]}}}", .note = "interact, near the guard, starts the talk" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Hero\",\"components\":{\"Transform\":{\"position\":[0.2,0.9,2.9],\"rotation\":[0,1,0,0],\"scale\":[0.6,1.8,0.6]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"red\"},\"Tag\":{\"value\":\"player\"}}}", .note = "a front is +Z: turned round, to face the guard" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Harbour\",\"components\":{\"Transform\":{\"position\":[0,1,-8]},\"Trigger\":{\"size\":[3,1,1],\"filter_tag\":\"player\"}}}" },
+            .{ .tool = "set_timeline", .args = "{\"name\":\"gate\",\"shots\":\"Wide on the gate from the left, slow push in, 3 s\\nClose on the guard, 2 s\\nBack to the player over 1 s\",\"edits\":[{\"op\":\"add\",\"path\":\"keys\",\"value\":{\"at\":0.5,\"entity\":\"Gate\",\"field\":\"Transform.position\"}},{\"op\":\"add\",\"path\":\"keys\",\"value\":{\"at\":2.5,\"entity\":\"Gate\",\"field\":\"Transform.position\",\"value\":[0,4.6,0]}},{\"op\":\"add\",\"path\":\"events\",\"value\":{\"at\":2.5,\"event\":\"gate_open\"}}]}", .note = "a key without a value holds what the field has now; the answer names every row" },
+        },
+        .verify = &.{
+            .{ .tool = "timeline_strip", .args = "{\"name\":\"gate\"}", .note = "every shot on one sheet, and who is in it: look at it, then change a row by its name", .runs = false },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"name\":\"guard\",\"input\":\"interact\",\"frames\":70},{\"name\":\"question\",\"input\":\"ui_accept\",\"frames\":70},{\"name\":\"answer\",\"input\":\"ui_accept\",\"frames\":70},{\"name\":\"open\",\"input\":\"ui_accept\",\"until\":\"gate_open\"},{\"name\":\"after\",\"until\":\"timeline_end\",\"read\":[\"Gate.Transform.position\",\"Guard.Talk.state\"]}],\"sheet\":true,\"end\":\"paused\"}", .note = "talked to, asked, answered, filmed, and back" },
+            .{ .tool = "get_timeline", .note = "every film, talk and quest, and who plays it" },
+            .{ .tool = "stop" },
+            .{ .tool = "check", .note = "names, fields, conditions and ways through a talk are validated here" },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"A guard, a gate and the way to the harbour\"}" },
+        },
+        .outro =
+        \\- A track holds its first value before its first key: what a film moves stands there from its
+        \\  first moment on. `"ease": "linear"`, `"overshoot"` or `"step"` is how a value gets INTO a key.
+        \\- A film skipped (hold `ui_back`) leaves the world as if it had been watched. An opening:
+        \\  `Timeline` with `"state": "playing"`.
+        \\- A save needs a `Persist` on the entities with the `Timeline`, the `Talk` and the `Quests`, and
+        \\  on a `NavAgent` whose arriving counts: without it the film or the reward that hangs on it
+        \\  comes a second time when a player closes the game and goes on later.
+        \\  A match needs nothing: the host plays the story for everybody.
+        \\- A quest's own box: a screen whose texts say `{quest.title}` and `{quest.step}`.
         ,
     },
     .{

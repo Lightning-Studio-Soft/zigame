@@ -40,6 +40,7 @@ const window_rules = @import("ui_validate_windows.zig");
 const menu_rules = @import("ui_validate_menus.zig");
 const model_rules = @import("ui_validate_models.zig");
 const motion_rules = @import("ui_validate_motions.zig");
+const quest_rules = @import("ui_validate_quests.zig");
 const tip_rules = @import("ui_validate_tips.zig");
 const value_rules = @import("ui_validate_values.zig");
 const language_rules = @import("ui_validate_languages.zig");
@@ -168,6 +169,7 @@ pub const Judge = struct {
         try model_rules.check(self);
         try motion_rules.check(self);
         try language_rules.check(self);
+        try quest_rules.check(self);
         try self.checkReactions();
     }
 
@@ -521,6 +523,7 @@ pub const Judge = struct {
             return;
         }
         if (try drag_rules.checkName(self, who, name)) return;
+        if (try quest_rules.checkName(self, who, name)) return;
         if (bindings.isHostName(name)) return;
         if (try tip_rules.checkName(self, who, name)) return;
         if (std.mem.startsWith(u8, name, values.shared_prefix)) return value_rules.checkShared(self, who, name);

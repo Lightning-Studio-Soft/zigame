@@ -122,6 +122,8 @@ values and follows them as they change, with no script writing the line
 drawer is the line WITH its braces; the substituted line is runtime state and is
 what the hosts draw, so nothing in the HUD path knows the difference.
 
+No `Label` is drawn while a film has the camera (docs/STORY.md → "The picture").
+
 `@key` works here too: a line that starts with `@` is looked up in the project's
 `strings.json`, and the line it finds may itself hold `{name}` bindings (docs/UI.md → "The
 strings table"). In a game that speaks several languages the label follows the player's, and

@@ -61,10 +61,23 @@ pub const Music = struct {
     /// Runtime only: the track `gain` belongs to, so a change starts a fade.
     active: [max_track_len + 1]u8 = @splat(0),
     active_len: u8 = 0,
+    /// Runtime only: steps this track still goes quiet for, asked again every
+    /// step by the time line whose own music plays over it, and how much of it
+    /// is heard meanwhile.
+    quiet_steps: u8 = 0,
+    heard: f32 = 1,
 
     /// The track asked for.
     pub fn getTrack(self: *const Music) []const u8 {
         return self.track[0..self.track_len];
+    }
+
+    /// Ask for another track; one longer than there is room for is cut.
+    pub fn setTrack(self: *Music, path: []const u8) void {
+        const length = @min(path.len, max_track_len);
+        self.track = @splat(0);
+        @memcpy(self.track[0..length], path[0..length]);
+        self.track_len = @intCast(length);
     }
 
     /// The track currently being faded in or held.
@@ -84,12 +97,12 @@ pub const Music = struct {
 
     /// What the mixer should set the active track's volume to right now.
     pub fn activeVolume(self: *const Music) f32 {
-        return self.gain * self.volume;
+        return self.gain * self.volume * self.heard;
     }
 
     /// ...and the outgoing one's.
     pub fn previousVolume(self: *const Music) f32 {
-        return self.previous_gain * self.volume;
+        return self.previous_gain * self.volume * self.heard;
     }
 };
 
@@ -158,10 +171,15 @@ pub fn step(music: *Music, dt: f32) void {
             @memset(music.previous[0..], 0);
         }
     }
+    music.heard = ramp(music.heard, if (music.quiet_steps > 0) 0 else 1, quiet_window, dt);
+    music.quiet_steps -|= 1;
     // Silence means nothing is playing: forget the track so turning `playing`
     // back on fades in from the start again.
     if (!music.playing and music.gain <= 0) music.active_len = 0;
 }
+
+/// Seconds a track takes to go quiet under a time line's music, and to come back.
+const quiet_window: f32 = 1;
 
 /// Move `value` towards `target` over `window` seconds. A window of 0 snaps,
 /// which is what "no fade" means.

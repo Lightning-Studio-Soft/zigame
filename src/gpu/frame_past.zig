@@ -48,6 +48,7 @@ pub const FramePast = struct {
     previous_assets: u32 = 0,
     previous_screen: [2]u32 = @splat(0),
     previous_view_proj: Mat = math.identity(),
+    previous_shot: u64 = 0,
     previous_sky_proj: Mat = math.identity(),
     previous_eye: math.Vec = math.vec3_zero,
     motion: world_motion.Motion = .{},

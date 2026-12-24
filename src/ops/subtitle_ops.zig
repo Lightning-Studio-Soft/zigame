@@ -1,6 +1,7 @@
 //! **Subtitles in a running game** (docs/AUDIO.md → "Subtitles"): the words
-//! `subtitles.json` gives the project's sounds, the lines a script says, and
-//! the widgets they are drawn as.
+//! `subtitles.json` gives the project's sounds, the lines a script says, those of
+//! a film and of whoever talks in passing (`talk_ops.saidOver`), and the widgets
+//! they are drawn as.
 //!
 //! Every door a sound starts by tells `heard`, and an `AudioSource` is watched
 //! for its switch as the mixer watches it: with or without a sound device, so
@@ -13,9 +14,11 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const film_ops = @import("film_ops.zig");
 const hot_reload_ops = @import("hot_reload_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const player_ops = @import("player_ops.zig");
+const talk_ops = @import("talk_ops.zig");
 const components = @import("../components/mod.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
 const file = @import("../project/subtitles.zig");
@@ -54,6 +57,8 @@ pub const State = struct {
     /// Whether the game has said anything since it was opened: with the file,
     /// how a page knows there is something to turn on or off.
     used: bool = false,
+    /// The project has films or conversations, whose words are read as well.
+    tells: bool = false,
     /// The lines as they were drawn last; the widgets borrow them.
     drawn: [subtitles.max_rows]subtitle_box.Drawn = undefined,
     reloads: u32 = 0,
@@ -61,7 +66,7 @@ pub const State = struct {
 
     /// Whether this game has subtitles at all.
     pub fn isUsed(self: *const State) bool {
-        return self.used or self.book != null;
+        return self.used or self.tells or self.book != null;
     }
 };
 
@@ -75,6 +80,7 @@ pub fn deinit(self: *Session) void {
 
 /// Read the project's file. One that does not load is no file, and says so.
 pub fn load(self: *Session) void {
+    self.subtitles.tells = self.project.exists("timelines") or self.project.exists("talks");
     const read = readBook(self) catch |err| {
         return log.warn("{s}: not read ({s}); its sounds have no words", .{ file.file_name, @errorName(err) });
     };
@@ -141,10 +147,14 @@ pub fn heard(self: *Session, clip: []const u8, from: subtitles.From, source: ?En
 /// **Somebody says a line**: it comes up, and is a row in the trace.
 pub fn say(self: *Session, line: subtitles.Said) void {
     if (self.play_state == .stopped or line.text.len == 0) return;
-    const state = &self.subtitles;
-    state.used = true;
-    state.now.say(line, stepsASecond());
+    self.subtitles.now.say(line, stepsASecond());
+    note(self, line);
+}
 
+/// The trace's row for a line that comes up: one that is said, or a story's
+/// (`talk_ops.saidOver`), which is up for as long as the story is there.
+pub fn note(self: *Session, line: subtitles.Said) void {
+    self.subtitles.used = true;
     var words: [ui.bindings.max_line + 1]u8 = undefined;
     const shown = letters.whole(asRead(self, line.text, &words), most_told);
     const entity: ?Entity = if (line.source) |source| source else switch (line.from) {
@@ -294,31 +304,53 @@ pub fn goBack(self: *Session, moment: *const Moment) error{OutOfMemory}!void {
 
 /// **The lines as widgets**, for a window of `width` x `height`: over the
 /// game's own screens (docs/UI.md → "What is drawn over what"). None when the
-/// player turned them off.
+/// player turned them off. What a film or somebody in passing says is nearest to the
+/// edge, where the newest is.
 pub fn appendNodes(self: *Session, width: u32, height: u32, out: *std.ArrayList(ui.layout.Node)) error{OutOfMemory}!void {
     const state = &self.subtitles;
-    if (state.now.count == 0 or self.play_state == .stopped or width == 0 or height == 0) return;
+    if (self.play_state == .stopped or width == 0 or height == 0) return;
     const options = player_ops.onlooker(self);
     if (!options.on(.subtitles)) return;
+    const story = talk_ops.saidOver(self);
+    var rows = state.now.slice();
+    if (story != null and rows.len == subtitles.max_rows) rows = rows[1..];
+    const count = rows.len + @intFromBool(story != null);
+    if (count == 0) return;
+    const names = options.on(.subtitles_speaker);
     var lines: [subtitles.max_rows]subtitle_box.Line = undefined;
     var buffers: [subtitles.max_rows][2][ui.bindings.max_line + 1]u8 = undefined;
-    for (state.now.slice(), lines[0..state.now.count], buffers[0..state.now.count]) |*row, *line, *buffer| {
+    for (rows, lines[0..rows.len], buffers[0..rows.len]) |*row, *line, *buffer| {
         line.* = .{ .text = resolved(self, row.text(), &buffer[0]) };
-        if (options.on(.subtitles_speaker) and row.name_len > 0) {
-            const listed = if (state.book) |*book| book.speaker(row.speaker()) else null;
-            line.speaker = resolved(self, if (listed) |who| who.name else row.speaker(), &buffer[1]);
-            line.color = file.colorIn(if (state.book) |*book| book else null, row.speaker());
-        }
+        if (names) nameOn(self, line, row.speaker(), &buffer[1]);
         if (options.on(.subtitles_direction)) line.turn = turnTo(self, row.from, width, height);
     }
-    try subtitle_box.append(self.allocator, out, &state.drawn, lines[0..state.now.count], .{
+    if (story) |over| {
+        const line = &lines[rows.len];
+        const buffer = &buffers[rows.len];
+        line.* = .{ .text = resolved(self, over.words, &buffer[0]) };
+        if (names) nameOn(self, line, over.who, &buffer[1]);
+        if (over.color) |own| line.color = own;
+    }
+    const place: file.Place = if (state.book) |*book| book.place else .bottom;
+    try subtitle_box.append(self.allocator, out, &state.drawn, lines[0..count], .{
         .width = width,
         .height = height,
         .font = self.theme.getFont(),
         .larger = @max(options.get(.subtitles_size), options.get(.text_size)),
         .background = options.get(.subtitles_background),
-        .place = if (state.book) |*book| book.place else .bottom,
+        .place = place,
+        .dark = film_ops.barBelow(self, width, height),
+        .taken = try talk_ops.takenAt(self, place == .top, width, height),
     });
+}
+
+/// Who says it, as the project's file has them, on a line.
+fn nameOn(self: *Session, line: *subtitle_box.Line, speaker: []const u8, buffer: []u8) void {
+    if (speaker.len == 0) return;
+    const book = if (self.subtitles.book) |*held| held else null;
+    const listed = if (book) |held| held.speaker(speaker) else null;
+    line.speaker = resolved(self, if (listed) |who| who.name else speaker, buffer);
+    line.color = file.colorIn(book, speaker);
 }
 
 /// Which way to turn to see what is heard; none for what is in the picture

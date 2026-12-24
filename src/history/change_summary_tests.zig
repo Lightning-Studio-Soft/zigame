@@ -75,6 +75,14 @@ test "removals, an edited script and a deleted asset each get their phrase, in t
     try expectLine(summary, 2, .changed, "~ scripts/spin.lua");
 }
 
+test "a time line, a conversation and a quest are called what they are" {
+    var arena: Arena = .{};
+    defer arena.deinit();
+    const files = [_]FileDiff{ file("quests/harbour.quest.json", .removed), file("talks/guard.talk.json", .modified), file("timelines/gate.timeline.json", .added), file("timelines/ship.timeline.json", .added) };
+    const summary = try change_summary.build(arena.allocator(), &files, &.{});
+    try expectEqualStrings("2 new time lines · edited conversation guard.talk.json · deleted quest harbour.quest.json", summary.headline);
+}
+
 test "past two names a phrase counts the rest, and past four phrases the headline does" {
     var arena: Arena = .{};
     defer arena.deinit();

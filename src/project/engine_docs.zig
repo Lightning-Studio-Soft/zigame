@@ -48,6 +48,7 @@ pub const shipped = [_][]const u8{
     "RENDERING.md",
     "PHYSICS.md",
     "CLOTH.md",
+    "STORY.md", // scenes on a time line
     "AUDIO.md",
     "FIGHTING.md",
     "NETWORKING.md",

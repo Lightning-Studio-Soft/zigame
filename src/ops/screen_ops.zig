@@ -28,6 +28,11 @@ const settings_page_ops = @import("settings_page_ops.zig");
 const subtitle_ops = @import("subtitle_ops.zig");
 const tick_ops = @import("tick_ops.zig");
 const script_ops = @import("script_ops.zig");
+const quest_ops = @import("quest_ops.zig");
+const film_ops = @import("film_ops.zig");
+const story_ops = @import("story_ops.zig");
+const story_screen = @import("story_screen.zig");
+const talk_ops = @import("talk_ops.zig");
 const ui_ops = @import("ui_ops.zig");
 const hands_ops = @import("hands_ops.zig");
 const typing_ops = @import("typing_ops.zig");
@@ -151,8 +156,9 @@ pub fn resetScreens(self: *Session) void {
 pub fn beginPlay(self: *Session) void {
     self.screens_at_play = .{};
     for (self.screens.shown()) |instance| {
-        // These two are up for as long as the engine asks a player something.
-        if (join_ops.isEngineScreen(self, instance.name()) or lost_pad_ops.isEngineScreen(self, instance.name())) continue;
+        // These two are up for as long as the engine asks a player something, and a story's
+        // for as long as it has something to say.
+        if (instance.by_itself or join_ops.isEngineScreen(self, instance.name()) or lost_pad_ops.isEngineScreen(self, instance.name())) continue;
         self.screens_at_play.add(instance.name());
     }
 }
@@ -245,8 +251,9 @@ fn rememberStartedScene(self: *Session) void {
 fn rememberOverlays(self: *Session) void {
     self.overlays_at_load = .{};
     for (self.screens.shown()) |instance| {
-        // A bag or a question left open is not part of a fresh start.
-        if (instance.captures_input or instance.layer == .window or instance.layer == .dialog) continue;
+        // A bag or a question left open is not part of a fresh start, and the stories of
+        // the new scene bring their own screens up.
+        if (instance.captures_input or instance.layer == .window or instance.layer == .dialog or instance.by_itself) continue;
         self.overlays_at_load.add(instance.name());
     }
 }
@@ -316,6 +323,18 @@ pub fn showScreenNamed(self: *Session, name: []const u8, toggle: bool) api.Error
         _ = try lost_pad_ops.showEngine(self);
         return;
     }
+    if (talk_ops.screen.isMeant(self, name)) {
+        return fail("show_screen", "the talk screen comes up by itself while somebody speaks (docs/STORY.md)", error.InvalidField);
+    }
+    if (quest_ops.screen.isMeant(self, name)) {
+        return fail("show_screen", "the quests' tracker comes up by itself while a quest is tracked (docs/STORY.md)", error.InvalidField);
+    }
+    try showFile(self, name, false);
+}
+
+/// Put up a screen of the game's that is not up, out of its file. `by_itself` is a
+/// story's doing (`Stack.pushByItself`).
+pub fn showFile(self: *Session, name: []const u8, by_itself: bool) api.Error!void {
     var path_buffer: [components.screens_mod.max_path_len + 32]u8 = undefined;
     const path = screenPath(self, name, &path_buffer) orelse
         return fail("show_screen: no row in the scene's Screens and no file ui/<name>.json for", name, error.NotFound);
@@ -324,7 +343,8 @@ pub fn showScreenNamed(self: *Session, name: []const u8, toggle: bool) api.Error
         return sayShown(self, name);
     }
 
-    const instance = self.screens.push(name, path) catch |err| switch (err) {
+    const pushed = if (by_itself) self.screens.pushByItself(name, path) else self.screens.push(name, path);
+    const instance = pushed catch |err| switch (err) {
         error.TooManyScreens => return fail("show_screen: too many screens are up at once (" ++ std.fmt.comptimePrint("{d}", .{ui.stack.max_shown}) ++ ") to show", name, error.InvalidField),
         error.OutOfMemory => return error.OutOfMemory,
     };
@@ -422,7 +442,8 @@ pub fn hideOwn(self: *Session, name: []const u8) bool {
 fn hide(self: *Session, name: []const u8, why: ui.stack.Away) bool {
     var target = name;
     if (target.len == 0) {
-        const front = self.screens.front() orelse self.screens.top() orelse return false;
+        // What a story has up goes when the story says so.
+        const front = self.screens.front() orelse self.screens.topOfGame() orelse return false;
         target = front.name();
     }
     var owned: [ui.stack.max_name_len + 1]u8 = undefined;
@@ -675,14 +696,15 @@ pub fn layoutScreen(self: *Session, instance: *ui.Instance, width: u32, height: 
 }
 
 /// One shown screen as it is now (`ui_ops.layoutOf`). A window over the running
-/// game shows where its focus is only while the keys work it.
+/// game shows where its focus is only while the keys work it, a conversation while there
+/// is something to answer.
 pub fn screenNodes(self: *Session, instance: *ui.Instance, width: u32, height: u32) error{OutOfMemory}![]const ui.layout.Node {
     return nodesFor(self, instance, width, height, .player);
 }
 
 fn nodesFor(self: *Session, instance: *ui.Instance, width: u32, height: u32, reader: ui_ops.Reader) error{OutOfMemory}![]const ui.layout.Node {
     if (width == 0 or height == 0) return &.{};
-    const has_focus = instance.captures_input or self.screens.keys() == instance;
+    const has_focus = instance.captures_input or instance.asks or self.screens.keys() == instance;
     const focus = if (has_focus) instance.focus else sparse_set.null_entity;
     var window: Window = .{ .session = self, .instance = instance };
     const nodes = try ui_ops.layoutOf(self, &instance.world, &instance.view, focus, width, height, reader, .{ .ctx = &window, .call = Window.enlarge });
@@ -707,12 +729,19 @@ const Window = struct {
     /// what the player asked for, as far as everything on it stays whole. Looked for from
     /// the top when the window or their wish is another; while the screen is up it only
     /// ever gets smaller, so a word that grows by a letter and loses it again does not
-    /// move the page back and forth.
+    /// move the page back and forth. Who speaks says one thing after another, so there
+    /// it is looked for each time, and is less than they asked for where a long question
+    /// has no room otherwise (`ui.enlarge.standing`).
     fn enlarge(ctx: *anyopaque, options: *const ui.layout.Options, before: ui.enlarge.Found) error{OutOfMemory}!ui.enlarge.Found {
         const self: *Window = @ptrCast(@alignCast(ctx));
         const scale = ui.layout.scaleOf(options.theme, options.width, options.height);
         self.size = .{ @as(f32, @floatFromInt(options.width)) / scale, @as(f32, @floatFromInt(options.height)) / scale };
         const wanted = player_ops.textSize(self.session);
+        if (story_screen.boxOf(self.instance)) |entity| {
+            const most = @max(wanted, 1);
+            const larger = try ui.enlarge.standing(self.session.allocator, &self.instance.world, options.*, .{ .entity = entity, .before = before.larger }, most, .{ .ctx = self, .call = call });
+            return .{ .wanted = most, .larger = larger };
+        }
         if (!(wanted > 1)) {
             _ = self.prepare(1);
             return .{};
@@ -725,8 +754,11 @@ const Window = struct {
     /// The engine's own screens go by it.
     fn prepare(self: *Window, larger: f32) bool {
         const wide = self.size[0] / larger;
+        const tall = self.size[1] / larger;
         lost_pad_ops.fit(self.instance, wide);
-        return settings_page_ops.fit(self.instance, &self.session.theme, wide, self.size[1] / larger, larger);
+        talk_ops.fit(self.instance, &self.session.theme, wide);
+        quest_ops.fit(self.instance, wide);
+        return settings_page_ops.fit(self.instance, &self.session.theme, wide, tall, larger);
     }
 
     fn call(ctx: *anyopaque, larger: f32) bool {
@@ -737,9 +769,9 @@ const Window = struct {
 
 /// **Every widget this frame shows, in paint order**, for a `width` x
 /// `height` target: a UI scene's own layout (its bindings resolved) or,
-/// in a game scene, every shown screen bottom to top with the subtitles over
-/// the game's own, then a scene transition's fade over all of it. The one
-/// presentation route: the GPU overlay (`gpu/screen_overlay.zig`) paints these
+/// in a game scene, every shown screen bottom to top (a film's bars and colour go
+/// between a HUD and the rest, `film_ops.zig`) with the subtitles over the game's
+/// own, then a scene transition's fade over all of it. The one presentation route: the GPU overlay (`gpu/screen_overlay.zig`) paints these
 /// and the web page paints the same list (`web/ui_frame.zig`), so no host has
 /// its own idea of where a button is. The nodes borrow from the worlds until
 /// they change.
@@ -750,34 +782,50 @@ pub fn presentationNodes(self: *Session, width: u32, height: u32, out: *std.Arra
         try ui_ops.appendNodes(self.allocator, try ui_ops.designNodes(self, width, height), out);
         try subtitle_ops.appendNodes(self, width, height, out);
     } else {
-        // A list that is open and a tooltip are over every screen, not only their own,
-        // up to a menu that has come up over them.
-        const shown = self.screens.shown();
-        const going = self.screens.leaving.items;
-        var gone: usize = 0;
-        var below_from: usize = 0;
-        // Under a screen that stops the game: its words wait there with it.
-        var has_said = false;
-        for (shown, 0..) |instance, index| {
-            while (gone < going.len and ui.stack.Stack.isUnder(going[gone], instance)) : (gone += 1) {
-                try appendMoving(self, going[gone], width, height, out);
+        const film = film_ops.over(self, width, height);
+        if (film.is_on) {
+            // What the game keeps on the picture is under the bars, and the rest over them.
+            for (self.screens.shown()) |instance| {
+                if (film_ops.placeOf(self, instance) == .under) try appendMoving(self, instance, width, height, out);
             }
-            if (instance.captures_input and instance.keyboard == null) {
-                try appendOver(self, shown[below_from..index], width, height, out);
-                below_from = index;
-            }
-            if (instance.pauses_world and !has_said) {
-                try subtitle_ops.appendNodes(self, width, height, out);
-                has_said = true;
-            }
-            try appendMoving(self, instance, width, height, out);
+            for (film.nodes()) |node| try out.append(self.allocator, node);
         }
-        for (going[gone..]) |instance| try appendMoving(self, instance, width, height, out);
-        try appendOver(self, shown[below_from..], width, height, out);
-        if (!has_said) try subtitle_ops.appendNodes(self, width, height, out);
+        try appendShown(self, film.is_on, width, height, out);
     }
     // A scene transition covers everything, screens included: last.
     if (scene_ops.fadeNode(self, width, height)) |fade| try out.append(self.allocator, fade);
+}
+
+/// The screens bottom to top, and what stands over them. `is_film`: those a film has over
+/// its bars alone, the others being painted or hidden.
+fn appendShown(self: *Session, is_film: bool, width: u32, height: u32, out: *std.ArrayList(ui.layout.Node)) error{OutOfMemory}!void {
+    // A list that is open and a tooltip are over every screen, not only their own,
+    // up to a menu that has come up over them.
+    const shown = self.screens.shown();
+    const going = self.screens.leaving.items;
+    var gone: usize = 0;
+    var below_from: usize = 0;
+    // Under a screen that stops the game: its words wait there with it.
+    var has_said = false;
+    for (shown, 0..) |instance, index| {
+        while (gone < going.len and ui.stack.Stack.isUnder(going[gone], instance)) : (gone += 1) {
+            if (!is_film or film_ops.placeOf(self, going[gone]) == .over) try appendMoving(self, going[gone], width, height, out);
+        }
+        if (instance.captures_input and instance.keyboard == null) {
+            try appendOver(self, shown[below_from..index], width, height, out);
+            below_from = index;
+        }
+        if (instance.pauses_world and !has_said) {
+            try subtitle_ops.appendNodes(self, width, height, out);
+            has_said = true;
+        }
+        if (!is_film or film_ops.placeOf(self, instance) == .over) try appendMoving(self, instance, width, height, out);
+    }
+    for (going[gone..]) |instance| {
+        if (!is_film or film_ops.placeOf(self, instance) == .over) try appendMoving(self, instance, width, height, out);
+    }
+    try appendOver(self, shown[below_from..], width, height, out);
+    if (!has_said) try subtitle_ops.appendNodes(self, width, height, out);
 }
 
 /// One screen but for what stands over all of them, where its movements have it now.
@@ -1008,7 +1056,7 @@ fn togglePauseScreen(self: *Session) bool {
     if (screen.len == 0) return false;
     // A pad's Start says that a text is done.
     if (self.screens.typingIn() != null) return false;
-    if (!MenuInput.of(self).pressed(listed.pauseAction())) return false;
+    if (!story_ops.pausePressed(self, MenuInput.of(self).pressed(listed.pauseAction()))) return false;
     // The pause screen is the GAME's. A menu that already has the input —
     // the title, game over — is not paused over: Esc on the title put the
     // pause menu on top of it, and Resume dropped the player back onto the
@@ -1098,6 +1146,26 @@ pub const MenuInput = struct {
     /// Which of the four `ui_` directions are down (`navigation.Direction`).
     pub fn directions(self: MenuInput) [4]bool {
         return .{ self.down("ui_up"), self.down("ui_down"), self.down("ui_left"), self.down("ui_right") };
+    }
+};
+
+/// **The mouse as a screen reads it**: where it is in the window's pixels, or
+/// null outside it, whether it moved since the last step, and whether its main
+/// button went down.
+pub const Pointer = struct {
+    at: ?[2]f32 = null,
+    moved: bool = false,
+    click: bool = false,
+
+    /// Reads only; `screenInput` is what goes on to the next step. A press that a
+    /// window over the game took is none here (`hands_ops`).
+    pub fn of(self: *Session) Pointer {
+        var pointer: Pointer = .{ .at = self.screen_state.hands.pointer };
+        if (pointer.at) |at| {
+            pointer.moved = if (self.ui_last_pointer) |last| last[0] != at[0] or last[1] != at[1] else true;
+        }
+        if (self.playerInput(MenuInput.of(self).first)) |snapshot| pointer.click = snapshot.pressed("Mouse1");
+        return pointer;
     }
 };
 
@@ -1505,6 +1573,8 @@ pub fn openScratchScreen(self: *Session, name: []const u8) api.Error!*ui.Instanc
     if (question_ops.isEngineScreen(self, name)) return question_ops.openScratch(self);
     if (settings_page_ops.isEngineScreen(self, name)) return settings_page_ops.openScratch(self, name);
     if (lost_pad_ops.isEngineScreen(self, name)) return lost_pad_ops.openScratch(self);
+    if (talk_ops.screen.isMeant(self, name)) return talk_ops.openScratch(self);
+    if (quest_ops.screen.isMeant(self, name)) return quest_ops.openScratch(self);
     var path_buffer: [components.screens_mod.max_path_len + 32]u8 = undefined;
     const path = screenPath(self, name, &path_buffer) orelse
         return fail("screen_layout: no row in the scene's Screens and no file ui/<name>.json for", name, error.NotFound);

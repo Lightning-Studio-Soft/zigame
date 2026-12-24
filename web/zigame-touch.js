@@ -10,8 +10,12 @@
 //
 //   {"enabled":true, "stick":{"kind":"axes","side":"left"} | {"kind":"dpad"} |
 //                            {"kind":"keys","keys":[l,r,u,d]} | null,
-//    "buttons":[{"action","label","pad"|"trigger"|"key"}], "top":[…], "theme":{accent,surface,text},
+//    "buttons":[{"action","label","pad"|"trigger"|"key"}], "top":[…], "skip":"Skip",
+//    "theme":{accent,surface,text},
 //    "size":1.3, "opacity":0.6, "mirrored":true}      (the player's own, each when they changed it)
+//
+// While a film is on that may be skipped, the top row has a button for it, `skip`; the film says
+// what that presses (`zigame_web_touch_skip()`, asked before every frame).
 //
 // The player's own controls and options (docs/CONTROLS.md) can change while the game runs:
 // `zigame_web_touch_revision()` moves then, and the controls are drawn again from a fresh layout.
@@ -116,6 +120,18 @@ export function touchUnit(layout) {
   const across = size > 1 ? Math.min(420, Math.ceil((layout?.stick ? stickWidth : 0) + reach + 14)) : 420;
   const usual = "clamp(0.8px, 0.26vmin, 1.3px)";
   return `min(${size === 1 ? usual : `calc(${usual} * ${size})`}, calc(100vw / ${across}))`;
+}
+
+/**
+ * What the skip button presses, from `zigame_web_touch_skip()`: null for 0 (no film to skip),
+ * else a pad button (its index and 1), a trigger (101 the left, 102 the right) or a key (its
+ * place in the key table and 1001).
+ */
+export function skipSend(code) {
+  if (!(code > 0)) return null;
+  if (code > 1000) return { key: code - 1001 };
+  if (code > 100) return { trigger: code === 101 ? "left" : "right" };
+  return { pad: code - 1 };
 }
 
 /**
@@ -272,6 +288,7 @@ function styleSheet(theme) {
 .zigame-touch-mirrored > .zigame-touch-top { right: auto; left: ${fromSide("left", 10)}; }
 .zigame-touch-top > .zigame-touch-button { position: static; pointer-events: auto; touch-action: none; border-radius: ${unit(18)};
   height: ${unit(38)}; min-width: ${unit(56)}; padding: 0 ${unit(14)}; font-size: ${unit(14)}; white-space: nowrap; }
+.zigame-touch-top > .zigame-touch-button[hidden] { display: none; }
 `;
 }
 
@@ -320,6 +337,8 @@ export function connectTouch({ exports, layout: first, document: page, window: v
   let root = null;
   let knob = null;
   const elements = new Map();
+  const skip = { action: "skip" };
+  let skipCode = 0;
 
   const paintStick = () => {
     if (!knob) return;
@@ -332,6 +351,18 @@ export function connectTouch({ exports, layout: first, document: page, window: v
   const releaseAll = () => {
     pad.releaseAll();
     paintStick();
+    paintButtons();
+  };
+  // The skip button comes and goes with the film; what a finger still holds then is let go.
+  const tendSkip = () => {
+    const element = elements.get(skip);
+    const code = exports.zigame_web_touch_skip?.() ?? 0;
+    if (!element || code === skipCode) return;
+    skipCode = code;
+    pad.release(skip);
+    for (const kind of ["pad", "trigger", "key"]) delete skip[kind];
+    Object.assign(skip, skipSend(code));
+    element.hidden = code === 0;
     paintButtons();
   };
 
@@ -430,12 +461,15 @@ export function connectTouch({ exports, layout: first, document: page, window: v
     const buttons = layout.buttons ?? [];
     const places = buttonPlaces(buttons.length);
     buttons.slice(0, places.length).forEach((button, at) => makeButton(button, root, places[at], at === 0));
-    if ((layout.top ?? []).length > 0) {
-      const top = page.createElement("div");
-      top.className = "zigame-touch-top";
-      for (const button of layout.top) makeButton(button, top, null, false);
-      root.appendChild(top);
-    }
+    // The row ends at the right edge: the one that comes and goes is first, and moves nothing.
+    const top = page.createElement("div");
+    top.className = "zigame-touch-top";
+    skip.label = layout.skip || "Skip";
+    skipCode = 0;
+    makeButton(skip, top, null, false);
+    elements.get(skip).hidden = true;
+    for (const button of layout.top ?? []) makeButton(button, top, null, false);
+    root.appendChild(top);
     // `touchcancel` (the system took the touches: a call, a gesture of the OS) lets go of all.
     listen(root, "touchcancel", releaseAll);
     // Nothing under the controls selects, opens a menu or starts a drag.
@@ -498,6 +532,7 @@ export function connectTouch({ exports, layout: first, document: page, window: v
     beforeFrame() {
       followPlayer();
       if (root) tellFinger(pad.touched);
+      tendSkip();
       const report = pad.report();
       if (!report) return;
       exports.zigame_web_gamepad(touchPad, report.buttons, report.leftx, report.lefty, report.rightx, report.righty, report.lefttrigger, report.righttrigger);

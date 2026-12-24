@@ -114,6 +114,9 @@ pub const Layout = struct {
     button_count: u8 = 0,
     top: [max_top]Button = @splat(.{}),
     top_count: u8 = 0,
+    /// What the button says that is there only while a film can be skipped
+    /// (docs/STORY.md → "Skipping").
+    skip: Name = .init("Skip", max_label_len),
 
     /// The main cluster, in order: the first is the biggest, nearest the corner.
     pub fn mainButtons(self: *const Layout) []const Button {

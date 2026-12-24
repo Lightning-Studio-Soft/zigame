@@ -27,6 +27,8 @@ pub const Library = library.Library;
 pub const root_motion = @import("root_motion.zig");
 /// Two-bone foot IK: the solver, and the targets the tick finds.
 pub const foot_ik = @import("foot_ik.zig");
+/// Where a character's face is as it plays, for whoever films it.
+pub const face = @import("face.zig");
 /// Morph-target weights and the vertices they move.
 pub const morph = @import("morph.zig");
 /// Where a mesh is in a pose, without making the pose.
@@ -69,6 +71,7 @@ pub const RayHit = system.RayHit;
 
 test {
     std.testing.refAllDecls(@This());
+    _ = @import("face.zig");
     _ = @import("states.zig");
     _ = @import("states_machine.zig");
     _ = @import("states_condition.zig");

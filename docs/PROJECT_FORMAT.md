@@ -25,6 +25,10 @@ MyGame/
   ui/<name>.json      SCREENS: a title, a pause menu, a HUD, a game-over screen. Each is an
                       ordinary scene file with a `Screen` root, listed by the scene's `Screens`
                       component and shown by `show_screen` — see docs/UI.md
+  timelines/<name>.timeline.json   TIME LINES: a scene played on a clock, with its cameras, moves, sounds
+                      and lines — see docs/STORY.md
+  talks/<name>.talk.json    CONVERSATIONS: lines, answers, conditions and what they change — docs/STORY.md
+  quests/<name>.quest.json  QUESTS: their steps and what each waits for — docs/STORY.md
   strings.json        optional: key -> line, for a `Text`, `Label` or `Button` whose line is
                       `@key`. A project without one behaves as if the table were empty
   strings.<tag>.json  optional: the same keys in another language, `strings.de.json`
@@ -1030,6 +1034,9 @@ components`; a test fails when the table has drifted).
 | `NavArea` | Marks ground as a kind of its own for NavAgents: dearer (mud), cheaper (a road) or closed. A box, or the ground of the entity's own Collider or Terrain. | `name` string "" — The kind of ground, any word: mud, road, water, danger. An agent's costs name it.<br>`covers` enum `box` — box is all ground inside size; own_ground is what this entity's own Collider or Terrain gives.<br>`size` vec3 [2,1,2] — Half the box's size in metres, as a Collider's. Turned with the entity.<br>`cost` number 4 (0.05…1000) — The price of a metre here; plain ground is 1. Below 1 draws agents to it, as a road does.<br>`blocked` bool false — Nobody walks here, whatever it costs them.<br>`enabled` bool true — Off leaves the ground as it is. |
 | `NavLink` | A way between two places that is not walked: a ladder, a jump, a door, or something of the game's own. Jumps, drops and ledges are found without one. | `kind` enum `jump` — What the agent does: jump, drop, climb, ladder, door, or custom (the game does it on the link event).<br>`start` vec3 [0,0,0] — Where it begins, in metres from the entity, on or near walkable ground.<br>`end` vec3 [0,0,3] — Where it ends, in metres from the entity, on or near walkable ground.<br>`both_ways` bool true — Whether it is also taken from the end to the start.<br>`cost` number 0 (0…1000) — Metres walked that taking it is worth, beside its own length: agents walk round rather than take a dear one.<br>`door` entity none — Kind door: the entity with the Door to open. Empty is this entity.<br>`enabled` bool true — Off takes the link away. |
 | `NavMesh` | The level's navmesh, the ground agents walk on: the size asked about, the cells, what is built ahead and which layers count. Nothing is baked and a scene needs none: the ground is built where agents walk, and again where the level changes. | `radius` number 0.4 (0.05…10) — Half width in metres of the body a question without an agent is about. Each agent has a mesh for its own size.<br>`height` number 1.8 (0.1…60) — How tall that body is, in metres.<br>`step_height` number 0.3 (0…10) — The highest ledge it walks up, in metres.<br>`max_slope_deg` number 45 (0…85) — The steepest ground it walks on, in degrees.<br>`cell` number 0 (0…1) — Side of a cell in metres, for every size. Smaller finds narrower ways and takes longer. 0 is a third of the radius.<br>`ahead` number 0 (0…4000) — Metres round this entity that are built when the scene starts. 0 builds only where agents walk.<br>`ignore_layers` string "" — Collision layers that are no ground and no obstacle, by name: debris, water.<br>`links` bool true — Whether jumps, drops and ledges are found by rule, for the agents that can take them. |
+| `Timeline` | Plays a cutscene from a time line file: cameras, moves, clips, sounds, subtitles and events on one clock. Skipped, saved or joined late, it leaves the same world. | `file` string "" — The time line: a JSON file under timelines/ (timelines/intro.timeline.json).<br>`state` enum `stopped` — playing starts it (in a scene, with the game); paused keeps its picture; stopped takes the camera away and leaves the rest where it is; done is set at its end.<br>`time` number 0 (0…) — Seconds into it. Everything the file does depends on this alone.<br>`speed` number 1 (-20…20) — How fast the clock runs; below 0 it runs back to the start.<br>`loop` bool false — Start again at the end.<br>`hold` bool false — Stay on the last picture at the end, until it is stopped.<br>`takes_input` bool true — The players' own actions do nothing while it films.<br>`skip` enum `run` — no: it can't be skipped. run: the rest is played at once, unseen, so the world is what it would have been. jump: the clock goes to the end and only what the file does is done.<br>`skip_by` enum `any` — Who has to want it: any player, all of them, or the host's.<br>`skip_action` string "ui_back" — The input action that skips it.<br>`skip_seconds` number 0.6 (0…5) — Seconds that action is held before it counts.<br>`priority` int 1000 — Its camera's priority over the others while a shot is on.<br>`waiting` bool false — Its clock stands still until the talk it started is over. Set by the engine. |
+| `Talk` | Speaks a conversation file: lines, answers picked with keys, a pad or the mouse, conditions and effects on the game's variables, and a camera of its own. | `file` string "" — The conversation: a JSON file under talks/ (talks/gate.talk.json).<br>`state` enum `off` — on starts it (in a scene, with the game); leaving is set while the picture goes back to the player; off is nobody speaking.<br>`line` int -1 — The line that is on, counted from 0 as the file lists them; -1 begins at the top.<br>`time` number 0 (0…3600) — Seconds that line has been on. Set by the engine.<br>`offered` int 0 — The answers offered now, a bit each. Set by the engine.<br>`ready` int 0 — The players who are done with the line, a bit each. Set by the engine.<br>`focus` string "" — Which answer each player is on, a digit each. Set by the engine.<br>`said` string "" — Which rows with once are used up, in hex. Empty it to hear them again. |
+| `Quests` | How far each quest is: quests/<name>.quest.json says what its steps wait for. One per scene; saved with the game, and on the screen by itself. | `tracked` string "" — The quest the tracker shows: the one that was started last, unless the game says otherwise.<br>`tracker` bool true — Show the tracked quest and its steps on the engine's own screen. A game with a screen called tracker gets that one filled instead.<br>`quests` up to 64 Quest rows — The quests of this scene. One whose file says when it starts by itself has to be listed; any other gets its row when it is started. |
 <!-- /generated -->
 
 The authoritative list is `.zigame/schema/components/<Name>.json` in any opened project, or
@@ -1954,7 +1961,7 @@ ONE `edit:` checkpoint):
 | `listPackages` | `zigame packages [dir] ls [--json]` | `list_packages` | every package: state (ok, modified, missing, invalid, unrecorded) with the reason, version, description, url, rev, and the behaviours and prefabs it offers as the paths a scene names |
 | `addPackage` | `zigame add [dir] <url>[#rev] [--rev R]`, `zigame packages [dir] add <url>` | `add_package` (asks) | fetch at `rev` (a branch, a tag or a commit; default the repository's default branch; `url#rev` works too), read `package.json`, lay it down as `packages/<name>/`, pin `name, url, rev, hash`; refused for a name already added, a folder in the way, a URL or rev starting with `-` |
 | `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. Also how a modified package is put back. Refused while a `.env` is in its folder that no checkpoint holds |
-| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab or cue names its files unless forced, and while a `.env` is in it that no checkpoint holds |
+| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab, cue, time line, conversation or quest names its files unless forced, and while a `.env` is in it that no checkpoint holds |
 
 Adding and updating fetch someone else's code, so those two MCP tools ask the person first
 (`requires_user_interaction`). Removing is a project edit the turn's checkpoint keeps, so the
@@ -2255,6 +2262,8 @@ validates against):
 
 **A file that declares `input` replaces the defaults.** There is no merging: the
 file is the truth, so a project cannot lose an action to a table it cannot see.
+A `Switch` that waits for `interact` can't be used when the file has no such action, and
+`zigame check` says so.
 A project with no `input` at all gets the built-in map — twelve actions, keyboard
 **and** gamepad — which is what every template ships with:
 
@@ -2754,6 +2763,9 @@ phone too. An action bound only to the mouse or a stick cannot be a button. How 
 clear the controls are, and on which side the stick is, each player says for themselves
 (docs/CONTROLS.md → "The options").
 
+While a film is on that its player may skip, the top row has a **Skip** button besides
+(docs/STORY.md → "Skipping").
+
 **Without `web.touch`** the layout comes from the input map (`project/touch_layout.zig` →
 `derive`): the stick is the left stick when a game action reads `leftx`/`lefty` (else the
 d-pad when one reads it, else the keys of actions called `left`/`right`/`up`/`down`, else
@@ -2771,8 +2783,9 @@ default plays. `zigame check` names each one as a warning.
 ## Saves
 
 A **saved game** is the smallest honest answer to "put me back where I was": the
-scene's game variables and every entity carrying a **`Persist`** component, with
-all of its components. It is not a snapshot of the world — `snapshots/` is that,
+scene's game variables, how far its quests are (docs/STORY.md → "Quests"; the key
+is there when the scene has a `Quests`) and every entity carrying a **`Persist`**
+component, with all of its components. It is not a snapshot of the world — `snapshots/` is that,
 and a snapshot is a scene file — it is the handful of facts the player earned.
 Code: `src/save/save.zig` (the format) and `src/save/paths.zig` (where a slot
 lives).
@@ -2786,6 +2799,7 @@ lives).
   "scene": "scenes/main.json",
   "playtime": 91.4,
   "variables": { "vars": [ { "name": "coins", "number": 7, "…": "…" } ] },
+  "quests": { "tracked": "harbour", "quests": [ { "name": "harbour", "state": "on", "steps": "ff02" } ] },
   "entities": [
     { "id": 3, "key": "player", "name": "Player", "parent": null,
       "components": { "Transform": { "…": "…" }, "Health": { "…": "…" } } }
@@ -2833,8 +2847,10 @@ lives).
   the player saved. A game variable it does not mention has the value the scene starts with,
   because the game gained it since (`keep_new_variables`, off for a game from 1.0.0). An entity marked
   `Persist.active = false` is out of both halves — the file and the sweep.
-  Optional `"script_states"`, `"procgen"` (edit logs), and `"crowds"`
-  sections persist JSON-serializable Lua `self.state`, live voxel edits, and crowd rows when
+  Optional `"script_states"`, `"procgen"` (edit logs), `"crowds"` and `"agents"`
+  sections persist JSON-serializable Lua `self.state`, live voxel edits, crowd rows, and what a
+  `NavAgent` had told (that it arrived, or is stuck; of one without `Persist` also where it
+  stood, `stood`) when
   present (omitted when empty for byte-exact compatibility). Crowd rows come back under the
   id the load gave each crowd entity, and a `"crowds"` blob that fails any check restores no
   crowd at all (`Crowds.restoreMapped`). In a scene with a `FloatingOrigin`, `"origin"` says what
@@ -3162,8 +3178,9 @@ budget <credits>`); no tool can.
 The engine watches the project while a `Session` is open (the editor, `zigame mcp`,
 `zigame run`): `src/project/watcher.zig` is a portable **polling** watcher — a thread
 rescans `scenes/`, `prefabs/`, `cues/`, `assets/`, `scripts/`, `src/`, `packages/`, `tools/`, `art/`,
-`ui/` and `data/`, and the project's own `project.json`, `strings.json`, `strings.<tag>.json` and
-`subtitles.json` at the root (`watcher.project_root_files`), every 50 ms (or ten times what a
+`ui/`, `data/`, `timelines/`, `talks/` and `quests/`, and the project's own `project.json`,
+`strings.json`, `strings.<tag>.json` and `subtitles.json` at the root
+(`watcher.project_root_files`), every 50 ms (or ten times what a
 scan costs, whichever is longer, so a big project's walk stays under a tenth of a core)
 comparing each file's mtime and size, and the owner thread drains its changes in
 `Session.pump` / `pumpBlocking`. A save reaches the live world in well under 100 ms
@@ -3262,9 +3279,13 @@ follows. The rules, each covered by a test in `watcher_tests.zig` / `ops_tests.z
 - **A screen** (`ui/<name>.json`): every shown screen loaded from it rebuilds and stays up, a
   screen that is not up reads it when next shown (docs/UI.md → "A screen file edited while it
   is up").
+- **A time line, a conversation or a quest** (docs/STORY.md): what plays it goes on with the
+  new file from the moment it is at; one that is not playing is read when it starts
+  (`story_ops.onFileChanged`).
 - **Packages and tools**: a file under `packages/<name>/` is routed by the folder it
   is in — `scripts/` reloads like a project script, `prefabs/` rebuilds its instances,
-  `assets/` leaves the caches — and a script created or deleted there or under `scripts/`
+  `assets/` leaves the caches, a time line, a conversation or a quest is read again — and a
+  script created or deleted there or under `scripts/`
   moves `Session.behaviours_revision`, which the drawer's Scripts group re-reads. A change
   under `tools/` is only logged: the project tools re-read their files by digest on the
   next list or call.
@@ -3529,7 +3550,8 @@ project, and `how_to` repeats it beside whatever needs the connection, so a late
 The recipes themselves are files, **`.zigame/recipes/<key>.md`** — one per recipe, written
 beside the guide (like `.zigame/SCRIPTING.md`). The guide names each file with its title and
 one line on when to read it (`Recipe.when`) and tells the agent to read the one recipe a step
-needs when it reaches that step, never all of them first. Writing them takes away an older
+needs when it reaches that step, never all of them first. A recipe the guide has no room to
+name (`Recipe.listed = false`) is found by `how_to` alone. Writing them takes away an older
 project's single `.zigame/RECIPES.md` and any `<key>.md` in the folder that is no recipe of
 this engine; anything else there is the person's and stays. Code: `src/project/agent_files.zig`
 (the block, the stamp, the merge) and `src/project/agent_recipes.zig` (the recipes,
@@ -3582,7 +3604,8 @@ script; `build_native`; it also links into the browser build), **Publish** (plan
 stays the person's), **Art** (a character from
 Blender), **Sound and music**, **A stylized look**, **Netcode**, **A fighting game** (the scene,
 a CPU opponent, life bars, a test of a move and of a K.O.; the rest is in the fighting files,
-below) and **Art style**. Each is a paragraph on what the feature is, its
+below), **A story** (a conversation with a question, the quest it starts and the film that
+opens the gate; docs/STORY.md) and **Art style**. Each is a paragraph on what the feature is, its
 components, its doors, one worked example in call order and how to verify it. The first
 two, `first_look` and `real_game` in `agent_recipes.all`, are the ones the standing
 instructions point at. A recipe
@@ -3600,7 +3623,7 @@ field or a template id change fails a test:
   its passes in order, every line of the bar with its evidence, only registered
   components, and a model-sizing sidecar the importer parses;
 - `project/agent_guide_tests.zig` reads what a created project gets: the guide indexes
-  every recipe by its name and when to read it, every file is there and starts with
+  every listed recipe by its name and when to read it, every file is there and starts with
   its title, with doors, example and verify; a write over an older project removes its
   `.zigame/RECIPES.md` and a retired recipe's file and keeps the person's own files; every backticked `snake_case` name is a tool, a
   field, an enum value, a trace kind or a manifest key (a renamed tool fails — so did the
@@ -3610,7 +3633,7 @@ field or a template id change fails a test:
   fresh `empty` project, in the order printed: the first look's fox walks into a mushroom
   and the count goes to 1, the goal scores 10, the help screen lays out
   at 800x600 with no findings and its Close closes it, two crates share one prefab with
-  one override. A step that needs a GPU (`screenshot`) or a person's approval that a test
+  one override, a guard is talked to and his gate opens in a film. A step that needs a GPU (`screenshot`) or a person's approval that a test
   must not give (`publish`) is printed and not run (`Step.runs`). A file from outside the
   project is named under `<download>` (`agent_recipes.download_placeholder`: the folder the
   agent saved a kit in), and the test fills it with a scratch folder of stand-ins — so the
@@ -3708,7 +3731,7 @@ next one carries the files). A read-only project (a packaged game) answers
 `IoFailed` and nothing is written over it.
 
 **The budget.** The guide is read on every turn and must go in one `Read`, so its size is
-pinned: 16.75 KiB for the file (`agent_guide_tests.guide_budget_bytes`, about 5,900 tokens) and
+pinned: 17.1 KiB for the file (`agent_guide_tests.guide_budget_bytes`, about 6,050 tokens) and
 12 KiB for each component file and fighting file (`topic_budget_bytes`; 8 until the weather joined the
 rendering file). It was 60 KiB until 2026-12-05, when
 the first hour's agent could not read the 47.9 KB guide at all — Claude Code's Read refused

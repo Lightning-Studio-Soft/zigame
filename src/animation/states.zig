@@ -80,6 +80,13 @@ fn stepOne(world: *World, entity: Entity, library: *library_mod.Library, on_even
 
     var spent: Spent = .{};
     for (states.layerListMut(), 0..) |*row, row_index| {
+        if (row.held_steps > 0) {
+            // A time line plays its own clips on this layer
+            // (`story/clip_track.zig`): the state waits, its clock too.
+            row.held_steps -= 1;
+            if (row.held_steps > 0) continue;
+            if (currentState(machine, row)) |back| enter(world, entity, row, back, null, held_fade);
+        }
         var current = currentState(machine, row) orelse blk: {
             // A state the file no longer has (or none yet): the layer's
             // first, at once. A layer the machine no longer plays on is
@@ -118,6 +125,9 @@ fn stepOne(world: *World, entity: Entity, library: *library_mod.Library, on_even
     }
     for (spent.names[0..spent.count]) |name| states.dropParameter(name);
 }
+
+/// Seconds a character takes back to its state from a time line's last clip.
+const held_fade: f32 = 0.2;
 
 /// The state `row` is in, when the machine has it on that layer.
 fn currentState(machine: *const Machine, row: *const LayerState) ?*const State {
