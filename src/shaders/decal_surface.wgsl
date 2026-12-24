@@ -7,9 +7,17 @@
 /// whether shadows fall on it.
 @vertex
 fn vs_decal_surface(in: VertexIn) -> VertexOut {
-    var out = lit_vertex(in);
-    out.receive_shadows = out.receive_shadows + 2.0 * floor(in.flags.x / 16384.0);
-    return out;
+    return owned(lit_vertex(in), in.flags.y);
+}
+
+/// `out` with whose it is (`InstanceData.setReceiver`) taken out of the lane it
+/// shares with whether the mesh is lit.
+fn owned(out: VertexOut, lane: f32) -> VertexOut {
+    let whose = floor(lane * 0.5);
+    var apart = out;
+    apart.unlit = lane - 2.0 * whose;
+    apart.receive_shadows = out.receive_shadows + 2.0 * whose;
+    return apart;
 }
 
 /// `normal` on the eight sides of a pyramid laid flat (Cigolle et al. 2014), 12

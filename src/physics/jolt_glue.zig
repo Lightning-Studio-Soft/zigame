@@ -135,6 +135,9 @@ pub extern fn JPC_ZG_System_RestoreState(system: *anyopaque, data: [*]const u8, 
 /// A `CharacterVirtual`'s own state, which the system's does not include.
 pub extern fn JPC_ZG_Character_SaveState(character: *const anyopaque, out_data: ?[*]u8, capacity: u32) u32;
 pub extern fn JPC_ZG_Character_RestoreState(character: *anyopaque, data: [*]const u8, size: u32) bool;
+/// Destroy a body and have its slot forget it, so the next body made gets the
+/// ID it would have got without this one. The last body made goes first.
+pub extern fn JPC_ZG_Body_Unmake(system: *anyopaque, body_id: u32) void;
 
 pub extern fn JPC_ZG_Body_ApplyBuoyancy(
     system: *anyopaque,
@@ -177,6 +180,10 @@ pub extern fn JPC_ZG_AllowMeshPairs() void;
 pub extern fn JPC_ZG_HeightField_Create(samples: [*]const u16, side: u32, square: u32, block_size: u32, bits_per_sample: u32, offset: *const [3]f32, scale: *const [3]f32) ?*anyopaque;
 /// The bytes a shape holds, by Jolt's own count.
 pub extern fn JPC_ZG_Shape_SizeBytes(shape: ?*const anyopaque) u64;
+/// Tell a shape how many references it has (`jolt_hold.zig`).
+pub extern fn JPC_ZG_Shape_SetRefCount(shape: *const anyopaque, count: u32) void;
+/// The same for the one material every character has a reference to.
+pub extern fn JPC_ZG_DefaultMaterial_SetRefCount(count: u32) void;
 /// The slope limit (radians) and the mass of a character that already exists.
 pub extern fn JPC_ZG_Character_SetTuning(character: *anyopaque, max_slope: f32, mass: f32) void;
 /// Another capsule for a character where it stands; false (and nothing changed)

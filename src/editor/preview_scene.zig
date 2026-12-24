@@ -20,6 +20,7 @@ const headless = @import("../gpu/headless.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
 const debug_overlay = @import("../gpu/debug_overlay.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
+const gltf = @import("../assets/gltf.zig");
 const components = @import("../components/mod.zig");
 const preview_measure = @import("preview_measure.zig");
 
@@ -516,7 +517,7 @@ pub const PreviewScene = struct {
         return .{ .ctx = self, .vtable = &renderer_vtable };
     }
 
-    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory };
+    const renderer_vtable = ops_mod.Renderer.VTable{ .render = renderForSession, .renderSession = renderSessionScreens, .invalidateAsset = invalidateForSession, .expectAsset = expectForSession, .renderPose = renderPoseScreens, .renderFrame = preview_measure.renderFrame, .describeFrame = preview_measure.describeFrame, .describeMemory = preview_measure.describeMemory };
 
     /// A saved camera view, through the preview's own renderer and HUD — what
     /// the agent's `screenshot` with a bookmark draws while the editor is open.
@@ -538,6 +539,11 @@ pub const PreviewScene = struct {
     fn invalidateForSession(ctx: *anyopaque, path: []const u8) void {
         const self: *PreviewScene = @ptrCast(@alignCast(ctx));
         self.renderer.invalidateAsset(path);
+    }
+
+    fn expectForSession(ctx: *anyopaque, path: []const u8, box: gltf.Bounds) void {
+        const self: *PreviewScene = @ptrCast(@alignCast(ctx));
+        self.renderer.expectAsset(path, box);
     }
 
     fn renderForSession(ctx: *anyopaque, allocator: std.mem.Allocator, world: *const @import("../ecs/world.zig").World, choice: api.CameraChoice, width: u32, height: u32, time: f32) anyerror![]u8 {

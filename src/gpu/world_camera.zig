@@ -296,14 +296,6 @@ fn cameraPostParams(post: *const components.PostProcess, time: f32) ?post_pipeli
     };
 }
 
-/// The first line of a compiler message, for one log line.
-pub fn firstLine(text: []const u8, buffer: []u8) []const u8 {
-    const end = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
-    const length = @min(end, buffer.len);
-    @memcpy(buffer[0..length], text[0..length]);
-    return buffer[0..length];
-}
-
 /// An upper bound on the styles a frame of `world` can make (docs/RENDERING.md
 /// → "Toon shading"): the PBR entry, one per entity with a toon `Material` or
 /// a `FaceShading`, and one per `MeshRenderer` wearing a material file (which

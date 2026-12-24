@@ -42,6 +42,7 @@ const lane_hooks_mod = @import("../lanes/hooks.zig");
 const codex_lanes_mod = @import("../lanes/codex_lanes.zig");
 const ops_mod = @import("../ops/ops.zig");
 const checkpoint_pictures = @import("../ops/checkpoint_pictures.zig");
+const blender_background = @import("../ops/blender_background.zig");
 const recent = @import("recent.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const sdl_keys = @import("../runtime/sdl_keys.zig");
@@ -82,7 +83,8 @@ pub const Options = struct {
     /// `--turbo <policy>`: Turbo mode from the start (`editor/chat_turbo.zig`);
     /// a policy that does not load leaves it off and sends no `say`.
     turbo: ?[]const u8 = null,
-    /// Which agent CLI hosts the chat ("claude", "codex", "gemini"); null = the
+    /// Which agent CLI hosts the chat ("claude", "codex", "gemini",
+    /// "antigravity"); null = the
     /// session's own order (project setting, last used, whichever is installed).
     agent: ?[]const u8 = null,
     /// **The editor's driver** (`--driver FILE`): an absolute path
@@ -237,6 +239,8 @@ pub const ProjectRuntime = struct {
             // What the person changes in this copy, told on the agent's next
             // answer (docs/HISTORY.md → "The edit trail").
             .edit_trail = &session.edit_trail,
+            // What Blender made meanwhile, the same (docs/ASSETS.md → "Side by side").
+            .job_note = .{ .ctx = &session.blender_jobs.news, .take = blender_background.takeNews },
         };
         const launched: ?project_port.Launched = project_port.launch(allocator, &session.project, server_options, session.threadSafeOps(), .editor) catch |err| blk: {
             log.err("MCP server not started: {s}", .{@errorName(err)});
@@ -283,7 +287,7 @@ pub const ProjectRuntime = struct {
         runtime.shell.preview.scene.renderer.setAssetUse(.live);
         // The pipelines built on first use, built now: Play never stalls on
         // a shader compile (`WorldRenderer.warmUp`).
-        runtime.shell.preview.scene.renderer.warmUp();
+        runtime.shell.preview.scene.renderer.warmUpFor(&session.world, session.project.manifest().rendering orelse .{});
         runtime.shell.preview.scene.warm(true);
         // The chat owns the card from here (and frees it when answered).
         runtime.shell.chat.trust_prompt = trust_prompt;

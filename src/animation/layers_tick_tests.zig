@@ -244,6 +244,41 @@ fn tree(name: []const u8, low: []const u8, high: []const u8) components.BlendTre
     return out;
 }
 
+test "a clip played once goes back to what the layer played, and another write takes the layer" {
+    const stage = try Stage.init("Walk");
+    defer stage.deinit();
+    const arms = try addLayer(&stage.world, stage.entity, "Arms", "Point", "Arm");
+    arms.fade = 0.1;
+    stage.tick(0.3);
+    stage.layer("Arms").playOnce("Slash");
+    stage.tick(0.05);
+    try testing.expectEqualStrings("Slash", stage.layer("Arms").getClip());
+    try testing.expectEqualStrings("Point", stage.layer("Arms").getFromClip());
+    // Played again in the middle: from its start.
+    stage.layer("Arms").playOnce("Slash");
+    stage.tick(0.05);
+    try testing.expectApproxEqAbs(@as(f32, 0.05), stage.layer("Arms").time, 1e-6);
+    // Past its end it fades back, looping as it did.
+    var left: u32 = 0;
+    while (std.mem.eql(u8, stage.layer("Arms").getClip(), "Slash") and left < 200) : (left += 1) stage.tick(0.05);
+    try testing.expect(left > 2 and left < 200);
+    try testing.expectEqualStrings("Point", stage.layer("Arms").getClip());
+    try testing.expect(stage.layer("Arms").loop);
+    try testing.expectEqual(@as(u32, 1), stage.ended.count);
+    stage.tick(0.05);
+    try testing.expectEqualStrings("Slash", stage.layer("Arms").getFromClip());
+
+    // Somebody else's clip in the middle of one: the layer is theirs.
+    stage.layer("Arms").playOnce("Slash");
+    stage.tick(0.05);
+    stage.layer("Arms").setClip("Stand");
+    stage.tick(0.05);
+    try testing.expectEqualStrings("Stand", stage.layer("Arms").getClip());
+    try testing.expect(stage.layer("Arms").loop);
+    for (0..40) |_| stage.tick(0.05);
+    try testing.expectEqualStrings("Stand", stage.layer("Arms").getClip());
+}
+
 test "two trees, two cycles: the layer moves its own, and a tree two layers share moves once" {
     const stage = try Stage.init("Legs");
     defer stage.deinit();
@@ -446,6 +481,34 @@ test "rolled back to the middle of a fade, a character replays to the bit" {
         stage.tick(step);
         try testing.expectEqual(one, try fingerprint(stage, &registry));
     }
+}
+
+test "saved in the middle of a clip played once, the layer still goes back, to where it was" {
+    const stage = try Stage.init("Stand");
+    defer stage.deinit();
+    var registry = ComponentRegistry.init(testing.allocator);
+    defer registry.deinit();
+    try components.registerBuiltins(&registry);
+    try stage.world.setComponent(stage.entity, components.Persist, .{});
+    const arms = try addLayer(&stage.world, stage.entity, "Arms", "Point", "Arm");
+    arms.fade = 0.1;
+    for (0..9) |_| stage.tick(step);
+    const was = stage.layer("Arms").time;
+    stage.layer("Arms").playOnce("Slash");
+    for (0..3) |_| stage.tick(step);
+    const text = try save.write(testing.allocator, &stage.world, &registry, .{});
+    defer testing.allocator.free(text);
+    stage.layer("Arms").setClip("Stand");
+    for (0..9) |_| stage.tick(step);
+    try testing.expect(!stage.layer("Arms").once);
+    _ = try save.read(testing.allocator, &stage.world, &registry, text);
+    try testing.expectEqualStrings("Slash", stage.layer("Arms").getClip());
+    var ticks: u32 = 0;
+    while (stage.layer("Arms").once and ticks < 600) : (ticks += 1) stage.tick(step);
+    try testing.expectEqualStrings("Point", stage.layer("Arms").getClip());
+    try testing.expectEqual(was, stage.layer("Arms").time);
+    // Nothing of it is left: a file of the layer at rest is the one it was.
+    try testing.expect(stage.layer("Arms").back_to_len == 0 and stage.layer("Arms").back_time == 0);
 }
 
 test "a character with no layers ticks as it did beside one that has them" {

@@ -97,6 +97,8 @@ pub const Cloth = struct {
     receive_shadows: bool = true,
     /// Off suspends simulation and hiding without removing the component.
     enabled: bool = true,
+    /// The share of the scene's `Weather` wind that blows it; 0 where a roof is.
+    weather_wind: f32 = 1,
 
     /// Asset mesh path as a slice.
     pub fn getMesh(self: *const Cloth) []const u8 {
@@ -159,6 +161,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "cast_shadows", .display_name = "Cast Shadows", .field_type = .bool, .presentation = true, .tooltip = "Cast shadows onto the body and scene." },
     .{ .name = "receive_shadows", .display_name = "Receive Shadows", .field_type = .bool, .presentation = true, .tooltip = "Receive shadows from lights and the body." },
     .{ .name = "enabled", .display_name = "Enabled", .field_type = .bool, .tooltip = "Suspend cloth simulation without removing the component." },
+    .{ .name = "weather_wind", .display_name = "Weather Wind", .field_type = .float, .min = 0, .max = 1, .speed = 0.01, .omit_default = true, .since = "1.1.0", .tooltip = "How much of the scene's Weather wind blows it, on top of Wind. 0 is indoors." },
 };
 
 pub const meta = component_meta.describe(Cloth, .{

@@ -22,6 +22,7 @@ const api = @import("../ops/api.zig");
 const diagnostics = @import("diagnostics.zig");
 const library = @import("library.zig");
 const sdk = @import("sdk.zig");
+const child_run = @import("../util/child_run.zig");
 const program_path = @import("../util/program_path.zig");
 const native_build = @import("native_build");
 
@@ -155,7 +156,7 @@ pub fn find(allocator: Allocator, io: std.Io, search: Search) Allocator.Error!Fi
 /// `path` when it runs and prints `pinned_version`; otherwise a line in
 /// `report` and null.
 fn accept(allocator: Allocator, io: std.Io, path: []const u8, report: *std.Io.Writer, label: []const u8) Allocator.Error!?[]u8 {
-    const result = std.process.run(allocator, io, .{
+    const result = child_run.runUnheld(allocator, io, .{
         .argv = &.{ path, "version" },
         .stdout_limit = .limited(4096),
         .stderr_limit = .limited(4096),
@@ -352,7 +353,7 @@ pub fn build(options: BuildOptions) !Outcome {
     try argv.appendSlice(allocator, &.{"-Mzigame=" ++ sdk_file});
     try argv.appendSlice(allocator, &.{ "--name", "zigame-native", emit, "--cache-dir", cache_dir });
     noteCompile();
-    const result = std.process.run(allocator, io, .{
+    const result = child_run.runUnheld(allocator, io, .{
         .argv = argv.items,
         .cwd = .{ .path = options.project_root },
         .stdout_limit = .limited(1 << 20),

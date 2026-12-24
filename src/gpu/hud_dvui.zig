@@ -456,17 +456,6 @@ fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
     for (items, 0..) |item, index| {
         const font = styledFont(item.font, item.size_px, item.bold);
         const text = drawable(item.text);
-        // Measure, then place: the item's alignment says which corner of the
-        // text box sits on its anchor point.
-        const measured = button_pictures.textSize(font, text);
-        // A pixel of slack: `ellipsize` is off, but a rect a hair under the
-        // measured width would still clip the last glyph.
-        const box: dvui.Rect = .{
-            .x = item.x - item.align_x * measured.w,
-            .y = item.y - item.align_y * measured.h,
-            .w = measured.w + 1,
-            .h = measured.h + 1,
-        };
         const style: TextStyle = .{
             .color = item.color,
             .outline = item.outline,
@@ -478,6 +467,13 @@ fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
         // or a shadow is never cut off by the label's own box and the repeated
         // draws of one line have ids of their own (`paintLine`).
         const margin = style.margin();
+        // Measure, then place: the item's alignment says which corner of the
+        // text box sits on its anchor point.
+        const measured = button_pictures.textSize(font, text);
+        const corner = hud.corner(item, .{ measured.w, measured.h }, margin, width, height);
+        // A pixel of slack: `ellipsize` is off, but a rect a hair under the
+        // measured width would still clip the last glyph.
+        const box: dvui.Rect = .{ .x = corner[0], .y = corner[1], .w = measured.w + 1, .h = measured.h + 1 };
         var group = dvui.overlay(@src(), .{
             .id_extra = index,
             .rect = .{ .x = box.x - margin, .y = box.y - margin, .w = box.w + margin * 2, .h = box.h + margin * 2 },

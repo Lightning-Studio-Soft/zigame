@@ -41,12 +41,12 @@ and, for looking and removing:
 | --- | --- |
 | Click | the `/assets` sheet |
 | CLI | `zigame asset <dir> ls [--json]` · `zigame asset <dir> rm <path> [--force]` |
-| MCP | `list_assets` — **there is no `remove_asset` tool** |
+| MCP | `list_assets` · `remove_file {path}`, which asks (docs/PROJECT_FORMAT.md → "Removing a file") |
 
 Deleting a person's file is the person's decision, like `rollback` and `undo`
-(docs/HISTORY.md's rule, same reason). `list_assets` already tells the agent
-which assets have no users, so it can *say* "these four are unused" and let the
-person press the button.
+(docs/HISTORY.md's rule, same reason): the sheet and `rm --force` are theirs.
+`list_assets` tells the agent which assets have no users, and its `remove_file`
+asks for each one, never takes a used file, and never one Undo could not bring back.
 
 ## What an import does
 
@@ -883,6 +883,9 @@ load **in the background** (`AssetCache.Loading.background`):
   untextured `MeshRenderer` is the default grey, a sprite a plain quad); a tile
   map or a material file is simply not drawn / not worn yet. Nothing about a
   load in flight is logged as a failure.
+- **A model Blender is still making** is drawn the same way (`AssetCache.expect`, set by
+  `ops/blender_background.zig`): its file is not there, and the box is the one its stage will
+  about fill, until `invalidate` says the file has come. In every host, a synchronous one too.
 - **A hot reload keeps the old asset on screen until the new one lands.**
   `invalidate` queues the reload and leaves the entry in place; the landing
   replaces it (dropping the bind groups that held the old views first). A
@@ -1331,46 +1334,70 @@ its copy, so a web export has it like any other file.
 
 `zigame asset <dir> ls` reports, per file, its kind, its size, whether it has a
 sidecar, **how often the project names it**, and the first place that does
-(`scenes/main.json:12`). The scan is generic: it parses the
+(`scenes/main.json:12`). One scan (`src/assets/usage.zig`) answers for that list and its
+`/assets` → Delete unused, for `zigame asset rm`, and for the agent's `remove_file`, which takes
+files of any kind (docs/PROJECT_FORMAT.md → "Removing a file"). It is generic: it parses the
 JSON of the scenes, prefabs, screens, snapshots and packages, of the game's own
 tables in `data/` and of `assets/` itself (materials, state graphs, movesets), plus
 `project.json`, and compares every string value, so it finds `MeshRenderer.mesh`,
 `MeshRenderer.material`, the four `Material` texture slots, `Sprite.texture`,
 `Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font and any
 component added after it was written — with no list of field names to keep in step.
-The Lua of every folder and the native code in `src/` are scanned as text: a script
-that mentions the path in a string counts as a user, which is what keeps `zigame asset
-rm` from deleting a sound the game plays. A file's whole name counts whatever a line puts
-beside it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument
-of `string.format`, a rich text's `<img src=assets/key.png>`; and in Lua's `[[…]]` as in quotes.
+The Lua of every folder, the native code in `src/` and the Python tools in `tools/` and `art/` are
+scanned as text: a script that mentions the path in a string counts as a user, which is what keeps
+`zigame asset rm` from deleting a sound the game plays (quotes in a comment count too, and
+`@import("enemy.zig")` is the file beside). A file's whole name counts whatever a line puts beside
+it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument of
+`string.format`, a rich text's `<img src=assets/key.png>`, also one that `gsub` puts into it; and in
+Lua's `[[…]]` as in quotes.
 
 **A name put together fits every file it can be** (`assets/built_names.zig`):
 `"assets/hop" .. n .. ".wav"` fits `assets/hop1.wav` and `assets/hop2.wav`, a table's
 `hop{n}` beside a script that adds the folder does too, and `path:gsub("%.png$", "_n.png")`
 fits every file with `_n.png` in its name. Such a file is told as **"may be used"**, with the
 line that says so: a single `"assets/" .. file` fits every asset there is.
+What a function or a choice gives can be anything: `table.concat(parts, "/") .. ".png"` and
+`(big and "boss" or "slime") .. ".png"` fit every picture. Where the rest says no file, the text
+written there does: `(self.folder or "assets/foes") .. "/" .. name` fits all that is in `assets/foes`.
+A name whose ending another line puts on, `local path = folder .. "/idle"`, fits every file that goes
+on from there.
 A text that a path is compared with or searched for, `path:sub(1, 7) == "assets/"` or
 `path:find("assets/")`, has no file in mind, and counts only when it is a whole name.
+
+**A name the engine completes is a file too** (`assets/completed_names.zig`): a row `win` of a
+`Screens` is `ui/win.json`, `zigame.require("util")` is `scripts/util.lua`, a play test's
+`t.load_snapshot("boss")` is `snapshots/boss.json`. A script that hands `zigame.require` a variable
+may mean any text it has in it.
+
+**The scenes that are open count as they are now**, a picture that was put on a minute ago and
+saved nowhere among them. What their files say counts beside them for the list and for `asset rm`,
+where a file no checkpoint has would be lost; `remove_file` keeps a copy first, and goes by the open
+scene alone.
 
 **What none of these names is looked for in every other text of the project**
 (`project/mentions.zig`): the keys of a table, `data/*.csv`, a list in a text file, a name in
 other capitals (the same file, on a disk that ignores them). A file whose whole name stands
 there may be used too, unless another folder is written before it. So may all that is left
 when a file or folder of the project cannot be read. A licence or a README is kept as long as a
-file is there that it can be about, in its folder or below, and a `.blend` always: no model says
-which one it was made from.
+file is there that it can be about, in its folder or below, and a `.blend` in `assets/` always: no
+model says which one it was made from. (`remove_file` takes that one, for Undo brings it back.)
 
 **A model's own files count too**: every `.gltf` and `.glb`
 under `assets/` is read for the buffers and images it names (a GLB's JSON chunk
 alone, never its binary), each through `gltf.externalPath`, and each counts one
 user per model naming it — a Kenney kit's `Textures/colormap.png` is named by every
-GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it.
+GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it. A
+`.blend` in `art/` uses the model it is exported to, which its next save would bring back;
+and an asset uses its own import settings and its recipe.
 
 A count of 0 is an unused asset. `zigame asset <dir> rm <path>` deletes it (and
 its sidecar). One that is used, or may be, it refuses, says where, and tells you to pass
-`--force`. `/assets` → Delete unused takes those with a count of 0 alone. A name that is made
-in a way this cannot follow is still called unused.
-That is why the scan reports running out of memory instead of skipping the file
+`--force`. `/assets` → Delete unused takes those with a count of 0 alone, and `remove_file`
+names every user. Nobody sees a name that `gsub` makes of a text on another line, one written with
+escapes (`"assets\47fox.png"`), a module whose name comes from another file, or, on a disk that takes
+the two for one file, another case of a letter outside ASCII (`ÉTÉ.png` for `été.png`) and its other
+Unicode form.
+The scan reports running out of memory instead of skipping the file
 it could not read into memory: a short count is a used file called unused
 (`src/assets/out_of_memory_tests.zig` fails every allocation of the scan, the
 importer's dedupe walk and a glTF's parse one at a time; the renderer's cache,
@@ -1497,6 +1524,7 @@ numbers is left alone. `scale` and `up_axis` come after, once, as for any model.
 | `src/assets/material_file.zig` | `assets/materials/*.json` ⇄ the `Material` component |
 | `src/assets/usage.zig` | the where-used index |
 | `src/assets/built_names.zig` | the names a line of code or a table puts together, as patterns |
+| `src/assets/completed_names.zig` | the names the engine completes: a screen's, a module's, a snapshot's |
 | `src/assets/cache.zig` | the GPU-side cache: textures (per colour space), meshes, tilemaps, materials, sidecars; synchronous or background loading, `pump`, the placeholders' `isPending` |
 | `src/assets/decode.zig` | every CPU step of a load (read through a `Reader`, decode, mip chain, parse) — run inline or on a loader thread |
 | `src/assets/mesh_prepare.zig`, `mesh_order.zig` | a loaded model's triangles and vertices in the order the GPU draws fastest |
@@ -1684,7 +1712,7 @@ card, `zigame blender <dir> setup`, Settings → Art tools):
 | Door | How |
 | --- | --- |
 | Click | `/blender` (the card: status, Install / Enable add-on, Check again), Settings → Art tools |
-| CLI | `zigame blender <dir> status \| setup [--force] \| run [script.py] --file art/x.blend [--stage S] [--params {…}] [--background] \| stage S art/x.blend [--params {…}] \| stages [S] \| render art/x.blend [--views a,b] [--size WxH] \| export art/x.blend [--to assets/….glb] \| check mesh\|rig\|animation art/x.blend`, each with `--json` |
+| CLI | `zigame blender <dir> status \| setup [--force] \| run [script.py] --file art/x.blend [--stage S] [--params {…}] [--background] \| stage S art/x.blend [--params {…}] [--spawn {…}] \| stages [S] \| render art/x.blend [--views a,b] [--size WxH] \| export art/x.blend [--to assets/….glb] \| check mesh\|rig\|animation art/x.blend`, each with `--json` |
 | MCP | `blender_status`, `blender_run` (a script: **asks the person**, who may choose "always"; refused in an untrusted project and by a read-only turn), `blender_stage` (a shipped stage, headless: no approval), `blender_stages`, `blender_render`, `blender_export`, `art_check_mesh`, `art_check_rig`, `art_check_animation` — **no `setup_blender` tool** |
 
 Behind every door are seven ops on the Session: `blender_status`, `setup_blender` (in
@@ -1723,22 +1751,70 @@ lines the engine finds in stdout), `zigame.out`, `zigame.file`, `zigame.project`
   does not answer is stale and ignored; `background: true` skips the window.
 
 A job that fails keeps its folder for reading (the log names it); one that succeeds is
-removed.
+removed. A stage's parameters are checked before Blender starts ("A stage's parameters" below).
 
-**Off the frame in the editor** (`ops/blender_background.zig`). The agent's `blender_run`,
-`blender_stage` (the same op), `blender_render` and `blender_export` reach the Session through the mailbox
-(`Session.threadSafeOps`). In the editor the mailbox hands each one to `Session.blender_jobs`
-(its `deferrer`) instead of running it on the frame: the owner thread checks and plans the call
-as before (the file, the trust, the stage, the job folder), then Blender runs on a worker
-thread with its own `Io` and arena that touches no Session and no World, and once a frame the
-chat pane's Blender card folds a finished one on the
-owner thread — the same answer the call makes in line — and answers the waiting call. So the
-agent's call still waits for Blender, and the editor keeps drawing. Closing the session fails
-a waiting call at once, as a queued one is failed. The editor ends that Blender with itself; any
-other host lets it finish on its own. The CLI and `zigame mcp` have no host stepping the jobs, so
-there the call runs in line as before; nothing threaded is reached from the Session's tick or by a
-single-threaded build.
-`blender_background_tests.zig` holds the stand-in Blender until ten frames have run.
+### Side by side (`ops/blender_background.zig`)
+
+In the editor, in `zigame mcp` and in a lane's worker every Blender call is a **job**. The
+owner thread checks and plans it (the file, the trust, the stage and its parameters, Blender
+found), Blender runs on a worker thread with its own `Io` and arena that touches no Session
+and no World, and `Jobs.step` takes in what it made on the owner thread, once a frame. The
+editor draws on meanwhile. A command, and one typed in the chat, runs its Blender in line.
+
+- **As many at once as the machine takes.** One fewer than its threads, eight at most, and one
+  more only while 2 GB of memory stay free beside 1 GB for it and for each that has just
+  started. One always runs. Each is its own process with its own job folder. The editor and
+  each lane's worker are processes of their own, so they count together: a job holds one of
+  eight locked files in the per-user tools folder while its Blender works
+  (`blender/seats.zig`).
+- **In order where it matters.** Two jobs on one `.blend`, or that write one model, run in the
+  order they were asked for, and so does one that names a file another writes, in its
+  parameters or its script.
+- **`blender_stage` answers once its job has its place**: `started` and the job's number. An
+  agent CLI sends the calls of a tool that changes things one after another, each after the
+  answer to the one before, so eight stages that waited for Blender took as long as eight.
+  `"wait": true` waits for the end. **`lods` and `report` wait by themselves**: their answer
+  (the fields to set, what the file holds) is what they are run for, and `"wait": false` sends
+  them off like the others. `blender_run` waits unless it is told `"wait": false`.
+- **What a job came to** is a line on the agent's next answer, whatever tool that is
+  (`[blender] Job 3, rock, is done (1.9 s): assets/models/rock.glb, 1422 triangles, 0.73 x 0.58
+  x 0.69 m.`), or Blender's own words when it failed. One that was killed (a computer whose
+  memory runs out does that), that crashed or that was still at work after twenty minutes is
+  said to be that, and not by the last line it printed. A stage that writes a model itself is
+  told by that one (`to`: `assets/models/rock_lods.glb`). `blender_status` lists the jobs, and
+  with `"job": 3` answers that one whole (`ops/blender_news.zig`).
+- **The model stands in the scene at once** (`ops/stage_spawn.zig`): `spawn` on
+  `blender_stage` is a row of `place`'s, `{"name": "Fox", "position": [0, 0, 0]}`, or a list
+  of rows for copies. The entities are made when the job is asked for, before Blender has
+  started, and the answer's `spawned` are their ids, so whoever watches sees the scene fill
+  and a camera or a script has its entity. What a row leaves out is filled in: the name (the
+  model's, or the file's), the `MeshRenderer` that draws the `.glb`, an `Animator` on
+  `idle` for a creature that has one. A row `place` would refuse is refused before Blender
+  starts. A model something in the scene draws already gets no second entity, so a stage run
+  again with other parameters only makes its model again.
+- **Until it is made, a plain grey box of about its size stands there**
+  (`blender/stage_box.zig`; "Loading in the background"), and no log line calls the file
+  missing. When it will not come, because the stage failed or was stopped, the box goes and
+  the entity stays, drawn by nothing: the job's line names it (`Rock (entity 12) stands in the
+  scene without its model: make it again, or destroy the entity.`).
+- **A call that needs a file a job is still writing waits for that job and no other**
+  (`ops/blender_wait.zig`): one that names the `.blend`, its `.glb` or the model the stage
+  writes itself (`render_asset`), a `place` that stands something on the ground by its size, a
+  line of Lua that plays its clips, and a picture or a step of the game when the open world has
+  that model. One that only says which model an entity wears (`spawn`, `set_component`,
+  `place`) goes on. A checkpoint, `check`, `run_tests` and a build read every file, so they
+  wait for all of the agent's jobs. Every other call goes on.
+- **A stage makes the file's `.glb` in the same Blender**: once the `.blend` is saved it is
+  read back and exported into the job's folder, and the engine moves it into place whole. The
+  file is the one a second Blender would write, without that one's start.
+- **A turn ends when its models are in** (`editor/chat_turn_end.zig`), so its checkpoint has
+  them. The chat's Blender card has a row for each job meanwhile.
+- **Their end.** Stop, a cancelled turn and an agent that is gone end the agent's jobs, and
+  closing ends every one. A Blender whose engine crashed ends itself within a second
+  (`lib.end_with_parent`; on Windows its job object ends it).
+
+`blender_background_tests.zig` holds the stand-in Blender and counts what runs at once;
+`editor/blender_turn_tests.zig` plays a turn that makes eight models.
 
 ### The stages and their checks
 
@@ -1853,19 +1929,40 @@ Each stage's script says what it takes in a strict header under its opening comm
 
 ```
 # params:
-#   size: number[3] = [1.2, 1.0, 0.8] -- width, depth, height (m)
-#   palette: object{rock, top, moss} = {...} -- colours (#rrggbb) over these
+#   size: number[3](>0) = [1.2, 1.0, 0.8] -- width, depth, height (m)
+#   palette: object{rock, top, moss} of colour = {...} -- colours over these
+#   shape: object -- proportions laid over the preset's, key by key
+#   shape.ear_length: number(>0) = fox 0.19, cat 0.1, kit 0.2 -- the ears
 ```
 
 one line a parameter (`name: type = default -- what it does`, a longer line going on
-indented), `object{a, b}` naming the keys an object takes, `# params: none`, or `# params:
-from base_mesh, retopo, …` for `character`, which runs those stages with one parameter set.
+indented), `# params: none`, or `# params: from base_mesh, retopo, …` for `character`, which runs
+those stages with one parameter set.
+
+- **A type** is `string`, `boolean`, `colour` (`"#rrggbb"`, `[r, g, b]`, or a material's
+  `{"color": …, "emission": …}`), `number`, `integer`, `number[3]` (three of them), choices
+  (`"a" | "b"`), `array of …`, `object` (any keys), `object{a, b}` (these) or
+  `object{a, b} of …`. A number's range follows it: `(>0)`, `(0..1)`, `(1..)`.
+- **A name with a dot** is a key of the object above it, which then takes those keys and no
+  other. A default by preset (`fox 0.19, cat 0.1, kit 0.2`) says what each `preset` of the stage
+  has there; a preset it leaves out has no such number.
+
 `blender_stages` (MCP), `zigame blender <dir> stages [stage]` and `/blender_stages` answer the
 list of stages with one line each, or one stage's parameters with their types, defaults and
-lines. A stage given a key its header does not say — at the top, or inside an `object{…}` — is
-refused, naming the keys it takes; a stage's `to` (`export`, `lods`) must be `assets/….glb`
-inside the project. `stage_params_tests.zig` holds every header to the keys its script reads
-(`p.get("…")`, `p["…"]`) and every declared key to being read.
+lines, a table's keys under `keys` ("ear_length": "fox 0.19, cat 0.1, kit 0.2; the ears").
+
+**A wrong argument is refused in words, before Blender starts** (`stage_params.refusal`): a key
+the header does not say, at the top or in an object, with the nearest name and the keys it takes; a
+value of another type or out of its range (`stage rock's size[2] is -3: give a number above 0`);
+and a preset turned into a `kind` it has no numbers for, with the keys to give in `shape` or the
+presets to start from. A `null` is a key left out. A stage's `to` (`export`, `lods`) must be
+`assets/….glb` inside the project. What only the file can say (no mesh of that name, no armature, a
+`voxel` too fine for the model's size) the stage's script refuses in words too: it raises
+`lib.Refused`, saves nothing and exports nothing. A stage never answers a Python traceback: one that
+breaks answers the line under it, and the whole is `stderr.txt` in its job folder.
+
+`stage_params_tests.zig` holds every header to the keys its script reads (`p.get("…")`,
+`p["…"]`), every declared key to being read, and every default to the script's own.
 
 ### A stage needs no approval; a script asks
 
@@ -2061,18 +2158,18 @@ at 9,373 and the hair not reduced at LOD1.
 and what is not"). Each exports to `assets/models/<name>.glb` by convention, or
 to where `art/<name>.blend.export.json` says (`{"to": "assets/enemies/wisp.glb", "object":
 "Wisp"}`). The watcher (`project/watcher.zig`, `art/` among its folders) sees a saved `.blend`
-and exports it to its twin (`ops/art_ops.zig`) — on a worker with its own `Io`
-(`art_ops.Exporter`), since Blender takes seconds — and the `assets/` write then reaches
-`Session.onAssetChanged` like any other, so the preview hot-reloads the model. Files that
-arrive together (an undo, a `git pull`) wait in a queue and the one worker runs Blender on
-them in turn; a file saved again before its turn is exported once, and the frame waits for
-none of it. Closing the project finishes the export under way and says how many it dropped.
+and exports it to its twin (`ops/art_ops.zig`), one more job beside the agent's and after them
+("Side by side" above), and the model is loaded again wherever it is shown. Files that arrive
+together (an undo, a `git pull`) are exported side by side; a file saved again before its turn
+is exported once, and the frame waits for none of it. A stage has made its file's `.glb`
+itself, so its save is not exported again. Closing the project ends the exports under way:
+`.zigame/blender/unexported.json` names those not done, and they are made the next time the
+project opens.
 A merged lane's `.blend` is exported only when its model did not come with it: the lane
 already exported the others (docs/HISTORY.md → "Merging"). ⚠ The export never runs on the
 Session's `Io`, which has a single caller, and nothing on the owner thread may wait for one:
-until 1.0 each export waited there for the one before it, so a merge with fifteen `.blend`
-files held the editor for 30 s. A test sets `blender_host.synchronous_exports` to run it in
-place, so the twin is there when it looks.
+a merge with fifteen `.blend` files would hold the editor for as long as Blender takes. A test
+sets `blender_host.synchronous_exports` to run it in place, so the twin is there when it looks.
 A `blender_export` answers what the engine read in the
 file: primitives, skins, clips, morph targets (up to 64 since this phase, docs/RENDERING.md →
 "Morph targets"), and every warning.

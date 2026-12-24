@@ -39,24 +39,27 @@ pub const DecalInstance = extern struct {
     /// Straight RGBA 0..1, linear.
     color: [4]f32,
     /// `.x` normal fade 0..1; `.y` and `.z` the first and the last of the
-    /// receivers it lies on (`gpu/world_decals.zig`), 0 for anyone; `.w` which
-    /// maps a lit one has (`Has`).
+    /// receivers it lies on (`gpu/world_decals.zig`), 0 for anyone; `.w` what
+    /// a lit one has and is (`Has`).
     params: [4]f32,
     /// A lit one's metallic, roughness, normal-map strength and occlusion
     /// strength.
     surface: [4]f32 = .{ 0, 1, 0, 0 },
-    /// `.rgb` what it emits.
+    /// `.rgb` what it emits, `.a` how much of the weather it takes
+    /// (`Material.weather`).
     emissive: [4]f32 = @splat(0),
     /// The part of its maps it shows: `.xy` how much of them, `.zw` from where
     /// on.
     uv: [4]f32 = .{ 1, 1, 0, 0 },
 
     /// `params.w`.
-    pub const Has = packed struct(u2) {
+    pub const Has = packed struct(u3) {
         /// A roughness of its own, for one that only tints.
         roughness: bool = false,
         /// An occlusion map that is not the red of the metallic-roughness one.
         occlusion_map: bool = false,
+        /// A material no light falls on (`Material.unlit`).
+        unlit: bool = false,
     };
 
     /// The instance for a box placed by the row-vector `box` matrix (zmath's

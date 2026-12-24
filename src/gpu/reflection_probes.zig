@@ -338,6 +338,8 @@ pub fn probeUniforms(scene: ?*const env_uniforms.EnvUniforms, intensity: f32, ma
     if (scene) |uniforms| {
         var out = uniforms.*;
         out.rotation[2] = intensity;
+        // Its picture has the clouds already.
+        out.clouds_under = @splat(0);
         return out;
     }
     var out = env_uniforms.disabled;

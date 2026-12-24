@@ -21,6 +21,7 @@ const asset_path = @import("../assets/asset_path.zig");
 const prefab = @import("../scene/prefab.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const world_camera = @import("world_camera.zig");
+const world_downfall = @import("world_downfall.zig");
 const world_instances = @import("world_instances.zig");
 const world_materials = @import("world_materials.zig");
 const world_renderer = @import("world_renderer.zig");
@@ -47,6 +48,8 @@ pub fn warmScene(self: *WorldRenderer, world: *const World, prefabs: *prefab.Lib
     const seen = self.warmed.world == epoch;
     if (seen and (self.warmed.whole or self.assets.pendingCount() > 0)) return;
     self.warmed = .{ .world = epoch, .whole = seen };
+    // Which of them it asks for: a scene with a `Weather` has its own.
+    world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
 
     const builder = &self.pipeline.builder;
     builder.begin(self.allocator, true);
@@ -166,7 +169,7 @@ const Walk = struct {
     fn lookAtDecals(self: *Walk, world: *const World) void {
         for (world.entitiesWith(components.Decal)) |entity| {
             const decal = world.getComponent(entity, components.Decal).?;
-            if (decal.only_parent or isLit(world, entity, decal)) self.asked = .all;
+            if (decal.only_parent or decal.lit) self.asked = .all;
             if (self.asked == .none) self.asked = .some;
         }
     }
@@ -180,7 +183,7 @@ const Walk = struct {
                     .alpha => .alpha,
                     .multiply => .multiply,
                 },
-                .lit = isLit(world, entity, decal),
+                .lit = decal.lit,
                 .surfaces = false,
             };
             if (self.pictures.probes) self.askForDecal(variant);
@@ -216,8 +219,9 @@ const Walk = struct {
             var material = thing.own(self);
             // With materials of its own it is drawn by another shader.
             const ground = world.getComponent(entity, components.TerrainMaterials);
-            if (ground != null and ground.?.material_count > 0) material.surface = .{} else world_surface.putWear(renderer, thing.overrides, &material);
-            self.ask(&thing, &material, .{});
+            const several = ground != null and ground.?.material_count > 0;
+            if (several) material.surface = .{} else world_surface.putWear(renderer, thing.overrides, &material);
+            self.ask(&thing, &material, .{ .ground = several });
         }
         for (world.entitiesWith(components.Cloth)) |entity| {
             const cloth = world.getComponent(entity, components.Cloth).?;
@@ -256,7 +260,7 @@ const Walk = struct {
     }
 
     /// Have made what a mesh in `material` is drawn through, in every picture.
-    fn ask(self: *Walk, thing: *const Thing, material: *const world_materials.ResolvedMaterial, mesh: struct { skinned: bool = false, uv1: bool = false }) void {
+    fn ask(self: *Walk, thing: *const Thing, material: *const world_materials.ResolvedMaterial, mesh: struct { skinned: bool = false, uv1: bool = false, ground: bool = false }) void {
         const owner = &self.renderer.pipeline;
         const translucent = material.isTranslucent();
         const parts = material.surface.parts();
@@ -268,6 +272,7 @@ const Walk = struct {
             .double_sided = material.double_sided,
             .uv1 = mesh.uv1,
             .occlusion_map = thing.separateOcclusion(material),
+            .weather = if (translucent) .none else owner.weathered,
         };
         if (thing.shaded) {
             variant.uv1 = false;
@@ -285,9 +290,10 @@ const Walk = struct {
             .all => true,
         };
         if (marked) self.askForAnswers(variant, parts);
-        // And as `post_reflection_surface.isGlossy`.
+        // And as `post_reflection_surface.isGlossy`, on a day it rains.
         const wet = if (material.surface.wear) |wear| wear.wetness > 0 else false;
-        const smooth = material.params.roughness < self.pictures.mirrors or material.maps.metallic_roughness != null or wet;
+        const rains = owner.weathered != .none and !translucent and !mesh.ground;
+        const smooth = material.params.roughness < self.pictures.mirrors or material.maps.metallic_roughness != null or wet or rains;
         if (self.pictures.mirrors <= 0 or !smooth or glass or thing.shaded or material.params.unlit) return;
         if (self.renderer.reflections == null) self.renderer.reflections = .init(self.renderer.device, self.renderer.queue);
         _ = self.renderer.reflections.?.surfaces.ask(owner, .ofLit(variant), parts);
@@ -360,9 +366,3 @@ const Thing = struct {
         return material.params.occlusion > 0 and !std.mem.eql(u8, named.getOcclusionTexture(), named.getMetallicRoughnessTexture());
     }
 };
-
-fn isLit(world: *const World, entity: Entity, decal: *const components.Decal) bool {
-    if (!decal.lit) return false;
-    const beside = world.getComponent(entity, Material) orelse return true;
-    return !beside.unlit;
-}

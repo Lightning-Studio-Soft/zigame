@@ -73,6 +73,20 @@ pub const table = [_]Change{
         .before = "once the game opens a match, nothing in it runs or answers until the match starts, and never again if the join is refused or the match ends",
     },
     .{
+        .name = "host_runs_every_scene",
+        .title = "Later scenes run at the host of an online match",
+        .since = "1.1.0",
+        .now = "in a state-sync match, the scripts, spawners and other behaviours of what has no Replicated run at the host alone, in a scene loaded or added later as in the first",
+        .before = "in a state-sync match, the scripts, spawners and other behaviours of what has no Replicated run at the host alone in the first scene, and on every machine in one loaded or added later, so a spawner there makes its things once for each player",
+    },
+    .{
+        .name = "clients_act_at_once",
+        .title = "Shots, switches and coins answer at once online",
+        .since = "1.1.0",
+        .now = "in a state-sync match, a player sees what their Shooter, a Switch and a Collectible do in the tick they use them, and the host confirms it or takes it back; what Replicated sends a part of has the scene's values in the rest; a Mover, Hitbox or Spawner whose settings are sent runs at the host",
+        .before = "in a state-sync match, a client sees a Switch turn and a Collectible go a round trip late, and its Shooter fires shots of its own there beside the host's; what Replicated sends a part of has the component's defaults in the rest; a Mover, Hitbox or Spawner whose settings are sent runs there too",
+    },
+    .{
         .name = "hear_script_variables",
         .title = "Reactions hear a script's variables",
         .since = "1.1.0",
@@ -85,6 +99,13 @@ pub const table = [_]Change{
         .since = "1.1.0",
         .now = "zigame.time.set_scale changes how fast the game runs in its own window too (zigame run, a packaged game)",
         .before = "zigame.time.set_scale changes how fast the game runs in the editor and the browser, and does nothing in the game's own window",
+    },
+    .{
+        .name = "day_events",
+        .title = "Dawn and dusk are told to the game",
+        .since = "1.1.0",
+        .now = "under an atmosphere sky the events dawn and dusk are sent when the sun rises and sets, for zigame.on and for reactions on the entity with the Environment",
+        .before = "nothing is said when the sun rises or sets, so only a script's own dawn and dusk are heard",
     },
     .{
         .name = "scenes_follow_origin",
@@ -107,6 +128,27 @@ pub const table = [_]Change{
         .now = "the same movement of the mouse turns the view as far on every screen",
         .before = "the faster the screen, the less a movement of the mouse turns the view: 2.4 times less at 144 Hz than at 60, and twice as far at 30 pictures a second",
     },
+    .{
+        .name = "sky_follows_origin",
+        .title = "The sky keeps its height in a big world",
+        .since = "1.1.0",
+        .now = "under an atmosphere sky the air is as high over flat land after a FloatingOrigin has moved up or down as before",
+        .before = "under an atmosphere sky the air starts at y = 0 wherever a FloatingOrigin has moved, so the sky and its light change at once when the origin goes up or down",
+    },
+    .{
+        .name = "spin_follows_origin",
+        .title = "Things keep spinning in a big world",
+        .since = "1.1.0",
+        .now = "a body that spins goes on spinning when a FloatingOrigin moves",
+        .before = "a body stops spinning each time a FloatingOrigin moves, and keeps only its speed",
+    },
+    .{
+        .name = "ground_made_anew",
+        .title = "Ground changes when a script changes its numbers",
+        .since = "1.1.0",
+        .now = "a Planet or TerrainVolume whose seed, size or graph changes while the game plays is another ground at once, to see and to stand on",
+        .before = "a Planet or TerrainVolume whose seed, size or graph changes while the game plays mostly goes on looking and holding things up as before, though zigame.planet answers for the new ground",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -114,11 +156,17 @@ pub const Set = struct {
     strict_save_keys: bool = true,
     keep_new_variables: bool = true,
     online_menus: bool = true,
+    host_runs_every_scene: bool = true,
+    clients_act_at_once: bool = true,
     hear_script_variables: bool = true,
     slow_motion_in_window: bool = true,
+    day_events: bool = true,
     scenes_follow_origin: bool = true,
     saves_follow_origin: bool = true,
     even_mouse_look: bool = true,
+    sky_follows_origin: bool = true,
+    spin_follows_origin: bool = true,
+    ground_made_anew: bool = true,
 };
 
 comptime {

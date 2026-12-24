@@ -94,3 +94,65 @@ test "late_join_scene: a client joining late drops the scene entity the host des
     const found = client.findEntityByName("NewCrate") orelse return error.TestUnexpectedResult;
     try expectApprox(@as(f32, 5.0), client.world.getComponent(found, components.Transform).?.position[0], 0.25);
 }
+
+/// The seconds `session` has waited for the thunder of one strike.
+fn waited(session: *Session, number: u32) ?f32 {
+    const state = &session.audio.?.weather;
+    for (state.coming[0..state.len]) |one| if (one.strike.number == number) return one.waited;
+    return null;
+}
+
+test "late_join_storm: a client has the host's weather, and its thunder takes no longer" {
+    var project = try sync_project.createWith(.{ .dropper = false, .extra = &.{.{
+        .name = "Weather",
+        .json = "{\"Weather\":{\"kind\":\"storm\",\"seed\":4,\"blend_seconds\":4},\"Replicated\":{\"fields\":\"Weather\"}}",
+    }} });
+    defer project.deinit();
+    const network = try sim_network.SimNetwork.create(allocator, 2, .{ .latency_ms = 40 }, 23);
+    defer network.destroy();
+    const host = try hostAlone(network, project.root);
+    defer host.deinit();
+    frames(network, &.{host}, 320);
+    const client = try lateClient(network, project.root);
+    defer client.deinit();
+    frames(network, &.{ host, client }, 120);
+    try expect(client.net_live.?.isRunning());
+    const here = components.weather_mod.owner(&host.world).?;
+    const there = components.weather_mod.owner(&client.world).?;
+    const ages = [2]u32{ host.world.getComponent(here, components.Weather).?.age, client.world.getComponent(there, components.Weather).?.age };
+    errdefer std.debug.print("the host's weather is {d} ticks old, the late client's {d}\n", .{ ages[0], ages[1] });
+    try expect(ages[1] < ages[0] and ages[0] - ages[1] < 30);
+
+    var nearer = [2]f32{ 0, 0 };
+    var checked: f32 = 0;
+    for (0..80) |_| {
+        frames(network, &.{ host, client }, 20);
+        const state = &client.audio.?.weather;
+        if (state.len == 0) continue;
+        const number = state.coming[state.len - 1].strike.number;
+        const before = [2]f32{ waited(host, number) orelse continue, waited(client, number) orelse continue };
+        frames(network, &.{ host, client }, 60);
+        const after = [2]f32{ waited(host, number) orelse continue, waited(client, number) orelse continue };
+        for (&nearer, before, after) |*sum, from, to| sum.* += to - from;
+        checked += 1;
+    }
+    try expect(checked > 0);
+    for (&nearer) |*sum| sum.* /= checked;
+    errdefer std.debug.print("in a second the host's thunder is {d:.2} s nearer and the client's {d:.2} s, over {d} strikes\n", .{ nearer[0], nearer[1], checked });
+
+    // What the host does to it is the client's too.
+    host.world.getComponentMut(here, components.Weather).?.kind = .rain;
+    frames(network, &.{ host, client }, 400);
+    const rain = host.world.getComponent(here, components.Weather).?;
+    const seen = client.world.getComponent(there, components.Weather).?;
+    try expect(seen.kind == .rain and seen.change == 1);
+    for (0..4) |lane| {
+        const theirs: [4]f32 = rain.now_fall;
+        const own: [4]f32 = seen.now_fall;
+        try expectApprox(theirs[lane], own[lane], 1e-3);
+    }
+    try expectApprox(rain.wetness, seen.wetness, 0.02);
+
+    try expectApprox(@as(f32, 1), nearer[0], 0.05);
+    try expectApprox(@as(f32, 1), nearer[1], 0.1);
+}

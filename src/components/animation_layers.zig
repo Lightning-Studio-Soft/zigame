@@ -94,6 +94,51 @@ pub const Layer = struct {
     /// Runtime only: `root_motion` moved the entity on the last tick.
     moved: bool = false,
 
+    /// **Played once**: at the clip's end the layer goes back to `back_to`, at
+    /// `back_time`, with its fade both ways; `loop` is not asked meanwhile.
+    once: bool = false,
+    back_to: [64]u8 = @splat(0),
+    back_to_len: u8 = 0,
+    back_time: f32 = 0,
+    /// Runtime only: somebody asked for `once` since the last tick, and whether
+    /// one was playing on it.
+    asked: bool = false,
+    seen_once: bool = false,
+
+    /// **Play `text` once from its start** and go back to what the layer
+    /// played. In the middle of another one it starts over, and still goes back
+    /// to what came before the first.
+    pub fn playOnce(self: *Layer, text: []const u8) void {
+        const before = self.*;
+        self.setClip(text);
+        self.time = 0;
+        self.playing = true;
+        self.askOnce(&before);
+    }
+
+    /// The layer as it is now is to be played once; `before` is what it was.
+    pub fn askOnce(self: *Layer, before: *const Layer) void {
+        self.once = true;
+        self.asked = true;
+        if (before.once) return;
+        self.back_to = before.clip;
+        self.back_to_len = before.clip_len;
+        self.back_time = before.time;
+    }
+
+    /// It plays one clip for good again.
+    pub fn endOnce(self: *Layer) void {
+        self.once = false;
+        self.back_to = @splat(0);
+        self.back_to_len = 0;
+        self.back_time = 0;
+    }
+
+    /// Whether the clip starts again at its end.
+    pub fn loops(self: *const Layer) bool {
+        return self.loop and !self.once;
+    }
+
     /// The layer's name, without the NUL.
     pub fn getName(self: *const Layer) []const u8 {
         return self.name[0..self.name_len];
@@ -178,6 +223,9 @@ const layer_fields = [_]FieldDescriptor{
     .{ .name = "from_speed", .display_name = "Fading Speed", .field_type = .float, .min = -10.0, .max = 10.0, .speed = 0.01, .omit_default = true, .tooltip = "Speed of the clip fading out. Set by the engine." },
     .{ .name = "from_loop", .display_name = "Fading Loop", .field_type = .bool, .omit_default = true, .tooltip = "Whether the clip fading out loops. Set by the engine." },
     .{ .name = "fade_left", .display_name = "Fade Left", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.01, .omit_default = true, .tooltip = "Seconds left of the running cross-fade (0: none). Set by the engine." },
+    .{ .name = "once", .display_name = "Plays Once", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "Play Clip once, whatever Loop says, then go back to Goes Back To." },
+    .{ .name = "back_to", .display_name = "Goes Back To", .field_type = .string, .len_field = "back_to_len", .omit_default = true, .since = "1.1.0", .tooltip = "Plays Once: what the layer plays when Clip ends. The engine fills it in when a cue or a script plays a clip once." },
+    .{ .name = "back_time", .display_name = "Back Time", .field_type = .float, .min = -1.0e6, .max = 1.0e6, .speed = 0.1, .omit_default = true, .since = "1.1.0", .tooltip = "Plays Once: where in Goes Back To it goes on, in seconds." },
 };
 
 pub const AnimationLayers = struct {

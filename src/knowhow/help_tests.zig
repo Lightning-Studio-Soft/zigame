@@ -77,10 +77,27 @@ test "help: an answer begins with what was asked for, which is where its link le
         .{ "make the game slower", "play" },
         .{ "how do I slow it down", "play" },
         .{ "please slow the game down", "play" },
+        .{ "make it a bit slower", "play" },
+        .{ "it is too fast, make it slower", "play" },
         .{ "the game got slower", "performance" },
         .{ "why does it slow down", "performance" },
+        // Whatever somebody blames, why the game is slow is what they ask.
         .{ "rain makes my game slow", "performance" },
+        .{ "shadows make my game slow", "performance" },
+        .{ "the crowd makes it lag", "performance" },
+        .{ "since the storm the game stutters", "performance" },
+        .{ "the game is slow when it rains", "performance" },
+        .{ "rain causes lag", "performance" },
+        .{ "fps drops in the rain", "performance" },
+        .{ "the game freezes when a zombie spawns", "performance" },
+        // A slow thing is a question about the thing.
         .{ "make my car slower", "vehicles" },
+        .{ "the car in my game is too slow", "vehicles" },
+        .{ "make the rain slower", "weather" },
+        .{ "slow rain", "weather" },
+        .{ "the rain in my game is too slow", "weather" },
+        .{ "how do I make it rain", "weather" },
+        .{ "how do I make the wolves slower", "performance" },
         .{ "put it on itch.io", "itch" },
     }) |pair| {
         const found = try help.find(arena, &list, pair[0]);
@@ -124,8 +141,8 @@ test "help: an answer says where to click, what it needs and what is missing her
 test "help: somebody without an agent or without git hears that a thing needs one where they ask for it" {
     const allocator = testing.allocator;
     for ([_][2][]const u8{
-        .{ "make a game from my idea", "an agent of your own: Claude Code or Codex (a free ChatGPT account will do), or Gemini CLI with a paid API key; its maker sets the price." },
-        .{ "a car i can drive", "an agent of your own: Claude Code or " },
+        .{ "make a game from my idea", "an agent of your own: Claude Code, Codex (a free ChatGPT account will do) or Antigravity CLI (a free Google account will do), or Gemini CLI with a paid API key; its maker sets the price." },
+        .{ "a car i can drive", "an agent of your own: Claude Code, " },
         .{ "several agents at once", "Claude Code as the agent." },
         .{ "several agents at once", "Git, a free program (git-scm.com). On this computer: no git, so no Undo and no history yet." },
         .{ "undo", "On this computer: no git, so no Undo and no history yet." },

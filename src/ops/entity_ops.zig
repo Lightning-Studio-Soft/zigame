@@ -13,6 +13,8 @@ const components = @import("../components/mod.zig");
 const serialization = @import("../scene/serialization.zig");
 const scene_ops = @import("scene_ops.zig");
 const art_style_ops = @import("art_style_ops.zig");
+const environment_ops = @import("environment_ops.zig");
+const settings_ops = @import("settings_ops.zig");
 const tick_ops = @import("tick_ops.zig");
 const script_ops = @import("script_ops.zig");
 const variables_mod = @import("../components/variables.zig");
@@ -244,12 +246,20 @@ pub fn opAgentRename(ctx: *anyopaque, entity: Entity, name: []const u8) api.Erro
     try editSnapshot(from(ctx), entity, .{ .rename = name });
 }
 
+/// The `setEnvironment` op as the agent calls it: `Session.agentOps()`'s vtable.
+pub fn opAgentSetEnvironment(ctx: *anyopaque, json: []const u8) api.Error!void {
+    try settings_ops.opSetEnvironment(ctx, json);
+    try editSnapshot(from(ctx), 0, .{ .environment = json });
+}
+
 /// One edit the agent made to the running game, to make again in the
 /// world Stop restores.
 const SnapshotEdit = union(enum) {
     set_component: api.SetComponentRequest,
     remove_component: []const u8,
     rename: []const u8,
+    /// A `set_environment` request, which is about the scene and no entity.
+    environment: []const u8,
 };
 
 /// **An agent's edit while the game plays reaches the scene**
@@ -265,8 +275,9 @@ fn editSnapshot(self: *Session, entity: Entity, edit: SnapshotEdit) api.Error!vo
     defer scene_world.deinit();
     var diag = serialization.Diag{};
     serialization.worldFromJsonDiag(self.allocator, &scene_world, &self.registry, json, &diag) catch |err| return Session.mapLoadError(err, &diag);
-    if (!scene_world.isAlive(entity)) return;
+    if (edit != .environment and !scene_world.isAlive(entity)) return;
     switch (edit) {
+        .environment => |request| _ = try environment_ops.apply(self.allocator, &scene_world, &self.registry, request),
         .set_component => |request| try setComponentIn(self, &scene_world, request),
         .remove_component => |component| removeComponentIn(self, &scene_world, entity, component) catch |err| switch (err) {
             // Already without it at Play: the scene has what was asked.

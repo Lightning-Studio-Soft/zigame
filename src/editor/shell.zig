@@ -486,6 +486,9 @@ test {
     // The person's edits told to the agent on its next call, with the same
     // stand-in (docs/HISTORY.md → "The edit trail").
     _ = @import("edit_trail_tests.zig");
+    // The same stand-in making its models while Blender is held (docs/ASSETS.md
+    // → "Side by side").
+    _ = @import("blender_turn_tests.zig");
     // The first hour: the tour over both
     // panes and the example prompts in the empty chat.
     _ = @import("tour.zig");

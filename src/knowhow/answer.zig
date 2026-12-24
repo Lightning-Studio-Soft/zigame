@@ -333,7 +333,10 @@ const Answer = struct {
             // the question answers it, whatever the sword is.
             // The rest is at least half of its words: a Rope answers "rope
             // bridge", a Light has one of "ray traced global illumination".
-            const nearly = hits.len != 0 and hits[0].covered >= answered_share and self.wordsIn(hits[0]) * 2 >= self.question.words.len;
+            // And the question names it: a volume slider that only speaks of
+            // voices and players is no "voice chat between players".
+            const nearly = hits.len != 0 and hits[0].covered >= answered_share and self.wordsIn(hits[0]) * 2 >= self.question.words.len and
+                search.nameCover(hits[0].entry, &self.question) > 0;
             if (asked.known and (asked.weight < rare_weight or nearly)) continue;
             try missing.print(self.arena, "{s}\"{s}\"", .{ if (missing.items.len == 0) "" else ", ", asked.word });
         }

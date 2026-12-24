@@ -5,6 +5,7 @@ const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
 const system = @import("system.zig");
 const pool_mod = @import("pool.zig");
+const math = @import("../math/vec.zig");
 
 const World = world_mod.World;
 const ParticleEmitter = components.ParticleEmitter;
@@ -348,4 +349,39 @@ test "a GPU emitter is never simulated in the world: no pool, no burst" {
     system.burst(&world, entity);
     try std.testing.expect(world.getComponent(entity, Pool) == null);
     try std.testing.expectEqual(@as(u32, 0), system.aliveCount(&world, entity));
+}
+
+/// How far one particle with `drag` is carried in a second of a hard wind
+/// along X, by an emitter turned a quarter about Y.
+fn blown(described: ParticleEmitter, weather: ?components.Weather) ![4]f32 {
+    var world = World.init(std.testing.allocator);
+    defer world.deinit();
+    const entity = try world.createEntity();
+    var emitter = described;
+    emitter.rate = 0;
+    emitter.burst = 1;
+    emitter.speed = 0;
+    emitter.speed_jitter = 0;
+    emitter.lifetime = 100;
+    emitter.gravity = .{ 0, 0, 0, 0 };
+    try world.setComponent(entity, ParticleEmitter, emitter);
+    try world.setComponent(entity, components.Transform, .{ .rotation = math.quatFromAxisAngle(math.vec3(0, 1, 0), std.math.pi / 2.0) });
+    if (weather) |one| try world.setComponent(try world.createEntity(), components.Weather, one);
+    runTicks(&world, 60, 1.0 / 60.0);
+    return world.getComponent(entity, Pool).?.slots[0].position;
+}
+
+test "the weather's wind carries what has drag, along the world's axes, and nothing else" {
+    const windy = components.Weather{ .kind = .overcast, .wind = 12 };
+    const smoke = try blown(.{ .drag = 2 }, windy);
+    try std.testing.expect(smoke[0] > 1 and smoke[0] < 12);
+    // Its numbers are along its own axes: the world's X is its Z.
+    const kept = try blown(.{ .drag = 2, .local_space = true }, windy);
+    try std.testing.expectApproxEqAbs(smoke[0], @abs(kept[2]), 1e-3);
+    try std.testing.expectApproxEqAbs(@abs(smoke[2]), @abs(kept[0]), 1e-3);
+    for ([_][4]f32{
+        try blown(.{ .drag = 0 }, windy),
+        try blown(.{ .drag = 2, .weather_wind = 0 }, windy),
+        try blown(.{ .drag = 2 }, null),
+    }) |still| for (still[0..3]) |lane| try std.testing.expectEqual(@as(f32, 0), lane);
 }

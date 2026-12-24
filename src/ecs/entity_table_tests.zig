@@ -135,6 +135,36 @@ test "the alive bytes are a byte per id below the limit, and put the same ids ba
     try std.testing.expectEqualSlices(u8, bytes.items, again.items);
 }
 
+test "births put back are the ones the ids alive then had, near and far, whoever had an id in between" {
+    var table: EntityTable = .{};
+    defer table.deinit(allocator);
+    const alive = [_]Entity{ 1, 2, 5_000, 900_000 };
+    for (alive, 10..) |entity, born| try table.markAlive(allocator, entity, born);
+    try std.testing.expect(table.births.items.len <= 5_000);
+    const births = try table.aliveBirths(allocator);
+    defer allocator.free(births);
+    try std.testing.expectEqualSlices(u64, &.{ 10, 11, 12, 13 }, births);
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(allocator);
+    try table.appendAliveBytes(allocator, &bytes);
+
+    // Two ids pass to others, and so many are made that 5,000 is near now.
+    for ([_]Entity{ 2, 900_000 }) |entity| {
+        table.markDead(entity);
+        try table.markAlive(allocator, entity, 40);
+    }
+    for (6_000..8_000) |entity| try table.markAlive(allocator, @intCast(entity), 50);
+    try std.testing.expect(table.births.items.len > 5_000);
+
+    table.clear();
+    try table.restoreAliveBytes(allocator, bytes.items, births.len);
+    table.putBirthsBack(births);
+    try expectAlive(&table, &alive);
+    for (alive, births) |entity, born| try std.testing.expectEqual(born, table.birth(entity));
+    // One that was not alive then keeps the latest.
+    try std.testing.expectEqual(@as(u64, 50), table.birth(6_000));
+}
+
 /// Who is alive and each birth as one flat array per id: what the table
 /// must answer the same as, near ids and far.
 const Reference = struct {

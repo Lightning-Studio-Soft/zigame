@@ -122,6 +122,15 @@ fn refusal(self: *Session, arena: Allocator, request: api.PlayLookRequest) error
     if (request.width == 0 or request.height == 0 or request.width > api.max_render_side or request.height > api.max_render_side) {
         return try std.fmt.allocPrint(arena, "a picture is 1 to {d} pixels on a side", .{api.max_render_side});
     }
+    const sheet_bytes = if (request.sheet) @as(u64, pictures) * request.width * request.height * 4 else 0;
+    if (sheet_bytes > api.max_look_sheet_bytes) {
+        // What fits is named in the same shape.
+        const scale = @sqrt(@as(f64, @floatFromInt(api.max_look_sheet_bytes)) / @as(f64, @floatFromInt(sheet_bytes)));
+        const fits: [2]u32 = .{ @intFromFloat(@as(f64, @floatFromInt(request.width)) * scale), @intFromFloat(@as(f64, @floatFromInt(request.height)) * scale) };
+        return try std.fmt.allocPrint(arena, "{d} pictures of {d}x{d} for one sheet take {d} MB of memory, and the most is {d}: ask for {d}x{d} or smaller, for fewer pictures, or for no sheet (each is a file of its own then)", .{
+            pictures, request.width, request.height, sheet_bytes >> 20, api.max_look_sheet_bytes >> 20, fits[0], fits[1],
+        });
+    }
     if (request.out.len == 0) return "no name for the pictures";
     if (!(request.allow_outside_project and std.fs.path.isAbsolute(request.out)) and asset_path.escapesProject(request.out)) {
         return try std.fmt.allocPrint(arena, "{s} escapes the project", .{request.out});

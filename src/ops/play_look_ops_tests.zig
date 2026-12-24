@@ -433,6 +433,21 @@ test "play_look refuses what cannot run before it touches the game" {
         try expect(result.failed == null);
         try expectEqual(before, harness_ops.stateDigest(fixture.session));
     }
+    // The pictures of a sheet are all in memory until it is put together. 256 MB each, these are.
+    const huge: api.PlayLookRequest = .{ .moments = seventeen[0..3], .width = 8192, .height = 8192, .sheet = true, .out = "../x" };
+    const too_much = try ops.playLook(allocator, huge);
+    defer too_much.deinit();
+    try expect(std.mem.indexOf(u8, too_much.problem, "768 MB") != null);
+    try expect(std.mem.indexOf(u8, too_much.problem, "ask for 6688x6688 or smaller, for fewer pictures, or for no sheet") != null);
+    try expect(3 * 6688 * 6688 * 4 <= api.max_look_sheet_bytes);
+    // As files they are written one by one, so there it is the next thing that is wrong.
+    var as_files = huge;
+    as_files.sheet = false;
+    const files = try ops.playLook(allocator, as_files);
+    defer files.deinit();
+    try expect(std.mem.indexOf(u8, files.problem, "escapes") != null);
+    // Every picture a call may take, on a screen of today.
+    try expect(api.max_look_pictures * 3840 * 2160 * 4 <= api.max_look_sheet_bytes);
     try expectEqual(@as(u32, 0), fixture.draws.drawn);
 
     // With no renderer it plays, as long as no picture is asked for.

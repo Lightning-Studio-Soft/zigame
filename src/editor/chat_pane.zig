@@ -70,9 +70,10 @@ const trust_card = @import("trust_card.zig");
 const blender_card_mod = @import("blender_card.zig");
 const tripo_card_mod = @import("tripo_card.zig");
 const blender_jobs_card_mod = @import("blender_jobs_card.zig");
+const TurnEnd = @import("chat_turn_end.zig").TurnEnd;
 const settings_mod = @import("settings.zig");
 /// What every adapter calls a turn the person stopped (`stream.interrupted_text`,
-/// and the same word in the Codex and Gemini adapters).
+/// and the same word in the other adapters).
 const interrupted_text = @import("../agent/stream.zig").interrupted_text;
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const transcript_window = @import("transcript_window.zig");
@@ -709,6 +710,8 @@ pub const ChatPane = struct {
     newest_thinking: ?usize = null,
     /// A user turn is in flight (send → result).
     busy: bool = false,
+    /// Keeps the turn's result until Blender is done with what it asked for.
+    turn_end: TurnEnd = .{},
     /// The editor is closing (`keepLast`): checkpoints commit what is on disk.
     closing: bool = false,
     /// Turns completed in this pane.
@@ -792,7 +795,7 @@ pub const ChatPane = struct {
     /// per Tripo job, whose network steps run in the background; `pumpAgent`
     /// steps them once a frame.
     tripo_card: tripo_card_mod.TripoCard = .{},
-    /// The Blender card (`blender_jobs_card.zig`): one per Blender step the
+    /// The Blender card (`blender_jobs_card.zig`): one for every Blender step the
     /// agent has under way off the frame; `pumpAgent` answers the finished.
     blender_jobs_card: blender_jobs_card_mod.BlenderJobsCard = .{},
     /// What each provider's own status command last said
@@ -1141,10 +1144,13 @@ pub const ChatPane = struct {
         };
         agent.closing = true;
         self.closing = true;
-        if (agent.poll(self.allocator)) |events| {
-            defer agent.freeEvents(self.allocator, events);
+        defer self.turn_end.free(agent, self.allocator);
+        while (true) {
+            const kept = self.turn_end.waits();
+            const events = self.turn_end.take(agent, self.allocator, false) catch |err| break log.warn("the agent's last words were not read: {s}", .{@errorName(err)});
             for (events) |event| self.fold(agent, event) catch |err| log.err("agent event not applied: {s}", .{@errorName(err)});
-        } else |err| log.warn("the agent's last words were not read: {s}", .{@errorName(err)});
+            if (!kept) break;
+        }
         self.saveChat();
     }
 
@@ -1191,7 +1197,7 @@ pub const ChatPane = struct {
         self.saveChat();
         switch (self.mode) {
             .demo => |*script| script.deinit(self.allocator),
-            .live => {},
+            .live => |agent| self.turn_end.free(agent, self.allocator),
         }
         self.clearMentionEntities();
         self.closeScriptSheet();
@@ -1232,8 +1238,6 @@ pub const ChatPane = struct {
         self.pumpScriptErrors();
         // Tripo's jobs: the last click on their card, then one step each.
         self.tripo_card.pump(self.session);
-        // The Blender steps run off the frame: answer every finished one.
-        self.blender_jobs_card.pump(self.session);
         // `/test` too: its card, when the suite is done.
         self.pumpTests();
         // A recording another zigame made and plays: its verdict.
@@ -1253,11 +1257,10 @@ pub const ChatPane = struct {
         // A CLI that just started (any of the doors above, or the shell's
         // own spawn): is it signed in? Asked off the frame, once per start.
         self.checkSignInAtStart(agent);
-        const events = agent.poll(self.allocator) catch |err| {
+        const events = self.turn_end.take(agent, self.allocator, self.session.blender_jobs.agentCount() > 0) catch |err| {
             log.err("agent poll failed: {s}", .{@errorName(err)});
             return;
         };
-        defer agent.freeEvents(self.allocator, events);
         // Before the events: a tool answered from the store is answered before
         // its result arrives, and the line belongs above that result.
         self.pumpAlwaysAllowed(agent);
@@ -1897,7 +1900,7 @@ pub fn stringField(object: std.json.ObjectMap, key: []const u8) ?[]const u8 {
 /// The engine's own tools lose their prefix; another server's keep the server
 /// in the name; built-ins are unchanged. `prefix` is the live provider's
 /// (`api.Capabilities.tool_name_prefix`): `mcp__zigame__spawn` → `spawn` under
-/// Claude Code, `zigame__spawn` → `spawn` under Codex and Gemini.
+/// Claude Code and Antigravity, `zigame__spawn` → `spawn` under Codex and Gemini.
 pub fn displayToolName(prefix: []const u8, raw: []const u8) []const u8 {
     if (prefix.len > 0 and std.mem.startsWith(u8, raw, prefix)) return raw[prefix.len..];
     if (std.mem.startsWith(u8, raw, "mcp__")) {
@@ -2002,6 +2005,7 @@ test {
     _ = @import("chat_model_picker_tests.zig");
     _ = @import("chat_composer_tests.zig");
     _ = @import("agent_parity_tests.zig");
+    _ = @import("antigravity_chat_tests.zig");
     // Always allow on the card, kept by the engine across a restart.
     _ = @import("permissions_card_tests.zig");
     // An approval shows everything it approves.

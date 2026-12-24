@@ -132,6 +132,40 @@ fn side(index: usize) f32 {
     return (@as(f32, @floatFromInt(index)) + 0.5) / points * 2 - 1;
 }
 
+/// A metre of paper right over the floor, for `offTheSheet`.
+fn sheetOver(slab: *Slab) !Entity {
+    const sheet = try slab.world.createNamedEntity("Sheet");
+    const scale = 1.0 / world_renderer.plane_size;
+    try slab.world.setComponent(sheet, Transform, .{ .position = math.vec3(0, 0.0004, 0), .scale = math.vec3(scale, 1, scale) });
+    return sheet;
+}
+
+/// How far what `camera` sees of `decal` is from what it sees with `sheet` lying
+/// there instead, in `look`.
+fn offTheSheet(slab: *Slab, decal: Entity, sheet: Entity, look: Material, camera: EntityCamera) !Apart {
+    // The plane's picture has v against z, a decal's goes with it.
+    var turned = look;
+    turned.uv_scale[1] = -look.uv_scale[1];
+    turned.uv_offset[1] = look.uv_offset[1] + look.uv_scale[1];
+    try slab.world.setComponent(sheet, Material, turned);
+    var flat = components.MeshRenderer{ .cast_shadows = false, .receive_decals = false };
+    flat.setMesh("plane");
+    flat.setMaterial("#ffffff");
+    slab.world.getComponentMut(decal, Decal).?.color[3] = 0;
+    try slab.world.setComponent(sheet, components.MeshRenderer, flat);
+    // Both with maps of their own: what the lamps' were for the last
+    // picture has a hand in how large they are.
+    slab.renderer.shadow_maps.forget();
+    const paper = try slab.draw(camera);
+    defer paper.deinit();
+    slab.world.getComponentMut(decal, Decal).?.color[3] = 1;
+    slab.world.removeComponent(sheet, components.MeshRenderer);
+    slab.renderer.shadow_maps.forget();
+    const marked = try slab.draw(camera);
+    defer marked.deinit();
+    return apart(marked, paper, &camera, 0.46, 0);
+}
+
 test "lit decal: it is what a sheet of its material would be, lying there, in every light" {
     var slab: Slab = undefined;
     try slab.init();
@@ -152,12 +186,7 @@ test "lit decal: it is what a sheet of its material would be, lying there, in ev
     _ = try cube(&slab, "Post", 0.16, math.vec3(0.25, 0.5, 0.3));
 
     const decal = try put(&slab, "Decal", .ident, .{ .size = .{ 1, 0.2, 1, 0 }, .lit = true }, look);
-    const sheet = try slab.world.createNamedEntity("Sheet");
-    const scale = 1.0 / world_renderer.plane_size;
-    try slab.world.setComponent(sheet, Transform, .{ .position = math.vec3(0, 0.0004, 0), .scale = math.vec3(scale, 1, scale) });
-    var flat = components.MeshRenderer{ .cast_shadows = false, .receive_decals = false };
-    flat.setMesh("plane");
-    flat.setMaterial("#ffffff");
+    const sheet = try sheetOver(&slab);
 
     const Setting = enum { sun, lamp, own_shade, sky, probe, atlas, air, graded };
     // Each with all that was there before it.
@@ -196,25 +225,8 @@ test "lit decal: it is what a sheet of its material would be, lying there, in ev
                 try slab.world.setComponent(eye, components.PostProcess, .{});
             },
         }
-        // The plane's picture has v against z, a decal's goes with it.
-        var turned = look;
-        turned.uv_scale = .{ 1, -1, 0, 0 };
-        turned.uv_offset = .{ 0, 1, 0, 0 };
-        try slab.world.setComponent(sheet, Material, turned);
         for ([_]EntityCamera{ overhead, oblique, low }, [_][]const u8{ "overhead", "oblique", "low" }) |camera, view| {
-            slab.world.getComponentMut(decal, Decal).?.color[3] = 0;
-            try slab.world.setComponent(sheet, components.MeshRenderer, flat);
-            // Both with maps of their own: what the lamps' were for the last
-            // picture has a hand in how large they are.
-            slab.renderer.shadow_maps.forget();
-            const paper = try slab.draw(camera);
-            defer paper.deinit();
-            slab.world.getComponentMut(decal, Decal).?.color[3] = 1;
-            slab.world.removeComponent(sheet, components.MeshRenderer);
-            slab.renderer.shadow_maps.forget();
-            const marked = try slab.draw(camera);
-            defer marked.deinit();
-            const off = apart(marked, paper, &camera, 0.46, 0);
+            const off = try offTheSheet(&slab, decal, sheet, look, camera);
             std.debug.print("lit decal: {t}, {s}: {d:.2} levels from the sheet, at most {d:.0}, {d} of {d} points more than 6\n", .{ setting, view, off.mean, off.worst, off.off, points * points });
             try expect(off.mean < 0.8 and off.off < points * points / 400);
         }
@@ -592,6 +604,68 @@ test "lit decal: it is dark where no light falls, but for what glows, and an unl
     const on_screen = try slab.draw(overhead);
     defer on_screen.deinit();
     try expect(on_screen.at(&overhead, dull) > 200);
+}
+
+test "lit decal: one whose material is unlit shows its part of the sheet and its glow, by night as by day" {
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try slab.paint("colors", Paint.colors);
+    try slab.paint("glow", Paint.glow);
+    try bareFloor(&slab, .{ .base_color = .{ 0.4, 0.4, 0.4, 1 }, .roughness = 1 });
+    // A quarter of its pictures, what glows among it.
+    var look = Material{ .unlit = true, .base_color = .{ 0.9, 0.7, 0.8, 1 }, .emissive = .{ 1, 1, 1, 1 }, .emissive_strength = 0.4, .uv_scale = .{ 0.5, 0.5, 0, 0 }, .uv_offset = .{ 0.1, 0.4, 0, 0 } };
+    look.setBaseColorTexture("assets/colors.png");
+    look.setEmissiveTexture("assets/glow.png");
+    const decal = try put(&slab, "Decal", .ident, .{ .size = .{ 1, 0.2, 1, 0 }, .lit = true }, look);
+    const sheet = try sheetOver(&slab);
+    // Each with what was there before it.
+    for (std.enums.values(enum { day, night, graded })) |setting| {
+        switch (setting) {
+            .day => {},
+            .night => {
+                slab.world.getComponentMut(slab.sun, components.LightComponent).?.intensity = 0;
+                const night = try slab.world.createNamedEntity("Night");
+                try slab.world.setComponent(night, components.Environment, .{ .sky_intensity = 0, .ambient_intensity = 0, .reflection_intensity = 0 });
+            },
+            .graded => {
+                const eye = try slab.world.createNamedEntity("Camera");
+                try slab.world.setComponent(eye, components.CameraComponent, .{ .active = true });
+                try slab.world.setComponent(eye, components.PostProcess, .{});
+            },
+        }
+        const off = try offTheSheet(&slab, decal, sheet, look, overhead);
+        std.debug.print("lit decal: unlit, {t}: {d:.2} levels from the sheet, at most {d:.0}\n", .{ setting, off.mean, off.worst });
+        try expect(off.mean < 0.5 and off.worst <= 4);
+    }
+}
+
+test "lit decal: with an unlit material and all of one picture it is what one that is not lit shows" {
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try slab.paint("colors", Paint.colors);
+    try bareFloor(&slab, .{ .base_color = .{ 0.4, 0.4, 0.4, 1 }, .roughness = 1 });
+    const bare = try slab.draw(overhead);
+    defer bare.deinit();
+    var picture = Decal{ .size = .{ 1, 0.2, 1, 0 }, .color = .{ 0.9, 0.7, 0.8, 1 } };
+    picture.setTexture("assets/colors.png");
+    const mark = try put(&slab, "Mark", .ident, picture, .{ .unlit = true });
+    for (std.enums.values(components.DecalBlend)) |blend| {
+        var shots: [2]Shot = undefined;
+        for (&shots, [_]bool{ false, true }) |*shot, lit| {
+            const decal = slab.world.getComponentMut(mark, Decal).?;
+            decal.blend = blend;
+            decal.lit = lit;
+            shot.* = try slab.draw(overhead);
+        }
+        defer for (shots) |shot| shot.deinit();
+        const off = apart(shots[1], shots[0], &overhead, 0.46, 0);
+        std.debug.print("lit decal: unlit, {t}: {d:.2} levels from one that is not lit, at most {d:.0}\n", .{ blend, off.mean, off.worst });
+        // What tints puts out half of it and has the blend double it again: that
+        // costs lavapipe 0.6 of a level on average, and WARP nothing.
+        try expect(off.mean < 1 and off.worst <= 4 and apart(shots[0], bare, &overhead, 0.46, 0).mean > 10);
+    }
 }
 
 test "lit decal: those of one look are one draw, and the order they land in is the one they ask for" {

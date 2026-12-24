@@ -37,6 +37,7 @@ const signing = @import("signing.zig");
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const log = @import("../util/log.zig").scoped(.build);
+const child_run = @import("../util/child_run.zig");
 
 const is_windows = builtin.os.tag == .windows;
 
@@ -256,7 +257,7 @@ fn runTool(allocator: Allocator, io: std.Io, argv: []const []const u8, cwd: []co
     const program_path = @import("../util/program_path.zig");
     var child_env = if (environ_map == null) (program_path.childEnviron(allocator) catch null) else null;
     defer if (child_env) |*map| map.deinit();
-    const result = std.process.run(allocator, io, .{
+    const result = child_run.runUnheld(allocator, io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
         .environ_map = environ_map orelse if (child_env) |*map| map else null,

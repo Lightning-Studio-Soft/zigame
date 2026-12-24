@@ -639,14 +639,16 @@ says both); `src/ops/physics_kit_ops_tests.zig` is the same kit ticked by a real
 ### Saving and restoring the simulation
 
 `PhysicsWorld.saveState(allocator)` answers the whole simulation as bytes and
-`restoreState(bytes)` puts it back — the pair a netcode's rollback and a state sync call
+`restoreState(bytes)` puts it back, over the same bodies (a match that goes back a few
+ticks, bodies made and destroyed since included, uses the next section's)
 (`physics/state.zig`: a `ZGPS` header naming the engine, then everything in a fixed
 order, entity ids sorted, so two saves of one simulation are the same bytes). It is not
 a file format: it lives in memory between a save and a restore in one process, and a
 state from another engine or another body set is refused as `StateMismatch` with
 nothing touched. So is one from an older layout: `state.version` goes up with every
-change after the header (3 since each character's wall contact joined it), so a peer
-on an older build is refused rather than misread (`review_phys_p8`).
+change after the header (5 since the ground's chunks and, in 2D, the forces waiting for the
+next step joined it), so a peer on an older build is refused rather than misread
+(`review_phys_p8`).
 
 - **3D**: Jolt's own `PhysicsSystem::SaveState`/`RestoreState` over a
   `StateRecorderImpl` (`JPC_ZG_*` in zigame's C glue) — every body, the contact cache,
@@ -656,12 +658,92 @@ on an older build is refused rather than misread (`review_phys_p8`).
   200, restored and run to 200 again ends on the same world digest
   (`0xecc5516249044ec6` both times, a 1035-byte state).
 - **2D**: Box2D v3 has no state recorder, so the state is every body's transform,
-  velocities and sleep (and the same character, joint and touching extras), put back
-  through the public setters. What cannot come back is the solver's warm-start cache —
+  velocities, sleep and the forces waiting for its next step (and the same character, joint
+  and touching extras), put back through the public setters; a body that is where the state
+  says is left alone. What cannot come back is the solver's warm-start cache —
   the last step's contact impulses — so a restored run lands **within the solver's
   tolerance, not bit for bit**: within 3.2 cm after 100 frames of a stacked pile, and
   within 6.7e-7 m after 8 frames (a rollback's size), measured. A 2D game that needs
-  exact rollback keeps its windows short.
+  the same floats goes back the way the next section does.
+
+### Going back a few ticks
+
+A rollback match guesses the other players' input, and when it guessed wrong it goes
+back and runs those ticks again (docs/NETWORKING.md → "Rollback"). The physics has to
+come back whole: every body that was made or destroyed since, every contact, what the
+solver starts its next step from. Five calls do it, in both engines:
+
+```zig
+try simulation.startRewinding();       // once: empty from here on, and able to go back
+const moment = try simulation.save(&world);   // between two ticks
+const whole = simulation.goBack(&moment, &world);    // `world` was put back first
+simulation.forget(moment);             // nobody goes back there any more
+simulation.stopRewinding();            // the match is over: an ordinary world from its next `reset` on
+```
+
+`goBack` answers whether the world's memory came back. A moment in which nothing had stood in it yet
+holds none: the world is empty again then, and what is kept beside it starts anew too (a rope's strands).
+
+**To the bit.** From there the world steps to the same floats, contacts and events as one
+that never went anywhere (`rewind_tests.zig`: the same story told to two worlds, one of
+which hears wrong versions of it first, for up to eight ticks at a time; bodies, joints,
+ropes, characters, a car, a doll, water, meshes and height fields).
+
+- **3D**: Jolt cannot save which bodies there are, so its whole world is saved as memory.
+  All it allocates, and the tables `jolt_world.zig` keeps beside it, come from one block at
+  an address that never changes (`util/state_block.zig`); a save copies the part in use and
+  going back copies it over. Memory is handed out blank, so a field Jolt never set is the
+  same in both runs.
+- **2D**: Box2D 3.2 writes and reads a snapshot of its own (`b2World_Snapshot`); our tables
+  beside it are in a block like the one above.
+- **What came from files stays outside**, once and for all moments: the triangles of a mesh,
+  a height field's samples, a tile map. They are kept until the match is over, and going back
+  only puts right how many bodies use each (`jolt_hold.zig`); after it, ground that is built anew lets
+  go of what stood there before, as in any other game.
+- **A budget**: 64 MB for the block (16 in the browser). A world that outgrows it steps on
+  as before, but no tick of it can be saved whole any more (`outgrown`): the match plays on,
+  its guesses stand, and `net_status` says why.
+
+A save of a match with 200 bodies (the world and the scripts with them) is 2.4 MB and takes 0.4 ms
+in 3D, 0.5 MB and 0.3 ms in 2D; going back takes 0.7 ms and 0.2 ms at most (a release build, the
+best of three runs). In 3D 2 MB of it is what an empty Jolt world holds. A world nobody asks to go
+back uses none of this: it allocates from Jolt's ordinary heap and costs nothing more.
+
+### A trial
+
+`restoreState` needs the bodies the state was saved with. A chunk of the agent's Lua that
+fails is taken back (docs/SCRIPTING.md → "The agent's Lua"), and two calls change which
+bodies there are at once, not in the next `sync`: `break_now` gives the pieces bodies and
+takes the broken thing's, and a dig does the same with the ground. A body once destroyed
+cannot be made again as it was: its joints went with it, and what the solver knew of the
+things resting on it.
+
+So the chunk runs in a **trial** (`jolt_trial.zig`, `box2d_trial.zig`). After `beginTrial`
+no body is destroyed: one that goes is set aside, out of the simulation and of every query,
+with its joints still on it, and one that is made is written down. `keepTrial` then destroys
+what was set aside, and `undoTrial` goes back over the changes, last one first: the bodies are
+the ones the state names, and the next one made has the id it would have had. A trial lasts for
+one chunk. A `sync`, a `reset` or a new height map ends it, and what it changed stands. Outside
+a trial `break_now` is a whole `sync`, as in a game. The pieces of a chunk that ended well start at
+the same speeds as in a game, but their bodies have other ids, which the solver goes by, so they
+fly nearly alike; in 2D, where they are boxes that overlap, not even that.
+
+What is set aside keeps its place among Jolt's 4,096 bodies. So a chunk that digs the same land
+again and again sets each piece of the ground aside once, as it was before the chunk; what the
+chunk itself made there gives its place to what comes next. When there is no place left for a
+body all the same (a chunk that digs up a whole country, or a scene that is nearly full), the
+trial ends there and what it changed stands. If such a chunk fails, the scene goes back and the
+next step gives the ground and the broken thing their bodies anew, but no body has the speed it
+had: the answer says `"not_taken_back": ["the bodies' speeds"]`.
+
+- **3D**: aside is out of the broad phase, and a run that goes on after `undoTrial` and
+  `restoreState` is the run in which nothing was tried, **bit for bit**.
+- **2D**: aside is a body that no query finds; Box2D itself is not told, for it ends the contacts
+  of a body it switches off, and what had rested on it would land anew. So a run that goes on is
+  the run in which nothing was tried, within a millimetre after ninety steps.
+
+`trial_tests.zig` runs a twin that never had the trial beside each engine;
+`ops/lua_take_back_twin_tests.zig` does it with whole games, each call alone and in random mixes.
 
 ### Active ragdolls
 
@@ -1315,6 +1397,10 @@ Two things keep it honest:
 Box2D is not in this story: the 2D backend never calls `b2SetAllocator`, so Box2D's C heap
 is plain `malloc` and no allocator of ours is involved.
 
+**A 3D world has places for 4,096 bodies** (`JoltWorld.max_bodies`). The pieces of the ground,
+the tiles' and the characters' own count too. A body that finds no place waits, with a warning
+that names its entity, and gets one in the first step that has one.
+
 ## The layout check
 
 translate-c **silently drops `alignas` on struct fields**, so the translated `JPC_*`
@@ -1611,7 +1697,8 @@ read the map itself.
   the game is stopped; the first tick waits for it. Moving the entity or pressing Stop reuses it,
   changing `size`, `height` or the scale builds another. For 8,193 samples it takes about 2.6 s in
   a release build and holds 159 MB by Jolt's own count.
-- **The body is made by the tick alone**, before any other body of that frame
+- **The body is made by the tick alone**, one that a screen pauses too (a script that starts behind
+  a title finds the ground with a ray), and before any other body of that frame
   (`ops/height_terrain_ops.zig`), so its id does not depend on how long the disk took.
 - **Every dynamic body is swept** along its step while a height map is ground, as `ccd` does: a
   height field is a surface with nothing under it, and a small fast body would be past it in a step.

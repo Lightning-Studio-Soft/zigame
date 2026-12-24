@@ -239,9 +239,12 @@ fn tickLayered(world: *World, entity: Entity, hooks: Hooks, dt: f32) void {
 
     for (stack.listMut()) |*layer| {
         const clip = if (entry) |loaded| (if (layers_mod.treeEntity(world, entity, layer.getClip()) == null) loaded.model.findAnimation(layer.getClip()) else null) else null;
+        // A clip played once has given the layer back by the time it is told.
+        const name = layer.clip;
+        const name_len = layer.clip_len;
         const advanced = layers_mod.advance(layer, if (clip) |found| found.duration else null, dt);
         if (advanced.ended) {
-            if (hooks.on_finished) |hook| hook.call(hook.ctx, entity, layer.getClip(), layer.getName());
+            if (hooks.on_finished) |hook| hook.call(hook.ctx, entity, name[0..name_len], layer.getName());
         }
         const loaded = entry orelse continue;
         if (layer.playing) {
@@ -282,7 +285,7 @@ fn layerTravel(world: *const World, entity: Entity, model: *const gltf.Model, ro
     const fade_in = layer.fadeWeight();
     const Motion = struct { name: []const u8, from: f32, to: f32, loop: bool, share: f32 };
     const motions = [_]Motion{
-        .{ .name = layer.getClip(), .from = before.time, .to = layer.time, .loop = layer.loop, .share = fade_in },
+        .{ .name = layer.getClip(), .from = before.time, .to = layer.time, .loop = layer.loops(), .share = fade_in },
         .{ .name = layer.getFromClip(), .from = before.from_time, .to = layer.from_time, .loop = layer.from_loop, .share = 1 - fade_in },
     };
     var out = LayerTravel{};

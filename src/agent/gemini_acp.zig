@@ -55,7 +55,7 @@ pub const native_names = [_]struct { gemini: []const u8, ours: []const u8 }{
 // ─── Lines to the CLI ────────────────────────────────────────────────────────
 
 /// One request line, newline included. `params_json` is written as it is.
-fn requestLine(allocator: Allocator, id: i64, method: []const u8, params_json: []const u8) Allocator.Error![]u8 {
+pub fn requestLine(allocator: Allocator, id: i64, method: []const u8, params_json: []const u8) Allocator.Error![]u8 {
     return std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}\n", .{ id, method, params_json });
 }
 
@@ -229,6 +229,9 @@ pub const Call = struct {
     /// **The CLI left part of the arguments out**, or a file tool did not say
     /// which file: there is nothing complete to show, so it is refused.
     unreadable: bool = false,
+    /// The file a file tool names, from a CLI that says it exactly
+    /// (Antigravity CLI); "" for every other call.
+    path: []const u8 = "",
 };
 
 /// The tool call in a `tool_call`, a `tool_call_update` or a permission

@@ -239,6 +239,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .sfx => return game_commands.runSfx(init, invocation, out),
         .music => return game_commands.runMusic(init, invocation, out),
         .texture => return game_commands.runTexture(init, invocation, out),
+        .remove_file => return asset_commands.runRemoveFile(init, invocation, out),
         .scene => return scene_commands.runScene(init, invocation, out),
         .mcp => return runMcp(init, invocation, out),
         .schema => return runSchema(init, invocation, out),
@@ -291,6 +292,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .metadata => return settings_commands.runMetadataSettings(init, invocation, out),
         .snap => return settings_commands.runSnapSettings(init, invocation, out),
         .environment => return settings_commands.runEnvironment(init, invocation, out),
+        .weather => return settings_commands.runWeather(init, invocation, out),
         .style => return settings_commands.runStyle(init, invocation, out),
         .camera => return settings_commands.runCameraBookmarks(init, invocation, out),
         .tags => return settings_commands.runTagColors(init, invocation, out),
@@ -671,6 +673,7 @@ fn runBlender(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 
         .script = script,
         .stage = if (named_stage) (if (words.len > 0) words[0] else null) else invocation.stage,
         .params = invocation.params,
+        .spawn = invocation.spawn,
         .views = invocation.views,
         .to = invocation.to,
         .object = invocation.object,
@@ -782,7 +785,7 @@ fn runAgentFiles(init: std.process.Init, invocation: Invocation, out: *Writer) !
 }
 
 /// `zigame agent-model <dir> [<model>|default] [--effort <level>|default]
-/// [--agent claude|codex|gemini]` — the `set_agent_model` op: the model and
+/// [--agent claude|codex|gemini|antigravity]` — the `set_agent_model` op: the model and
 /// reasoning effort the project's agent CLI starts with. With neither it
 /// says the current choice. Nothing of the project runs, so an untrusted
 /// folder is not asked about.
@@ -883,7 +886,11 @@ fn runMcp(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .io = init.io,
         .project_dir = session.project.root,
         .lanes = lane_workers.router(),
+        // Blender's jobs run beside the calls (docs/ASSETS.md → "Side by side"):
+        // this loop steps them, and an answer says what they came to.
+        .job_note = .{ .ctx = &session.blender_jobs.news, .take = @import("../ops/blender_background.zig").takeNews },
     }, session.threadSafeOps(), .terminal);
+    session.blender_jobs.host_steps = true;
     const server = launched.server;
     defer server.stop();
     defer session.mailbox.close();

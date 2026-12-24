@@ -78,6 +78,18 @@ pub const homing_player_script =
     \\end
 ;
 
+/// Player N as a `CharacterBody`: it walks and jumps by its own slot's actions,
+/// asking for each next step with `move` and `jump`, as `PlayerController` does.
+pub const walker_script =
+    \\function on_start(self) self.slot = self:get("PlayerSlot").slot end
+    \\function on_update(self, dt)
+    \\  local keys = zigame.input.player(self.slot)
+    \\  local x = (keys.action("right") and 1 or 0) - (keys.action("left") and 1 or 0)
+    \\  zigame.physics.move(self.id, { x = x * 3, y = 0, z = keys.action("fire") and -3 or 0 })
+    \\  if keys.pressed("jump") and zigame.physics.is_grounded(self.id) then zigame.physics.jump(self.id, 4) end
+    \\end
+;
+
 /// A second in, the host drops a ball (a replicated entity made while
 /// playing); two seconds later it takes it away again.
 pub const dropper_script =
@@ -110,9 +122,15 @@ pub const Created = struct {
         allocator.free(self.root);
         self.tmp.cleanup();
     }
+
+    /// One more file of the project.
+    pub fn write(self: *const Created, path: []const u8, contents: []const u8) !void {
+        return writeFile(self.root, path, contents);
+    }
 };
 
 const body = "\"RigidBody\":{\"motion\":\"dynamic\",\"mass\":2,\"friction\":0.4,\"restitution\":0.1,\"lock_rotation\":true},\"Collider\":{\"shape\":\"box\",\"size\":[0.4,0.4,0.4],\"layer\":\"players\"}";
+const walker_body = "\"CharacterBody\":{\"height\":0.8,\"layer\":\"players\"}";
 const crate = "\"RigidBody\":{\"motion\":\"dynamic\",\"mass\":1,\"friction\":0.6,\"restitution\":0.1},\"Collider\":{\"shape\":\"box\",\"size\":[0.3,0.3,0.3]}";
 
 /// What `createWith` makes beyond the floor: the players, the crates, the
@@ -130,10 +148,16 @@ pub const Spec = struct {
     dropper: bool = true,
     /// The players are pulled back home past 6 m (`homing_player_script`).
     homing: bool = false,
+    /// The players are `CharacterBody`s (`walker_script`).
+    walkers: bool = false,
     /// Entities spawned after the rest, in order.
     extra: []const Extra = &.{},
     /// `{project-relative path, contents}` written before the scene is made.
     files: []const [2][]const u8 = &.{},
+    /// `project.json`'s `net`, as JSON ("": none).
+    net: []const u8 = "",
+    /// Other keys of `project.json`, each with its value as JSON.
+    manifest: []const [2][]const u8 = &.{},
 };
 
 /// A test's own entity: its name, its components as JSON, and the name of
@@ -157,12 +181,20 @@ pub fn createWith(spec: Spec) !Created {
     const len = try tmp.dir.realPath(std.testing.io, &buffer);
     const root = try std.fs.path.join(allocator, &.{ buffer[0..len], "syncgame" });
     errdefer allocator.free(root);
-    var project = try Project.createWithOptions(allocator, root, "empty", "syncgame", .{ .git = false });
-    project.deinit();
+    {
+        var project = try Project.createWithOptions(allocator, root, "empty", "syncgame", .{ .git = false });
+        defer project.deinit();
+        for (spec.manifest) |entry| try project.setManifestKey(allocator, entry[0], entry[1]);
+    }
     // Players pass through each other (docs/NETWORKING.md -> "State sync":
     // another player's body is drawn in the past, so a bump is not predicted).
-    try addPlayerLayer(root);
-    try writeFile(root, "scripts/player.lua", if (spec.homing) homing_player_script else player_script);
+    try addToManifest(root, "\"collision\":{\"layers\":[\"default\",\"players\"],\"ignore\":[[\"players\",\"players\"]]},");
+    if (spec.net.len > 0) {
+        const net = try std.fmt.allocPrint(allocator, "\"net\":{s},", .{spec.net});
+        defer allocator.free(net);
+        try addToManifest(root, net);
+    }
+    try writeFile(root, "scripts/player.lua", if (spec.walkers) walker_script else if (spec.homing) homing_player_script else player_script);
     try writeFile(root, "scripts/dropper.lua", dropper_script);
     for (spec.files) |file| try writeFile(root, file[0], file[1]);
     const session = try ops_mod.Session.open(allocator, std.testing.io, root);
@@ -178,7 +210,7 @@ pub fn createWith(spec: Spec) !Created {
         const name = if (index < player_names.len) player_names[index] else try std.fmt.bufPrint(&name_buffer, "P{d}", .{index + 1});
         const at = place(spec, columns, index, 3, 0);
         var json: [640]u8 = undefined;
-        const text = try std.fmt.bufPrint(&json, "{{\"Transform\":{{\"position\":[{d},0.4,{d}]}},\"MeshRenderer\":{{\"mesh\":\"cube\",\"material\":\"blue\"}},{s},\"PlayerSlot\":{{\"slot\":{d}}},\"Script\":{{\"path\":\"scripts/player.lua\"}},\"Replicated\":{s}}}", .{ at[0], at[1], body, index + 1, replicated });
+        const text = try std.fmt.bufPrint(&json, "{{\"Transform\":{{\"position\":[{d},0.4,{d}]}},\"MeshRenderer\":{{\"mesh\":\"cube\",\"material\":\"blue\"}},{s},\"PlayerSlot\":{{\"slot\":{d}}},\"Script\":{{\"path\":\"scripts/player.lua\"}},\"Replicated\":{s}}}", .{ at[0], at[1], if (spec.walkers) walker_body else body, index + 1, replicated });
         _ = try session.ops().spawn(.{ .name = name, .components_json = text });
     }
     const crate_names = [_][]const u8{ "CrateA", "CrateB", "CrateC" };
@@ -191,7 +223,7 @@ pub fn createWith(spec: Spec) !Created {
         _ = try session.ops().spawn(.{ .name = name, .components_json = text });
     }
     if (spec.dropper) _ = try session.ops().spawn(.{ .name = "Dropper", .components_json = "{\"Transform\":{},\"Script\":{\"path\":\"scripts/dropper.lua\"}}" });
-    var made: [32]u32 = undefined;
+    var made: [128]u32 = undefined;
     for (spec.extra, 0..) |extra, index| {
         var parent: ?u32 = null;
         for (spec.extra[0..index], made[0..index]) |earlier, entity| {
@@ -215,14 +247,14 @@ fn place(spec: Spec, columns: usize, index: usize, step: i32, z: f32) [2]f32 {
     return .{ @floatFromInt(@as(i32, @intCast(index)) * step - step), z };
 }
 
-fn addPlayerLayer(root: []const u8) !void {
+fn addToManifest(root: []const u8, keys: []const u8) !void {
     const path = try std.fs.path.join(allocator, &.{ root, "project.json" });
     defer allocator.free(path);
     const cwd = std.Io.Dir.cwd();
     const text = try cwd.readFileAlloc(std.testing.io, path, allocator, .limited(1 << 20));
     defer allocator.free(text);
     const brace = std.mem.indexOfScalar(u8, text, '{') orelse return error.TestUnexpectedResult;
-    const with = try std.fmt.allocPrint(allocator, "{s}\"collision\":{{\"layers\":[\"default\",\"players\"],\"ignore\":[[\"players\",\"players\"]]}},{s}", .{ text[0 .. brace + 1], text[brace + 1 ..] });
+    const with = try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ text[0 .. brace + 1], keys, text[brace + 1 ..] });
     defer allocator.free(with);
     try cwd.writeFile(std.testing.io, .{ .sub_path = path, .data = with });
 }

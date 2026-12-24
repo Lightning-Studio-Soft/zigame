@@ -125,8 +125,8 @@ pub fn turnOn(self: *ChatPane, name: []const u8) bool {
     const logged = logs != null;
     agent.startTurbo(policy, logs) catch |err| {
         switch (err) {
-            error.NoBridge => say(self, "Turbo mode is off: this agent CLI has no approval bridge, so nothing could answer for you (Claude Code and Codex have one)", .{}),
-            error.InexactCalls => say(self, "Turbo mode is off: " ++ inexact_reason, .{agent.capabilities().display_name}),
+            error.NoBridge => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.no_bridge_reason, .{agent.capabilities().display_name}),
+            error.InexactCalls => say(self, "Turbo mode is off: {s} " ++ permissions_turbo.inexact_reason, .{agent.capabilities().display_name}),
             error.NotCovered => say(self, "Turbo mode is off: the policy '{s}' does not name this project in its \"projects\"", .{name}),
             error.OutOfMemory => say(self, "Turbo mode is off: out of memory", .{}),
         }
@@ -152,14 +152,11 @@ pub fn turnOff(self: *ChatPane) void {
     say(self, "Turbo mode off: the next prompt raises a card again.", .{});
 }
 
-/// Why a policy cannot run under a CLI without `Capabilities.exact_calls`.
-const inexact_reason = "{s} says what a call will do in a line of text, not with its exact arguments, so no policy could check it (Claude Code and Codex give them)";
-
-/// The person switched to such a CLI while Turbo mode was on, which turned it
-/// off (`AgentSession.switchProvider`).
+/// The person switched to a CLI without `Capabilities.exact_calls` while Turbo
+/// mode was on, which turned it off (`AgentSession.switchProvider`).
 pub fn sayLeftBehind(self: *ChatPane, agent: *AgentSession) void {
     self.turbo.clearRun();
-    say(self, "Turbo mode off: " ++ inexact_reason ++ ". The next prompt raises a card.", .{agent.capabilities().display_name});
+    say(self, "Turbo mode off: {s} " ++ permissions_turbo.inexact_reason ++ ". The next prompt raises a card.", .{agent.capabilities().display_name});
 }
 
 /// **Before a message goes out** (`sendTurnAs`): in Turbo mode with no run
@@ -349,7 +346,23 @@ pub fn lineShown(self: *ChatPane) bool {
 pub fn drawLine(self: *ChatPane) void {
     const agent = liveAgent(self) orelse return;
     const mode = agent.turboMode() orelse return;
-    const status = mode.status();
+    if (drawStrip(.{ .policy_name = mode.policy.name, .status = mode.status(), .reports_cost = mode.reports_cost })) turnOff(self);
+}
+
+/// What the line has to say.
+pub const Strip = struct {
+    policy_name: []const u8,
+    status: turbo_run.Status,
+    reports_cost: bool,
+};
+
+/// Draw the line; true when Turn off was pressed. **The words give way, never
+/// the button.** dvui hands a row's width out in the order its widgets are
+/// drawn, and a label asks for its whole text: drawn after the words, the
+/// button of a chat a little too narrow read "...". So it comes first, packed
+/// from the right, and the words are the longest of `lineText`'s that fit
+/// what is left; the tooltip has them all.
+pub fn drawStrip(strip: Strip) bool {
     const theme = ds.tokens.current;
     var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
         .expand = .horizontal,
@@ -362,15 +375,32 @@ pub fn drawLine(self: *ChatPane) void {
         .tag = line_tag,
     });
     defer line.deinit();
-    var buffer: [200]u8 = undefined;
-    dvui.labelNoFmt(@src(), lineText(&buffer, mode.policy.name, status, mode.reports_cost), .{ .ellipsize = true }, .{
+    const off = layout.button(@src(), "Turn off", .outlined).tag(off_tag).gravityX(1).gravityY(0.5).draw();
+
+    var room = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5 });
+    defer room.deinit();
+    const font = ds.fontMedium(theme.font_size_md);
+    const width = room.data().contentRect().w - 2 * words_padding;
+    var buffer: [line_lengths][200]u8 = undefined;
+    const whole = lineText(&buffer[0], strip, 0);
+    var words = whole;
+    for (1..line_lengths) |shorter| {
+        if (font.textSize(words).w <= width) break;
+        words = lineText(&buffer[shorter], strip, shorter);
+    }
+    dvui.labelNoFmt(@src(), words, .{}, .{
         .expand = .horizontal,
         .gravity_y = 0.5,
-        .font = ds.fontMedium(theme.font_size_md),
+        .font = font,
+        .padding = ds.paddingXY(words_padding, words_padding),
         .color_text = .{ .color = theme.accentOnSoft() },
     });
-    if (layout.button(@src(), "Turn off", .outlined).tag(off_tag).gravityY(0.5).draw()) turnOff(self);
+    if (words.len < whole.len) ds.tooltip(@src(), room.data().borderRectScale().r).text(whole).draw();
+    return off;
 }
+
+/// dvui's own inset around a label's words.
+const words_padding: f32 = 6;
 
 /// **What Settings → Permissions shows of Turbo mode**, handed to the page
 /// each frame by the shell (`Shell.handOverSheets`).
@@ -411,19 +441,35 @@ pub fn answer(self: *ChatPane, request: permissions_turbo.Request) []const u8 {
 pub fn statusText(self: *ChatPane, buffer: []u8) ?[]const u8 {
     const agent = liveAgent(self) orelse return null;
     const mode = agent.turboMode() orelse return null;
-    return lineText(buffer, mode.policy.name, mode.status(), mode.reports_cost);
+    return lineText(buffer, .{ .policy_name = mode.policy.name, .status = mode.status(), .reports_cost = mode.reports_cost }, 0);
 }
 
-/// What the Turbo line says.
-pub fn lineText(buffer: []u8, policy_name: []const u8, status: turbo_run.Status, reports_cost: bool) []const u8 {
-    if (!status.running) return std.fmt.bufPrint(buffer, "Turbo mode · {s} · no one is asked; the next message starts a run", .{policy_name}) catch "Turbo mode";
+/// How many lengths `lineText` has, the whole line counted.
+pub const line_lengths = 4;
+
+/// What the Turbo line says: all of it for `shorter` 0, and with each step up
+/// it leaves out what can wait. What stays longest is that the mode is on, and
+/// the time left of a run going.
+pub fn lineText(buffer: []u8, strip: Strip, shorter: usize) []const u8 {
+    const status = strip.status;
+    if (!status.running) return switch (shorter) {
+        0 => std.fmt.bufPrint(buffer, "Turbo mode · {s} · no one is asked; the next message starts a run", .{strip.policy_name}) catch "Turbo mode",
+        1 => std.fmt.bufPrint(buffer, "Turbo mode · {s} · no one is asked", .{strip.policy_name}) catch "Turbo mode",
+        2 => std.fmt.bufPrint(buffer, "Turbo mode · {s}", .{strip.policy_name}) catch "Turbo mode",
+        else => "Turbo mode",
+    };
     const minutes_left = @divFloor(status.ms_left + 59_999, 60_000);
     var spent_buffer: [32]u8 = undefined;
-    const spent = if (reports_cost)
+    const spent = if (strip.reports_cost)
         std.fmt.bufPrint(&spent_buffer, "${d:.2}", .{status.cost_usd}) catch ""
     else
         std.fmt.bufPrint(&spent_buffer, "{d} tokens", .{status.tokens}) catch "";
-    return std.fmt.bufPrint(buffer, "Turbo · {s} · {d} min left · {s} · {d} refused", .{ policy_name, minutes_left, spent, status.refused }) catch "Turbo";
+    return switch (shorter) {
+        0 => std.fmt.bufPrint(buffer, "Turbo · {s} · {d} min left · {s} · {d} refused", .{ strip.policy_name, minutes_left, spent, status.refused }) catch "Turbo",
+        1 => std.fmt.bufPrint(buffer, "Turbo · {d} min left · {s} · {d} refused", .{ minutes_left, spent, status.refused }) catch "Turbo",
+        2 => std.fmt.bufPrint(buffer, "Turbo · {d} min left · {s}", .{ minutes_left, spent }) catch "Turbo",
+        else => std.fmt.bufPrint(buffer, "Turbo · {d} min left", .{minutes_left}) catch "Turbo",
+    };
 }
 
 test {

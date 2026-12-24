@@ -211,6 +211,111 @@ test "emit_event is delivered next frame, so a row cannot loop inside one tick" 
     try expectEqual(@as(?f64, 1), variables.getNumber(&fixture.world, "coins"));
 }
 
+test "what the rows make of a guess is a guess as well: the score at once, their own event a frame later" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const Heard = struct {
+        guesses: usize = 0,
+        others: usize = 0,
+
+        fn hear(ctx: *anyopaque, event: *const Event) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (event.predicted) self.guesses += 1 else self.others += 1;
+        }
+    };
+    var heard: Heard = .{};
+    var ctx = fixture.context();
+    ctx.watch = .{ .ctx = &heard, .call = Heard.hear };
+    const coin = try fixture.world.createNamedEntity("Coin");
+    try fixture.withRows(coin, &.{ row(.collect, .add_to_variable, "coins", "1"), row(.collect, .emit_event, "ding", "") });
+
+    fixture.bus.beginFrame();
+    fixture.bus.predicting = true;
+    fixture.bus.emitAbout(.collect, coin, event_bus.null_entity, 1);
+    fixture.bus.predicting = false;
+    reactions.run(&ctx);
+    try expectEqual(Heard{ .guesses = 2 }, heard);
+    fixture.bus.beginFrame();
+    reactions.run(&ctx);
+    try expectEqual(Heard{ .guesses = 3 }, heard);
+
+    // The same again, and this one did happen.
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.collect, coin, event_bus.null_entity, 1);
+    reactions.run(&ctx);
+    fixture.bus.beginFrame();
+    reactions.run(&ctx);
+    try expectEqual(Heard{ .guesses = 3, .others = 3 }, heard);
+}
+
+test "what an action says is answered in it, and what follows from that; the next frame only tells of it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const Told = struct {
+        count: usize = 0,
+
+        fn hear(ctx: *anyopaque, _: *const Event) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.count += 1;
+        }
+    };
+    var told = Told{};
+    var ctx = fixture.context();
+    ctx.watch = .{ .ctx = &told, .call = Told.hear };
+    const game = fixture.world.entitiesWith(components.Variables)[0];
+    _ = fixture.world.getComponentMut(game, components.Variables).?.declare("changes").?;
+    var rows = [_]Row{ row(.custom, .add_to_variable, "coins", "1"), row(.custom, .emit_event, "echo", ""), row(.custom, .add_to_variable, "coins", "10"), row(.variable, .add_to_variable, "changes", "1") };
+    for (rows[0..3], [_][]const u8{ "shout", "shout", "echo" }) |*one, name| {
+        @memcpy(one.event[0..name.len], name);
+        one.event_len = @intCast(name.len);
+    }
+    @memcpy(rows[3].event[0.."coins".len], "coins");
+    rows[3].event_len = "coins".len;
+    try fixture.withRows(game, &rows);
+
+    // One said before the action waits for its frame, as ever.
+    fixture.bus.emitAbout(.timer, game, event_bus.null_entity, 0);
+    fixture.bus.emitNextFrame(.{ .kind = .timer, .source = game });
+    const from = fixture.bus.waiting().len;
+    var shout = Event{ .kind = .custom, .source = game };
+    shout.setName("shout");
+    fixture.bus.emitNextFrame(shout);
+    reactions.answerSaid(&ctx, from);
+    try expectEqual([3]f64{ 11, 2, 0 }, [3]f64{ numberOf(&fixture, "coins"), numberOf(&fixture, "changes"), @floatFromInt(told.count) });
+    try expectEqual(@as(usize, 1), fixture.bus.events().len);
+    // The timer, the shout, its echo and four changes, each told once.
+    fixture.bus.beginFrame();
+    reactions.run(&ctx);
+    try expectEqual([3]f64{ 11, 2, 7 }, [3]f64{ numberOf(&fixture, "coins"), numberOf(&fixture, "changes"), @floatFromInt(told.count) });
+}
+
+fn numberOf(fixture: *Fixture, name: []const u8) f64 {
+    return components.variables_mod.getNumber(&fixture.world, name).?;
+}
+
+test "two rows that answer each other for ever fill no action: the rest waits for the frames that come" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var ctx = fixture.context();
+    const hero = try fixture.world.createNamedEntity("Hero");
+    var rows = [_]Row{ row(.custom, .emit_event, "pong", ""), row(.custom, .emit_event, "ping", "") };
+    for (&rows, [_][]const u8{ "ping", "pong" }) |*one, name| {
+        @memcpy(one.event[0..name.len], name);
+        one.event_len = @intCast(name.len);
+    }
+    try fixture.withRows(hero, &rows);
+    var ping = Event{ .kind = .custom, .source = hero };
+    ping.setName("ping");
+    fixture.bus.emitNextFrame(ping);
+    reactions.answerSaid(&ctx, 0);
+    const waiting = fixture.bus.waiting();
+    try expectEqual(reactions.max_said + 1, waiting.len);
+    for (waiting, 0..) |*event, index| try expectEqual(index < reactions.max_said, event.answered);
+    fixture.bus.beginFrame();
+    reactions.run(&ctx);
+    try expectEqual(@as(usize, 1), fixture.bus.waiting().len);
+}
+
 test "load_scene leaves a request for the host, it does not load anything itself" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

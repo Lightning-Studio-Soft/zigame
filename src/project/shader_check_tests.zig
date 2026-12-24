@@ -59,6 +59,14 @@ test "a name 1.0.0 defined is refused with its line and by name, before any comp
     }
 }
 
+test "a byte order mark ahead of a file is no breach, and hides none" {
+    const mark = "\xef\xbb\xbf";
+    try testing.expect(shader_check.check(mark ++ toon_fixtures.stripes_wgsl) == null);
+    const finding = shader_check.check(mark ++ "const PI = 3.0;\nfn surface(in: Surface) -> vec4<f32> { return vec4<f32>(PI); }\n") orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(usize, 1), finding.line);
+    try testing.expectEqualStrings("PI", finding.word);
+}
+
 test "a name the engine has only got since is the file's to take, and so is one that no shader can call" {
     // Of the vertex stage: 1.0.0 took this constant for every mesh that is not skinned.
     const file = "fn air_density(height: f32) -> f32 { return exp(-height); }\nconst step = 0.1;\nconst vs_main = 2.0;\nfn fs_main_color() -> f32 { return step * vs_main; }\nfn surface(in: Surface) -> vec4<f32> { return vec4<f32>(air_density(in.uv.x) * fs_main_color()); }\n";

@@ -174,6 +174,34 @@ export fn render_check_surface(width: u32, height: u32) u32 {
     return @intCast(@intFromPtr(surface_texture.texture));
 }
 
+var shader: ?zigame.gpu.forward_pipeline.CustomBuild = null;
+
+/// Give the browser's compiler `len` bytes of WGSL at `address` as a project's own shader, as a
+/// draw that names one does (`ForwardPipeline.buildCustomPipelines`). 1 when it was given.
+export fn render_check_shader(address: usize, len: usize) u32 {
+    const source: [*]const u8 = @ptrFromInt(address);
+    if (shader) |*old| old.deinit();
+    shader = null;
+    shader = renderer.?.pipeline.buildCustomPipelines(allocator, source[0..len], false, null) catch return 0;
+    return 1;
+}
+
+/// What the browser has said of that shader: 0 nothing yet, 1 that it takes it, 2 that it does not.
+export fn render_check_answer() u32 {
+    const answer = shader.?.answer;
+    if (!answer.isIn()) return 0;
+    return if (answer.problem() == null) 1 else 2;
+}
+
+/// Where its words are, `render_check_answer_length` bytes of them.
+export fn render_check_answer_words() usize {
+    return @intFromPtr(&shader.?.answer.message);
+}
+
+export fn render_check_answer_length() usize {
+    return shader.?.answer.length;
+}
+
 var presenter: ?zigame.gpu.surface_present.Presenter = null;
 var presented_route: u32 = 0;
 

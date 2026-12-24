@@ -103,6 +103,7 @@ physics broad phase — take the same pool with the same rule.
 | `simulation.zig` | one crowd: `Region`, `Settings`, the four-phase `tick`, digest, serialize/restore |
 | `queries.zig` | units in a sphere, cone, box or along a ray; damage, kill |
 | `system.zig` | the Session's side table over the World: instances per `Crowd` entity, obstacles from colliders and terrain, target areas by tag, attackables, the waves, the hidden `Handle` |
+| `trial.zig` | every crowd as it was before a chunk of the agent's Lua, which may fail |
 | `demo.zig` | the 100,000-unit demo scene |
 
 ### Units are rows
@@ -294,7 +295,9 @@ entity with a `Crowd` (and puts a hidden, unregistered `crowd.Handle` on the ent
 particle emitter's pool rides the World), remakes it when a structural field changed, drops
 it when the component or the entity goes, and re-lays ground, obstacles and targets when the
 world moved. It runs when a world is adopted (a load, Stop's restore, a snapshot), every
-stopped frame, and at the start of every playing frame.
+stopped frame, and at the start of every playing frame. It also puts the handle right: an
+entity made anew on the same id has none, and a rollback brings back the one of that frame,
+whose crowd may be gone.
 
 While playing, `Crowds.tick` steps each crowd at its own `tick_rate` through an accumulator
 over the Session's fixed step (at most four steps a frame, the accumulator snapped to zero so
@@ -400,6 +403,11 @@ The crowd is on the simulation path of a lockstep game, so:
   `Crowds.serialize`: the same digest at once and 400 steps later. Lockstep itself needs no
   save — every peer steps the same crowd from the same frames — so this is the save a late
   joiner or a desync report would use.
+- **A trial** (`Crowds.beginTrial`, then `undoTrial` or `keepTrial`) is for a chunk of the
+  agent's Lua, which is taken back when it fails (docs/SCRIPTING.md → "The agent's Lua"). While
+  it lasts no crowd is destroyed, only set aside, and what comes back is the table itself, in
+  its order: also a crowd that had gone from the world, moved or been given another size with no
+  step since, as happens while a menu pauses the game. The next step deals with those.
 
 ### Drawing
 

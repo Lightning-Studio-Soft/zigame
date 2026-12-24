@@ -20,6 +20,7 @@ const art_styles = @import("../project/art_styles.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const frame_report_fixture = @import("../ops/frame_report_fixture.zig");
 const perf_mod = @import("../harness/perf.zig");
+const lag_comp = @import("../net/lag_comp.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -795,6 +796,60 @@ test "limb_stats answers 40 climbers' 160 limbs as a page and a count, and every
     try expectEqual(@as(i64, 4), integer(one, "matched"));
     const feet = try fixture.json((try fixture.call("limb_stats", "{\"filter\":\"foot\"}")).text);
     try expectEqual(@as(i64, 80), integer(feet, "matched"));
+}
+
+test "who_is_told and judged_shots answer a match of sixteen within the ceiling, and a longer list on request" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    try fixture.session.project.setManifestKey(allocator, "net", "{\"relevance\":30,\"fair_hits\":true}");
+    const ops = fixture.session.ops();
+    for (0..16) |index| {
+        const arena = fixture.arena();
+        _ = try ops.spawn(.{
+            .name = try std.fmt.allocPrint(arena, "Player number {d}", .{index + 1}),
+            .components_json = try std.fmt.allocPrint(arena, "{{\"Transform\":{{\"position\":[{d},0,0]}},\"PlayerSlot\":{{\"slot\":{d}}},\"Replicated\":{{}}}}", .{ index * 12, index + 1 }),
+        });
+    }
+    for (0..60) |index| {
+        const arena = fixture.arena();
+        _ = try ops.spawn(.{
+            .name = try std.fmt.allocPrint(arena, "Treasure chest {d}", .{index + 1}),
+            .components_json = try std.fmt.allocPrint(arena, "{{\"Transform\":{{\"position\":[{d},0,3]}},\"Replicated\":{{\"audience\":\"{s}\"}}}}", .{ index * 3, if (index % 2 == 0) "everyone" else "owner" }),
+        });
+    }
+    const lean = try fixture.call("who_is_told", "{}");
+    try expect(!lean.failed);
+    try holdsBudget("who_is_told", lean.text, answer_budget.ceiling);
+    try expect(contains(lean.text, "player 16, Player number 16: told of "));
+    try expect(contains(lean.text, " more are kept from someone"));
+    const everything = try fixture.call("who_is_told", "{\"max\":500}");
+    try expect(everything.text.len > answer_budget.ceiling);
+    try expect(contains(everything.text, "Treasure chest 60 ("));
+    try expect(!contains(everything.text, " more are kept from someone"));
+
+    const shots = &fixture.session.actions.shots;
+    const target = fixture.session.findEntityByName("Player number 9").?;
+    const seen = lag_comp.Pose{ .entity = target, .slot = 9, .centre = .{ -1234.5, 10.25, 987.5 }, .rotation = .{ 0, 0, 0, 1 }, .shape = .{ .sphere = 0.5 }, .trigger = false };
+    var stood = seen;
+    stood.centre[0] = -1230.5;
+    for (0..32) |index| shots.note(.{
+        .tick = 100_000 + index * 40,
+        .slot = 16,
+        .kind = .projectile,
+        .verdict = .looked_back,
+        .target = target,
+        .birth = fixture.session.world.entity_table.birth(target),
+        .lag = 140,
+        .from = .{ -1234.5, 10.25, 987.5 },
+        .to = .{ -1234.5, 10.25, 987.5 },
+        .then = seen,
+        .now = stood,
+    });
+    const blows = try fixture.call("judged_shots", "{}");
+    try expect(!blows.failed);
+    try holdsBudget("judged_shots", blows.text, answer_budget.ceiling);
+    try expect(contains(blows.text, "Player number 9"));
+    try expect((try fixture.call("judged_shots", "{\"max\":32}")).text.len > blows.text.len);
 }
 
 /// Six slow scripts on forty entities, four lamps with shadows, twenty crates

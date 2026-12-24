@@ -10,8 +10,8 @@ before they begin.
 chat (`/help trailer`): the answer says where to click, what it needs, and whether your
 computer has it. In a terminal it is `zigame features trailer`.
 
-Asking is how most of it is done, and that needs a coding agent: Claude Code or Codex on your
-own account, or Gemini CLI with a paid API key. On a Mac, read Ctrl as Cmd.
+Asking is how most of it is done, and that needs a coding agent: Claude Code, Codex or
+Antigravity CLI on your own account, or Gemini CLI with a paid API key. On a Mac, read Ctrl as Cmd.
 
 [Make a game](#make-a-game) ·
 [Look and sound](#look-and-sound) ·
@@ -186,7 +186,7 @@ A photo or a drawing becomes a 3D model with its colours, made by Tripo, an outs
 zigame makes its own jumps, coins, hits and explosions, and music by mood. Sounds come from where they happen, and each kind has its volume. [Read more](AUDIO.md#the-sound-designer--sounds)
 
 - **Where:** `/sounds`: pick a sound or a mood, move the sliders, Play to hear it, Save to keep it. Settings → Audio has the volumes.
-- **Say:** “Make calm music for the menu, and a sound for every coin.”
+- **Say:** “Make calm music for the menu, and a sound for every jump and every coin.”
 
 ### An art style for your game
 
@@ -251,6 +251,27 @@ Fog that light shines through: sunbeams in a church window, a cone under a stree
 - **Where:** Ask for it. By hand: turn on Air in the scene's Environment. An object with a FogVolume is mist in one place.
 - **Say:** “Let the sun fall through the church windows in shafts.”
 
+### Clouds, rain, snow and storms
+
+Clouds that drift and throw shadows, and weather that comes and goes: rain, snow, fog, a sandstorm, a storm with lightning and thunder. The ground gets wet and white, a roof keeps it dry, and you hear it. *New in 1.1.* [Read more](RENDERING.md#weather)
+
+- **Where:** `/weather` rain brings it over some seconds, `/weather` ls says what it is now. Clouds alone: add Clouds to the scene's sky.
+- **Say:** “Let a storm come up over the village, with lightning, and clear up again.”
+
+### Wind in cloth, smoke and plants
+
+The weather's wind blows through the whole scene: flags and capes flutter, smoke drifts, and grass and trees that grow by rule lean and sway in the gusts. *New in 1.1.* [Read more](RENDERING.md#weather)
+
+- **Where:** Give the scene a Weather and set its wind. Weather Wind on a TerrainScatter rule says how much its plants give way.
+- **Say:** “Make a strong wind blow over the meadow and the flags.”
+
+### Lamps that come on at dusk
+
+Street lamps and windows light up by themselves when the sun goes down, not all at the same moment, and in a dark storm too if you like. *New in 1.1.* [Read more](RENDERING.md#lamps-at-dusk)
+
+- **Where:** Ask for it. By hand: add NightLight to an object that has a Light or a glowing material.
+- **Say:** “Let the street lamps and windows come on at dusk.”
+
 ### Shadows from many lamps, and under small things
 
 Up to 64 lamps and spots throw a shadow at once, the ones that matter most in the picture first. A fine shadow where a cup or a foot touches the ground keeps things from looking as if they float. *New in 1.1.* [Read more](RENDERING.md#more-lights-with-shadows)
@@ -271,6 +292,13 @@ Thousands of small things that burst, drift and fade: sparks, rain, leaves, dust
 
 - **Where:** Ask for one. By hand: Add component, Effects, ParticleEmitter; its numbers are in the drawer.
 - **Say:** “Put smoke over the chimney, and sparks where the sword hits.”
+
+### An effect, a sound and a move in one cue
+
+One small file says what a hit, a jump or a spell is like: its effect, its sound and the move a character makes. The game starts all of it with one line. In an online match everybody who is near enough sees and hears it. *New in 1.1.* [Read more](SCRIPTING.md#cues)
+
+- **Where:** Ask for one. `/play_cue` and its name shows it in the game that is running.
+- **Say:** “When the sword hits, show sparks, play a clang and make the enemy flinch.”
 
 ### Characters that walk, run and fight
 
@@ -386,6 +414,13 @@ Up to 8 players in a match, or 16 if you ask the agent for it. One of you hosts 
 - **Where:** Ask the agent to make the game ready for it, and try it on one computer first. In a terminal, `zigame net host <project>` opens a match on your computer and `zigame net join <project> <address>:<port>` joins it; `zigame serve <project>` is for a server of your own.
 - **Say:** “Make this a game for four players over the internet, and test it.”
 
+### Online matches that are fair
+
+Each player's computer is told only what that player may know: their team, their room, what they can see. A shot counts where the player saw its target, and a skill starts at once while the host checks it. *New in 1.1.* [Read more](NETWORKING.md#who-is-told)
+
+- **Where:** Ask for it. While the game runs, `/who_is_told` says which player knows of what, and `/judged_shots` how the last shots came out. In a terminal, `zigame net told <project>` says the first of the two.
+- **Say:** “Make the match fair: nobody may know what is behind a wall.”
+
 ### Controls a player can change
 
 Whoever plays gives the game's controls other keys and buttons, on a page in the game itself. A line of text can show the button that is on the device in hand. *New in 1.1.* [Read more](CONTROLS.md#the-controls-page)
@@ -415,7 +450,7 @@ Each agent works on its own copy of the game. You watch the copies side by side,
 
 ### Change the agent, the model and how much it thinks
 
-Claude Code or Codex on your own account, or Gemini CLI with a paid API key. Change the agent, the model or its reasoning at any time: the conversation goes on. [Read more](EDITOR.md#choosing-the-agent-and-model)
+Claude Code, Codex or Antigravity CLI on your own account, or Gemini CLI with a paid API key. Change the agent, the model or its reasoning at any time: the conversation goes on. [Read more](EDITOR.md#choosing-the-agent-and-model)
 
 - **Where:** The button under the message box names the model: click it, or press Ctrl+Shift+M. `/login` signs you in again. The Stop button in the message box, or Esc there, ends a turn. Rules for every turn go into the project's AGENTS.md and .claude/CLAUDE.md, below zigame's part.
 - **Say:** “Which model are you, and when would a bigger one do better?”
@@ -611,7 +646,7 @@ A project somebody sent you can hold programs of its own. zigame lists them and 
 
 ### What zigame costs (it is free)
 
-Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits. What can cost money is what you connect, and its maker says how much: a coding agent (a Claude or ChatGPT plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.
+Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits, and Antigravity CLI with a free Google one. What can cost money is what you connect, and its maker says how much: a coding agent (a plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.
 
 ### Selling your game, its licence, and who owns it
 
@@ -627,15 +662,15 @@ zigame makes both. A new game is 3D unless you say otherwise. For a flat one the
 
 ### What an agent is
 
-An AI that does the work. You write in the chat what you want, as you would to a person; it writes the game's files, plays the game to check them, and shows you. It runs on your computer: Claude Code or Codex on your own account, or Gemini CLI with a paid API key. zigame has no AI of its own. The editor works without an agent, too: you can place, colour and play by hand. [Read more](EDITOR.md#the-chat)
+An AI that does the work. You write in the chat what you want, as you would to a person; it writes the game's files, plays the game to check them, and shows you. It runs on your computer: Claude Code, Codex or Antigravity CLI on your own account, or Gemini CLI with a paid API key. zigame has no AI of its own. The editor works without an agent, too: you can place, colour and play by hand. [Read more](EDITOR.md#the-chat)
 
 ### Which coding agents (AI) work in zigame
 
-The coding agent you have: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), or Gemini CLI from Google (a paid API key or a company's licence). It runs on your computer and on your own account; zigame has no AI and no accounts of its own. If you have none, open or create a project: the chat offers to install one. Any other agent that speaks MCP can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
+The coding agent you have: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), Antigravity CLI from Google (a Google account, a free one too, with a weekly quota) or Gemini CLI, its older one (a paid API key or a company's licence). It runs on your computer and on your own account; zigame has no AI and no accounts of its own. If you have none, open or create a project: the chat offers to install one. Any other agent that speaks MCP can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
 
 ### Gemini CLI and Antigravity, from Google
 
-Gemini CLI works in the chat with a paid Gemini API key, or with your company's Gemini Code Assist licence. Google closed it to personal accounts in June 2026, so signing in with Google no longer works there. zigame tested its part without an account: no turn has run on a real one. Google's newer agent, Antigravity CLI (agy), is not in the chat yet; like any agent that speaks MCP it can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
+Both work in the chat. Antigravity CLI (agy) takes a personal Google account, a free one too, with a quota refilled every week; on such an account Google may read what you write and learn from it, unless you switch off Enable Telemetry in its settings. Gemini CLI needs a paid Gemini API key, or your company's Gemini Code Assist licence: Google closed it to personal accounts in June 2026. zigame tested its part of both without an account: no turn has run on a real one. [Read more](EDITOR.md#choosing-the-agent-and-model)
 
 ### Windows, Mac and Linux, the platforms it runs on
 
@@ -703,7 +738,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Shadows from many lamps, and under small things; Hands and feet that touch what they should; Why the game is slow, and what to do; More frames from fewer pixels; Room for large textures; Controls a player can change; and 5 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; An effect, a sound and a move in one cue; and 11 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

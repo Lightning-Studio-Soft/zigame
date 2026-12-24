@@ -216,6 +216,8 @@ pub const Fixture = struct {
     scene_len: u8 = 0,
     /// The last whole request (mode, fade), for the D19 tests.
     scene_request: reactions.SceneRequest = .{},
+    /// How many sounds the rows asked for.
+    sounds: usize = 0,
 
     pub fn init() !Fixture {
         var self = Fixture{
@@ -242,7 +244,13 @@ pub const Fixture = struct {
             .input = .{ .ctx = &self.actions, .down = Actions.down, .value = Actions.value, .bound = Actions.bound },
             .physics = .{ .ctx = &self.character, .move = Character.move, .jump = Character.jump, .cast_static = Character.castStatic },
             .watch = .{ .ctx = &self.recorder, .call = Recorder.note },
+            .sound = .{ .ctx = &self.sounds, .call = hear },
         };
+    }
+
+    fn hear(ctx: *anyopaque, _: []const u8, _: f32) void {
+        const sounds: *usize = @ptrCast(@alignCast(ctx));
+        sounds.* += 1;
     }
 
     /// Run `frames` frames of the whole behaviour phase.

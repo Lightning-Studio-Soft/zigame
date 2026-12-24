@@ -158,6 +158,10 @@ pub const Resolution = struct {
 
 /// `rendering.air_quality` in `project.json`.
 pub const AirQuality = @import("../environment/air.zig").Quality;
+/// `rendering.cloud_quality` in `project.json`.
+pub const CloudQuality = @import("../environment/cloud_cover.zig").Quality;
+/// `rendering.weather_quality` in `project.json`.
+pub const WeatherQuality = @import("../environment/downfall.zig").Quality;
 
 pub const Settings = struct {
     /// Null keeps the renderer's existing path when the camera has no override.
@@ -167,6 +171,12 @@ pub const Settings = struct {
     /// How fine the grid behind `Environment.air` is (`environment/air.zig`):
     /// `auto` asks the graphics card. Null, left out of the file, is `auto`.
     air_quality: ?AirQuality = null,
+    /// How large the picture of the clouds is and how closely it looks
+    /// (`environment/cloud_cover.zig`), the same way.
+    cloud_quality: ?CloudQuality = null,
+    /// How many drops and flakes fall around the camera, and how fine the map
+    /// is that knows the roofs (`environment/downfall.zig`), the same way.
+    weather_quality: ?WeatherQuality = null,
     /// Null is `Textures` as it starts.
     textures: ?Textures = null,
 
@@ -216,14 +226,6 @@ pub const Settings = struct {
     }
 };
 
-/// The fields of one part of the settings, or null: there is no such part.
-fn fieldsOf(part: []const u8) ?[]const [:0]const u8 {
-    if (std.mem.eql(u8, part, "post_process")) return @typeInfo(PostProcess).@"struct".field_names;
-    if (std.mem.eql(u8, part, "resolution")) return @typeInfo(Resolution).@"struct".field_names;
-    if (std.mem.eql(u8, part, "textures")) return @typeInfo(Textures).@"struct".field_names;
-    return null;
-}
-
 fn range(value: f32, minimum: f32, maximum: f32) Error!void {
     if (!std.math.isFinite(value) or value < minimum or value > maximum) return error.InvalidRenderingSettings;
 }
@@ -241,17 +243,16 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json: []const u8) (Error || e
     var entries = value.object.iterator();
     while (entries.next()) |entry| {
         // Its value is checked with the merged manifest, like every other.
-        if (std.mem.eql(u8, entry.key_ptr.*, "air_quality")) continue;
-        const names = fieldsOf(entry.key_ptr.*) orelse return error.InvalidRenderingSettings;
-        const part = entry.value_ptr.*;
-        if (part == .null) continue;
-        if (part != .object) return error.InvalidRenderingSettings;
-        var fields = part.object.iterator();
-        while (fields.next()) |field| {
-            for (names) |name| {
-                if (std.mem.eql(u8, field.key_ptr.*, name)) break;
-            } else return error.InvalidRenderingSettings;
-        }
+        if (std.mem.eql(u8, entry.key_ptr.*, "air_quality") or std.mem.eql(u8, entry.key_ptr.*, "cloud_quality") or std.mem.eql(u8, entry.key_ptr.*, "weather_quality")) continue;
+        const known = if (std.mem.eql(u8, entry.key_ptr.*, "post_process"))
+            onlyFieldsOf(PostProcess, entry.value_ptr.*)
+        else if (std.mem.eql(u8, entry.key_ptr.*, "resolution"))
+            onlyFieldsOf(Resolution, entry.value_ptr.*)
+        else if (std.mem.eql(u8, entry.key_ptr.*, "textures"))
+            onlyFieldsOf(Textures, entry.value_ptr.*)
+        else
+            false;
+        if (!known) return error.InvalidRenderingSettings;
     }
     var object: std.json.ObjectMap = .empty;
     try object.put(arena.allocator(), "rendering", value);
@@ -259,4 +260,19 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json: []const u8) (Error || e
     defer writer.deinit();
     std.json.Stringify.value(std.json.Value{ .object = object }, .{}, &writer.writer) catch return error.OutOfMemory;
     return writer.toOwnedSlice();
+}
+
+/// Whether `value` is null, or an object that names nothing `Block` lacks.
+fn onlyFieldsOf(comptime Block: type, value: std.json.Value) bool {
+    if (value == .null) return true;
+    if (value != .object) return false;
+    var fields = value.object.iterator();
+    while (fields.next()) |field| {
+        var known = false;
+        inline for (@typeInfo(Block).@"struct".field_names) |name| {
+            if (std.mem.eql(u8, field.key_ptr.*, name)) known = true;
+        }
+        if (!known) return false;
+    }
+    return true;
 }

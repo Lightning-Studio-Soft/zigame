@@ -15,7 +15,15 @@
 // the CPU twin of the formulas.
 
 struct AirParams {
-    inv_view_proj: mat4x4<f32>,
+    // The rays through the grid (`Rays` in `environment/air.zig`): .xyz the camera,
+    // .w 1 when all of them go its way (orthographic).
+    eye: vec4<f32>,
+    // .xyz the camera's forward axis.
+    forward: vec4<f32>,
+    // .xyz in the middle of the picture, and what a whole NDC x and y add to it.
+    ray_middle: vec4<f32>,
+    ray_across: vec4<f32>,
+    ray_up: vec4<f32>,
     previous_view_proj: mat4x4<f32>,
     // .xyz cells; .w samples a cell takes that the frame before did not see.
     cells: vec4<u32>,
@@ -29,8 +37,8 @@ struct AirParams {
     previous_eye: vec4<f32>,
     // .xyz its forward axis, .w its reach.
     previous_forward: vec4<f32>,
-    // .x near plane, .y far plane, .z volumes, .w ambient strength.
-    range: vec4<f32>,
+    // .x volumes, .y ambient strength; .zw spare.
+    others: vec4<f32>,
 };
 
 struct AirVolume {
@@ -47,15 +55,21 @@ struct AirVolume {
 
 @group(1) @binding(0) var<uniform> air: AirParams;
 
-/// The world point at `uv` (0 … 1, y down) and view `depth`: along a camera
-/// ray depth runs evenly, for a perspective and an orthographic view alike.
-fn cell_point(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+/// The ray at `uv` (0 … 1, y down): the way for a metre of view depth, or, before
+/// an orthographic camera, from the camera to where it begins.
+fn cell_ray(uv: vec2<f32>) -> vec3<f32> {
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let near = air.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0);
-    let far = air.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
-    let start = near.xyz / near.w;
-    let end = far.xyz / far.w;
-    return mix(start, end, (depth - air.range.x) / (air.range.y - air.range.x));
+    return air.ray_middle.xyz + air.ray_across.xyz * ndc.x + air.ray_up.xyz * ndc.y;
+}
+
+/// The world point at `uv` and view `depth`. ⚠ Never by way of the far plane,
+/// which 32 bits cannot place: every cell would swim as the camera turns.
+fn cell_point(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ray = cell_ray(uv);
+    if (air.eye.w > 0.5) {
+        return air.eye.xyz + (ray + air.forward.xyz * depth);
+    }
+    return air.eye.xyz + ray * depth;
 }
 
 /// Where the frame before kept `point`: .xyz in its grid (0 … 1), .w 0 when it
@@ -275,14 +289,17 @@ fn cluster_of(uv: vec2<f32>, depth: f32) -> u32 {
 /// The light from all around at a point in the air. The one place the air asks
 /// for it: the sky's mean today, probes when there are any.
 fn light_around(point: vec3<f32>) -> vec3<f32> {
-    return max(env.sh[0].rgb * 0.282095, vec3<f32>(0.0)) * env.lighting.y * air.range.w;
+    return max(env.sh[0].rgb * 0.282095, vec3<f32>(0.0)) * env.lighting.y * air.others.y;
 }
 
 /// The light one unit of fog at `point` sends to the camera. `blur` is half
 /// the cell's size: a lamp inside a cell lights all of it, not one point.
 fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32> {
     let forward = env.air_forward.w;
-    var ray = normalize(point - scene.camera_pos);
+    // The cell's own ray, never the way from the camera to the point: far from the
+    // middle of the world 32 bits put a near point on the camera itself, no way
+    // leads there, and its cell would be a speck of blinding light.
+    var ray = normalize(cell_ray(uv));
     if (scene.orthographic == 1u) {
         ray = env.air_forward.xyz;
     }
@@ -299,6 +316,7 @@ fn light_at(point: vec3<f32>, uv: vec2<f32>, depth: f32, blur: f32) -> vec3<f32>
             if (light.params.z > 0.5) {
                 lit = sun_reaches(point);
             }
+            lit = lit * env_cloud_shade(point, -onward);
             if (lit > 0.0) {
                 sum = sum + strength * (lit * air_phase(-dot(ray, onward), forward));
             }
@@ -356,7 +374,7 @@ fn cs_light(
     }
     workgroupBarrier();
     let cells = vec3<f32>(air.cells.xyz);
-    let volume_count = u32(air.range.z);
+    let volume_count = u32(air.others.x);
     if (volume_count > 0u) {
         let low = vec3<f32>(group * 4u) / cells;
         let high = min(vec3<f32>(group * 4u + 4u) / cells, vec3<f32>(1.0));

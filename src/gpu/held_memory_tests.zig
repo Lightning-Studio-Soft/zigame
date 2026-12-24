@@ -406,3 +406,69 @@ test "the air and the full sky are in the list at every quality, and gone from i
     }
     try testing.expect(fog_bytes[0] < fog_bytes[1] and fog_bytes[1] < fog_bytes[2]);
 }
+
+test "the clouds are in the list at every quality, a window's and a screenshot's, and gone from it when they are off" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const weather = try scene.weather();
+    _ = try scene.spawn("Mirror", "{\"Transform\":{\"position\":[0,1,0]},\"ReflectionProbe\":{\"resolution\":32}}");
+    const renderer = scene.session.renderer.?;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var taken: [4]u64 = @splat(0);
+    for ([_][]const u8{ "low", "medium", "high", "high" }, 0..) |quality, step| {
+        const some = step < 3;
+        try scene.session.world.setComponent(weather, components.Clouds, .{ .coverage = if (some) 0.5 else 0, .high_clouds = 0 });
+        try scene.session.ops().setRenderingSettings(try std.fmt.allocPrint(arena.allocator(), "{{\"cloud_quality\":\"{s}\"}}", .{quality}));
+        for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+        for ([_]bool{ false, true }) |pictured| {
+            if (pictured) allocator.free(try renderer.vtable.renderSession.?(renderer.ctx, allocator, scene.session, .game, width, height));
+            const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+            const after = headless.census(device.instance);
+            try testing.expectEqual(after.textures - before.textures, list.textures);
+            try testing.expectEqual(after.buffers - before.buffers, list.buffers);
+            var clouds: u64 = 0;
+            for (list.held.items) |*held| {
+                if (std.mem.eql(u8, held.name, held_memory.cloud_row)) clouds = held.room.card;
+            }
+            std.debug.print("memory of the clouds at {s}, some {}, a screenshot {}: {d} bytes\n", .{ quality, some, pictured, clouds });
+            try testing.expectEqual(some, clouds != 0);
+            if (!pictured) taken[step] = clouds;
+        }
+    }
+    try testing.expect(taken[0] < taken[1] and taken[1] < taken[2]);
+}
+
+test "rain is in the list with its map from above, a window's and a screenshot's, and gone from it when it ends" {
+    const device = try headless.sharedDevice();
+    const before = headless.census(device.instance);
+    var scene = try Scene.init();
+    defer scene.deinit();
+    const sky = try scene.weather();
+    const renderer = scene.session.renderer.?;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    for ([_]bool{ true, false }) |some| {
+        try scene.session.world.setComponent(sky, components.Weather, .{ .begun = true, .now_fall = .{ if (some) 1 else 0, 0, 0, 0 } });
+        for (0..3) |_| _ = try renderer.renderFrame(scene.session, width, height);
+        var alone: u64 = 0;
+        for ([_]bool{ false, true }) |pictured| {
+            if (pictured) allocator.free(try renderer.vtable.renderSession.?(renderer.ctx, allocator, scene.session, .game, width, height));
+            const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
+            const after = headless.census(device.instance);
+            try testing.expectEqual(after.textures - before.textures, list.textures);
+            try testing.expectEqual(after.buffers - before.buffers, list.buffers);
+            var rain: u64 = 0;
+            for (list.held.items) |*held| {
+                if (std.mem.eql(u8, held.name, held_memory.downfall_row)) rain = held.room.card;
+            }
+            errdefer std.debug.print("rain {}, a screenshot {}: {d} bytes\n", .{ some, pictured, rain });
+            try testing.expectEqual(some, rain != 0);
+            // A screenshot has a map of its own.
+            if (pictured and some) try testing.expect(rain > alone);
+            alone = rain;
+        }
+    }
+}

@@ -191,7 +191,7 @@ fn makePeer(peer: *Peer, network: *sim_network.SimNetwork, index: u16, host_inde
     errdefer peer.world.deinit();
     peer.net = if (host_index) |host| try net_session.NetSession.join(allocator, network.transport(index), game_id, network.transport(host).address()) else net_session.NetSession.host(allocator, network.transport(index), game_id, 4);
     errdefer peer.net.deinit();
-    peer.sync = edit_sync.EditSync.init(allocator, &peer.net, edit_sync.identityOf(&peer.world), edit_sync.ChunkWorldSink.of(&peer.world));
+    peer.sync = edit_sync.EditSync.init(allocator, &peer.net, edit_sync.shapeOf(&peer.world), edit_sync.ChunkWorldSink.of(&peer.world));
     peer.applied_at_ms = null;
 }
 
@@ -284,7 +284,6 @@ test "gate 27: a client's dig reaches the other client within 200 ms at 100 ms l
         if (late.world.edits.count() == 6) break;
     }
     try expectEqual(@as(usize, 6), late.world.edits.count());
-    try expect(!late.sync.mismatch);
     for (&everyone) |peer| {
         try peer.world.update(camera);
         try peer.world.flush();

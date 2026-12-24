@@ -4,12 +4,17 @@
 //!
 //! These need a GPU; without an adapter they skip.
 const std = @import("std");
+const wgpu = @import("wgpu");
+const headless = @import("headless.zig");
+const adapter_class = @import("adapter_class.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
 const kept_tests = @import("kept_draws_render_tests.zig");
 const surface_render = @import("surface_render_tests.zig");
 const surface_layout = @import("surface_layout_render_tests.zig");
 const world_renderer = @import("world_renderer.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const png = @import("../image/png.zig");
+const png_fixture = @import("../image/png_fixture.zig");
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
@@ -17,6 +22,7 @@ const height_map = @import("../terrain/height_map.zig");
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
+const Adapter = adapter_class.Adapter;
 const EntityCamera = world_renderer.EntityCamera;
 const Material = components.MaterialComponent;
 const SurfaceWear = components.SurfaceWear;
@@ -208,6 +214,35 @@ test "wear: dirt fills the joints first, and what sticks out is rubbed bare firs
         right = right and found[0] < -40 and @abs(found[1]) < 6 and found[3] > 10 and @abs(found[2]) < 8 and @abs(found[4]) < 6 and changed(full, clean, 40) > 0.95;
     }
     try expect(right);
+}
+
+/// A normal map that bends nowhere.
+fn unbent(_: f32, _: f32) Texel {
+    return .{ 0.5, 0.5, 1 };
+}
+
+test "wear: a height map that is not there tells of no hollow, however large the normal map beside it is" {
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try slab.paint("unbent", unbent);
+    const one = try png_fixture.encodeStored(allocator, 1, 1, &.{ 128, 128, 255, 255 });
+    defer allocator.free(one);
+    try slab.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/one.png", .data = one });
+    try put(&slab, .{ .dirt = 0.4, .edge_wear = 0.4 });
+    const camera = EntityCamera.lookingAt(math.vec3(1.1, 1.5, 1.7), math.vec3(0, 0, 0));
+
+    var look = Material{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.9, .depth = 0.1 };
+    look.setHeightTexture("assets/missing.png");
+    look.setNormalTexture("assets/one.png");
+    const small = try slab.shoot(look, camera);
+    defer small.deinit();
+    look.setNormalTexture("assets/unbent.png");
+    const large = try slab.shoot(look, camera);
+    defer large.deinit();
+    const others = changed(small, large, 2);
+    errdefer std.debug.print("wear: {d:.3} of the pixels differ by the size of a flat normal map\n", .{others});
+    try std.testing.expectEqual(0, others);
 }
 
 test "wear: water darkens what soaks it up, and stands and mirrors on what is level" {
@@ -622,6 +657,104 @@ test "wear: from far off a surface is as light as its patches are on average" {
             try expect(@abs(light[0] - light[1]) < 0.1 * @abs(most));
         }
     }
+}
+
+/// Whether the card is through with all it was given, `seconds` from now at the
+/// latest: to wait for a picture has no end.
+pub fn throughWithin(shared: *headless.HeadlessDevice, seconds: i64) !bool {
+    var done: std.atomic.Value(bool) = .init(false);
+    _ = wgpu.wgpuQueueOnSubmittedWorkDone(shared.queue, .{
+        .nextInChain = null,
+        .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
+        .callback = &struct {
+            fn through(_: wgpu.WGPUQueueWorkDoneStatus, _: wgpu.WGPUStringView, userdata: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+                const flag: *std.atomic.Value(bool) = @ptrCast(@alignCast(userdata));
+                flag.store(true, .release);
+            }
+        }.through,
+        .userdata1 = @ptrCast(&done),
+        .userdata2 = null,
+    });
+    const io = std.testing.io;
+    const began = std.Io.Timestamp.now(io, .awake);
+    while (!done.load(.acquire)) {
+        if (began.untilNow(io, .awake).toSeconds() >= seconds) return false;
+        wgpu.wgpuInstanceProcessEvents(shared.instance);
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    return true;
+}
+
+/// Round stones.
+fn stones(u: f32, v: f32) Texel {
+    return @splat(0.5 + 0.5 * @sin(u * 5 * std.math.tau) * @sin(v * 5 * std.math.tau));
+}
+
+test "wear: a frame of depth, patches, a second scale and wear at once has an end on every card" {
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try slab.paint("stones", stones);
+    try put(&slab, .{ .snow = 0.7 });
+    const shared = try headless.sharedDevice();
+    var target: world_renderer.ColorTarget = try .create(shared.device, 160, 160);
+    defer target.deinit();
+    const camera = EntityCamera.lookingAt(math.vec3(1.1, 1.5, 1.7), math.vec3(0, 0, 0));
+    // What it is drawn through is made before the frame goes on.
+    slab.renderer.readback = true;
+    // The two that were seen to have none, on Windows' software renderer.
+    for ([_]components.MaterialMapping{ .object, .world }) |mapping| {
+        var look = Material{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.9, .depth = 0.1, .far_scale = 4, .tiling = .scattered, .mapping = mapping };
+        look.setHeightTexture("assets/stones.png");
+        try slab.wear(look);
+        try slab.renderer.renderWithSettings(&slab.world, camera.camera(), &target, 0, .{});
+        try std.testing.expectEqual(0, slab.renderer.pipeline.builder.lacked);
+        // Whatever comes after it in this process would wait for it for good.
+        if (!try throughWithin(shared, 120)) std.debug.panic("no end in two minutes: a frame with depth, patches, a second scale and wear, laid out on the {t}", .{mapping});
+    }
+}
+
+test "wear: only Windows' software renderer draws depth, patches, a second scale and wear at once without the depth" {
+    const software = Adapter{ .type = wgpu.WGPUAdapterType_CPU, .backend = wgpu.WGPUBackendType_D3D12 };
+    for ([_]wgpu.WGPUAdapterType{ wgpu.WGPUAdapterType_DiscreteGPU, wgpu.WGPUAdapterType_IntegratedGPU, wgpu.WGPUAdapterType_CPU, wgpu.WGPUAdapterType_Unknown }) |kind| {
+        for ([_]wgpu.WGPUBackendType{ wgpu.WGPUBackendType_D3D12, wgpu.WGPUBackendType_Vulkan, wgpu.WGPUBackendType_Metal, wgpu.WGPUBackendType_Undefined }) |backend| {
+            const same = kind == software.type and backend == software.backend;
+            try std.testing.expectEqual(same, surface_pipeline.isDrawnFlat(.full, .{ .type = kind, .backend = backend }));
+        }
+    }
+    const four = [_]surface_pipeline.Part{ .depth, .scatter, .far, .wear };
+    try expect(surface_pipeline.isDrawnFlat(.initMany(&four), software));
+    for (four) |part| {
+        var parts: surface_pipeline.PartSet = .full;
+        parts.remove(part);
+        try expect(!surface_pipeline.isDrawnFlat(parts, software));
+    }
+
+    // And so it is drawn: this process says it is on that one, and on another.
+    const here = adapter_class.current();
+    defer adapter_class.note(here);
+    var slab: Slab = undefined;
+    try slab.init();
+    defer slab.deinit();
+    try slab.paint("stones", stones);
+    try put(&slab, .{ .dirt = 0.4, .edge_wear = 0.4 });
+    var look = Material{ .roughness = 0.9, .depth = 0.1, .depth_shadow = 0.5, .far_scale = 4, .tiling = .scattered };
+    look.setHeightTexture("assets/stones.png");
+    const camera = EntityCamera.lookingAt(math.vec3(1.1, 1.5, 1.7), math.vec3(0, 0, 0));
+    adapter_class.note(software);
+    const there = try slab.shoot(look, camera);
+    defer there.deinit();
+    if (!here.isWindowsSoftware()) {
+        adapter_class.note(here);
+        slab.renderer.forgetKept();
+        const deep = try slab.shoot(look, camera);
+        defer deep.deinit();
+        try expect(!std.mem.eql(u8, deep.pixels, there.pixels));
+    }
+    look.depth = 0;
+    const flat = try slab.shoot(look, camera);
+    defer flat.deinit();
+    try std.testing.expectEqualSlices(u8, flat.pixels, there.pixels);
 }
 
 test "wear: what is drawn by other shaders wears nothing" {

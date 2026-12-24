@@ -172,6 +172,39 @@ test "height_terrain: a body dropped anywhere stands on the map, and a ray acros
     try std.testing.expectApproxEqAbs(fixture.groundAt(hit.point[0], hit.point[2]).?, hit.point[1], 0.05);
 }
 
+test "height_terrain: a script that starts behind a pausing title finds the ground with a ray, and what it puts there stands when the title goes" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    const ops = session.ops();
+    try session.project.writeFile("ui/title.json",
+        \\{"zigame_scene":1,"entities":[{"id":0,"name":"Screen","parent":null,"components":{"Screen":{"name":"title","pauses_world":true,"captures_input":true}}}]}
+    );
+    try session.project.writeFile("scripts/landing.lua",
+        \\function on_start(self)
+        \\  local hit = zigame.physics.raycast({ x = 10, y = 200, z = 20 }, { x = 0, y = -1, z = 0 }, 400)
+        \\  if hit then self:set("Transform", { position = { x = 10, y = hit.point.y + 0.2, z = 20 } }) end
+        \\end
+    );
+    _ = try ops.spawn(.{ .name = "Menus", .components_json = "{\"Screens\":{\"screens\":[{\"name\":\"title\",\"path\":\"ui/title.json\",\"show_on_start\":true}]}}" });
+    // The ball comes before the land, and far above it.
+    const ball = try ops.spawn(.{ .name = "Ball", .components_json =
+        \\{"Transform":{"position":[10,150,20]},"RigidBody":{"motion":"dynamic"},"Collider":{"shape":"sphere","radius":0.2},"Script":{"path":"scripts/landing.lua"}}
+    });
+    _ = try ops.spawn(.{ .name = "Land", .components_json = land_json });
+    try session.startGame();
+    session.tick(Session.fixed_dt);
+    try expect(session.screens.pausesWorld());
+    try std.testing.expectApproxEqAbs(fixture.groundAt(10, 20).? + 0.2, fixture.place(ball)[1], 0.05);
+
+    try ops.hideScreen(.{ .name = "title" });
+    for (0..60) |_| session.tick(Session.fixed_dt);
+    try expect(!session.screens.pausesWorld());
+    const now = fixture.place(ball);
+    const above = now[1] - fixture.groundAt(now[0], now[2]).?;
+    try expect(above > 0 and above < 0.5);
+}
+
 test "height_terrain: a long look around, a Stop and a fresh start play the same game" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

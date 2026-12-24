@@ -7,6 +7,7 @@ const headless = @import("headless.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const Refusal = @import("texture_stream_tests.zig").Refusal;
 const reference_picture = @import("reference_picture.zig");
+const compare = @import("../image/compare.zig");
 const texture_stream = @import("texture_stream.zig");
 const world_renderer = @import("world_renderer.zig");
 const material_tests = @import("gltf_material_render_tests.zig");
@@ -1006,4 +1007,77 @@ test "streamed textures: a scene that is loaded while another holds the budget g
         }
         try std.testing.expectEqual(before, stream.raised + stream.lowered);
     }
+}
+
+/// A yard after rain and under a little snow, with a lake that blends.
+fn afterRain(yard: *Yard) !void {
+    yard.settings.weather_quality = .high;
+    const sky = try yard.world.createNamedEntity("Sky");
+    try yard.world.setComponent(sky, components.Environment, .{});
+    try yard.world.setComponent(sky, components.Weather, .{ .kind = .clear, .begun = true, .heading = .clear, .change = 1, .wetness = 0.6, .snow_depth = 0.03 });
+    try yard.world.setComponent(yard.named("Near"), components.SurfaceWear, .{ .dirt = 0.5 });
+    const lake = try yard.world.createNamedEntity("Lake");
+    try yard.world.setComponent(lake, Transform, .{ .position = math.vec3(5, 0.4, -9) });
+    try yard.world.setComponent(lake, components.Water, .{ .size = .{ 6, 6, 0, 0 }, .resolution = 8 });
+}
+
+test "streamed textures: wet ground, snow, wear and a lake over streamed textures are drawn as with all of their levels" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer say(&yard.renderer.assets);
+    try afterRain(&yard);
+    const exact = try yard.exact();
+    defer allocator.free(exact);
+    try std.testing.expect(yard.renderer.pipeline.rain_map != null);
+    yard.streamIn(64);
+    const streamed = try yard.shot();
+    defer allocator.free(streamed);
+    try std.testing.expect(yard.renderer.assets.stream != null);
+    try reference_picture.expectSame(exact, streamed);
+}
+
+test "streamed textures: a lake is in the map from above once, however often its frame was collected for its textures" {
+    for ([_]bool{ false, true }) |ran_out| {
+        var yard = try Yard.init();
+        defer yard.deinit();
+        try afterRain(&yard);
+        if (ran_out) {
+            yard.renderer.assets.setTextures(.exact);
+            yard.settings.textures = .{ .budget_mb = 4 };
+        } else yard.streamIn(64);
+        const shown = try yard.shot();
+        defer allocator.free(shown);
+        try std.testing.expect(yard.renderer.assets.compressed_still == ran_out);
+        const waters = yard.renderer.downfall.?.waters.items;
+        errdefer std.debug.print("ran out of room {any}: the lake is drawn into the map from above {d} times\n", .{ ran_out, waters.len });
+        try std.testing.expectEqual(@as(usize, 1), waters.len);
+    }
+}
+
+test "streamed textures: what wears a thing lies on it as with all of its levels, by its normal map and by its heights, from anywhere" {
+    var failed = false;
+    for ([_]enum { normals, heights, deep }{ .normals, .heights, .deep }) |lies_by| {
+        var yard = try Yard.init();
+        defer yard.deinit();
+        errdefer say(&yard.renderer.assets);
+        const near = yard.named("Near");
+        try yard.world.setComponent(near, components.SurfaceWear, .{ .dirt = 0.6, .moss = 0.4, .wetness = 0.5, .edge_wear = 0.5 });
+        const material = yard.world.getComponentMut(near, components.MaterialComponent).?;
+        if (lies_by != .normals) material.setHeightTexture("assets/far.png");
+        if (lies_by == .deep) material.depth = 0.03;
+        for ([_]f32{ 0, 5, 14, 40 }) |back| {
+            yard.stand(.{ 0, 1.6, back }, .{ 0, 0, -1 });
+            const whole = try yard.exact();
+            defer allocator.free(whole);
+            yard.streamIn(64);
+            const streamed = try yard.shot();
+            defer allocator.free(streamed);
+            try std.testing.expect(yard.renderer.assets.stream != null);
+            const redraw = compare.compareRedraw(whole, streamed);
+            if (redraw.same()) continue;
+            std.debug.print("{t}, {d} m back: {f}\n", .{ lies_by, back, redraw });
+            failed = true;
+        }
+    }
+    try std.testing.expect(!failed);
 }

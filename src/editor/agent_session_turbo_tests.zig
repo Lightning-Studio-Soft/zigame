@@ -1,6 +1,6 @@
 //! **Turbo mode at the session**: with
 //! no one at the keyboard the approve bridge answers every prompt from the
-//! run's policy and raises no card, for Claude Code and Codex alike — allowed,
+//! run's policy and raises no card, whichever CLI asks: allowed,
 //! refused with the reason, a question answered "decide", the never-list over
 //! the grants, the person's Always denied over the policy, their Always
 //! allowed and the switch to skip every prompt not read; every answer is in
@@ -183,8 +183,9 @@ fn expectSays(reply: []const u8, words: []const u8) !void {
     return error.TestMissingWords;
 }
 
-test "Turbo: the policy answers every prompt with no card, the same for Claude Code and Codex, and every answer is logged" {
-    for ([_]api.Provider{ .claude, .codex }) |provider| {
+test "Turbo: the policy answers every prompt with no card, the same for every CLI it can judge, and every answer is logged" {
+    for (agent.api.offered_providers) |provider| {
+        if (!agent.capabilitiesOf(provider).exact_calls) continue;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         // The person's own answers: skip every prompt, a deny the policy

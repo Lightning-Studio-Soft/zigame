@@ -93,6 +93,15 @@ pub const Record = struct {
     }
 };
 
+/// Write the chassis's entity on every wheel's body again (`putImage`).
+pub fn nameWheels(owner: *Box2dWorld) void {
+    var cars = owner.vehicles.iterator();
+    while (cars.next()) |car| {
+        const chassis = owner.bodies.getPtr(car.key_ptr.*) orelse continue;
+        for (car.value_ptr.wheels()) |wheel| box2d.b2Body_SetUserData(wheel, box2d.b2Body_GetUserData(chassis.id));
+    }
+}
+
 fn bodyKey(id: box2d.b2BodyId) u64 {
     return (@as(u64, @intCast(id.index1)) << 32) | (@as(u64, id.world0) << 16) | @as(u64, id.generation);
 }

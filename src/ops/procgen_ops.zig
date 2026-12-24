@@ -22,6 +22,7 @@ const std = @import("std");
 const zm = @import("zmath");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const cue_ops = @import("cue_ops.zig");
 const planet = @import("../procgen/planet.zig");
 const terrain_gen = @import("../procgen/terrain.zig");
 const edits_mod = @import("../procgen/edits.zig");
@@ -33,6 +34,7 @@ const newer_file = @import("../project/newer_file.zig");
 const behaviour = @import("../project/behaviour.zig");
 const world_mod = @import("../ecs/world.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
+const weather_rules = @import("../environment/weather.zig");
 const components = @import("../components/mod.zig");
 const camera_component = @import("../components/camera.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
@@ -59,8 +61,8 @@ pub const State = struct {
     /// Where the scene files' numbers are counted from (`noteFilesOrigin`).
     files_origin: floating_origin.Place = .{},
     /// The static mesh bodies this state put in the physics world, by
-    /// (entity, chunk) with the chunk version they were built from.
-    bodies: std.AutoHashMapUnmanaged(BodyKey, u32) = .empty,
+    /// (entity, chunk) with what they were built from.
+    bodies: std.AutoHashMapUnmanaged(BodyKey, BuiltFrom) = .empty,
     /// Static mesh bodies built for standard `Terrain` heightfield entities,
     /// keyed by entity -> parameter/transform signature hash.
     terrain_bodies: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
@@ -74,6 +76,10 @@ pub const State = struct {
     warned_scale: bool = false,
 
     pub const BodyKey = struct { entity: Entity, chunk: u64 };
+    /// The world (`Instance.look`) and the version of its chunk. The version alone does not
+    /// say it: it counts from the start in every world, and ground that gets another seed is
+    /// another world.
+    pub const BuiltFrom = struct { look: u64, version: u32 };
 
     pub fn init(allocator: Allocator) State {
         return .{ .registry = planet.Registry.init(allocator) };
@@ -97,7 +103,9 @@ pub fn update(session: *Session) void {
     terrain_ground_ops.update(session);
     syncInstances(session);
     if (session.procgen.registry.count() == 0) {
-        syncPhysics(session);
+        // In a match that can go back the tick alone does this: what is added
+        // between two ticks is there in another order than in a tick run again.
+        if (!height_terrain_ops.goesBack(session)) syncPhysics(session);
         return;
     }
     const focus = streamingFocus(session);
@@ -143,8 +151,9 @@ pub fn tick(session: *Session) void {
 /// world near zero** (docs/PROCGEN.md → "The floating origin"). When the
 /// scene's `FloatingOrigin` re-centres, the physics bodies follow: a dynamic
 /// body's position is the engine's own, so the physics world is made again
-/// from the shifted `Transform`s and every dynamic body keeps its speed, and
-/// the chunks' static bodies are added again where the planet now stands.
+/// from the shifted `Transform`s and every dynamic body keeps its speed and
+/// its spin (`behaviour.zig`, `spin_follows_origin`), and the chunks' static
+/// bodies are added again where the planet now stands.
 pub fn recentreOrigin(session: *Session) void {
     const state = floating_origin.stateOf(&session.world) orelse return;
     if (!state.enabled) return;
@@ -154,13 +163,18 @@ pub fn recentreOrigin(session: *Session) void {
     const cells = floating_origin.recentre(&session.world) orelse return;
     followOrigin(session, cells, state.cell);
     if (session.physics) |simulation| {
+        const keeps_spin = behaviour.of(session.project.manifest()).spin_follows_origin;
         for (session.world.entitiesWith(components.RigidBody)) |entity| {
             const velocity = simulation.getVelocity(entity) orelse continue;
-            speeds.append(session.allocator, .{ .entity = entity, .velocity = velocity }) catch break;
+            const spin = if (keeps_spin) simulation.getAngularVelocity(entity) else null;
+            speeds.append(session.allocator, .{ .entity = entity, .velocity = velocity, .spin = spin }) catch break;
         }
         simulation.reset();
         simulation.sync(&session.world);
-        for (speeds.items) |speed| _ = simulation.setVelocity(speed.entity, speed.velocity);
+        for (speeds.items) |speed| {
+            _ = simulation.setVelocity(speed.entity, speed.velocity);
+            if (speed.spin) |spin| _ = simulation.setAngularVelocity(speed.entity, spin);
+        }
         session.procgen.bodies_stale = true;
         height_terrain_ops.tick(session);
         syncPhysics(session);
@@ -171,7 +185,7 @@ pub fn recentreOrigin(session: *Session) void {
     });
 }
 
-const Speed = struct { entity: Entity, velocity: math.Vec };
+const Speed = struct { entity: Entity, velocity: math.Vec, spin: ?math.Vec };
 
 /// Put the origin where a save counts its positions from, before what it saved comes back
 /// (`save_ops`, which makes the physics world again itself).
@@ -180,10 +194,26 @@ pub fn moveOriginTo(session: *Session, place: floating_origin.Place) void {
     followOrigin(session, cells, place.cell);
 }
 
+/// **A rollback took the world back**, from when its origin was at `left`: what no save has goes
+/// with it, this machine's garments and sounds and the place it streams around.
+pub fn originWentBack(session: *Session, left: ?floating_origin.Place) void {
+    const start = left orelse return;
+    const now = floating_origin.placeOf(&session.world) orelse return;
+    const cells = floating_origin.between(start, now) orelse return;
+    if (!std.mem.eql(i32, &cells, &.{ 0, 0, 0 })) shiftUnsaved(session, cells, now.cell);
+}
+
 /// **Where the scene files are counted from**: the `FloatingOrigin` of the scene that is open, as
 /// its file has it. Called when that file has been read, and as a run begins, for what was edited.
 pub fn noteFilesOrigin(session: *Session) void {
     session.procgen.files_origin = floating_origin.placeOf(&session.world) orelse .{};
+}
+
+/// Whether this project's sky keeps its height over the land when the origin moves: told to the
+/// world, which is all that a renderer sees. As a run begins, and whenever another world takes the
+/// session's place.
+pub fn tellSky(session: *Session) void {
+    session.world.sky_follows_origin = behaviour.of(session.project.manifest()).sky_follows_origin;
 }
 
 /// **A scene that has just been read, before it joins the world** (docs/PROCGEN.md → "The floating
@@ -199,14 +229,20 @@ pub fn bringScene(session: *Session, scene: *world_mod.World) void {
     floating_origin.bringTo(scene, session.procgen.files_origin, now);
 }
 
-/// Move what the Session keeps in the world's numbers outside its components.
+/// Move what is kept in the world's numbers beside its places.
 fn followOrigin(session: *Session, cells: floating_origin.Cells, cell: f32) void {
-    if (session.cloths.instances.count() > 0) {
-        const delta_x = floating_origin.shifted(0, cells[0], cell);
-        const delta_y = floating_origin.shifted(0, cells[1], cell);
-        const delta_z = floating_origin.shifted(0, cells[2], cell);
-        session.cloths.shiftOrigin(.{ delta_x, delta_y, delta_z });
-    }
+    // The gusts stay where they are over the land.
+    weather_rules.shiftOrigin(&session.world, floating_origin.shifted(0, cells[0], cell), floating_origin.shifted(0, cells[2], cell));
+    cue_ops.shiftOrigin(session, cells, cell);
+    shiftUnsaved(session, cells, cell);
+}
+
+/// Of that, what a rollback's save does not have (`originWentBack`).
+fn shiftUnsaved(session: *Session, cells: floating_origin.Cells, cell: f32) void {
+    var offset: [3]f32 = undefined;
+    for (&offset, cells) |*moved, count| moved.* = floating_origin.shifted(0, count, cell);
+    if (session.cloths.instances.count() > 0) session.cloths.shiftOrigin(offset);
+    if (session.audio) |sound| sound.shiftOrigin(math.vec3(offset[0], offset[1], offset[2]));
     // The host's focus (the camera it last drew from) moved with the world,
     // or the next streaming pass would look for chunks a whole shift away.
     if (session.procgen.focus) |focus| {
@@ -383,6 +419,7 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
     const graph_path = paths.graph;
     const edits_path = paths.edits;
     const signature = signatureOf(spec, paths);
+    var look_before: ?u64 = null;
     if (session.procgen.registry.get(entity)) |existing| {
         if (existing.signature == signature) {
             existing.setFallbackMaterial(material);
@@ -391,6 +428,7 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
             existing.collision = collision;
             return;
         }
+        look_before = lookOfBefore(session, existing);
     }
     const graph = loadGraph(session, entity, graph_path) orelse return;
     const instance = session.procgen.registry.create(entity, graph, spec, .{
@@ -401,6 +439,7 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
         log.warn("entity {d}: no world ({s})", .{ entity, @errorName(err) });
         return;
     };
+    if (look_before) |look| instance.look = look;
     instance.setFallbackMaterial(material);
     instance.setGraphPath(graph_path);
     instance.setEditsPath(edits_path);
@@ -412,6 +451,17 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
     loadStructures(session, instance);
     const kind_name = if (spec.kind == .planet) "planet" else "terrain volume";
     log.info("entity {d}: {s} from seed {d} ({s})", .{ entity, kind_name, spec.seed, if (graph_path.len == 0) "the default graph" else graph_path });
+}
+
+/// What the ground that takes the place of `existing` is known by in the picture and in the
+/// physics world: null is by itself. While a game of 1.0.0 plays (`behaviour.zig`,
+/// `ground_made_anew`) it is what `existing` was known by, so a chunk that has been built as
+/// often as the one before it goes on looking and holding things up as that one did. A graph
+/// file that changed on disk (a signature of 0) is an edit, not the game's doing.
+fn lookOfBefore(session: *Session, existing: *const planet.Instance) ?u64 {
+    if (session.play_state == .stopped or existing.signature == 0) return null;
+    if (behaviour.of(session.project.manifest()).ground_made_anew) return null;
+    return existing.look;
 }
 
 /// Milliseconds of chunk building one frame may spend.
@@ -581,8 +631,9 @@ fn syncPhysics(session: *Session) void {
             const mesh = if (chunk.mesh) |*live| live else continue;
             const body_key = State.BodyKey{ .entity = instance.entity, .chunk = key.pack() };
             wanted.put(allocator, body_key, {}) catch return;
-            if (state.bodies.get(body_key)) |version| {
-                if (version == chunk.version) continue;
+            const built_from = State.BuiltFrom{ .look = instance.look, .version = chunk.version };
+            if (state.bodies.get(body_key)) |built| {
+                if (std.meta.eql(built, built_from)) continue;
             }
             const positions = allocator.alloc([3]f32, mesh.vertices.len) catch return;
             defer allocator.free(positions);
@@ -591,7 +642,7 @@ fn syncPhysics(session: *Session) void {
                 log.warn("entity {d}: chunk collision not built ({s})", .{ instance.entity, @errorName(err) });
                 continue;
             };
-            state.bodies.put(allocator, body_key, chunk.version) catch return;
+            state.bodies.put(allocator, body_key, built_from) catch return;
         }
     }
     var doomed: std.ArrayList(State.BodyKey) = .empty;
@@ -685,6 +736,8 @@ fn syncTerrainPhysics(session: *Session) void {
         if (wanted.contains(entity.*)) continue;
         doomed.append(allocator, entity.*) catch break;
     }
+    // Two that go in one tick go in the same order on every machine.
+    std.mem.sort(Entity, doomed.items, {}, std.sort.asc(Entity));
     for (doomed.items) |entity| {
         simulation.removeStaticMesh(terrainBodyKey(entity));
         _ = state.terrain_bodies.remove(entity);
@@ -978,6 +1031,20 @@ pub fn syncPhysicsForNet(session: *Session) void {
     syncPhysics(session);
 }
 
+/// How a client of a match destroys `entity` (`net/client_roster.zig`, `net/client_actions.zig`):
+/// its ground goes with it, and the bodies of its chunks, not at the next look at the
+/// components. Another thing may come with its number within this frame: like ground would
+/// have the old one's holes, and any other be solid where that was, for a chunk's version
+/// counts from the start in every world. In a game of 1.0.0 it stays until that look, as at
+/// the host: what replaces it is seen as `lookOfBefore` says, and has the host's holes.
+pub fn destroyWithGround(session: *Session, entity: Entity) void {
+    session.world.destroyEntity(entity);
+    if (session.procgen.registry.get(entity) == null) return;
+    if (!behaviour.of(session.project.manifest()).ground_made_anew) return;
+    session.procgen.registry.remove(entity);
+    syncPhysics(session);
+}
+
 /// `zigame.planet.dig/fill/smooth`: a sphere at a world point, in whichever
 /// world holds it. Live only: the game's, never a file. When networked with
 /// `EditSync`, routes the edit through the host's ordered edit log.
@@ -1002,17 +1069,15 @@ fn applyScriptChange(session: *Session, instance: *planet.Instance, change: plan
     if (change.problem() != null) return null;
     if (session.net_live) |live| {
         live.ensureEditSync(session);
-        if (live.edit_sync) |*es| {
-            if (live.edit_entity == instance.entity) {
-                const before = instance.world.edits.count();
-                es.request(change, @intFromFloat(@max(live.now_ms, 0))) catch return null;
-                if (instance.world.edits.count() != before) {
-                    instance.edits_dirty = true;
-                    syncPhysics(session);
-                    return 1;
-                }
-                return 0;
+        if (live.editsOf(instance.entity)) |edits| {
+            const before = instance.world.edits.count();
+            edits.request(change, live.netNow()) catch return null;
+            if (instance.world.edits.count() != before) {
+                instance.edits_dirty = true;
+                syncPhysics(session);
+                return 1;
             }
+            return 0;
         }
     }
     const result = instance.world.edit(change) catch return null;
@@ -1155,6 +1220,150 @@ pub fn rewindEdits(session: *Session, marks: *const EditMarks) void {
         const instance = session.procgen.registry.get(entity) orelse continue;
         _ = instance.world.truncateEdits(count) catch |err| log.warn("entity {d}: rewinding the edit log failed ({s})", .{ entity, @errorName(err) });
     }
+}
+
+/// **Which ground stands in the physics world**, for a rollback save: the
+/// bodies go back with the engine, and this is how the session knows them.
+pub const GroundMarks = struct {
+    noise: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
+    mapped: height_terrain_ops.State.Grounds = .empty,
+    stale: bool = false,
+
+    pub fn deinit(self: *GroundMarks, allocator: Allocator) void {
+        self.noise.deinit(allocator);
+        self.mapped.deinit(allocator);
+    }
+};
+
+/// The ground that stands now.
+pub fn groundMarks(session: *Session, allocator: Allocator) error{OutOfMemory}!GroundMarks {
+    const state = &session.procgen;
+    var marks = GroundMarks{ .stale = state.bodies_stale };
+    errdefer marks.deinit(allocator);
+    marks.noise = try state.terrain_bodies.clone(allocator);
+    marks.mapped = try state.height_maps.grounds.clone(allocator);
+    return marks;
+}
+
+/// The ground as it stood; the physics world has gone back already.
+pub fn rewindGround(session: *Session, marks: *const GroundMarks) error{OutOfMemory}!void {
+    const state = &session.procgen;
+    const allocator = session.allocator;
+    state.bodies_stale = marks.stale;
+    state.terrain_bodies.clearRetainingCapacity();
+    try state.terrain_bodies.ensureUnusedCapacity(allocator, marks.noise.count());
+    var noise = marks.noise.iterator();
+    while (noise.next()) |entry| state.terrain_bodies.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+    try state.height_maps.rewind(session, &marks.mapped);
+}
+
+/// **Every world as it was before a chunk of the agent's Lua**
+/// (`lua_take_back.zig`). More than a rollback's marks: a chunk may also drop
+/// a world or have it made anew (it gave the `Planet` another radius, then
+/// asked for its density). Until `deinit` such a one is only set aside
+/// (`Registry.beginTrial`), with its edits and the chunks it had built.
+pub const WorldsBefore = struct {
+    allocator: Allocator,
+    registry: *planet.Registry,
+    worlds: std.ArrayList(Marked) = .empty,
+    /// What `State` says of the bodies in the physics world, which a dig
+    /// brings in step at once.
+    bodies: std.AutoHashMapUnmanaged(State.BodyKey, State.BuiltFrom) = .empty,
+    terrain_bodies: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
+    bodies_stale: bool,
+
+    const Marked = struct { entity: Entity, mark: planet.ChunkWorld.Mark, edits_dirty: bool };
+
+    /// Remember every world. The components are matched first: a world that
+    /// only the chunk's own first dig would have made is there to be marked.
+    pub fn take(session: *Session) error{OutOfMemory}!WorldsBefore {
+        syncInstances(session);
+        const allocator = session.allocator;
+        const state = &session.procgen;
+        var self: WorldsBefore = .{ .allocator = allocator, .registry = &state.registry, .bodies_stale = state.bodies_stale };
+        errdefer self.deinit();
+        try self.worlds.ensureTotalCapacity(allocator, state.registry.count());
+        var instances = state.registry.iterator();
+        while (instances.next()) |entry| {
+            const instance = entry.*;
+            self.worlds.appendAssumeCapacity(.{
+                .entity = instance.entity,
+                .mark = try instance.world.mark(allocator),
+                .edits_dirty = instance.edits_dirty,
+            });
+        }
+        self.bodies = try state.bodies.clone(allocator);
+        self.terrain_bodies = try state.terrain_bodies.clone(allocator);
+        try state.registry.beginTrial();
+        return self;
+    }
+
+    /// Free what was remembered.
+    pub fn deinit(self: *WorldsBefore) void {
+        self.registry.keepTrial();
+        for (self.worlds.items) |*world| world.mark.deinit(self.allocator);
+        self.worlds.deinit(self.allocator);
+        self.bodies.deinit(self.allocator);
+        self.terrain_bodies.deinit(self.allocator);
+    }
+
+    /// Put every world back, after the components and after the bodies. Where
+    /// those are not the ones that were there (`PhysicsWorld.undoTrial`), the
+    /// next step gives all the ground its bodies anew. A dig that the host of a
+    /// networked game orders is not this session's to take back
+    /// (`digsAreShared`).
+    pub fn putBack(self: *const WorldsBefore, session: *Session, bodies_are_back: bool) void {
+        const state = &session.procgen;
+        state.registry.undoTrial();
+        // Their material, their shadows and whether they are solid.
+        syncInstances(session);
+        for (self.worlds.items) |*was| {
+            if (isShared(session, was.entity)) continue;
+            const instance = state.registry.get(was.entity) orelse continue;
+            instance.world.putBack(&was.mark);
+            instance.edits_dirty = was.edits_dirty;
+        }
+        if (bodies_are_back) {
+            putMapBack(&state.bodies, &self.bodies);
+            putMapBack(&state.terrain_bodies, &self.terrain_bodies);
+        } else {
+            // No world has this number, and no chunk this version.
+            var built = state.bodies.valueIterator();
+            while (built.next()) |one| one.* = .{ .look = 0, .version = 0 };
+            var signatures = state.terrain_bodies.valueIterator();
+            while (signatures.next()) |signature| signature.* = 0;
+        }
+        state.bodies_stale = self.bodies_stale;
+    }
+
+    /// `map` says what `saved` says. In place, so that it is walked in the
+    /// order it would have been: that order is the order bodies go in.
+    fn putMapBack(map: anytype, saved: anytype) void {
+        while (addedKey(map, saved)) |key| _ = map.remove(key);
+        // What went makes room for itself: a table never gets smaller.
+        var entries = saved.iterator();
+        while (entries.next()) |entry| map.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+    }
+
+    fn addedKey(map: anytype, saved: anytype) ?@FieldType(@TypeOf(saved.*).KV, "key") {
+        var keys = map.keyIterator();
+        while (keys.next()) |key| {
+            if (!saved.contains(key.*)) return key.*;
+        }
+        return null;
+    }
+};
+
+/// Whether the host of a networked game orders the edits of the worlds here:
+/// a script's dig is then sent, and stays whatever becomes of the script.
+pub fn digsAreShared(session: *const Session) bool {
+    const live = session.net_live orelse return false;
+    return live.edits.items.len != 0;
+}
+
+fn isShared(session: *const Session, entity: Entity) bool {
+    const live = session.net_live orelse return false;
+    return live.editsOf(entity) != null;
 }
 
 /// `zigame.planet.ground`: the (edited) ground under or over a world point,

@@ -29,6 +29,8 @@ const marked = surface_pass.Spec{
     .takes = takes,
     .vertex = vertexEntry,
     .fragment = .{ @splat("fs_decal_surface"), @splat("fs_decal_surface_deep") },
+    // What the weather leaves is laid on the finished decal (`decals_lit.wgsl`).
+    .weathered = false,
 };
 
 fn takes(draw: forward.DrawCommand, _: []const gpu_types.InstanceData, _: f32) bool {

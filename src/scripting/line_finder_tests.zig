@@ -3,6 +3,8 @@
 //! time is its work.
 const std = @import("std");
 const bench = @import("../harness/bench.zig");
+const action_calls = @import("action_calls.zig");
+const actions = @import("../net/actions.zig");
 const support = @import("test_support.zig");
 const runtime_mod = @import("runtime.zig");
 
@@ -199,6 +201,61 @@ test "one script's lines are looked for until it did what it does in a frame, an
     try testing.expectEqual(6, runtime.foundLines().?.top(try placeOf(&harness, wave)).?.line);
     runtime.reloadPath("scripts/wave.lua");
     try testing.expect(try runtime.lookForLinesOf("scripts/wave.lua", 1));
+}
+
+test "a player's action that the engine runs is told with the next frame: its time, its line, and that it was watched" {
+    var harness: Harness = undefined;
+    try harness.start(every_instruction);
+    defer harness.deinit();
+    const runtime = harness.runtime;
+    var lua_clock = LuaClock{ .runtime = runtime };
+    runtime.clock = lua_clock.clock();
+    try harness.write("scripts/other.lua", "function on_update(self, dt)\n  self.state.time = dt\nend");
+    try harness.write("scripts/skill.lua",
+        \\function on_start(self)
+        \\  zigame.net.on_action("burn", function(action)
+        \\    local sum = 0
+        \\    for i = 1, 5000 do sum = sum + i end
+        \\  end)
+        \\end
+    );
+    const other = try harness.spawnScript("Other", "scripts/other.lua");
+    const skill = try harness.spawnScript("Skill", "scripts/skill.lua");
+    for (0..2) |_| runtime.update(1.0 / 60.0);
+    const place = try placeOf(&harness, skill);
+    try testing.expect(runtime.costs.files.items[place].frame_ns < 100);
+
+    const burn = actions.Action{ .name = .of("burn"), .slot = 1, .number = 1 };
+    try testing.expect(action_calls.run(runtime, &burn, .{}).?.verdict == .done);
+    runtime.update(1.0 / 60.0);
+    try testing.expect(runtime.costs.files.items[place].frame_ns > 5000);
+    try testing.expectEqual(skill, runtime.slowest().?.entity);
+    runtime.update(1.0 / 60.0);
+    try testing.expect(runtime.costs.files.items[place].frame_ns < 100);
+
+    // Looked for in every script: the handler's lines are its own, and not the last one's that ran.
+    const frames = runtime.costs.frames;
+    try runtime.lookForLines(1, null);
+    try testing.expect(action_calls.run(runtime, &burn, .{}).?.verdict == .done);
+    try testing.expect(runtime.was_watched);
+    runtime.update(1.0 / 60.0);
+    try harness.expectNoErrors();
+    const finder = runtime.foundLines().?;
+    const line = finder.top(place) orelse return error.NoLine;
+    try testing.expectEqualStrings("scripts/skill.lua", line.path);
+    try testing.expectEqual(4, line.line);
+    try testing.expect(line.share > 0.9);
+    try testing.expectEqual(2, finder.top(try placeOf(&harness, other)).?.line);
+    try testing.expectEqual(frames, runtime.costs.frames);
+
+    // In that script alone, which does nothing in the frame itself: that one is no measure either.
+    try testing.expect(try runtime.lookForLinesOf("scripts/skill.lua", 1));
+    try testing.expect(action_calls.run(runtime, &burn, .{}).?.verdict == .done);
+    runtime.update(1.0 / 60.0);
+    try testing.expect(runtime.was_watched);
+    try testing.expectEqual(frames, runtime.costs.frames);
+    runtime.update(1.0 / 60.0);
+    try testing.expectEqual(frames + 1, runtime.costs.frames);
 }
 
 /// A module with `loops` additions on its fourth line.

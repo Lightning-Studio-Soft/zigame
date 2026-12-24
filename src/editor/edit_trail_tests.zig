@@ -28,6 +28,7 @@ const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
 const edit_trail = @import("../ops/edit_trail.zig");
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
+const blender_background = @import("../ops/blender_background.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
@@ -74,7 +75,8 @@ const turn: stand_in.Turn = .{
     .duration_ms = 3_000,
 };
 
-const Editor = struct {
+/// The editor over a fresh project (`blender_turn_tests.zig` drives it too).
+pub const Editor = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     cli_dir: []u8,
@@ -86,7 +88,7 @@ const Editor = struct {
     harness: *Harness,
     model: stand_in.Model,
 
-    fn init(harness: *Harness) !*Editor {
+    pub fn init(harness: *Harness) !*Editor {
         if (!hasGit()) return error.SkipZigTest;
         const self = try allocator.create(Editor);
         errdefer allocator.destroy(self);
@@ -126,6 +128,7 @@ const Editor = struct {
             .gate = agent.toolGate(),
             .reminder = &agent.checkpoint_reminder,
             .edit_trail = &session.edit_trail,
+            .job_note = .{ .ctx = &session.blender_jobs.news, .take = blender_background.takeNews },
         }, session.threadSafeOps());
         errdefer {
             session.mailbox.close();
@@ -153,7 +156,7 @@ const Editor = struct {
         return self;
     }
 
-    fn deinit(self: *Editor) void {
+    pub fn deinit(self: *Editor) void {
         var stop_dir = Dir.cwd().openDir(io, self.cli_dir, .{}) catch null;
         if (stop_dir) |*dir| {
             dir.writeFile(io, .{ .sub_path = stand_in.stop_file, .data = "stop" }) catch {};
@@ -185,7 +188,7 @@ const Editor = struct {
 
     /// Frames until `ready`, however long the stand-in takes; each minute it
     /// is still waiting it says where the trail stands.
-    fn waitFor(self: *Editor, what: []const u8, comptime ready: fn (*Editor) bool) !void {
+    pub fn waitFor(self: *Editor, what: []const u8, comptime ready: fn (*Editor) bool) !void {
         var patience: Patience = .start(io, what);
         while (!ready(self)) {
             if (patience.due()) {

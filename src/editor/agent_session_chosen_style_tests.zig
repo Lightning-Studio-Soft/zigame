@@ -1,7 +1,7 @@
 //! **A style the person chose is applied without a card**:
 //! once the person picked a
 //! look on the question card, the agent's `set_art_style` naming that look
-//! runs with no approval card — Claude Code and Codex alike, through the one
+//! runs with no approval card, whichever CLI asks through the one
 //! approve bridge — and the chat is told which (`takeChosenStyles`). A style
 //! the person did not pick still asks, another tool after a question asks as
 //! before, a read-only turn still refuses, and nothing is written to the
@@ -74,6 +74,8 @@ const Fixture = struct {
         });
         errdefer live.destroy();
         try live.setPermissionsFile(self.store_file);
+        // Google's host takes a question only from a CLI that runs.
+        if (provider == .antigravity) live.host.antigravity.refusing = false;
         return live;
     }
 
@@ -241,8 +243,9 @@ fn expectSaid(live: *AgentSession, labels: []const []const u8) !void {
     for (labels, said) |label, line| try expectEqualStrings(label, line);
 }
 
-test "a set_art_style naming the look the person picked on the question card runs with no card, the chat is told, and the store is untouched — Claude Code and Codex" {
-    for ([_]api.Provider{ .claude, .codex }) |provider| {
+test "a set_art_style naming the look the person picked on the question card runs with no card, the chat is told, and the store is untouched, whichever CLI asks" {
+    for (agent.api.offered_providers) |provider| {
+        if (!agent.capabilitiesOf(provider).exact_calls) continue;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         {
@@ -318,7 +321,8 @@ test "the answers are kept before they are handed over: a hand-over that fails s
 }
 
 test "a look the person did not pick still asks on its card, and so does any style before a question" {
-    for ([_]api.Provider{ .claude, .codex }) |provider| {
+    for (agent.api.offered_providers) |provider| {
+        if (!agent.capabilitiesOf(provider).exact_calls) continue;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         const live = try fixture.session(provider);

@@ -606,6 +606,29 @@ JPC_API bool JPC_ZG_Character_RestoreState(JPC_CharacterVirtual *in_character, c
     return !recorder.IsFailed();
 }
 
+/// **Take a body back as if it had never been made.** It is destroyed, and its
+/// slot forgets it. A new body gets the slot given back last, and each slot
+/// numbers its bodies from 0 to 255 and round again; the solver sorts by those
+/// IDs. So a body made and merely destroyed leaves the next one another ID than
+/// it would have had, and the simulation parts from one where nothing happened.
+/// Jolt has no way to set a slot's count back, so it is turned the rest of the
+/// way round. The LAST body made goes first, then the one before it, and the
+/// slots lie in the order they were taken in.
+JPC_API void JPC_ZG_Body_Unmake(JPC_PhysicsSystem *in_system, uint32_t in_body_id)
+{
+    JPH::BodyInterface &bodies = reinterpret_cast<JPH::PhysicsSystem *>(in_system)->GetBodyInterfaceNoLock();
+    const JPH::BodyID id(in_body_id);
+    if (bodies.IsAdded(id)) bodies.RemoveBody(id);
+    JPH::Body *body = bodies.UnassignBodyID(id);
+    for (int turn = 0; turn < JPH::BodyID::cMaxSequenceNumber; ++turn)
+    {
+        if (!bodies.AssignBodyID(body)) break;
+        const JPH::BodyID next = body->GetID();
+        bodies.UnassignBodyID(next);
+    }
+    bodies.DestroyBodyWithoutID(body);
+}
+
 } // extern "C"
 
 // ─── Buoyancy ───────────────────────────────────────────────────────────────────
@@ -1011,6 +1034,9 @@ typedef bool (*JPC_ZG_CharValidateFn)(void *ctx, uint32_t body_id, const float c
 class ZgCharacterListener final : public JPH::CharacterContactListener
 {
 public:
+    // Part of the simulation, so it stands where Jolt's own objects do.
+    JPH_OVERRIDE_NEW_DELETE
+
     ZgCharacterListener(JPC_ZG_CharValidateFn in_cb, void *in_ctx) : mCb(in_cb), mCtx(in_ctx) {}
 
     bool OnContactValidate(const JPH::CharacterVirtual *inCharacter, const JPH::BodyID &inBodyID2, const JPH::SubShapeID &) override
@@ -1047,6 +1073,13 @@ private:
     JPC_ZG_BodyAcceptFn mCb;
     void *mCtx;
 };
+
+template <class Counted>
+static void SetRefCount(const Counted *in_counted, uint32_t in_count)
+{
+    uint8_t *start = reinterpret_cast<uint8_t *>(const_cast<Counted *>(in_counted));
+    reinterpret_cast<std::atomic<uint32_t> *>(start + Counted::sInternalGetRefCountOffset())->store(in_count, std::memory_order_relaxed);
+}
 
 extern "C" {
 
@@ -1424,6 +1457,20 @@ JPC_API uint64_t JPC_ZG_Shape_SizeBytes(const JPC_Shape *in_shape)
 {
     if (in_shape == nullptr) return 0;
     return uint64_t(reinterpret_cast<const JPH::Shape *>(in_shape)->GetStats().mSizeBytes);
+}
+
+/// Tell a shape how many references it has. For one that stands outside the
+/// memory a physics world goes back in: the bodies that hold it come back with
+/// that memory, their counting does not (`src/physics/jolt_hold.zig`).
+JPC_API void JPC_ZG_Shape_SetRefCount(const JPC_Shape *in_shape, uint32_t in_count)
+{
+    SetRefCount(reinterpret_cast<const JPH::Shape *>(in_shape), in_count);
+}
+
+/// The same for the one material every character has a reference to.
+JPC_API void JPC_ZG_DefaultMaterial_SetRefCount(uint32_t in_count)
+{
+    SetRefCount(JPH::PhysicsMaterial::sDefault.GetPtr(), in_count);
 }
 
 } // extern "C"

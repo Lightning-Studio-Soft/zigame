@@ -17,6 +17,7 @@ const pipeline_share = @import("pipeline_share.zig");
 const forward = @import("forward_pipeline.zig");
 const pipeline_builder = @import("pipeline_builder.zig");
 const texture_mod = @import("../assets/texture.zig");
+const Adapter = @import("adapter_class.zig").Adapter;
 const log = @import("../util/log.zig").scoped(.render);
 
 const ForwardPipeline = forward.ForwardPipeline;
@@ -80,6 +81,14 @@ pub const Part = enum {
 
 pub const PartSet = std.EnumSet(Part);
 
+/// Whether `adapter` is given such a surface without its depth. Windows'
+/// software renderer was seen never to end a frame of one with these four at
+/// once, for no reason anybody knows (docs/RENDERING.md → "Depth in a surface"),
+/// and whoever waits for that frame waits for good.
+pub fn isDrawnFlat(parts: PartSet, adapter: Adapter) bool {
+    return adapter.isWindowsSoftware() and parts.supersetOf(.initMany(&.{ .depth, .scatter, .far, .wear }));
+}
+
 /// The numbers of one surface, as the shader reads them: `surface_layout.wgsl`'s
 /// `Surface`, which says what each lane is.
 pub const SurfaceParams = extern struct {
@@ -111,9 +120,10 @@ pub const WearParams = extern struct {
     place_y: [4]f32,
     place_z: [4]f32,
     mask: [4]f32,
+    maps: [4]f32,
 
     comptime {
-        std.debug.assert(@sizeOf(WearParams) == 176);
+        std.debug.assert(@sizeOf(WearParams) == 192);
     }
 };
 
@@ -257,6 +267,25 @@ pub const SurfacePipelines = struct {
         }
         wgpu.wgpuQueueWriteBuffer(queue, made.params, 0, params.ptr, params.len * @sizeOf(SurfaceParams));
         if (wears.len > 0) wgpu.wgpuQueueWriteBuffer(queue, made.wears, 0, wears.ptr, wears.len * @sizeOf(WearParams));
+    }
+
+    /// When there are many of them, those of another weather than `now` go: no
+    /// draw of the scene asks for them. Few of them stay, for a scene may come
+    /// back to its own.
+    pub fn forgetWeather(self: *SurfacePipelines, now: forward.Weathering) void {
+        if (self.built <= self.most / 2) return;
+        var kept: u32 = 0;
+        for (self.keys[0..self.built], self.pipelines[0..self.built]) |key, *slot| {
+            // One that is being made stays: `release` ends no order.
+            if (!key.variant.translucent and key.variant.weather != now and slot.order == null) {
+                slot.release();
+                continue;
+            }
+            self.keys[kept] = key;
+            self.pipelines[kept] = slot.*;
+            kept += 1;
+        }
+        self.built = kept;
     }
 
     /// Every pipeline and bind group `draws` need, before a pass records them.

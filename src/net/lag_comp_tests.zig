@@ -182,6 +182,27 @@ test "lag compensation: the longest view lag, 255 quarter ticks, is inside the r
     try expectApproxEqAbs(@as(f32, @floatCast(newest - lag_comp.max_rewind_ticks)), poses.items[0].centre[0], 1e-4);
 }
 
+test "lag compensation: with more things than are written down the players are kept, and the history says how many it left out" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    for (0..lag_comp.max_poses + 1) |_| {
+        const crate = try world.createEntity();
+        try world.setComponent(crate, components.Transform, .{});
+        try world.setComponent(crate, components.Collider, .{ .shape = .box });
+        try world.setComponent(crate, components.Replicated, .{});
+    }
+    _ = try playerWorld(&world);
+    var history = lag_comp.History.init(allocator);
+    defer history.deinit();
+    history.fair = .{ .snapshot_interval = 2 };
+    try history.record(&world, 0);
+    try expectEqual(lag_comp.max_poses, history.posesAt(0).?.len);
+    try expectEqual(@as(usize, 2), history.left_out);
+    var players: usize = 0;
+    for (history.posesAt(0).?) |kept| players += @intFromBool(kept.slot == 2);
+    try expectEqual(@as(usize, 1), players);
+}
+
 test "lag compensation: slotOf finds the PlayerSlot on the entity or above it" {
     var world = World.init(allocator);
     defer world.deinit();

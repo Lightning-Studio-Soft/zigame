@@ -21,6 +21,7 @@ const sparse_set = @import("../ecs/sparse_set.zig");
 const reactions = @import("reactions.zig");
 const volume = @import("volume.zig");
 const door_mod = @import("door.zig");
+const Transform = @import("../math/transform.zig").Transform;
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
 pub const RowsDescriptor = component_meta.RowsDescriptor;
@@ -121,6 +122,7 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
     for (ctx.world.entitiesWith(Switch)) |entity| {
         const settings = (ctx.world.getComponent(entity, Switch) orelse continue).*;
         if (!settings.enabled) continue;
+        if (ctx.showsOnly(entity, meta.name)) continue;
 
         var found: [max_inside]Entity = @splat(sparse_set.null_entity);
         var count: usize = 0;
@@ -130,16 +132,12 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
             }
         }
 
-        const interact_down = blk: {
-            if (count == 0) break :blk false;
-            for (found[0..count]) |visitor| {
-                if (ctx.actionDownFor(visitor, settings.getAction())) break :blk true;
-            }
-            break :blk false;
-        };
+        const puller: ?Entity = for (found[0..count]) |visitor| {
+            if (ctx.actionDownFor(visitor, settings.getAction())) break visitor;
+        } else null;
         const worked = switch (settings.trigger) {
-            .enter => arrived(settings, found[0..count]),
-            .interact => interact_down and !settings.action_held,
+            .enter => arrived(ctx, entity, settings, found[0..count]),
+            .interact => if (settings.action_held) false else if (puller) |visitor| isNew(ctx, .pull, visitor, entity) else false,
             .hit => wasHit(ctx, entity),
         };
         const let_go = settings.trigger == .enter and settings.momentary and count == 0 and settings.inside_count > 0;
@@ -147,29 +145,76 @@ pub fn tick(ctx: *reactions.Context, dt: f32) void {
         const target = ctx.world.getComponentMut(entity, Switch) orelse continue;
         @memcpy(target.inside[0..count], found[0..count]);
         target.inside_count = @intCast(count);
-        target.action_held = interact_down;
+        target.action_held = puller != null;
 
-        if (worked) {
-            target.state = if (settings.toggle) !settings.state else true;
-        } else if (let_go) {
-            target.state = false;
-        } else continue;
-
-        const state = target.state;
-        const link = settings.getLink();
-        _ = door_mod.setByLink(ctx.world, link, state);
         const other = if (count > 0) found[0] else sparse_set.null_entity;
-        ctx.bus.emitAbout(.enter, entity, other, if (state) 1 else 0);
+        if (worked) {
+            work(ctx, entity, other, if (settings.toggle) !settings.state else true);
+        } else if (let_go) {
+            work(ctx, entity, other, false);
+        }
     }
 }
 
+/// **It is `state` now**: the doors follow and its reactions hear of it.
+pub fn work(ctx: *reactions.Context, entity: Entity, visitor: Entity, state: bool) void {
+    const target = ctx.world.getComponentMut(entity, Switch) orelse return;
+    target.state = state;
+    const link = target.link;
+    _ = door_mod.setByLink(ctx.world, link[0..target.link_len], state);
+    ctx.bus.emitAbout(.enter, entity, visitor, if (state) 1 else 0);
+}
+
 /// Whether something new is standing on the plate.
-fn arrived(settings: Switch, found: []const Entity) bool {
+fn arrived(ctx: *reactions.Context, entity: Entity, settings: Switch, found: []const Entity) bool {
     const previous = settings.inside[0..@min(settings.inside_count, max_inside)];
+    var new = false;
     for (found) |candidate| {
-        if (!volume.contains(previous, candidate)) return true;
+        if (!volume.contains(previous, candidate) and isNew(ctx, .step, candidate, entity)) new = true;
     }
-    return false;
+    return new;
+}
+
+/// Whether `visitor` working `entity` counts here: not when it is what an
+/// action of theirs did already.
+fn isNew(ctx: *reactions.Context, what: reactions.Context.Actions.What, visitor: Entity, entity: Entity) bool {
+    if (!ctx.isToDo(what, visitor, entity)) return false;
+    ctx.did(what, visitor, entity, null);
+    return true;
+}
+
+/// The first of `candidates` (a player's own entities) that may work
+/// `settings`, on `entity`, and stands in its box, widened by `slack` metres.
+pub fn visitorOf(world: *const World, entity: Entity, settings: *const Switch, candidates: []const Entity, slack: f32) ?Entity {
+    const box = volume.boxOf(world, entity, settings.offset, @abs(settings.size) + math.vec3(slack, slack, slack)) orelse return null;
+    for (candidates) |candidate| {
+        if (candidate == entity or !volume.matchesTag(world, candidate, settings.getFilterTag())) continue;
+        const transform = world.getComponent(candidate, Transform) orelse continue;
+        if (box.holds(transform.position)) return candidate;
+    }
+    return null;
+}
+
+/// **Whether this machine's player just worked it**: walked onto it, or
+/// pressed its action standing there. A client asks this of the copy it has
+/// put away, which remembers from tick to tick who stood there.
+pub fn workedBy(ctx: *const reactions.Context, entity: Entity, settings: *Switch, candidates: []const Entity) bool {
+    if (!settings.enabled or settings.trigger == .hit) return false;
+    const visitor = visitorOf(ctx.world, entity, settings, candidates, 0) orelse {
+        settings.inside_count = 0;
+        settings.action_held = false;
+        return false;
+    };
+    const was_inside = settings.inside_count > 0;
+    const was_held = settings.action_held;
+    settings.inside[0] = visitor;
+    settings.inside_count = 1;
+    settings.action_held = settings.trigger == .interact and ctx.actionDownFor(visitor, settings.getAction());
+    return switch (settings.trigger) {
+        .enter => !was_inside,
+        .interact => settings.action_held and !was_held,
+        .hit => false,
+    };
 }
 
 /// Whether a `hit` about this entity is on this frame's bus. The damage systems

@@ -251,8 +251,15 @@ pub fn forget(allocator: Allocator, io: std.Io, file: []const u8, root: []const 
 pub fn trustNewProject(allocator: Allocator, io: std.Io, root: []const u8) void {
     const file = filePath(allocator) orelse return;
     defer allocator.free(file);
+    trustNewProjectIn(allocator, io, file, root);
+}
+
+/// The same, in the list at `file`.
+pub fn trustNewProjectIn(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8) void {
     var report = trust.scan(allocator, io, root) catch return;
     defer report.deinit();
+    // What lies above the project is not the engine's: the card asks.
+    for (report.items) |item| if (std.mem.startsWith(u8, item.file, "../")) return;
     const digest = report.digestHex();
     _ = remember(allocator, io, file, root, &digest);
 }

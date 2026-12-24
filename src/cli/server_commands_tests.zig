@@ -18,6 +18,7 @@ test "server build: it runs serve, net simulate, headless host and join, check a
     try testing.expectEqual(Decision.net, try decided(&.{ "net", "simulate", "game", "--model", "state_sync" }));
     try testing.expectEqual(Decision.net, try decided(&.{ "net", "join", "game", "127.0.0.1:4242", "--headless", "--bot" }));
     try testing.expectEqual(Decision.net, try decided(&.{ "net", "host", "game", "--headless" }));
+    try testing.expectEqual(Decision.net, try decided(&.{ "net", "told", "game" }));
     try testing.expectEqual(Decision.check, try decided(&.{ "check", "game" }));
     try testing.expectEqual(Decision.version, try decided(&.{"--version"}));
     try testing.expectEqual(Decision.version, try decided(&.{"version"}));

@@ -84,6 +84,7 @@
 //! CLI is not pointed at it.
 const std = @import("std");
 const builtin = @import("builtin");
+const child_run = @import("../util/child_run.zig");
 const json_depth = @import("../util/json_depth.zig");
 const program_path = @import("../util/program_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
@@ -315,6 +316,7 @@ pub const capabilities: api.Capabilities = .{
     // leave one, so there is no plan the editor could put in front of the
     // person. "Plan first" is not offered.
     .plan_turns = false,
+    .starts_own_turns = false,
 };
 
 pub const Options = struct {
@@ -1236,7 +1238,7 @@ pub const CodexHost = struct {
         // working directory first unless told not to (util/program_path.zig).
         var child_environ = try turnEnviron(self.allocator, self.options.lane_token);
         defer if (child_environ) |*map| map.deinit();
-        var child = std.process.spawn(self.io, .{
+        var child = child_run.start(self.io, .{
             .argv = argv,
             .environ_map = if (child_environ) |*map| map else null,
             .cwd = .{ .path = config.cwd },

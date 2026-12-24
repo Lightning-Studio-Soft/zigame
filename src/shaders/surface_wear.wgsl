@@ -13,7 +13,7 @@ override SURFACE_WEAR: bool = false;
 override SURFACE_HOLLOWS: bool = false;
 
 /// The numbers of one worn surface. Mirrors `WearParams` in
-/// `gpu/surface_pipeline.zig`, 176 bytes.
+/// `gpu/surface_pipeline.zig`, 192 bytes.
 struct Wear {
     // How much of each, 0 to 1: .x dirt, .y dust, .z moss, .w snow.
     amounts: vec4<f32>,
@@ -35,6 +35,9 @@ struct Wear {
     place_z: vec4<f32>,
     // Takes the first UV layout back to the mesh's own: times .xy, plus .zw.
     mask: vec4<f32>,
+    // .x log2 of the longer side of the file its hollows and edges are read from,
+    // whichever of its levels are in memory; 0 without one.
+    maps: vec4<f32>,
 };
 
 @group(3) @binding(1) var<storage, read> wears: array<Wear>;
@@ -236,26 +239,49 @@ struct Lie {
     told: f32,
 };
 
+/// How many of the largest levels of a map are not in memory (docs/ASSETS.md ->
+/// "Streamed textures"): what is told from the level a pixel reads has to be the
+/// same without them.
+fn levels_left_out(file: f32, texels: f32) -> f32 {
+    return max(round(file - log2(texels)), 0.0);
+}
+
 /// From the heights, where the maps have them.
-fn lie_in_heights(uv: vec2<f32>, heights: Heights) -> Lie {
+fn lie_in_heights(uv: vec2<f32>, heights: Heights, file: f32) -> Lie {
     let texels = max(height_size().x, height_size().y);
     let round_level = log2(texels / ROUND);
     let rim_level = log2(texels / RIM);
-    var wide = heights;
-    wide.level = max(heights.level, round_level);
-    var rim = heights;
-    rim.level = max(heights.level, rim_level);
-    let high = height_at(uv, heights);
+    let left_out = levels_left_out(file, texels);
+    // Here, all around, and close around.
+    var high = 0.0;
+    var wide = 0.0;
+    var rim = 0.0;
+    for (var i: u32 = 0u; i < 3u; i = i + 1u) {
+        var read = heights;
+        if (i == 1u) {
+            read.level = max(heights.level, round_level);
+        } else if (i == 2u) {
+            read.level = max(heights.level, rim_level);
+        }
+        let height = height_at(uv, read);
+        if (i == 0u) {
+            high = height;
+        } else if (i == 1u) {
+            wide = height;
+        } else {
+            rim = height;
+        }
+    }
     return Lie(
         high,
-        Seen01(saturate((height_at(uv, wide) - high) * 2.5), saturate(heights.level / max(round_level, 1.0))),
-        Seen01(saturate((high - height_at(uv, rim)) * 4.0), saturate(heights.level / max(rim_level, 1.0))),
+        Seen01(saturate((wide - high) * 2.5), saturate((heights.level + left_out) / max(round_level + left_out, 1.0))),
+        Seen01(saturate((high - rim) * 4.0), saturate((heights.level + left_out) / max(rim_level + left_out, 1.0))),
         1.0,
     );
 }
 
 /// From how the normal map bends, where they have none.
-fn lie_in_normals(spot: Spot) -> Lie {
+fn lie_in_normals(spot: Spot, file: f32) -> Lie {
     let size = vec2<f32>(textureDimensions(normal_map_texture));
     let side = 0.5 / ROUND;
     let texels = max(length(spot.dx * size), length(spot.dy * size));
@@ -265,7 +291,8 @@ fn lie_in_normals(spot: Spot) -> Lie {
     let down = texel_normal(textureSampleLevel(normal_map_texture, material_sampler, spot.uv + vec2<f32>(0.0, side), level).xyz);
     let up = texel_normal(textureSampleLevel(normal_map_texture, material_sampler, spot.uv - vec2<f32>(0.0, side), level).xyz);
     let bent = (left.x - right.x + down.y - up.y) * 0.8;
-    let lost = saturate(level / max(log2(max(size.x, size.y)), 1.0) * 2.0 - 1.0);
+    let left_out = levels_left_out(file, max(size.x, size.y));
+    let lost = saturate((level + left_out) / max(log2(max(size.x, size.y)) + left_out, 1.0) * 2.0 - 1.0);
     return Lie(saturate(0.5 - bent * 0.5), Seen01(saturate(bent * 2.5), lost), Seen01(saturate(bent * -3.5), lost), 1.0);
 }
 

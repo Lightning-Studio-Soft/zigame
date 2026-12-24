@@ -85,7 +85,7 @@ pub fn says(need: Need, state: State) []const u8 {
         .agent => switch (state) {
             .there => "Your agent: ready",
             .missing => "Your agent: none found yet. The chat shows how to get one",
-            .unknown => "Claude Code or Codex, on your own account",
+            .unknown => "Claude Code, Codex or Antigravity CLI, on your own account",
         },
         .claude_code => switch (state) {
             .there => "Claude Code: found",

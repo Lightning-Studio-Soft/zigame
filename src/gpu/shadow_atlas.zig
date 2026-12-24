@@ -99,8 +99,8 @@ pub const GpuEntry = extern struct {
     /// Its place when its maps were drawn, and how far the shader is from the
     /// maps before to those of now.
     position_blend: [4]f32,
-    now: [8]u32,
-    before: [8]u32,
+    /// A row an axis: its map towards + and towards -, then the two before.
+    maps: [3][4]u32,
 };
 
 pub const GpuAtlas = extern struct {
@@ -155,8 +155,8 @@ pub const Atlas = struct {
     slots: [most_lights]Slot = @splat(.{}),
     pages: Pages = .{},
     /// `WorldRenderer.cull_lights` and `.cull_volumes` of a frame with this many
-    /// lights. A frame has its own eight of each until the atlas takes them over.
-    cull_lights: [1 + constants.MAX_SPOT_SHADOWS + constants.MAX_SHADOW_CASTING_LIGHTS + most_lights]culling.ShadowLight = undefined,
+    /// lights, and the rain's map. A frame has its own eight of each until the atlas takes them over.
+    cull_lights: [1 + constants.MAX_SPOT_SHADOWS + constants.MAX_SHADOW_CASTING_LIGHTS + most_lights + 1]culling.ShadowLight = undefined,
     cull_volumes: [constants.MAX_SUN_CASCADES + constants.MAX_SPOT_SHADOWS + most_lights]culling.Frustum = undefined,
 
     /// Every map's picture is lost; the lights keep their places.
@@ -280,8 +280,9 @@ pub const Atlas = struct {
             const blend: f32 = if (slot.before[0] == null) 1 else @as(f32, @floatFromInt(slot.faded + 1)) / (fade_frames + 1);
             entry.position_blend = .{ lamp.position[0], lamp.position[1], lamp.position[2], blend };
             for (slot.now, slot.before, 0..) |now, before, face| {
-                if (now) |known| entry.now[face] = known.bits();
-                if (before) |known| entry.before[face] = known.bits();
+                const row = &entry.maps[face / 2];
+                if (now) |known| row[face % 2] = known.bits();
+                if (before) |known| row[2 + face % 2] = known.bits();
             }
         }
     }

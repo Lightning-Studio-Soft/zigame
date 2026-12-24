@@ -43,6 +43,8 @@ struct DecalOut {
 
 @group(1) @binding(0) var decal_texture: texture_2d<f32>;
 @group(1) @binding(1) var decal_sampler: sampler;
+// The map from above, as the lit shader reads it (`pbr.wgsl`, `gpu/downfall.zig`).
+@group(0) @binding(17) var<storage, read> env_rain_map: array<f32>;
 
 @vertex
 fn vs_main(in: DecalIn) -> DecalOut {
@@ -101,7 +103,7 @@ fn project(in: DecalOut) -> Projected {
     // projection axis, 0 turned 90 degrees or more away from it.
     let facing = saturate(dot(normal, in.axis) * 2.0);
     let fade = mix(1.0, facing, in.params.x);
-    let alpha = select(0.0, in.color.a * texel.a * fade, inside);
+    let alpha = select(0.0, in.color.a * texel.a * fade * (1.0 - under_snow(world, normal)), inside);
     return Projected(in.color.rgb * texel.rgb, alpha, fog_factor(world), world);
 }
 

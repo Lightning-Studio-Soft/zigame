@@ -380,6 +380,7 @@ pub const StubOps = struct {
         .screenshot = screenshotFn,
         .capture = captureFn,
         .playSound = playSoundFn,
+        .playCue = playCueFn,
         .setVariable = setVariableFn,
         .getVariables = getVariablesFn,
         .spawnNow = spawnNowFn,
@@ -2074,6 +2075,16 @@ pub const StubOps = struct {
         });
     }
 
+    /// `play_cue` with no project to read one from: every name is a cue.
+    fn playCueFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.PlayCueRequest) api.Error![]u8 {
+        const self = fromCtx(ctx);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (request.name.len == 0) return error.NotFound;
+        try self.note("info", "play_cue \"{s}\"", .{request.name});
+        return std.fmt.allocPrint(allocator, "{s}: nothing of it is in the stub's project.", .{request.name});
+    }
+
     /// The stub keeps a tiny variable table of its own, so a client can drive
     /// `set_variable` / `get_variables` end to end without a project: the same
     /// refusals the engine makes (an unnamed variable, one nothing declared)
@@ -3278,7 +3289,7 @@ pub const StubOps = struct {
     /// found, and every Blender tool answers the refusal a session without
     /// one answers (`blender_ops.not_set_up_sentence`). The real ops are
     /// `ops/blender_ops.zig` and `ops/art_ops.zig`, tested through a Session.
-    fn blenderStatusFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error!api.BlenderStatus {
+    fn blenderStatusFn(ctx: *anyopaque, allocator: std.mem.Allocator, _: api.BlenderStatusRequest) api.Error!api.BlenderStatus {
         const self = fromCtx(ctx);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);

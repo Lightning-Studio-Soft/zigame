@@ -10,10 +10,10 @@
 //! (`boss.glb`), and for the name without its ending as a word by itself
 //! (`boss`), in large or small letters. Whoever wants the surer half asks for
 //! `named`. Not searched: pictures, models, sounds
-//! and fonts; the engine's folder, git's and the builds; and what only lists
+//! and fonts; the engine's folder, git's and the builds; what only lists
 //! the files there are, which is no use of them: the credits, an import
-//! sidecar, a made sound's recipe, what a recording's frames took, the
-//! engine's own part of the agent guide.
+//! sidecar, a made sound's recipe, a Tripo job's record, what a recording's
+//! frames took, the engine's own part of the agent guide; and the file itself.
 const std = @import("std");
 const asset_import = @import("../assets/import.zig");
 const import_settings = @import("../assets/import_settings.zig");
@@ -22,6 +22,7 @@ const recipe = @import("../sound_design/recipe.zig");
 const frame_history = @import("../harness/frame_history.zig");
 const agent_files = @import("agent_files.zig");
 const carried_files = @import("carried_files.zig");
+const formats = @import("formats.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -34,6 +35,20 @@ pub const Mention = struct {
     word: ?[]const u8,
     /// The line, from 1 on.
     line: u32 = 0,
+};
+
+/// A scene that is open, as it is now and not as it was last saved.
+pub const Open = struct {
+    /// Project-relative; "" for one that was never saved.
+    path: []const u8,
+    text: []const u8,
+    /// Its file counts beside it: for a deletion that nothing brings back.
+    saved_too: bool = false,
+
+    /// What it is called where it is told.
+    pub fn name(self: *const Open) []const u8 {
+        return if (self.path.len == 0) "the open scene" else self.path;
+    }
 };
 
 /// What it takes to speak of a file.
@@ -49,16 +64,21 @@ pub const How = enum {
 const shortest_word = 4;
 
 /// Read at once.
-const chunk_bytes = 1 << 20;
+pub const chunk_bytes = 1 << 20;
 
 /// A file that is no text is searched up to this size.
 const most_binary_bytes = 64 << 20;
 
 /// For each of `paths` (project-relative files, each with an ending), the
-/// first file found that speaks of it, or null when none does. Everything in
-/// the answer is `arena`'s.
-pub fn find(arena: Allocator, io: std.Io, root: []const u8, paths: []const []const u8, how: How) error{OutOfMemory}![]const ?Mention {
-    var search: Search = .{ .arena = arena, .io = io, .how = how, .paths = paths, .found = try arena.alloc(?Mention, paths.len), .left = paths.len };
+/// first file found that speaks of it, or null when none does. `open` are the
+/// scenes that are open. Everything in the answer is `arena`'s.
+pub fn find(arena: Allocator, io: std.Io, root: []const u8, open: []const Open, paths: []const []const u8, how: How) error{OutOfMemory}![]const ?Mention {
+    return findReading(chunk_bytes, arena, io, root, open, paths, how);
+}
+
+/// `find`, with about `at_once` bytes of a file in memory at a time.
+pub fn findReading(at_once: usize, arena: Allocator, io: std.Io, root: []const u8, open: []const Open, paths: []const []const u8, how: How) error{OutOfMemory}![]const ?Mention {
+    var search: Search = .{ .arena = arena, .io = io, .how = how, .open = open, .paths = paths, .found = try arena.alloc(?Mention, paths.len), .left = paths.len };
     @memset(search.found, null);
     const names = try arena.alloc([]const u8, paths.len);
     const folders = try arena.alloc([]const u8, paths.len);
@@ -77,7 +97,11 @@ pub fn find(arena: Allocator, io: std.Io, root: []const u8, paths: []const []con
     search.names = names;
     search.folders = folders;
     if (paths.len == 0) return search.found;
-    search.buffer = try arena.alloc(u8, chunk_bytes + 2 * (search.longest + 1));
+    for (open) |*scene| {
+        const text = try std.ascii.allocLowerString(arena, scene.text);
+        search.look(text, 0, text.len, try arena.dupe(u8, scene.name()));
+    }
+    search.buffer = try arena.alloc(u8, at_once + 2 * (search.longest + 1));
     if (Dir.cwd().openDir(io, root, .{ .iterate = true })) |opened| {
         var dir = opened;
         defer dir.close(io);
@@ -100,6 +124,7 @@ const Search = struct {
     arena: Allocator,
     io: std.Io,
     how: How,
+    open: []const Open,
     paths: []const []const u8,
     /// In small letters, as the text is made before it is searched; and what
     /// each path has before its name.
@@ -135,7 +160,7 @@ const Search = struct {
                 else => continue,
             };
             switch (kind) {
-                .file => self.file(dir, entry.name, inside) catch |err| switch (err) {
+                .file => if (!self.isReplaced(inside)) self.file(dir, entry.name, inside) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.Unreadable => self.missed(inside),
                 },
@@ -158,6 +183,12 @@ const Search = struct {
 
     fn missed(self: *Search, path: []const u8) void {
         if (self.unread == null) self.unread = path;
+    }
+
+    /// Whether the scene at `path` counts as it is open, and its file does not.
+    fn isReplaced(self: *const Search, path: []const u8) bool {
+        for (self.open) |*scene| if (!scene.saved_too and std.mem.eql(u8, scene.path, path)) return true;
+        return false;
     }
 
     fn file(self: *Search, dir: Dir, name: []const u8, path: []const u8) error{ OutOfMemory, Unreadable }!void {
@@ -219,6 +250,8 @@ const Search = struct {
                 const place = places.items[index];
                 const name = self.names[place];
                 const word = wordAt(text[at..], name) orelse continue;
+                // What a file says of itself is no use of it.
+                if (std.mem.eql(u8, path, self.paths[place])) continue;
                 if (self.how == .named and (word.len != name.len or !isIn(text[0..at], self.folders[place], name))) continue;
                 self.found[place] = .{ .file = path, .word = std.fs.path.basenamePosix(self.paths[place])[0..word.len], .line = self.lines + linesIn(text[0..at]) + 1 };
                 _ = places.swapRemove(index);
@@ -234,7 +267,8 @@ fn linesIn(text: []const u8) u32 {
 
 /// Whether the file that is named after `before` can be `name` in `folder`
 /// (`assets/kit/`). `kit/`, `./assets/kit/` and what is put in as the game
-/// runs, `%s/`, can be that folder; `other/` is not.
+/// runs, `%s/`, can be that folder; `other/` is not, nor is a package's
+/// `packages/coins/assets/kit/`.
 fn isIn(before: []const u8, folder: []const u8, name: []const u8) bool {
     var left = before.len;
     var rest = folder.len;
@@ -246,9 +280,18 @@ fn isIn(before: []const u8, folder: []const u8, name: []const u8) bool {
     }
     // Without an ending it is a word like another, `license`.
     if (rest == folder.len) return std.fs.path.extension(name).len != 0;
+    if (rest == 0 and isPackage(before[0..left])) return false;
     if (left == 0 or !isWordByte(before[left - 1])) return true;
     // `%02d/`
     return std.mem.indexOfScalar(u8, before[left -| 5..left], '%') != null;
+}
+
+/// Whether `before` ends as a package's folder does, `packages/coins/`.
+fn isPackage(before: []const u8) bool {
+    if (!std.mem.endsWith(u8, before, "/")) return false;
+    const folder = before[0 .. before.len - 1];
+    const slash = std.mem.lastIndexOfScalar(u8, folder, '/') orelse return false;
+    return std.mem.endsWith(u8, folder[0..slash], "packages");
 }
 
 /// The bytes after a name that say whether it ends there.
@@ -295,6 +338,7 @@ fn isPassedOver(path: []const u8, name: []const u8, depth: usize) bool {
         if (std.mem.eql(u8, name, skipped)) return true;
     };
     return asset_import.classify(name) != null or import_settings.isSidecar(name) or recipe.isRecipe(name) or
+        formats.whichAt(path) == .tripo_job or
         std.ascii.endsWithIgnoreCase(path, frame_history.beside_extension) or carried_files.isBlend(name);
 }
 

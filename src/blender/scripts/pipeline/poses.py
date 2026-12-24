@@ -9,11 +9,13 @@
 #
 # params:
 #   object: string = "" -- the armature to animate; empty takes the first armature
-#   fps: integer = 30 -- frames per second
-#   idle_frames: integer = 48 -- the idle loop's length (frames)
-#   walk_frames: integer = 24 -- the walk loop's length (frames)
-#   interpolation: string = "BEZIER" -- the idle's keyframe interpolation (a Blender mode, e.g. "CONSTANT")
-#   walk_interpolation: string = "LINEAR" -- the walk's keyframe interpolation (a Blender mode)
+#   fps: integer(1..240) = 30 -- frames per second
+#   idle_frames: integer(>0) = 48 -- the idle loop's length (frames)
+#   walk_frames: integer(>0) = 24 -- the walk loop's length (frames)
+#   interpolation: "BEZIER" | "LINEAR" | "CONSTANT" | "SINE" | "QUAD" | "CUBIC" | "QUART" | "QUINT" | "EXPO" | "CIRC" | "BACK" | "BOUNCE" | "ELASTIC" = "BEZIER" -- the idle's
+#       keyframe interpolation
+#   walk_interpolation: "BEZIER" | "LINEAR" | "CONSTANT" | "SINE" | "QUAD" | "CUBIC" | "QUART" | "QUINT" | "EXPO" | "CIRC" | "BACK" | "BOUNCE" | "ELASTIC" = "LINEAR" -- the walk's
+#       keyframe interpolation
 #   walk_in_place: boolean = false -- true keeps the root still instead of moving a stride a cycle
 #   swing_degrees: number = 28 -- how far the legs and arms swing in the walk (degrees)
 #

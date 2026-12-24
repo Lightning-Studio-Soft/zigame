@@ -39,6 +39,7 @@ const tile_colliders = @import("tile_colliders.zig");
 const box2d_joints = @import("box2d_joints.zig");
 const water_mod = @import("water.zig");
 const box2d_vehicles = @import("box2d_vehicles.zig");
+const box2d_trial = @import("box2d_trial.zig");
 const state_mod = @import("state.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const world_matrices = @import("../scene/world_matrices.zig");
@@ -122,7 +123,16 @@ const ShapeSignature = struct {
     }
 };
 
-const BodyRecord = struct {
+/// The forces a script gave a body since the last step. Box2D spends them in
+/// the next one, and has no way to ask what waits (`saveState`).
+const Push = struct {
+    force: [2]f32 = .{ 0, 0 },
+    torque: f32 = 0,
+    /// The step they wait for (`Box2dWorld.next_step`); 0 is none.
+    step: u64 = 0,
+};
+
+pub const BodyRecord = struct {
     /// Solid from one side only (`Collider.one_way`), read by the custom
     /// contact filter.
     one_way: bool = false,
@@ -139,6 +149,11 @@ const BodyRecord = struct {
     /// The parent entity world-space origin at the last `sync`, so a MOVING
     /// parent under a dynamic body is reported once (`noteParentMotion`).
     parent_origin: math.Vec = math.vec3_zero,
+    /// Forces waiting for the next step (`applyForce` and its like).
+    push: Push = .{},
+    /// As in 3D: the world's `write_revision` when a piece of a broken thing
+    /// got its body between two syncs (`box2d_trial.exchange`), else 0.
+    made_at: u64 = 0,
     seen: bool = false,
 };
 
@@ -221,6 +236,15 @@ pub const Box2dWorld = struct {
     /// One warning per world for a Vehicle on a body that is not dynamic.
     warned_static_vehicle: bool = false,
     warned_vehicle_wheels: bool = false,
+    /// In a world that can go back, Box2D's own copy of it when it was empty:
+    /// what `reset` puts back. The Box2D world stays the same one, so the ids
+    /// in the saves stay good. Empty in any other.
+    empty_image: []const u8 = &.{},
+    /// The number of the step that comes next (`Push.step`).
+    next_step: u64 = 1,
+    /// Set while a chunk of the agent's runs that may be taken back: the
+    /// bodies it made and the ones it took away (`box2d_trial.zig`).
+    trial: ?box2d_trial.Trial = null,
     /// One warning a play for a `Transform` that is no place at all (`placeOf`).
     warned_place: bool = false,
 
@@ -239,16 +263,75 @@ pub const Box2dWorld = struct {
 
     /// Create an empty 2D world.
     pub fn create(allocator: std.mem.Allocator) InitError!*Box2dWorld {
+        return createIn(allocator, allocator);
+    }
+
+    /// `create`, with the tile maps it reads on an allocator of their own: a
+    /// world that can go back has its tables in one block of memory, and what
+    /// was read from a file stays out of it.
+    pub fn createIn(allocator: std.mem.Allocator, content_allocator: std.mem.Allocator) InitError!*Box2dWorld {
         const self = try allocator.create(Box2dWorld);
         errdefer allocator.destroy(self);
         self.* = .{
             .allocator = allocator,
             .world_id = undefined,
             .gravity = default_gravity,
-            .tiles = tile_colliders.Cache.init(allocator),
+            .tiles = tile_colliders.Cache.init(content_allocator),
         };
         self.newWorld();
         return self;
+    }
+
+    /// Take over what `other` was configured with and the tile maps it has
+    /// read, before `other` is destroyed. This world is new.
+    pub fn takeOver(self: *Box2dWorld, other: *Box2dWorld) void {
+        self.setGravity(other.gravity);
+        self.layer_matrix = other.layer_matrix;
+        std.mem.swap(tile_colliders.Cache, &self.tiles, &other.tiles);
+    }
+
+    // ─── Going back (docs/PHYSICS.md → "Going back a few ticks") ────────
+
+    /// From here on this world can be saved and put back: it is empty now, and
+    /// remembers how that is for `reset`.
+    pub fn startRewinding(self: *Box2dWorld) error{OutOfMemory}!void {
+        const image = try self.allocator.alloc(u8, self.imageSize());
+        std.debug.assert(self.takeImage(image) == image.len);
+        self.empty_image = image;
+    }
+
+    /// Bytes Box2D's copy of its world takes now.
+    pub fn imageSize(self: *const Box2dWorld) usize {
+        return @intCast(box2d.b2World_Snapshot(self.world_id, null, 0));
+    }
+
+    /// Box2D's copy of its world into `out`. Answers the bytes it needs: more
+    /// than `out` has means nothing was written.
+    pub fn takeImage(self: *const Box2dWorld, out: []u8) usize {
+        return @intCast(box2d.b2World_Snapshot(self.world_id, out.ptr, @intCast(out.len)));
+    }
+
+    /// Box2D's own hash of all its next step starts from: two worlds with the
+    /// same one step to the same floats.
+    pub fn stateHash(self: *const Box2dWorld) u64 {
+        return box2d.b2World_GetStateHash(self.world_id);
+    }
+
+    /// The Box2D world as `image` has it, this world's tables being those of
+    /// that moment. Bodies come back without the entity they carry: it is
+    /// written on each again.
+    pub fn putImage(self: *Box2dWorld, image: []const u8) void {
+        if (!box2d.b2World_Restore(self.world_id, image.ptr, @intCast(image.len))) {
+            log.err("Box2D did not take its own copy of a world back; the simulation starts again", .{});
+            box2d.b2DestroyWorld(self.world_id);
+            self.newWorld();
+            return;
+        }
+        var bodies = self.bodies.iterator();
+        while (bodies.next()) |entry| box2d.b2Body_SetUserData(entry.value_ptr.id, userData(entry.key_ptr.*));
+        var characters = self.characters.iterator();
+        while (characters.next()) |entry| box2d.b2Body_SetUserData(entry.value_ptr.id, userData(entry.key_ptr.*));
+        box2d_vehicles.nameWheels(self);
     }
 
     /// A Box2D world, empty, with this world's gravity and contact filter.
@@ -264,6 +347,7 @@ pub const Box2dWorld = struct {
 
     pub fn destroy(self: *Box2dWorld) void {
         const allocator = self.allocator;
+        box2d_trial.keep(self);
         self.collisions.deinit(allocator);
         self.touching.deinit(allocator);
         self.bodies.deinit(allocator);
@@ -273,6 +357,7 @@ pub const Box2dWorld = struct {
         self.water.deinit(allocator);
         self.vehicles.deinit(allocator);
         self.tiles.deinit();
+        if (self.empty_image.len > 0) allocator.free(self.empty_image);
         box2d.b2DestroyWorld(self.world_id);
         allocator.destroy(self);
     }
@@ -293,8 +378,14 @@ pub const Box2dWorld = struct {
     /// cleared, as in 3D (kept, the removal order after a bigger scene parted
     /// the run at frame 80).
     pub fn reset(self: *Box2dWorld) void {
-        box2d.b2DestroyWorld(self.world_id);
-        self.newWorld();
+        box2d_trial.keep(self);
+        if (self.empty_image.len > 0 and box2d.b2World_Restore(self.world_id, self.empty_image.ptr, @intCast(self.empty_image.len))) {
+            // The gravity may have changed since it was empty.
+            self.setGravity(self.gravity);
+        } else {
+            box2d.b2DestroyWorld(self.world_id);
+            self.newWorld();
+        }
         self.ground = null;
         const allocator = self.allocator;
         self.bodies.clearAndFree(allocator);
@@ -317,9 +408,10 @@ pub const Box2dWorld = struct {
     pub fn forgetReborn(self: *Box2dWorld, world: *const World, revision: u64) void {
         var reborn: std.ArrayList(Entity) = .empty;
         defer reborn.deinit(self.allocator);
-        var bodies = self.bodies.keyIterator();
-        while (bodies.next()) |entity| {
-            if (world.bornAfter(entity.*, revision)) reborn.append(self.allocator, entity.*) catch continue;
+        var bodies = self.bodies.iterator();
+        while (bodies.next()) |entry| {
+            const entity = entry.key_ptr.*;
+            if (world.bornAfter(entity, @max(revision, entry.value_ptr.made_at))) reborn.append(self.allocator, entity) catch continue;
         }
         for (reborn.items) |entity| self.removeEntity(entity);
         reborn.clearRetainingCapacity();
@@ -338,19 +430,7 @@ pub const Box2dWorld = struct {
         var characters = self.characters.valueIterator();
         while (characters.next()) |record| record.seen = false;
 
-        for (world.entitiesWith(RigidBody)) |entity| {
-            if (world.getComponent(entity, CharacterBody) != null) continue;
-            const rigid = (world.getComponent(entity, RigidBody) orelse continue).*;
-            const collider = (world.getComponent(entity, Collider) orelse continue).*;
-            // A collider switched off is out of the simulation entirely; the
-            // sweep at the end of `sync` removes whatever body it had.
-            if (!collider.enabled) continue;
-            // The body is placed at the entity WORLD transform, exactly as the
-            // 3D world does (docs/PHYSICS.md -> "Parented bodies").
-            if (world.getComponent(entity, Transform) == null) continue;
-            const transform = self.placeOf(world, entity) orelse continue;
-            self.syncOne(entity, rigid, collider, transform, parentOrigin(world, entity));
-        }
+        for (world.entitiesWith(RigidBody)) |entity| self.syncBody(world, entity);
         // A `Tilemap` with solid cells is static level geometry: one body per
         // map, one shape per merged run of solid tiles (docs/PHYSICS.md ->
         // "Tile colliders"). Box2D takes many shapes on one body, so there is
@@ -426,6 +506,23 @@ pub const Box2dWorld = struct {
     fn parentOrigin(world: *const World, entity: Entity) ?math.Vec {
         const parent = world.getParent(entity) orelse return null;
         return world_matrices.positionOf(world, parent);
+    }
+
+    /// One entity's body, brought in line with its components, as in 3D: made,
+    /// retuned or moved. `sync` does it for all of them and drops what lost
+    /// its own.
+    pub fn syncBody(self: *Box2dWorld, world: *World, entity: Entity) void {
+        if (world.getComponent(entity, CharacterBody) != null) return;
+        const rigid = (world.getComponent(entity, RigidBody) orelse return).*;
+        const collider = (world.getComponent(entity, Collider) orelse return).*;
+        // A collider switched off is out of the simulation entirely; the
+        // sweep at the end of `sync` removes whatever body it had.
+        if (!collider.enabled) return;
+        // The body is placed at the entity WORLD transform, exactly as the
+        // 3D world does (docs/PHYSICS.md -> "Parented bodies").
+        if (world.getComponent(entity, Transform) == null) return;
+        const transform = self.placeOf(world, entity) orelse return;
+        self.syncOne(entity, rigid, collider, transform, parentOrigin(world, entity));
     }
 
     /// Where `entity` stands, or null while its `Transform` is no place (`types.bodyPlace`), as the
@@ -1255,13 +1352,15 @@ pub const Box2dWorld = struct {
     pub const StateError = state_mod.Error || error{OutOfMemory};
 
     /// **Box2D's answer**: v3 has no state recorder, so this is every body's
-    /// transform, velocities and sleep (and each character's controller,
-    /// each joint's value, the pairs touching), restored through the public
-    /// setters. What it cannot bring back is the solver's warm-start cache
-    /// — the last step's contact impulses — so a restored run re-simulates
-    /// to the same places within the solver's tolerance, not bit for bit
-    /// (`gate26a_tests.zig` measures it). The body set must be the one
-    /// saved, as in 3D.
+    /// transform, velocities, sleep and the forces waiting for its next step
+    /// (and each character's controller, each joint's value, the pairs
+    /// touching), restored through the public setters. What it cannot bring
+    /// back is the solver's warm-start cache — the last step's contact
+    /// impulses — so a restored run re-simulates to the same places within
+    /// the solver's tolerance, not bit for bit (`gate26a_tests.zig` measures
+    /// it). A restore with no step between it and the save does go on bit for
+    /// bit: it calls no setter on a body that has nothing to put back. The
+    /// body set must be the one saved, as in 3D.
     pub fn saveState(self: *Box2dWorld, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
         var out = try state_mod.Writer.init(allocator, .two_d);
         errdefer out.deinit();
@@ -1275,6 +1374,10 @@ pub const Box2dWorld = struct {
             try out.word(entity);
             try out.long(bodyKey(record.id));
             try writeBodyState(&out, record.id);
+            const push: Push = if (self.isPushed(record)) record.push else .{};
+            try out.boolean(push.step != 0);
+            for (push.force) |axis| try out.float(axis);
+            try out.float(push.torque);
         }
 
         const characters = try state_mod.sortedKeys(CharacterRecord, scratch, &self.characters);
@@ -1357,10 +1460,28 @@ pub const Box2dWorld = struct {
         const vy = try in.float();
         const spin = try in.float();
         const awake = try in.boolean();
-        box2d.b2Body_SetTransform(id, .{ .x = @floatCast(x), .y = @floatCast(y) }, .{ .c = c, .s = s });
-        box2d.b2Body_SetLinearVelocity(id, .{ .x = vx, .y = vy });
-        box2d.b2Body_SetAngularVelocity(id, spin);
-        box2d.b2Body_SetAwake(id, awake);
+        // Only what differs: `SetTransform` works the centre of the body out
+        // again, a rounding away from where the solver had it.
+        const position = box2d.b2Body_GetPosition(id);
+        const rotation = box2d.b2Body_GetRotation(id);
+        if (position.x != @as(@TypeOf(position.x), @floatCast(x)) or position.y != @as(@TypeOf(position.y), @floatCast(y)) or rotation.c != c or rotation.s != s)
+            box2d.b2Body_SetTransform(id, .{ .x = @floatCast(x), .y = @floatCast(y) }, .{ .c = c, .s = s });
+        const velocity = box2d.b2Body_GetLinearVelocity(id);
+        if (velocity.x != vx or velocity.y != vy) box2d.b2Body_SetLinearVelocity(id, .{ .x = vx, .y = vy });
+        if (box2d.b2Body_GetAngularVelocity(id) != spin) box2d.b2Body_SetAngularVelocity(id, spin);
+        if (box2d.b2Body_IsAwake(id) != awake) box2d.b2Body_SetAwake(id, awake);
+    }
+
+    /// Whether forces wait for this body's next step.
+    fn isPushed(self: *const Box2dWorld, record: *const BodyRecord) bool {
+        return record.push.step == self.next_step;
+    }
+
+    /// Note a force given to a body for its next step.
+    fn notePush(self: *const Box2dWorld, record: *BodyRecord, force: [2]f32, torque: f32) void {
+        if (!self.isPushed(record)) record.push = .{ .step = self.next_step };
+        for (&record.push.force, force) |*sum, axis| sum.* += axis;
+        record.push.torque += torque;
     }
 
     /// Back to a saved state; refused untouched when the body set differs.
@@ -1374,6 +1495,8 @@ pub const Box2dWorld = struct {
             const record = self.bodies.getPtr(entity) orelse return error.StateMismatch;
             if (bodyKey(record.id) != key) return error.StateMismatch;
             try skipBodyState(&check);
+            _ = try check.boolean();
+            for (0..3) |_| _ = try check.float();
         }
         const character_count = try check.word();
         if (character_count != self.characters.count()) return error.StateMismatch;
@@ -1425,7 +1548,19 @@ pub const Box2dWorld = struct {
         for (0..body_count) |_| {
             const entity = try in.word();
             _ = try in.long();
-            try readBodyState(&in, self.bodies.getPtr(entity).?.id);
+            const record = self.bodies.getPtr(entity).?;
+            // Before it may go to sleep: one that sleeps keeps its forces and
+            // spends them in the step it wakes.
+            if (self.isPushed(record)) box2d.b2Body_ClearForces(record.id);
+            record.push = .{};
+            try readBodyState(&in, record.id);
+            const pushed = try in.boolean();
+            const force = [2]f32{ try in.float(), try in.float() };
+            const torque = try in.float();
+            if (!pushed) continue;
+            box2d.b2Body_ApplyForceToCenter(record.id, .{ .x = force[0], .y = force[1] }, true);
+            box2d.b2Body_ApplyTorque(record.id, torque, true);
+            self.notePush(record, force, torque);
         }
         _ = try in.word();
         for (0..character_count) |_| {
@@ -1482,9 +1617,11 @@ pub const Box2dWorld = struct {
         _ = try in.boolean();
     }
 
-    /// A body id as one number (index, world, generation).
+    /// A body id as one number: its index and generation. Not which of Box2D's
+    /// world slots it is in, which says nothing of the simulation: two worlds
+    /// with the same bodies save the same bytes, as in 3D.
     fn bodyKey(id: box2d.b2BodyId) u64 {
-        return (@as(u64, @intCast(id.index1)) << 32) | (@as(u64, id.world0) << 16) | @as(u64, id.generation);
+        return (@as(u64, @intCast(id.index1)) << 32) | @as(u64, id.generation);
     }
 
     // ─── Step ───────────────────────────────────────────────────────────
@@ -1497,6 +1634,7 @@ pub const Box2dWorld = struct {
         // Water pushes before the solver runs, as in 3D.
         self.applyWater(dt);
         box2d.b2World_Step(self.world_id, dt, sub_steps);
+        self.next_step += 1;
         // Contacts are polled here, not delivered by callback; see the header.
         self.collectContacts();
         self.collectSensors();
@@ -1781,6 +1919,17 @@ pub const Box2dWorld = struct {
         return self.bodies.contains(entity);
     }
 
+    /// `PhysicsWorld.bodyBox`: flat, at the body's own depth.
+    pub fn bodyBox(self: *const Box2dWorld, entity: Entity) ?types.BodyBox {
+        const record = self.bodies.getPtr(entity) orelse return null;
+        if (record.tuning.is_trigger) return null;
+        const bounds = box2d.b2Body_ComputeAABB(record.id);
+        return .{
+            .min = .{ @floatCast(bounds.lowerBound.x), @floatCast(bounds.lowerBound.y), record.depth },
+            .max = .{ @floatCast(bounds.upperBound.x), @floatCast(bounds.upperBound.y), record.depth },
+        };
+    }
+
     /// Whether the entity's body is being simulated, not asleep or still.
     pub fn isAwake(self: *const Box2dWorld, entity: Entity) bool {
         const record = self.bodies.get(entity) orelse return false;
@@ -1810,10 +1959,18 @@ pub const Box2dWorld = struct {
 
     // ─── Script-facing operations ───────────────────────────────────────
 
+    /// One over the mass of a dynamic body (`PhysicsWorld.inverseMassOf`).
+    pub fn inverseMassOf(self: *Box2dWorld, entity: Entity) ?f32 {
+        const record = self.dynamicRecord(entity) orelse return null;
+        const mass = box2d.b2Body_GetMass(record.id);
+        return if (mass > 0) 1 / mass else 0;
+    }
+
     /// Add a continuous force in newtons (x, y) for the next step.
     pub fn applyForce(self: *Box2dWorld, entity: Entity, force: math.Vec) bool {
         const record = self.dynamicRecord(entity) orelse return false;
         box2d.b2Body_ApplyForceToCenter(record.id, .{ .x = force[0], .y = force[1] }, true);
+        self.notePush(record, .{ force[0], force[1] }, 0);
         return true;
     }
 
@@ -1821,6 +1978,9 @@ pub const Box2dWorld = struct {
     pub fn applyForceAtPoint(self: *Box2dWorld, entity: Entity, force: math.Vec, point: math.Vec) bool {
         const record = self.dynamicRecord(entity) orelse return false;
         box2d.b2Body_ApplyForce(record.id, .{ .x = force[0], .y = force[1] }, .{ .x = point[0], .y = point[1] }, true);
+        const centre = box2d.b2Body_GetWorldCenter(record.id);
+        const arm = [2]f32{ @floatCast(point[0] - centre.x), @floatCast(point[1] - centre.y) };
+        self.notePush(record, .{ force[0], force[1] }, arm[0] * force[1] - arm[1] * force[0]);
         return true;
     }
 
@@ -1835,6 +1995,7 @@ pub const Box2dWorld = struct {
     pub fn applyTorque(self: *Box2dWorld, entity: Entity, torque: math.Vec) bool {
         const record = self.dynamicRecord(entity) orelse return false;
         box2d.b2Body_ApplyTorque(record.id, torque[2], true);
+        self.notePush(record, .{ 0, 0 }, torque[2]);
         return true;
     }
 
@@ -1904,6 +2065,68 @@ pub const Box2dWorld = struct {
         return true;
     }
 
+    /// Add to a linear velocity (x and y), m/s; a character keeps its `move`
+    /// and its `jump` (`PhysicsWorld.addVelocity`).
+    pub fn addVelocity(self: *Box2dWorld, entity: Entity, change: math.Vec) bool {
+        if (self.characters.getPtr(entity)) |record| {
+            record.desired[0] += change[0];
+            if (record.pending_vertical) |*speed| speed.* += change[1] else record.vertical += change[1];
+            return true;
+        }
+        const record = self.dynamicRecord(entity) orelse return false;
+        const now = box2d.b2Body_GetLinearVelocity(record.id);
+        box2d.b2Body_SetLinearVelocity(record.id, .{ .x = now.x + change[0], .y = now.y + change[1] });
+        return true;
+    }
+
+    /// How `entity` moves now, null for one with no body (`PhysicsWorld.motionOf`).
+    pub fn motionOf(self: *Box2dWorld, entity: Entity) ?types.Motion {
+        if (self.characters.getPtr(entity)) |character| {
+            const at = box2d.b2Body_GetPosition(character.id);
+            return .{
+                .position = math.vec3(@floatCast(at.x), @floatCast(at.y), character.depth),
+                .rotation = math.qidentity,
+                .velocity = math.vec3(0, character.vertical, 0),
+                .spin = math.vec3_zero,
+                .desired = character.desired,
+                .pending_vertical = character.pending_vertical,
+                .frame = math.vec3(character.frame[0], character.frame[1], 0),
+            };
+        }
+        const record = self.bodies.getPtr(entity) orelse return null;
+        const at = box2d.b2Body_GetPosition(record.id);
+        const turn = box2d.b2Body_GetRotation(record.id);
+        const velocity = box2d.b2Body_GetLinearVelocity(record.id);
+        return .{
+            .position = math.vec3(@floatCast(at.x), @floatCast(at.y), record.depth),
+            .rotation = .{ turn.c, turn.s, 0, 0 },
+            .velocity = math.vec3(velocity.x, velocity.y, 0),
+            .spin = math.vec3(0, 0, box2d.b2Body_GetAngularVelocity(record.id)),
+        };
+    }
+
+    /// Make it move as it did (`PhysicsWorld.putMotion`).
+    pub fn putMotion(self: *Box2dWorld, entity: Entity, motion: types.Motion) void {
+        const now = self.motionOf(entity) orelse return;
+        const moved = @reduce(.Or, now.position != motion.position) or @reduce(.Or, now.rotation != motion.rotation);
+        const place: box2d.b2Vec2 = .{ .x = motion.position[0], .y = motion.position[1] };
+        if (self.characters.getPtr(entity)) |character| {
+            if (moved) box2d.b2Body_SetTransform(character.id, place, box2d.b2Rot_identity);
+            character.depth = motion.position[2];
+            character.vertical = motion.velocity[1];
+            character.desired = motion.desired;
+            character.pending_vertical = motion.pending_vertical;
+            character.frame = .{ motion.frame[0], motion.frame[1] };
+            return;
+        }
+        const record = self.bodies.getPtr(entity) orelse return;
+        if (moved) box2d.b2Body_SetTransform(record.id, place, .{ .c = motion.rotation[0], .s = motion.rotation[1] });
+        record.depth = motion.position[2];
+        if (record.motion != .dynamic) return;
+        box2d.b2Body_SetLinearVelocity(record.id, .{ .x = motion.velocity[0], .y = motion.velocity[1] });
+        box2d.b2Body_SetAngularVelocity(record.id, motion.spin[2]);
+    }
+
     /// Move a dynamic body or character by `delta` (x and y), keeping rotation and velocity
     /// (`PhysicsWorld.shiftBody`). False without a dynamic body or character.
     pub fn shiftBody(self: *Box2dWorld, entity: Entity, delta: math.Vec) bool {
@@ -1944,6 +2167,7 @@ pub const Box2dWorld = struct {
         } else if (box2d.b2Shape_IsSensor(shape)) {
             if (!filter.include_triggers) return null;
         }
+        if (filter.walls_only and (is_character or box2d.b2Body_GetType(box2d.b2Shape_GetBody(shape)) == box2d.b2_dynamicBody)) return null;
         const shape_layer_bits: u32 = @truncate(shape_filter.categoryBits >> 8);
         if (shape_layer_bits != 0 and (shape_layer_bits & filter.layer_mask) == 0) return null;
         const entity = entityOfShape(shape) orelse return null;
@@ -2248,9 +2472,8 @@ pub const Box2dWorld = struct {
             const self: *LineSearch = @ptrCast(@alignCast(context orelse return 0));
             if (box2d.b2Shape_IsSensor(shape)) return -1;
             if (box2d.b2Shape_GetFilter(shape).categoryBits & category_character != 0) return -1;
-            if (entityOfShape(shape)) |entity| {
-                if (entity == self.first or entity == self.second) return -1;
-            }
+            const entity = entityOfShape(shape) orelse return -1;
+            if (entity == self.first or entity == self.second) return -1;
             if (fraction >= self.limit) return -1;
             self.blocked = true;
             return 0;
@@ -2380,6 +2603,12 @@ const min_extent: f32 = 0.001;
 /// null pointer.
 fn userData(entity: Entity) ?*anyopaque {
     return @ptrFromInt(@as(usize, entity) + 1);
+}
+
+/// Give a body the entity it answers with in every query, or none: then no
+/// query finds it (`box2d_trial.zig`).
+pub fn nameBody(body_id: box2d.b2BodyId, entity: ?Entity) void {
+    box2d.b2Body_SetUserData(body_id, if (entity) |named| userData(named) else null);
 }
 
 /// The entity a shape belongs to, or null when the body carries no user data.

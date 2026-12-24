@@ -21,11 +21,13 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const passes = @import("passes.zig");
+const zm = @import("zmath");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
 const components = @import("../components/mod.zig");
 const world_matrices_mod = @import("../scene/world_matrices.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
+const weather_rules = @import("../environment/weather.zig");
 const compute = @import("compute.zig");
 const submit = @import("submit.zig");
 const particles = @import("../particles/particles.zig");
@@ -46,7 +48,7 @@ pub const GpuParticle = extern struct {
     pad: [2]f32 = .{ 0, 0 },
 };
 
-/// One emitter's parameters for a frame (192 bytes; `GpuParams` in WGSL).
+/// One emitter's parameters for a frame (208 bytes; `GpuParams` in WGSL).
 pub const Params = extern struct {
     origin: [4]f32,
     orientation: [4]f32,
@@ -60,11 +62,12 @@ pub const Params = extern struct {
     spin: [4]f32,
     counts: [4]u32,
     more: [4]u32,
+    wind: [4]f32,
 };
 
 comptime {
     std.debug.assert(@sizeOf(GpuParticle) == 48);
-    std.debug.assert(@sizeOf(Params) == 192);
+    std.debug.assert(@sizeOf(Params) == 208);
 }
 
 /// Invocations per compute workgroup (`@workgroup_size` in the shader).
@@ -328,8 +331,12 @@ fn paramsFor(
     spawned: u32,
     reset: bool,
 ) Params {
-    _ = world;
-    const placement = hierarchy.decompose(matrices.worldOf(entity));
+    const matrix = matrices.worldOf(entity);
+    const placement = hierarchy.decompose(matrix);
+    // The weather's wind there, along the axes its particles are kept in.
+    const blown = weather_rules.windOn(world, .{ matrix[3][0], matrix[3][1], matrix[3][2] }, emitter.weather_wind);
+    var wind = math.vec4(blown[0], blown[1], blown[2], 0);
+    if (emitter.local_space and @reduce(.Or, wind != math.vec3_zero)) wind = math.mul(wind, zm.inverse(matrix));
     return .{
         .origin = .{ placement.position[0], placement.position[1], placement.position[2], 0 },
         .orientation = lanes(placement.rotation),
@@ -343,5 +350,6 @@ fn paramsFor(
         .spin = .{ math.toRadians(emitter.rotation_deg), math.toRadians(emitter.rotation_jitter_deg), math.toRadians(emitter.spin_deg), math.toRadians(emitter.spin_jitter_deg) },
         .counts = .{ capacity, first_slot, emit, emitter.seed },
         .more = .{ spawned, @intFromBool(reset), @intFromBool(emitter.local_space), 0 },
+        .wind = .{ wind[0], wind[1], wind[2], 0 },
     };
 }

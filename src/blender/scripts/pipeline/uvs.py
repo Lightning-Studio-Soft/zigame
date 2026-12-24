@@ -3,8 +3,8 @@
 #
 # params:
 #   object: string = "" -- the mesh to unwrap; empty takes the largest mesh
-#   angle_limit: number = 66 -- the angle (degrees) at which islands split
-#   island_margin: number = 0.02 -- the gap between packed islands (share of the sheet)
+#   angle_limit: number(0..180) = 66 -- the angle (degrees) at which islands split
+#   island_margin: number(0..) = 0.02 -- the gap between packed islands (share of the sheet)
 #
 import math
 

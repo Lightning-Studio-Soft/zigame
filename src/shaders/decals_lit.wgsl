@@ -22,7 +22,7 @@ struct LitDecalIn {
     @location(7) inverse_c3: vec4<f32>,
     @location(8) color: vec4<f32>,
     // .x normal fade (0..1); .y and .z whose surfaces it lies on (`lies_on`);
-    // .w what it has, as `HAS_*`.
+    // .w what it has and is, as `HAS_*` and `IS_*`.
     @location(9) params: vec4<f32>,
     // .x metallic, .y roughness, .z normal-map strength, .w occlusion strength.
     @location(10) surface: vec4<f32>,
@@ -36,6 +36,8 @@ struct LitDecalIn {
 const HAS_ROUGHNESS: u32 = 1u;
 // An occlusion map of its own, not the red of the metallic-roughness map.
 const HAS_OCCLUSION_MAP: u32 = 2u;
+// Of a material no light falls on, whatever it lies on.
+const IS_UNLIT: u32 = 4u;
 
 struct LitDecalOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -176,7 +178,9 @@ fn mark_at(in: LitDecalOut) -> Mark {
     // A floor's decal fades off the sides of what it lies on: 1 facing the
     // projection axis, 0 turned 90 degrees or more away from it.
     let facing = saturate(dot(facet, in.axis) * 2.0);
-    mark.cover = in.color.a * base.a * mix(1.0, facing, in.params.x);
+    // How much of the weather it takes, as what it lies on does.
+    let share = in.emissive.w;
+    mark.cover = in.color.a * base.a * mix(1.0, facing, in.params.x) * (1.0 - share * under_snow(mark.world, facet));
     if (mark.cover <= 0.0) {
         return mark;
     }
@@ -184,6 +188,7 @@ fn mark_at(in: LitDecalOut) -> Mark {
     mark.emissive = in.emissive.rgb * textureSampleGrad(emissive_texture, material_sampler, uv, grow_x, grow_y).rgb;
 
     let has = u32(in.params.w + 0.5);
+    mark.unlit = mark.unlit || (has & IS_UNLIT) != 0u;
     let surface = textureSampleGrad(metallic_roughness_texture, material_sampler, uv, grow_x, grow_y).rgb;
     mark.metallic = clamp(in.surface.x * surface.b, 0.0, 1.0);
     mark.roughness = max(in.surface.y * surface.g, 0.04);
@@ -195,6 +200,13 @@ fn mark_at(in: LitDecalOut) -> Mark {
         occlusion = textureSampleGrad(occlusion_texture, material_sampler, uv, grow_x, grow_y).r;
     }
     mark.occlusion = 1.0 + in.surface.w * (occlusion - 1.0);
+    // Rain makes it darker and smoother, and stands on none. One that tints
+    // lies on something that is wet already.
+    if (!DECAL_TINTS && !mark.unlit && env.wet_state.x * share > 0.0) {
+        let wet = env_weathered_plain(mark.world, facet, share, Weathered(mark.albedo, mark.metallic, mark.roughness, mark.occlusion, mark.under, 0.0, 0.0));
+        mark.albedo = wet.albedo;
+        mark.roughness = wet.roughness;
+    }
 
     // Its bumps, on top of the surface's own.
     mark.normal = mark.under;

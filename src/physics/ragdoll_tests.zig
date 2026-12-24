@@ -186,3 +186,66 @@ test "the same fall lands the same way twice (determinism)" {
         try std.testing.expectEqual(heads[0], heads[1]);
     }
 }
+
+test "an active ragdoll whose pelvis or chest is made static hangs there unpushed, and stands on its own again" {
+    const simulation = try PhysicsWorld.createWith(allocator, .three_d);
+    defer simulation.destroy();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try floor(&world);
+    const doll = try ragdoll.spawnHumanoid(&world, .{ .name = "Doll", .at = math.vec3(0, 0.02, 0) });
+    try world.setComponent(doll.root, components.ActiveRagdoll, .{});
+    run(simulation, &world, 30);
+    for (doll.parts[0..2]) |held| {
+        for ([_]components.MotionType{ .static, .kinematic }) |motion| {
+            world.getComponentMut(held, components.RigidBody).?.motion = motion;
+            // Upright and limp: both push a part of the doll.
+            for ([_]bool{ false, true }) |limp| {
+                world.getComponentMut(doll.root, components.ActiveRagdoll).?.limp = limp;
+                run(simulation, &world, 10);
+            }
+            world.getComponentMut(doll.root, components.ActiveRagdoll).?.limp = false;
+        }
+        const place = world_matrices.transformOf(&world, held).position;
+        run(simulation, &world, 30);
+        const later = world_matrices.transformOf(&world, held).position;
+        for (0..3) |axis| {
+            const before: [4]f32 = place;
+            const after: [4]f32 = later;
+            try std.testing.expectApproxEqAbs(before[axis], after[axis], 1e-4);
+        }
+        world.getComponentMut(held, components.RigidBody).?.motion = .dynamic;
+        run(simulation, &world, 30);
+    }
+}
+
+test "a doll carried by its pelvis holds its chest up: a push leans it and it stands again" {
+    const simulation = try PhysicsWorld.createWith(allocator, .three_d);
+    defer simulation.destroy();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try floor(&world);
+    // A puppet: a metre up, hung from a pelvis the game moves.
+    const doll = try ragdoll.spawnHumanoid(&world, .{ .name = "Doll", .at = math.vec3(0, 1, 0) });
+    const chest = doll.parts[1];
+    try world.setComponent(doll.root, components.ActiveRagdoll, .{ .strength = 0.2 });
+    world.getComponentMut(doll.parts[0], components.RigidBody).?.motion = .kinematic;
+    run(simulation, &world, 60);
+    try std.testing.expect(lean(&world, chest) < 1);
+    _ = simulation.applyImpulse(chest, math.vec3(0, 0, 60));
+    var worst: f32 = 0;
+    for (0..60) |_| {
+        run(simulation, &world, 1);
+        worst = @max(worst, lean(&world, chest));
+    }
+    // 1.0.0: 11.5 degrees at worst, 0.03 a second later. Held by the joints
+    // alone it leans 26.7 and stays at 25.3.
+    try std.testing.expect(worst > 5 and worst < 15);
+    try std.testing.expect(lean(&world, chest) < 1);
+}
+
+/// How far a part leans from upright, in degrees.
+fn lean(world: *World, part: @import("../ecs/sparse_set.zig").Entity) f32 {
+    const up = math.rotate(world_matrices.transformOf(world, part).rotation, math.vec3(0, 1, 0));
+    return std.math.radiansToDegrees(std.math.acos(std.math.clamp(up[1], -1, 1)));
+}

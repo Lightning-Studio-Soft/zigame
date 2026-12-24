@@ -143,9 +143,9 @@ test "render_scale: every picture of a surface and of a decal is read as sharply
         try slab.world.setComponent(slab.floor, components.SurfaceWear, case.worn);
         if (case.decal) |decal| try slab.world.setComponent(sticker, components.Decal, decal);
         defer if (case.decal != null) slab.world.removeComponent(sticker, components.Decal);
-        // An unlit surface makes what lies on it unlit.
-        var on_floor = if (lit) Material{ .unlit = true, .base_color = .{ 0, 0, 0, 1 } } else case.look;
-        if (case.decal != null and !lit) on_floor.base_color = .{ 0, 0, 0, 1 };
+        // Nothing of the floor is seen beside what is under test.
+        var on_floor = if (lit) Material{ .unlit = true } else case.look;
+        if (case.decal != null) on_floor.base_color = .{ 0, 0, 0, 1 };
         if (lit) try slab.world.setComponent(sticker, Material, case.look);
         var found: [2]f32 = undefined;
         for (&found, [_]f32{ 1, 0.5 }) |*value, scale| {

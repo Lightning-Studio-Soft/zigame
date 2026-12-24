@@ -18,13 +18,14 @@ fn sky_behind(direction: vec3<f32>, blur: f32) -> vec3<f32> {
 }
 
 fn sky_through_air(ndc: vec2<f32>) -> vec3<f32> {
+    // From the camera: where it is stays out of the matrix.
     let near = env.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0);
     let direction = sky_direction(ndc);
     let behind = sky_behind(direction, max(length(dpdx(direction)), length(dpdy(direction))));
     if (env.air_grid.x < 0.5) {
-        return behind;
+        return env_haze_over(behind, direction, 1.0);
     }
-    let fog = air_at(near.xyz / near.w + direction * env.air_medium.w);
+    let fog = air_at(scene.camera_pos + near.xyz / near.w + direction * env.air_medium.w);
     return behind * fog.through + fog.light;
 }
 

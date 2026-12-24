@@ -234,6 +234,30 @@ fn populate(world: *World) !void {
     pines.setMask("assets/forest.png");
     try world.setComponent(level, components.TerrainScatter, growth);
     try world.setComponent(level, components.FogVolume, .{ .shape = .sphere, .size = math.vec3(6, 3, 6), .density = 0.4, .color = .{ 0.8, 0.9, 1, 1 }, .softness = 0.25 });
+    try world.setComponent(level, components.NightLight, .{ .sun_below = 6, .fade = 1.5, .spread = 4, .in_storms = false });
+    try world.setComponent(level, components.Clouds, .{ .coverage = 0.8, .kind = 1, .bottom = 700, .top = 5200, .density = 1.5, .color = .{ 1, 0.9, 0.8, 1 }, .detail = 0.25, .wind = .{ -3, 0, 4.5, 0 }, .seed = 12, .high_clouds = 0.5, .shadow = 0.75 });
+    try world.setComponent(level, components.Weather, .{
+        .kind = .storm,
+        .intensity = 0.8,
+        .blend_seconds = 45,
+        .wind = 11,
+        .wind_direction = math.vec3(0.6, 0, -0.8),
+        .changes_minutes = 12,
+        .climate = .cold,
+        .seed = -3,
+        .sound = false,
+        .change = 0.4,
+        .wetness = 0.7,
+        .snow_depth = 0.05,
+        .begun = true,
+        .heading = .storm,
+        .now_sky = .{ 0.5, 0.25, 0.75, 0.002 },
+        .now_fall = .{ 0.3, 0.1, 0, 0.6 },
+        .now_wind = .{ 6, -8, 120.5, -33.25 },
+        .age = 4_000_000_000,
+        .turn = 3,
+        .until_change = 81.5,
+    });
     try world.setComponent(level, components.ReflectionProbe, .{ .size = math.vec3(8, 4, 6), .intensity = 0.7, .resolution = 64, .realtime = true });
     try world.setComponent(level, components.Occluder, .{ .enabled = false });
     try world.setComponent(hero, components.PlayerSlot, .{ .slot = 2 });
@@ -1217,4 +1241,46 @@ test "a row table added after 1.0.0 is written once it has a row, and loads back
     const whole = try serialization.entityComponentsToJson(std.testing.allocator, &world, &registry, car);
     defer std.testing.allocator.free(whole);
     try std.testing.expect(std.mem.indexOf(u8, whole, "\"wheels\": []") != null);
+}
+
+test "a spawn says only what is not at its default, and reads back whole" {
+    const allocator = std.testing.allocator;
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try populate(&world);
+    // And one of everything as it is made.
+    const plain = try world.createEntity();
+    for (registry.allMetas()) |*meta| _ = try world.ensureComponentByMeta(plain, meta);
+
+    var every_len: usize = 0;
+    var changed_len: usize = 0;
+    var entities = world.entityIterator();
+    while (entities.next()) |entity| {
+        for (registry.allMetas()) |*meta| {
+            const original = world.getComponentByMeta(entity, meta) orelse continue;
+            var out: std.Io.Writer.Allocating = .init(allocator);
+            defer out.deinit();
+            var json: std.json.Stringify = .{ .writer = &out.writer };
+            try serialization.writeComponentAs(&json, meta, original, &.{}, .changed);
+            if (entity == plain) try std.testing.expectEqualStrings("{}", out.written());
+
+            var other = World.init(allocator);
+            defer other.deinit();
+            const made = try other.ensureComponentByMeta(try other.createEntity(), meta);
+            var parsed = try std.json.parseFromSlice(std.json.Value, allocator, out.written(), .{});
+            defer parsed.deinit();
+            try serialization.applyComponentJson(meta, made, parsed.value);
+            const before = try serialization.componentToJson(allocator, meta, original);
+            defer allocator.free(before);
+            const after = try serialization.componentToJson(allocator, meta, made);
+            defer allocator.free(after);
+            try std.testing.expectEqualStrings(before, after);
+            every_len += before.len;
+            changed_len += out.written().len;
+        }
+    }
+    // This world sets most of what it can: 11,156 bytes of 41,549.
+    try std.testing.expect(changed_len * 3 < every_len);
 }

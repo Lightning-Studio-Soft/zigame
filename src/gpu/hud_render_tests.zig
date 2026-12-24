@@ -244,6 +244,11 @@ fn styledLabel(text: []const u8) components.Label {
 /// A world holding `label` on one entity. With `world_space`, the entity sits
 /// at the origin under a camera five metres back, so the tag is projected.
 fn styledWorld(label: components.Label, world_space: bool) !World {
+    return styledWorldAt(label, world_space, 0);
+}
+
+/// `styledWorld`, the thing `x` metres to the side.
+fn styledWorldAt(label: components.Label, world_space: bool, x: f32) !World {
     var world = World.init(allocator);
     errdefer world.deinit();
     if (world_space) {
@@ -255,7 +260,7 @@ fn styledWorld(label: components.Label, world_space: bool) !World {
     var placed = label;
     placed.world = world_space;
     placed.world_offset = .{ 0, 0, 0, 0 };
-    if (world_space) try world.setComponent(entity, components.Transform, .{});
+    if (world_space) try world.setComponent(entity, components.Transform, .{ .position = .{ x, 0, 0, 1 } });
     try world.setComponent(entity, components.Label, placed);
     return world;
 }
@@ -317,6 +322,38 @@ test "a Label's outline is drawn around the text in its own colour, on screen an
         std.debug.print("hud style: outline ({s}) red pixels {d} -> {d}\n", .{ if (world_space) "world" else "screen", before, after });
         try std.testing.expect(after > before + 150);
     }
+}
+
+/// How much of `label` a picture shows, in pixels of its (red) words, over a
+/// thing `x` metres to the side.
+fn redShown(device: *headless.HeadlessDevice, overlay: *hud_dvui.HudOverlay, label: components.Label, x: f32) !usize {
+    var world = try styledWorldAt(label, true, x);
+    defer world.deinit();
+    const pixels = try renderSized(device, overlay, &world);
+    defer allocator.free(pixels);
+    return dominantPixels(pixels, 0);
+}
+
+test "a name over a thing outside the picture is cut in half at the edge, and whole with keep_inside" {
+    const device = try headless.sharedDevice();
+    const overlay = try styleOverlay(device);
+    defer overlay.destroy();
+    project_fonts.reset();
+
+    var name = styledLabel("Mushroom");
+    name.color = .{ 1, 0, 0, 1 };
+    const whole = try redShown(device, overlay, name, 0);
+    const cut = try redShown(device, overlay, name, -40);
+    name.keep_inside = true;
+    const middle = try redShown(device, overlay, name, 0);
+    const left = try redShown(device, overlay, name, -40);
+    const right = try redShown(device, overlay, name, 40);
+    std.debug.print("hud keep_inside: {d} red pixels whole, {d} cut at the edge; kept inside {d} left, {d} right\n", .{ whole, cut, left, right });
+    try std.testing.expect(whole > 400);
+    try std.testing.expect(cut * 10 < whole * 7);
+    try std.testing.expectEqual(whole, middle);
+    // Letters on another pixel are smoothed a little differently.
+    for ([_]usize{ left, right }) |shown| try std.testing.expect(shown * 100 > whole * 96);
 }
 
 test "a Label's shadow falls down and to the right in its own colour" {

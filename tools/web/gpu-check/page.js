@@ -200,6 +200,32 @@ async function hidingCheck(gpu, config, bridge, exports) {
     `${seen} of ${instances} instances drawn, ${differing} bytes of the picture differ`);
 }
 
+/**
+ * A project's own shader: the browser says in a later task whether it compiles, and until then the
+ * engine does not draw with it (docs/WEB.md → "Shaders"). Last of all, since the bridge keeps every
+ * mistake the compiler finds.
+ */
+async function shaderCheck(bridge, exports) {
+  const ask = async (text) => {
+    const source = new TextEncoder().encode(text);
+    const address = exports.render_check_alloc(source.length);
+    new Uint8Array(exports.memory.buffer, address, source.length).set(source);
+    if (exports.render_check_shader(address, source.length) !== 1) throw new Error("the shader was not given to the compiler");
+    const atOnce = exports.render_check_answer();
+    const until = performance.now() + 30000;
+    while (exports.render_check_answer() === 0 && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+    const words = new Uint8Array(exports.memory.buffer, exports.render_check_answer_words(), exports.render_check_answer_length());
+    return { atOnce, answer: exports.render_check_answer(), words: new TextDecoder().decode(words) };
+  };
+  const right = await ask("fn surface(in: Surface) -> vec4<f32> {\n    return vec4<f32>(in.normal, 1.0);\n}\n");
+  check("render: a project's own shader is taken once the browser has said that it compiles, not before", right.atOnce === 0 && right.answer === 1, right.words.slice(0, 300));
+  const known = bridge.errors.length;
+  const wrong = await ask("fn surface(in: Surface) -> vec4<f32> {\n    return no_such_function(in.uv);\n}\n");
+  const strays = bridge.errors.slice(known).filter((line) => !line.startsWith("custom_material: "));
+  check("render: the browser's words about one that does not compile reach the engine, and nobody else hears of an error",
+    wrong.atOnce === 0 && wrong.answer === 2 && wrong.words.includes("no_such_function") && strays.length === 0, `${wrong.words.slice(0, 300)} ${strays.join(" | ")}`);
+}
+
 async function renderCheck(gpu, config) {
   // The surface offers BGRA8 alone, Chrome's preferred canvas format on Windows and macOS, so
   // render_check_present takes the engine's present pass everywhere. Chrome on Linux prefers
@@ -267,6 +293,7 @@ async function renderCheck(gpu, config) {
   results.warnings.push(...bridge.warnings);
   check("render: no uncaptured WebGPU error and no WGSL error from the engine's shaders", bridge.errors.length === 0, bridge.errors.slice(0, 5).join(" | "));
   results.info.renderHandlesLive = { textures: bridge.census("texture"), buffers: bridge.census("buffer"), pipelines: bridge.census("renderPipeline") };
+  await shaderCheck(bridge, exports);
 }
 
 async function main() {

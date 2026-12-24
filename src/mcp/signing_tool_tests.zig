@@ -11,6 +11,7 @@ const ops_mod = @import("../ops/ops.zig");
 const agent_api = @import("../agent/api.zig");
 const codex = @import("../agent/codex.zig");
 const gemini = @import("../agent/gemini.zig");
+const antigravity = @import("../agent/antigravity.zig");
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -112,7 +113,13 @@ test "every signing write and test is a card the person answers: never pre-appro
     try std.testing.expectEqual(@as(usize, 2), seen);
 
     // No provider's allowlist pre-approves either.
-    for ([_][]const []const u8{ &agent_api.default_allowed_tools, &codex.default_allowed_tools, &gemini.default_allowed_tools }) |allowed| {
+    for (std.enums.values(agent_api.Provider)) |provider| {
+        const allowed: []const []const u8 = switch (provider) {
+            .claude => &agent_api.default_allowed_tools,
+            .codex => &codex.default_allowed_tools,
+            .gemini => &gemini.default_allowed_tools,
+            .antigravity => &antigravity.default_allowed_tools,
+        };
         for (allowed) |name| {
             try expect(std.mem.indexOf(u8, name, "set_signing") == null);
             try expect(std.mem.indexOf(u8, name, "test_signing") == null);

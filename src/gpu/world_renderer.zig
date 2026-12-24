@@ -154,6 +154,12 @@ const Texture = asset_cache.Texture;
 const log = @import("../util/log.zig").scoped(.render);
 const world_camera = @import("world_camera.zig");
 const world_air = @import("world_air.zig");
+const world_clouds = @import("world_clouds.zig");
+const world_lightning = @import("world_lightning.zig");
+const world_downfall = @import("world_downfall.zig");
+const weather_rules = @import("../environment/weather.zig");
+const haze_mod = @import("../environment/haze.zig");
+const sky_clouds = @import("../environment/clouds.zig");
 const world_materials = @import("world_materials.zig");
 const world_visibility = @import("world_visibility.zig");
 const world_lighting = @import("world_lighting.zig");
@@ -273,17 +279,24 @@ pub fn placedMatrix(axis_x: [3]f32, axis_y: [3]f32, axis_z: [3]f32, position: [3
 fn atmosphereFrame(world: *const World, matrices: *const world_matrices_mod.WorldMatrices, camera: Vec) ?atmosphere.Frame {
     const environment = components.environment_mod.active(world) orelse return null;
     if (environment.sky != .atmosphere) return null;
-    var ground: ?atmosphere.Planet = null;
+    const round = planetOf(world, matrices);
+    // Over flat land by the height over it, wherever a floating origin has gone.
+    // A game of 1.0.0 has it over y = 0 (`project/behaviour.zig`).
+    const land: f32 = if (round == null and world.sky_follows_origin) sky_clouds.landHeight(world) else 0;
+    return atmosphere.Frame.of(environment, .{ camera[0], camera[1] - land, camera[2] }, round);
+}
+
+/// The scene's first `Planet` (the lowest id), which its air and its clouds
+/// go round; null over flat ground.
+pub fn planetOf(world: *const World, matrices: *const world_matrices_mod.WorldMatrices) ?atmosphere.Planet {
     var lowest: ?Entity = null;
     for (world.entitiesWith(components.Planet)) |entity| {
         if (lowest == null or entity < lowest.?) lowest = entity;
     }
-    if (lowest) |entity| {
-        const component = world.getComponent(entity, components.Planet).?;
-        const matrix = matrices.worldOf(entity);
-        ground = .{ .center = .{ matrix[3][0], matrix[3][1], matrix[3][2] }, .radius = component.radius };
-    }
-    return atmosphere.Frame.of(environment, .{ camera[0], camera[1], camera[2] }, ground);
+    const entity = lowest orelse return null;
+    const component = world.getComponent(entity, components.Planet).?;
+    const matrix = matrices.worldOf(entity);
+    return .{ .center = .{ matrix[3][0], matrix[3][1], matrix[3][2] }, .radius = component.radius };
 }
 
 /// The environment the lighting is built from under an atmosphere sky: a
@@ -578,6 +591,12 @@ pub const WorldRenderer = struct {
     /// Air that light shines through (`gpu/world_air.zig`), made the first
     /// frame an `Environment` asks for it.
     air: ?world_air.State = null,
+    /// The clouds of the sky (`gpu/world_clouds.zig`), made the first frame a
+    /// scene has any.
+    clouds: ?world_clouds.State = null,
+    /// Rain, snow and sand (`gpu/world_downfall.zig`), made the first frame any
+    /// falls.
+    downfall: ?world_downfall.State = null,
     /// Screen-space reflections (docs/RENDERING.md → "Screen-space
     /// reflections"), made the first frame that has any.
     reflections: ?post_reflections_mod.Reflections = null,
@@ -742,11 +761,16 @@ pub const WorldRenderer = struct {
     /// Chunk parts uploaded, ever — what a test reads to see an unchanged
     /// planet upload nothing.
     chunk_uploads_total: u32 = 0,
+    /// Chunk parts let go of, ever.
+    chunk_drops_total: u32 = 0,
     /// **The atmosphere sky's frame for this render** (docs/RENDERING.md →
     /// "Atmosphere"): the camera over the scene's first planet and the sun,
     /// or null when the scene's sky is not `atmosphere`. Worked out from the
     /// world at the top of every render, never kept between them.
     atmosphere_frame: ?atmosphere.Frame = null,
+    /// Where the sun stands for this render's lamps, in a world with a
+    /// `NightLight` (`world_lighting.nightLevel`).
+    day: ?@import("../environment/daylight.zig").Day = null,
     /// The full sky of this render, when `Environment.atmosphere_model` asks
     /// for it, and the tables it walks (docs/RENDERING.md → "The full sky").
     full_sky: ?sky_model.Sky = null,
@@ -801,8 +825,9 @@ pub const WorldRenderer = struct {
     /// Whose each of the frame's lights is, in their order. In the frame's arena.
     light_entities: []const Entity = &.{},
     /// What `cull_reach` lists: the sun, and the spot and point lights with a map
-    /// (`shadow_atlas.Atlas` has room for its own).
-    cull_lights: [1 + constants.MAX_SPOT_SHADOWS + constants.MAX_SHADOW_CASTING_LIGHTS]culling.ShadowLight = undefined,
+    /// (`shadow_atlas.Atlas` has room for its own). The last is the map from
+    /// above (`world_downfall.zig`).
+    cull_lights: [1 + constants.MAX_SPOT_SHADOWS + constants.MAX_SHADOW_CASTING_LIGHTS + 1]culling.ShadowLight = undefined,
     /// What the maps of the sun and the spots hold.
     cull_volumes: [constants.MAX_SUN_CASCADES + constants.MAX_SPOT_SHADOWS]culling.Frustum = undefined,
     /// Each primitive's box in its own frame, measured when it is built.
@@ -837,8 +862,16 @@ pub const WorldRenderer = struct {
     custom_pipelines: std.StringHashMapUnmanaged(*CustomEntry) = .empty,
     /// Shader files that failed, ever (the number a test reads).
     custom_failures: u32 = 0,
-    /// The wgpu instance, when the host has one (`setInstance`): lets a custom
-    /// shader's compile errors be waited for instead of assumed absent.
+    /// A shader is with a browser that has not said yet whether it compiles
+    /// (`takeShaderAnswers`).
+    shaders_waiting: bool = false,
+    /// A browser has answered for a shader since the probes took their pictures.
+    probes_owed: bool = false,
+    /// For a test, a browser that has not answered: while this is on, what the
+    /// compiler has said of a shader is not heard.
+    shaders_unheard: bool = false,
+    /// The wgpu instance, when the host has one (`setInstance`): a wgpu-native
+    /// that did not answer at once about a custom shader is asked again by it.
     instance: ?wgpu.WGPUInstance = null,
     /// The active camera's LUT (docs/RENDERING.md → "Stylized post").
     lut: ?LutEntry = null,
@@ -1033,6 +1066,8 @@ pub const WorldRenderer = struct {
         self.post.deinit();
         if (self.effects) |*effects| effects.deinit();
         if (self.air) |*air| air.deinit();
+        if (self.clouds) |*clouds| clouds.deinit();
+        if (self.downfall) |*downfall| downfall.deinit(self.allocator);
         if (self.reflections) |*reflections| reflections.deinit();
         if (self.velocity) |*pass| pass.deinit();
         if (self.mesh_velocity) |*pass| pass.deinit();
@@ -1073,14 +1108,14 @@ pub const WorldRenderer = struct {
         if (self.contact_pass) |*pass| pass.deinit();
     }
 
-    /// The wgpu instance this renderer's device belongs to, so a custom
-    /// material's validation errors can be polled for (`ShaderScope`); a
-    /// renderer without one takes an unsettled callback as a success.
+    /// The wgpu instance this renderer's device belongs to, so that what the
+    /// compiler says of a custom shader can be polled for (`ShaderAnswer`). A
+    /// browser has nothing to poll: it answers in its own time.
     pub fn setInstance(self: *WorldRenderer, instance: wgpu.WGPUInstance) void {
         self.instance = instance;
     }
 
-    fn dropCustomPipelines(self: *WorldRenderer) void {
+    pub fn dropCustomPipelines(self: *WorldRenderer) void {
         var entries = self.custom_pipelines.valueIterator();
         while (entries.next()) |entry| {
             entry.*.deinit(self.allocator);
@@ -1112,6 +1147,11 @@ pub const WorldRenderer = struct {
     /// background").
     pub fn setAssetLoading(self: *WorldRenderer, loading: asset_cache.Loading) void {
         self.assets.setLoading(loading);
+    }
+
+    /// A model file is being made: draw a plain box in its place until `invalidateAsset`.
+    pub fn expectAsset(self: *WorldRenderer, path: []const u8, box: gltf.Bounds) void {
+        self.assets.expect(path, box);
     }
 
     /// A file under `assets/` changed on disk: forget it so the next frame reloads it.
@@ -1216,6 +1256,15 @@ pub const WorldRenderer = struct {
     pub fn warmUp(self: *WorldRenderer) void {
         self.pipeline.warmUp();
         self.post.warmUp();
+        world_downfall.warmUp(self);
+    }
+
+    /// `warmUp` for a host that has its first scene: one with a `Weather` is
+    /// drawn by other pipelines, built in the place of those it never asks for.
+    pub fn warmUpFor(self: *WorldRenderer, world: *const World, settings: rendering_settings.Settings) void {
+        self.follows_all = settings.resolution != null;
+        world_downfall.choose(self, world, components.environment_mod.active(world) != null, settings);
+        self.warmUp();
     }
 
     /// Render `world` from `camera` into `target`. `time` is the scene's simulated
@@ -1245,6 +1294,8 @@ pub const WorldRenderer = struct {
         const alone = follows_all and self.readback and !self.film;
         const other_line = !self.capturing and frame_past.choose(self, follows_all and (self.readback or self.measured));
         if (alone and !self.capturing) frame_past.startAfresh(self);
+        // Before anything is drawn, the probes' pictures too.
+        if (!self.capturing) self.takeShaderAnswers();
         // Reflection probes that need a capture take it first, each by six
         // renders of this same world (docs/RENDERING.md → "Reflection probes").
         if (!self.capturing) {
@@ -1318,6 +1369,16 @@ pub const WorldRenderer = struct {
         const age: u32 = if (rebuilds) self.temporal.?.begin(.{ .frame = self.view_frame, .world = world.write_revision >> 40, .time = time, .readback = self.readback, .size = size, .view = camera.viewMatrix() }) else 0;
         const jitters = rebuilds or (!self.capturing and early_post != null and early_post.?.taa);
         const jitter: [2]f32 = if (rebuilds) temporal_upscaler_mod.TemporalUpscaler.jitter(age, size) else if (jitters) taa_jitter.offset(self.view_frame) else .{ 0, 0 };
+        // What is a pixel or two wide and somewhere else on the next frame goes
+        // onto the whole picture, when that is another one than the scene is drawn
+        // in (docs/RENDERING.md → "Small particles"), unless something is done to
+        // all the scene that it would be left out of.
+        const onto_whole = follows_all and !self.capturing and
+            (early_post == null or !(early_post.?.depth_of_field > 0 or early_post.?.painterly > 0));
+        const leaves_small = onto_whole and (rebuilds or size.width < size.shown_width);
+        // A drop is as wide as a pixel that is shown: averaged out of a larger
+        // picture it would be thinner, and less of it.
+        const shows_drops: world_downfall.Shows = if (onto_whole and (rebuilds or size.resized())) .whole else if (!rebuilds and !self.capturing and early_post != null and early_post.?.taa) .smoothed else .scene;
         const jittered = taa_jitter.JitteredCamera{ .base = camera, .pixels = jitter, .width = width_f, .height = height_f, .aspect = aspect };
         const scene_camera = if (jitters or size.resized()) jittered.camera() else camera;
 
@@ -1354,6 +1415,7 @@ pub const WorldRenderer = struct {
         // `EnvUniforms` and no sky pass is drawn — the frame as it was before
         // the component existed.
         const environment = components.environment_mod.active(world);
+        world_downfall.choose(self, world, environment != null, settings);
         const shadow_size = if (environment) |value| value.shadow_quality.mapSize() else constants.CSM_CASCADE_SIZE;
         // One layer per cascade the sun asks for (docs/RENDERING.md → "Cascades").
         self.pipeline.ensureSunShadowMap(shadow_size, self.frame_sun.sanitized().cascades);
@@ -1394,10 +1456,17 @@ pub const WorldRenderer = struct {
                 .jumped = self.sun_jumped,
             });
             const brighter = if (full_sky) |now| world_air.follow(now, &maps) else 1;
+            // A weather's haze (docs/RENDERING.md → "Weather"): more of the
+            // scene's own air, else fog, once the light under it is known.
+            const haze = if (weather_rules.now(world)) |now| haze_mod.Haze.of(&now) else null;
+            var hazy = component.*;
+            // The height the fog thins from is over the land as well.
+            if (component.air and planetOf(world, &self.world_matrices) == null) hazy.air_height += sky_clouds.landHeight(world);
+            if (haze) |*held| if (component.air) held.intoAir(&hazy);
             const airing = self.work.begin(component.air or full_sky != null);
             const air = world_air.begin(self, .{
                 .world = world,
-                .environment = component,
+                .environment = &hazy,
                 .maps = &maps,
                 .camera = camera,
                 .view_proj = view_proj,
@@ -1407,19 +1476,45 @@ pub const WorldRenderer = struct {
                 .lights = data.gpu_lights[0..data.light_count],
                 // A probe's capture is drawn without the camera's post effects.
                 .hdr = early_post != null and !self.capturing,
+                .drawn_height = size.height,
             });
             self.work.end(.air, airing);
             if (air == null) self.pipeline.bindEnvironmentMaps(maps.specular, maps.background, maps.brdf_lut, maps.generation);
             environment_uniforms = env_uniforms.pack(value, &maps.sh, environment_maps_mod.max_lod, maps.hdri_ready);
             if (self.atmosphere_frame) |*sky_frame| env_uniforms.packAtmosphere(&environment_uniforms, sky_frame);
             // A picture rebuilt over time takes every sample for one of its shifted camera's, the sky's too.
-            environment_uniforms.inv_view_proj = math.matToColMajor(zm.inverse(if (rebuilds) zm.mul(view, scene_camera.projectionMatrix(aspect)) else view_proj));
+            const lens = if (rebuilds) scene_camera.projectionMatrix(aspect) else proj;
+            // `sky_air.wgsl` and the full sky look from zero. The sky of 1.0.0
+            // keeps the matrix it had.
+            environment_uniforms.inv_view_proj = math.matToColMajor(zm.inverse(if (air != null) env_uniforms.skyProjection(view, lens) else if (rebuilds) zm.mul(view, lens) else view_proj));
             environment_uniforms.lighting[2] *= brighter;
             if (air) |lookup| {
                 environment_uniforms.air = lookup.air;
                 environment_uniforms.full_sky = lookup.sky;
             }
-        } else world_air.off(self);
+            const seen = world_air.Input{
+                .world = world,
+                .environment = &hazy,
+                .maps = &maps,
+                .camera = camera,
+                .view_proj = view_proj,
+                .target = target,
+                .time = time,
+                .settings = settings,
+                .lights = data.gpu_lights[0..data.light_count],
+                .hdr = early_post != null and !self.capturing,
+                .drawn_height = size.height,
+                .drops = .{ .on = shows_drops, .size = size, .jitter = jitter },
+            };
+            world_clouds.begin(self, seen, &environment_uniforms);
+            world_lightning.begin(self, seen, &environment_uniforms);
+            if (haze) |*held| if (!component.air) world_downfall.hazeOver(self, seen, held, &environment_uniforms);
+            world_downfall.begin(self, seen, &environment_uniforms);
+        } else {
+            world_air.off(self);
+            world_clouds.off(self);
+            world_downfall.off(self);
+        }
         self.pipeline.uploadEnvironment(&environment_uniforms);
         // Before the first texture is loaded, which the kept draws may do.
         self.beginTextures(view_proj, camera.position(), &size, data.uniforms.mip_bias);
@@ -1433,6 +1528,7 @@ pub const WorldRenderer = struct {
             self.prepareCulling(view_proj, &frame, data.gpu_lights[0..data.light_count]);
         }
         world_visibility.reachForCustom(self, world);
+        world_downfall.reach(self, world);
         // Room for every style this frame could make BEFORE any group 0 is
         // handed out (docs/RENDERING.md → "Toon shading"): a grown buffer
         // rebuilds the scene bind group, which every probe group and every
@@ -1482,7 +1578,7 @@ pub const WorldRenderer = struct {
         // the other line's: this one goes on from its own.
         if (other_line and history_valid and self.kept.ready) try self.noteKeptMoved();
         const previous_view_proj = if (history_valid) self.previous_view_proj else view_proj;
-        const sky_proj = skyProjection(view, proj);
+        const sky_proj = env_uniforms.skyProjection(view, proj);
         const previous_sky_proj = if (history_valid) self.previous_sky_proj else sky_proj;
         if (!self.capturing) self.motion.beginFrame(self.allocator, self.velocity_frame and follows_all, history_valid);
 
@@ -1632,10 +1728,12 @@ pub const WorldRenderer = struct {
         // right behind it: nothing that can fail may stand between the two.
         try self.layOutOnGpu();
         self.beginShadowMaps();
+        world_downfall.ready(self, main_draws);
         self.pipeline.renderWithSky(opaque_view, main_draws, &frame, hdr, environment != null);
         self.laidOut(self.pipeline.arrived);
         self.endShadowMaps(self.pipeline.arrived);
-        if (contact) self.drawContactShadows(color_view, &.{ .view_proj = view_proj, .inv_view_proj = camera_view.inv_view_proj, .forward = camera_view.forward, .reach = contact_reach }, size.width, size.height, hdr);
+        if (!self.pipeline.arrived) world_downfall.lost(self);
+        if (contact) self.drawContactShadows(color_view, &.{ .view = view, .projection = proj, .eye = camera_view.position, .forward = camera_view.forward, .reach = contact_reach }, size.width, size.height, hdr);
 
         // The outlines (docs/RENDERING.md → "Outlines"): every `Outline`'s
         // inverted hull over the opaque picture, before the decals. No
@@ -1665,7 +1763,7 @@ pub const WorldRenderer = struct {
         // Glass, over a copy of everything so far (docs/RENDERING.md →
         // "Surface layers"). No glass, no copy and no pass.
         if (glass) {
-            self.pipeline.layered.takeBehind(self.device, self.queue, glass_format, picture_view, size.width, size.height, !hdr);
+            self.pipeline.layered.takeBehind(self.device, self.queue, glass_format, picture_view, size.width, size.height, !hdr, world_downfall.behindGlass(self));
             self.pipeline.renderSeeThrough(picture_view, self.draws.items[0..self.opaque_count], hdr);
         }
 
@@ -1722,12 +1820,11 @@ pub const WorldRenderer = struct {
         // loading (never clearing) the same colour and depth targets
         // (docs/RENDERING.md → "Particles") — every emitter nearer than
         // every translucent mesh, which in most scenes is all of them.
-        // The small ones go onto the whole picture, when that is another one
-        // (docs/RENDERING.md → "Small particles"), unless something is done to all
-        // the scene that they would be left out of.
-        const leaves_small = follows_all and !self.capturing and (rebuilds or size.width < size.shown_width) and
-            (post_params == null or !(post_params.?.depth_of_field > 0 or post_params.?.painterly > 0));
+        // The small ones go onto the whole picture (`leaves_small`).
         self.renderParticles(picture_view, translucent_plan.after_sprites, hdr, leaves_small);
+        // Rain and snow, nearer than nearly all of that, unless this is a
+        // picture that is still to be smoothed, rebuilt or made larger.
+        if (shows_drops == .scene) world_downfall.show(self, picture_view, hdr);
 
         // The composite pass: bloom (only while `bloom > 0`) → exposure →
         // tone map → grade → vignette → chromatic aberration → grain → FXAA,
@@ -1809,6 +1906,7 @@ pub const WorldRenderer = struct {
         };
         if (!hdr and apart) self.showSized(&sizing, target.view);
         if (!hdr and leaves_small) self.renderSmallParticles(target.view, false, translucent_plan.after_sprites, size, jitter);
+        if (!hdr and shows_drops == .whole) world_downfall.show(self, target.view, false);
         if (post_params) |params| {
             // Screen-space effects first (SSAO), over the scene's HDR; the
             // composite then reads whatever they left — the HDR intermediate
@@ -1836,6 +1934,7 @@ pub const WorldRenderer = struct {
                 effects.params.taa = false;
                 effects.params.motion_blur = 0;
             }
+            if (shows_drops == .smoothed) effects.over = world_downfall.overSmoothed(self);
             if (effects.params.wantsEffects()) {
                 if (self.effects == null) self.effects = post_effects_mod.PostEffects.init(self.device, self.queue);
                 source = self.effects.?.run(effects);
@@ -1845,6 +1944,7 @@ pub const WorldRenderer = struct {
                 source = self.lightSized(&sizing);
             }
             if (leaves_small) self.renderSmallParticles(source, true, translucent_plan.after_sprites, size, jitter);
+            if (shows_drops == .whole) world_downfall.show(self, source, true);
             if (rebuilds and params.motion_blur > 0) {
                 if (self.shown_effects == null) self.shown_effects = post_effects_mod.PostEffects.init(self.device, self.queue);
                 effects.scene = source;
@@ -1922,14 +2022,6 @@ pub const WorldRenderer = struct {
         if (sizing.age != null) self.temporal.?.add(sizing.inputs, whole);
         if (whole) |view| return view;
         return if (sizing.size.resized()) self.upscaler.?.light(sizing.size, sizing.inputs.picture) else sizing.inputs.picture;
-    }
-
-    /// `view` then `proj` for a direction instead of a point: the camera
-    /// turned as it is and standing at the origin.
-    fn skyProjection(view: Mat, proj: Mat) Mat {
-        var turned = view;
-        turned[3] = .{ 0, 0, 0, 1 };
-        return zm.mul(turned, proj);
     }
 
     /// 1.0's motion vectors.
@@ -2040,9 +2132,9 @@ pub const WorldRenderer = struct {
     }
 
     /// Whether this frame draws anything that leaves neither a depth nor a motion
-    /// vector: blended meshes, glass, particles (`layer_change.zig`).
+    /// vector: blended meshes, glass, particles, rain (`layer_change.zig`).
     fn drawsLayers(self: *const WorldRenderer) bool {
-        return self.draws.items.len > self.opaque_count or self.sees_through or self.particle_draws.items.len > 0;
+        return self.draws.items.len > self.opaque_count or self.sees_through or self.particle_draws.items.len > 0 or world_downfall.falls(self);
     }
 
     /// Every path that appends an instance must append its previous model too,
@@ -2218,6 +2310,7 @@ pub const WorldRenderer = struct {
     pub const internLayers = world_materials.internLayers;
     pub const headMatrix = world_materials.headMatrix;
     pub const customFor = world_materials.customFor;
+    pub const takeShaderAnswers = world_materials.takeShaderAnswers;
     pub const pushOutline = world_materials.pushOutline;
     pub const lutFor = world_materials.lutFor;
     pub const materialFileFor = world_materials.materialFileFor;
@@ -2246,6 +2339,8 @@ pub const WorldRenderer = struct {
 
 test {
     _ = @import("world_air.zig");
+    _ = @import("world_clouds.zig");
+    _ = @import("world_downfall.zig");
     _ = @import("post_params_tests.zig");
     // Crowds drawn GPU-driven (docs/SCALE.md → "Drawing"), and the Phase 25
     // part 2 gate: a million drawn at 1080p.
@@ -2298,6 +2393,8 @@ test {
     _ = @import("debug_draw_render_tests.zig");
     // The Phase 24 gate's overlay screenshot (docs/FIGHTING.md).
     _ = @import("fight_overlay_render_tests.zig");
+    _ = @import("net_layers_render_tests.zig");
+    _ = @import("net_kept_render_tests.zig");
     _ = @import("environment_render_tests.zig");
     // The HDRI's decode and lighting built in the background: the fallback,
     // the slow disk, the readback, the hot reload.
@@ -2346,6 +2443,7 @@ test {
     _ = @import("planet_render_tests.zig");
     // The atmosphere sky, and a planet's scatter and ruins (Phase 27 part 2).
     _ = @import("atmosphere_render_tests.zig");
+    _ = @import("sky_height_render_tests.zig");
     // Phase 22's gate: toon + outline + face shading against a reference, the
     // plain scene against its pre-Phase-22 hash, a 4K replay capture.
     _ = @import("gate22_tests.zig");

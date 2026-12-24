@@ -158,3 +158,50 @@ test "truncate drops every registration from an index on, by id and by name, and
     reg.truncate(2);
     try std.testing.expectEqual(@as(usize, 2), reg.count());
 }
+
+test "one taken out is found by nobody and the others keep their order; put back it is where it was" {
+    var reg = ComponentRegistry.init(std.testing.allocator);
+    defer reg.deinit();
+    try reg.registerType(Position, .{ .type_id = 0, .name = "Position", .size = 0, .alignment = 0, .fields = &pos_fields });
+    try reg.registerType(Velocity, .{ .type_id = 0, .name = "Velocity", .size = 0, .alignment = 0, .fields = &vel_fields });
+    try reg.registerType(Health, .{ .type_id = 0, .name = "Health", .size = 0, .alignment = 0, .fields = &health_fields });
+
+    const taken = reg.takeOut(1);
+    try std.testing.expectEqualStrings("Velocity", taken.name);
+    try std.testing.expectEqual(@as(usize, 2), reg.count());
+    try std.testing.expect(reg.getMetaByName("Velocity") == null and reg.getMeta(typeId(Velocity)) == null);
+    try std.testing.expectEqual(&reg.allMetas()[1], reg.getMeta(typeId(Health)).?);
+    try std.testing.expectEqualStrings("Health", reg.getMetaByName("Health").?.name);
+
+    // The name is another's meanwhile, and its own again after.
+    try reg.register(.{ .type_id = 42, .name = "Velocity", .size = 12, .alignment = 4, .fields = &vel_fields });
+    try std.testing.expectEqual(@as(u64, 42), reg.getMetaByName("Velocity").?.type_id);
+    reg.truncate(2);
+    try reg.putBack(1, taken);
+    for ([_][]const u8{ "Position", "Velocity", "Health" }, reg.allMetas()) |name, *meta| {
+        try std.testing.expectEqualStrings(name, meta.name);
+        try std.testing.expectEqual(meta, reg.getMetaByName(name).?);
+        try std.testing.expectEqual(meta, reg.getMeta(meta.type_id).?);
+    }
+    try std.testing.expectEqual(typeId(Velocity), reg.getMetaByName("Velocity").?.type_id);
+}
+
+test "one taken out is not found by a name it had before either, and is again when it is put back" {
+    var reg = ComponentRegistry.init(std.testing.allocator);
+    defer reg.deinit();
+    try reg.registerType(Position, .{ .type_id = 0, .name = "Position", .size = 0, .alignment = 0, .fields = &pos_fields });
+    try reg.registerType(Velocity, .{ .type_id = 0, .name = "Velocity", .was = &.{.{ .name = "Speed", .since = "1.1.0" }}, .size = 0, .alignment = 0, .fields = &vel_fields });
+    try std.testing.expectEqual(typeId(Velocity), reg.getMetaByName("Speed").?.type_id);
+
+    const taken = reg.takeOut(1);
+    try std.testing.expect(reg.getMetaByName("Speed") == null);
+    try std.testing.expect(!reg.anyRenamed());
+    try reg.putBack(1, taken);
+    const again = reg.getMetaByName("Speed") orelse return error.NotPutBack;
+    try std.testing.expectEqual(typeId(Velocity), again.type_id);
+
+    // Dropped for good, with every one after it.
+    reg.truncate(1);
+    try std.testing.expect(reg.getMetaByName("Speed") == null);
+    try std.testing.expect(!reg.anyRenamed());
+}

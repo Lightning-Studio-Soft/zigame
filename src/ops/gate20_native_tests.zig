@@ -367,3 +367,54 @@ test "a src/root.zig that appears while the session is open is noticed, not buil
     try expect(built.ok);
     try expect(session.registry.getMetaByName("Wobble") != null);
 }
+
+/// A project as the release before the engine had a `Team` and a `Room` saved
+/// it: both are its own, and a system and a script work with them.
+const old_scene = @embedFile("../native/example/old_names/main.json");
+/// The digest of its world after one second, in that release.
+const old_digest: u64 = 0x25904ddf30339166;
+
+test "a project whose own code has a Team from before the engine's plays, saves and opens again as it did" {
+    const allocator = std.testing.allocator;
+    var project = try NativeProject.init();
+    defer project.deinit();
+    try project.writeSource(@embedFile("../native/example/old_names/root.zig"));
+    try project.tmp.dir.createDirPath(std.testing.io, "wobbly/scripts");
+    try project.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "wobbly/scripts/herald.lua", .data = @embedFile("../native/example/old_names/herald.lua") });
+    try project.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "wobbly/scenes/main.json", .data = old_scene });
+    // The template's own play test is about an empty scene.
+    try project.tmp.dir.deleteTree(std.testing.io, "wobbly/tests");
+
+    const session = try project.open();
+    defer session.deinit();
+    const ops = session.ops();
+    // Nothing is wrong with it; one line for each name says what to do about it.
+    const report = try ops.check(allocator);
+    defer Session.freeCheckResult(allocator, report);
+    for (report.diagnostics) |item| if (item.severity != .info) std.debug.print("{s}: {s}\n", .{ item.path orelse "", item.message });
+    try expect(report.ok);
+    for ([_][]const u8{ "\"Team\"", "\"Room\"" }) |name| try expect(hasDiagnostic(report.diagnostics, .info, "src/root.zig", name));
+
+    try ops.setPlayState(.playing);
+    try ops.step(60);
+    try expectEqual(old_digest, session.stateDigest());
+    try ops.setPlayState(.stopped);
+
+    // Saved with one number changed, the file differs in that number alone.
+    const squire = try findEntity(session, allocator, "Squire");
+    try ops.setComponent(.{ .entity = squire, .component = "Team", .fields_json = "{\"side\":1}" });
+    try ops.saveScene("scenes/main.json");
+    const saved = try session.project.readFile(allocator, "scenes/main.json", 1 << 20);
+    defer allocator.free(saved);
+    const at = std.mem.lastIndexOf(u8, old_scene, "\"side\": 2").?;
+    const wanted = try std.mem.concat(allocator, u8, &.{ old_scene[0..at], "\"side\": 1", old_scene[at + 9 ..] });
+    defer allocator.free(wanted);
+    try expectEqualStrings(wanted, saved);
+
+    const again = try project.open();
+    defer again.deinit();
+    const side = try again.ops().eval(allocator, .{ .source = "Squire.Team.side + Knight.Team.side * 10 + Herald.Room.number * 100" });
+    defer Session.freeEvalResult(allocator, side);
+    try expectEqualStrings("", side.err);
+    try expectEqualStrings("721", side.value);
+}

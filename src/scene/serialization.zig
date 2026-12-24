@@ -114,6 +114,9 @@ pub const Diag = struct {
     component: ?[]const u8 = null,
     /// Field name (static lifetime), when known.
     field: ?[]const u8 = null,
+    /// What a message calls a table's first row: 0, as JSON counts, or 1 for
+    /// rows a script wrote.
+    first_row: usize = 0,
     /// Set by whoever reads what a RUNNING world wrote (a save, a snapshot, an
     /// entity a host sends): a number past its field's range is held to it, where
     /// a person's file is refused. The engine's own clocks pass theirs: a looping
@@ -125,7 +128,8 @@ pub const Diag = struct {
         return self.buffer[0..self.len];
     }
 
-    fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
+    /// Say why, in place of what was said.
+    pub fn set(self: *Diag, comptime fmt: []const u8, args: anytype) void {
         var writer: std.Io.Writer = .fixed(&self.buffer);
         // A message longer than the buffer is simply cut.
         writer.print(fmt, args) catch {};
@@ -267,8 +271,24 @@ pub fn writeComponents(jws: *Stringify, world: *const World, registry: *const Co
 /// added after 1.0.0 never appears in an old scene the person did not change.
 /// Everything else writes every field: a save is applied onto the live world
 /// as a partial update, where a missing key would keep the live value, and
-/// `get_entity` and the network show the whole component.
-pub const Fields = enum { every, file };
+/// `get_entity` shows the whole component. A **spawn** on the wire is read
+/// into a component made new, like a file, and is kept by nobody: it says only
+/// what is not at its default (`changed`), marked or not.
+pub const Fields = enum {
+    every,
+    file,
+    changed,
+
+    /// Whether a value at its default is left out: `marked` is the field's or
+    /// the table's `omit_default`.
+    fn leavesOut(self: Fields, marked: bool) bool {
+        return switch (self) {
+            .every => false,
+            .file => marked,
+            .changed => true,
+        };
+    }
+};
 
 /// `writeComponents` with the choice of `Fields`.
 pub fn writeComponentsAs(jws: *Stringify, world: *const World, registry: *const ComponentRegistry, entity: Entity, fields: Fields) Stringify.Error!void {
@@ -297,13 +317,13 @@ pub fn writeComponentWith(jws: *Stringify, meta: *const ComponentMeta, ptr: [*]c
 pub fn writeComponentAs(jws: *Stringify, meta: *const ComponentMeta, ptr: [*]const u8, extra: []const FieldDescriptor, fields: Fields) Stringify.Error!void {
     try jws.beginObject();
     for (meta.fields) |*descriptor| {
-        if (fields == .file and descriptor.omit_default and meta.default_bytes != null and
+        if (fields.leavesOut(descriptor.omit_default) and meta.default_bytes != null and
             atDefault(descriptor, ptr, meta.default_bytes.?.ptr)) continue;
         try jws.objectField(descriptor.name);
         try writeField(jws, descriptor, ptr);
     }
     for (meta.rows) |*table| {
-        if (fields == .file and table.omit_default and field_access.rowCount(ptr, table) == 0) continue;
+        if (fields.leavesOut(table.omit_default) and field_access.rowCount(ptr, table) == 0) continue;
         try jws.objectField(table.name);
         try writeRowsAs(jws, table, ptr, fields);
     }
@@ -326,7 +346,7 @@ fn writeRowsAs(jws: *Stringify, table: *const RowsDescriptor, ptr: [*]const u8, 
         const row = field_access.rowPtr(ptr, table, index);
         try jws.beginObject();
         for (table.fields) |*descriptor| {
-            if (fields == .file and descriptor.omit_default and table.default_row.len == table.stride and
+            if (fields.leavesOut(descriptor.omit_default) and table.default_row.len == table.stride and
                 atDefault(descriptor, row, table.default_row.ptr)) continue;
             try jws.objectField(descriptor.name);
             try writeField(jws, descriptor, row);
@@ -744,7 +764,7 @@ pub inline fn saidAnew(object: std.json.ObjectMap, key: []const u8, what: anytyp
 /// Longest row a scene file may carry, in bytes. The dry run validates into a
 /// scratch buffer this size, so a rejected table cannot leave half its rows
 /// written; every built-in row type is far below it.
-pub const max_row_bytes: usize = 512;
+pub const max_row_bytes: usize = 1024;
 
 /// Apply a JSON array to a row table: the whole list is **replaced**, so a
 /// scene file (or a `set_component`) always says what the table is, never what
@@ -776,7 +796,7 @@ fn applyRows(
         const row_object = switch (item) {
             .object => |row_object| row_object,
             else => {
-                diag.set("{s}.{s}[{d}] must be an object", .{ meta.name, table.name, index });
+                diag.set("{s}.{s}[{d}] must be an object", .{ meta.name, table.name, index + diag.first_row });
                 return error.InvalidValue;
             },
         };
@@ -792,13 +812,13 @@ fn applyRows(
         var row_iter = row_object.iterator();
         while (row_iter.next()) |entry| {
             const field_descriptor = rowField(table, entry.key_ptr.*) orelse {
-                diag.set("{s}.{s}[{d}] has no field \"{s}\"", .{ meta.name, table.name, index, entry.key_ptr.* });
+                diag.set("{s}.{s}[{d}] has no field \"{s}\"", .{ meta.name, table.name, index + diag.first_row, entry.key_ptr.* });
                 return error.UnknownField;
             };
             if (saidAnew(row_object, entry.key_ptr.*, field_descriptor)) continue;
             diag.field = field_descriptor.name;
             applyField(meta, field_descriptor, row, entry.value_ptr.*, diag, false) catch |err| {
-                nameRow(diag, meta.name, table.name, index, field_descriptor.name);
+                nameRow(diag, meta.name, table.name, index + diag.first_row, field_descriptor.name);
                 return err;
             };
             diag.field = table.name;
@@ -830,7 +850,7 @@ fn nameRow(diag: *Diag, component: []const u8, table: []const u8, index: usize, 
 /// works on a copy so that a bad runtime field leaves nothing half-written, and
 /// the copy is a stack buffer; a component bigger than this (there is none) is
 /// applied in place instead.
-pub const max_component_scratch: usize = 4096;
+pub const max_component_scratch: usize = 8192;
 
 /// **`applyComponentJson` for a component that may carry runtime fields.** The
 /// metadata's own fields are applied first, because the runtime ones are keyed

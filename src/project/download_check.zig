@@ -57,10 +57,15 @@ pub const Reading = struct {
         if (!self.over()) return "";
         const index: usage.ReferenceIndex = try .build(arena, project);
         var idle: std.ArrayList(File) = .empty;
+        // What each of them is exported from, for nothing else uses it.
+        var sources: std.ArrayList(?usage.Place) = .empty;
         var used: ?File = null;
         for (self.files) |file| {
-            if (isAsset(file.path) and index.get(file.path) == 0) {
+            const use = index.use(file.path);
+            const is_made = use.how == .made and use.times == 1;
+            if (isAsset(file.path) and (use.times == 0 or is_made)) {
                 try idle.append(arena, file);
+                try sources.append(arena, if (is_made) use.place else null);
             } else if (used == null) used = file;
         }
         // Taking out what nothing uses changes nothing of the game: the first
@@ -70,12 +75,12 @@ pub const Reading = struct {
         if (bytesOf(idle.items) >= enough) {
             const paths = try arena.alloc([]const u8, idle.items.len);
             for (paths, idle.items) |*path, file| path.* = file.path;
-            const spoken_of = try mentions.find(arena, blocking_io.io(), project.root, paths, .spoken_of);
+            const spoken_of = try mentions.find(arena, blocking_io.io(), project.root, &.{}, paths, .spoken_of);
             var unnamed: std.ArrayList(File) = .empty;
             var kept_bytes: u64 = 0;
             var kept: ?usize = null;
-            for (idle.items, spoken_of, 0..) |file, mention, place| {
-                if (mention == null) {
+            for (idle.items, spoken_of, sources.items, 0..) |file, mention, source, place| {
+                if (mention == null and source == null) {
                     try unnamed.append(arena, file);
                 } else {
                     kept_bytes += file.bytes;
@@ -83,7 +88,7 @@ pub const Reading = struct {
                 }
             }
             if (bytesOf(unnamed.items) >= enough) return takeOut(arena, unnamed.items);
-            if (kept_bytes >= enough) return askFirst(arena, idle.items[kept.?], spoken_of[kept.?].?);
+            if (kept_bytes >= enough) return askFirst(arena, idle.items[kept.?], spoken_of[kept.?], sources.items[kept.?]);
         }
         return smaller(arena, (used orelse return "").path);
     }
@@ -134,13 +139,16 @@ fn takeOut(arena: Allocator, files: []const File) Text {
 }
 
 /// One that no file the engine reads names, and that somebody may need all
-/// the same: it is not for us to say that it can go.
-fn askFirst(arena: Allocator, file: File, mention: mentions.Mention) Text {
-    const why = if (mention.word) |word|
-        try print(arena, "{s} speaks of \"{s}\"", .{ mention.file, word })
-    else
-        try print(arena, "{s} could not be read", .{mention.file});
-    return print(arena, "{s} takes {f}. No scene, screen, script or table of the game names it, but {s}: see whether the game still needs it.", .{ file.path, words.size(file.bytes), why });
+/// the same: it is not for us to say that it can go. One of `mention` and
+/// `source` says why.
+fn askFirst(arena: Allocator, file: File, mention: ?mentions.Mention, source: ?usage.Place) Text {
+    const said = mention orelse return keptFor(arena, file, "{s} is exported to it", .{source.?.file});
+    const word = said.word orelse return keptFor(arena, file, "{s} could not be read", .{said.file});
+    return keptFor(arena, file, "{s} speaks of \"{s}\"", .{ said.file, word });
+}
+
+fn keptFor(arena: Allocator, file: File, comptime why: []const u8, args: anytype) Text {
+    return print(arena, "{s} takes {f}. No scene, screen, script or table of the game names it, but " ++ why ++ ": see whether the game still needs it.", .{ file.path, words.size(file.bytes) } ++ args);
 }
 
 /// What the project's own files take, or null when it sets no download budget.

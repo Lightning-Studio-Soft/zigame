@@ -41,6 +41,7 @@ const noise = @import("../procgen/noise.zig");
 const simulation = @import("simulation.zig");
 const flow_field = @import("flow_field.zig");
 const footprint_mod = @import("footprint.zig");
+const Trial = @import("trial.zig").Trial;
 
 const World = world_mod.World;
 const Entity = sparse_set.Entity;
@@ -89,6 +90,8 @@ pub const Instance = struct {
     /// Seconds owed to the crowd's own tick rate.
     accumulator: f32 = 0,
     ticks: u64 = 0,
+    /// It was here when a trial began (`Crowds.beginTrial`).
+    before_trial: bool = false,
 };
 
 /// Optional host ground height sampler (e.g. `Planet` / `TerrainVolume` surface).
@@ -167,12 +170,15 @@ pub const Crowds = struct {
     spawners: std.ArrayList(Entity) = .empty,
     /// Optional external ground height hook (`Planet` / `TerrainVolume`).
     ground_hook: ?GroundHook = null,
+    /// Every crowd as it was when a trial began (`beginTrial`).
+    trial: ?Trial = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) Crowds {
         return .{ .allocator = allocator, .io = io, .threads = jobs.defaultThreadCount() };
     }
 
     pub fn deinit(self: *Crowds) void {
+        self.keepTrial();
         self.destroyAll();
         self.instances.deinit(self.allocator);
         if (self.pool) |*pool| pool.deinit();
@@ -191,6 +197,7 @@ pub const Crowds = struct {
     /// Forget every crowd. The World is about to be replaced (Stop, a scene
     /// load), which takes the handles with it.
     pub fn reset(self: *Crowds) void {
+        self.keepTrial();
         self.destroyAll();
         self.deaths.clearRetainingCapacity();
         self.attacks.clearRetainingCapacity();
@@ -202,6 +209,8 @@ pub const Crowds = struct {
     }
 
     fn destroyInstance(self: *Crowds, instance: *Instance) void {
+        // Set aside: the trial has it (`beginTrial`).
+        if (instance.before_trial) return;
         instance.sim.deinit();
         self.allocator.destroy(instance);
     }
@@ -227,9 +236,50 @@ pub const Crowds = struct {
         return if (builtin.single_threaded) 1 else @max(self.threads, 1);
     }
 
+    /// **From now on a crowd that goes is set aside**, not destroyed, until
+    /// `undoTrial` or `keepTrial` (`trial.zig`).
+    pub fn beginTrial(self: *Crowds) error{OutOfMemory}!void {
+        self.keepTrial();
+        self.trial = try .begin(self.allocator, self.instances.values());
+    }
+
+    /// What was set aside is gone for good.
+    pub fn keepTrial(self: *Crowds) void {
+        const trial = self.trial orelse return;
+        defer trial.deinit(self.allocator);
+        self.trial = null;
+        for (trial.crowds) |*was| {
+            was.instance.before_trial = false;
+            if (self.instances.get(was.instance.entity) != was.instance) self.destroyInstance(was.instance);
+        }
+    }
+
+    /// The crowds are the ones there were when the trial began, in their order,
+    /// each as it was. The `Handle`s are the world's, for the caller to put back
+    /// with it. True when a `sync` ran since: `layAgain` next.
+    pub fn undoTrial(self: *Crowds) RestoreError!bool {
+        const trial = self.trial orelse return false;
+        defer trial.deinit(self.allocator);
+        self.trial = null;
+        // All that were made since.
+        self.destroyAll();
+        var failed: ?RestoreError = null;
+        for (trial.crowds) |*was| {
+            was.instance.before_trial = false;
+            // The table held them all, so there is room.
+            self.instances.putAssumeCapacity(was.instance.entity, was.instance);
+            was.putBack() catch |err| {
+                failed = err;
+            };
+        }
+        if (failed) |err| return err;
+        return trial.synced;
+    }
+
     /// Bring the table in step with the world: make, rebuild and drop
     /// instances, lay obstacles, ground and targets. Cheap when nothing moved.
     pub fn sync(self: *Crowds, world: *World) !void {
+        if (self.trial) |*trial| trial.synced = true;
         // Drop what is gone.
         self.dropped.clearRetainingCapacity();
         for (self.instances.keys()) |entity| {
@@ -256,27 +306,48 @@ pub const Crowds = struct {
                 }
             }
             const live = instance orelse try self.makeInstance(world, entity, settings, origin, structural);
-            live.sim.applySettings(liveSettings(settings));
-            const world_changed = live.seen_revision != world.write_revision;
-            var ground_changed = false;
-            if (world_changed or self.ground_hook != null) {
-                const prev_ground = live.ground_signature;
-                try self.layGround(world, live, settings, origin);
-                ground_changed = live.ground_signature != prev_ground;
+            // An entity made anew on the same id has none, and one that a rollback put back has
+            // the one of that time, whose crowd may be gone.
+            const held = world.getComponent(entity, Handle);
+            if (held == null or held.?.instance != live) try world.setComponent(entity, Handle, .{ .instance = live });
+            try self.layWorld(world, live, settings, origin);
+        }
+    }
+
+    /// Lay the world around the crowds again, as a `sync` does: another world
+    /// was laid around them in a trial. One that the world has no more, or has
+    /// in another size or place, stays as it is until the next `sync`.
+    pub fn layAgain(self: *Crowds, world: *const World) !void {
+        for (self.instances.values()) |live| {
+            const settings = world.getComponent(live.entity, Crowd) orelse continue;
+            const origin = world_matrices.positionOf(world, live.entity);
+            if (live.structural == structuralSignature(settings, origin)) try self.layWorld(world, live, settings, origin);
+        }
+    }
+
+    /// Give a crowd its live settings, and the ground, the walls, the targets
+    /// and the attackables that `world` has now.
+    fn layWorld(self: *Crowds, world: *const World, live: *Instance, settings: *const Crowd, origin: Vec) !void {
+        live.sim.applySettings(liveSettings(settings));
+        const world_changed = live.seen_revision != world.write_revision;
+        var ground_changed = false;
+        if (world_changed or self.ground_hook != null) {
+            const prev_ground = live.ground_signature;
+            try self.layGround(world, live, settings, origin);
+            ground_changed = live.ground_signature != prev_ground;
+        }
+        if (world_changed or ground_changed or live.dirty_target) {
+            if (world_changed or ground_changed) {
+                try self.layObstacles(world, live, settings);
+                try self.layAttackables(world, live, settings);
             }
-            if (world_changed or ground_changed or live.dirty_target) {
-                if (world_changed or ground_changed) {
-                    try self.layObstacles(world, live, settings);
-                    try self.layAttackables(world, live, settings);
-                }
-                try self.layTargets(world, live, settings);
-                live.seen_revision = world.write_revision;
-                live.dirty_target = false;
-                // Integrated here, not on the first step: the stopped preview
-                // and the `flow_field` layer show where the units will go
-                // before Play, and the first step pays nothing for it.
-                _ = try live.sim.field.rebuildIfDirty();
-            }
+            try self.layTargets(world, live, settings);
+            live.seen_revision = world.write_revision;
+            live.dirty_target = false;
+            // Integrated here, not on the first step: the stopped preview
+            // and the `flow_field` layer show where the units will go
+            // before Play, and the first step pays nothing for it.
+            _ = try live.sim.field.rebuildIfDirty();
         }
     }
 

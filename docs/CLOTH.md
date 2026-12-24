@@ -56,12 +56,13 @@ What the cloth does with numbers it cannot simulate (a stranger's glTF or scene,
 - **A garment that cannot be built** (`InvalidMesh`, `TooManyParticles`, no triangle) falls back to a `sheet`, as a missing asset does, with a warning in the log; the other cloths keep ticking.
 - **Size.** A glTF garment may weld to at most 65,536 particles and hand the welder at most 524,288 raw vertices or triangles; past either it is refused with `TooManyParticles`. The presets stop near 17,000.
 - **Reset.** `reset`, `zigame.cloth.reset` and Stop release every manual `pin` and restore the garment's own pins (its `pin_mode` or `COLOR_0`), including one `unpin` let go of.
-- **Rollback** refuses a scene with a `Cloth`, as it refuses physics (docs/NETWORKING.md); lockstep runs it.
+- **Rollback** plays a scene with a `Cloth`: each machine moves its own garment, once a tick, and a script that asks where it is gets nil (docs/NETWORKING.md → "The save"). In lockstep and in a game alone a script reads it as ever.
 - **Pause.** A paused cloth that has stepped stays where it is, `cloth_stats` included; only a stopped preview, never stepped, follows its entity.
 - **Digest.** The cloth digest covers every cloth, in entity order.
 - **Settings.** Every frame steps with settings held to ranges wider than the inspector's: a value that is not finite takes its default; wind, turbulence and gravity stop at 100 m/s; drag at 10. `impulse` holds the speed it gives to `max_speed` (18 m/s); `pin` and `grab` refuse a position farther than 1e9 m. A frame that still leaves a particle not finite puts the garment back on its reference pose at rest.
+- **The weather.** Where the scene has a `Weather`, its wind at the cloth's entity is added to `wind`, gusts and all. `weather_wind` is the share of it: 0 for a cape or a curtain indoors.
 - **Broadphase.** Each self-collision gather keeps at most 16 pairs per particle and examines at most 256 candidates per particle; a layer gather has the same budget. A cloth scaled to zero or collapsed into one spot stays bounded, and one far from the origin keeps its own hash cells.
-- **Floating origin.** A shift moves the cached body mesh colliders with the cloths.
+- **Floating origin.** A shift moves the cached body mesh colliders with the cloths, and a rollback that takes the shift back moves both back.
 
 ## Scripting, CLI, MCP, and debug draw
 

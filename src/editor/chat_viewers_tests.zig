@@ -307,6 +307,19 @@ test "a Markdown file the reply names renders its heading, table and list in the
     }
 }
 
+test "a link by a file's address opens the file: Antigravity CLI writes every link that way" {
+    const fixture = try Fixture.create();
+    defer fixture.destroy();
+    try fixture.session.project.writeFile("DESIGN.md", "# Fox\n");
+    const root = fixture.session.project.root;
+    // On Windows it begins with a drive.
+    const address = try std.fmt.allocPrint(allocator, "file://{s}{s}/DESIGN.md#L1-L2", .{ if (root[0] == '/') "" else "/", root });
+    defer allocator.free(address);
+    fixture.pane.openDocument(address);
+    const sheet = if (fixture.pane.document) |*value| value else return error.SheetNotOpened;
+    try std.testing.expectEqualStrings("DESIGN.md", sheet.path);
+}
+
 test "a path outside the project is never a link and never opens" {
     const fixture = try Fixture.create();
     defer fixture.destroy();

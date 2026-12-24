@@ -136,6 +136,9 @@ pub const Options = struct {
     /// request carries a lane (and `lane_agent` says only the editor starts
     /// sessions).
     lane_sessions: ?tools.lane_session_tools.LaneSessions = null,
+    /// **What Blender's jobs came to**, for the next answer
+    /// (`tools.Context.job_note`; `blender_background.takeNews`). Null tells nothing.
+    job_note: ?tools.AnswerNote = null,
 };
 
 /// Where Claude Code's lane hooks post: `/hooks/<event>` (`Options.hooks`).
@@ -965,6 +968,7 @@ pub const Server = struct {
             .lane_sessions = self.options.lane_sessions,
             .lane_session = caller.lane_session,
             .answer_note = if (self.options.hooks) |hooks| hooks.note else null,
+            .job_note = self.options.job_note,
             .old_names = &self.old_names,
         };
         const set = self.options.tool_set;

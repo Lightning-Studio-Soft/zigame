@@ -258,13 +258,18 @@ test "remove refuses while a scene names the package, then deletes it and its en
     var added = try fixture.ops().addPackage(allocator, .{ .url = repo.bare });
     defer added.deinit();
     const walker = try fixture.ops().spawn(.{ .name = "Walker", .components_json = "{\"Transform\":{},\"Script\":{\"path\":\"packages/walkers/scripts/walker.lua\"}}" });
-    _ = walker;
     try fixture.ops().saveScene("scenes/main.json");
 
     var failure: api.PackageFailure = .{};
     try std.testing.expectError(error.PackageInUse, fixture.ops().removePackage(allocator, .{ .name = "walkers", .failure = &failure }));
     try expect(std.mem.indexOf(u8, failure.message(), "scenes/main.json") != null);
     try expect(fixture.exists("packages/walkers/package.json"));
+    // A cue's effect or sound is a use as well.
+    try fixture.ops().destroy(walker);
+    try fixture.ops().saveScene("scenes/main.json");
+    try fixture.session.project.writeFile("cues/dust.cue.json", "{ \"effect\": \"packages/walkers/prefabs/dust.json\" }");
+    try std.testing.expectError(error.PackageInUse, fixture.ops().removePackage(allocator, .{ .name = "walkers", .failure = &failure }));
+    try expect(std.mem.indexOf(u8, failure.message(), "cues/dust.cue.json") != null);
 
     var removed = try fixture.ops().removePackage(allocator, .{ .name = "walkers", .force = true });
     defer removed.deinit();

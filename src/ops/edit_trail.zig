@@ -116,6 +116,8 @@ pub const Entry = struct {
     /// A file's project-relative path, and how it changed.
     path: Path = .{},
     change: Change = .modified,
+    /// The history holds the file as this left it (`noteCheckpoint`, `noteKept`).
+    in_checkpoint: bool = false,
 };
 
 /// A person's edit, as the editor reports it. Every field but one is optional:
@@ -347,6 +349,7 @@ pub const EditTrail = struct {
                 // A file created and then saved again is still "created".
                 if (!(last.change == .created and change == .modified)) last.change = change;
                 last.at_ms = at_ms;
+                last.in_checkpoint = false;
                 return true;
             }
         }
@@ -357,6 +360,43 @@ pub const EditTrail = struct {
         entry.path.set(path);
         entry.change = change;
         return true;
+    }
+
+    /// Every file is in a checkpoint now, as it stands.
+    pub fn noteCheckpoint(self: *EditTrail) void {
+        self.lock();
+        defer self.unlock();
+        for (0..self.len) |index| self.at(index).in_checkpoint = true;
+    }
+
+    /// The history has `path` as it stands, by itself (`checkpoint_ops.keepFiles`).
+    /// Who changes it after this has not changed what is kept.
+    pub fn noteKept(self: *EditTrail, path: []const u8) void {
+        self.lock();
+        defer self.unlock();
+        for (0..self.len) |index| {
+            const entry = self.at(index);
+            if (entry.kind == .file and samePath(entry.path.get(), cut(path, path_bytes))) entry.in_checkpoint = true;
+        }
+    }
+
+    /// **Whether somebody else than the agent wrote `path` since the history has
+    /// it**, as far as this copy saw: to take it away is to take the person's
+    /// work, so Undo gives it back (`remove_file`). Always false where
+    /// no window is open for the call that asks: such a host (`zigame mcp`) does
+    /// not see the agent's own tools, so an entry may be the agent's file.
+    pub fn othersWrote(self: *EditTrail, now_ms: i64, path: []const u8) bool {
+        self.lock();
+        defer self.unlock();
+        if (!self.actingLocked(now_ms, path)) return false;
+        var index = self.len;
+        while (index > 0) {
+            index -= 1;
+            const entry = self.at(index);
+            if (entry.kind != .file or !samePath(entry.path.get(), cut(path, path_bytes))) continue;
+            return !entry.in_checkpoint and entry.change != .deleted;
+        }
+        return false;
     }
 
     // ─── The agent's windows ───────────────────────────────────────────────
@@ -625,6 +665,7 @@ pub const EditTrail = struct {
             entry.old.set(value.old orelse "");
             entry.new.set(value.new orelse "");
             entry.path.set(value.path orelse "");
+            entry.in_checkpoint = true;
             self.next_seq = @max(self.next_seq, seq + 1);
         }
         // `push` counted what it dropped while reading; the file's own count

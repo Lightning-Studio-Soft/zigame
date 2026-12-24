@@ -20,6 +20,10 @@ pub const max_look_moments: usize = 24;
 /// The most pictures one call renders.
 pub const max_look_pictures: usize = 16;
 
+/// The most memory the pictures of one sheet take: they wait for it uncompressed.
+/// Sixteen of 3840 x 2160 fit.
+pub const max_look_sheet_bytes: u64 = 512 << 20;
+
 /// How long a moment with `until` and no `frames` waits: ten seconds of game time.
 pub const default_until_frames: u32 = 600;
 

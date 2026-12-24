@@ -66,6 +66,8 @@ pub const ScatterRule = struct {
     draw_distance: f32 = 150,
     /// Throws a shadow. Off for grass saves a pass over every blade.
     cast_shadows: bool = true,
+    /// How much of the wind of the scene's `Weather` it leans with.
+    weather_wind: f32 = 1,
 
     pub fn getMesh(self: *const ScatterRule) []const u8 {
         return self.mesh[0..@min(self.mesh_len, name_capacity - 1)];
@@ -136,6 +138,7 @@ pub const rule_fields = [_]FieldDescriptor{
     .{ .name = "seed", .display_name = "Seed", .field_type = .int, .tooltip = "Another seed, other places. The same seed is the same places on every machine." },
     .{ .name = "draw_distance", .display_name = "Draw Distance", .field_type = .float, .min = 1, .max = 20000, .speed = 1, .tooltip = "Metres from the eye it is drawn to; over the last third fewer and fewer are, so it fades out rather than ending on a line." },
     .{ .name = "cast_shadows", .display_name = "Cast Shadows", .field_type = .bool, .tooltip = "Whether each one throws a shadow. Grass in its thousands is cheaper without." },
+    .{ .name = "weather_wind", .display_name = "Weather Wind", .field_type = .float, .min = 0, .max = 1, .speed = 0.01, .omit_default = true, .since = "1.1.0", .presentation = true, .tooltip = "How much of the scene's Weather wind it leans and sways with: 1 all of it, 0 stands still. What is no taller than it is wide, a rock, never does." },
 };
 
 pub const rows_descriptor = RowsDescriptor{

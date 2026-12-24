@@ -329,6 +329,27 @@ ears and a looping tone gives occlusion exactly 1 and the mix at 0.36–0.41 of 
 scene without the wall; a trigger in the way, the listener's own `CharacterBody`,
 another character standing between (both engines) and a stopped scene never block.
 
+## The weather
+
+A scene with a `Weather` that plays is heard, with no file and no `AudioSource`: `sound_design/weather_sound.zig`
+makes the samples as the mixer asks for them. `sound: false` on the `Weather` turns it off. It is on the bus
+named `ambient` where the project declares one (`"audio": {"buses": {"ambient": 0.8}}`), else on `sfx`.
+
+- **Rain** is a hiss with single drops in it, more of them the harder it rains. Snow has no sound.
+- **Wind** is a noise about a note that rises as it blows harder, from the wind where the `AudioListener` is: a
+  gust is heard as it passes. In a calm there is next to none.
+- **Sand** is a hiss higher than the rain's, and louder in more wind. Neither falls over the clouds, and
+  from 16 km up nothing blows.
+- **Thunder** follows each strike (docs/RENDERING.md → "Lightning") by its distance over 343 metres a second,
+  measured to the `AudioListener` and counted in the game's own time. Close by it is a crack; from kilometres away
+  the air has taken what is high and it rolls. It comes from the side it struck on, and no two are alike. After a
+  load only what strikes from then on is heard.
+- **Under a roof** all of it is duller and quieter, and the rain drums on it: five looks up at the sky, by the
+  same physics that answers "Occlusion".
+
+`audio/weather_audio.zig` says when, `nodes.Weather` brings it into the mix. A scene without a `Weather` has no
+such node. For weather of your own recordings turn `sound` off and play them on an `AudioSource`.
+
 ## Music
 
 One component, usually on the scene's `Game` entity:
@@ -398,6 +419,14 @@ pressing Play, and clearing it should stop the sound.
 **Stop** and **every scene load** call `stopAll`: every sound is destroyed, and the next
 tick rebuilds from whatever the world holds then — the same contract as the physics
 reset. A looping ambience must not outlive the Stop button.
+
+**A rollback match** runs some ticks twice and the mixer is not in its save, so the mixer keeps who
+started what for the last 16 ticks (`audio/rerun.zig`). A tick that runs again and asks for the
+same clip is given the sound that is already playing, with the handle it would have had; one it asks
+for that was not there before starts now, and a sound that no longer happened is stopped. The same
+holds for `AudioSource` entities that go and come back within those ticks: a hum goes on where it
+was. The mixer itself is synced once a frame, after the last of them. The words of the sounds
+("Subtitles" below) go back with the world, and the ticks that run again say them again.
 
 If miniaudio cannot start, the session still opens, edits and renders: one warning is
 logged and `AudioSource` components are silent.
@@ -633,6 +662,10 @@ no working sound device should still play the game.
 One-shots are capped at **64 concurrent** (past that the oldest is dropped) and
 **1024** component-driven sounds per scene, so no script loop can exhaust memory.
 
+⚠ **In a match, `zigame.audio.play` is heard on the machine that ran the line.** A rule that only
+the host runs is silent for everyone else: play a **cue** there (`zigame.cue("hit", target)`,
+docs/NETWORKING.md → "Cues"), whose sound every player near it hears.
+
 ## The third door: `play_sound`
 
 The same fire-and-forget one-shot, reachable without a script and without a
@@ -706,7 +739,7 @@ What a sound says, in words, for players who do not hear it: `subtitles.json` at
 ```
 
 **The words belong to the sound**, so they come up wherever it is played from: an `AudioSource`, a reaction
-row, a script, a level's `Music`. Nothing else has to know of them, and a project without the file has
+row, a script, a cue, a level's `Music`. Nothing else has to know of them, and a project without the file has
 none. As everywhere, `voice/gate.wav` is `assets/voice/gate.wav`; of two names for one sound the first in
 the file counts.
 
@@ -714,7 +747,8 @@ the file counts.
   each `at` so many seconds after it starts. In square brackets is what is heard and not said. `@key` is a
   line of `strings.json`, and `{coins}` and `{action:use}` work as in any text.
 - **A line stays as long as it takes to read**, a second and a half to ten, or its `seconds`. A sound that
-  is stopped takes its line with it.
+  is stopped takes its line with it, and one that did not happen after all does too: an action the host
+  refused, a tick a rollback took back.
 - **Three lines at most**, the oldest goes. What somebody says next takes the place of what they said
   before.
 - **Half of the window stays the game's**, however narrow it is and however large somebody wants the
@@ -924,6 +958,10 @@ project in `mcp/agent_recipes_tool_tests.zig`.
   tempo asked for (97 bpm: every onset within 4 ms of a sixteenth); the folded loop equals
   three loops rendered end to end (to 1e-4 of the peak); across the file's loop point the
   samples are continuous music's; the intro starts at silence and ends as the loop does.
+- `sound_design/weather_sound_tests.zig`, `audio/weather_audio_tests.zig` — thunder close by is louder and higher
+  than from far away, ends, stays under full and is duller under a roof; it is heard when its sound has had time
+  to come, and once. Rain, wind and sand are louder in more of them, each at its own pitch, silent without them,
+  and rain is not heard over its clouds.
 - `sound_design/recipe_tests.zig`, `wave_file_tests.zig`, `synth_tests.zig`,
   `analysis_tests.zig` — the sidecar round-trips and refuses in words (a `loop_start` is zero
   or more seconds, as in the import sidecar, so `1e309` is refused, not written back as

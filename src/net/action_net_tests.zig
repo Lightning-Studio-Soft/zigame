@@ -184,6 +184,22 @@ test "state sync: the host decides who drives, and the joiner's own taps, holds 
     try playTogether(.state_sync);
 }
 
+test "state sync: controls the host alone turns on are on at that player's machine, when their Replicated names InputContext" {
+    var match = try Match.init(.state_sync, .{ .latency_ms = 40 });
+    defer match.deinit();
+    for (match.sessions) |session| {
+        var replicated: components.Replicated = .{};
+        replicated.setFields("Transform, InputContext");
+        try session.world.setComponent(session.findEntityByName("Two").?, components.Replicated, replicated);
+    }
+    match.frames(90);
+    try expect(try components.input_context_mod.set(&match.sessions[0].world, 2, "driving", true, null));
+    match.frames(30);
+    // Space is their horn from now on, on their own keyboard, and no jump.
+    try match.press(1, "Space", 5);
+    for (0..2) |on| try std.testing.expectApproxEqAbs(@as(f32, 100), match.at(on, "Two")[1], 2e-3);
+}
+
 /// Six quick taps, a press too long for a tap (0.2 s) and too short for a hold
 /// (0.3 s), then a hold: by the clock, on screens of `rates` pictures a second.
 fn tapByTheClock(model: live_mod.Model, rates: [2]f64) !void {

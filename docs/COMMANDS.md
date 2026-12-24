@@ -119,7 +119,7 @@ zig-out/bin/zigame new <dir> [--template empty|sandbox3d|platformer|top_down_2d|
 zig-out/bin/zigame new <dir> --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout   # a COPY of a finished example game (the welcome sheet's
                                                # Examples card, "Open a copy"); CI creates, checks and tests both — docs/TEMPLATES.md
 zig-out/bin/zigame                             # no project here: the welcome sheet (new project / recent / open a folder)
-zig-out/bin/zigame editor [dir] [--port N] [--agent claude|codex|gemini]   # the shell hosting an agent CLI (default: the last used here, else the project's choice, else the first installed of Claude Code, Codex and Gemini); title bar shows "MCP :port" + "Agent: <name> / <model>"
+zig-out/bin/zigame editor [dir] [--port N] [--agent claude|codex|gemini|antigravity]   # the shell hosting an agent CLI (default: the last used here, else the project's choice, else the first installed of Claude Code, Codex, Gemini and Antigravity); title bar shows "MCP :port" + "Agent: <name> / <model>"
                                                # (binds the port .mcp.json names, 4141 by default; a busy port falls back to a free one)
 zig-out/bin/zigame editor [dir] --demo         # the scripted conversation instead of the agent (design-system showcase)
 zig-out/bin/zigame editor [dir] --dangerously-skip-permissions   # skip every permission prompt for this run only: trusted projects only;
@@ -150,7 +150,7 @@ zig-out/bin/zigame agent-files <dir> [--json]  # regenerate the agent guide (AGE
                                                # keeping your text outside the zigame:guide markers (the `write_agent_files` op/tool; what
                                                # `check`'s stale-guide warning names), and the references, recipes and engine docs it names
                                                # under .zigame/ (.zigame/docs/ holds the docs/*.md an agent needs) — docs/PROJECT_FORMAT.md -> "The agent guide"
-zig-out/bin/zigame agent-model <dir> [<model>|default] [--effort <level>|default] [--agent claude|codex|gemini] [--json]
+zig-out/bin/zigame agent-model <dir> [<model>|default] [--effort <level>|default] [--agent claude|codex|gemini|antigravity] [--json]
                                                # the model and reasoning effort the editor starts the agent CLI with, saved per provider in
                                                # .zigame/agent.json (the `set_agent_model` op/tool; the editor's picker, Ctrl+Shift+M). No
                                                # model: show the choice; `default` clears either (the CLI's own choice)
@@ -322,6 +322,7 @@ zig-out/bin/zigame tags <dir> ls [--json] | set <tag> <color|auto>   # the scene
                                                # list_tag_colors / set_tag_color, and `select` with a filter ("@enemy",
                                                # "%player") selects a whole tag or collision layer
 zig-out/bin/zigame environment <dir> ls|set <json-object>|preset <noon|sunset|night>   # the scene's Environment (sky, IBL, fog, shadow quality); saves the scene
+zig-out/bin/zigame weather <dir> ls|set <kind|json-object> [--in <seconds>]   # the scene's Weather (clear, cloudy, overcast, rain, storm, snow, fog, sandstorm); --in: how long its changes take; saves the scene
 zig-out/bin/zigame style <dir> ls [--json] | set <realistic|low_poly|toon|anime|comic|pixel|painterly|retro|none> [--json]
                                                # the art style the whole game is drawn in (docs/RENDERING.md -> "Art styles"): ls marks
                                                # the one project.json names; set dresses every scene, prefab and material file and writes
@@ -342,13 +343,18 @@ zig-out/bin/zigame blender <dir> run [script.py] --file art/hero.blend [--stage 
                                                # your own Python (asks in the editor; kept as art/scripts/hero-<n>.py,
                                                # the answer names it), or a shipped stage, headless with autoexec off
                                                # or in the connected window
-zig-out/bin/zigame blender <dir> stage rock art/rock.blend [--params '{"seed":3}']   # a shipped pipeline stage (base_mesh, retopo,
+zig-out/bin/zigame blender <dir> stage rock art/rock.blend [--params '{"seed":3}'] [--spawn '{"position":[2,0,0]}']   # a shipped pipeline stage (base_mesh, retopo,
                                                # uvs, materials, rig, poses, export, character, report; made to a bar:
                                                # creature, rock, island, tree, bush, crystal, lantern; lods: levels of
                                                # detail by on-screen error), always headless: the blender_stage tool,
-                                               # which needs no approval. A key the stage does not take is refused
-zig-out/bin/zigame blender <dir> stages [rock]  # the stages, one line each; or one stage's parameters: type, default,
-                                               # what each does (the blender_stages tool, /blender_stages)
+                                               # which needs no approval. A key the stage does not take, or a value it
+                                               # cannot use, is refused in words before Blender starts. --spawn stands the
+                                               # model in the open scene: a row of `place`'s, or a list of rows for copies.
+                                               # The command waits for Blender and makes the .glb with it; the tool answers
+                                               # at once and several run side by side (docs/ASSETS.md -> "Side by side")
+zig-out/bin/zigame blender <dir> stages [rock]  # the stages, one line each; or one stage's parameters: type and range,
+                                               # default, what each does, and a table's keys one by one, by preset
+                                               # (the blender_stages tool, /blender_stages)
 zig-out/bin/zigame blender <dir> render art/hero.blend [--views front,three_quarter,turntable] [--size WxH]   # PNGs under .zigame/blender/renders/
 zig-out/bin/zigame blender <dir> export art/hero.blend [--to assets/models/hero.glb]   # glTF into assets/, read back: primitives, skins, clips, morph targets
 zig-out/bin/zigame blender <dir> check mesh|rig|animation art/hero.blend [--params <json>]   # the stage checks: numbers and findings (the rig's worst bent poses rendered; --params sets thresholds)
@@ -383,12 +389,18 @@ zig-out/bin/zigame asset <dir> credit <path> [--license L --author A --source S 
                                                # credits.json -> CREDITS.md (shipped beside a packaged game's exe);
                                                # `check` warns about a CC-BY asset with no attribution
 zig-out/bin/zigame asset <dir> ls [--json]     # every asset: kind, size, sidecar, how often the project names it and
-                                               # where first ("may be used": a name put together fits it)
-zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one; refuses while something uses it, or may (no MCP tool: a
-                                               # person's file is the person's to throw away)
+                                               # where first ("may be used": a name put together fits it, or a
+                                               # note has its name)
+zig-out/bin/zigame asset <dir> rm <path> [--force]  # delete one; refuses while something uses it, or may (no MCP tool: --force
+                                               # is the person's; the agent has remove_file, below)
                                                # In the editor the same three ops are a DROP on the picture, the
                                                # drawer's "Import settings" card and the `/assets` sheet
                                                # (docs/ASSETS.md -> "The editor's half")
+zig-out/bin/zigame remove-file <dir> <path> [--json]  # any one file nothing uses out of the project (remove_file; the chat's
+                                               # /remove_file): one `edit:` checkpoint Undo reverts, or exit 1 and who uses
+                                               # it, scenes/main.json (Fox), scripts/game.lua:12. A file no checkpoint has
+                                               # as it is gets a commit of its own first, no step of Undo's
+                                               # (docs/PROJECT_FORMAT.md -> "Removing a file")
 zig-out/bin/zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--frames N] [--size WxH] [--out .zigame/<folder>] [--json]
                                                # the ENGINE's own views of one model file (render_asset): PNGs and a
                                                # labelled sheet under .zigame/captures/views/<name>/, framed to its
@@ -439,7 +451,7 @@ zig-out/bin/zigame theme <dir> fonts [--json] | fonts add <name>...   # every fa
 zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/size/fullscreen/vsync; partial patches, null resets a field
 zig-out/bin/zigame physics <dir> ls|set <json-object>       # mode/gravity/collision matrix; partial patches, apply only while stopped
 zig-out/bin/zigame audio <dir> ls|set <json-object>         # saved bus names/starting gains; null resets/removes a bus; stopped Apply
-zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback (camera overrides keep priority), air_quality, and {"resolution": {"scale": 0.67}}, which draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale");
+zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback (camera overrides keep priority), air_quality, cloud_quality and weather_quality, and {"resolution": {"scale": 0.67}}, which draws the scene smaller than the screen (docs/RENDERING.md -> "Render scale");
                                                # textures: how much graphics memory textures may take, e.g.
                                                # '{"textures": {"budget_mb": 4096}}' (docs/ASSETS.md -> "Streamed textures")
 zig-out/bin/zigame perf <dir> [--frames N | --replay R] [--frame N] [--scene S] [--render WxH] [--json]   # why a game is slow: the verdict, what
@@ -459,7 +471,9 @@ zig-out/bin/zigame perf <dir> ls|set <json-object>          # the budgets (proje
                                                # default), which check and a build warn past. A bench holds a run to all three
 zig-out/bin/zigame network <dir> ls|set <json-object>       # how the game plays over the network (project.json net): tick_rate, lockstep's
                                                # ticks a second (60 by default; 30, 20, 15 send fewer frames while the game still
-                                               # steps at 60 Hz) — get_net_settings / set_net_settings; refused while a match is live
+                                               # steps at 60 Hz); for state sync relevance (metres a thing is told from, 0 everywhere),
+                                               # sight (only what a player could see), bytes_per_second (30000 for each client)
+                                               # — get_net_settings / set_net_settings; refused while a match is live
 zig-out/bin/zigame progress <dir> ls [--json] | reset   # the start scene's Levels with what the player earned in each (open, completed,
                                                # best time, best score) and their options (volumes, full screen) — saves/progress.json;
                                                # reset forgets it (a first launch). The get_progress / reset_progress tools; start_level
@@ -549,7 +563,7 @@ zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor
                                                # --view draws what the picture costs in its place, and says what that shows
                                                # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
-                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth —):
+                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots —):
                                                # how you SEE a collider that is missing, thin, grey (no
                                                # body), on the wrong layer or beside its mesh. The live layers have no CLI
                                                # door; the editor's bug chip and the MCP `set_debug_draw` / `get_debug_draw`
@@ -578,13 +592,19 @@ zig-out/bin/zigame limbs <dir> [--seconds N] [--json]  # every LimbIk limb in th
                                                # sole angle to the surface and the contact's distance from it — the limb_stats op /
                                                # `/limb_stats` (docs/RENDERING.md → "Limb IK"). --seconds N plays that long headless
                                                # first; without it the limbs are listed as the scene has them, nothing measured
-zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]
+zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--shots N] [--json]
                                                # N sessions of the project in THIS process through a simulated network (one seed: the same run
                                                # everywhere), random inputs per player, in lockstep or rollback: in sync, or the first desync
                                                # tick; rollbacks, stalls, bytes/s; exit 1 out of sync. state_sync: per client bytes/s, corrections
-                                               # (max, mean cm), interpolation delay, pops, and the host-replay + stream checks; --players adds bot
-                                               # slots, --host-idle leaves the host's own slot to a bot. The `net_simulate` tool and `/net_simulate`
+                                               # (max, mean cm), interpolation delay, pops, the actions its player started (confirmed, taken back,
+                                               # still open), and the host-replay + stream checks; --players adds bot
+                                               # slots, --host-idle leaves the host's own slot to a bot. --shots N lists the host's last judged
+                                               # blows (net.fair_hits; `judged_shots` for a live host). The `net_simulate` tool and `/net_simulate`
                                                # are the same op — how the agent verifies netcode with no second machine (docs/NETWORKING.md)
+zig-out/bin/zigame net told <dir> [--player N] [--entity ID] [--max N] [--seconds N]   # state sync: which player is told of which
+                                               # Replicated thing, and why not of the rest (others', too far, another room, out of sight);
+                                               # --seconds N plays that long first (lines of sight count only while it plays). The
+                                               # `who_is_told` tool and `/who_is_told` (docs/NETWORKING.md → "Who is told")
 zig-out/bin/zigame net host <dir> [--port N] [--ws-port N] [--model M] [--players N] [--delay N] [--headless] [--seconds N]   # host a match over UDP
                                                # (4242); --ws-port N also takes WebSocket joiners (a browser page, ?join=ws://<host>:N) into
                                                # the same match, plain ws:// (wss:// through a TLS proxy); 0 picks a free port, both are printed,
@@ -797,6 +817,9 @@ node tools/web/net_check.mjs [--example afterimage|--template <t>] [--model lock
                                                # a page joins a native host over WebSocket, offline under `unshare -rn` (its header): the page's side against fakes,
                                                # then `zigame net host --headless --ws-port 0` + headless Chromium `?join=ws://127.0.0.1:<port>`: join time, equal
                                                # digests both sides, the page's message when the host stops — docs/WEB.md -> "Joining a match"
+node tools/web/net_check.mjs --module [--serve] [--bots <n>] [--ticks 660] [--again <ticks>] [--project <dir>]
+                                               # the same without a browser: Node plays the page's module (net_module.mjs) in a whole match; its digests are the
+                                               # host's and the bots', no DESYNC, and how much memory it took; --again: the game begins its level again that often
 node tools/web/embed_check.mjs [--wasm <module>] [--zip <-web.zip>] [--only run,focus,keys,saves,allow,profiles]
                                                # the game as itch.io serves it: the ZIP `zigame build --web` writes, unpacked in memory onto a CDN-like origin, embedded
                                                # by a game page on ANOTHER site in a 960x600 iframe behind "Run game" (itch's allow= list, its 100 ms focus, its
@@ -824,6 +847,9 @@ tools/zig build agent-probe -- chat|stream|interrupt --provider codex --exe <cod
                                                # folder runs) does not; --multi-agent turns on Codex's sub-agent tools for `collab`
 tools/zig build agent-probe -- approve [--deny] --provider gemini --exe <gemini> --fake-model <url>   # the same through the REAL Gemini CLI against
                                                # gemini_fake_model.mjs serve (HOME set to the home it prints; Part III §6)
+tools/zig build agent-probe -- chat|approve|stream|interrupt [--deny] --provider antigravity --exe <agy> --fake-model <url> --home <home>
+                                               # whole turns through the REAL Antigravity CLI against antigravity_fake_model.mjs, which prints
+                                               # the url and the home: an engine tool, a file and a command that ask, a reply in pieces, a stop
 tools/agent_probe.sh                           # the REAL Claude Code CLI through the agent host, recording the protocol (costs API money)
 node tools/agent/codex_fake_model.mjs plan|mcp|escalate|destroy|lua|fetch|stream|collab|codemode [--allowlist] [--approve-for-me --hook]
                                       [--reply allow|deny] [--app-server] [--multi-agent] [--code-mode]
@@ -833,6 +859,9 @@ node tools/agent/codex_fake_model.mjs plan|mcp|escalate|destroy|lua|fetch|stream
 node tools/agent/gemini_fake_model.mjs <scenario> --gemini <bundle/gemini.js> [--out DIR]
                                                # the real Gemini CLI against a scripted model (no account, scratch HOME): re-captures
                                                # src/agent/fixtures/gemini_*.jsonl after a Gemini bump
+node tools/agent/antigravity_fake_model.mjs [--out DIR] [--script quota|denied|nomodel]
+                                               # a stand-in for Google's model and a scratch home for agent-probe (no account); --script: how a
+                                               # turn fails. What the CLI printed is in zig-out/agent-probe/<mode>.jsonl
 ```
 
 ## The design system

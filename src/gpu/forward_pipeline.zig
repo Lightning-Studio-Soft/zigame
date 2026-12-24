@@ -296,11 +296,18 @@ pub const CustomPipelines = struct {
     }
 };
 
-/// What `buildCustomPipelines` answers: the pipelines, or the compiler's
-/// first message (borrowed from the caller's buffer).
-pub const CustomBuild = union(enum) {
-    built: CustomPipelines,
-    failed: []const u8,
+/// What `buildCustomPipelines` answers: the pipelines, and what the compiler
+/// says of the shader. **Not to be drawn with before it has said so**: a frame
+/// with a pipeline that was refused in it is refused whole by a browser.
+pub const CustomBuild = struct {
+    pipelines: CustomPipelines,
+    answer: *ShaderAnswer,
+
+    pub fn deinit(self: *CustomBuild) void {
+        self.pipelines.deinit();
+        self.answer.release();
+        self.* = undefined;
+    }
 };
 
 /// The most detail levels a mesh keeps beside the full one (docs/ASSETS.md →
@@ -350,11 +357,8 @@ pub const MeshBuffer = struct {
     uv_bounds: [4]f32 = .{ 0, 0, 1, 1 },
     /// Its box at rest, for a skinned mesh: that one is drawn without bounds.
     rest_box: ?culling.Box = null,
-    /// A morphed copy has no `color_buffer`: the colours a mask is read from
-    /// all the same (`SurfaceWear.vertex_mask`), its mesh's own.
-    mask_colors: wgpu.WGPUBuffer = null,
-    /// And where its vertices are at rest, three numbers each, for a wear that
-    /// stays on its skin (`SurfaceWear.moves`).
+    /// Where a morphed copy's vertices are at rest, three numbers each, for a
+    /// wear that stays on its skin (`SurfaceWear.moves`).
     rest_positions: wgpu.WGPUBuffer = null,
 
     pub fn deinit(self: *MeshBuffer) void {
@@ -406,14 +410,35 @@ const ShadowPassSlots = struct {
     }
 };
 
+/// A map from above as the lit shader reads it.
+pub const RainMap = struct {
+    buffer: wgpu.WGPUBuffer,
+    size: u64,
+    /// Which map it is of all ever made: a new buffer can stand at an old
+    /// one's address.
+    made: u32 = 0,
+};
+
 /// Pipeline configuration.
 pub const ForwardConfig = struct {
     shadow_map_size: u32 = constants.DEFAULT_SHADOW_MAP_SIZE,
     clear_color: [4]f64 = .{ 0.05, 0.05, 0.08, 1.0 },
 };
 
+/// How a scene's `Weather` shows on what is lit (docs/RENDERING.md → "Wet and
+/// snowed-on ground").
+pub const Weathering = enum(u2) {
+    /// The scene has none, and the shader holds nothing of it.
+    none = 0,
+    /// Darker and smoother, and white: a card that shares the computer's memory
+    /// has no time for more.
+    plain = 1,
+    /// Puddles, their rings, snow in patches, a soft edge under a roof.
+    full = 2,
+};
+
 /// One lit pipeline: which draws go through it.
-pub const LitVariant = packed struct(u8) {
+pub const LitVariant = packed struct(u10) {
     /// With toon and face shading. A GPU gives every pixel the registers of
     /// the shader's worst path, so that code costs a PBR pixel a third of its
     /// time without running: a draw with no toon material goes without it
@@ -441,6 +466,10 @@ pub const LitVariant = packed struct(u8) {
     /// The occlusion is a texture of its own. Off, it is the red channel of
     /// the metallic-roughness map, which the pixel has read anyway.
     occlusion_map: bool = false,
+    /// The scene has a `Weather`, which wets this and snows on it. Off, the
+    /// shader holds nothing of the weather. What blends goes without: rain on
+    /// glass or on water is not seen as wet glass.
+    weather: Weathering = .none,
 };
 
 /// Every pipeline built from `pbr.wgsl`, each made the first time something
@@ -481,6 +510,12 @@ pub const LitPipelines = struct {
 pub const AfterShadows = struct {
     context: *anyopaque,
     record: *const fn (*anyopaque, wgpu.WGPUCommandEncoder, *const ForwardPipeline) void,
+};
+
+/// What is drawn over a picture in the middle of a frame, in a submit of its own.
+pub const Over = struct {
+    context: *anyopaque,
+    draw: *const fn (context: *anyopaque, target: wgpu.WGPUTextureView) void,
 };
 
 /// A sky drawn in place of the plain one: its pipeline, for the frame's own
@@ -525,6 +560,17 @@ pub const ForwardPipeline = struct {
     /// before `renderWithSky`, which takes them.
     after_shadows: ?AfterShadows = null,
     sky_instead: ?SkyInstead = null,
+    /// The clouds' own (`gpu/world_clouds.zig`): recorded after those, and
+    /// drawn over the sky and every solid thing.
+    before_main: ?AfterShadows = null,
+    over_sky: ?SkyInstead = null,
+    /// The rain's own (`gpu/world_downfall.zig`), after both.
+    last_before_main: ?AfterShadows = null,
+    /// This frame's scene has a `Weather` (`LitVariant.weather`), and what is
+    /// out in it is wet enough to mirror (`post_reflection_surface.zig`).
+    weathered: Weathering = .none,
+    wet: bool = false,
+    rain_map: ?RainMap = null,
     /// The outline pass's pipelines (docs/RENDERING.md → "Outlines"),
     /// `[skinned][hdr]`, each built the first frame an outline of that kind is
     /// drawn (`ensureOutlinePipeline`).
@@ -798,6 +844,8 @@ pub const ForwardPipeline = struct {
             bindGroupLayoutEntry(16, wgpu.WGPUShaderStage_Fragment, .{ .uniform = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_Uniform, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(shadow_atlas.GpuAtlas) } }),
             // binding 15: the sun map's own comparison sampler
             bindGroupLayoutEntry(15, wgpu.WGPUShaderStage_Fragment, .{ .sampler = .{ .nextInChain = null, .type = wgpu.WGPUSamplerBindingType_Comparison } }),
+            // binding 17: the map from above, while the ground is wet or snowed on (storage)
+            bindGroupLayoutEntry(17, wgpu.WGPUShaderStage_Fragment, .{ .storage = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_ReadOnlyStorage, .hasDynamicOffset = @intFromBool(false), .minBindingSize = 0 } }),
         };
         const scene_bgl_desc = wgpu.WGPUBindGroupLayoutDescriptor{
             .nextInChain = null,
@@ -826,6 +874,7 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(12, .{ .sampler = env_sampler }),
             bindGroupEntry(13, .{ .textureView = spot_shadow_view }),
             bindGroupEntry(14, .{ .buffer = .{ .buffer = style_buffer, .offset = 0, .size = @as(u64, initial_style_capacity) * @sizeOf(gpu_types.StyleParams) } }),
+            bindGroupEntry(17, .{ .buffer = .{ .buffer = cluster_offsets_buffer, .offset = 0, .size = @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset) } }),
         };
         const scene_bg_desc = wgpu.WGPUBindGroupDescriptor{
             .nextInChain = null,
@@ -1150,7 +1199,7 @@ pub const ForwardPipeline = struct {
     pub fn ensureLitSet(self: *ForwardPipeline, toon: bool, hdr: bool) void {
         for ([_]bool{ false, true }) |translucent| {
             for ([_]bool{ false, true }) |double_sided| {
-                self.ensureLit(.{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided });
+                self.ensureLit(.{ .toon = toon, .hdr = hdr, .translucent = translucent, .double_sided = double_sided, .weather = if (translucent) .none else self.weathered });
             }
         }
         if (hdr and self.sky_pipeline_hdr == null) {
@@ -1203,6 +1252,7 @@ pub const ForwardPipeline = struct {
             .double_sided = draw.double_sided,
             .uv1 = draw.uv_pair_buffer != null,
             .occlusion_map = draw.occlusion_map,
+            .weather = if (draw.translucent) .none else self.weathered,
         };
     }
 
@@ -1212,10 +1262,11 @@ pub const ForwardPipeline = struct {
     /// before its first frame (`WorldRenderer.warmUp`), so the first skinned
     /// mesh, the first post-processed frame or the first toon material
     /// mid-game does not stall on a shader compile. The variants for a second
-    /// UV layout and for an occlusion texture of its own are not among them:
-    /// a scene has those made that its materials name
-    /// (`WorldRenderer.warmScene`), and the first model that brings one
-    /// compiles it, as it loads. The web never
+    /// UV layout and for an occlusion texture of its own are not among them: a
+    /// scene has those made that its materials name (`WorldRenderer.warmScene`),
+    /// and the first model that brings one compiles it, as it loads. A scene with
+    /// a `Weather` has its own in the place of the solid ones
+    /// (`WorldRenderer.warmUpFor`). The web never
     /// calls it: a pipeline compiled at start-up is time a browser game waits
     /// on before it draws anything.
     pub fn warmUp(self: *ForwardPipeline) void {
@@ -1229,6 +1280,8 @@ pub const ForwardPipeline = struct {
                 .hdr = bits & 8 != 0,
                 .translucent = bits & 16 != 0,
                 .double_sided = bits & 32 != 0,
+                // In a scene with a `Weather` no solid draw asks for the others.
+                .weather = if (bits & 16 != 0) .none else self.weathered,
             };
             // A blended draw always keeps its holes.
             if (v.translucent and !v.holes) continue;
@@ -1367,6 +1420,22 @@ pub const ForwardPipeline = struct {
         self.rebuildSceneBindGroup();
     }
 
+    /// The map from above the lit surfaces read (`gpu/downfall.zig`), or null
+    /// while nothing is wet or snowed on: a buffer the group has anyway then
+    /// stands in its place, and nobody reads it. ⚠ Like `ensureStyleCapacity`,
+    /// before anything of the frame captures a group 0.
+    pub fn bindRainMap(self: *ForwardPipeline, map: ?RainMap) void {
+        if (std.meta.eql(self.rain_map, map)) return;
+        self.rain_map = map;
+        wgpu.wgpuBindGroupRelease(self.scene_bind_group);
+        self.rebuildSceneBindGroup();
+    }
+
+    fn rainMapEntry(self: *const ForwardPipeline) wgpu.WGPUBindGroupEntry {
+        const map = self.rain_map orelse RainMap{ .buffer = self.cluster_offsets_buffer, .size = @as(u64, TOTAL_CLUSTERS) * @sizeOf(ClusterOffset) };
+        return bindGroupEntry(17, .{ .buffer = .{ .buffer = map.buffer, .offset = 0, .size = map.size } });
+    }
+
     /// Recreate the scene bind group (after buffer resize).
     fn rebuildSceneBindGroup(self: *ForwardPipeline) void {
         const scene_bg_entries = [_]wgpu.WGPUBindGroupEntry{
@@ -1387,6 +1456,7 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(12, .{ .sampler = self.env_sampler }),
             bindGroupEntry(13, .{ .textureView = self.spot_shadow_view }),
             bindGroupEntry(14, .{ .buffer = .{ .buffer = self.style_buffer, .offset = 0, .size = @as(u64, self.style_capacity) * @sizeOf(gpu_types.StyleParams) } }),
+            self.rainMapEntry(),
         };
         const scene_bg_desc = wgpu.WGPUBindGroupDescriptor{
             .nextInChain = null,
@@ -1452,6 +1522,7 @@ pub const ForwardPipeline = struct {
             bindGroupEntry(13, .{ .textureView = self.spot_shadow_view }),
             // The styles: a toon surface is toon in a probe's reflection too.
             bindGroupEntry(14, .{ .buffer = .{ .buffer = self.style_buffer, .offset = 0, .size = @as(u64, self.style_capacity) * @sizeOf(gpu_types.StyleParams) } }),
+            self.rainMapEntry(),
         };
         const desc = wgpu.WGPUBindGroupDescriptor{
             .nextInChain = null,
@@ -1574,6 +1645,10 @@ pub const ForwardPipeline = struct {
 
         if (self.after_shadows) |step| step.record(step.context, encoder, self);
         self.after_shadows = null;
+        if (self.before_main) |step| step.record(step.context, encoder, self);
+        self.before_main = null;
+        if (self.last_before_main) |step| step.record(step.context, encoder, self);
+        self.last_before_main = null;
 
         // --- Main pass ---
         {
@@ -1660,17 +1735,16 @@ pub const ForwardPipeline = struct {
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.scene_bind_group, 0, null);
             bound_scene.* = self.scene_bind_group;
         }
-        if (self.sky_instead) |instead| {
-            wgpu.wgpuRenderPassEncoderSetPipeline(pass, instead.pipeline);
-            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, instead.group, 0, null);
-            wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
-            current.* = instead.pipeline;
-            return;
-        }
-        const sky_pipeline = if (hdr) self.sky_pipeline_hdr.? else self.sky_pipeline;
+        const sky_pipeline = if (self.sky_instead) |instead| instead.pipeline else if (hdr) self.sky_pipeline_hdr.? else self.sky_pipeline;
         wgpu.wgpuRenderPassEncoderSetPipeline(pass, sky_pipeline);
+        if (self.sky_instead) |instead| wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, instead.group, 0, null);
         wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
         current.* = sky_pipeline;
+        const over = self.over_sky orelse return;
+        wgpu.wgpuRenderPassEncoderSetPipeline(pass, over.pipeline);
+        wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 1, over.group, 0, null);
+        wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+        current.* = over.pipeline;
     }
 
     /// One draw of the main pass (or the translucent pass): its pipeline
@@ -1912,35 +1986,28 @@ pub const ForwardPipeline = struct {
 
     /// Compile a custom material (docs/RENDERING.md → "Custom materials"):
     /// the engine's module with `source` (the project's `.wgsl`) in it
-    /// (`custom_module.zig`), built into its LDR and HDR pipelines under a
-    /// validation error scope. A shader that does not compile answers
-    /// `.failed` with the compiler's first message (in `message`), and
-    /// nothing is kept. `instance` lets the scope's callback be waited for;
-    /// without one an unsettled callback counts as a success, which every
-    /// wgpu-native so far never leaves.
+    /// (`custom_module.zig`), built into its LDR and HDR pipelines under an
+    /// error scope. What the compiler says of it is in the build's `answer`:
+    /// at once from wgpu-native, in a later task of the page from a browser.
+    /// `instance` lets a wgpu-native that did not answer at once be waited for.
     pub fn buildCustomPipelines(
         self: *ForwardPipeline,
         allocator: std.mem.Allocator,
         source: []const u8,
         skinned: bool,
         instance: ?wgpu.WGPUInstance,
-        message: []u8,
     ) error{OutOfMemory}!CustomBuild {
         if (std.mem.indexOf(u8, source, "sun_shadow_map") != null) self.sun_map_read = true;
         const module_source = try custom_module.compose(allocator, source, skinned);
         defer allocator.free(module_source);
-        var scope = ShaderScope.push(self.device, instance);
+        const answer = try ShaderAnswer.create(allocator);
+        ShaderAnswer.push(self.device);
         const shader = createShaderModule(self.device, "custom_material", module_source);
         defer pipeline_share.releaseShaderModule(shader);
-        const ldr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.surface_format, skinned, "fs_custom");
-        const hdr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.hdr_format, skinned, "fs_custom_hdr");
-        const failed = scope.pop(message);
-        if (failed) |text| {
-            pipeline_share.releaseRenderPipeline(ldr);
-            pipeline_share.releaseRenderPipeline(hdr);
-            return .{ .failed = text };
-        }
-        return .{ .built = .{ .ldr = ldr, .hdr = hdr, .skinned = skinned } };
+        const ldr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.surface_format, skinned, self.weathered, "fs_custom");
+        const hdr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.hdr_format, skinned, self.weathered, "fs_custom_hdr");
+        answer.pop(self.device, instance);
+        return .{ .pipelines = .{ .ldr = ldr, .hdr = hdr, .skinned = skinned }, .answer = answer };
     }
 
     /// One depth-only pass into `view` from the light view-projection already
@@ -2136,64 +2203,92 @@ pub const main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @emb
 /// The skinned twin: the same `pbr.wgsl` behind the skinning vertex stage.
 pub const skin_main_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 /// The sky pass.
-const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
+pub const sky_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sky.wgsl");
 /// The sky behind the air (docs/RENDERING.md → "Air that light shines through").
 pub const sky_air_shader_src = sky_shader_src ++ @embedFile("../shaders/sky_air.wgsl");
 /// The outline pass (docs/RENDERING.md → "Outlines").
 const outline_shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/outline.wgsl");
 /// A validation error scope around a shader build: what `compute.ErrorScope`
-/// does, keeping the first message instead of printing it.
-const ShaderScope = struct {
-    device: wgpu.WGPUDevice,
-    instance: ?wgpu.WGPUInstance,
+/// does, keeping the first message instead of printing it. **The answer has a
+/// place of its own**: wgpu-native gives it while the scope is closed, a browser
+/// in a later task of the page, when everything that asked may be gone.
+pub const ShaderAnswer = struct {
+    allocator: std.mem.Allocator,
+    /// How many scopes have not answered yet.
+    due: u8 = 0,
+    failed: bool = false,
+    /// Nobody waits any more: the last scope to answer frees this.
+    abandoned: bool = false,
+    length: usize = 0,
+    message: [4096]u8 = undefined,
 
-    fn push(device: wgpu.WGPUDevice, instance: ?wgpu.WGPUInstance) ShaderScope {
-        wgpu.wgpuDevicePushErrorScope(device, wgpu.WGPUErrorFilter_Validation);
-        return .{ .device = device, .instance = instance };
+    /// What a build is watched for. A browser has a second compiler, the
+    /// graphics driver's, and its refusal is an internal error; wgpu-native
+    /// panics at a scope of that kind.
+    const watched = if (builtin.cpu.arch.isWasm())
+        [_]wgpu.WGPUErrorFilter{ wgpu.WGPUErrorFilter_Internal, wgpu.WGPUErrorFilter_Validation }
+    else
+        [_]wgpu.WGPUErrorFilter{wgpu.WGPUErrorFilter_Validation};
+
+    pub fn create(allocator: std.mem.Allocator) error{OutOfMemory}!*ShaderAnswer {
+        const self = try allocator.create(ShaderAnswer);
+        self.* = .{ .allocator = allocator };
+        return self;
     }
 
-    const Reply = struct {
-        buffer: []u8,
-        length: usize = 0,
-        errors: usize = 0,
-        settled: bool = false,
-    };
+    /// Whoever asked is done with it.
+    pub fn release(self: *ShaderAnswer) void {
+        if (self.due == 0) return self.allocator.destroy(self);
+        self.abandoned = true;
+    }
 
-    /// Pop the scope: null when nothing went wrong, else the first message
-    /// copied into `message`.
-    fn pop(self: *ShaderScope, message: []u8) ?[]const u8 {
-        var reply: Reply = .{ .buffer = message };
-        _ = wgpu.wgpuDevicePopErrorScope(self.device, .{
-            .nextInChain = null,
-            .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
-            .callback = &struct {
-                fn cb(
-                    _: wgpu.WGPUPopErrorScopeStatus,
-                    error_type: wgpu.WGPUErrorType,
-                    text: wgpu.WGPUStringView,
-                    userdata1: ?*anyopaque,
-                    _: ?*anyopaque,
-                ) callconv(.c) void {
-                    const out: *Reply = @ptrCast(@alignCast(userdata1));
-                    out.settled = true;
-                    if (error_type == wgpu.WGPUErrorType_NoError) return;
-                    out.errors += 1;
-                    if (out.length != 0) return;
-                    const words: []const u8 = if (text.data) |data| data[0..text.length] else "(no message)";
-                    const length = @min(words.len, out.buffer.len);
-                    @memcpy(out.buffer[0..length], words[0..length]);
-                    out.length = length;
-                }
-            }.cb,
-            .userdata1 = @ptrCast(&reply),
-            .userdata2 = null,
-        });
-        var polls: u32 = 0;
-        while (!reply.settled and polls < 4096) : (polls += 1) {
-            if (self.instance) |instance| wgpu.wgpuInstanceProcessEvents(instance) else break;
+    /// Whether everything asked has been answered.
+    pub fn isIn(self: *const ShaderAnswer) bool {
+        return self.due == 0;
+    }
+
+    /// The compiler's first message; null when it takes the shader.
+    pub fn problem(self: *const ShaderAnswer) ?[]const u8 {
+        return if (self.failed) self.message[0..self.length] else null;
+    }
+
+    fn push(device: wgpu.WGPUDevice) void {
+        for (watched) |filter| wgpu.wgpuDevicePushErrorScope(device, filter);
+    }
+
+    fn pop(self: *ShaderAnswer, device: wgpu.WGPUDevice, instance: ?wgpu.WGPUInstance) void {
+        for (watched) |_| {
+            self.due += 1;
+            _ = wgpu.wgpuDevicePopErrorScope(device, .{
+                .nextInChain = null,
+                .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
+                .callback = &hear,
+                .userdata1 = @ptrCast(self),
+                .userdata2 = null,
+            });
         }
-        if (reply.errors == 0) return null;
-        return reply.buffer[0..reply.length];
+        const asked = instance orelse return;
+        var polls: u32 = 0;
+        while (!self.isIn() and polls < 4096) : (polls += 1) wgpu.wgpuInstanceProcessEvents(asked);
+    }
+
+    /// One scope's answer.
+    pub fn hear(
+        _: wgpu.WGPUPopErrorScopeStatus,
+        error_type: wgpu.WGPUErrorType,
+        text: wgpu.WGPUStringView,
+        userdata1: ?*anyopaque,
+        _: ?*anyopaque,
+    ) callconv(.c) void {
+        const self: *ShaderAnswer = @ptrCast(@alignCast(userdata1));
+        self.due -= 1;
+        if (error_type != wgpu.WGPUErrorType_NoError and !self.failed) {
+            self.failed = true;
+            const words: []const u8 = if (text.data) |data| data[0..text.length] else "(no message)";
+            self.length = @min(words.len, self.message.len);
+            @memcpy(self.message[0..self.length], words[0..self.length]);
+        }
+        if (self.due == 0 and self.abandoned) self.allocator.destroy(self);
     }
 };
 
@@ -2384,6 +2479,7 @@ fn createCustomPipeline(
     joint_bgl: wgpu.WGPUBindGroupLayout,
     color_format: wgpu.WGPUTextureFormat,
     skinned: bool,
+    weather: Weathering,
     fragment_entry: []const u8,
 ) wgpu.WGPURenderPipeline {
     const vertex_attrs = [_]wgpu.WGPUVertexAttribute{
@@ -2452,7 +2548,7 @@ fn createCustomPipeline(
     };
     const vertex_entry: []const u8 = if (skinned) "vs_main" else "vs_custom";
     // `custom_material.wgsl` hands `shade` style 0: never toon.
-    const lit_constants = litConstants(false, true);
+    const lit_constants = litConstants(false, true) ++ weatherConstants(weather, !skinned);
     const pipeline_desc = wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "custom_material", .length = 15 },
@@ -2829,8 +2925,16 @@ pub fn litConstants(toon: bool, holes: bool) [2]wgpu.WGPUConstantEntry {
 }
 
 /// Every switch of `pbr.wgsl` that `v` decides.
-fn variantConstants(v: LitVariant) [4]wgpu.WGPUConstantEntry {
-    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map);
+fn variantConstants(v: LitVariant) [7]wgpu.WGPUConstantEntry {
+    return litConstants(v.toon, v.holes) ++ mapConstants(v.uv1, v.occlusion_map) ++ weatherConstants(v.weather, !v.skinned);
+}
+
+/// The three switches of the weather on a surface (docs/RENDERING.md → "Wet and
+/// snowed-on ground"), for any pipeline whose module holds `pbr.wgsl`: whether
+/// there is one, how much of it is shown, and whether water stands and snow
+/// lies on what is drawn.
+pub fn weatherConstants(weather: Weathering, lies: bool) [3]wgpu.WGPUConstantEntry {
+    return .{ constantEntry("LIT_WEATHER", weather != .none), constantEntry("LIT_WEATHER_PLAIN", weather == .plain), constantEntry("LIT_WEATHER_LIES", lies) };
 }
 
 /// The two switches about a material's maps, for any pipeline whose module
@@ -3104,6 +3208,22 @@ pub fn createSkyPipeline(
     color_format: wgpu.WGPUTextureFormat,
     fragment_entry: []const u8,
 ) wgpu.WGPURenderPipeline {
+    return createSkyPipelineWith(device, scene_bgl, own_bgl, shader_src, color_format, fragment_entry, .replaces);
+}
+
+/// Whether what a sky pipeline draws stands in place of what is there, or over
+/// it: light already multiplied by the share it hides, that share in alpha.
+pub const SkyBlend = enum { replaces, over };
+
+pub fn createSkyPipelineWith(
+    device: wgpu.WGPUDevice,
+    scene_bgl: wgpu.WGPUBindGroupLayout,
+    own_bgl: wgpu.WGPUBindGroupLayout,
+    shader_src: []const u8,
+    color_format: wgpu.WGPUTextureFormat,
+    fragment_entry: []const u8,
+    blend: SkyBlend,
+) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "sky_shader", shader_src);
     defer pipeline_share.releaseShaderModule(shader);
     const bind_group_layouts = [_]wgpu.WGPUBindGroupLayout{ scene_bgl, own_bgl };
@@ -3116,9 +3236,13 @@ pub fn createSkyPipeline(
     const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
     defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
+    const behind: wgpu.WGPUBlendFactor = switch (blend) {
+        .replaces => wgpu.WGPUBlendFactor_Zero,
+        .over => wgpu.WGPUBlendFactor_OneMinusSrcAlpha,
+    };
     const blend_state = wgpu.WGPUBlendState{
-        .color = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
-        .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
+        .color = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = behind, .operation = wgpu.WGPUBlendOperation_Add },
+        .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = behind, .operation = wgpu.WGPUBlendOperation_Add },
     };
     const color_target = wgpu.WGPUColorTargetState{
         .nextInChain = null,

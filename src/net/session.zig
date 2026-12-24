@@ -75,20 +75,27 @@ pub const Kind = enum(u8) {
     desync = 18,
     /// State sync (`state_sync.zig`): the host's snapshot to one client.
     snapshot = 19,
-    /// A replicated entity appeared on the host; its components follow.
-    spawn = 20,
-    /// A replicated entity is gone on the host.
-    despawn = 21,
-    /// A client has made the entity a `spawn` named.
-    spawn_ack = 22,
+    /// Who is in the host's world: the next bytes of the stream that tells one
+    /// client what appears and what goes (`roster.zig`).
+    roster = 20,
+    /// How many entries of it a client has read.
+    roster_ack = 22,
     /// A client's input frames and the snapshots it read whole.
     sync_input = 23,
+    /// What a client's player started and the host has not decided yet
+    /// (`actions.zig`).
+    actions = 24,
+    /// What a client should see and hear of the host's last ticks, and the
+    /// names those are told by (`cues.zig`).
+    cues = 25,
+    cue_names = 26,
+    /// A client's game went to another scene: which one (`state_sync.zig`).
+    loaded = 27,
     /// Game-level custom RPC / message (`zigame.net.send` / `broadcast`).
     custom = 32,
-    /// Procgen world edit sync (`procgen/edit_sync.zig`).
-    edit_request = 40,
-    edit_ordered = 41,
-    edit_log = 42,
+    /// Procgen world edit sync, with the name of the world it is about ahead of it
+    /// (`procgen/edit_sync.zig`, whose other kinds, 40 to 44, are only ever inside this one).
+    edit_world = 43,
     _,
 };
 
@@ -289,6 +296,10 @@ pub const Traffic = struct {
     digests: u64 = 0,
     /// Pings and pongs.
     pings: u64 = 0,
+    /// Predicted actions, on their way to the host.
+    actions: u64 = 0,
+    /// Cues and their names, on their way to the clients.
+    cues: u64 = 0,
     /// Everything else: the handshake, state sync's snapshots and spawns.
     other: u64 = 0,
     /// Packets that carried nothing but an ack (their header is in
@@ -297,7 +308,7 @@ pub const Traffic = struct {
 
     /// Every byte counted.
     pub fn total(self: Traffic) u64 {
-        return self.packet_headers + self.message_headers + self.input + self.digests + self.pings + self.other;
+        return self.packet_headers + self.message_headers + self.input + self.digests + self.pings + self.actions + self.cues + self.other;
     }
 
     /// Both headers together: what every packet and message costs on top of
@@ -317,6 +328,8 @@ pub const Traffic = struct {
                 .input, .sync_input => self.input += bytes,
                 .digest => self.digests += bytes,
                 .ping, .pong => self.pings += bytes,
+                .actions => self.actions += bytes,
+                .cues, .cue_names => self.cues += bytes,
                 else => self.other += bytes,
             }
         }
@@ -328,6 +341,8 @@ pub const Traffic = struct {
         self.input += other.input;
         self.digests += other.digests;
         self.pings += other.pings;
+        self.actions += other.actions;
+        self.cues += other.cues;
         self.other += other.other;
         self.ack_only_packets += other.ack_only_packets;
     }
@@ -429,6 +444,9 @@ pub const NetSession = struct {
     /// The host sets it before `start`, which carries it, so a client knows too
     /// and does not stop when another client leaves.
     match_drop_in: bool = false,
+    /// What the players' actions roll with in this match (`actions.Action.seed`):
+    /// the host draws it before `start`, which carries it.
+    match_luck: u32 = 0,
     /// The local tick, as the driver last said (`setTick`); carried in pings.
     tick: u64 = 0,
     events: std.ArrayList(Event) = .empty,
@@ -612,11 +630,16 @@ pub const NetSession = struct {
     }
 
     /// `start`'s body: the player count, the match's delay, the host's round
-    /// trip, whether players may drop in and out, the digest interval.
-    fn startBody(self: *const NetSession) [7]u8 {
-        var body: [7]u8 = .{ self.started_players, self.match_delay, 0, 0, @intFromBool(self.match_drop_in), 0, 0 };
+    /// trip, whether players may drop in and out, the digest interval, what
+    /// its actions roll with.
+    fn startBody(self: *const NetSession) [11]u8 {
+        var body: [11]u8 = @splat(0);
+        body[0] = self.started_players;
+        body[1] = self.match_delay;
         std.mem.writeInt(u16, body[2..4], self.match_rtt_ms, .little);
+        body[4] = @intFromBool(self.match_drop_in);
         std.mem.writeInt(u16, body[5..7], self.match_digest_interval, .little);
+        std.mem.writeInt(u32, body[7..11], self.match_luck, .little);
         return body;
     }
 
@@ -624,6 +647,12 @@ pub const NetSession = struct {
     pub fn send(self: *NetSession, peer_id: u8, kind: Kind, bytes: []const u8, reliable: bool) Error!void {
         const peer = self.peerById(peer_id) orelse return error.NoSuchPeer;
         return sendOn(&peer.channel, kind, bytes, reliable);
+    }
+
+    /// Reliable messages `peer_id`'s link takes before `error.WindowFull`.
+    pub fn reliableRoom(self: *NetSession, peer_id: u8) usize {
+        const peer = self.peerById(peer_id) orelse return 0;
+        return peer.channel.reliableRoom();
     }
 
     /// Send to every joined peer.
@@ -644,6 +673,12 @@ pub const NetSession = struct {
             };
         }
         if (first) |err| return err;
+    }
+
+    /// Tell the others that `whom` came or went. One whose window is full does not
+    /// hear it, and that is all: who came is let in, and who went is gone.
+    fn tellOthers(self: *NetSession, whom: u8, kind: Kind, bytes: []const u8) error{OutOfMemory}!void {
+        self.relay(whom, kind, bytes, true) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
     }
 
     fn sendOn(channel: *Channel, kind: Kind, bytes: []const u8, reliable: bool) Error!void {
@@ -806,7 +841,7 @@ pub const NetSession = struct {
                 // The others hear of the newcomer, and the newcomer of the others.
                 const joined_body = [_]u8{ peer.id, slot };
                 const new_id = peer.id;
-                try self.relay(new_id, .peer_joined, &joined_body, true);
+                try self.tellOthers(new_id, .peer_joined, &joined_body);
                 for (self.peers.items) |*other| {
                     if (!other.joined or other.id == new_id) continue;
                     const body = [_]u8{ other.id, other.slot };
@@ -899,6 +934,7 @@ pub const NetSession = struct {
                 }
                 if (bytes.len >= 5) self.match_drop_in = bytes[4] & 1 != 0;
                 if (bytes.len >= 7) self.match_digest_interval = std.mem.readInt(u16, bytes[5..7], .little);
+                if (bytes.len >= 11) self.match_luck = std.mem.readInt(u32, bytes[7..11], .little);
                 try self.events.append(self.allocator, .{ .started = .{ .players = self.started_players } });
             },
             .custom => {
@@ -930,11 +966,11 @@ pub const NetSession = struct {
                     try self.keep(.custom, from, origin_slot, .custom, bytes);
                 }
             },
-            .edit_request, .edit_ordered, .edit_log => {
+            .edit_world => {
                 if (!peer.joined) return;
                 try self.keep(.edit, peer.id, peer.slot, kind, bytes);
             },
-            .input, .digest, .desync, .snapshot, .spawn, .despawn, .spawn_ack, .sync_input => {
+            .input, .digest, .desync, .snapshot, .roster, .roster_ack, .sync_input, .actions, .cues, .cue_names, .loaded => {
                 // The sync model's: kept for `nextMessage`, from a joined peer only.
                 if (!peer.joined) return;
                 try self.keep(.sync, peer.id, peer.slot, kind, bytes);
@@ -985,7 +1021,7 @@ pub const NetSession = struct {
     fn noteLeft(self: *NetSession, id: u8, slot: u8, reason: LeaveReason) Error!void {
         if (self.role == .host) {
             const body = [_]u8{ id, slot, @backingInt(reason) };
-            try self.relay(id, .peer_left, &body, true);
+            try self.tellOthers(id, .peer_left, &body);
         }
         try self.events.append(self.allocator, .{ .peer_left = .{ .peer = id, .slot = slot, .reason = if (self.role == .client and id == 1) .host_lost else reason } });
     }

@@ -45,6 +45,11 @@ pub const QueryFilter = types.QueryFilter;
 pub const GroundInfo = types.GroundInfo;
 /// What wall a character is pressing against.
 pub const WallInfo = types.WallInfo;
+/// How a body or a character moves at one moment.
+pub const Motion = types.Motion;
+pub const Push = types.Push;
+/// The most memory a world that can go back may have.
+pub const rewind_capacity = world.rewind_capacity;
 /// The project's collision layers and the pairs that ignore each other.
 pub const LayerMatrix = layers.Matrix;
 /// The 3D simulation.
@@ -71,8 +76,11 @@ test {
     _ = @import("ragdoll_tests.zig");
     _ = @import("cross_platform_tests.zig");
     _ = @import("reset_tests.zig");
+    _ = @import("rewind_tests.zig");
     // Streamed terrain chunks as static mesh bodies (docs/PROCGEN.md).
     _ = @import("static_mesh_tests.zig");
+    // A break or a dig of the agent's that is taken back.
+    _ = @import("trial_tests.zig");
     // The ground of a height map (docs/PHYSICS.md).
     _ = @import("height_field_tests.zig");
     _ = @import("state.zig");

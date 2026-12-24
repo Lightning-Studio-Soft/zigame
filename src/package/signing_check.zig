@@ -18,6 +18,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const signing = @import("signing.zig");
+const child_run = @import("../util/child_run.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -252,7 +253,7 @@ const Ran = struct {
 };
 
 fn runQuiet(arena: Allocator, io: std.Io, argv: []const []const u8) !Ran {
-    const result = std.process.run(arena, io, .{
+    const result = child_run.runUnheld(arena, io, .{
         .argv = argv,
         .stdout_limit = .limited(max_output),
         .stderr_limit = .limited(max_output),

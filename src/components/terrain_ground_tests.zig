@@ -35,5 +35,5 @@ test "terrain_scatter: a rule grows nothing solid unless asked, names are cut to
     try expect(rule.on_material == -1);
     for (0..terrain_scatter.max_rules) |_| try expect(growth.add(rule) != null);
     try expect(growth.add(rule) == null);
-    try expectEqual(@as(usize, 18), terrain_scatter.rule_fields.len);
+    try expectEqual(@as(usize, 19), terrain_scatter.rule_fields.len);
 }

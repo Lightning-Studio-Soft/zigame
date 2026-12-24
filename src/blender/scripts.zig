@@ -27,6 +27,13 @@ pub const Named = struct {
     source: []const u8,
     /// One line for the tool description and the guide.
     summary: []const u8,
+    /// Its answer is what it is run for (`report`, `lods`), so `blender_stage`
+    /// waits for it unless it is told not to.
+    answers: bool = false,
+    /// The `.glb` it writes itself when it is given no `to`:
+    /// `assets/models/<the .blend's name>` and this. "" for a stage that only
+    /// saves its file.
+    writes: []const u8 = "",
 };
 
 /// What the render, export and report jobs run.
@@ -52,12 +59,12 @@ pub const stages = if (web) [_]Named{} else [_]Named{
     .{ .name = "materials", .source = @embedFile("scripts/pipeline/materials.py"), .summary = "flat colour-ID materials and COLOR_0 masks for toon" },
     .{ .name = "rig", .source = @embedFile("scripts/pipeline/rig.py"), .summary = "a 17-bone game armature fitted to the landmarks, automatic weights, 4 influences" },
     .{ .name = "poses", .source = @embedFile("scripts/pipeline/poses.py"), .summary = "an idle and a walk keyed as looping actions" },
-    .{ .name = "export", .source = @embedFile("scripts/pipeline/export.py"), .summary = "glTF into assets/" },
+    .{ .name = "export", .source = @embedFile("scripts/pipeline/export.py"), .summary = "glTF into assets/", .writes = ".glb" },
     .{ .name = "character", .source = @embedFile("scripts/pipeline/character.py"), .summary = "every stage above but export, in order" },
-    .{ .name = "report", .source = @embedFile("scripts/jobs/report.py"), .summary = "what the file holds" },
+    .{ .name = "report", .source = @embedFile("scripts/jobs/report.py"), .summary = "what the file holds", .answers = true },
     // Levels of detail (docs/ASSETS.md -> "Levels of detail"): sized by what
     // a player could see, never by a triangle count.
-    .{ .name = "lods", .source = @embedFile("scripts/pipeline/lods.py"), .summary = "levels of detail sized by on-screen error: each mesh reduced as far as it stays within `levels` pixels at the closest `view`, borders kept, into one glb with nodes LOD0, LOD1, LOD2, and the Lod distances and fields to apply" },
+    .{ .name = "lods", .source = @embedFile("scripts/pipeline/lods.py"), .summary = "levels of detail sized by on-screen error: each mesh reduced as far as it stays within `levels` pixels at the closest `view`, borders kept, into one glb with nodes LOD0, LOD1, LOD2, and the Lod distances and fields to apply", .answers = true, .writes = "_lods.glb" },
     // Made to a bar (docs/ASSETS.md -> "Made to a bar"): one smooth sculpted
     // piece from signed distances, painted in cel-friendly colour regions,
     // mapped; each answers its triangles, smoothness and silhouette.

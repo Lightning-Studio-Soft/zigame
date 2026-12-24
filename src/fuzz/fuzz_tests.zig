@@ -484,6 +484,13 @@ test "fuzz: strings, coverage-guided" {
     try coverageGuided("strings");
 }
 
+test "fuzz: loose_json, corpus mode" {
+    try corpusMode("loose_json");
+}
+test "fuzz: loose_json, coverage-guided" {
+    try coverageGuided("loose_json");
+}
+
 test "fuzz: save, corpus mode" {
     try corpusMode("save");
 }
@@ -654,6 +661,18 @@ test "fuzz: animation_states, corpus mode" {
 }
 test "fuzz: animation_states, coverage-guided" {
     try coverageGuided("animation_states");
+}
+test "fuzz: cue, corpus mode" {
+    try corpusMode("cue");
+}
+test "fuzz: cue, coverage-guided" {
+    try coverageGuided("cue");
+}
+test "fuzz: script_words, corpus mode" {
+    try corpusMode("script_words");
+}
+test "fuzz: script_words, coverage-guided" {
+    try coverageGuided("script_words");
 }
 
 test "fuzz: engine_list, corpus mode" {

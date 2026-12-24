@@ -22,6 +22,7 @@ const cloth = @import("../cloth/cloth.zig");
 const components = @import("../components/mod.zig");
 const material_fixture = @import("../assets/material_fixture.zig");
 const prefab = @import("../scene/prefab.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 
@@ -62,6 +63,7 @@ const Window = struct {
     /// Whether a new scene is waited for, as in a game's window, or drawn at once
     /// as in the editor's, where one is open already.
     waits: bool = true,
+    settings: rendering_settings.Settings = .{},
 
     fn init(self: *Window) !void {
         try self.slab.init();
@@ -80,6 +82,7 @@ const Window = struct {
         self.asked = 0;
         self.asked_compute = 0;
         self.waits = true;
+        self.settings = .{};
         self.slab.renderer.setAssetLoading(.background);
         self.slab.renderer.warmUp();
     }
@@ -101,8 +104,8 @@ const Window = struct {
     /// One frame, as the hosts draw it.
     fn frame(self: *Window) !void {
         const before = [2]u64{ pipeline_share.asked, pipeline_share.asked_compute };
-        self.slab.renderer.warmScene(&self.slab.world, &self.prefabs, .{}, self.waits);
-        try self.slab.renderer.renderWithSettings(&self.slab.world, camera.camera(), &self.target, 0, .{});
+        self.slab.renderer.warmScene(&self.slab.world, &self.prefabs, self.settings, self.waits);
+        try self.slab.renderer.renderWithSettings(&self.slab.world, camera.camera(), &self.target, 0, self.settings);
         self.asked += pipeline_share.asked - before[0];
         self.asked_compute += pipeline_share.asked_compute - before[1];
     }
@@ -536,6 +539,43 @@ test "first use: many things in the picture of a probe, which asks for no motion
     const untested = &renderer.kept.gather.?.gathers[0];
     try expect(untested[1] != null);
     try expect(untested[0] != null);
+}
+
+test "first use: a scene with a weather is made for it before its first frame, and for the day it rains" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    window.settings = .{ .weather_quality = .high };
+    const world = &window.slab.world;
+    const sky = try world.createNamedEntity("Sky");
+    try world.setComponent(sky, components.Environment, .{});
+    var weather = components.Weather{ .kind = .clear, .begun = true, .heading = .clear, .change = 1 };
+    try world.setComponent(sky, components.Weather, weather);
+    const eye = try world.createNamedEntity("Camera");
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .ssr = 1 });
+    try world.setComponent(window.slab.floor, SurfaceWear, .{ .dirt = 0.3 });
+    _ = try window.put("Stain", math.vec3(0.3, 0, 0.3), .{ .size = .{ 0.7, 0.3, 0.7, 0 }, .lit = true });
+    // Too rough to mirror anything until water stands on it.
+    var rough = gray;
+    rough.tiling = .scattered;
+    _ = try window.cube("Crate", math.vec3(-0.4, 0.2, 0), rough);
+
+    try window.frame();
+    const pipeline = &window.slab.renderer.pipeline;
+    try expectEqual(.full, pipeline.weathered);
+    try expect(!pipeline.wet);
+    try expectEqual(0, window.lacked());
+    const known = pipeline.surfaced.built;
+
+    weather.wetness = 1;
+    weather.snow_depth = 0.05;
+    try world.setComponent(sky, components.Weather, weather);
+    try window.frame();
+    try expect(pipeline.wet);
+    try expect(window.slab.renderer.reflections != null);
+    try expectEqual(0, window.lacked());
+    try expectEqual(known, pipeline.surfaced.built);
 }
 
 const New = enum {

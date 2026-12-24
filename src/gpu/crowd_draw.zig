@@ -625,10 +625,10 @@ pub const CrowdDraw = struct {
     cull_layout: ?wgpu.WGPUBindGroupLayout = null,
     cull_pipeline: ?wgpu.WGPUComputePipeline = null,
     render_layout: ?wgpu.WGPUBindGroupLayout = null,
-    /// `[hdr][toon][holes]`: a crowd's own material says whether its pixels
+    /// `[weather][hdr][toon][holes]`: a crowd's own material says whether its pixels
     /// need toon shading and an alpha test (`forward_pipeline.LitVariant`),
     /// so a plain PBR crowd compiles only the cheapest set.
-    main: [2][2][2]MainPipelines = @splat(@splat(@splat(.{}))),
+    main: [3][2][2][2]MainPipelines = @splat(@splat(@splat(@splat(.{})))),
     /// Depth-only: a closed primitive's back faces culled (its light-facing
     /// side is the whole shadow), an open one's (a `plane`) kept, and a
     /// vertex-animated model's kept (a stranger's mesh need not be closed).
@@ -680,7 +680,7 @@ pub const CrowdDraw = struct {
         self.ground_floors.deinit(self.allocator);
         for (self.vats.items) |entry| entry.release(self.allocator);
         self.vats.deinit(self.allocator);
-        for (&self.main) |*shadings| for (shadings) |*sets| for (sets) |*set| {
+        for (&self.main) |*targets| for (targets) |*shadings| for (shadings) |*sets| for (sets) |*set| {
             inline for (.{ &set.mesh, &set.vat, &set.vat_lod, &set.impostor }) |slot| {
                 if (slot.*) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
             }
@@ -1030,7 +1030,7 @@ pub const CrowdDraw = struct {
 
         // 4. The draws.
         const mesh = if (look_now.vat) |vat| vat.mesh else look_now.mesh;
-        const main_set = &self.main[@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)];
+        const main_set = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)];
         state.mesh_draw = .{
             .main = if (hdr) .{ null, if (look_now.vat != null) main_set.vat else main_set.mesh } else .{ if (look_now.vat != null) main_set.vat else main_set.mesh, null },
             .main_group = state.render_groups[section_mesh],
@@ -1475,7 +1475,7 @@ pub const CrowdDraw = struct {
     /// shadow one, each built the first frame it is needed — every main one
     /// is a full compile of `pbr.wgsl`.
     fn ensurePipelines(self: *CrowdDraw, pipeline: *const forward.ForwardPipeline, hdr: bool, toon: bool, holes: bool, vat: bool, lod: bool, impostors: bool, card_shadows: bool) void {
-        const set = &self.main[@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)];
+        const set = &self.main[@backingInt(pipeline.weathered)][@intFromBool(hdr)][@intFromBool(toon)][@intFromBool(holes)];
         const needs_main = (if (vat) set.vat == null else set.mesh == null) or (lod and set.vat_lod == null) or (impostors and set.impostor == null);
         if (needs_main) {
             const module = createShaderModule(self.device, "crowd_main", main_source);
@@ -1483,7 +1483,7 @@ pub const CrowdDraw = struct {
             const format = if (hdr) pipeline.hdr_format else pipeline.surface_format;
             const layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.scene_bind_group_layout, pipeline.material_bind_group_layout, self.render_layout.? };
             const fragment = if (hdr) "fs_main_hdr" else "fs_main";
-            const lit = forward.litConstants(toon, holes);
+            const lit = forward.litConstants(toon, holes) ++ forward.weatherConstants(pipeline.weathered, false);
             if (!vat and set.mesh == null) set.mesh = createLitPipeline(self.device, module, &lit, &layouts, "vs_crowd", fragment, &.{format}, true, .back);
             if (vat and set.vat == null) set.vat = createLitPipeline(self.device, module, &lit, &layouts, "vs_crowd_vat", fragment, &.{format}, true, .back);
             if (lod and set.vat_lod == null) set.vat_lod = createLitPipeline(self.device, module, &lit, &layouts, "vs_crowd_vat_lod", fragment, &.{format}, true, .back);
@@ -1623,7 +1623,7 @@ pub fn paramsFor(look: Look, cull: *const Cull, rows: u32, followers: u32, capac
     params.albedo = .{ material.albedo[0], material.albedo[1], material.albedo[2], material.alpha };
     params.pbr = .{ material.metallic, material.roughness, material.occlusion, 1 };
     params.emissive = .{ material.emissive[0], material.emissive[1], material.emissive[2], material.normal_scale };
-    params.flags = .{ if (material.unlit) 1 else 0, material.alpha_cutoff, @floatFromInt(material.style), 0 };
+    params.flags = .{ if (material.unlit) 1 else 0, material.alpha_cutoff, @floatFromInt(material.style), @floatFromInt(@as(u32, material.turned_away) << 4) };
     params.atlas = .{ @floatFromInt(atlas_yaw_cells), @floatFromInt(atlas_pitch_cells), body, centre[1] };
     // About the card's centre, which stands on the feet: a model whose box is
     // off its origin sideways widens it by the offset.

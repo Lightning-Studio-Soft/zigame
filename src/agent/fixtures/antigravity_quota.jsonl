@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5e551011-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\n⚠ You have exhausted your quota on this model.\n"},"messageId":"step-1"}}}
+{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":4}

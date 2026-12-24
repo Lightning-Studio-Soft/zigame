@@ -1,6 +1,6 @@
 //! **What the person always allows, at the approve bridge**:
 //! Always allow on a card is remembered in the per-user store and a NEW
-//! session answers that tool without a card — Claude Code and Codex alike, in
+//! session answers that tool without a card, whichever CLI asks, in
 //! a project opened without trusting too; Allow once asks again; Deny carries
 //! the person's words; a read-only turn still refuses; the bridge itself can
 //! never be always allowed, not even from a planted file; a cloned project's
@@ -62,6 +62,8 @@ const Fixture = struct {
         });
         errdefer live.destroy();
         try live.setPermissionsFile(self.store_file);
+        // No CLI runs here, and Google's host takes a question only from one.
+        if (provider == .antigravity) live.host.antigravity.refusing = false;
         return live;
     }
 };
@@ -183,8 +185,9 @@ fn isAllow(reply: []const u8) bool {
     return std.mem.indexOf(u8, reply, "\"behavior\":\"allow\"") != null;
 }
 
-test "Always allow is remembered per user and project, and a NEW session answers it without a card — Claude Code and Codex" {
-    for ([_]api.Provider{ .claude, .codex }) |provider| {
+test "Always allow is remembered per user and project, and a NEW session answers it without a card, whichever CLI asks" {
+    for (agent.api.offered_providers) |provider| {
+        if (!agent.capabilitiesOf(provider).exact_calls) continue;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         {
@@ -279,7 +282,8 @@ test "a read-only turn refuses an always-allowed mutator before the store is ask
 test "the model calling approve cannot write the store: no card, a deny, and a planted entry is not read" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
-    for ([_]api.Provider{ .claude, .codex }) |provider| {
+    for (agent.api.offered_providers) |provider| {
+        if (!agent.capabilitiesOf(provider).exact_calls) continue;
         const live = try fixture.session(provider);
         defer live.destroy();
         // The model calling `approve` as a tool makes the CLI ask permission
@@ -393,8 +397,9 @@ test "a project tool is always allowed at its file digest, and a changed digest 
     try expect(!(try anyCard(live)));
 }
 
-test "a merge's plan runs with no card, for Claude Code and Codex, and nothing is remembered: the merge itself still asks" {
-    for ([_]api.Provider{ .claude, .codex }) |provider| {
+test "a merge's plan runs with no card, whichever CLI asks, and nothing is remembered: the merge itself still asks" {
+    for (agent.api.offered_providers) |provider| {
+        if (!agent.capabilitiesOf(provider).exact_calls) continue;
         var fixture = try Fixture.init();
         defer fixture.deinit();
         const live = try fixture.session(provider);
@@ -487,7 +492,8 @@ test "either CLI's own approve call for a merge's plan is answered at once in it
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const hook = ",\"tool_use_id\":\"01a0dd9c\",\"hook_event_name\":\"PermissionRequest\"}";
-    for ([_]api.Provider{ .claude, .codex }) |provider| {
+    for (agent.api.offered_providers) |provider| {
+        if (!agent.capabilitiesOf(provider).exact_calls) continue;
         const live = try fixture.session(provider);
         defer live.destroy();
         // No one answers a card here; the wait for one is short.

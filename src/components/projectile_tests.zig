@@ -123,3 +123,29 @@ test "the descriptors cover the authored fields and none of the runtime ones" {
     for (components.shooter_mod.fields) |field| try expect(field.tooltip.len > 0);
     try expect(components.shooter_mod.meta.field("cooldown") == null);
 }
+
+test "a pictured bullet lands where a real one would, plays its hit and hurts nobody" {
+    var fixture = try support.Fixture.init();
+    defer fixture.deinit();
+    const target = try fixture.spawnTagged("Enemy", "enemy", math.vec3(2, 1, 0));
+    try fixture.world.setComponent(target, components.Health, .{ .max = 100, .current = 100, .invulnerable = 0 });
+    _ = try fixture.spawnTagged("Score", "score", math.vec3(0, 50, 0));
+    const bullet = try bulletAt(&fixture, math.vec3(0, 1, 0), "enemy");
+    const flying = fixture.world.getComponentMut(bullet, Projectile).?;
+    flying.pictured = true;
+    flying.reactions[0] = .{ .on = .hit, .do = .play_sound };
+    flying.reactions[0].target_len = 7;
+    @memcpy(flying.reactions[0].target[0..7], "hit.wav");
+    flying.reactions[1] = .{ .on = .hit, .do = .destroy };
+    flying.reactions[1].target_len = 5;
+    @memcpy(flying.reactions[1].target[0..5], "Score");
+    flying.reaction_count = 2;
+
+    fixture.runSeconds(0.5);
+    try expect(!fixture.world.isAlive(bullet));
+    try expectEqual(@as(f32, 100), fixture.world.getComponent(target, components.Health).?.current);
+    try expectEqual(@as(usize, 1), fixture.sounds);
+    // What the host decides is not done here.
+    try expect(components.reactions.findByName(&fixture.world, "Score") != null);
+    try expectEqual(@as(usize, 0), fixture.recorder.count(.hit));
+}

@@ -334,8 +334,9 @@ nothing the map declares, in a project where no script calls it, is one nothing 
 ## Online
 
 The whole fight lives in components, so the rollback carries it untouched: the binary
-world snapshot copies every store's bytes, the fighters' runtime state included, and a
-physics-free stage (Afterimage's) is one rollback accepts. `src/fighting/gate24_tests.zig` is the
+world snapshot copies every store's bytes, the fighters' runtime state included, and what
+moves by physics on a stage goes back with it (docs/PHYSICS.md → "Going back a few ticks").
+`src/fighting/gate24_tests.zig` is the
 gate: the Afterimage example, opened as a fresh copy, played by two rollback peers at 150 ms
 (10 ms jitter, 2 % loss) over the simulated network with seeded inputs per player — every
 digest they exchange agrees, the final worlds are one, and each peer rolled back hundreds of

@@ -608,6 +608,34 @@ test "init compiles only the pbr variants every frame needs; HDR and skinned wai
     try std.testing.expect(post.fxaa_pipeline == null);
 }
 
+/// What one scope says to `answer`, as wgpu-native and a browser call it.
+fn say(answer: *forward.ShaderAnswer, kind: wgpu.WGPUErrorType, words: []const u8) void {
+    forward.ShaderAnswer.hear(wgpu.WGPUPopErrorScopeStatus_Success, kind, .{ .data = words.ptr, .length = words.len }, @ptrCast(answer), null);
+}
+
+test "what is said of a shader is known when every scope has answered, and its first words are kept" {
+    const answer = try forward.ShaderAnswer.create(std.testing.allocator);
+    defer answer.release();
+    answer.due = 3;
+    say(answer, wgpu.WGPUErrorType_NoError, "");
+    try std.testing.expectEqual(@as(?[]const u8, null), answer.problem());
+    say(answer, wgpu.WGPUErrorType_Validation, "the compiler's");
+    try std.testing.expect(!answer.isIn());
+    say(answer, wgpu.WGPUErrorType_Internal, "the driver's");
+    try std.testing.expect(answer.isIn());
+    try std.testing.expectEqualStrings("the compiler's", answer.problem().?);
+}
+
+test "an answer about a shader that nobody waits for any more has a place to go to, and frees it" {
+    const answer = try forward.ShaderAnswer.create(std.testing.allocator);
+    answer.due = 2;
+    // The game's renderer is gone, or the file has changed.
+    answer.release();
+    say(answer, wgpu.WGPUErrorType_Validation, "a longer message than the few words that were on the stack");
+    // The last one: the test's allocator tells of a place that is never freed, or twice.
+    say(answer, wgpu.WGPUErrorType_NoError, "");
+}
+
 test "a pipeline cycle gives the shared device back" {
     // These tests build a `ForwardPipeline` on the device the whole binary
     // shares, and a pipeline owns three depth textures — the cascade map, the

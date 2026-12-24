@@ -1183,12 +1183,14 @@ pub fn eval(ctx: Context, args: Args, out: *Stringify) CallError!void {
 /// game plays reaches the scene Stop restores; a `/lua` row calls it as
 /// the person. Makes no checkpoint of its own: the turn's carries the change.
 /// The answer is one JSON text block (`writeRunLuaJson`); a Lua error is the
-/// tool's error, its words first, with what the chunk changed before it.
+/// tool's error, its words first and then what became of what the chunk had
+/// done: taken back (`ops/lua_take_back.zig`), or kept with `keep_changes`.
 pub fn runLua(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const code = try args.requiredString("code");
     const running_only = (try args.optionalBool("running_only")) orelse false;
     const detail = (try args.optionalBool("detail")) orelse false;
-    var result = ctx.ops.runLua(ctx.arena, .{ .source = code, .running_only = running_only }) catch |err| return writeOpsError(out, err);
+    const keep_changes = (try args.optionalBool("keep_changes")) orelse false;
+    var result = ctx.ops.runLua(ctx.arena, .{ .source = code, .running_only = running_only, .keep_changes = keep_changes }) catch |err| return writeOpsError(out, err);
     defer result.deinit();
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
@@ -1200,7 +1202,7 @@ pub fn runLua(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try out.beginObject();
     try out.objectField("content");
     try out.beginArray();
-    if (result.err.len > 0) try writeTextBlock(out, result.err);
+    if (result.err.len > 0) try writeTextBlock(out, try runLuaErrorText(ctx.arena, &result));
     try writeTextBlock(out, document.written());
     try out.endArray();
     if (result.err.len > 0) {
@@ -1208,6 +1210,21 @@ pub fn runLua(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try out.write(true);
     }
     try out.endObject();
+}
+
+/// A failed chunk's words: the Lua error, then what became of what it did.
+fn runLuaErrorText(arena: std.mem.Allocator, result: *const api.RunLuaResult) error{OutOfMemory}![]const u8 {
+    const count = result.taken_back orelse return result.err;
+    var text: std.Io.Writer.Allocating = .init(arena);
+    const out = &text.writer;
+    out.print("{s}\nThe game is as it was before the chunk", .{result.err}) catch return error.OutOfMemory;
+    if (count > 0) out.print(" ({d} change{s} taken back)", .{ count, if (count == 1) "" else "s" }) catch return error.OutOfMemory;
+    out.writeAll(": correct it and send all of it again.") catch return error.OutOfMemory;
+    for (result.not_taken_back, 0..) |name, index| {
+        out.print("{s}{s}", .{ if (index == 0) " Not taken back: " else ", ", name }) catch return error.OutOfMemory;
+    }
+    if (result.not_taken_back.len > 0) out.writeByte('.') catch return error.OutOfMemory;
+    return text.written();
 }
 
 /// **A `run_lua` answer as JSON** — the MCP tool's text and `zigame lua
@@ -1221,8 +1238,10 @@ pub fn runLua(ctx: Context, args: Args, out: *Stringify) CallError!void {
 ///
 /// `touched` has one entry per entity, in id order: the components it `set`
 /// (or added) and `removed`, or `spawned` / `destroyed`. `error` is there
-/// when the chunk failed; `playing` only when it changed a playing world;
-/// `checkpoint` only when the op made one.
+/// when the chunk failed, with `taken_back` (how many changes) and
+/// `not_taken_back` (the calls whose effect stays, and in words what could not
+/// be put back) when all it did was taken back; `playing` only when it changed
+/// a playing world; `checkpoint` only when the op made one.
 pub fn writeRunLuaJson(json: *Stringify, result: *const api.RunLuaResult) Stringify.Error!void {
     try json.beginObject();
     try json.objectField("value");
@@ -1321,8 +1340,16 @@ const TouchedGroups = struct {
     }
 };
 
-/// `playing` and `checkpoint`, then the end of the answer's object.
+/// `taken_back`, `playing` and `checkpoint`, then the end of the answer's object.
 fn writeRunLuaTail(json: *Stringify, result: *const api.RunLuaResult) Stringify.Error!void {
+    if (result.taken_back) |count| {
+        try json.objectField("taken_back");
+        try json.write(count);
+    }
+    if (result.not_taken_back.len > 0) {
+        try json.objectField("not_taken_back");
+        try json.write(result.not_taken_back);
+    }
     if (result.kept_as != .none) {
         try json.objectField("playing");
         try json.beginObject();

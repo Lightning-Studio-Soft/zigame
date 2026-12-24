@@ -485,7 +485,8 @@ fn shadow_atlas_map(entry: i32, latest: bool, spot: bool, world_pos: vec3<f32>, 
     let lens = shadow_atlas.lights[entry].lens;
     let light_pos = shadow_atlas.lights[entry].position_blend.xyz;
     // All of a light's maps are as large as its first.
-    let first = select(shadow_atlas.lights[entry].before[0].x, shadow_atlas.lights[entry].now[0].x, latest);
+    let row = shadow_atlas.lights[entry].maps[0];
+    let first = select(row.z, row.x, latest);
     let map_size = f32(first >> 24u) * 64.0;
     if (map_size == 0.0) {
         return 1.0;
@@ -521,14 +522,22 @@ fn shadow_atlas_map(entry: i32, latest: bool, spot: bool, world_pos: vec3<f32>, 
     return lit;
 }
 
-/// The same from one size of its maps to the next.
+/// The same from one size of its maps to the next. A loop, not two calls: every
+/// call is another copy of all of it ("What a lit pixel costs").
 fn shadow_atlas_lit(entry: i32, spot: bool, world_pos: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, tent: i32) -> f32 {
     let blend = shadow_atlas.lights[entry].position_blend.w;
-    let lit = shadow_atlas_map(entry, true, spot, world_pos, normal, n_dot_l, tent);
-    if (blend >= 1.0) {
-        return lit;
+    let sizes = select(1u, 2u, blend < 1.0);
+    var now: f32 = 1.0;
+    var before: f32 = 1.0;
+    for (var i: u32 = 0u; i < sizes; i = i + 1u) {
+        let lit = shadow_atlas_map(entry, i == 0u, spot, world_pos, normal, n_dot_l, tent);
+        if (i == 0u) {
+            now = lit;
+        } else {
+            before = lit;
+        }
     }
-    return mix(shadow_atlas_map(entry, false, spot, world_pos, normal, n_dot_l, tent), lit, blend);
+    return select(mix(before, now, blend), now, blend >= 1.0);
 }
 
 // ─── PBR BRDF Functions ─────────────────────────────────────────────────────
@@ -721,6 +730,10 @@ fn light_shadow_tent(light: GpuLight, light_idx: u32, world_pos: vec3<f32>, norm
             }
         }
     }
+    // The clouds stand before every sun, whether or not it has a map.
+    if (env.clouds_cover.w > 0.0 && receives_shadows && u32(light.direction_kind.w) == 0u) {
+        shadow_factor = shadow_factor * env_cloud_shade(world_pos, -normalize(light.direction_kind.xyz));
+    }
     return shadow_factor;
 }
 
@@ -906,6 +919,295 @@ fn mapped_normal(in: VertexOut, geometric_normal: vec3<f32>, maps: Maps) -> vec3
     );
 }
 
+// ─── What the weather leaves (docs/RENDERING.md -> "Wet and snowed-on ground") ─
+
+// Whether the scene has a `Weather`. Without one the shader holds none of what
+// follows.
+override LIT_WEATHER: bool = false;
+// Whether it only makes things darker and smoother, or white.
+override LIT_WEATHER_PLAIN: bool = false;
+// Whether water stands and snow lies on this: not on a body that moves its own
+// limbs, which only gets wet.
+override LIT_WEATHER_LIES: bool = true;
+
+// The map from above (`gpu/downfall.zig`), row by row: how far down from its
+// top the first thing stands, 0 to 1. A buffer, because a stage's sixteen
+// textures are all in use. Read only while something is wet or snowed on.
+@group(0) @binding(17) var<storage, read> env_rain_map: array<f32>;
+
+// Fresh snow gives back nine tenths of the light.
+const ENV_SNOW: vec3<f32> = vec3<f32>(0.88, 0.9, 0.93);
+
+/// A surface's numbers, as the light meets them.
+struct Weathered {
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    occlusion: f32,
+    normal: vec3<f32>,
+    /// How much of a film of water is on it, and how much of it snow hides.
+    film: f32,
+    snow: f32,
+};
+
+/// The share of the weather a surface takes, `Material.weather`, from what the
+/// instance's packed flags say it turns away (`flags_second_uv`).
+fn env_weather_share(packed: f32) -> f32 {
+    return 1.0 - f32((u32(packed + 0.5) >> 4u) & 127u) / 127.0;
+}
+
+/// Metres over the map's middle of what stands highest at a texel.
+fn env_rain_top(texel: vec2<f32>) -> f32 {
+    let size = env.wet_map.w;
+    let at = vec2<u32>(clamp(texel, vec2<f32>(0.0), vec2<f32>(size - 1.0)));
+    return env.wet_map.y - env_rain_map[at.y * u32(size) + at.x] * env.wet_map.z;
+}
+
+/// .x how much of the sky's rain and snow reaches `point`, soft at a roof's
+/// edge; .y how high the map has the ground around it, in metres.
+fn env_open_sky(point: vec3<f32>) -> vec2<f32> {
+    let size = env.wet_map.w;
+    if (size < 1.0) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let flat = vec2<f32>(dot(env.wet_map_u.xyz, point) + env.wet_map_u.w, dot(env.wet_map_v.xyz, point) + env.wet_map_v.w) / env.wet_map.x;
+    // By the way from the camera, which is never more than eight metres from the
+    // middle: what lies under a far roof changes with the distance, not at once
+    // when the map moves on.
+    let away = point - scene.camera_pos;
+    let edge = max(abs(dot(env.wet_map_u.xyz, away)), abs(dot(env.wet_map_v.xyz, away))) * 2.0 / env.wet_map.x;
+    if (edge >= 0.81 || max(abs(flat.x), abs(flat.y)) > 0.49) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let high = dot(env.wet_map_up.xyz, point) + env.wet_map_up.w;
+    // Four reads, a fifth of a metre apart in a map of either size.
+    let apart = max(floor(size / 512.0), 1.0);
+    let place = (flat + 0.5) * size / apart - 0.5;
+    let first = floor(place);
+    let part = place - first;
+    let tops = vec4<f32>(
+        env_rain_top(first * apart),
+        env_rain_top((first + vec2<f32>(1.0, 0.0)) * apart),
+        env_rain_top((first + vec2<f32>(0.0, 1.0)) * apart),
+        env_rain_top((first + vec2<f32>(1.0, 1.0)) * apart),
+    );
+    let open = vec4<f32>(1.0) - saturate((tops - vec4<f32>(high + 0.1)) * 4.0);
+    let rows = mix(open.xz, open.yw, part.x);
+    let reached = smoothstep(0.0, 1.0, mix(rows.x, rows.y, part.y));
+    return vec2<f32>(mix(reached, 1.0, smoothstep(0.69, 0.81, edge)), dot(tops, vec4<f32>(0.25)));
+}
+
+/// How much lower the ground is here than a step and a half away to both
+/// sides, in metres, with `map_high` what the map has around it: a gutter, a
+/// rut, a dent. A slope is none, and neither is the foot of a wall.
+fn env_hollow(point: vec3<f32>, map_high: f32) -> f32 {
+    let size = env.wet_map.w;
+    let flat = vec2<f32>(dot(env.wet_map_u.xyz, point) + env.wet_map_u.w, dot(env.wet_map_v.xyz, point) + env.wet_map_v.w) / env.wet_map.x;
+    if (size < 1.0 || max(abs(flat.x), abs(flat.y)) > 0.47) {
+        return 0.0;
+    }
+    // The pixel's own height has no steps as the map's has; ground that is not
+    // in the map has only the map's.
+    let high = dot(env.wet_map_up.xyz, point) + env.wet_map_up.w;
+    let here = select(map_high, high, abs(high - map_high) < 0.3);
+    let middle = (flat + 0.5) * size;
+    let away = 1.2 * size / env.wet_map.x;
+    let rise = vec4<f32>(
+        env_rain_top(middle + vec2<f32>(away, 0.0)),
+        env_rain_top(middle + vec2<f32>(0.0, away)),
+        env_rain_top(middle - vec2<f32>(away, 0.0)),
+        env_rain_top(middle - vec2<f32>(0.0, away)),
+    ) - vec4<f32>(here);
+    let ground = rise * (1.0 - smoothstep(vec4<f32>(0.3), vec4<f32>(0.6), abs(rise)));
+    // Less than the map's own steps make on a gentle wave is none.
+    let dent = clamp((ground.xy + ground.zw) * 0.5 - 0.015, vec2<f32>(0.0), vec2<f32>(0.12));
+    return dent.x + dent.y;
+}
+
+/// The two of the world's own axes the ground lies along, for patterns that
+/// stay where they are when the map moves on.
+fn env_on_ground(point: vec3<f32>, up: vec3<f32>) -> vec2<f32> {
+    let most = abs(up);
+    if (most.y >= max(most.x, most.z)) {
+        return point.xz;
+    }
+    if (most.x >= most.z) {
+        return point.yz;
+    }
+    return point.xy;
+}
+
+fn env_off_ground(slope: vec2<f32>, up: vec3<f32>) -> vec3<f32> {
+    let most = abs(up);
+    if (most.y >= max(most.x, most.z)) {
+        return vec3<f32>(slope.x, 0.0, slope.y);
+    }
+    if (most.x >= most.z) {
+        return vec3<f32>(0.0, slope.x, slope.y);
+    }
+    return vec3<f32>(slope, 0.0);
+}
+
+/// Four numbers of a square's own, 0 to 1 (Jarzynski and Olano 2020, "pcg2d"
+/// mixed once more).
+fn env_square_chance(square: vec2<f32>, turn: f32) -> vec4<f32> {
+    var v = bitcast<vec2<u32>>(vec2<i32>(square)) * 1664525u + vec2<u32>(1013904223u + u32(turn) * 40503u, 2531011u);
+    v.x = v.x + v.y * 1664525u;
+    v.y = v.y + v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    v.x = v.x + v.y * 1664525u;
+    v.y = v.y + v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    return vec4<f32>(vec2<f32>(v & vec2<u32>(65535u)), vec2<f32>(v >> vec2<u32>(16u))) / 65535.0;
+}
+
+/// Smooth hills and hollows between 0 and 1, about a unit apart. Its chance is
+/// made of a few products of parts (after Hoskins 2014, "Hash without sine"):
+/// every pixel of the ground asks, and whole numbers multiply slowly on a card
+/// that shares the computer's memory.
+fn env_patches(at: vec2<f32>) -> f32 {
+    let square = floor(at);
+    let part = at - square;
+    let x = square.x + vec4<f32>(0.0, 1.0, 0.0, 1.0);
+    let y = square.y + vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    // The same again after 256 squares, where the products still have their parts.
+    let a = fract((x - 256.0 * floor(x / 256.0)) * 0.1031);
+    let b = fract((y - 256.0 * floor(y / 256.0)) * 0.1031);
+    let mixed = a * (b + 33.33) + b * (a + 33.33) + a * (a + 33.33);
+    let chance = fract((a + b + 2.0 * mixed) * (a + mixed));
+    let blend = part * part * (3.0 - 2.0 * part);
+    let rows = mix(chance.xz, chance.yw, blend.x);
+    return mix(rows.x, rows.y, blend.y);
+}
+
+/// The slope of the rings that drops draw in standing water. One drop at a time
+/// in each square, somewhere else each time; the less it rains the more
+/// squares have none.
+fn env_rings(at: vec2<f32>) -> vec2<f32> {
+    let square = floor(at);
+    let own = env_square_chance(square, 1.0);
+    let life = own.x + env.wet_state.w * 1.25;
+    let age = fract(life);
+    let drop = env_square_chance(square, 2.0 + floor(life));
+    if (drop.z >= env.wet_state.z) {
+        return vec2<f32>(0.0);
+    }
+    let from_drop = at - square - (0.35 + 0.3 * drop.xy);
+    let distance = max(length(from_drop), 1e-3);
+    let behind = (distance - 0.32 * age) * 26.0;
+    return from_drop / distance * (sin(behind * 2.0) * exp(-behind * behind * 0.5) * (1.0 - age) * smoothstep(0.0, 0.1, age));
+}
+
+/// How dark what soaks water up is: the first water darkens it the most, more
+/// than half of all at a third of the wetness, and what comes later shines.
+fn env_soaked(wet: f32) -> f32 {
+    return wet * (2.0 - wet);
+}
+
+/// `env_weathered` for a card without a memory of its own, where the lit pixel
+/// has hardly a register left: one read of the map and no pattern.
+fn env_weathered_plain(point: vec3<f32>, facing: vec3<f32>, share: f32, dry: Weathered) -> Weathered {
+    let size = env.wet_map.w;
+    let here = vec4<f32>(point + facing * 0.15, 1.0);
+    let flat = vec2<f32>(dot(env.wet_map_u, here), dot(env.wet_map_v, here)) / env.wet_map.x + 0.5;
+    var reach = share;
+    if (size > 0.0 && all(abs(flat - 0.5) < vec2<f32>(0.49))) {
+        let at = vec2<u32>(flat * size);
+        let top = env.wet_map.y - env_rain_map[at.y * u32(size) + at.x] * env.wet_map.z;
+        let away = point - scene.camera_pos;
+        let edge = max(abs(dot(env.wet_map_u.xyz, away)), abs(dot(env.wet_map_v.xyz, away))) * 2.0 / env.wet_map.x;
+        reach = share * (1.0 - saturate((top - dot(env.wet_map_up, here) - 0.25) * 4.0) * saturate((0.81 - edge) * 8.0));
+    }
+    let level = dot(facing, env.wet_map_up.xyz);
+    reach = reach * saturate(1.5 + 2.0 * level);
+    let up = saturate(level);
+    let wet = env.wet_state.x * reach * (0.6 + 0.4 * up);
+    // Nothing shows here where water stands, so all of it is as dark as wet
+    // ground is with its puddles, and never as smooth: its gloss would give
+    // back what the water takes.
+    let porous = saturate((dry.roughness - 0.15) * 2.5) * (1.0 - dry.metallic) * env_soaked(wet);
+    var snow = 0.0;
+    if (LIT_WEATHER_LIES) {
+        snow = env.wet_state.y * reach * smoothstep(0.35, 0.75, up);
+    }
+    var out = dry;
+    out.albedo = mix(dry.albedo * (1.0 - porous * (0.66 - 0.3 * dry.albedo)), ENV_SNOW, snow);
+    out.metallic = dry.metallic * (1.0 - snow);
+    out.roughness = mix(max(dry.roughness * (1.0 - 0.35 * wet), min(dry.roughness, 0.45)), 0.8, snow);
+    out.film = wet * 0.6 * (1.0 - snow);
+    out.snow = snow;
+    return out;
+}
+
+/// What `dry` is out in this weather, at `point` with the mesh's own normal
+/// `facing`: darker and smoother where it is wet, water standing in hollows and
+/// on flat ground, snow on what faces up. `share` is `Material.weather`.
+fn env_weathered(point: vec3<f32>, facing: vec3<f32>, share: f32, dry: Weathered) -> Weathered {
+    if (max(env.wet_state.x, env.wet_state.y) * share <= 0.0) {
+        return dry;
+    }
+    if (LIT_WEATHER_PLAIN) {
+        return env_weathered_plain(point, facing, share, dry);
+    }
+    // Off the surface a little: a wall is wet as far as the ground at its foot is.
+    let sky = env_open_sky(point + facing * 0.15);
+    if (sky.x <= 0.0) {
+        return dry;
+    }
+    let up = env.wet_map_up.xyz;
+    let level = dot(facing, up);
+    // What faces down stays dry, however thin the roof it is part of; a bump in a
+    // wall does not.
+    let reach = sky.x * share * saturate(1.5 + 2.0 * level);
+    let distance = length(scene.camera_pos - point);
+    let ground = env_on_ground(point, up);
+    // Metres of ground one pixel sees: where it holds many patches it shows
+    // their mean.
+    let wide = distance * 1.1 / max(scene.screen_height, 1.0) / max(abs(dot(facing, scene.camera_pos - point)) / max(distance, 1e-3), 1e-3);
+    let blur = smoothstep(0.12, 0.9, wide);
+    // Both come again after 512 metres, a cell of the floating origin: they lie
+    // where they lay when it moves.
+    let patches = mix(env_patches(ground * 0.5) * 0.65 + env_patches(ground * 1.5) * 0.35, 0.5, blur);
+
+    var out = dry;
+    let wet = env.wet_state.x * reach * mix(0.6, 1.0, saturate(level));
+    // What soaks water up goes dark and deeper in colour; what does not only shines.
+    let porous = saturate((dry.roughness - 0.25) * 2.0) * (1.0 - dry.metallic);
+    out.albedo = dry.albedo * mix(vec3<f32>(1.0), 0.45 + 0.35 * dry.albedo, porous * env_soaked(wet));
+    out.roughness = min(dry.roughness, mix(dry.roughness, max(dry.roughness * 0.45, 0.08), wet));
+    out.film = wet * 0.6;
+    if (LIT_WEATHER_LIES) {
+        let flatness = smoothstep(0.96, 0.995, level);
+        // Grass and loose earth, as rough as can be, drink most of it.
+        let fill = smoothstep(0.35, 1.0, wet) * (1.0 - 0.6 * smoothstep(0.92, 1.0, dry.roughness));
+        if (flatness * fill > 0.0) {
+            let low = 1.0 - patches + 3.0 * env_hollow(point, sky.y) + 0.25 * (1.0 - dry.occlusion);
+            let brim = mix(1.05, 0.56, fill);
+            let water = flatness * mix(smoothstep(brim - 0.02 - 0.1 * wide, brim + 0.05 + 0.1 * wide, low), 0.3 * fill, blur);
+            var still = up;
+            let rings = env.wet_state.z * water * (1.0 - smoothstep(5.0, 15.0, distance));
+            if (rings > 0.0) {
+                still = normalize(up + env_off_ground(env_rings(ground * 3.1) + env_rings(ground * 4.7 + 17.3), up) * 0.22 * rings);
+            }
+            out.albedo = out.albedo * (1.0 - 0.45 * water);
+            out.roughness = mix(out.roughness, 0.05, water);
+            out.normal = normalize(mix(out.normal, still, water));
+            out.film = max(out.film, water);
+        }
+        // Thinner the steeper it is, by the mesh and by its normal map both.
+        let hold = smoothstep(0.35, 0.75, mix(level, dot(dry.normal, up), 0.5));
+        let snow = smoothstep(patches * 0.55, patches * 0.55 + 0.3, env.wet_state.y * reach * hold);
+        out.albedo = mix(out.albedo, ENV_SNOW, snow);
+        out.metallic = out.metallic * (1.0 - snow);
+        out.roughness = mix(out.roughness, 0.8, snow);
+        out.occlusion = mix(out.occlusion, 1.0, 0.5 * snow);
+        out.normal = normalize(mix(out.normal, facing, 0.7 * snow));
+        out.film = out.film * (1.0 - snow);
+        out.snow = snow;
+    }
+    return out;
+}
+
 fn shade(in: VertexOut) -> Shaded {
     return shade_maps(in, read_maps(in));
 }
@@ -916,7 +1218,7 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     let view_dir = normalize(scene.camera_pos - in.world_position);
 
     // Unpack the material: the instance carries the factors, the maps multiply in.
-    let albedo = in.material.xyz * maps.base.rgb;
+    var albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
 
     // Alpha test (`cutout`): discard below `alpha_cutoff`, keeping the draw in
@@ -945,11 +1247,19 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
         return Shaded(albedo + emissive, alpha, true, fog);
     }
 
-    let metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
-    let roughness = max(in.pbr.y * maps.surface.g, 0.04); // clamp to avoid singularities
-    let ao = maps.occlusion;
+    var metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
+    var roughness = max(in.pbr.y * maps.surface.g, 0.04); // clamp to avoid singularities
+    var ao = maps.occlusion;
     let receives_shadows = in.receive_shadows > 0.5;
-    let normal = mapped_normal(in, geometric_normal, maps);
+    var normal = mapped_normal(in, geometric_normal, maps);
+    if (LIT_WEATHER) {
+        let out = env_weathered(in.world_position, geometric_normal, env_weather_share(in.pbr.w), Weathered(albedo, metallic, roughness, ao, normal, 0.0, 0.0));
+        albedo = out.albedo;
+        metallic = out.metallic;
+        roughness = out.roughness;
+        ao = out.occlusion;
+        normal = out.normal;
+    }
 
     // F0: base reflectance. Dielectrics = 0.04, metals = albedo color.
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
@@ -968,36 +1278,11 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
     let cluster_idx = get_cluster_index(in.clip_position);
     let cluster = cluster_offsets[cluster_idx];
 
-    // A toon or face-shaded surface (docs/RENDERING.md -> "Toon shading"):
-    // the same lights, the same shadows, stepped instead of integrated. Index
-    // 0 — every scene that never asked — takes the PBR loop below unchanged.
+    // A toon or face-shaded surface (docs/RENDERING.md -> "Toon shading") has
+    // the same lights and the same shadows, stepped instead of integrated.
+    // Index 0 is every scene that never asked.
     let style_index = u32(in.style + 0.5);
-    if (LIT_TOON && style_index > 0u) {
-        return shade_toon(in, style_index, cluster, albedo, alpha, emissive, normal, view_dir, metallic, roughness, color, receives_shadows, fog, maps.dp_dx, maps.dp_dy);
-    }
-
-    // Accumulate light contributions from this cluster only
-    for (var i: u32 = 0u; i < cluster.count; i = i + 1u) {
-        let light_idx = cluster_light_indices[cluster.offset + i];
-        let light = lights[light_idx];
-
-        // Calculate base PBR contribution
-        var contribution = calculate_light_pbr(
-            light,
-            in.world_position,
-            normal,
-            view_dir,
-            albedo,
-            metallic,
-            roughness,
-            f0,
-        );
-
-        // Apply shadow
-        let shadow_factor = light_shadow(light, light_idx, in.world_position, normal, receives_shadows);
-
-        color += contribution * shadow_factor;
-    }
+    color = shade_lights(in, LIT_TOON && style_index > 0u, style_index, cluster, albedo, normal, view_dir, metallic, roughness, f0, color, receives_shadows, maps.dp_dx, maps.dp_dy);
 
     // Emission is radiance like any other, so it goes in before the tone mapper:
     // a strength above 1 then survives the curve and reads as a glow.
@@ -1087,7 +1372,7 @@ fn light_shadow_texel(light: GpuLight, light_idx: u32, world_pos: vec3<f32>) -> 
     }
     let entry = shadow_atlas_entry(light_idx);
     if (entry >= 0) {
-        let map_size = f32(shadow_atlas.lights[entry].now[0].x >> 24u) * 64.0;
+        let map_size = f32(shadow_atlas.lights[entry].maps[0].x >> 24u) * 64.0;
         return 2.0 * length(world_pos - light.position_range.xyz) * shadow_atlas.lights[entry].lens.z / max(map_size, 1.0);
     }
     if (kind == 2u) {
@@ -1137,72 +1422,93 @@ const TOON_GLOSS_GONE: f32 = 0.5;
 /// The half-Lambert the painted highlight starts at: none on the shadow side.
 const TOON_DOT_FROM: f32 = 0.2;
 
-/// The toon model: `shade`'s second half for a surface with a style. `ambient`
-/// is the ambient term `shade` already computed (flat or image-based), so an
-/// Environment lights a toon surface's base the way it lights a PBR one.
-fn shade_toon(
+/// What the lights of `cluster` add to `ambient`, the ambient term `shade`
+/// already computed (flat or image-based): the toon model for a surface with a
+/// style, else the BRDF. An Environment lights both kinds' base the same way.
+fn shade_lights(
     in: VertexOut,
+    toon: bool,
     style_index: u32,
     cluster: ClusterOffset,
     albedo: vec3<f32>,
-    alpha: f32,
-    emissive: vec3<f32>,
     normal: vec3<f32>,
     view_dir: vec3<f32>,
     metallic: f32,
     roughness: f32,
+    f0: vec3<f32>,
     ambient: vec3<f32>,
     receives_shadows: bool,
-    fog: f32,
     dp_dx: vec3<f32>,
     dp_dy: vec3<f32>,
-) -> Shaded {
+) -> vec3<f32> {
     var color = ambient;
     var lit_max: f32 = 0.0;
-    let use_ramp = styles[style_index].kind.w > 0.5;
-    let face = styles[style_index].kind.z > 0.5;
-    let rim_width = styles[style_index].shadow_tint.w;
-    let dot_size = styles[style_index].rim.w;
-    let gloss = 1.0 - smoothstep(TOON_GLOSS_FULL, TOON_GLOSS_GONE, roughness);
-    let paints_dot = dot_size > 0.0 && gloss > 0.0;
+    var use_ramp = false;
+    var face = false;
+    var dot_size: f32 = 0.0;
+    var gloss: f32 = 0.0;
+    var paints_dot = false;
     // The rim light: a band along the silhouette, brighter on the lit side.
     var rim: f32 = 0.0;
-    if (rim_width > 0.0) {
-        let edge = 1.0 - rim_width;
-        rim = smoothstep(edge - 0.05, edge + 0.05, 1.0 - saturate(dot(normal, view_dir)));
+    if (toon) {
+        use_ramp = styles[style_index].kind.w > 0.5;
+        face = styles[style_index].kind.z > 0.5;
+        dot_size = styles[style_index].rim.w;
+        gloss = 1.0 - smoothstep(TOON_GLOSS_FULL, TOON_GLOSS_GONE, roughness);
+        paints_dot = dot_size > 0.0 && gloss > 0.0;
+        let rim_width = styles[style_index].shadow_tint.w;
+        if (rim_width > 0.0) {
+            let edge = 1.0 - rim_width;
+            rim = smoothstep(edge - 0.05, edge + 0.05, 1.0 - saturate(dot(normal, view_dir)));
+        }
     }
     for (var i: u32 = 0u; i < cluster.count; i = i + 1u) {
         let light_idx = cluster_light_indices[cluster.offset + i];
         let light = lights[light_idx];
-        let light_dir = light_direction(light, in.world_position);
-        let radiance = light_radiance(light, in.world_position);
-        // A light of the cluster that stops short of this pixel adds nothing
-        // but its side of the rim.
-        if (rim <= 0.0 && all(radiance == vec3<f32>(0.0))) {
+        var light_dir: vec3<f32>;
+        var radiance: vec3<f32>;
+        var half_lambert: f32 = 0.0;
+        var band: f32 = 0.0;
+        var reads = true;
+        if (toon) {
+            light_dir = light_direction(light, in.world_position);
+            radiance = light_radiance(light, in.world_position);
+            // A light of the cluster that stops short of this pixel adds nothing
+            // but its side of the rim.
+            if (rim <= 0.0 && all(radiance == vec3<f32>(0.0))) {
+                continue;
+            }
+            // Half-Lambert: 0 facing away, 0.5 at the terminator, 1 facing the
+            // light — or the face map's answer for this light's angle.
+            half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
+            if (face) {
+                half_lambert = face_light(style_index, light_dir, in.uv.xy);
+            }
+            if (!use_ramp) {
+                band = toon_level(style_index, half_lambert);
+            }
+            // The bands step the light's angle; a cast shadow is its own crisp
+            // edge laid over them (`toon_shadow`), so the bands never threshold
+            // the filtered shadow into the map's texel steps.
+            //
+            // Looking it up is most of what a light costs, so only where something
+            // below reads it: on the shadow side of a hard-stepped surface the
+            // band is 0 whatever the map says.
+            reads = use_ramp || band > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM);
+        }
+        // ⚠ One lookup for toon and plain surfaces: a toon pipeline shades both,
+        // and with a loop for each it held all of the lookup twice.
+        var shadow: f32 = 1.0;
+        if (reads) {
+            shadow = light_shadow_tent(light, light_idx, in.world_position, normal, receives_shadows, select(SHADOW_TENT_PBR, SHADOW_TENT_TOON, toon));
+        }
+        if (!toon) {
+            color += calculate_light_pbr(light, in.world_position, normal, view_dir, albedo, metallic, roughness, f0) * shadow;
             continue;
         }
-        // Half-Lambert: 0 facing away, 0.5 at the terminator, 1 facing the
-        // light — or the face map's answer for this light's angle.
-        var half_lambert = dot(normal, light_dir) * 0.5 + 0.5;
-        if (face) {
-            half_lambert = face_light(style_index, light_dir, in.uv.xy);
-        }
-        var band: f32 = 0.0;
-        if (!use_ramp) {
-            band = toon_level(style_index, half_lambert);
-        }
-        // The bands step the light's angle; a cast shadow is its own crisp
-        // edge laid over them (`toon_shadow`), so the bands never threshold
-        // the filtered shadow into the map's texel steps.
-        //
-        // Looking it up is most of what a light costs, so only where something
-        // below reads it: on the shadow side of a hard-stepped surface the
-        // band is 0 whatever the map says.
-        var shadow: f32 = 1.0;
-        if (use_ramp || band > 0.0 || (paints_dot && half_lambert > TOON_DOT_FROM)) {
-            let coverage = light_shadow_tent(light, light_idx, in.world_position, normal, receives_shadows, SHADOW_TENT_TOON);
+        if (reads) {
             let texels = shadow_texels_per_pixel(dp_dx, dp_dy, light_dir, light_shadow_texel(light, light_idx, in.world_position));
-            shadow = toon_shadow(style_index, coverage, texels);
+            shadow = toon_shadow(style_index, shadow, texels);
         }
         var tone: vec3<f32>;
         var level: f32;
@@ -1238,8 +1544,29 @@ fn shade_toon(
     if (rim > 0.0) {
         color = color + rim * styles[style_index].rim.rgb * (0.25 + 0.75 * lit_max);
     }
-    color = color + emissive;
-    return Shaded(color, alpha, false, fog);
+    return color;
+}
+
+/// The toon model: `shade`'s second half for a surface with a style.
+fn shade_toon(
+    in: VertexOut,
+    style_index: u32,
+    cluster: ClusterOffset,
+    albedo: vec3<f32>,
+    alpha: f32,
+    emissive: vec3<f32>,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    ambient: vec3<f32>,
+    receives_shadows: bool,
+    fog: f32,
+    dp_dx: vec3<f32>,
+    dp_dy: vec3<f32>,
+) -> Shaded {
+    let color = shade_lights(in, true, style_index, cluster, albedo, normal, view_dir, metallic, roughness, vec3<f32>(0.0), ambient, receives_shadows, dp_dx, dp_dy);
+    return Shaded(color + emissive, alpha, false, fog);
 }
 
 // ─── Fragment Shader (LDR: the picture as it has always looked) ───────────

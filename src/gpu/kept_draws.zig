@@ -199,6 +199,7 @@ const Making = struct {
     choosy: bool,
     second_uv: u4,
     need: world_textures.Need,
+    turned_away: u7,
 };
 
 const Row = struct {
@@ -244,6 +245,7 @@ pub const Recorded = struct {
     receives: bool = true,
     refuses: bool = false,
     second_uv: u4 = 0,
+    turned_away: u7 = 0,
     primitive: u32 = 0,
     /// Its detail levels, finest first, when the distance chooses among them.
     levels: []const forward.MeshLevel = &.{},
@@ -293,6 +295,8 @@ pub const State = struct {
     } = .absent,
     /// It was flashing when it was last looked at.
     flashing: bool = false,
+    /// How far up its lamp was then (`world_lighting.nightLevel`).
+    glow: f32 = 1,
     /// It had an animator, layers or a bent limb then.
     animated: bool = false,
     /// Styles it could need this frame (`style_room`).
@@ -755,6 +759,7 @@ pub const Kept = struct {
             .choosy = record.refuses or draw.surface.contains(.depth),
             .second_uv = record.second_uv,
             .need = record.need,
+            .turned_away = record.turned_away,
         };
         self.choosy += @intFromBool(rows.items(.making)[row].choosy);
         if (record.levels.len > 0) try self.addLevels(allocator, choices, row, entity, record, probe, batch);

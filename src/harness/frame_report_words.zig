@@ -920,6 +920,11 @@ pub fn passName(arena: Allocator, pass: []const u8) Text {
     };
     if (std.mem.eql(u8, pass, "air_light")) return "the light in the air (`air`)";
     if (std.mem.eql(u8, pass, "air_sum")) return "the air between the eye and the scene (`air`)";
+    if (std.mem.eql(u8, pass, "rain") or std.mem.eql(u8, pass, "rain_whole")) return "rain, snow and sand (`Weather`)";
+    if (std.mem.eql(u8, pass, "rain_drops")) return "where each drop, flake and grain is, and its light (`Weather`)";
+    if (std.mem.eql(u8, pass, "rain_map")) return "the map from above, which knows what the rain cannot reach (`Weather`)";
+    if (std.mem.eql(u8, pass, "cloud_march")) return "the clouds (`Clouds`)";
+    if (std.mem.eql(u8, pass, "cloud_noise")) return "the shapes of the clouds, made once (`Clouds`)";
     if (std.mem.eql(u8, pass, "sky_tables")) return "the full sky (`atmosphere_model`)";
     for (&effects) |*effect| if (effect.owns(pass)) return if (effect.kept.len == 0) print(arena, "`{s}`", .{effect.name}) else print(arena, "the picture at its full size (`{s}`)", .{effect.name});
     return print(arena, "`{s}`", .{pass});
@@ -940,7 +945,7 @@ fn sharedWork(pass: []const u8) ?Shared {
 
 /// Passes that go by the size of the window, whatever size the scene is drawn
 /// at (docs/RENDERING.md → "Render scale").
-const window_passes = [_][]const u8{ "hud", "postprocess", "bloom", "upscale", "temporal_gather", "temporal_sharpen", "particles_small", "overlay", "view", "air_", "sky_" };
+const window_passes = [_][]const u8{ "hud", "postprocess", "bloom", "upscale", "temporal_gather", "temporal_sharpen", "particles_small", "rain_whole", "overlay", "view", "air_", "sky_" };
 
 pub fn goesByWindow(pass: []const u8, passes: []const report.Pass) bool {
     for (window_passes) |start| if (std.mem.startsWith(u8, pass, start)) return true;
@@ -971,6 +976,10 @@ pub const Effect = struct {
     /// A PostProcess field, against one of the Environment or a setting that
     /// is `kept` elsewhere.
     of_post_process: bool = true,
+    /// The scene's `Clouds`, whatever its fields say.
+    of_clouds: bool = false,
+    /// The scene's `Weather`.
+    of_weather: bool = false,
     kept: []const u8 = "",
     /// It needs to know how each pixel moved.
     needs_motion: bool = false,
@@ -980,6 +989,8 @@ pub const Effect = struct {
 
     /// Where the setting is.
     pub fn component(self: *const Effect) []const u8 {
+        if (self.of_clouds) return "Clouds";
+        if (self.of_weather) return "Weather";
         return if (self.of_post_process) "PostProcess" else "Environment";
     }
 
@@ -1023,6 +1034,8 @@ pub const effects = [_]Effect{
     .{ .name = "resolution", .title = "Making the picture as large as the window", .passes = &.{"upscale"}, .of_post_process = false, .kept = project_rendering, .next = "It goes by the size of the window, whatever is in the picture" },
     .{ .name = "air", .title = "The air that light shines through", .passes = &.{"air_"}, .of_post_process = false, .next = "Lower `air_quality` in the project's rendering settings, have fewer lights that shine into it or give them a shorter `range`, or turn `air` off" },
     .{ .name = "atmosphere_model", .title = "The full sky", .passes = &.{"sky_"}, .of_post_process = false, .next = "Set `atmosphere_model` to `simple`" },
+    .{ .name = "kind", .title = "What falls out of the sky", .passes = &.{"rain"}, .of_post_process = false, .of_weather = true, .next = "Lower `weather_quality` in the project's rendering settings (each step has half as many drops), or lower `intensity`" },
+    .{ .name = "coverage", .title = "The clouds in the sky", .takes = "take", .passes = &.{"cloud_"}, .of_post_process = false, .of_clouds = true, .next = "Lower `cloud_quality` in the project's rendering settings (`medium` takes about half of what `high` does), or set `coverage` and `high_clouds` to 0" },
     .{ .name = "contact_shadows", .title = "The contact shadows", .takes = "take", .passes = &.{"contact_shadows"}, .of_post_process = false, .next = "Lower `contact_shadows`, or set it to 0" },
 };
 

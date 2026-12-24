@@ -163,6 +163,7 @@ test "the destructive ones ask first: the table's requires_user_interaction plus
     try expect(slash.needsConfirmation(slash.find("destroy").?));
     try expect(slash.needsConfirmation(slash.find("delete_camera_bookmark").?));
     try expect(slash.needsConfirmation(slash.find("remove_package").?));
+    try expect(slash.needsConfirmation(slash.find("remove_file").?));
     try expect(slash.needsConfirmation(slash.find("fetch_asset").?));
     // A project edit the person types runs at once, as the agent's does.
     try expect(!slash.needsConfirmation(slash.find("save_scene").?));
@@ -342,6 +343,11 @@ test "words take the types the tool's schema gives them" {
     // A `{…}` fills the next object slot, even past a string one…
     try expectEqualStrings("set_environment {\"environment\":{\"fog\":\"linear\"}}", try built(arena, "/set_environment {\"fog\":\"linear\"}"));
     try expectEqualStrings("set_environment {\"preset\":\"sunset\"}", try built(arena, "/set_environment sunset"));
+    try expectEqualStrings("set_environment {\"weather\":{\"kind\":\"rain\"}}", try built(arena, "/weather rain"));
+    try expectEqualStrings("set_environment {\"weather\":{\"wind\":9,\"blend_seconds\":2.5}}", try built(arena, "/weather {\"wind\":9} --in 2.5"));
+    try expectEqualStrings("get_environment {}", try built(arena, "/weather"));
+    try expectEqualStrings("get_environment {}", try built(arena, "/weather ls"));
+    try expectEqualStrings("problem: too many words", try built(arena, "/weather rain soon"));
     try expectEqualStrings("set_window_settings {\"window\":{\"title\":\"My game\"}}", try built(arena, "/set_window_settings {\"title\":\"My game\"}"));
     // …and with no object slot left it IS the arguments: every property of
     // every tool, spelled as the agent's schema spells it.
@@ -470,6 +476,37 @@ test "/lua runs a chunk as the person, and stopped, the row's edit: checkpoint n
     try expect(std.mem.startsWith(u8, result.stdout, "edit: /lua local coin = zigame.world.spawn(\"Coin\")"));
     try expect(std.mem.indexOf(u8, result.stdout, "\nrun_lua: local coin = zigame.world.spawn(\"Coin\") coin:add(") != null);
     try expect(std.mem.indexOf(u8, result.stdout, " (1 change)") != null);
+}
+
+test "/remove_file asks first, takes a path with spaces, and makes one edit: checkpoint" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try expectEqualStrings("remove_file {\"path\":\"assets/old fox.png\"}", try built(arena, "/remove_file assets/old fox.png"));
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &path);
+    const Session = @import("../ops/ops.zig").Session;
+    var project = try @import("../ops/ops.zig").Project.createWithOptions(std.testing.allocator, path[0..length], "empty", "Slash", .{ .git = true });
+    defer project.deinit();
+    if (!project.exists(".git/refs/heads")) return error.SkipZigTest;
+    try project.writeFile("assets/old fox.png", "png");
+    const session = try Session.open(std.testing.allocator, std.testing.io, path[0..length]);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    const made = try session.ops().checkpoint(arena, .{ .summary = "drew a fox" });
+    try expect(made.commit.len > 0);
+
+    try expect((try slash.run(arena, session, "/remove_file assets/old fox.png", .{})) == .confirm);
+    try expect(session.project.exists("assets/old fox.png"));
+    const outcome = try slash.run(arena, session, "/remove_file assets/old fox.png", .{ .confirmed = true });
+    try expect(outcome == .done and !outcome.done.failed);
+    try expectEqual(@as(u32, 1), (outcome.done.checkpoint orelse return error.NoCheckpoint).files_changed);
+    try expect(!session.project.exists("assets/old fox.png"));
+    _ = try session.undoLastCheckpoint(arena);
+    try expect(session.project.exists("assets/old fox.png"));
 }
 
 test "a command that is missing a word says which, and too many words is refused" {

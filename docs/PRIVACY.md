@@ -68,9 +68,9 @@ Every row is started by a person's action, or by a setting a person wrote.
 
 | What | Started by | Talks to |
 | --- | --- | --- |
-| **Your agent CLI** (Claude Code; Codex; Gemini) | Opening a project in the editor starts the Claude Code you installed — once the project's trust card is answered ("Trusting a project" below); Gemini CLI starts then too, and Codex runs once per message you send (`agent/claude.zig`, `codex.zig`, `gemini.zig`) | That vendor, under **its** privacy terms and settings. zigame hosts the CLI; it adds no telemetry of its own to it and holds no keys. When the agent asks zigame about a feature (`how_to`), the answer says what this computer has of what the feature needs: git, Blender and its version, ffmpeg, an itch.io login, and that a Tripo key is set or for which systems a certificate is, never the key or the certificate. A CLI may send its vendor usage statistics by its own settings; Gemini CLI does unless `privacy.usageStatisticsEnabled` is `false` in your `~/.gemini/settings.json`. |
-| Codex's list of models | The agent picker, once you have sent Codex a message in this editor run: zigame then runs `codex debug models` once (`agent/models.zig`) | OpenAI, by Codex, for the models your account has. Before that, or when it fails, the picker lists the models bundled with your Codex (`codex debug models --bundled`), which reaches nothing. Claude Code's and Gemini CLI's lists come from the session they already started |
-| Installing or signing in to a CLI | The first-run card's **Install** / **Sign in**, which you confirm (`agent/discover.zig`) | claude.ai, the npm registry, the vendor's login page |
+| **Your agent CLI** (Claude Code; Codex; Gemini CLI; Antigravity CLI) | Opening a project in the editor starts the Claude Code you installed — once the project's trust card is answered ("Trusting a project" below); Gemini CLI and Antigravity CLI start then too, and Codex runs once per message you send (`agent/claude.zig`, `codex.zig`, `gemini.zig`, `antigravity.zig`) | That vendor, under **its** privacy terms and settings. zigame hosts the CLI; it adds no telemetry of its own to it and holds no keys. When the agent asks zigame about a feature (`how_to`), the answer says what this computer has of what the feature needs: git, Blender and its version, ffmpeg, an itch.io login, and that a Tripo key is set or for which systems a certificate is, never the key or the certificate. A CLI may send its vendor usage statistics by its own settings; Gemini CLI does unless `privacy.usageStatisticsEnabled` is `false` in your `~/.gemini/settings.json`. **Antigravity CLI on a personal Google account**: Google keeps what you and the agent write, its employees and contractors may read it, and it improves Google's products with it. Turn off **Enable Telemetry** in the CLI (`agy`, then `/config`), and it is used to run the service and keep it safe, no more ([its terms](https://antigravity.google/terms), checked 2026-12-23). That CLI also searches the web without asking: it has no question for it, so zigame can't raise a card |
+| Codex's list of models | The agent picker, once you have sent Codex a message in this editor run: zigame then runs `codex debug models` once (`agent/models.zig`) | OpenAI, by Codex, for the models your account has. Before that, or when it fails, the picker lists the models bundled with your Codex (`codex debug models --bundled`), which reaches nothing. The other CLIs' lists come from the session they already started |
+| Installing or signing in to a CLI | The first-run card's **Install** / **Sign in**, which you confirm (`agent/discover.zig`) | claude.ai, antigravity.google, the npm registry, the vendor's login page |
 | **Publishing** | `/publish`, `zigame publish`, or the agent's `publish` tool (which Claude Code asks you to approve) | Nothing by itself. `--upload` / **Upload** runs your `butler` to itch.io — the person's action only, never an MCP tool (`api.forbidden_tool_names`) |
 | Code signing | A build, only when you set up `signing.json` on this machine | Your signing tool's timestamp server (`signtool /tr`, `codesign --timestamp`); `notarytool` uploads the app to Apple when you configured a notary profile |
 | Another platform's runtime | `zigame build --target …`, `zigame runtimes fetch`, a publish for another platform | The engine's pinned GitHub release (none is pinned today, so this fetches nothing yet) |
@@ -107,8 +107,11 @@ agent CLI starts (`editor/trust_card.zig`). It says in words
 what the project could run, read from its files and never run (`project/trust.zig`):
 
 - `.claude/` settings — hooks, `env`, credential and status-line helpers, plugins, pre-approved
-  tool rules — and its commands, subagents and skills; every file under `.codex/` and
-  `.gemini/`;
+  tool rules — and its commands, subagents and skills; every file under `.codex/`,
+  `.gemini/` and `.agents/`, and what a link in them leads to;
+- for Antigravity CLI, which looks further, the same under `.agent/`, `_agents/` and `_agent/`, in
+  each folder above the project up to the root of its repository (of the whole tree, where a `.repo`
+  lies above it), and in the folder that `.gemini/config.json` at that root gives each person;
 - `.mcp.json` servers other than zigame's own;
 - native code: `src/`, compiled and run inside the editor outside the Lua sandbox, and
   any prebuilt library in `.native/`;
@@ -125,6 +128,7 @@ asks again), and until you trust it:
 | Claude Code | started with `--setting-sources user`: your own settings, none of the project's (no hooks, `env`, rules or `.mcp.json` approvals); `--strict-mcp-config` is always on, so only zigame's server connects |
 | Codex | every turn with `--ignore-user-config --ignore-rules`: no `.codex/` project layer, no execpolicy rules (Codex also keeps project config off in a folder it was never told to trust) |
 | Gemini CLI | not started: it has no way to leave the folder's `.gemini/` settings out, and the chat says so |
+| Antigravity CLI | not started: hosted by another program it runs the folder's hooks and servers as soon as a session opens, without a question, and has no way to leave them out; the chat says so |
 | Native code | never built, never loaded — nor a prebuilt `.native/` library; `build_native` answers that the project is not trusted (`ops/trust_ops.zig`); `zigame build` (a desktop bundle or `--web`) and every `/publish` target refuse a project with `src/root.zig` in a sentence, before anything is compiled (`bundle.NativeCode`; the CLI asks first, as any command does); `net_simulate` threads `Session.trusted` and keeps native code off in scratch sessions |
 | Project tools | not listed and not callable on any door; `tools/*.lua` is not even read |
 | Multiplayer | the game's `host_game` / `join_game` rows and `zigame.net.host` / `join` are refused with a line in the log, and in the agent's run nobody is asked (`net_ops.gameNetwork`); the person's own `zigame net host` / `join` still work |
@@ -184,7 +188,7 @@ another version of zigame, and the update channel (`apply_engine_update`, `rollb
 `set_update_channel`, `fetch_engine`:
 `permissions.asked_every_time`). **It is
 remembered by the engine, on this computer, per project** — never inside the
-project, so a cloned project cannot arrive with anything pre-approved, and never in either CLI's
+project, so a cloned project cannot arrive with anything pre-approved, and never in a CLI's
 own settings: `permissions.json` beside the trusted list (`%APPDATA%\zigame\permissions.json`,
 else `$XDG_CONFIG_HOME/zigame/` or `~/.config/zigame/`; `project/permissions.zig`).
 
@@ -215,6 +219,13 @@ engine decides it from the arguments the call will run with, not from what the a
 card as before. It allows that one call and remembers nothing, so the merge itself still asks; a
 tool you always deny stays refused, and so does anything in a read-only turn.
 
+**Antigravity CLI doesn't ask about what it types into a command that is running**, so your yes to
+one that takes commands (`bash`, `python -i`) is a yes to those too. The chat shows each line as a
+command. **Nor does it ask about what your own rules in its settings let through** (`permissions.allow`
+in `~/.gemini/antigravity-cli/settings.json`): what you always deny in zigame, and a change in a
+read-only turn, then only stop the turn once the call has run. Nor about files it writes in its
+temporary folder.
+
 A missing or unreadable file allows nothing (every tool asks), with one line in the log. A machine
 that names no config folder keeps an Always allow for the session only. Rules the editor wrote into a
 project's `.claude/settings.local.json` before 2026-09-27 are not touched: Claude Code still
@@ -240,7 +251,8 @@ are yours and stay on this computer, never in a project:
 - **Policies**, `turbo/<name>.json` beside `permissions.json` (`%APPDATA%\zigame\turbo\`, else
   `$XDG_CONFIG_HOME/zigame/turbo/` or `~/.config/zigame/turbo/`): what a run may do without asking,
   which projects it covers, and its time, money, token and turn limits. You write them; `safe` is
-  built in. A file with anything wrong in it is not read, and Turbo mode stays off.
+  built in: what runs without a card anyway, `run_lua`, and `remove_file` (a file nothing uses,
+  which Undo brings back). A file with anything wrong in it is not read, and Turbo mode stays off.
 - **Run logs**, one `<run-id>.jsonl` per run in the per-user state folder
   (`%LOCALAPPDATA%\zigame\turbo\`, else `$XDG_STATE_HOME/zigame/turbo/` or
   `~/.local/state/zigame/turbo/`): the policy and project, then one line per answer the policy
@@ -250,8 +262,9 @@ are yours and stay on this computer, never in a project:
 
 Nothing in either leaves the computer. A run never reads Always allow or the skip switch; what you
 always deny still wins. Whatever a policy says, a run never publishes, signs, pays for generation,
-writes your permission, trust or Turbo files, answers a trust card or reaches the network from the
-game beyond this computer. No agent tool can turn Turbo mode on, read a policy or read a log.
+writes your permission, trust or Turbo files or what an agent CLI starts by itself, answers a trust
+card or reaches the network from the game beyond this computer. No agent tool can turn Turbo mode on,
+read a policy or read a log.
 
 ## Crash reports — opt-in, local, nothing from the project
 

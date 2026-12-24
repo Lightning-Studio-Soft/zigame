@@ -59,6 +59,7 @@ const world_decals = @import("world_decals.zig");
 const world_detail = @import("world_detail.zig");
 const world_hiding = @import("world_hiding.zig");
 const world_instances = @import("world_instances.zig");
+const world_lighting = @import("world_lighting.zig");
 const world_materials = @import("world_materials.zig");
 const world_renderer = @import("world_renderer.zig");
 const world_textures = @import("world_textures.zig");
@@ -204,6 +205,7 @@ pub const Recorder = struct {
             .receives = flags.receive_shadows,
             .refuses = self.refuses,
             .second_uv = material.params.second_uv,
+            .turned_away = material.params.turned_away,
             .primitive = self.primitive,
             .levels = self.levels,
             .pictures = .{
@@ -252,6 +254,7 @@ pub fn syncKept(self: *WorldRenderer, arena: Allocator, world: *const World, eye
     kept.ready = false;
     kept.gathering = null;
     kept.movers = &.{};
+    kept.picked_draws = .{};
     if (!self.keep_draws) return self.forgetKept();
     // What a row wears is asked as it is made.
     self.surfaces.begin(world);
@@ -364,7 +367,7 @@ fn hearSince(self: *WorldRenderer, arena: Allocator, world: *const World, stores
     const table = &self.kept.table;
     if (table.surfaces.places.count() > 0 and !std.meta.eql(from.origin, now.origin)) return false;
     if (from.world != now.world) {
-        inline for (.{ components.MeshRenderer, components.MaterialComponent, components.Lod, components.Outline, components.FaceShading, components.Morph }) |T| {
+        inline for (.{ components.MeshRenderer, components.MaterialComponent, components.Lod, components.Outline, components.FaceShading, components.Morph, components.NightLight }) |T| {
             var changes = world.changesSince(T, from.world);
             switch (changes) {
                 .none => {},
@@ -392,6 +395,10 @@ fn hearSince(self: *WorldRenderer, arena: Allocator, world: *const World, stores
             },
         }
         if ((from.worn or now.worn) and !try hearWear(self, arena, world, from.world)) return false;
+    }
+    // The sun moves, and nothing of a lamp was written.
+    for (world.entitiesWith(components.NightLight)) |entity| {
+        if (world_lighting.nightLevel(self, world, entity) != table.stateOf(entity).glow) try table.touchMade(self.allocator, entity);
     }
     if (from.matrices != now.matrices) {
         var moves = self.world_matrices.movedSince(from.matrices);
@@ -465,6 +472,7 @@ fn makeRows(self: *WorldRenderer, recorder: *Recorder, world: *const World, stor
     const state = &table.states.items[entity];
     state.animated = isAnimated(world, stores, entity);
     state.flashing = isFlashing(stores, entity);
+    state.glow = world_lighting.nightLevel(self, world, entity);
     recorder.begin(state.animated);
     const renderer = world.getComponent(entity, components.MeshRenderer) orelse {
         table.unwatch(entity);
@@ -715,7 +723,7 @@ fn pushFading(self: *WorldRenderer, row: u32, stats: *culling.Stats, triangles: 
         draw.toon = flags.toon;
         draw.holes = true;
         var instance = rows.items(.instance)[row];
-        instance.flags[0] = occluder_fade.packFlag(making.receives, part.fade) + 512 * @as(f32, @floatFromInt(making.second_uv));
+        instance.flags[0] = occluder_fade.packFlag(making.receives, part.fade) + gpu_types.InstanceData.packRest(making.second_uv, making.turned_away);
         if (here.under) try self.markDraw(&draw, &instance, self.receiverOf(rows.items(.entity)[row], !making.refuses), making.bounds, instance.modelMatrix());
         try self.opaque_pending.append(self.allocator, .{
             .draw = draw,

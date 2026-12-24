@@ -8,10 +8,14 @@ const time_controls = @import("time_controls.zig");
 const smooth_motion = @import("../scene/smooth_motion.zig");
 const math = @import("../math/vec.zig");
 const components = @import("../components/mod.zig");
+const action_ops = @import("action_ops.zig");
 const scene_ops = @import("scene_ops.zig");
 const native_ops = @import("native_ops.zig");
+const height_terrain_ops = @import("height_terrain_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
 const environment_atmosphere = @import("../environment/atmosphere.zig");
+const environment_weather = @import("../environment/weather.zig");
+const environment_daylight = @import("../environment/daylight.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const net_ops = @import("net_ops.zig");
 const physics = @import("../physics/physics.zig");
@@ -21,6 +25,7 @@ const particles = @import("../particles/particles.zig");
 const fighting = @import("../fighting/fighting.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
+const cue_ops = @import("cue_ops.zig");
 const harness = @import("../harness/harness.zig");
 const events_mod = harness.events;
 const bench_mod = harness.bench;
@@ -232,6 +237,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // draws between steps (docs/RENDERING.md -> "Smooth motion"). Read
     // only: nothing in the step below sees it.
     if (self.present_smoothly) self.motion.beginStep(&self.world);
+    self.cloths.again = self.resimulating;
     // 0. Injected input first, so a press queued by `inject_input`, a test
     //    or a replay is down for the whole of the frame it was meant for
     //    (docs/TESTING.md: "input lands on the next stepped frame").
@@ -278,6 +284,8 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // phase runs after physics, below. Timed in the physics lap, the next
     // one taken, and as a part of it for itself (`harness/parts.zig`).
     var behaviour_ctx = script_ops.behaviourContext(self);
+    self.actions.context = &behaviour_ctx;
+    defer self.actions.context = null;
     if (!world_frozen) {
         const began = timing.begin(self.world.entitiesWith(components.Mover).len != 0);
         components.behaviours.beforePhysics(&behaviour_ctx, dt);
@@ -290,6 +298,10 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         const began = timing.begin(procgen_ops.hasGround(self));
         procgen_ops.tick(self);
         timing.end(.ground, "", began);
+    } else {
+        // Behind a pausing title the scripts start all the same, and one that puts a thing on
+        // the ground casts a ray for it. A height map's ground is made by the tick alone.
+        height_terrain_ops.tick(self);
     }
     if (self.physics) |simulation| {
         if (!world_frozen) {
@@ -317,7 +329,13 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // They run BEFORE the scripts so a script's `on_update` sees this
     // frame's variables, and a `zigame.on` listener gets the events at the
     // start of the next frame, exactly like `zigame.emit`'s own.
-    if (!world_frozen) components.behaviours.tick(&behaviour_ctx, dt);
+    // What a player does in them starts as an action in a state-sync match
+    // (docs/NETWORKING.md → "Predicted actions").
+    if (!world_frozen) {
+        action_ops.beforeBehaviours(self);
+        components.behaviours.tick(&behaviour_ctx, dt);
+        action_ops.afterBehaviours(self);
+    }
     // The presentation state the engine advances (docs/RENDERING.md →
     // "Presentation"): a hit flash fading, impact frames counting down.
     if (!world_frozen) components.presentation.tick(&self.world, dt);
@@ -341,6 +359,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         if (world_frozen) scripts.updatePaused(dt) else scripts.update(dt);
         script_ops.collectScriptErrors(self);
     }
+    if (!world_frozen) action_ops.afterScripts(self);
     if (self.pending_save_load_len > 0) {
         var slot_buf: [save_ops.max_slot_len + 1]u8 = undefined;
         const slot_len = self.pending_save_load_len;
@@ -380,11 +399,12 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     lapSystem(self, .animation, &clock);
     // Cloth runs right after animation so skinned skeletons, BoneAttachments,
     // rigid bodies, and scripts are all at this frame's exact pose.
-    if (!world_frozen) {
+    if (!world_frozen and !self.resimulating) {
         const began = timing.begin(self.world.entitiesWith(components.Cloth).len != 0);
         cloth_ops.tick(self, dt);
         timing.end(.cloth, "", began);
     }
+    cue_ops.keepPlaces(self);
     if (!world_frozen) particles.tickWith(&self.world, script_ops.particleHooks(self), dt);
     // A big world stays near zero for 32-bit floats: once everything
     // has moved, the floating origin re-centres on the focus (docs/
@@ -392,6 +412,9 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     if (!world_frozen) procgen_ops.recentreOrigin(self);
     // The atmosphere sky's day passes (docs/RENDERING.md -> "Atmosphere").
     if (!world_frozen) environment_atmosphere.advanceDay(&self.world, dt);
+    if (!world_frozen) environment_daylight.tick(&self.world, &self.bus);
+    // And its weather (docs/RENDERING.md -> "Weather").
+    if (!world_frozen) environment_weather.tick(&self.world, dt);
     lapSystem(self, .particles, &clock);
     if (!world_frozen) {
         const began = timing.begin(self.world.entitiesWith(components.Spinner).len != 0);
@@ -406,7 +429,9 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         // host's retune) is never left asking the old one.
         sound.occluder = audio_ops.audioOccluder(self);
         sound.setWorldPaused(world_frozen);
-        sound.update(&self.world, dt);
+        // The mixer plays in real time, and a tick that runs again takes none:
+        // it hears the world as the last of them leaves it.
+        if (!self.resimulating) sound.update(&self.world, dt);
     }
     lapSystem(self, .audio, &clock);
     if (!world_frozen) self.elapsed += dt;

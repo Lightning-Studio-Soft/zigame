@@ -12,6 +12,7 @@
 const std = @import("std");
 const words = @import("words.zig");
 const search = @import("search.zig");
+const slow = @import("slow.zig");
 const sources = @import("sources.zig");
 const spelling = @import("spelling.zig");
 const features = @import("../project/features.zig");
@@ -52,8 +53,9 @@ pub fn ask(arena: Allocator, index: *const search.Index, text: []const u8) error
     const total: f32 = @floatFromInt(index.entries.len);
     // Right after "like", or an article after it: "a game like Zelda".
     var likened = false;
-    const slower = wantsSlower(text);
-    var tokens: words.Tokens = .{ .text = text };
+    const slower = slow.isWished(text);
+    // Whatever makes a game slow, why it is slow is what is asked.
+    var tokens: words.Tokens = .{ .text = if (slower) text else slow.complaint(text) orelse text };
     while (tokens.next()) |written| {
         const token = if (slower and std.mem.startsWith(u8, written, "slow")) slow_motion else asWritten(written);
         if (words.isGrammar(token)) {
@@ -92,40 +94,12 @@ fn asWritten(token: []const u8) []const u8 {
 /// How the rows write a word. A plane is an airplane: without its last letter,
 /// which `stem` takes, it is a plan.
 const other_spellings = std.StaticStringMap([]const u8).initComptime(.{
-    .{ "license", "licence" }, .{ "licenses", "licences" }, .{ "color", "colour" }, .{ "colors", "colours" }, .{ "gray", "grey" },
-    .{ "plane", "airplane" },  .{ "planes", "airplanes" },
+    .{ "license", "licence" }, .{ "licenses", "licences" }, .{ "color", "colour" },  .{ "colors", "colours" }, .{ "gray", "grey" },
+    .{ "plane", "airplane" },  .{ "planes", "airplanes" },  .{ "snowfall", "snow" }, .{ "rainfall", "rain" },
 });
 
 /// What a game is played in that somebody wants slower, by the word its row alone has.
 const slow_motion = "slowmo";
-
-/// **Whether `text` wants the game slower**: "make the game slower", "how do I slow it
-/// down". "The game got slower", "do shadows make it slower" and "why does it slow
-/// down" say that something is wrong, and "make the wolves slower" is about wolves.
-fn wantsSlower(text: []const u8) bool {
-    var wants: enum { nothing, to_make, to_slow } = .nothing;
-    // Nothing stands before the wish, or whoever has it.
-    var is_wish = true;
-    var tokens: words.Tokens = .{ .text = text };
-    while (tokens.next()) |token| {
-        switch (wants) {
-            .nothing => if (is_wish and std.mem.eql(u8, token, "make")) {
-                wants = .to_make;
-            } else if (is_wish and std.mem.eql(u8, token, "slow")) {
-                wants = .to_slow;
-            },
-            .to_make, .to_slow => {
-                if (std.mem.eql(u8, token, if (wants == .to_make) "slower" else "down")) return true;
-                const names_a_thing = !words.isGrammar(token) and !words.isWeak(token) and !std.mem.eql(u8, token, "time");
-                if (names_a_thing) wants = .nothing;
-            },
-        }
-        is_wish = wishers.has(token);
-    }
-    return false;
-}
-
-const wishers = std.StaticStringMap(void).initComptime(.{ .{"i"}, .{"you"}, .{"we"}, .{"me"}, .{"us"}, .{"to"}, .{"and"}, .{"please"} });
 
 /// What a number says, or null for a word: "500 coins" asks for many, "2
 /// players" for two; the 1 of "1.1" stays, and so does the 10 of "Windows 10".
@@ -499,7 +473,7 @@ pub fn writeOverview(arena: Allocator, out: *std.ArrayList(u8), set: Overview) e
         if (rows != 0) try out.appendSlice(arena, ".\n");
     }
     try out.print(arena,
-        \\It makes no apps for phones, no games for consoles and none for VR. It is free; the agent that builds is your own (Claude Code, Codex or Gemini CLI), and its maker sets the price. Your game is yours to sell.
+        \\It makes no apps for phones, no games for consoles and none for VR. It is free; the agent that builds is your own (Claude Code, Codex, Gemini CLI or Antigravity CLI), and its maker sets the price. Your game is yours to sell.
         \\{s}To begin: say in a sentence or two what game you want, or open an example game from the first screen.
         \\{s}Ask about any of these in plain words ("photo to 3d", "how do I publish"). All of them: {s}
         \\

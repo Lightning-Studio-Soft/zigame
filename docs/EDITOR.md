@@ -106,8 +106,9 @@ browser.
 
 ## The chat
 
-Type what you want. Your own Claude Code, Codex or Gemini CLI does the work. The agent changes the
-project's files, plays the game, looks at screenshots and runs the tests through zigame's tools.
+Type what you want. Your own Claude Code, Codex, Gemini CLI or Antigravity CLI does the work. The
+agent changes the project's files, plays the game, looks at screenshots and runs the tests through
+zigame's tools.
 
 - **You see the agent work.** Its reply appears as the model writes it (Codex in a project you have
   not trusted sends it whole). Every step it takes is a row you can open: a tool call, a command, a
@@ -166,7 +167,8 @@ The button under the message box names the model the next turn uses (*Opus 5.6 Â
 the agent in the title bar, or press `Ctrl+Shift+M`. Typing searches the models, and
 `Tab` moves to everything else in it:
 
-- **The agent**: Claude Code, Codex or Gemini CLI. One you haven't installed shows how to install it.
+- **The agent**: Claude Code, Codex, Gemini CLI or Antigravity CLI. One you haven't installed shows how
+  to install it and which account it needs.
 - **The model**: the ones your CLI offers. Type to search; *Show more* lists the ones it hides. Rest
   the pointer on one for its exact name, as `zigame agent-model` and the CLI's own `--model` take it.
 - **Reasoning**: how hard the model thinks, for the models that let you choose.
@@ -189,13 +191,14 @@ Each agent works on an account of your own with its maker, who sets the price:
 | Claude Code | A paid Claude plan, or an Anthropic API key. |
 | Codex | A ChatGPT account, a free one too, with small limits; or an OpenAI API key. |
 | Gemini CLI | A paid Gemini API key, or your company's Gemini Code Assist licence. Google closed it to personal accounts in June 2026. |
+| Antigravity CLI | A personal Google account, a free one too, with a quota refilled every week; a paid Google AI plan has more. |
 
-Claude Code and Codex sign in from the card the chat shows, or with `/login`. Gemini CLI signs in
-outside the editor: run `gemini` once in a terminal, or put `GEMINI_API_KEY=<your key>` in the file
-`.gemini/.env` in your home folder. Then click *Check again*.
+Claude Code, Codex and Antigravity CLI sign in from the card the chat shows, or with `/login`. Gemini
+CLI signs in outside the editor: run `gemini` once in a terminal, or put `GEMINI_API_KEY=<your key>`
+in the file `.gemini/.env` in your home folder. Then click *Check again*.
 
-Any other agent that speaks MCP, Google's Antigravity CLI for one, is not in the chat; it can work
-on a project through `zigame mcp <project>`.
+Any other agent that speaks MCP is not in the chat; it can work on a project through
+`zigame mcp <project>`.
 
 ## The preview
 
@@ -355,9 +358,9 @@ for a moment without it:
 - **The agent, the lanes' workers and their agents are all asked to end at once**, and get a second and
   a half together. One that is still there is ended, with what it started. Nothing zigame started for
   the project stays behind, except what you opened yourself: a browser, a game's window.
-- **A merge being written, an `.art` export under way and a model order just being sent to Tripo
-  finish.** A play-test run or a Blender step the agent had asked for is ended, and so is another
-  zigame that plays a recording or an upgrade's copy.
+- **A merge being written and a model order just being sent to Tripo finish.** A play-test run and
+  every Blender step are ended, and so is another zigame that plays a recording or an upgrade's copy.
+  The export of a `.blend` you had saved is made the next time the project opens.
 
 **If the scene cannot be saved, the editor stays open and says why**: the disk is full, zigame may not
 write there, the file was changed and no longer opens. **Try again** (Enter) saves and closes once that

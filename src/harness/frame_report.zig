@@ -436,6 +436,9 @@ pub const Facts = struct {
     post_process: Named = .{},
     /// Whose Environment the scene is drawn in.
     environment: Named = .{},
+    /// Whose `Clouds` the sky shows; nobody's while the weather brings its own.
+    clouds: Named = .{},
+    weather: Named = .{},
     hitches: Hitches = .{},
 
     /// The pixels the scene is drawn with for each of the picture's: 0.25 at
@@ -974,7 +977,7 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
             ms += pass.ms;
         };
         if (ms == 0) continue;
-        const on = if (effect.of_post_process) &facts.post_process else &facts.environment;
+        const on = if (effect.of_clouds) &facts.clouds else if (effect.of_weather) &facts.weather else if (effect.of_post_process) &facts.post_process else &facts.environment;
         try findings.append(arena, .{
             .kind = .effect,
             .side = .gpu,

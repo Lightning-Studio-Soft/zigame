@@ -43,6 +43,7 @@ const api_authoring = @import("api/authoring.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
 const api_play_look = @import("api/play_look.zig");
 const api_spawners = @import("api/spawners.zig");
+const api_remove_file = @import("api/remove_file.zig");
 const api_upgrade = @import("api/upgrade.zig");
 const tool_table = @import("api/tool_table.zig");
 
@@ -121,6 +122,7 @@ pub const VideoStatus = api_media.VideoStatus;
 pub const CaptureResult = api_media.CaptureResult;
 pub const CameraPose = api_media.CameraPose;
 pub const PlaySoundRequest = api_media.PlaySoundRequest;
+pub const PlayCueRequest = api_media.PlayCueRequest;
 pub const AssetKind = api_media.AssetKind;
 pub const AssetKindChoice = api_media.AssetKindChoice;
 pub const ImportAssetRequest = api_media.ImportAssetRequest;
@@ -141,6 +143,7 @@ pub const PlaceRequest = api_authoring.PlaceRequest;
 // A drive through the game in one call (`api/play_look.zig`).
 pub const max_look_moments = api_play_look.max_look_moments;
 pub const max_look_pictures = api_play_look.max_look_pictures;
+pub const max_look_sheet_bytes = api_play_look.max_look_sheet_bytes;
 pub const PlayLookFrom = api_play_look.PlayLookFrom;
 pub const PlayLookRequest = api_play_look.PlayLookRequest;
 pub const PlayMoment = api_play_look.PlayMoment;
@@ -175,6 +178,8 @@ pub const MadeTexture = api_authoring.MadeTexture;
 pub const ImportResult = api_media.ImportResult;
 pub const AssetSummary = api_media.AssetSummary;
 pub const RemoveAssetRequest = api_media.RemoveAssetRequest;
+pub const RemoveFileRequest = api_remove_file.RemoveFileRequest;
+pub const RemovedFile = api_remove_file.RemovedFile;
 pub const BusVolume = api_media.BusVolume;
 pub const SetBusVolumeRequest = api_media.SetBusVolumeRequest;
 
@@ -320,7 +325,12 @@ pub const NetModel = api_systems.NetModel;
 pub const NetSimulateRequest = api_systems.NetSimulateRequest;
 pub const NetSimulateResult = api_systems.NetSimulateResult;
 pub const NetPeerStatus = api_systems.NetPeerStatus;
+pub const NetActions = api_systems.NetActions;
+pub const NetCues = api_systems.NetCues;
+pub const NetHits = api_systems.NetHits;
 pub const NetStatus = api_systems.NetStatus;
+pub const JudgedShotsRequest = api_systems.JudgedShotsRequest;
+pub const WhoIsToldRequest = api_systems.WhoIsToldRequest;
 pub const GameNetworkAnswer = api_systems.GameNetworkAnswer;
 pub const CrowdStat = api_systems.CrowdStat;
 pub const crowd_phase_names = api_systems.crowd_phase_names;
@@ -402,6 +412,9 @@ pub const CompareRequest = api_project.CompareRequest;
 // api/blender.zig
 pub const BlenderSource = api_blender.BlenderSource;
 pub const ArtFile = api_blender.ArtFile;
+pub const BlenderJobState = api_blender.BlenderJobState;
+pub const BlenderJob = api_blender.BlenderJob;
+pub const BlenderStatusRequest = api_blender.BlenderStatusRequest;
 pub const BlenderStatus = api_blender.BlenderStatus;
 pub const BlenderSetupRequest = api_blender.BlenderSetupRequest;
 pub const BlenderSetupResult = api_blender.BlenderSetupResult;
@@ -830,6 +843,13 @@ fn editEntitiesUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, reques
     return error.NotSupported;
 }
 
+fn removeFileUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: RemoveFileRequest) Error!RemovedFile {
+    _ = ctx;
+    _ = allocator;
+    _ = request;
+    return error.NotSupported;
+}
+
 fn placeUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed {
     _ = ctx;
     _ = allocator;
@@ -885,6 +905,7 @@ pub const Ops = struct {
         /// A full-resolution still, or a replay as an image sequence (docs/RENDERING.md → "Capture").
         capture: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: CaptureRequest) Error!CaptureResult,
         playSound: *const fn (ctx: *anyopaque, request: PlaySoundRequest) Error!void,
+        playCue: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlayCueRequest) Error![]u8,
         /// Write one of the game's variables (`Variables`, docs/PROJECT_FORMAT.md).
         setVariable: *const fn (ctx: *anyopaque, request: SetVariableRequest) Error!void,
         /// Every game variable with its value and description (caller frees).
@@ -997,6 +1018,8 @@ pub const Ops = struct {
         listAssets: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]AssetSummary,
         /// Delete a file from `assets/` (refused while something uses it).
         removeAsset: *const fn (ctx: *anyopaque, request: RemoveAssetRequest) Error!void,
+        /// One file nothing uses, out of the project (`remove_file_ops.zig`).
+        removeFile: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: RemoveFileRequest) Error!RemovedFile = removeFileUnsupported,
         setPlayState: *const fn (ctx: *anyopaque, state: PlayState) Error!void,
         getPlayState: *const fn (ctx: *anyopaque) PlayState,
         step: *const fn (ctx: *anyopaque, frames: u32) Error!void,
@@ -1025,7 +1048,7 @@ pub const Ops = struct {
         buildNative: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NativeBuildRequest) Error!NativeBuildResult,
         // ─── Blender (docs/ASSETS.md → "The art pipeline") ──────────
         /// What this machine has: Blender, its version, the add-on, `art/`.
-        blenderStatus: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!BlenderStatus,
+        blenderStatus: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BlenderStatusRequest) Error!BlenderStatus,
         /// Install the pinned Blender for this user and enable the add-on (the person's).
         setupBlender: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: BlenderSetupRequest) Error!BlenderSetupResult,
         /// A Python script or a shipped stage against a `.blend` under `art/`.
@@ -1087,6 +1110,11 @@ pub const Ops = struct {
         memoryReport: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: MemoryReportRequest) Error!MemoryReport = api_memory_report.memoryReportUnsupported,
         netSimulate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NetSimulateRequest) Error!NetSimulateResult,
         netStatus: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!NetStatus,
+        /// How the players' last blows came out, in words. Defaulted: a host
+        /// with no project.
+        judgedShots: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: JudgedShotsRequest) Error![]u8 = api_systems.judgedShotsUnsupported,
+        /// Who is told of what, in words. Defaulted: a host with no project.
+        whoIsTold: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: WhoIsToldRequest) Error![]u8 = api_systems.whoIsToldUnsupported,
         /// The person's yes to the network request the game made in the agent's
         /// run (`allow_game_network`). Defaulted: a host with no game has none.
         allowGameNetwork: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: []const u8) Error!GameNetworkAnswer = api_systems.allowGameNetworkUnsupported,
@@ -1413,6 +1441,12 @@ pub const Ops = struct {
     pub fn playSound(self: Ops, request: PlaySoundRequest) Error!void {
         return self.vtable.playSound(self.ctx, request);
     }
+    /// Play a cue in the running game; answers in words what was started and
+    /// what of it could not be shown (caller frees). `NotSupported` while
+    /// nothing plays, `NotFound` for a name nothing answers to.
+    pub fn playCue(self: Ops, allocator: std.mem.Allocator, request: PlayCueRequest) Error![]u8 {
+        return self.vtable.playCue(self.ctx, allocator, request);
+    }
     /// Set (or add to) one game variable. `NotFound` when the scene has no
     /// `Variables` component, or no variable by that name and no `declare`.
     /// Make a `Spawner` produce one copy right now. Answers the new entity.
@@ -1639,6 +1673,11 @@ pub const Ops = struct {
     pub fn removeAsset(self: Ops, request: RemoveAssetRequest) Error!void {
         return self.vtable.removeAsset(self.ctx, request);
     }
+    /// Take one file nothing uses out of the project; refused with the names of
+    /// its users (docs/PROJECT_FORMAT.md → "Removing a file"). Free with `deinit`.
+    pub fn removeFile(self: Ops, allocator: std.mem.Allocator, request: RemoveFileRequest) Error!RemovedFile {
+        return self.vtable.removeFile(self.ctx, allocator, request);
+    }
     pub fn setPlayState(self: Ops, state: PlayState) Error!void {
         return self.vtable.setPlayState(self.ctx, state);
     }
@@ -1721,7 +1760,11 @@ pub const Ops = struct {
     /// whether a window with it is listening, what `setup_blender` would
     /// install, and every `.blend` under `art/` with its `assets/` twin.
     pub fn blenderStatus(self: Ops, allocator: std.mem.Allocator) Error!BlenderStatus {
-        return self.vtable.blenderStatus(self.ctx, allocator);
+        return self.blenderStatusWith(allocator, .{});
+    }
+    /// `blenderStatus`, which may wait until Blender is done with the agent's jobs.
+    pub fn blenderStatusWith(self: Ops, allocator: std.mem.Allocator, request: BlenderStatusRequest) Error!BlenderStatus {
+        return self.vtable.blenderStatus(self.ctx, allocator, request);
     }
     /// **Set up Blender** (the person's; never a tool): find one, or download
     /// the pinned release from blender.org, check its SHA-256 against the
@@ -1894,6 +1937,16 @@ pub const Ops = struct {
     /// The live network session's numbers; `NotSupported` with none.
     pub fn netStatus(self: Ops, allocator: std.mem.Allocator) Error!NetStatus {
         return self.vtable.netStatus(self.ctx, allocator);
+    }
+    /// How the players' last blows came out on this host, in words the caller
+    /// frees.
+    pub fn judgedShots(self: Ops, allocator: std.mem.Allocator, request: JudgedShotsRequest) Error![]u8 {
+        return self.vtable.judgedShots(self.ctx, allocator, request);
+    }
+    /// Which player is told of which `Replicated` thing by the host's rules,
+    /// and why not of the rest, in words the caller frees.
+    pub fn whoIsTold(self: Ops, allocator: std.mem.Allocator, request: WhoIsToldRequest) Error![]u8 {
+        return self.vtable.whoIsTold(self.ctx, allocator, request);
     }
     /// Open the request the game made in the agent's run, on the person's yes:
     /// `request` is its words unchanged ("join 127.0.0.1:4242", "host 4242").

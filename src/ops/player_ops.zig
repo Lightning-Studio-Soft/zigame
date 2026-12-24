@@ -270,7 +270,7 @@ pub fn showAs(self: *Session) void {
     if (self.play_state == .stopped) return;
     const options = machine(self);
     const eyes = onlooker(self);
-    self.world.viewer = .{ .shake = eyes.get(.shake), .flash = eyes.get(.flash), .text = options.get(.text_size) };
+    self.world.viewer = .{ .shake = eyes.get(.shake), .flash = eyes.get(.flash), .pace = self.stepScale(), .text = options.get(.text_size) };
     self.players.speed = options.get(.game_speed);
 }
 

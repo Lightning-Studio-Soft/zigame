@@ -55,6 +55,8 @@ pub const Spec = struct {
     vertex: *const fn (parts: PartSet) []const u8,
     /// `[deep][translucent]`.
     fragment: [2][2][]const u8,
+    /// Whether it wants a surface as the weather leaves it, and not as it is dry.
+    weathered: bool,
 };
 
 /// `after` behind the main pass's own shader, unskinned and skinned.
@@ -81,25 +83,35 @@ pub const glossy = Spec{
         .{ "fs_reflection_surface", "fs_reflection_surface_translucent" },
         .{ "fs_reflection_deep", "fs_reflection_deep_translucent" },
     },
+    .weathered = true,
 };
 
 /// Which pipeline a draw takes: the main pass's own choices.
-pub const Variant = packed struct(u5) {
+pub const Variant = packed struct(u7) {
     skinned: bool,
     translucent: bool,
     double_sided: bool,
     uv1: bool,
     occlusion_map: bool,
+    weather: forward.Weathering,
 
-    fn of(draw: DrawCommand) Variant {
-        return .{ .skinned = draw.skin_vertex_buffer != null, .translucent = draw.translucent, .double_sided = draw.double_sided, .uv1 = draw.uv_pair_buffer != null, .occlusion_map = draw.occlusion_map };
+    fn of(pipeline: *const forward.ForwardPipeline, draw: DrawCommand) Variant {
+        return .{ .skinned = draw.skin_vertex_buffer != null, .translucent = draw.translucent, .double_sided = draw.double_sided, .uv1 = draw.uv_pair_buffer != null, .occlusion_map = draw.occlusion_map, .weather = if (draw.translucent) .none else pipeline.weathered };
     }
 
     /// Of a draw the main pass has go through `v`.
     pub fn ofLit(v: forward.LitVariant) Variant {
-        return .{ .skinned = v.skinned, .translucent = v.translucent, .double_sided = v.double_sided, .uv1 = v.uv1, .occlusion_map = v.occlusion_map };
+        return .{ .skinned = v.skinned, .translucent = v.translucent, .double_sided = v.double_sided, .uv1 = v.uv1, .occlusion_map = v.occlusion_map, .weather = v.weather };
     }
 };
+
+/// How rough a surface may be, dry, and still mirror: any that is out in the
+/// rain may have water standing on it, and each pixel says for itself. The
+/// ground's own materials are not among a reflection's (`height_ground.zig`).
+pub fn smoothUnder(pipeline: *const forward.ForwardPipeline, draw: DrawCommand, max_roughness: f32) f32 {
+    const wet = pipeline.wet and !draw.translucent and draw.ground == null;
+    return if (wet) std.math.inf(f32) else max_roughness;
+}
 
 /// Whether `draw` can mirror the screen at all: one of its instances is lit
 /// and smoother than `max_roughness`, or has a map that may make it so.
@@ -176,7 +188,7 @@ pub const SurfacePass = struct {
     pub fn prepare(self: *SurfacePass, pipeline: *forward.ForwardPipeline, draws: []const DrawCommand, instances: []const InstanceData, limit: f32, hdr: bool) bool {
         var whole = true;
         for (draws) |draw| {
-            if (self.spec.takes(draw, instances, limit) and self.choose(pipeline, draw, hdr) == null) whole = false;
+            if (self.spec.takes(draw, instances, smoothUnder(pipeline, draw, limit)) and self.choose(pipeline, draw, hdr) == null) whole = false;
         }
         return whole;
     }
@@ -228,7 +240,7 @@ pub const SurfacePass = struct {
         var bound_pipeline: ?wgpu.WGPURenderPipeline = null;
         var bound_scene: wgpu.WGPUBindGroup = null;
         for (draws) |draw| {
-            if (!self.spec.takes(draw, instances, limit)) continue;
+            if (!self.spec.takes(draw, instances, smoothUnder(pipeline, draw, limit))) continue;
             const chosen = self.choose(pipeline, draw, hdr) orelse continue;
             if (bound_pipeline != chosen.pipeline) {
                 wgpu.wgpuRenderPassEncoderSetPipeline(pass, chosen.pipeline);
@@ -263,23 +275,47 @@ pub const SurfacePass = struct {
 
     /// What `draw` goes through, or null: nothing yet.
     fn choose(self: *SurfacePass, pipeline: *forward.ForwardPipeline, draw: DrawCommand, hdr: bool) ?Choice {
-        const variant = Variant.of(draw);
+        const variant = self.asDrawn(.of(pipeline, draw));
         if (draw.ground == null and pipeline.surfaced.knows(pipeline, draw, hdr)) {
             const own = self.ask(pipeline, variant, draw.surface);
             if (pipeline.surfaced.pipelineFor(pipeline, draw, hdr) != null) if (own) |there| return .{ .pipeline = there, .deep = self.deepSlot(variant, draw.surface) != null };
             // Until both are there it is what the main pass draws meanwhile, a
             // plain mesh. Nothing is made for so short a time.
-            const plain = self.pipelines[@as(u5, @bitCast(variant))].pipeline orelse return null;
+            const plain = self.pipelines[@as(u7, @bitCast(variant))].pipeline orelse return null;
             return .{ .pipeline = plain, .deep = false };
         }
         return .{ .pipeline = self.ask(pipeline, variant, .empty) orelse return null, .deep = false };
     }
 
+    /// `SurfacePipelines.forgetWeather`, for those with depth. The plain ones
+    /// have a place each.
+    pub fn forgetWeather(self: *SurfacePass, now: forward.Weathering) void {
+        if (self.deep_count <= max_deep / 2) return;
+        var kept: u32 = 0;
+        for (self.deep[0..self.deep_count]) |*deep| {
+            if (!deep.variant.translucent and deep.variant.weather != now and deep.slot.order == null) {
+                deep.slot.release();
+                continue;
+            }
+            self.deep[kept] = deep.*;
+            kept += 1;
+        }
+        self.deep_count = kept;
+    }
+
+    /// `variant` as this pass has it (`Spec.weathered`).
+    fn asDrawn(self: *const SurfacePass, variant: Variant) Variant {
+        var one = variant;
+        if (!self.spec.weathered) one.weather = .none;
+        return one;
+    }
+
     /// The pipeline of such a mesh whose surface has `parts`, or null: it is
     /// still being made.
-    pub fn ask(self: *SurfacePass, pipeline: *forward.ForwardPipeline, variant: Variant, parts: PartSet) ?wgpu.WGPURenderPipeline {
+    pub fn ask(self: *SurfacePass, pipeline: *forward.ForwardPipeline, wanted: Variant, parts: PartSet) ?wgpu.WGPURenderPipeline {
+        const variant = self.asDrawn(wanted);
         const deep = self.deepSlot(variant, parts);
-        const slot = deep orelse &self.pipelines[@as(u5, @bitCast(variant))];
+        const slot = deep orelse &self.pipelines[@as(u7, @bitCast(variant))];
         if (slot.pipeline) |there| return there;
         return pipeline.builder.get(slot, .{ .pass = .{
             .base = pipeline.base(),
@@ -348,7 +384,7 @@ fn createPipeline(recipe: *const Recipe) wgpu.WGPURenderPipeline {
         undefined,
     };
     const buffer_count = forward.placeUvPairs(&buffers, variant.skinned, variant.uv1);
-    const constants = forward.mapConstants(variant.uv1, variant.occlusion_map) ++ surface_pipeline.partConstants(parts);
+    const constants = forward.mapConstants(variant.uv1, variant.occlusion_map) ++ forward.weatherConstants(variant.weather, !variant.skinned) ++ surface_pipeline.partConstants(parts);
 
     var targets: [formats.len]wgpu.WGPUColorTargetState = undefined;
     for (targets[0..spec.targets.len], spec.targets) |*target, format| target.* = .{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };

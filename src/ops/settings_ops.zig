@@ -132,7 +132,7 @@ pub fn opSetRenderingSettings(ctx: *anyopaque, json: []const u8) api.Error!void 
     const self = from(ctx);
     const patch = @import("../project/rendering_settings.zig").manifestPatch(self.allocator, json) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => fail("set_rendering_settings", "expected post_process, resolution, textures and/or air_quality, with known fields", error.InvalidField),
+        else => fail("set_rendering_settings", "expected parts of the rendering settings with known fields: post_process, resolution, textures, air_quality, cloud_quality, weather_quality", error.InvalidField),
     };
     defer self.allocator.free(patch);
     const candidate = self.project.manifestWithPatch(self.allocator, patch) catch |err| return switch (err) {
@@ -167,7 +167,14 @@ pub fn opGetEnvironment(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
 /// `set_component`, a scene edit: the caller saves or checkpoints it.
 pub fn opSetEnvironment(ctx: *anyopaque, json: []const u8) api.Error!void {
     const self = from(ctx);
+    const weather_mod = @import("../components/weather.zig");
+    const had_weather = weather_mod.owner(&self.world) != null;
+    const clouds_way = @import("../environment/clouds.zig").ownWay(&self.world, self.elapsed) orelse .{ 0, 0 };
     _ = try @import("environment_ops.zig").apply(self.allocator, &self.world, &self.registry, json);
+    // A game that plays sees it come, over `blend_seconds`.
+    if (had_weather or self.play_state == .stopped) return;
+    const made = weather_mod.owner(&self.world) orelse return;
+    @import("../environment/weather.zig").beginClear(self.world.getComponentMut(made, weather_mod.Weather).?, clouds_way);
 }
 
 /// `get_snap_settings`: the steps the gizmo snaps to, as the FILE says —

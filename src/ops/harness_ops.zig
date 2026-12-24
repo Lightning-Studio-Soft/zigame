@@ -16,6 +16,7 @@ const cloth_ops = @import("cloth_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const physics_ops = @import("physics_ops.zig");
+const procgen_ops = @import("procgen_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const script_ops = @import("script_ops.zig");
 const replay_run = @import("replay_run.zig");
@@ -67,6 +68,8 @@ pub fn resetHarness(self: *Session) void {
     self.nan_reported = false;
     self.error_pause = null;
     self.frame_error = null;
+    self.actions.reset();
+    self.cues.reset();
     native_ops.clearFault(self);
     gameflow_ops.reset(self);
 }
@@ -124,7 +127,7 @@ pub fn freeReplaySummaries(allocator: Allocator, list: []const api.ReplaySummary
 pub fn stateDigest(self: *const Session) u64 {
     const world_digest = digest_mod.worldDigest(&self.world, &self.registry);
     const has_crowds = self.crowds.count() > 0;
-    const has_cloths = self.cloths.instances.count() > 0;
+    const has_cloths = self.cloths.instances.count() > 0 and !self.cloths.for_show;
     if (!has_crowds and !has_cloths) return world_digest;
     var hasher: std.hash.Wyhash = .init(digest_mod.seed);
     hasher.update(std.mem.asBytes(&world_digest));
@@ -459,6 +462,7 @@ pub fn opLoadSnapshot(ctx: *anyopaque, name: []const u8) api.Error!void {
         audio_ops.stopAudio(self);
         self.world.deinit();
         self.world = fresh;
+        procgen_ops.tellSky(self);
         self.elapsed = 0;
         resetHarness(self);
         crowd_ops.sync(self);

@@ -99,11 +99,11 @@ struct ShadowAtlasLight {
     view_proj: mat4x4<f32>,
     // Near, far, the tangent of half its angle, its radius.
     lens: vec4<f32>,
-    // xyz=where it was when its maps were drawn, w=how far from `before` to `now`
+    // xyz=where it was when its maps were drawn, w=how far from the maps before to those of now
     position_blend: vec4<f32>,
     // A map a face, one for a spot: x and y in cells of 64 texels, page, side.
-    now: array<vec4<u32>, 2>,
-    before: array<vec4<u32>, 2>,
+    // x=towards +, y=towards - of the X, the Y or the Z axis; z, w=those before.
+    maps: array<vec4<u32>, 3>,
 };
 struct ShadowAtlas {
     head: vec4<u32>,  // x=1 when there is one
@@ -122,32 +122,6 @@ fn shadow_atlas_entry(light_idx: u32) -> i32 {
     return i32((four >> ((light_idx & 3u) * 8u)) & 255u) - 1;
 }
 
-/// The cube face `to` goes through: +X -X +Y -Y +Z -Z.
-fn shadow_atlas_face(to: vec3<f32>) -> u32 {
-    let size = abs(to);
-    if (size.x >= size.y && size.x >= size.z) {
-        return select(1u, 0u, to.x > 0.0);
-    }
-    if (size.y >= size.z) {
-        return select(3u, 2u, to.y > 0.0);
-    }
-    return select(5u, 4u, to.z > 0.0);
-}
-
-/// Where in that face's map, 0 to 1.
-fn shadow_atlas_uv(to: vec3<f32>, face: u32) -> vec2<f32> {
-    var across: vec3<f32>;
-    switch (face) {
-        case 0u: { across = vec3<f32>(-to.z, -to.y, to.x); }
-        case 1u: { across = vec3<f32>(to.z, -to.y, to.x); }
-        case 2u: { across = vec3<f32>(to.x, to.z, to.y); }
-        case 3u: { across = vec3<f32>(to.x, -to.z, to.y); }
-        case 4u: { across = vec3<f32>(to.x, -to.y, to.z); }
-        default: { across = vec3<f32>(-to.x, -to.y, to.z); }
-    }
-    return across.xy / abs(across.z) * 0.5 + 0.5;
-}
-
 /// Where a point is in one of a light's maps.
 struct ShadowAtlasAt {
     uv: vec2<f32>,  // in the map, 0 to 1
@@ -161,29 +135,42 @@ struct ShadowAtlasAt {
 /// Where `position` is in the maps of `entry`, those of now or those before. A
 /// lamp's face is looked up as a spot of 90 degrees. What is put off keeps the
 /// place its maps were drawn from.
+///
+/// The face and the way across it are chosen, not branched to, and no lane is
+/// picked by a running number: Direct3D 12's FXC takes long over either
+/// (docs/RENDERING.md -> "What a lit pixel costs").
 fn shadow_atlas_at(entry: i32, latest: bool, spot: bool, position: vec3<f32>) -> ShadowAtlasAt {
     let lens = shadow_atlas.lights[entry].lens;
-    var at = ShadowAtlasAt(vec2<f32>(0.0), 0.0, 0, vec3<f32>(0.0));
-    var face = 0u;
+    var across: vec2<f32>;
     var distance: f32;
+    var axis = 0u;
+    var behind = false;
     if (spot) {
         let clip = shadow_atlas.lights[entry].view_proj * vec4<f32>(position, 1.0);
+        across = vec2<f32>(clip.x, -clip.y);
         distance = clip.w;
-        at.uv = vec2<f32>(clip.x, -clip.y) / max(clip.w, lens.x) * 0.5 + 0.5;
     } else {
+        // The cube face it goes through.
         let to = position - shadow_atlas.lights[entry].position_blend.xyz;
-        face = shadow_atlas_face(to);
-        distance = max(max(abs(to.x), abs(to.y)), abs(to.z));
-        at.uv = shadow_atlas_uv(to, face);
+        let size = abs(to);
+        let by_x = size.x >= size.y && size.x >= size.z;
+        let by_y = !by_x && size.y >= size.z;
+        let along = select(select(to.z, to.y, by_y), to.x, by_x);
+        let turn = select(-1.0, 1.0, along > 0.0);
+        across = select(select(vec2<f32>(to.x * turn, -to.y), vec2<f32>(to.x, to.z * turn), by_y), vec2<f32>(-to.z * turn, -to.y), by_x);
+        distance = abs(along);
+        axis = select(select(2u, 1u, by_y), 0u, by_x);
+        behind = along <= 0.0;
     }
-    let packed = select(shadow_atlas.lights[entry].before[face >> 2u][face & 3u], shadow_atlas.lights[entry].now[face >> 2u][face & 3u], latest);
-    let side = packed >> 24u;
-    if (side == 0u || distance <= lens.x || distance >= lens.y || at.uv.x < 0.0 || at.uv.x > 1.0 || at.uv.y < 0.0 || at.uv.y > 1.0) {
-        return at;
-    }
-    at.distance = distance;
+    let row = shadow_atlas.lights[entry].maps[axis];
+    let pair = select(row.zw, row.xy, latest);
+    let packed = select(pair.x, pair.y, behind);
+    var at: ShadowAtlasAt;
+    at.uv = across / max(distance, lens.x) * 0.5 + 0.5;
     at.page = i32((packed >> 16u) & 255u);
-    at.place = vec3<f32>(f32(packed & 255u), f32((packed >> 8u) & 255u), f32(side)) * 64.0 / f32(textureDimensions(spot_shadow_maps).x);
+    at.place = vec3<f32>(vec3<u32>(packed, packed >> 8u, packed >> 24u) & vec3<u32>(255u)) * 64.0 / f32(textureDimensions(spot_shadow_maps).x);
+    let inside = (packed >> 24u) != 0u && distance > lens.x && distance < lens.y && all(abs(at.uv - 0.5) <= vec2<f32>(0.5));
+    at.distance = select(0.0, distance, inside);
     return at;
 }
 
@@ -197,7 +184,7 @@ fn shadow_atlas_tap(at: vec2<f32>, place: vec3<f32>, page: i32, compare_depth: f
 
 // The scene's Environment (docs/RENDERING.md → "Environment"): the sky, the
 // light it throws and the fog. Mirrors `environment/uniforms.zig`'s
-// `EnvUniforms` byte for byte (528 bytes). ALL ZERO means the scene has no
+// `EnvUniforms` byte for byte (768 bytes). ALL ZERO means the scene has no
 // Environment, and every shader keeps the path it had before one existed.
 struct EnvUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -214,7 +201,9 @@ struct EnvUniforms {
     fog_color: vec4<f32>,
     // .x start, .y end, .z density, .w height falloff.
     fog_params: vec4<f32>,
-    // .x the fog's reference height.
+    // .x the fog's reference height, .y the share of the full sky's haze that a
+    // closed layer of clouds leaves without light, .z the weather's haze between
+    // the ground and the sky straight up, .w `clouds_under`'s.
     fog_params2: vec4<f32>,
     // Irradiance / pi as nine SH coefficients, x sky_intensity.
     sh: array<vec4<f32>, 9>,
@@ -254,6 +243,36 @@ struct EnvUniforms {
     sky_disc: vec4<f32>,
     // .xy cos/sin of the stars' turn, .zw of their axis's lean.
     sky_stars: vec4<f32>,
+    // The clouds (environment/clouds.zig's `Lookup`): .x how high the pattern
+    // has to be for one to stand there, .y their kind, .z how dark their shadow
+    // is, .w how much a metre of one takes away; 0 = there are none.
+    clouds_cover: vec4<f32>,
+    // .x bottom and .y top over the ground, .z the high thin ones, .w detail.
+    clouds_layer: vec4<f32>,
+    // .xy how far the pattern has moved, .z its seed, .w metres of the scene
+    // that one of the pattern's stands for.
+    clouds_moved: vec4<f32>,
+    // .xyz the planet's centre, .w its radius; 0 = flat ground, .y high.
+    clouds_planet: vec4<f32>,
+    // What the weather leaves on every surface (docs/RENDERING.md -> "Wet and
+    // snowed-on ground"): .x how wet, .y how much of the ground snow hides, .z
+    // how much rain draws rings, .w their clock in seconds. All 0 is no weather.
+    wet_state: vec4<f32>,
+    // The map from above: metres along its u, its v and over its middle, each
+    // `dot(axis.xyz, point) + axis.w`.
+    wet_map_u: vec4<f32>,
+    wet_map_v: vec4<f32>,
+    wet_map_up: vec4<f32>,
+    // .x metres along a side, .y how high over its middle it begins, .z how
+    // many metres down it sees, .w texels along a side (0: no map).
+    wet_map: vec4<f32>,
+    // Lightning (docs/RENDERING.md -> "Lightning"): .xyz where in the clouds,
+    // .w how much light it sends; 0 = the sky is dark.
+    lightning: vec4<f32>,
+    // A closed sky from below: .rgb the clouds' own light, .w how much of the
+    // sky it takes the place of; 0 = nothing. `fog_params2.w` is how much
+    // brighter it is straight up.
+    clouds_under: vec4<f32>,
 };
 
 @group(0) @binding(8) var<uniform> env: EnvUniforms;
@@ -294,22 +313,20 @@ struct StyleParams {
 };
 @group(0) @binding(14) var<storage, read> styles: array<StyleParams>;
 
-// The instance's `flags.x` packs two things (gpu/occluder_fade.zig's
+// The instance's `flags.x` packs these (gpu/occluder_fade.zig's
 // `packFlag`): bit 0 whether it receives shadows, bits 1-8 the share of its
 // pixels the occluder fade removes (docs/RENDERING.md -> "Fading what is in
 // the way"), and bit 13 that they are the OTHER pixels of the screen door: a
 // detail level coming in (docs/ASSETS.md -> "Detail levels"), a fade below 0.
 // Whole numbers in a float: an instance nothing fades carries the
-// 0 or 1 it always did, and these return exactly that and 0. Above all of it
-// stands whose the mesh is, for the decals, so the float has no room for a
-// half: nothing is rounded.
+// 0 or 1 it always did, and these return exactly that and 0.
 fn flags_receive_shadows(packed: f32) -> f32 {
-    let bits = u32(max(packed, 0.0));
+    let bits = u32(max(packed, 0.0) + 0.5);
     return f32(bits & 1u);
 }
 
 fn flags_fade(packed: f32) -> f32 {
-    let bits = u32(max(packed, 0.0));
+    let bits = u32(max(packed, 0.0) + 0.5);
     let share = f32((bits >> 1u) & 255u) / 255.0;
     return select(share, -share, (bits & 8192u) != 0u);
 }
@@ -324,10 +341,13 @@ fn texel_normal(texel: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(normal.xy, sqrt(max(1.0 - dot(normal.xy, normal.xy), 0.0)));
 }
 
-// The material maps the second UV layout lays out (`UV1_*` in pbr.wgsl).
+// The material maps the second UV layout lays out (`UV1_*` in pbr.wgsl), and
+// from bit 4 on how much of the weather the material turns away, in 127ths
+// (`env_weather_share`): bits 9-12 and 14-20 of the lane. 0 for a material
+// with neither, as it always was.
 fn flags_second_uv(packed: f32) -> f32 {
-    let bits = u32(max(packed, 0.0));
-    return f32((bits >> 9u) & 15u);
+    let bits = u32(max(packed, 0.0) + 0.5);
+    return f32(((bits >> 9u) & 15u) | (((bits >> 14u) & 127u) << 4u));
 }
 
 // The screen door the occluder fade draws through: a 4x4 ordered (Bayer)

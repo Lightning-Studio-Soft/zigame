@@ -3,7 +3,9 @@
 //!
 //! A tool's input names a file the way the CLI saw it — absolute, with the
 //! platform's separators (`D:\Games\fox\DESIGN.md`), or relative. A reply
-//! names it the way a person would (`DESIGN.md`, `scripts/fox.lua`). Both
+//! names it the way a person would (`DESIGN.md`, `scripts/fox.lua`), or links
+//! its address, as Antigravity CLI does with every file it names
+//! (`file:///home/me/fox/DESIGN.md#L3-L9`). All of them
 //! become ONE form here, project-relative with `/` separators, or nothing:
 //! a path outside the project is never a link, and the sheet that opens one
 //! goes through `Project.resolve` again (the rule lives there, not here).
@@ -15,18 +17,25 @@ const blocking_io = @import("../util/blocking_io.zig");
 
 /// Longest project-relative path a link carries.
 pub const max_path_bytes: usize = 512;
+/// How a file's address begins, and the longest one that is read.
+const address_start = "file://";
+const max_address_bytes: usize = 4096;
 
 /// `path` as a path under `root` with `/` separators, written into `buffer`;
 /// null when it names nothing inside the project — outside the root, a `..`
 /// anywhere, a drive or stream colon in a part, or the root itself.
 /// Absolute paths compare with either separator, and without case on
-/// Windows (a CLI may spell the drive or a folder differently).
+/// Windows (a CLI may spell the drive or a folder differently). A file's
+/// address counts as the path it leads to.
 ///
 /// `projectRelative(&buffer, "D:\\fox", "D:\\fox\\scripts\\a.lua")` → `scripts/a.lua`.
 pub fn projectRelative(buffer: []u8, root: []const u8, path: []const u8) ?[]const u8 {
     const trimmed = std.mem.trim(u8, path, " \t\r\n");
     if (trimmed.len == 0) return null;
-    const inside = if (isAbsolute(trimmed)) underRoot(root, trimmed) orelse return null else trimmed;
+    var decoded: [max_address_bytes]u8 = undefined;
+    const is_address = std.ascii.startsWithIgnoreCase(trimmed, address_start);
+    const named = if (is_address) addressPath(&decoded, trimmed) orelse return null else trimmed;
+    const inside = if (isAbsolute(named)) underRoot(root, named) orelse return null else named;
     var length: usize = 0;
     var parts = std.mem.tokenizeAny(u8, inside, "/\\");
     while (parts.next()) |part| {
@@ -42,6 +51,18 @@ pub fn projectRelative(buffer: []u8, root: []const u8, path: []const u8) ?[]cons
     }
     if (length == 0) return null;
     return buffer[0..length];
+}
+
+/// The path a file's address leads to, decoded into `buffer`, without the
+/// lines it points at; null for a file on another computer.
+fn addressPath(buffer: []u8, address: []const u8) ?[]const u8 {
+    var rest = address[address_start.len..];
+    if (std.ascii.startsWithIgnoreCase(rest, "localhost/")) rest = rest["localhost".len..];
+    rest = rest[0 .. std.mem.findScalar(u8, rest, '#') orelse rest.len];
+    if (!std.mem.startsWith(u8, rest, "/") or rest.len > buffer.len) return null;
+    const path = std.Uri.percentDecodeBackwards(buffer, rest);
+    // `/D:/Games/fox` is on a drive.
+    return if (path.len > 2 and path[2] == ':') path[1..] else path;
 }
 
 /// Absolute on any platform a CLI could have written it on.

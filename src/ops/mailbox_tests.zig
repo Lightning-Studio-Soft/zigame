@@ -157,6 +157,12 @@ const StubOps = struct {
         _ = request;
         return error.NotSupported;
     }
+    fn playCue(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.PlayCueRequest) api.Error![]u8 {
+        _ = from(ctx);
+        _ = allocator;
+        _ = request;
+        return error.NotSupported;
+    }
     fn importAsset(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.ImportAssetRequest) api.Error!api.ImportResult {
         _ = from(ctx);
         _ = allocator;
@@ -257,8 +263,9 @@ const StubOps = struct {
         return try allocator.dupe(u8, request.about);
     }
     // ─── Blender: arena answers cross the hop like any other ────────
-    fn blenderStatus(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error!api.BlenderStatus {
+    fn blenderStatus(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.BlenderStatusRequest) api.Error!api.BlenderStatus {
         _ = from(ctx);
+        _ = request;
         return .{ .arena = try api.newArena(allocator), .found = true, .version = "5.2.2" };
     }
     fn setupBlender(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.BlenderSetupRequest) api.Error!api.BlenderSetupResult {
@@ -821,6 +828,7 @@ const StubOps = struct {
         .setActiveScene = setActiveScene,
         .screenshot = screenshot,
         .playSound = playSound,
+        .playCue = playCue,
         .setVariable = setVariable,
         .getVariables = getVariables,
         .spawnNow = spawnNow,

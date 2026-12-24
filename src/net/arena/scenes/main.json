@@ -1,0 +1,311 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 17, 13], "rotation": [-0.4617, 0, 0, 0.887] },
+        "Camera": {}
+      }
+    },
+    {
+      "id": 1,
+      "name": "Sun",
+      "parent": null,
+      "components": {
+        "Transform": { "rotation": [-0.45, 0.2, 0.1, 0.86] },
+        "Light": { "kind": "directional", "intensity": 2 }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Floor",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, -0.25, 0], "scale": [20, 0.5, 16] },
+        "MeshRenderer": { "mesh": "cube", "material": "ground" },
+        "RigidBody": { "motion": "static" },
+        "Collider": { "shape": "box", "size": [10, 0.25, 8] }
+      }
+    },
+    {
+      "id": 3,
+      "name": "North Wall",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1.5, -8.1], "scale": [20.4, 3, 0.2] },
+        "MeshRenderer": { "mesh": "cube", "material": "#8a93a6" },
+        "RigidBody": { "motion": "static" },
+        "Collider": { "shape": "box", "size": [10.2, 1.5, 0.1] }
+      }
+    },
+    {
+      "id": 4,
+      "name": "South Wall",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1.5, 8.1], "scale": [20.4, 3, 0.2] },
+        "MeshRenderer": { "mesh": "cube", "material": "#8a93a6" },
+        "RigidBody": { "motion": "static" },
+        "Collider": { "shape": "box", "size": [10.2, 1.5, 0.1] }
+      }
+    },
+    {
+      "id": 5,
+      "name": "West Wall",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [-10.1, 1.5, 0], "scale": [0.2, 3, 16] },
+        "MeshRenderer": { "mesh": "cube", "material": "#8a93a6" },
+        "RigidBody": { "motion": "static" },
+        "Collider": { "shape": "box", "size": [0.1, 1.5, 8] }
+      }
+    },
+    {
+      "id": 6,
+      "name": "East Wall",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [10.1, 1.5, 0], "scale": [0.2, 3, 16] },
+        "MeshRenderer": { "mesh": "cube", "material": "#8a93a6" },
+        "RigidBody": { "motion": "static" },
+        "Collider": { "shape": "box", "size": [0.1, 1.5, 8] }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Middle North",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1.5, -6.5], "scale": [0.3, 3, 3] },
+        "MeshRenderer": { "mesh": "cube", "material": "#8a93a6" },
+        "RigidBody": { "motion": "static" },
+        "Collider": { "shape": "box", "size": [0.15, 1.5, 1.5] }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Middle",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1.5, 0], "scale": [0.3, 3, 6] },
+        "MeshRenderer": { "mesh": "cube", "material": "#8a93a6" },
+        "RigidBody": { "motion": "static" },
+        "Collider": { "shape": "box", "size": [0.15, 1.5, 3] }
+      }
+    },
+    {
+      "id": 9,
+      "name": "Middle South",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1.5, 6.5], "scale": [0.3, 3, 3] },
+        "MeshRenderer": { "mesh": "cube", "material": "#8a93a6" },
+        "RigidBody": { "motion": "static" },
+        "Collider": { "shape": "box", "size": [0.15, 1.5, 1.5] }
+      }
+    },
+    {
+      "id": 10,
+      "name": "North Door",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1.5, -4], "scale": [0.2, 3, 2] },
+        "MeshRenderer": { "mesh": "cube", "material": "orange" },
+        "RigidBody": { "motion": "kinematic" },
+        "Collider": { "shape": "box", "size": [0.1, 1.5, 1] },
+        "Door": { "link": "north", "move": [0, 3.1, 0], "speed": 4 },
+        "Replicated": {}
+      }
+    },
+    {
+      "id": 11,
+      "name": "North Lever",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1, -2.7], "scale": [0.5, 0.2, 0.2] },
+        "MeshRenderer": { "mesh": "cube", "material": "gold" },
+        "Switch": { "link": "north", "trigger": "interact", "size": [2, 1.5, 1.6], "reactions": [{ "on": "enter", "do": "add_to_variable", "target": "pulls", "value": "1" }] },
+        "Replicated": { "fields": "Switch.state" }
+      }
+    },
+    {
+      "id": 12,
+      "name": "South Door",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1.5, 4], "scale": [0.2, 3, 2] },
+        "MeshRenderer": { "mesh": "cube", "material": "orange" },
+        "RigidBody": { "motion": "kinematic" },
+        "Collider": { "shape": "box", "size": [0.1, 1.5, 1] },
+        "Door": { "link": "south", "move": [0, 3.1, 0], "speed": 4 },
+        "Replicated": {}
+      }
+    },
+    {
+      "id": 13,
+      "name": "South Lever",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [0, 1, 2.7], "scale": [0.5, 0.2, 0.2] },
+        "MeshRenderer": { "mesh": "cube", "material": "gold" },
+        "Switch": { "link": "south", "trigger": "interact", "size": [2, 1.5, 1.6], "reactions": [{ "on": "enter", "do": "add_to_variable", "target": "pulls", "value": "1" }] },
+        "Replicated": { "fields": "Switch.state" }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Crate 1",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [-4, 0.45, -2], "scale": [0.8, 0.8, 0.8] },
+        "MeshRenderer": { "mesh": "cube", "material": "#b8863b" },
+        "RigidBody": { "mass": 8, "friction": 0.6 },
+        "Collider": { "shape": "box", "size": [0.4, 0.4, 0.4] },
+        "Tag": { "value": "crate" },
+        "Replicated": { "rate": 15 }
+      }
+    },
+    {
+      "id": 15,
+      "name": "Crate 2",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [-5.5, 0.45, 5], "scale": [0.8, 0.8, 0.8] },
+        "MeshRenderer": { "mesh": "cube", "material": "#b8863b" },
+        "RigidBody": { "mass": 8, "friction": 0.6 },
+        "Collider": { "shape": "box", "size": [0.4, 0.4, 0.4] },
+        "Tag": { "value": "crate" },
+        "Replicated": { "rate": 15 }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Crate 3",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [-3, 0.45, 6], "scale": [0.8, 0.8, 0.8] },
+        "MeshRenderer": { "mesh": "cube", "material": "#b8863b" },
+        "RigidBody": { "mass": 8, "friction": 0.6 },
+        "Collider": { "shape": "box", "size": [0.4, 0.4, 0.4] },
+        "Tag": { "value": "crate" },
+        "Replicated": { "rate": 15 }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Crate 4",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [4, 0.45, 2], "scale": [0.8, 0.8, 0.8] },
+        "MeshRenderer": { "mesh": "cube", "material": "#b8863b" },
+        "RigidBody": { "mass": 8, "friction": 0.6 },
+        "Collider": { "shape": "box", "size": [0.4, 0.4, 0.4] },
+        "Tag": { "value": "crate" },
+        "Replicated": { "rate": 15 }
+      }
+    },
+    {
+      "id": 18,
+      "name": "Crate 5",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [5.5, 0.45, -5], "scale": [0.8, 0.8, 0.8] },
+        "MeshRenderer": { "mesh": "cube", "material": "#b8863b" },
+        "RigidBody": { "mass": 8, "friction": 0.6 },
+        "Collider": { "shape": "box", "size": [0.4, 0.4, 0.4] },
+        "Tag": { "value": "crate" },
+        "Replicated": { "rate": 15 }
+      }
+    },
+    {
+      "id": 19,
+      "name": "Crate 6",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [3, 0.45, -6], "scale": [0.8, 0.8, 0.8] },
+        "MeshRenderer": { "mesh": "cube", "material": "#b8863b" },
+        "RigidBody": { "mass": 8, "friction": 0.6 },
+        "Collider": { "shape": "box", "size": [0.4, 0.4, 0.4] },
+        "Tag": { "value": "crate" },
+        "Replicated": { "rate": 15 }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Player 1",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [-8, 0.92, -5] },
+        "MeshRenderer": { "mesh": "sphere", "material": "blue" },
+        "CharacterBody": { "layer": "players" },
+        "PlayerSlot": { "slot": 1 },
+        "Tag": { "value": "player" },
+        "Health": { "invulnerable": 0, "destroy_on_death": false },
+        "Shooter": { "prefab_path": "prefabs/bullet.json", "rate": 4, "muzzle": [0, 0.2, -0.7], "reactions": [{ "on": "fire", "do": "add_to_variable", "target": "shots1", "value": "1" }, { "on": "fire", "do": "cue", "target": "flash" }] },
+        "Script": { "path": "scripts/player.lua" },
+        "Replicated": { "fields": "Transform,Health.current" }
+      }
+    },
+    {
+      "id": 21,
+      "name": "Player 2",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [8, 0.92, -5] },
+        "MeshRenderer": { "mesh": "sphere", "material": "red" },
+        "CharacterBody": { "layer": "players" },
+        "PlayerSlot": { "slot": 2 },
+        "Tag": { "value": "player" },
+        "Health": { "invulnerable": 0, "destroy_on_death": false },
+        "Shooter": { "prefab_path": "prefabs/bullet.json", "rate": 4, "muzzle": [0, 0.2, -0.7], "reactions": [{ "on": "fire", "do": "add_to_variable", "target": "shots2", "value": "1" }, { "on": "fire", "do": "cue", "target": "flash" }] },
+        "Script": { "path": "scripts/player.lua" },
+        "Replicated": { "fields": "Transform,Health.current" }
+      }
+    },
+    {
+      "id": 22,
+      "name": "Player 3",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [-8, 0.92, 5] },
+        "MeshRenderer": { "mesh": "sphere", "material": "green" },
+        "CharacterBody": { "layer": "players" },
+        "PlayerSlot": { "slot": 3 },
+        "Tag": { "value": "player" },
+        "Health": { "invulnerable": 0, "destroy_on_death": false },
+        "Shooter": { "prefab_path": "prefabs/bullet.json", "rate": 4, "muzzle": [0, 0.2, -0.7], "reactions": [{ "on": "fire", "do": "add_to_variable", "target": "shots3", "value": "1" }, { "on": "fire", "do": "cue", "target": "flash" }] },
+        "Script": { "path": "scripts/player.lua" },
+        "Replicated": { "fields": "Transform,Health.current" }
+      }
+    },
+    {
+      "id": 23,
+      "name": "Player 4",
+      "parent": null,
+      "components": {
+        "Transform": { "position": [8, 0.92, 5] },
+        "MeshRenderer": { "mesh": "sphere", "material": "#c063d8" },
+        "CharacterBody": { "layer": "players" },
+        "PlayerSlot": { "slot": 4 },
+        "Tag": { "value": "player" },
+        "Health": { "invulnerable": 0, "destroy_on_death": false },
+        "Shooter": { "prefab_path": "prefabs/bullet.json", "rate": 4, "muzzle": [0, 0.2, -0.7], "reactions": [{ "on": "fire", "do": "add_to_variable", "target": "shots4", "value": "1" }, { "on": "fire", "do": "cue", "target": "flash" }] },
+        "Script": { "path": "scripts/player.lua" },
+        "Replicated": { "fields": "Transform,Health.current" }
+      }
+    },
+    {
+      "id": 24,
+      "name": "Game",
+      "parent": null,
+      "components": {
+        "Script": { "path": "scripts/game.lua" },
+        "Variables": { "vars": [{ "name": "coins" }, { "name": "pulls" }, { "name": "shots1" }, { "name": "shots2" }, { "name": "shots3" }, { "name": "shots4" }, { "name": "blasts" }, { "name": "heals" }, { "name": "falls" }, { "name": "mana1", "number": 100 }, { "name": "mana2", "number": 100 }, { "name": "mana3", "number": 100 }, { "name": "mana4", "number": 100 }] },
+        "Replicated": { "fields": "Variables", "always": true }
+      }
+    }
+  ]
+}

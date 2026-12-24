@@ -224,6 +224,25 @@ test "how_to: a sunset, light shafts and fog in a valley name the air and the fu
     try testing.expectEqual(@as(usize, 0), missed);
 }
 
+test "how_to: rain, a storm, snow, clouds, a wet road and wind in the trees name the Weather, lamps at night the NightLight" {
+    var found = try Found.init();
+    defer found.deinit();
+    var missed: usize = 0;
+    for ([_][2][]const u8{
+        .{ "rain", "Weather" },              .{ "storm", "Weather" },                   .{ "snow", "Weather" },
+        .{ "clouds", "Weather" },            .{ "wet road", "Weather" },                .{ "wind in the trees", "Weather" },
+        .{ "grass in the wind", "Weather" }, .{ "thunder and lightning", "Weather" },   .{ "a sandstorm", "Weather" },
+        .{ "a windy day", "Weather" },       .{ "a blizzard", "Weather" },              .{ "an overcast sky", "Weather" },
+        .{ "lamps at night", "NightLight" }, .{ "street lamps at dusk", "NightLight" },
+    }) |question| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question[0] });
+        if (std.mem.indexOf(u8, text, question[1]) != null) continue;
+        missed += 1;
+        std.debug.print("\"{s}\" does not name {s}:\n{s}\n", .{ question[0], question[1], text });
+    }
+    try testing.expectEqual(@as(usize, 0), missed);
+}
+
 test "how_to: answers stay under the ceiling" {
     var found = try Found.init();
     defer found.deinit();

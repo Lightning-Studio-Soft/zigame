@@ -24,6 +24,8 @@ const std = @import("std");
 const zlua = @import("zlua");
 const core = @import("../core.zig");
 const bindings = @import("bindings.zig");
+const action_calls = @import("action_calls.zig");
+const cue_calls = @import("cue_calls.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const errors_mod = @import("errors.zig");
 const input_mod = @import("input.zig");
@@ -46,6 +48,7 @@ const subtitles = @import("../runtime/subtitles.zig");
 const procgen_edits = @import("../procgen/edits.zig");
 const HeightMap = @import("../terrain/height_map.zig").HeightMap;
 const bench = @import("../harness/bench.zig");
+const WritingCalls = @import("writing_calls.zig").WritingCalls;
 
 pub const Lua = zlua.Lua;
 pub const World = core.ecs.World;
@@ -128,9 +131,12 @@ pub const Instance = struct {
     seen: bool = true,
     /// **Nanoseconds its calls took this frame** — `on_update`, its timers,
     /// its listeners, its coroutines, and on the frame it was loaded its
-    /// chunk and `on_start`. Zeroed at the start of every `update`, read by
+    /// chunk and `on_start`. Begins at `between_ns` in every `update`, read by
     /// `slowest` (docs/SCRIPTING.md → "What a script costs").
     frame_ns: u64 = 0,
+    /// The same of what the engine called in it since the last `update` (`ask`:
+    /// an action of a player), which is told with the next frame's.
+    between_ns: u64 = 0,
     /// Its file's place in `ScriptRuntime.costs`. Null: in no row.
     cost_place: ?u32 = null,
 };
@@ -174,6 +180,9 @@ pub const Listener = struct {
     name: []u8,
     fn_ref: i32,
     cancelled: bool = false,
+    /// It asked for what this machine's player did before the host has
+    /// answered as well (`{ predicted = true }`).
+    predicted: bool = false,
 };
 
 /// An emitted event waiting for the next frame.
@@ -181,6 +190,8 @@ pub const QueuedEvent = struct {
     name: []u8,
     /// Registry ref of the payload, or `zlua.no_ref` when there was none.
     payload_ref: i32,
+    /// Only for the listeners that asked (`Listener.predicted`).
+    predicted: bool = false,
 };
 
 /// The longest name `zigame.require` takes, and the longest path it makes of one:
@@ -335,6 +346,15 @@ pub const ScriptRuntime = struct {
     /// break because a machine has no sound card.
     audio: ?*AudioEngine = null,
 
+    /// What `zigame.net.act` starts its action with; null: nothing runs
+    /// actions here (`action_calls.zig`).
+    action_hook: ?action_calls.Hook = null,
+    /// What `zigame.cue` plays with; null: nothing plays cues here
+    /// (`cue_calls.zig`).
+    cue_hook: ?cue_calls.Hook = null,
+    /// A script held more than an action's memory covers, said once.
+    action_memory_full: bool = false,
+
     /// The instance whose code is running (error attribution, `zigame.after`).
     current: ?*Instance = null,
     /// Instructions counted by the hook since the current call started.
@@ -343,6 +363,9 @@ pub const ScriptRuntime = struct {
     /// watch): every binding that changes the game raises instead
     /// (`bindings.refuseReadOnly`).
     read_only: bool = false,
+    /// Where the calls that change the game are noted while a chunk that may
+    /// be taken back runs (`ops/run_lua_ops.zig`); null for everything else.
+    writing_calls: ?*WritingCalls = null,
     /// Why the last `exportPersistStatesJson` refused (`zigame.save.write`
     /// answers it as its second value).
     state_refusal: StateRefusal = .none,
@@ -369,6 +392,8 @@ pub const ScriptRuntime = struct {
     /// A call of this frame had its lines watched and took several times as
     /// long as it does: the frame is no measure of the game.
     was_watched: bool = false,
+    /// The same of what the engine called since the last `update` (`ask`).
+    watched_between: bool = false,
     /// Ids handed to timers, coroutines and listeners.
     next_id: u32 = 1,
     /// The components scripts named last, so `entity:set("Transform", …)` in
@@ -810,14 +835,24 @@ pub const ScriptRuntime = struct {
     /// is recorded (see `takeErrors`) and the offending instance is skipped.
     pub fn update(self: *ScriptRuntime, dt: f32) void {
         self.world_paused = false;
-        self.was_watched = false;
-        for (self.instances.items) |instance| instance.frame_ns = 0;
+        self.beginCounting();
         self.syncInstances();
         self.deliverEvents();
         self.runFrame(dt, .all);
         self.addCosts();
         self.input.endFrame();
         for (&self.player_input) |*slot| slot.endFrame();
+    }
+
+    /// A frame's calls are counted from here, with what the engine called in
+    /// the scripts since the last one.
+    fn beginCounting(self: *ScriptRuntime) void {
+        self.was_watched = self.watched_between;
+        self.watched_between = false;
+        for (self.instances.items) |instance| {
+            instance.frame_ns = instance.between_ns;
+            instance.between_ns = 0;
+        }
     }
 
     /// This frame's calls, by file (`costs`). One whose lines were watched
@@ -934,8 +969,7 @@ pub const ScriptRuntime = struct {
     /// rolled here: the session rolls it on a frozen frame.
     pub fn updatePaused(self: *ScriptRuntime, dt: f32) void {
         self.world_paused = true;
-        self.was_watched = false;
-        for (self.instances.items) |instance| instance.frame_ns = 0;
+        self.beginCounting();
         self.syncInstances();
         self.deliverEvents();
         self.runFrame(dt, .runs_while_paused);
@@ -1209,6 +1243,12 @@ pub const ScriptRuntime = struct {
         self.removeInstance(instance);
     }
 
+    /// **The script of `entity` is over without an `on_destroy`**: another
+    /// machine runs it from here on, or it was never there.
+    pub fn letGo(self: *ScriptRuntime, entity: Entity) void {
+        if (self.find(entity)) |instance| self.removeInstance(instance);
+    }
+
     /// Cancel every timer, listener, coroutine and queued event (a snapshot
     /// restore puts its own back).
     pub fn dropAllOwned(self: *ScriptRuntime) void {
@@ -1382,6 +1422,53 @@ pub const ScriptRuntime = struct {
         };
     }
 
+    /// **`invoke` for a call that answers**: its results are left on the
+    /// stack. False when it raised: that is recorded and the instance goes on,
+    /// because what it was called with may be another machine's (an action of
+    /// its player), and nobody else's script stops for that. Inside another
+    /// script's call it spends that call's budget, so a loop of these ends.
+    pub fn ask(self: *ScriptRuntime, instance: *Instance, phase: Phase, args: i32, results: i32, handler: i32) bool {
+        const previous = self.current;
+        self.current = instance;
+        defer self.current = previous;
+        // Between two frames, and no script is asking.
+        const by_engine = previous == null;
+        if (by_engine) self.resetBudget(self.lua);
+        const strict = self.limiter.strict;
+        self.limiter.strict = true;
+        defer self.limiter.strict = strict;
+        const watching = if (by_engine) self.beginLooking(instance) else null;
+        defer if (watching) |finder| finder.stop();
+        if (watching != null) self.watched_between = true;
+        const clock = self.timingClock();
+        const started = clock.now();
+        defer {
+            const took = elapsedSince(clock, started);
+            if (by_engine) instance.between_ns += took else if (previous != instance) instance.frame_ns += took;
+        }
+        self.lua.protectedCall(.{ .args = args, .results = results, .msg_handler = handler }) catch {
+            self.captureError(instance, phase);
+            return false;
+        };
+        return true;
+    }
+
+    /// Unsay the events emitted since `pending` held `from` of them.
+    pub fn dropPendingFrom(self: *ScriptRuntime, from: usize) void {
+        while (self.pending.items.len > from) {
+            const event = self.pending.pop().?;
+            self.dropRef(event.payload_ref);
+            self.allocator.free(event.name);
+        }
+    }
+
+    /// Cancel every timer, coroutine and listener of the ids from `first` to
+    /// before `past`: what one call started.
+    pub fn cancelStarted(self: *ScriptRuntime, first: u32, past: u32) void {
+        var id = first;
+        while (id < past) : (id += 1) _ = self.cancelHandle(id);
+    }
+
     // ─── Timers ─────────────────────────────────────────────────────────
 
     /// Register a timer for the running instance; returns its id.
@@ -1551,10 +1638,17 @@ pub const ScriptRuntime = struct {
     }
 
     /// `queueEvent` for what the trace has a row of its own about.
-    fn queueUntraced(self: *ScriptRuntime, name: []const u8, payload_ref: i32) !void {
+    pub fn queueUntraced(self: *ScriptRuntime, name: []const u8, payload_ref: i32) !void {
         const name_copy = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(name_copy);
         try self.pending.append(self.allocator, .{ .name = name_copy, .payload_ref = payload_ref });
+    }
+
+    fn hearsGuess(self: *const ScriptRuntime, name: []const u8) bool {
+        for (self.listeners.items) |listener| {
+            if (listener.predicted and !listener.cancelled and std.mem.eql(u8, listener.name, name)) return true;
+        }
+        return false;
     }
 
     /// Queue one physics contact as a `"collision"` event, so a script that did
@@ -1650,7 +1744,8 @@ pub const ScriptRuntime = struct {
     /// onto one event, and a script never has to know which components exist.
     ///
     /// The payload is `{ source, other, value, event }`: entity handles for the
-    /// two parties, the event's number, and its name.
+    /// two parties, the event's number, and its name; `predicted` with it for
+    /// one only those that asked hear (`game_events.Event.predicted`).
     ///
     /// A game variable is heard as `variable`, whoever wrote it, with its name in `event`. One
     /// a pickup or a reaction row wrote is also heard under its own name, as it always was; one a
@@ -1672,7 +1767,7 @@ pub const ScriptRuntime = struct {
         // Nobody listening, nothing to build. A `Trigger` with something inside
         // it emits `stay` every frame, and a payload table per frame for an
         // event no script asked for is a waste the common case should not pay.
-        if (!self.hasListener(topic)) return;
+        if (!(if (event.predicted) self.hearsGuess(topic) else self.hasListener(topic))) return;
         // Engine-side, outside any script's pcall: it spends the reserve above
         // the script memory cap, exactly like `queueCollision`.
         const base = self.lua.getTop();
@@ -1681,7 +1776,9 @@ pub const ScriptRuntime = struct {
         queue(self, topic, payload_ref) catch {
             self.dropRef(payload_ref);
             self.lua.setTop(base);
+            return;
         };
+        self.pending.items[self.pending.items.len - 1].predicted = event.predicted;
     }
 
     /// Deliver an `"animation_event"` (`{ entity, name, state }`, and `layer`
@@ -1800,6 +1897,7 @@ pub const ScriptRuntime = struct {
             while (index < count) : (index += 1) {
                 const listener = self.listeners.items[index];
                 if (listener.cancelled or listener.owner.failed) continue;
+                if (event.predicted and !listener.predicted) continue;
                 if (!std.mem.eql(u8, listener.name, event.name)) continue;
                 self.fireListener(listener, event);
             }
@@ -1919,12 +2017,19 @@ pub const ScriptRuntime = struct {
         self.coroutines.clearRetainingCapacity();
     }
 
-    fn dropQueuedEvents(self: *ScriptRuntime) void {
-        for (self.pending.items) |event| {
+    /// Forget the events queued after the first `kept`: a chunk that failed
+    /// emitted them (`ops/lua_take_back.zig`).
+    pub fn dropEventsFrom(self: *ScriptRuntime, kept: usize) void {
+        if (kept >= self.pending.items.len) return;
+        for (self.pending.items[kept..]) |event| {
             self.dropRef(event.payload_ref);
             self.allocator.free(event.name);
         }
-        self.pending.clearRetainingCapacity();
+        self.pending.shrinkRetainingCapacity(kept);
+    }
+
+    fn dropQueuedEvents(self: *ScriptRuntime) void {
+        self.dropEventsFrom(0);
         for (self.delivering.items) |event| {
             self.dropRef(event.payload_ref);
             self.allocator.free(event.name);

@@ -105,6 +105,42 @@ pub const GroundInfo = struct {
     velocity: math.Vec = math.vec3_zero,
 };
 
+/// **How a body or a character moves at one moment**, as its engine keeps it
+/// (`PhysicsWorld.motionOf`, `putMotion`): only good for the same one, right
+/// after.
+pub const Motion = struct {
+    position: math.Vec,
+    rotation: math.Quat,
+    velocity: math.Vec,
+    spin: math.Vec,
+    /// A character's: what the game asked of its next step.
+    desired: math.Vec = math.vec3_zero,
+    pending_vertical: ?f32 = null,
+    /// A character's: the motion of what it stands on.
+    frame: math.Vec = math.vec3_zero,
+};
+
+/// **A push for the next step**: what `applyForce`, `applyForceAtPoint` and
+/// `applyTorque` give a body, in newtons and newton-metres.
+pub const Push = struct {
+    entity: Entity,
+    how: union(enum) {
+        force: math.Vec,
+        /// It takes hold at a point of the world, so it turns the body too.
+        force_at: struct { force: math.Vec, point: math.Vec },
+        torque: math.Vec,
+    },
+
+    /// What of it moves the body along.
+    pub fn along(self: *const Push) math.Vec {
+        return switch (self.how) {
+            .force => |force| force,
+            .force_at => |at| at.force,
+            .torque => math.vec3_zero,
+        };
+    }
+};
+
 /// **What wall a character is pressing against** (for wall-slides, wall-jumps
 /// and climbing). `entity` is `null_entity` when not touching a steep wall;
 /// `normal` points out of the wall toward the character.
@@ -128,6 +164,9 @@ pub const QueryFilter = struct {
     include_triggers: bool = false,
     /// Whether `CharacterBody` capsules may be hit. True by default.
     include_characters: bool = true,
+    /// Only what no force moves: static bodies and the ones the game moves
+    /// itself (a wall, a shut door), never a dynamic body or a character.
+    walls_only: bool = false,
 };
 
 /// **What `PhysicsWorld.castStatic` may stop at** (docs/PHYSICS.md →
@@ -150,6 +189,9 @@ pub const RaycastHit = struct {
     normal: math.Vec,
     distance: f32,
 };
+
+/// The box around a body as it is now, in the world.
+pub const BodyBox = struct { min: [3]f32, max: [3]f32 };
 
 /// The set of entity pairs currently touching, so `overlaps(a, b)` is a lookup
 /// rather than a shape query. Both engines fill it from their own begin/end

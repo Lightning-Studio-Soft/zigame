@@ -58,7 +58,7 @@ test "the guide has a recipe for each feature the roadmap names, in order" {
     // step of (docs/GAME_QUALITY.md, the 2026-10-10 baseline's shortfall 9).
     // `finished_game` third: what a game played through is made of.
     // `art_style` last: the look a person picks by name.
-    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "procgen", "landscape", "crowds", "native", "publish", "upgrade", "art", "tripo", "sound", "stylized", "netcode", "fighting", "art_style" };
+    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "procgen", "landscape", "weather", "crowds", "native", "publish", "upgrade", "art", "tripo", "sound", "stylized", "netcode", "fighting", "art_style" };
     // Lengths first: a missing recipe fails here at run time, not as a compile error.
     try std.testing.expectEqual(keys.len, recipes.all.len);
     for (keys, 0..) |key, index| {
@@ -185,9 +185,10 @@ test "every example's arguments are what its tool takes, and every component in 
                         while (entries.next()) |entry| try checkComponent(&registry, recipe.key, entry.key_ptr.*, entry.value_ptr.*);
                     }
                 }
-                // `set_environment`'s fields are the Environment component's.
+                // `set_environment`'s fields are the two components'.
                 if (std.mem.eql(u8, step.tool, "set_environment")) {
                     if (args.get("environment")) |fields| try checkComponent(&registry, recipe.key, "Environment", fields);
+                    if (args.get("weather")) |fields| try checkComponent(&registry, recipe.key, "Weather", fields);
                 }
                 if (std.mem.eql(u8, step.tool, "events")) {
                     if (args.get("kind")) |kind| try expect(harness_events.Kind.parse(kind.string) != null);
@@ -486,6 +487,7 @@ test "the real-game recipe shows the look before the layout: the hero and one pi
         "only after that yes", "the approved pieces", // the layout waits for it, and uses them
         "\"layout only — the art comes in pass N\"", // a greybox shown says what it is
         "in the plan's order", "No sound, screens or level before the look is approved", // the order holds
+        "goes into the scene the\nmoment it exists", "`set_environment`) and a ground", "a stage's `spawn`", // and the person watches
     }) |needle| {
         if (std.mem.indexOf(u8, text, needle) == null) {
             std.debug.print("the real-game recipe does not say \"{s}\"\n", .{needle});
@@ -497,17 +499,19 @@ test "the real-game recipe shows the look before the layout: the hero and one pi
     for (recipe.tools) |tool| renders = renders or std.mem.eql(u8, tool, "blender_render");
     try expect(renders);
 
-    // The worked example runs in the same order: the style, the hero and the
-    // piece, a look at them, the question — and only then the sky, the music.
+    // The worked example runs in the same order: the style and a light to see
+    // it in, the hero and the piece, a look at them, the question — and only
+    // then the Light pass, the music.
     const steps = recipe.example;
     const style_at = stepIndex(steps, "set_art_style", "") orelse return error.NoStyleStep;
     const hero_at = stepIndex(steps, "spawn", "\"Player\"") orelse return error.NoHeroStep;
     const piece_at = stepIndex(steps, "spawn", "\"Island\"") orelse return error.NoPieceStep;
     const look_at = stepIndex(steps, "screenshot", "") orelse return error.NoLookStep;
     const asked_at = stepIndex(steps, "ask_person", "Is this the look?") orelse return error.NoLookQuestion;
-    const light_at = stepIndex(steps, "set_environment", "") orelse return error.NoLightStep;
+    const first_light_at = stepIndex(steps, "set_environment", "\"preset\"") orelse return error.NoFirstLight;
+    const light_at = stepIndex(steps, "set_environment", "\"hdri\"") orelse return error.NoLightStep;
     const music_at = stepIndex(steps, "spawn", "\"Music\"") orelse return error.NoMusicStep;
-    try expect(style_at < hero_at and hero_at < look_at and piece_at < look_at);
+    try expect(style_at < hero_at and first_light_at < hero_at and hero_at < look_at and piece_at < look_at);
     try expect(look_at < asked_at and asked_at < light_at and asked_at < music_at);
     // No sound is wired before the question is answered.
     for (steps[0..asked_at]) |step| {
@@ -631,11 +635,18 @@ test "the first-look recipe builds a playable first version from the engine's ow
     defer parsed.deinit();
     try std.testing.expectEqual(@as(usize, 1), parsed.value.object.get("questions").?.array.items.len);
 
+    // Something to look at before anything else is made: the ground, who stands
+    // on it, the light and the sky.
+    for ([_][2][]const u8{ .{ "place", "\"Ground\"" }, .{ "set_environment", "\"preset\"" } }) |pair| {
+        const at = stepIndex(recipe.example, pair[0], pair[1]) orelse return error.NothingToLookAt;
+        try expect(at < 2);
+    }
+
     // The loop, from the engine's own pieces: a player, a pickup with its made
     // sound, a count on screen, a camera that follows, made music.
     for ([_][2][]const u8{
-        .{ "spawn", "\"PlayerController\"" }, .{ "spawn", "\"Collectible\"" },
-        .{ "spawn", "\"Variables\"" },        .{ "spawn", "\"Label\"" },
+        .{ "place", "\"PlayerController\"" }, .{ "place", "\"Collectible\"" },
+        .{ "place", "\"Variables\"" },        .{ "place", "\"Label\"" },
         .{ "spawn", "\"Music\"" },            .{ "set_component", "\"FollowCamera\"" },
         .{ "make_sound", "" },                .{ "make_music", "" },
     }) |pair| {
@@ -651,13 +662,9 @@ test "the first-look recipe builds a playable first version from the engine's ow
     for ([_][]const u8{
         "do not ask first", "too vague", // the question waits, unless the idea cannot start
         "No web search, downloads, shell", // the first hour's ~40 cards
-        "several `spawn` calls in one message",
-        "`make_sound`",
-        "`make_music`",
-        "ONE `ask_person` card",
-        "\"What next?\"",
-        "**real_game**",
-        "End the turn",
+        "**Something to look at in your first answer**", "one `place`",   "the moment it exists", // four minutes of the template's cube
+        "`make_sound`",                                  "`make_music`",  "ONE `ask_person` card",
+        "\"What next?\"",                                "**real_game**", "End the turn",
     }) |needle| {
         if (std.mem.indexOf(u8, text, needle) == null) {
             std.debug.print("the first-look recipe does not say \"{s}\"\n", .{needle});
@@ -682,8 +689,8 @@ test "the first-look recipe builds a playable first version from the engine's ow
             return error.StaleApprovalClaim;
         }
     }
-    // The look waits for the full pass, whose questions choose it.
-    for ([_][]const u8{ "`set_art_style`", "`set_environment`", "waits for the full pass" }) |needle| {
+    // The style waits for the full pass, whose questions choose it.
+    for ([_][]const u8{ "`set_art_style`", "waits for the full pass" }) |needle| {
         if (std.mem.indexOf(u8, text, needle) == null) {
             std.debug.print("the first-look recipe does not say \"{s}\"\n", .{needle});
             return error.FirstLookMissing;
@@ -693,6 +700,34 @@ test "the first-look recipe builds a playable first version from the engine's ow
     // idea has no use for go with `destroy`.
     if (std.mem.indexOf(u8, text, "`set_component`") == null) return error.FirstLookMissing;
     if (std.mem.indexOf(u8, text, "`destroy` a piece the idea has no use for") == null) return error.FirstLookMissing;
+}
+
+test "the art recipe gives every model its call in one message, and each its place in the scene" {
+    const recipe = recipes.find("art") orelse return error.RecipeMissing;
+    const text = try render(recipe);
+    defer allocator.free(text);
+    for ([_][]const u8{ "**Every model in ONE message**", "side by side", "a plain box until it is made", "a list of rows for copies" }) |needle| {
+        if (std.mem.indexOf(u8, text, needle) == null) {
+            std.debug.print("the art recipe does not say \"{s}\"\n", .{needle});
+            return error.SideBySideMissing;
+        }
+    }
+    // Each model it makes stands somewhere, in rows `place` takes.
+    var placed: usize = 0;
+    for (recipe.example) |step| {
+        if (!std.mem.eql(u8, step.tool, "blender_stage")) continue;
+        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, step.args, .{});
+        defer parsed.deinit();
+        const given = parsed.value.object.get("spawn") orelse continue;
+        const rows: []const std.json.Value = if (given == .array) given.array.items else &.{given};
+        for (rows) |row| for (row.object.keys()) |key| {
+            var known = false;
+            for ([_][]const u8{ "name", "position", "rotation", "scale", "components" }) |name| known = known or std.mem.eql(u8, name, key);
+            try expect(known);
+        };
+        placed += rows.len;
+    }
+    try expect(placed >= 3);
 }
 
 test "a tool's gist is its first sentence, cut at a word when it runs long" {

@@ -321,15 +321,12 @@ fn entryOf(self: *WorldRenderer, world: *const World, entity: Entity, index: u32
         material = resolved.params;
         maps = .{ .base_color = resolved.maps.base_color, .metallic_roughness = resolved.maps.metallic_roughness, .normal = resolved.maps.normal, .emissive = resolved.maps.emissive, .occlusion = resolved.maps.occlusion };
         sampled = resolved.filter;
-        entry.look.lit = !material.unlit;
-        if (entry.look.lit) {
-            entry.place = entity;
-            entry.picture = if (path.len > 0) path else if (beside) |look| look.getBaseColorTexture() else "";
-            entry.look.paths = pathsOf(decal, beside);
-            if (world_lighting.probeAt(self, placed)) |probe| {
-                entry.look.probe = probe.entity;
-                entry.look.scene_bind_group = probe.group;
-            }
+        entry.place = entity;
+        entry.picture = if (path.len > 0) path else if (beside) |look| look.getBaseColorTexture() else "";
+        entry.look.paths = pathsOf(decal, beside);
+        if (world_lighting.probeAt(self, placed)) |probe| {
+            entry.look.probe = probe.entity;
+            entry.look.scene_bind_group = probe.group;
         }
     }
     askMaps(self, &maps, box, material.uv_scale, in_view);
@@ -339,10 +336,10 @@ fn entryOf(self: *WorldRenderer, world: *const World, entity: Entity, index: u32
     color[3] = decal.color[3] * material.alpha * shown;
     entry.instance = .init(box, zm.inverse(box), color, std.math.clamp(decal.normal_fade, 0.0, 1.0));
     if (entry.look.lit) {
-        const has = DecalInstance.Has{ .roughness = maps.metallic_roughness != null, .occlusion_map = maps.separateOcclusion() };
-        entry.instance.params[3] = @floatFromInt(@as(u2, @bitCast(has)));
+        const has = DecalInstance.Has{ .roughness = maps.metallic_roughness != null, .occlusion_map = maps.separateOcclusion(), .unlit = material.unlit };
+        entry.instance.params[3] = @floatFromInt(@as(u3, @bitCast(has)));
         entry.instance.surface = .{ material.metallic, material.roughness, material.normal_scale, material.occlusion };
-        entry.instance.emissive = .{ material.emissive[0], material.emissive[1], material.emissive[2], 0 };
+        entry.instance.emissive = .{ material.emissive[0], material.emissive[1], material.emissive[2], 1 - @as(f32, @floatFromInt(material.turned_away)) / 127 };
         entry.instance.uv = .{ material.uv_scale[0], material.uv_scale[1], material.uv_offset[0], material.uv_offset[1] };
     }
     entry.look.material_bind_group = self.assets.nearGroup(maps, sampled);

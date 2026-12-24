@@ -417,6 +417,9 @@ pub const AssetCache = struct {
     /// invalidation so a model that is loading again has a size for its
     /// placeholder and for the editor's hit tests.
     known_bounds: std.StringHashMapUnmanaged(gltf.Bounds) = .empty,
+    /// Model files something is making right now, not on disk yet, each with
+    /// the box it will about fill (`expect`).
+    expected: std.StringHashMapUnmanaged(gltf.Bounds) = .empty,
     /// Background loads that have landed, ever (tests and the perf numbers).
     landed: u32 = 0,
 
@@ -441,6 +444,8 @@ pub const AssetCache = struct {
         for (&self.pending) |*map| map.deinit(self.allocator);
         self.forgetBounds();
         self.known_bounds.deinit(self.allocator);
+        self.forgetExpected();
+        self.expected.deinit(self.allocator);
         self.allocator.free(self.root);
         self.* = undefined;
     }
@@ -495,6 +500,7 @@ pub const AssetCache = struct {
         if (self.compressed_still) self.setTextures(.exact);
         self.compressed_still = false;
         self.forgetBounds();
+        self.forgetExpected();
         self.allocator.free(self.root);
         self.root = copy;
     }
@@ -845,13 +851,35 @@ pub const AssetCache = struct {
         return total;
     }
 
-    /// True while `name` (any form) is being loaded in the background: the
-    /// frame draws a placeholder for it (a model) or its fallback (a
-    /// texture), and says nothing about it having failed.
+    /// True while `name` (any form) is being loaded in the background, or made
+    /// (`expect`): the frame draws a placeholder for it (a model) or its
+    /// fallback (a texture), and says nothing about it having failed.
     pub fn isPending(self: *const AssetCache, name: []const u8) bool {
         var buffer: [asset_path.max_path_len]u8 = undefined;
         const key = keyOf(&buffer, name) orelse return false;
-        return self.anyPending(key);
+        return self.anyPending(key) or self.expected.contains(key);
+    }
+
+    /// **The model file `name` is being made** (a Blender job writes it): until
+    /// `invalidate` says it changed, an entity that draws it draws the
+    /// placeholder, the size `about`, and a file that is not there is no error.
+    pub fn expect(self: *AssetCache, name: []const u8, about: gltf.Bounds) void {
+        var buffer: [asset_path.max_path_len]u8 = undefined;
+        const key = keyOf(&buffer, name) orelse return;
+        if (self.expected.getPtr(key)) |known| {
+            known.* = about;
+            return;
+        }
+        const owned = self.allocator.dupe(u8, key) catch return;
+        self.expected.put(self.allocator, owned, about) catch return self.allocator.free(owned);
+        // Measured again: it has a box now.
+        self.generation +%= 1;
+    }
+
+    fn forgetExpected(self: *AssetCache) void {
+        var keys = self.expected.keyIterator();
+        while (keys.next()) |key| self.allocator.free(key.*);
+        self.expected.clearRetainingCapacity();
     }
 
     fn anyPending(self: *const AssetCache, key: []const u8) bool {
@@ -1053,7 +1081,15 @@ pub const AssetCache = struct {
     /// reason is logged once until the entry is invalidated) — or, loading in
     /// the background, while it is on its way (`isPending`).
     pub fn mesh(self: *AssetCache, name: []const u8) ?*const MeshAsset {
+        if (self.expectedBox(name) != null) return null;
         return self.lookup(MeshAsset, .mesh, name);
+    }
+
+    fn expectedBox(self: *const AssetCache, name: []const u8) ?gltf.Bounds {
+        if (self.expected.count() == 0) return null;
+        var buffer: [asset_path.max_path_len]u8 = undefined;
+        const key = keyOf(&buffer, name) orelse return null;
+        return self.expected.get(key);
     }
 
     /// The box a mesh reference (`assets/x.glb`, `assets/x.glb#Node`) draws, in
@@ -1074,9 +1110,10 @@ pub const AssetCache = struct {
         return measured;
     }
 
-    /// The last box `modelBounds` measured for `reference`, if it ever did.
+    /// The last box `modelBounds` measured for `reference`, if it ever did; for
+    /// a model being made, the box it will about fill.
     pub fn knownBounds(self: *const AssetCache, reference: []const u8) ?gltf.Bounds {
-        return self.known_bounds.get(reference);
+        return self.expectedBox(asset_path.parseRef(reference).path) orelse self.known_bounds.get(reference);
     }
 
     fn rememberBounds(self: *AssetCache, reference: []const u8, measured: gltf.Bounds) void {
@@ -1549,6 +1586,8 @@ pub const AssetCache = struct {
             return;
         }
         self.generation +%= 1;
+        // It is there now, or will not come: read as any other file.
+        if (self.expected.fetchRemove(key)) |removed| self.allocator.free(removed.key);
         if (self.cooker) |cooker| cooker.forget(key);
         // It may be another picture now, of which nothing is spoiled.
         if (self.originals.fetchRemove(key)) |gone| self.allocator.free(gone.key);

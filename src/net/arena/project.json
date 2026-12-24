@@ -1,0 +1,16 @@
+{
+  "name": "Arena",
+  "default_scene": "scenes/main.json",
+  "input": {
+    "left": { "keys": ["A", "Left"], "buttons": ["dpleft"], "axes": ["-leftx"], "dead_zone": 0.4, "description": "Walk left" },
+    "right": { "keys": ["D", "Right"], "buttons": ["dpright"], "axes": ["leftx"], "dead_zone": 0.4, "description": "Walk right" },
+    "up": { "keys": ["W", "Up"], "buttons": ["dpup"], "axes": ["-lefty"], "dead_zone": 0.4, "description": "Walk away" },
+    "down": { "keys": ["S", "Down"], "buttons": ["dpdown"], "axes": ["lefty"], "dead_zone": 0.4, "description": "Walk nearer" },
+    "fire": { "keys": ["Space"], "mouse": ["left"], "buttons": ["south"], "description": "Fire the gun" },
+    "interact": { "keys": ["E"], "buttons": ["west"], "description": "Pull a lever" },
+    "blast": { "keys": ["Q"], "buttons": ["leftshoulder"], "description": "A blast around you" },
+    "heal": { "keys": ["F"], "buttons": ["rightshoulder"], "description": "Heal whoever is near" }
+  },
+  "collision": { "layers": ["default", "players"], "ignore": [["players", "players"]] },
+  "net": { "fair_hits": true }
+}

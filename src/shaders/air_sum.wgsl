@@ -58,7 +58,7 @@ fn cs_sum(@builtin(global_invocation_id) id: vec3<u32>) {
     let cells = vec3<f32>(air.cells.xyz);
     let uv = (vec2<f32>(id.xy) + 0.5) / cells.xy;
     // Metres along this ray for each metre of view depth.
-    let slant = distance(cell_point(uv, air.range.x), cell_point(uv, air.range.y)) / (air.range.y - air.range.x);
+    let slant = select(length(cell_ray(uv)), 1.0, air.eye.w > 0.5);
     let columns = u32(env.air_grid.w);
     var light = vec3<f32>(0.0);
     var through = 1.0;

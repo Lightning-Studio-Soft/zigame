@@ -24,6 +24,7 @@ const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const components = @import("../components/mod.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
+const weather_rules = @import("../environment/weather.zig");
 const math = @import("../math/vec.zig");
 const bench = @import("../harness/bench.zig");
 const animation = @import("../animation/animation.zig");
@@ -151,6 +152,13 @@ pub const Cloths = struct {
     body_entities: std.ArrayList(Entity) = .empty,
     /// Monotonic frame counter for pruning stale cached mesh colliders.
     frame_counter: u64 = 0,
+    /// A rollback match (docs/NETWORKING.md → "Rollback"): every machine moves
+    /// its own garments, for the eye. They are in no digest and no save, and a
+    /// rule that asks where one is gets no answer (`answers`).
+    for_show: bool = false,
+    /// This tick is run again: whatever touches a garment in it already did.
+    again: bool = false,
+    warned_for_show: bool = false,
 
     pub fn init(allocator: Allocator, io: std.Io) Cloths {
         return .{ .allocator = allocator, .io = io };
@@ -186,9 +194,48 @@ pub const Cloths = struct {
         self.frame_counter = 0;
     }
 
+    /// The world went back a few ticks and the garments did not: every handle
+    /// names the garment its entity wears now, or goes.
+    pub fn wentBack(self: *Cloths, world: *World) void {
+        self.dropped.clearRetainingCapacity();
+        for (world.entitiesWith(Handle)) |entity| {
+            if (self.instances.get(entity)) |instance| {
+                const handle = world.getComponentMut(entity, Handle) orelse continue;
+                handle.instance = instance;
+            } else self.dropped.append(self.allocator, entity) catch break;
+        }
+        for (self.dropped.items) |entity| world.removeComponent(entity, Handle);
+    }
+
+    /// Whether a rule may be told how a garment is. Says once why not.
+    pub fn answers(self: *Cloths, asked: []const u8) bool {
+        if (!self.for_show) return true;
+        if (!self.warned_for_show) log.warn("{s} has no answer in a rollback match: each machine moves its own cloth, so a rule that reads one would part them", .{asked});
+        self.warned_for_show = true;
+        return false;
+    }
+
     /// Look up the live `Instance` for `entity`, if present.
     pub fn instanceOf(self: *const Cloths, entity: Entity) ?*Instance {
         return self.instances.get(entity);
+    }
+
+    /// Point every hidden `Handle` of a world put back from its bytes
+    /// (`ecs/world_snapshot.zig`) at the instance its entity has now: the one
+    /// the bytes name may be gone. A sync next.
+    pub fn rebind(self: *Cloths, world: *World) void {
+        const holders = world.entitiesWith(Handle);
+        // Backwards: a handle removed shortens the list from its end.
+        var index = holders.len;
+        while (index > 0) {
+            index -= 1;
+            const entity = holders[index];
+            const instance = self.instances.get(entity) orelse {
+                world.removeComponent(entity, Handle);
+                continue;
+            };
+            if (world.getComponentMut(entity, Handle)) |handle| handle.instance = instance;
+        }
     }
 
     /// Synchronise all `Cloth` components while the scene is stopped (builds
@@ -459,8 +506,11 @@ pub const Cloths = struct {
             if (!cloth_comp.enabled) continue;
 
             const sig = structuralHash(cloth_comp);
-            const settings = settingsOf(cloth_comp);
+            var settings = settingsOf(cloth_comp);
             const model_mat = world_matrices.worldOf(world, entity);
+            // The weather's wind where it hangs, on top of its own.
+            const blown = weather_rules.windOn(world, .{ model_mat[3][0], model_mat[3][1], model_mat[3][2] }, cloth_comp.weather_wind);
+            for (&settings.wind, blown) |*lane, more| lane.* += more;
             const mat_hash = matrixHash(model_mat);
 
             if (self.instances.get(entity)) |existing| {

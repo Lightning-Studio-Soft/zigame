@@ -4,6 +4,7 @@
 //! `Session`, calls an op or two, prints the result and exits.
 const std = @import("std");
 const args_mod = @import("args.zig");
+const child_run = @import("../util/child_run.zig");
 const commands = @import("commands.zig");
 const package = @import("../package/package.zig");
 const project_mod = @import("../project/project.zig");
@@ -117,7 +118,7 @@ const Starter = struct {
 
     fn start(self: Starter, argv: []const []const u8) anyerror!u8 {
         if (std.process.can_replace) return std.process.replace(self.io, .{ .argv = argv });
-        var child = try std.process.spawn(self.io, .{ .argv = argv });
+        var child = try child_run.start(self.io, .{ .argv = argv });
         // It plays now: whatever happens to the wait, this process does not play too.
         const term = child.wait(self.io) catch return exit_failure;
         return switch (term) {

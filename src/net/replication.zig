@@ -117,6 +117,14 @@ pub const Layout = struct {
         allocator.free(self.slots);
         self.* = undefined;
     }
+
+    /// Whether it sends anything of component `meta`, if only that it is there.
+    pub fn sends(self: *const Layout, meta: *const ComponentMeta) bool {
+        for (self.slots) |slot| {
+            if (slot.source != .velocity and slot.meta.type_id == meta.type_id) return true;
+        }
+        return false;
+    }
 };
 
 /// Why a `Replicated.fields` list does not describe anything.
@@ -610,6 +618,16 @@ pub const ApplyOptions = struct {
     /// Skip `Transform` slots (used when applying host-authoritative non-position
     /// state such as Health, Variables, or Animator onto a client-predicted owned entity).
     skip_transform: bool = false,
+    /// Leave alone the components it answers true for.
+    skip: ?*const fn (meta: *const ComponentMeta) bool = null,
+    /// What a component the record brings begins as; without one, or when it
+    /// answers null, its defaults.
+    start: ?Start = null,
+
+    pub const Start = struct {
+        ctx: *anyopaque,
+        call: *const fn (ctx: *anyopaque, entity: Entity, meta: *const ComponentMeta) ?[]const u8,
+    };
 };
 
 /// A slot's value as a float (a blendable codec's), for interpolation.
@@ -646,6 +664,85 @@ pub fn positionOf(layout: *const Layout, record: *const Record) ?[3]f32 {
     return out;
 }
 
+/// Where a record has its entity, in its parent's space: null for what the
+/// layout does not send.
+pub const Place = struct {
+    position: ?[3]f32 = null,
+    rotation: ?[4]f32 = null,
+};
+
+/// **Where `record` has its entity**, blended as `options` say.
+pub fn placeOf(layout: *const Layout, record: *const Record, options: ApplyOptions) Place {
+    var place = Place{ .position = positionOf(layout, record) };
+    if (options.toward) |toward| {
+        if (place.position) |*position| {
+            const other = positionOf(layout, toward).?;
+            for (position, other) |*lane, value| lane.* += (value - lane.*) * options.blend;
+        }
+    }
+    const slot = layout.rotation orelse return place;
+    place.rotation = quantize.unpackQuaternion(@truncate(record.values[slot]));
+    if (options.toward) |toward| place.rotation = nlerp(place.rotation.?, quantize.unpackQuaternion(@truncate(toward.values[slot])), options.blend);
+    return place;
+}
+
+/// **What `record` says of component `meta`**, written into `bytes`, a whole
+/// component: the fields the layout sends, exactly as they were sent.
+pub fn writeComponent(layout: *const Layout, meta: *const ComponentMeta, bytes: [*]u8, record: *const Record, map: EntityMap) void {
+    var text_index: usize = 0;
+    for (layout.slots, 0..) |slot, index| {
+        defer if (slot.codec == .text) {
+            text_index += 1;
+        };
+        if (slot.meta.type_id != meta.type_id) continue;
+        switch (slot.source) {
+            .row_count => field_access.setRowCount(bytes, slot.rows.?, @intCast(@min(record.values[index], slot.rows.?.capacity))),
+            .field, .row_field => {
+                const target = if (slot.source == .row_field) field_access.rowPtrMut(bytes, slot.rows.?, slot.row) else bytes;
+                const number: ?f64 = if (slot.codec.blends() and slot.codec != .quaternion) slotFloat(slot, record.values[index]) else null;
+                writeSlot(slot, target, record, index, text_index, number, .{ .map = map }) catch {};
+            },
+            .presence, .velocity => {},
+        }
+    }
+}
+
+/// **Component `meta` of `entity` as a client told of it now has it**: a copy
+/// in which what is sent of it is rounded as on the wire. Null when nothing of
+/// it is sent; the caller frees it.
+pub fn asSent(allocator: Allocator, registry: *const ComponentRegistry, world: *const World, entity: Entity, meta: *const ComponentMeta) BuildError!?[]align(16) u8 {
+    const replicated = world.getComponent(entity, Replicated) orelse return null;
+    const bytes = componentBytes(world, entity, meta) orelse return null;
+    var layout = try buildLayout(allocator, registry, replicated, null);
+    defer layout.deinit(allocator);
+    if (!layout.sends(meta)) return null;
+    var record = try capture(allocator, &layout, world, entity, null, .{});
+    defer record.deinit(allocator);
+    const copy = try allocator.alignedAlloc(u8, .@"16", meta.size);
+    @memcpy(copy, bytes[0..meta.size]);
+    writeComponent(&layout, meta, copy.ptr, &record, .{});
+    return copy;
+}
+
+/// Copy the fields of component `meta` the layout sends from one whole
+/// component to another.
+pub fn copySent(layout: *const Layout, meta: *const ComponentMeta, from: [*]const u8, to: [*]u8) void {
+    for (layout.slots) |slot| {
+        if (slot.meta.type_id != meta.type_id) continue;
+        switch (slot.source) {
+            .row_count => field_access.setRowCount(to, slot.rows.?, field_access.rowCount(from, slot.rows.?)),
+            .field, .row_field => {
+                const descriptor = slot.descriptor.?;
+                const source = if (slot.source == .row_field) field_access.rowPtr(from, slot.rows.?, slot.row) else from;
+                const target = if (slot.source == .row_field) field_access.rowPtrMut(to, slot.rows.?, slot.row) else to;
+                @memcpy(target[descriptor.offset..][0..descriptor.size], source[descriptor.offset..][0..descriptor.size]);
+                if (descriptor.len_offset) |len_offset| target[len_offset] = source[len_offset];
+            },
+            .presence, .velocity => {},
+        }
+    }
+}
+
 /// **Put a record into `world`** on `entity` (this world's): each component
 /// named added or removed as the record says, each field written — blended
 /// toward `options.toward` where the codec blends, carried forward at the
@@ -658,6 +755,9 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
         defer if (slot.codec == .text) {
             text_index += 1;
         };
+        if (options.skip) |leave| {
+            if (leave(slot.meta)) continue;
+        }
         if (slot.source == .presence) {
             present = record.values[index] != 0;
             if (options.skip_transform and std.mem.eql(u8, slot.meta.name, "Transform")) continue;
@@ -666,6 +766,14 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
                 continue;
             }
             if (present) {
+                if (options.start) |start| {
+                    if (!world.hasComponentByMeta(entity, slot.meta)) {
+                        if (start.call(start.ctx, entity, slot.meta)) |bytes| world.setComponentByMeta(entity, slot.meta, bytes) catch |err| switch (err) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            else => {},
+                        };
+                    }
+                }
                 _ = world.ensureComponentByMeta(entity, slot.meta) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => {},

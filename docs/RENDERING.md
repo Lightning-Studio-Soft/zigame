@@ -56,7 +56,8 @@ a window: a picture that is kept (`drawKept`: a screenshot, a capture, a video) 
 
 Bind group 0 is the scene (uniforms, lights, cluster buffers, shadow uniforms, the sun
 and point shadow maps, the comparison sampler, the `Environment`'s uniforms, three maps and
-sampler — "Environment" below — and the spot shadow maps at binding 13); group 1 is the per-draw material — four texture maps
+sampler — "Environment" below — and the spot shadow maps at binding 13, and at 17 the weather's map from above — "Wet and
+snowed-on ground"); group 1 is the per-draw material — four texture maps
 plus the shared sampler, with 1×1 fallbacks bound for whichever maps a draw does not use.
 
 ## Pipelines made once a device
@@ -685,12 +686,15 @@ renderer's start-up phase 74 ms instead of 39) and the editor's Play press (75�
 on first use costs that frame its compile (measured on the headless device: the skinned
 variant 4.5 ms, the HDR set 20.4 ms) — a skinned enemy's first spawn, or post-processing
 switched on, mid-game. So **the native window hosts build them before their first frame**:
-`WorldRenderer.warmUp` (every variant of the lit pipeline a draw can ask for, 48 of them,
-compiled on up to eight threads, and FXAA's) from
+`WorldRenderer.warmUpFor` (every variant of the lit pipeline a draw can ask for, 48 of them,
+compiled on up to eight threads, and FXAA's; for a first scene with a `Weather` its own solid variants in the
+place of the others, and the drops' pipelines, which then stay over a dry hour) from
 `standalone.Graphics.init` (`zigame run`, a packaged game) and `ProjectRuntime.start` (the
 editor). The browser game never calls it — its start-up waits on every compile ("Screen-space
 effects") — and neither does `WorldRenderer.init`, so a headless renderer still builds only
-what it draws (`standalone_surface_tests.zig` holds both).
+what it draws (`standalone_surface_tests.zig` holds both). A later scene that brings the first `Weather` has all of
+them compiled in its first frame, together: a stutter that a game with weather in a later scene avoids with a `Weather`
+of kind clear in its first one.
 
 **Surfaces with depth, detail or wear, lit decals, and what a decal or a reflection asks of a
 surface** have pipelines of their own, too many to make them all: one for each mix of parts and each
@@ -782,8 +786,9 @@ one and 0.13 for the other on a Radeon 8060S.
 vectors, TAA and reflections, and at a render scale, and holds the pictures, the lists of draws and
 of what moved, and `frameStats` to a renderer that keeps nothing; a frame before which nothing changed
 makes no row again. `kept_draws_random_tests.zig` holds them to it after whatever a fixed seed picks, in
-any order, and `kept_motion_render_tests.zig` slides one board through a street that stands still and
-holds its motion vectors to how far it went.
+any order, and `net_kept_render_tests.zig` on a client's screen in a match, where the host refuses what
+the player's own action did. `kept_motion_render_tests.zig` slides one board through a street that stands
+still and holds its motion vectors to how far it went.
 
 What throws a shadow is kept too, and drawn only where something changed: "Kept shadow maps" below.
 
@@ -1126,7 +1131,7 @@ inside its box — a scorch mark on the floor, a poster on a wall, a puddle acro
 | `size` | 1, 1, 1 | the box in metres before `Transform.scale`: X the picture's width, Z its height (the texture's top row at −Z), Y how deep it reaches |
 | `blend` | `alpha` | `alpha` paints over the surface (signs, paint); `multiply` darkens the lit surface by the picture, keeping its light and shadow (dirt, scorch marks) |
 | `normal_fade` | 0.5 | 0 projects onto every surface in the box; 1 fades surfaces turned away from the projection axis (the sides of a crate under a floor decal) |
-| `order` | 0 | higher lands on top where two overlap. At the same number unlit ones land before lit ones, and those by the path of their picture: which is on top stays as it is whoever else is there |
+| `order` | 0 | higher lands on top where two overlap. At the same number those with `lit` off land before those with it on, and these by the path of their picture: which is on top stays as it is whoever else is there |
 | `lit` | `false` | the light falls on it as on what it lies on, and a `Material` beside it gives it its maps. Off, it is as bright by night as by day |
 | `only_parent` | `false` | it lies on its parent and on what hangs under that, never on what comes into its box: a number on a moving car. Under a parent with no mesh, on the nearest over that which has one, or has one under it: a badge on a hand's empty socket lies on the character. Without a parent, on its own entity. `zigame check` says where there is no mesh at all |
 | `fade_distance` | 0 | metres from the camera at which it is gone, faded over the last fifth of them; 0 never fades |
@@ -1148,6 +1153,8 @@ sixteen).
 - **`multiply` tints.** The surface keeps its colour, times the picture's, and a normal map bends the
   light on it: cracks, dents, bullet holes, tracks. A roughness map makes it duller or smoother, so a
   black patch with 0.05 is oil. Without one it is as rough as the surface.
+- **With `unlit` on its `Material`** no light falls on it: its colour and its glow are by night what
+  they are by day, one sign of a sheet as well as a whole picture.
 - **On a surface with depth** ("Depth in a surface") every decal, lit or not, lies on the stones and
   in the joints, where the eye sees them, and not on the mesh over them.
 - **It is what a sheet of its material would be.** Lying flat on a floor, one is 0.01 to 0.48 of 255
@@ -1173,7 +1180,9 @@ unlit ones as the world has them and the lit ones by what they are made of (`ran
 run sharing its pictures and its blend mode is one instanced
 draw; one out of view is culled (`frameStats().culled.decals`), and one past its `fade_distance`
 counts there under `distance`. The HDR path has pipelines of its own, and fog fades a decal the way
-it fades a sprite.
+it fades a sprite. Snow that lies hides a decal as it hides the ground, by the map from above ("Wet and
+snowed-on ground"), also one on a surface that takes no snow itself. Rain makes a lit one darker and
+smoother too, but never stands on it; its material's `weather` says how much of both it takes.
 
 **What the depth does not say.** A lit decal has to know the bumps and the roughness of what is under
 it, one for its parent whose the surface is, and any on a surface with depth how far under the mesh
@@ -1396,6 +1405,7 @@ has not, and a `mesh` that is no primitive (`project/render_check.zig`).
 | `scale`, `scale_jitter`, `sink`, `tilt` | its size, how much that varies, how far into the ground it stands, and how far it leans with the ground (0 upright, 1 square to it) |
 | `seed` | another seed, other places |
 | `draw_distance`, `cast_shadows` | metres from the eye it is drawn to, and its shadow |
+| `weather_wind` | how much of the `Weather`'s wind it leans with, 1 all of it and 0 none |
 
 **The same places on every machine.** A rule's candidates are a grid over the whole map at its
 pitch (one over the root of the density, or the spacing if wider), each moved within its square so
@@ -1418,10 +1428,19 @@ the buffer grows as it is needed). From then on a frame only names the ones it d
 and the gather pass puts them side by side ("Kept draws"), without those a hill or a wall hides ("What
 hides what"). They are written again when the terrain moves or the rule looks another way. A rule that
 does so every frame, a frame with fewer than 1,024 things in all, and whatever finds no room are worked
-out for each frame. The picture is the same bytes either way: `kept_growth_render_tests.zig` changes all
+out for each frame. The picture is the same bytes either way, in a scene without weather: `kept_growth_render_tests.zig` changes all
 of it in turn, flies over it, and holds each frame to a renderer that keeps nothing.
 With 41,000 things in view drawing takes the processor 2.6 ms, and 4.5 when each is worked out for the
 frame (the land of docs/TESTING.md → "Targets", best frames).
+
+**It leans with the wind** of the scene's `Weather` (`environment/plant_wind.zig`). The top of each thing
+goes with the wind at its foot, a ninth of its height at 12 m/s and a quarter at 25, so a gust is seen
+crossing a meadow; it sways about there, a blade of grass faster than a tree, and its foot stays where it
+is. When the floating origin moves, every plant stands as it stood. It leans whole, as a stiff stem does, and does not curve. What is three times as tall as it is wide
+gives way fully, what is no taller than wide (a rock, a round bush) not at all, and a `plane` never does;
+`weather_wind` on the rule takes less of it. The gather leans what the GPU keeps, so nothing is written
+again for the wind, and the shadows, the motion vectors and what a hill hides follow. It is only shown: no
+digest reads it, and a scene without a `Weather` draws the bytes it always did.
 
 ## The winding contract
 
@@ -1488,9 +1507,9 @@ meet:
 - **`Material`** (`components/material.zig`, optional, sits next to the `MeshRenderer`) is
   the dial box: `metallic`, `roughness`, `emissive` + `emissive_strength`, `normal_scale`,
   `occlusion_strength`, `alpha` + `alpha_mode` + `alpha_cutoff`, `uv_scale` + `uv_offset`,
-  `double_sided`, `unlit`, and five texture paths (base colour, metallic-roughness, normal,
-  occlusion, emissive), then what is beyond the maps: layers ("Surface layers"), depth
-  ("Depth in a surface") and what keeps it right from any distance ("Close and far"). A
+  `double_sided`, `unlit`, `weather` ("Wet and snowed-on ground"), and five texture paths (base colour,
+  metallic-roughness, normal, occlusion, emissive), then what is beyond the maps: layers ("Surface
+  layers"), depth ("Depth in a surface") and what keeps it right from any distance ("Close and far"). A
   scene with no `Material` renders exactly as before this feature landed — and so does one
   that adds a bare `Material{}` (see below).
 - **A material FILE** — `assets/materials/<name>.json`, named from
@@ -1747,6 +1766,10 @@ what they show.
   pixel to where it is nearly two.
 - **Not on every surface**: a toon surface, one with a layer ("Surface layers") or a shader of the
   game's own, a terrain with ground materials, a crowd unit and a sprite stay flat.
+- **Not all of it at once in Windows' software renderer**, which draws where a computer has no graphics
+  driver: it was seen never to end a frame of a surface with depth, `scattered` patches, `far_scale` and a
+  `SurfaceWear` together, so there such a surface is drawn as with a `depth` of 0
+  (`surface_pipeline.isDrawnFlat`). Every other card draws all of it.
 
 A surface without depth pays nothing: the shader is a module of its own behind `pbr.wgsl`, made with
 its pipelines and its buffer by the first frame that draws one, and each part of it is an `override`.
@@ -2113,6 +2136,7 @@ under it, the first row first.
 | `mode` | `override` takes the place of the pose below on those bones; `additive` adds how far the clip has moved from its first frame, or from the first frame of `reference` |
 | `speed`, `loop`, `time`, `playing` | its own clock (`Animator.playing` stops the base alone) |
 | `fade` | seconds to cross-fade when `clip` changes, from and to nothing too: an emptied `clip` hands its bones back gradually |
+| `once` | `clip` plays through a single time, whatever `loop` says, and the layer fades back to what it played before: a hit over a run. While it runs, `back_to` and `back_time` hold that clip and where it was |
 | `root_motion` | this clip's travel moves the entity too, by the layer's weight; off, only the base's does |
 
 *What a clip does not drive stays.* A layer's clip is sampled over the pose below it, not over
@@ -2128,9 +2152,12 @@ entity and then on the children **that have no `Animator`** (a rider's tree is t
 the second tree on an empty child. Each tree's cycle advances once a tick, however many layers
 play it.
 
-*State.* A layer's clock and its running fade (`from_clip`, `from_time`, `from_speed`,
-`from_loop`, `fade_left`) are fields, advanced in `animation.tickWith`: a saved game, a rollback
-and a network snapshot resume in the middle of a fade. They are left out of a scene file while
+*State.* A layer's clock, its running fade (`from_clip`, `from_time`, `from_speed`, `from_loop`,
+`fade_left`) and the way back from a clip played `once` are fields, advanced in
+`animation.tickWith`: a saved game, a rollback and a network snapshot resume in the middle of
+either. Another `clip` written over one played once is a change for good; the same one asked for
+again (`set_layer(self, "Arms", { clip = "Slash", once = true })`, a cue's `animation`) starts
+over and still goes back to what came before. They are left out of a scene file while
 they are at their defaults. What the tick remembers to notice a new clip (`seen_clip`…) is
 runtime state, as `Animator`'s is. A new clip starts from 0 unless the same write sets `time`.
 A layer's one-shot fires `animation_finished` with `layer`, its name. `Animator.step_fps` steps
@@ -2414,7 +2441,8 @@ normals too and renormalised when the file carries normal deltas) into a vertex 
 the entity's own (`WorldRenderer.morph_buffers`, by entity and primitive, made when missing
 or too small, written each frame, released the first frame nobody draws it; an entity that
 draws one part, `mesh: "x.glb#Name"`, morphs that part only); the draw
-shares the model's index buffer and skin influences, so a skinned, morphed primitive is
+shares the rest of the mesh with the model (its index buffer, its vertex colours, its outline's
+normals, its skin influences), so a skinned, morphed primitive is
 morphed first and skinned on the GPU as usual. Weights all zero draw from the shared buffer
 exactly as before — the pose cache and every other path are untouched. (A file whose
 `mesh.weights` are not zero now draws morphed by them, as glTF means; before, morph targets
@@ -3079,7 +3107,7 @@ render(world, camera, target)
   EnvironmentMaps.pump()                     upload an HDRI build that landed (editor, `zigame run`)
   EnvironmentMaps.prepare(environment)       CPU IBL build, cached by the sky's description;
                                              a new HDRI queued on the sky's worker there
-  uploadEnvironment(pack(environment))       336 bytes, group 0 binding 8, every frame
+  uploadEnvironment(pack(environment))       768 bytes, group 0 binding 8, every frame
   main pass: the opaque meshes, the sky triangle where none was drawn, then what is
                                              translucent
   sprites, particles: fog in the fragment shader
@@ -3229,7 +3257,10 @@ air's shape changes: how much light a way through the air lets pass (128 × 32) 
 that bounced again adds (32 × 32). Each frame two small compute passes (`shaders/sky_tables.wgsl`)
 fill a picture of the sky around the camera, finer near the horizon (160 × 90), and the haze in
 the view (32 × 32 × 32). They lie under the air's slices in the one atlas that every shader has
-bound, so the sky, the haze and the fog cost one texture between them. What cannot have the
+bound, so the sky, the haze and the fog cost one texture between them. The way a pixel looks comes
+out of a matrix without the camera's place (`uniforms.skyProjection`), here and behind `air`, so
+the sun and the stars are as sharp far from zero as at zero. The other skies keep the whole matrix,
+which is wrong by 0.1° half a kilometre out and by up to a degree at five. What cannot have the
 tables draws the simple sky. A dark sky has fewer than a level of the screen between one pixel
 and the next, so with the full sky or `air` on, half a level of still noise at the last step to
 8 bits keeps bands out of it.
@@ -3253,7 +3284,7 @@ default, and then there is no pass, no pipeline and no texture (`gpu/air_render_
 | `air_color` | what the fog scatters; white keeps the colour of the light |
 | `air_anisotropy` | how much brighter the fog is when one looks toward the light, 0 even to 0.9 |
 | `air_light`, `air_ambient` | how much of the lights, and of the light from all around, it catches |
-| `air_noise`, `air_noise_size`, `air_wind` | how uneven it is, in lumps this wide, which the wind carries |
+| `air_noise`, `air_noise_size`, `air_wind` | how uneven it is, in lumps this wide, which this wind carries, and the `Weather`'s with it; a `FloatingOrigin` that moves leaves every lump where it is over the land |
 | `air_distance` | how far lights and shadows are worked out in it; past it the same fog goes on, lit by the sky and the first directional light (a second one lights only the fog before it) |
 
 **A `FogVolume`** is a box or a ball of fog of its own: haze under one lamp, mist over a pond.
@@ -3270,7 +3301,10 @@ air sends and the share of what is behind that shows. Every shader that draws in
 looks its own point up there (`air_over` in `environment.wgsl`), so glass, particles, sprites,
 decals, outlines and the sky stand in the same fog as the walls. The atlas takes the place of
 the HDRI background in the scene's group (binding 10), because the lit shader is at WebGPU's 16
-textures; the sky pass finds the panorama in a group of its own meanwhile.
+textures; the sky pass finds the panorama in a group of its own meanwhile. Where a cell stands comes
+from the camera's own rays (`Rays` in `environment/air.zig`), never from a point of the far plane:
+with planes at 0.1 and 60,000 m 32 bits place that a tenth off, another tenth at each turn of the
+camera, and the fog would swim.
 
 **Nothing shines through a wall.** A surface somewhere in a slice sees the slices before it as
 they are, and its own as if it went on like the one before: what lights that slice may stand
@@ -3293,6 +3327,230 @@ picture taken by itself, a cell takes several samples at once instead.
 160 × 90 in 64, `auto` (the default) high on a graphics card of its own and low on one inside
 the processor and in the browser. When the card refuses a texture the air turns itself off with
 one line in the log, and the scene draws without it.
+
+### Weather
+
+A `Weather` component is state of the game, not a picture: `environment/weather.zig` moves it in the
+tick, while the game plays, from its `seed` and nothing of the computer. It is in the digest and in the
+scene a save writes, and every field the next step needs is one of the component's. A saved game has it when
+its entity has a `Persist`, and then goes on from the middle of a change; without one the weather is what it
+was when the game was loaded. In a match with state sync, its entity needs a `Replicated`
+whose `fields` name `Weather`. One a scene; the lowest entity id counts.
+
+- **To change it, write `kind`.** All of it, cover, rain, fog, wind, goes there in a straight line over
+  `blend_seconds`, from wherever it is: a storm called off half way never jumps. `intensity` and `wind`
+  can be changed the same way. A scene begins with its weather all there.
+- **Its haze** (`environment/haze.zig`) is grey in rain and snow, thick in `fog`, yellow in a `sandstorm`. In a
+  scene with `air` it is more of that air, and lamps stand in it with their shafts; else it is fog over the
+  scene's own, in the colour of the light around, and the sky and the clouds fade behind it as the land does.
+- **What it leaves:** `wetness` (0 dry, 1 soaked) rises in under a minute of rain and falls in about
+  four; `snow_depth` is metres, and 0.15 covers the ground ("Wet and snowed-on ground" says how they look). Where the `climate` is `cold` the snow stays,
+  else it melts into wet ground when it stops.
+- **By itself:** with `changes_minutes` it turns into a kind that follows, clouds before rain and rain
+  before a storm: the same ones at the same moments for one `seed`. `cold` snows in place of rain, `dry`
+  has sandstorms. Told to change, it stays with that for a while first.
+
+```lua
+local weather = zigame.world.find("Weather")
+weather:set("Weather", { kind = "storm" })
+if weather:get("Weather").wetness > 0.5 then grip = 0.6 end
+```
+
+**The wind** (`environment/wind.zig`) is one function of a place, `weather.windOf(world).?.at(place)`:
+the steady wind, and gusts some 40 m wide that travel over the land with it. Its state is how far the
+gusts have come; when the floating origin moves the world it moves with it, so no gust jumps. It is made of additions, multiplications and integer hashes, never a sine, whose last
+digit is not the same on every machine.
+
+It blows on every `Cloth`, on top of the cloth's own `wind`, and carries particles that have `drag`, smoke and
+leaves, on both simulations. What a `TerrainScatter` grows leans and sways with it ("What grows on the
+ground"). On the component, or the rule, `weather_wind` is the share it takes: 0 is indoors.
+
+**Setting it:** `set_environment` with `{"weather": {"kind": "rain", "blend_seconds": 10}}`, `zigame weather
+<dir> set rain --in 10`, or `/weather rain --in 10` in the chat.
+
+### Clouds
+
+A `Clouds` component is the clouds of the scene's sky, in an artist's words; nothing of the game reads it
+and nothing of it is in the digest. Which clouds stand there in a frame is one function,
+`environment/clouds.zig` `of(world, seconds)`:
+
+- **With a `Weather`,** `Clouds` is what a clear sky looks like. The weather's cover closes the sky over it
+  in a straight line with the change, hangs lower where it rains and stands higher in a storm, and leaves
+  what the component says as it was. A scene with a `Weather` and no `Clouds` begins with an empty sky.
+- **They drift** with the `Weather`'s wind, which is state of the game: whoever joins late sees the same
+  sky. Without one they go by their own `wind` and the clock. The pattern comes again after 32.8 km, and
+  stays over the same land when the floating origin moves.
+- No cover and no `high_clouds` is no clouds, and neither is a scene without an `Environment` or one
+  under an `hdri` sky: then there is no pass, no pipeline, no texture and no memory
+  (`gpu/clouds_render_tests.zig`), and what they held is given back in the frame that has none.
+
+**Where they stand** is one function too, in the shaders (`env_cloud_cover` in `environment.wgsl`) and on
+the processor (`environment/cloud_cover.zig`): noise of four sizes, from 8 km to 512 m, over a threshold
+that `coverage` sets. Around a `Planet` the pattern goes round it, smaller on one of less than 20 km.
+
+**How they are drawn** (`gpu/clouds.zig`, `gpu/world_clouds.zig`). `cloud_noise` makes a cube of small
+shapes once. `cloud_march` walks a ray through the layer for each texel of a picture smaller than the
+scene's: at each step inside a cloud it looks four times toward the sun, adds the light that was scattered
+one to four times, and the sky's, by how much cloud is over that place. The picture is laid over the sky
+and the solid things in the main pass, behind the air, at the depth of the clouds: a tower before them
+keeps its edge, a mountain behind them is hidden, and a camera flies into them and out over them.
+
+- **A frame walks a quarter of the rays.** The others show what the frame before had, found again by how
+  far those clouds are. After a cut, and in a screenshot, all are walked: that is the very picture a still
+  window comes to rest at.
+- **Their shadow** is no map: the light of a directional `Light` is dimmed, on every lit surface that
+  receives shadows and in every cell of the air, by the cloud its ray meets (`env_cloud_shade`), whether
+  or not the light casts. `shadow` says how much. Particles and sprites that are not lit do not have it.
+- **A closed sky** lights the land itself: the light from all around and what water and metal mirror are the
+  clouds' own (`cloud_cover.under`, as the walk through them draws them), a little brighter straight up and a
+  quarter as bright under the horizon. So a puddle shows no blue under grey, and fresh snow is 0.8 of the sky
+  overhead or more. It comes in with the cover squared, so a few clouds leave the light nearly as it is, and
+  it is gone for a camera above them. The pictures of a `ReflectionProbe` show the clouds of the moment they
+  were taken.
+- **Far away** a step of the walk is longer than a small cloud, so each step reads the mean of what is
+  around it. A layer that covers over 0.8 of the sky goes on down to the land in its own colour, wholly
+  from 0.95 on; one with more gaps leaves the clear strip of the sky at the horizon.
+- A thing that stands partly in a cloud is cut at the cloud's middle, not veiled by degrees.
+
+**`rendering.cloud_quality`** in `project.json` (`zigame rendering <dir> set '{"cloud_quality":"medium"}'`):
+`high` is a picture half as wide and high as the scene's and 96 samples a ray, `medium` a third and 64,
+`low` a quarter and 32. `auto`, the default, is `high` on a graphics card of its own and `low` on one inside
+the processor and in the browser. All three are walked: there is no painted dome. Milliseconds a frame at
+1920x1080, the walk and then laying it over the picture, measured with the shaders by themselves:
+
+| | `low` | `medium` | `high` |
+|---|---|---|---|
+| RTX 4080 SUPER, the walk | 0.06-0.09 | 0.10-0.19 | 0.20-0.54 |
+| the graphics inside a desktop AMD processor, the walk | 1.7-2.8 | 4.2-9.1 | 9.9-28.5 |
+| the same, laying it over | 1.3-1.8 | 1.5 | 1.7 |
+
+On the card of its own laying it over takes 0.03. On graphics inside a processor `low` is 3.5 to 4.1 ms in
+all: a quarter of a frame at 60 a second. A game for such machines that has no milliseconds to spare leaves
+`Clouds` out, and then pays nothing.
+
+### Rain, snow and sand
+
+What the `Weather` lets fall is drawn around the camera, in a scene with an `Environment`. `environment/downfall.zig`
+says how many drops, flakes and grains there are, how fast they fall and how they look; nothing of it is state.
+While nothing falls there is no pass, no texture and no memory, and a scene without a `Weather` has no pipeline.
+
+- **A drop is a function of the clock and the wind.** Each has its place in a box that goes on for ever, moved
+  by how far its kind has fallen and by how far the `Weather`'s wind has come. So a screenshot shows what a
+  window shows at that moment. It is as long as the way it goes past the camera, the camera's own way too, and
+  one thinner than a pixel is a pixel thick and paler. A snowflake stays round however hard it blows, and a few
+  large ones fall by the eye. Sand has light and dark grains, for its haze has the colour of sand already.
+- **Nothing falls under a roof.** The map from above is a depth map of 96 by 96 metres around the camera, seen
+  straight down: a drop under what it holds is not drawn, nor one the wind would have had to bring through a
+  wall; snow and sand whirl about behind one, and only a strip half as wide as the wall is high stays free. It is drawn again when the camera has left its middle (12 metres), or when a caster in it came, went or
+  moved, or more of a `TerrainScatter` grew; while nothing moves it costs nothing. A mesh with an ink line, a
+  shape that morphs, a `Planet` and a `TerrainVolume` count like any other; a cloth counts once its middle has
+  gone a metre or two, so that a flag which waves has no map drawn for it. What casts a shadow is in
+  it: meshes, terrain, trees that grow by rule, and the surface of a `Water`. It needs no light that casts. Where shadow maps are kept it is
+  one more of their passes, drawn whole from the kept casters ("Kept shadow maps"), else a pass of its own.
+- **Rain falls through characters and crowds.** A skinned body and the units of a `Crowd` are not in that map,
+  because they would have it drawn anew every frame. An umbrella that is a mesh of its own does keep it
+  off. Where a big body should shelter what is under it (a dragon, a whale), give it a box that casts a shadow;
+  for people nothing is needed. To let the rain through a mesh, turn its
+  `cast_shadows` off: then it throws no shadow either.
+- **It is lit** by the sky, the sun where it reaches, and the lamps of its place through their shadow maps, the
+  brighter the more a light stands behind it: rain at night is seen under its street lamp.
+- **Splashes** stand where rain comes down, within 8 metres: a thin crown and a drop or two over it, no two
+  alike and each over in a tenth of a second.
+- **A picture smoothed or rebuilt over time, or drawn at another size than it is shown at** (`taa`, "Render scale"),
+  gets them afterwards, whole and at the size it is shown at: a streak a pixel wide that is somewhere else in each
+  frame is nothing a history can hold, and averaged out of a larger picture it would be thinner.
+  The scene's depth hides them, by the drawn pixel, as it hides small particles. Depth of field and the
+  painterly pass are done to the scene as a whole, so there the drops come before them: with the scene, where they
+  count as a layer ("Motion vectors"), or with plain `taa` over the smoothed picture, before the blur.
+- **Behind a pane** ("Glass") they are in the picture the pane bends, too.
+- Over the top of the clouds nothing falls. Around a `Planet` it falls toward the ground there. A
+  `ReflectionProbe` keeps no drop in its picture.
+- **Limits.** On a small `Planet` what falls jumps every twelve metres the camera walks, for the way it
+  falls turns with the ground under the map from above. A roof of glass that blends casts no shadow, so it rains through it: give a
+  greenhouse a box that casts one. What falls between the eye and a pane is seen a second time, faint, in the
+  picture behind the pane. That picture has the scene's own size and its history, so in one drawn smaller the
+  drops behind a pane are softer than those beside it. A model whose own animation morphs it is in the map as
+  it was when that was last drawn.
+
+### Wet and snowed-on ground
+
+What the `Weather` leaves (`wetness`, `snow_depth`) is on every lit surface, long after the last drop. A maker
+does nothing for it. `env_weathered` in `pbr.wgsl` changes a surface's numbers before the light meets them:
+
+- **Wet**, what soaks water up (rough, not metal) goes darker and deeper in colour, the most with the first water, and all
+  of it smoother, as wet as it is.
+  Walls get less of it than the ground.
+- **Puddles** stand on flat ground (up to about 10 degrees) from a wetness of 0.35: first in its dents, a rut, a
+  gutter, which the map from above shows, and where the material's occlusion is dark; then in patches, on about
+  a third of it when it is soaked. Ground as rough as can be (a `roughness` from 0.92 to 1: grass, loose earth) holds less than
+  half as much; for less still, turn its `Material.weather` down, which also keeps it lighter. Where a pixel
+  sees more ground than a patch is wide, far off and at a low angle, all of it is evenly wet. They mirror the sky, the lamps, and with `ssr` in the camera's
+  `PostProcess` the street. While it rains, drops draw rings in them near the camera.
+- **Snow** lies on what faces up, thinner to 70 degrees and none past it, first in patches, whole at 0.15 m. It
+  hides the material's colour, metal and layers, and the decals on it. It is flat: no raised snow, no footprints.
+- **Under a roof it is dry and bare**, with a soft edge of a hand's breadth: the same map from above. From 33 to 39
+  metres from the camera that fades: farther away everything counts as out in the open.
+- **Whose:** plain, toon and layered materials, those with depth, a second scale or `SurfaceWear` (what the
+  sky leaves lies over the wear), lit decals, terrain with its ground materials, and custom shaders, which get
+  it after their own `surface` and need know nothing of it. Skinned bodies and crowds get wet and gather no
+  water and no snow. Not what blends (glass, water), and not what is `unlit`. Ground materials are not among
+  what mirrors the screen.
+- **`Material.weather`** says how much of it one material takes: 1 all, 0 none, for what stands under glass.
+
+**What it costs.** A scene without a `Weather` is drawn by the pipelines it always had (`override LIT_WEATHER`);
+one with it that is dry pays one test. A picture full of soaked street at 3840x2160 took 0.1 to 0.2 ms more on an
+RTX 4080 SUPER. A processor's own graphics gets the plain form (`override LIT_WEATHER_PLAIN`: one read of the map,
+no pattern): on one of two units, where the same picture without weather took about 10 ms at 1920x1080, it took
+0.8 to 0.9 more, and the full form 3 to 4, for the shader needs more registers than there are. The map is copied into a buffer for the
+lit shader when it is drawn (`env_rain_map`, group 0 binding 17; 4 MB, `low` 1), because its sixteen textures are
+in use; without weather a buffer the group has anyway stands there. `environment/wet_ground.zig` has the numbers.
+
+### Lightning
+
+In a `storm` it strikes, about every five seconds somewhere within a few kilometres, the more the stronger the
+storm is. **When and where belongs to the game** (`environment/lightning.zig`): a function of the `Weather`'s
+`seed`, its ticks and the place on the land, the same on every machine of a match, in a replay and after a load,
+with nothing to keep. All that strikes in one turn of two and a half seconds strikes together, so there are
+never more than three flashes in a second. In a game that runs faster than life (`time.set_scale` over 1) it is
+the weak, slow light of a player who takes no flashes, and weaker still.
+
+- **It lights up** the clouds from inside, brightest around it, and with them the land, the haze, the rain and
+  what shines in wet ground (`gpu/world_lightning.zig`). Two strikes in five send a bolt down to the ground, with
+  branches; it is drawn with the rain, behind whatever stands before it.
+- **The thunder** comes later by the distance over 343 metres a second (docs/AUDIO.md → "The weather").
+- **For who takes no flashes** (the player's `flash` option, docs/CONTROLS.md) it is a weak light that grows for
+  half a second and fades over one and a half. Only what is shown changes, never a strike.
+- A scene that does not play shows none, and neither does a `ReflectionProbe`.
+
+### What draws the weather
+
+`gpu/world_downfall.zig` asks the weather, `gpu/downfall.zig` holds what is on the card. The passes are
+`rain_map`, `rain_drops` (compute) and `rain`, one draw over the finished scene and before its screen effects.
+
+**`rendering.weather_quality`** in `project.json`: `high` has 27,000 drops in the hardest rain, `medium` half,
+`low` a quarter and a coarser map. Only `high` has puddles, rings and patches of snow; the others make wet ground
+darker and smoother and snowed-on ground white. `auto`, the default, is `high` on a graphics card of its own, else `medium`.
+
+### Lamps at dusk
+
+`environment/daylight.zig` is the one place that knows whether the sun is up. A `NightLight` on a lamp's
+entity dims the `Light` and the glow of the mesh there: off by day, itself by night.
+
+- **When.** Once the sun is under `sun_below` degrees over the horizon, over the `fade` degrees after
+  that, up to `spread` degrees later for each lamp, always the same for the same one. At 25° of tilt the
+  sun sinks some 14° an hour. With `in_storms` a storm's dark counts as night.
+- **Where the sun is.** Under an `atmosphere` sky, what its clock says; beside a `Planet`, over the
+  lamp's own horizon, so night goes round it. Under any other sky it is the scene's first directional
+  `Light`, and one no brighter than 0.6 is a moon: the `night` preset puts the lamps on.
+- **Nothing is written.** The renderer multiplies as it draws, in the editor too; `Light.intensity` and
+  `Material.emissive_strength` stay as they were made. A lamp that is off is no light at all, and costs
+  none. No field is in the digest.
+
+**`dawn` and `dusk`** are events of the game, under an `atmosphere` sky while it plays: at 6 and 18 o'clock
+whatever the tilt, in the step after the clock passed, whoever moved it, `day_length` or a script. The
+first step after a start says nothing. `zigame.on("dusk", fn)` hears them, and so does a reaction
+`{"on": "custom", "event": "dusk", …}` on the entity with the `Environment`. A script that has to know
+between the two reads `time_of_day`.
 
 ### Shadow quality
 
@@ -3331,7 +3589,10 @@ placed by the hour.
 
 - **The air wraps the scene's first `Planet`** (the lowest id): its ground is the planet's
   nominal radius at the planet's world position. A scene with no planet stands on an
-  earth-sized one, 6,360 km across with 60 km of air, whose ground is y = 0. The scattering
+  earth-sized one, 6,360 km across with 60 km of air, whose ground is y = 0, or as far below it
+  as a `FloatingOrigin` has gone up: the sky stays as it was when the origin moves. ⚠ In a game
+  from 1.0.0 the ground is y = 0 wherever the origin is until you turn `sky_follows_origin` on
+  (docs/PROJECT_FORMAT.md → "Behaviour"). The scattering
   coefficients and scale heights are earth's scaled by 60 km over the air's thickness, so a
   24 m sky over a 240 m planet reads like earth's from its ground. On a small world a low sun
   crosses a few thicknesses of air rather than earth's forty, so a sunset is warm rather than
@@ -3524,6 +3785,9 @@ held to.
   10 m long. Up to half a texel a cascade waits, and from two texels on it is drawn whether or not it
   is its turn.
 
+**The rain's map from above** ("Rain, snow and sand") is planned with them and drawn from the same kept casters,
+still and restless, and without skinned bodies and crowds (`Pass.from_above`). When it is drawn is its own affair.
+
 **When nothing is kept.** A frame drawn without the kept draws, a reflection probe's capture and the
 frame after a GPU error draw every map as described above, from every caster that reaches it. So does the
 picture after a capture: a `realtime` probe has the sun's maps drawn for each of its six sides and for the
@@ -3598,7 +3862,8 @@ of a thing thinner than a step can be a little stepped. Where a light is hidden,
 each light brings through the shadow maps, and multiplies the picture with one less the hidden lights' part of the
 whole; a surface's own colour is in both, so it need not be known. A light with `cast_shadows` off throws
 none, and where a pixel is half as wide as the reach nothing is drawn. Fog and the air lie over it as over the
-surface.
+surface. Places are counted from the camera and not from zero (`Rays` in `environment/air.zig`), so the shadows
+are the same kilometres out.
 
 Such a shadow is as dark as the one of a shadow map it goes over into. Without a `PostProcess` the picture is
 tone mapped as it is drawn, so there the light is worked out of the colour, lessened and tone mapped again.
@@ -3764,7 +4029,10 @@ changing a pixel:
   144 vector registers**, in every scene, soft light or not. The tap count now comes from the
   uniform (`camera_forward.w`, `shadow_system.soft_filter_taps`).
 - **A copy per call.** WGSL has no calls at run time: the filter is written once and read in a
-  loop over the one or two cascades a pixel needs.
+  loop over the one or two cascades a pixel needs, and so is the atlas over the one or two sizes of a
+  light's maps. Toon and plain surfaces share one loop over the lights (`shade_lights`) with one shadow
+  lookup in it: a toon pipeline shades both kinds. A surface's heights (`height_at`) are read in a loop
+  wherever several are wanted at once.
 - **A branch at every read.** An `if` on a uniform, in a function that every read of a picture goes
   through, stays a branch at each of them, and the reads wait for one another. Where both sides are
   short, sums that give either do without (`bounded` in `temporal.wgsl` and `upscale.wgsl`): the
@@ -3780,6 +4048,16 @@ With the tent's four taps that is **3,600 instructions, 92 reads, 108 registers*
 own with `RADV_DEBUG=nocache,shaderstats zigame bench <dir> --frames 2 --render 640x360`.
 `gpu/shadow_system_tests.zig` ("what a lit pixel costs") holds both rules.
 
+⚠ **What is in the shader is paid for once more when it is compiled**, and Direct3D 12's FXC (see "Traps")
+pays more than in proportion: it puts every call's copy in its place and looks at all of it again and
+again. Two copies of the shadow lookup, two of the atlas in each and a `switch` over a cube's faces made it
+take more than twice as long over a toon pipeline, and `warmUp` builds dozens. A place is chosen with `select`
+and a row an axis (`shadow_atlas_at`), with no early return and no lane picked by a running number.
+`gpu/shadow_system_tests.zig` ("what a lit shader costs to compile") holds the copies.
+
+The spots' own maps keep a filter of their own (`sample_spot_shadow`): one filter for them and the atlas
+compiles no faster, and an NVIDIA card took longer over a scene that has no atlas.
+
 **PBR is drawn without the toon code** (`LitVariant.toon`, `override LIT_TOON` in
 `pbr.wgsl`). Toon and face shading are half the lit shader, and a PBR pixel paid for them
 without running them: without, it is 1,960 instructions, 38 reads and 72 registers. Each draw
@@ -3789,7 +4067,8 @@ never has it. A model's second UV layout and an occlusion picture of its own are
 same kind (`override LIT_UV1`, `override LIT_OCCLUSION_MAP`), their pipelines built with a scene
 whose materials name an occlusion picture, or when one of the two is first drawn (→ "Spikes"). An
 occlusion picture is one more read; a second layout under it 32 more instructions; a wall of either
-filling a 3840x2160 picture took as long as without, within the 0.1 ms five rounds agree to. At
+filling a 3840x2160 picture took as long as without, within the 0.1 ms five rounds agree to.
+`override LIT_WEATHER` is one more: wet and snowed-on ground, only in a scene with a `Weather`. At
 3840x2160 on the Radeon 8060S the main pass went:
 
 | Game | All PBR draws with toon code | Without |
@@ -3804,7 +4083,7 @@ filling a 3840x2160 picture took as long as without, within the 0.1 ms five roun
 (a Debug host, five rounds in turns that agree to 0.02 ms; Lamplighter and Afterimage are toon
 games and did not move). At 1280x720 the picture is the same to the byte in all of them, and in
 `toon_render_tests.zig`'s scene of both kinds. The second set of pipelines is built only by
-`WorldRenderer.warmUp` (and by `bench --render`, which warms up as the game window does), on
+`WorldRenderer.warmUp` (and by `bench --render`, which warms up as the game window does and draws one picture more before those it counts), on
 several threads. The browser keeps its four, which draw everything.
 
 **A mesh that has no holes is drawn without `discard`** (`LitVariant.holes`, `override
@@ -3822,7 +4101,7 @@ five and three rounds), shading 1.24 pixels for each of the screen's where it wa
 differs in seven games at 1280x720.
 
 **A toon pixel looks a shadow up only where something reads it.** The lookup is most of what
-a light costs, and `shade_toon` did it for every light of the cluster: on the shadow side,
+a light costs, and the toon loop did it for every light of the cluster: on the shadow side,
 where the band is 0 whatever the map says, and for lights that stop short of the pixel. Now a
 light with no radiance here is passed over (unless the pixel is in the surface's rim, which
 counts its side), and the map is read only for a ramp, a band above 0, or the painted highlight.
@@ -4101,6 +4380,7 @@ no vectors. What each thing keeps of the last frame:
 | a morph, water, cloth | the vertices it was drawn with: this frame writes into the buffer of the one before (`gpu/world_motion.zig`); a morph that was at rest comes from its mesh |
 | a crowd's units, near, mid-distance and as cards | the place every instance was drawn at, kept on the GPU by the unit's stable id (`gpu/crowd_motion.zig`, `shaders/crowd_motion.wgsl`), and the walk baked at the last frame's time |
 | mesh particles | each particle's matrix, while it is the same particle |
+| what grows on the ground and leans with the wind | nothing: the gather pass leans it by the last frame's wind as well, and both are drawn from its buffers |
 | an outline | the motion of the mesh under it |
 | a sprite, a tile map | where it was, and which part of which picture it showed (`gpu/sprite_motion.zig`) |
 
@@ -4270,7 +4550,8 @@ upscaler, a frame is drawn as it always was, byte for byte, and nothing is made 
 
 **What is drawn at which size.** At the drawn size: everything in the scene, decals, glass,
 reflections, SSAO, depth of field, the edges, the painterly pass and the god rays. At the screen's:
-motion blur (with `spatial` at the drawn size), small particles (below), bloom, exposure and the
+motion blur (with `spatial` at the drawn size), small particles (below), what falls from the sky ("Rain, snow and
+sand"), bloom, exposure and the
 grade, FXAA, vignette, grain, the pixel and CRT stages, the HUD, a game's screens and text, debug
 lines and the editor's gizmos and outlines. `taa` does nothing under `temporal`, which takes its
 place. The air's grid goes by the screen's size too, and so do the lamps' maps in their atlas. The other
@@ -4646,8 +4927,8 @@ surface with the same lights, the same shadow maps and the same ambient term as 
 stepped instead of integrated. The renderer folds the toon fields into one entry of the frame's
 **style buffer** (`gpu/gpu_types.StyleParams`, 128 bytes; group 0, binding 14, a read-only storage
 array, `scene_uniforms.wgsl`) and puts its index in the instance's `flags.w`; `pbr.wgsl`'s `shade`
-branches on that index before its light loop and hands a styled fragment to `shade_toon`. **Index 0
-is PBR**: every scene that never asked keeps the loop it had
+goes by that index in its one light loop (`shade_lights`). **Index 0
+is PBR**: every scene that never asked keeps the sums it had
 (`environment_render_tests.zig`'s five recorded scenes did not move; `toon_render_tests.zig` renders
 a PBR material carrying every toon field set and compares the picture to one without them). A frame
 deduplicates its styles by their bytes (`WorldRenderer.internStyle`), so a hundred crates in one
@@ -4866,7 +5147,9 @@ engine's module is concatenated AHEAD of the file (the scene bindings, the light
 `Surface` builder) and the two entry points AFTER it (`fs_custom`: fog, ACES, gamma for the LDR path;
 `fs_custom_hdr`: linear), so the file may declare helpers and constants but not bindings
 (`@group`), entry points (`@vertex`/`@fragment`/`@compute`) or the engine's names; `shader_check`
-finds the first breach with its line and `zigame check` prints it as `<file>:<line>: <message>`.
+finds the first breach with its line and `zigame check` prints it as `<file>:<line>: <message>`, once
+however many materials use the file. A byte order mark that an editor wrote at the start of a file
+is skipped.
 
 **The engine's names are those 1.0.0 had** (`src/surface/1.0.0-shaders.txt`): in this major version
 each of them keeps what it takes and gives, and a file may declare any other. Where a newer zigame
@@ -4874,15 +5157,15 @@ has a function of the name a file gave its own helper, the module that file is c
 of the two something else (`gpu/custom_module.zig`), on the same line.
 
 `WorldRenderer.customFor` reads the file through the asset cache (`readText`), runs the contract
-check, and compiles the module under a validation error scope
-(`ForwardPipeline.buildCustomPipelines`, the `ShaderScope`; the instance the renderer is handed
-lets the callback be waited for) into an LDR and an HDR pipeline — unskinned with the vertex colours
+check, and compiles the module under an error scope
+(`ForwardPipeline.buildCustomPipelines`, whose `ShaderAnswer` holds what the compiler says of it)
+into an LDR and an HDR pipeline — unskinned with the vertex colours
 as slot 2 (`custom_vs.wgsl`, location 14), skinned through `standard_skin_vs.wgsl` with white
 colours (the attribute slots are full). The pipelines are cached by path and dropped by
 `invalidateAsset` (the watcher's asset change), so an edited shader shows on the next frame. **A
 shader that fails** — unreadable, a breach, a compile error — draws the surface **unlit magenta**
-(`failed_shader_material`), logs ONE line (`<file>:<line>: <compiler message>`, the line mapped back
-from the composed module by `custom_module.errorLine`) and is not tried again until the file changes.
+(`failed_shader_material`), logs ONE line (`<file>:<line>: <what the compiler says is wrong>`, in the
+lines and the names of the file: `custom_module.tell`) and is not tried again until the file changes.
 Measured (`custom_material_render_tests.zig`, 256²): the stripes fixture reads yellow at x = 0.25 and
 dark at 0.75, and the whole frame matches its recorded picture; a broken shader is magenta with `custom_failures` 1 after two frames;
 `pbr_lighting` from a custom material is the engine's PBR within 2/255 over the whole frame; a
@@ -4890,6 +5173,14 @@ skinned humanoid wears the stripes. The browser build compiles the same module t
 bridge; Tint is stricter than naga about uniform control flow, so a shader that samples a texture
 inside a branch compiles natively and not in a browser — the file comment on `zg_surface` says why
 the engine samples first.
+
+**A browser says a few frames later whether it takes a shader**, and refuses a whole frame that has a
+refused one in it. So nothing is drawn with a shader before the browser has answered: until then its
+surface has the look its material's other fields give it, then the shader's, or magenta and the one
+line (`WorldRenderer.takeShaderAnswers`, ahead of every frame; a reflection probe takes its picture
+again, once, when the last shader that waits is answered for). The graphics driver's own compiler has
+a say too: Direct3D 12 can refuse a shader that Tint takes, and says all its warnings first. The log's
+line begins at its first error and takes 600 bytes of it, so it always has the file's name.
 
 ## Views of what a picture costs
 

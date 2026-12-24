@@ -4,7 +4,7 @@
 #
 # params:
 #   object: string = "" -- the mesh to reduce; empty takes the largest mesh
-#   triangle_budget: integer = 12000 -- the most triangles to keep
+#   triangle_budget: integer(>0) = 12000 -- the most triangles to keep
 #   method: "decimate" | "remesh" = "decimate" -- how to bring it under the budget
 #
 import math

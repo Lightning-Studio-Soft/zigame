@@ -111,6 +111,7 @@ pub fn opSetPlayState(ctx: *anyopaque, state: api.PlayState) api.Error!void {
             // waited for the person with it (`net_ops.gameNetwork`).
             self.agent_run = false;
             self.net_ask = null;
+            if (self.net_live) |live| live.run_ended = true;
         },
     }
 }
@@ -131,9 +132,12 @@ fn beginRun(self: *Session) void {
     // was stopped, is where it starts and not something that happens in it.
     self.bus.clear();
     const behaves = behaviour.of(self.project.manifest());
+    self.actions.from_components = behaves.clients_act_at_once;
     self.bus.hears_written = behaves.hear_script_variables;
+    self.bus.tells_day = behaves.day_events;
     self.window_has_scale = behaves.slow_motion_in_window;
     self.even_look = behaves.even_mouse_look;
+    procgen_ops.tellSky(self);
     // A snapshot that was loaded has its origin where a game had moved it.
     if (self.play_start_override == null) procgen_ops.noteFilesOrigin(self);
     // Whose own controls and options count.
@@ -172,6 +176,14 @@ pub fn noteStartVariables(self: *Session) void {
     self.start_variables = .{ .owner = owner, .table = self.world.getComponent(owner, components.Variables).?.* };
 }
 
+/// Let go of what Play kept for Stop: another scene is open, or the run that
+/// kept it is taken back (`gameflow_ops.goBack`).
+pub fn dropSnapshot(self: *Session) void {
+    if (self.snapshot) |json| self.allocator.free(json);
+    self.snapshot = null;
+    dropSceneSetSnapshot(self);
+}
+
 /// Forget what Play kept of the loaded scenes, of the open scene's path and of
 /// the variables.
 pub fn dropSceneSetSnapshot(self: *Session) void {
@@ -183,13 +195,19 @@ pub fn dropSceneSetSnapshot(self: *Session) void {
 }
 
 fn restoreSnapshot(self: *Session) api.Error!void {
-    const json = self.snapshot orelse return;
+    const json = self.snapshot orelse {
+        // It went with a level that a rollback match loaded on a wrong guess.
+        const path = self.scene_path orelse return;
+        self.ops().loadScene(path) catch |err| log.err("stop: {s} did not load again ({s}): what is open is the game as it stood", .{ path, @errorName(err) });
+        return;
+    };
     var fresh = World.init(self.allocator);
     errdefer fresh.deinit();
     var diag = serialization.Diag{};
     serialization.worldFromJsonDiag(self.allocator, &fresh, &self.registry, json, &diag) catch |err| return Session.mapLoadError(err, &diag);
     self.world.deinit();
     self.world = fresh;
+    procgen_ops.tellSky(self);
     self.allocator.free(json);
     self.snapshot = null;
     // The scenes as they were at Play: a level a door loaded is gone,

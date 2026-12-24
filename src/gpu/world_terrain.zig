@@ -30,6 +30,9 @@ const log = @import("../util/log.zig").scoped(.render);
 
 const world_renderer = @import("world_renderer.zig");
 const world_camera = @import("world_camera.zig");
+const world_downfall = @import("world_downfall.zig");
+const world_air = @import("world_air.zig");
+const per_view = @import("per_view.zig");
 const world_instances = @import("world_instances.zig");
 const world_motion = @import("world_motion.zig");
 const world_surface = @import("world_surface.zig");
@@ -49,6 +52,8 @@ pub const ChunkBufferKey = struct {
 /// The GPU copy of one chunk part, kept while the chunk stands at that
 /// version and dropped when it is rebuilt, evicted or its instance goes.
 pub const ChunkBuffer = struct {
+    /// The ground it is of (`Instance.look`): one made anew counts its versions from the start.
+    look: u64,
     version: u32,
     material: u8,
     buffer: forward.MeshBuffer,
@@ -109,7 +114,7 @@ pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Ve
     defer self.work.end(.drawn_ground, began);
     self.height_terrains.begin();
     defer self.height_terrains.finish(self.allocator, self.device, self.queue);
-    self.height_scatter.begin(self.allocator);
+    self.height_scatter.begin(self.allocator, world, if (self.readback or self.capturing) per_view.picture else world_air.liveView(self));
     defer pruneGrounds(self);
     for (world.entitiesWith(components.Terrain)) |entity| {
         const terrain = world.getComponent(entity, components.Terrain) orelse continue;
@@ -341,13 +346,14 @@ pub fn collectChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec)
             for (mesh.parts, 0..) |part, part_index| {
                 const buffer_key = ChunkBufferKey{ .entity = entity, .chunk = key.pack(), .part = @intCast(@min(part_index, 255)) };
                 var slot = try self.chunk_buffers.getOrPut(self.allocator, buffer_key);
-                if (slot.found_existing and slot.value_ptr.version != chunk.version) {
+                if (slot.found_existing and (slot.value_ptr.version != chunk.version or slot.value_ptr.look != instance.look)) {
                     slot.value_ptr.buffer.deinit();
                     slot.found_existing = false;
                 }
                 if (!slot.found_existing) {
                     const view = mesh.partView(part);
                     slot.value_ptr.* = .{
+                        .look = instance.look,
                         .version = chunk.version,
                         .material = part.material,
                         .buffer = self.pipeline.uploadMesh(view),
@@ -411,6 +417,7 @@ pub fn pruneChunkBuffers(self: *WorldRenderer) void {
     }
     for (stale.items) |key| {
         if (self.chunk_buffers.fetchRemove(key)) |removed| {
+            self.chunk_drops_total +%= 1;
             var value = removed.value;
             value.buffer.deinit();
         }
@@ -431,6 +438,8 @@ pub fn dropChunkBuffers(self: *WorldRenderer) void {
 pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
     const began = self.work.begin(world.entitiesWith(components.Water).len != 0);
     defer self.work.end(.waves, began);
+    // A frame that waits for its textures is collected more than once.
+    if (self.downfall) |*state| state.waters.clearRetainingCapacity();
     for (world.entitiesWith(components.Water)) |entity| {
         const water = world.getComponent(entity, components.Water) orelse continue;
         const resolution = std.math.clamp(water.resolution, 2, 256);
@@ -468,6 +477,7 @@ pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         const material = self.resolveMaterial(params, null, world.getComponent(entity, components.MaterialComponent), .linear);
         const model = self.world_matrices.worldOf(entity);
         self.draw_scene_group = self.probeGroupFor(model);
+        if (material.isTranslucent()) try world_downfall.addWater(self, &mesh.buffer, model, material);
         // The waves are vertex motion no model matrix carries: the motion
         // vectors read them out of the last frame's grid.
         mesh.buffer.previous_vertex_buffer = self.motion.shapeBefore(self, key, mesh.buffer.vertex_count);

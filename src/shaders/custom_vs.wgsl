@@ -35,7 +35,7 @@ fn vs_custom(in: CustomVertexIn) -> VertexOut {
     out.world_normal = normalize(normal_mat * in.normal);
     out.uv = vec4<f32>(in.uv * in.uv_transform.xy + in.uv_transform.zw, 0.0, 0.0);
     out.material = in.material;
-    out.pbr = vec4<f32>(in.normal_c0.w, in.normal_c1.w, in.normal_c2.w, 0.0);
+    out.pbr = vec4<f32>(in.normal_c0.w, in.normal_c1.w, in.normal_c2.w, flags_second_uv(in.flags.x));
     // `flags.x` packs receive-shadows with the occluder fade (scene_uniforms.wgsl).
     out.receive_shadows = flags_receive_shadows(in.flags.x);
     out.fade = flags_fade(in.flags.x);

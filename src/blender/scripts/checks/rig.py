@@ -59,7 +59,7 @@ def bounds(name, note, warn):
     if isinstance(value, (int, float)):
         return (math.inf, float(value))
     if not isinstance(value, (list, tuple)) or len(value) != 2:
-        raise ValueError("%s is a number or a pair [info, warn], not %r" % (name, value))
+        raise lib.Refused("%s is a number or a pair [info, warn], not %r" % (name, value))
     return (float(value[0]), float(value[1]))
 
 
@@ -80,7 +80,7 @@ armature = lib.find_armature(params.get("object", ""))
 meshes = [obj for obj in lib.objects_of("MESH")
           if any(m.type == "ARMATURE" and m.object == armature for m in obj.modifiers) or obj.parent == armature]
 if not meshes:
-    raise ValueError("no mesh is skinned to %s" % armature.name)
+    raise lib.Refused("no mesh is skinned to %s" % armature.name)
 mesh_obj = max(meshes, key=lambda obj: len(obj.data.vertices))
 mesh = mesh_obj.data
 

@@ -77,6 +77,14 @@ test "InstanceData carries the receive-shadows flag" {
     try expect(unlit.flags[0] == 0.0);
 }
 
+test "InstanceData carries whose it is beside whether it is lit, apart from the weather it turns away" {
+    var inst = gpu_types.InstanceData.fromMatrixWithFlags(zm.identity(), .{ .unlit = true, .second_uv = 15, .turned_away = 127 }, .{ .fade = -1 });
+    const others = inst.flags[0];
+    try expect(inst.flags[1] == 1);
+    inst.setReceiver(1023);
+    try expect(inst.flags[0] == others and inst.flags[1] == 1 + 2 * 1023);
+}
+
 test "InstanceData carries the maps of the second UV layout beside the shadow bit and the fade" {
     const inst = gpu_types.InstanceData.fromMatrixWithFlags(zm.identity(), .{ .second_uv = 0b1010, .occlusion = 0.5 }, .{ .fade = 1 });
     try expect(inst.flags[0] == 1 + 255 * 2 + 0b1010 * 512);

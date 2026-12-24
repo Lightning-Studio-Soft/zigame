@@ -4,9 +4,7 @@
 
 @vertex
 fn vs_decal_surface_worn(in: VertexIn, @builtin(vertex_index) index: u32) -> VertexOut {
-    var out = worn_vertex(in, index);
-    out.receive_shadows = out.receive_shadows + 2.0 * floor(in.flags.x / 16384.0);
-    return out;
+    return owned(worn_vertex(in, index), in.flags.y);
 }
 
 @fragment

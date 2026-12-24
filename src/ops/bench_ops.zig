@@ -20,6 +20,7 @@ const Allocator = std.mem.Allocator;
 
 /// The largest baseline file read (a real one is about 1 KB).
 const max_baseline_bytes = 1024 * 1024;
+const perf_ops = @import("perf_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
 const input_ops = @import("input_ops.zig");
 const tick_ops = @import("tick_ops.zig");
@@ -360,6 +361,7 @@ pub fn opBench(ctx: *anyopaque, allocator: Allocator, request: api.BenchRequest)
     while (run < runs) : (run += 1) {
         try self.ops().setPlayState(.stopped);
         try self.ops().setPlayState(.playing);
+        if (run == 0) if (render_size) |size| try firstPicture(self, size[0], size[1]);
         self.timings.reset();
         self.gpu_timings.reset();
         self.timings.spans = if (run == 0) (if (timeline) |*ring| ring else null) else null;
@@ -462,6 +464,17 @@ pub fn opBench(ctx: *anyopaque, allocator: Allocator, request: api.BenchRequest)
 /// Milliseconds a frame, of what `frames` of them took together.
 fn eachOf(ns: u64, frames: u32) f64 {
     return @as(f64, @floatFromInt(ns)) / @as(f64, @floatFromInt(frames)) / std.time.ns_per_ms;
+}
+
+/// The picture before the first that counts: a host warms up before it has the
+/// scene, whose own shaders and textures are made for this one. In no number.
+fn firstPicture(self: *Session, width: u32, height: u32) api.Error!void {
+    const renderer = self.renderer orelse return error.NotSupported;
+    procgen_ops.sync(self);
+    _ = renderer.renderFrame(self, width, height) catch |err| {
+        return opsFail("bench: render", @errorName(err), error.RenderFailed);
+    };
+    _ = perf_ops.takeScreensDrawn(self);
 }
 
 /// One offscreen frame for `bench --render`: timed on the session's clock

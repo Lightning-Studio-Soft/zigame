@@ -498,7 +498,9 @@ because the entity may be gone by the time anyone reads the trace — that is th
 contact normal for a collision, the script and line for an error, the clip and bus for a sound
 (every one-shot from a script, the `play_sound` tool or a reaction row; `"missing": true` when
 the clip is not in the project), and a `Music` track as it starts — the first, and each one a
-crossfade brings in — with `"music": true`.
+crossfade brings in — with `"music": true`. A **cue** (docs/PROJECT_FORMAT.md → "Cues") is a
+`script_event` row `{"event":"cue","cue":"hit"}` on the entity it is about, and an `audio_play`
+row for its sound; a client's trace has the ones it was shown.
 
 A variable that a script writes over and over (a clock, a speed) would push everything else out of
 the ring. Its first eight changes have a row each; then its newest row grows instead, and says how
@@ -624,7 +626,7 @@ session reproducible.
 | `step` | advance N fixed frames |
 | `get_state` | the digest, the frame, the play state, the entity count, optionally the entities |
 | `eval` | one Lua expression against the live world, read-only: `Enemy.Transform.position.y`, `vars.coins` (docs/SCRIPTING.md → "The console") |
-| `run_lua` | a Lua chunk that CHANGES the world, with the scripts' API and budget: its value plus every entity it touched; `running_only` keeps a test's set-up out of the scene Stop restores (docs/SCRIPTING.md → "The agent's Lua") |
+| `run_lua` | a Lua chunk that CHANGES the world, with the scripts' API and budget: its value plus every entity it touched; one that fails changes nothing; `running_only` keeps a test's set-up out of the scene Stop restores (docs/SCRIPTING.md → "The agent's Lua") |
 | `events` | what happened, filtered |
 | `probe_pixels` | mean/min/max luma and per-channel means over a rectangle of a rendered frame |
 | `run_tests` | the play tests, with the failing assertion and its event tail |
@@ -671,6 +673,8 @@ after `start` and as it was found after `here`. Stop empties the trace, so `"end
 `events` still has every row. `width` x `height` is each picture's size, 640x360 when absent: a
 quarter of a 1280x720 picture's pixels, so about a third of its cost to a model. `sheet: true` puts
 every picture on one labelled sheet. At most 24 moments, 16 pictures and `step`'s own most frames.
+The pictures of a sheet are all in memory until the last one is taken, 512 MB of them at most:
+sixteen of 3840x2160 fit, and a call that wants more is told the size that does.
 
 **The answer** is a line for each moment (its frame, what happened with counts, then fields, times,
 warnings and errors), and after it each picture under a caption. The command line prints the
@@ -769,7 +773,7 @@ the simulation over the picture (docs/PHYSICS.md →
 "Seeing it: the debug draw"):
 
 ```bash
-zigame screenshot . --debug colliders,triggers      # all, none, or any of the thirteen
+zigame screenshot . --debug colliders,triggers      # all, none, or any of the layers
 ```
 
 ```json
@@ -947,7 +951,8 @@ OVER BUDGET: The game's own files take 70 MB in a build, and the download budget
   in it: two at 33.3 ms. The CPU's wait for the GPU is not in it, since a game's window does not wait,
   and nor is what other programs had the processor for ("On a busy computer"), nor the frames that stood
   out, the first pictures above all: it is less than the `ms/frame` above. Without `--render` the picture
-  is in neither side, and the row says `(no picture)`.
+  is in neither side, and the row says `(no picture)`. With it one picture is drawn before the first frame that
+  counts, so no shader of the scene is made in a number.
 - **The memory** is what the game holds at the end of the run, counted as the perf monitor counts it.
 - **The download** is what `zigame check` counts.
 
@@ -1021,7 +1026,9 @@ of the budget or more, its next step is there too, for a slower computer than th
   (`harness/frame_report_pixels.zig`): with no `resolution`, or one at 1 or above. Not in a flat game, whose
   pixels are its look, nor where a `frame_rate` chooses the scale.
 - **The air and the sky** have rows of their own: "The air that light shines through" is the passes `air_light`
-  and `air_sum`, and its next step begins with a lower `air_quality`; "The full sky" is `sky_tables`. What the
+  and `air_sum`, and its next step begins with a lower `air_quality`; "The full sky" is `sky_tables`;
+  "The clouds in the sky" is `cloud_march`, and `cloud_noise` in the first frame alone (what lays them over the
+  scene is in `main`). What the
   processor does for the two, the `FogVolume`s it sorts and the sky's tables it works out, is a part with a time
   of its own.
 - **A frame that stood out is not what a frame takes.** A new picture is drawn cold: its shaders are
@@ -1236,7 +1243,7 @@ By file:
 | a script | what every table, string and function it can still reach takes, over all entities that run it, and the one table or long text most of it is in, as the script writes it: `self.trail`, 12,000 entries (`scripting/heap_walk.zig`) |
 | physics | a collision mesh by its file and triangles, and all bodies together |
 | entities | by the name copies share: `Bullet x 8,000` |
-| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); and "the full sky" |
+| the picture itself | what is drawn into and from: shadow maps, the picture before its effects, screen effects; with a `rendering.resolution` also the scene at its own resolution, the picture at its full size and the frames it is rebuilt from; "the air that light shines through", as large as `air_quality` says, once for each view that has air (a screenshot's is half as large: it keeps no history); "the full sky"; and "the clouds", as large as `cloud_quality` says; and "rain, snow and sand", as many as `weather_quality` says |
 
 **Growing.** `--memory` plays ten seconds of the saved scene out of sight and looks near the start, half
 way and at the end, with Lua's garbage collected before each look. What took more at each look, by a
@@ -1292,7 +1299,8 @@ GPU spent is measured apart, on the GPU's own clock, one time per pass:
   scene, and what the processor does before the next part is no work of the GPU's.
 - **On a Mac** a pass's time runs from its first vertex to its last pixel, and an Apple GPU starts
   a pass's vertices while the one before still shades. The time the two share is the earlier one's,
-  so the passes add up to the frame there too, and a small pass behind a big one reads as small.
+  so the passes add up to the frame there too, and a small pass behind a big one reads as small, or
+  as nothing at all.
 - **`best_ms`** is each pass's cheapest frame. ⚠ **A GPU time is only as good as the clock it
   ran at.** A GPU left idle between frames lowers its clock, and another program's load raises
   it again: on a Radeon 8060S the same frame, the same 19.85 M pixels, read 27.2 ms for one
@@ -2985,11 +2993,12 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `import_sidecar` | `assets/import_settings.zig` | encoded and read again |
 | `material` | `assets/material_file.zig` | encoded and read again |
 | `strings` | `ui/strings.zig` | written and read again |
+| `loose_json` | `project/loose_json.zig` — `.gemini/config.json`, in which a repository names a folder Antigravity CLI runs hooks from (docs/PRIVACY.md → "Trusting a project") | whatever a strict reader finds there it finds too, in whole letters |
 | `subtitles` | `project/subtitles.zig` — `subtitles.json` (docs/AUDIO.md → "Subtitles") | every line is whole letters inside its limits, in the sound's order; a line put in is there when the file is read again, one taken out is gone, and the same change twice writes the same bytes |
 | `save` | `save/save.zig`, through `readWith` with its extras (`script_states`, `procgen`, `crowds`) | applied to a scene, its `crowds` restored by the load's ids and stepped, saved with its extras, applied to a fresh copy: the same save; as a sample save (docs/PROJECT_FORMAT.md → "Sample saves") it has lost nothing; put back as a check does it, everything the load takes away is lost or named |
 | `tar` | `package/archive.zig` — the single-file payload and a downloaded update | every entry's path is one the extractor would write |
 | `pe_header` | `package/pe_subsystem.zig` — the launcher header `zigame build` makes a GUI program (docs/PACKAGING.md → "The launcher is a GUI program") | a refusal writes nothing; an acceptance changes only the subsystem's two bytes, leaves them saying GUI, and a second patch is a no-op |
-| `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit`; what a copy of another version says of itself makes sentences of plain text, and it can read why it is turned away |
+| `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `net/actions.zig`, `net/cues.zig`, `net/roster.zig`, `net/description.zig`, `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync, action, cue and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit`; what a copy of another version says of itself makes sentences of plain text, and it can read why it is turned away |
 | `zip` | `assets/zip_reader.zig` — a kit's archive, from `import_assets` or a `fetch_asset` download (docs/ASSETS.md → "Importing a kit") | every entry it lists has a name the reader's own rule accepts (none climbs out), and reads back exactly the size it declared |
 | `credits` | `assets/credits.zig` — `credits.json` (docs/ASSETS.md → "Credits and licences") | every kept path is canonical and covers itself; `CREDITS.md` renders; encoded and read again: the same bytes |
 | `moves` | `fighting/frame_data.zig` — `*.moves.json` (docs/FIGHTING.md) | `order`, `find`, button bits, action names, startup/active/recovery/advantage and combo scaling |
@@ -2997,6 +3006,8 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `wfc` | `procgen/wfc.zig` — `*.wfc.json` (docs/PROCGEN.md) | `deadSide` and `solve`: every solved cell is in bounds, borders and adjacent sockets match, and solving twice gives the same digest |
 | `procgen_edits` | `procgen/edits.zig` — `*.edits.json` (docs/PROCGEN.md) | every loaded edit passes `problem()`, `shapeDistance`, `bounds`; re-encoded and reloaded: the same bytes |
 | `sound_recipe` | `sound_design/recipe.zig` — `*.recipe.json` (docs/AUDIO.md) | written back, parsed again and written again: the same bytes |
+| `cue` | `cues/cue_file.zig` — `*.cue.json` (docs/PROJECT_FORMAT.md → "Cues") | encoded, read again and encoded again: the same bytes |
+| `script_words` | `project/lua_words.zig`, `project/net_script_check.zig` — a script as `zigame check` reads it, never run (docs/NETWORKING.md → "What `zigame check` says") | every word is a piece of the file, in its order; whatever is said is said of a line that is there |
 | `progress` | `save/progress.zig` — `progress.json` (docs/PROJECT_FORMAT.md) | records, volumes, `formatTime`; written back, parsed again and written again: the same bytes; as a sample it has lost nothing |
 | `player_settings` | `runtime/player_settings.zig` — `player settings.json` (docs/CONTROLS.md) | every player's map keeps the game's actions in the game's order, a button prompt on any device is whole characters; written back, parsed again and written again: the same bytes |
 | `cube_lut` | `assets/cube_lut.zig` — `.cube` 3D LUTs (docs/RENDERING.md) | `rgb.len == size³ × 3`, `sample` stays finite on edge and extreme probes, `toRgba8` produces `size³ × 4` bytes |
@@ -3150,8 +3161,10 @@ Native only: the browser build is `wasm32`, where `usize` is 32 bits, and an add
 PNG chunk's `pos + 12 + len` can wrap there and not here. The two such sums the fuzz stream
 noted (the PNG chunk offset, the GLB chunk length) are fixed and have hostile-input tests that
 `zig build web-test` runs as wasm32 (table above); a length a FILE supplies is checked with
-`util/span.zig`'s `fits` (`start <= total and length <= total - start`), never with a sum. The
-rest of the web build's checks (`node tools/web/…`) run real projects, not hostile ones.
+`util/span.zig`'s `fits` (`start <= total and length <= total - start`), never with a sum. A
+type that std picks by the width of `usize` is as easy to miss: `std.math.log2_int(usize, …)`
+answers a `u6` here and a `u5` there, so name a type for it before you add to it. The rest of the
+web build's checks (`node tools/web/…`) run real projects, not hostile ones.
 
 ## The window on Linux
 

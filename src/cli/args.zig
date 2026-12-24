@@ -100,6 +100,9 @@ pub const Command = enum {
     /// `zigame texture <dir> <shape> [size]` — a small PNG drawn by the engine,
     /// credited as made (the `make_texture` op, docs/ASSETS.md → "Made assets").
     texture,
+    /// `zigame remove-file <dir> <path>` — one file nothing uses, out of the
+    /// project (the `remove_file` op, docs/PROJECT_FORMAT.md → "Removing a file").
+    remove_file,
     /// `zigame screen <dir> ls|layout` — the game's screens: what it has, and
     /// one of them measured for a window size (docs/UI.md).
     screen,
@@ -122,7 +125,8 @@ pub const Command = enum {
     /// `perf`, docs/PROJECT_FORMAT.md).
     perf,
     /// `zigame network <dir> ls|set <json-object>` — how the game plays over
-    /// the network (project.json `net`: the lockstep tick rate).
+    /// the network (project.json `net`: the lockstep tick rate, how far state
+    /// sync tells of a thing and what a client may cost).
     network,
     /// `zigame crowd <dir> stats [--json]` — every `Crowd`'s units, steps and
     /// per-phase milliseconds, the `crowd_stats` op (docs/SCALE.md).
@@ -156,6 +160,9 @@ pub const Command = enum {
     /// — the scene's sky, sky lighting, fog and shadow quality
     /// (docs/PROJECT_FORMAT.md → "Environment").
     environment,
+    /// `zigame weather <dir> ls | set <kind|json-object> [--in <seconds>]` — the
+    /// scene's `Weather` (docs/RENDERING.md → "Weather").
+    weather,
     /// `zigame style <dir> ls [--json] | set <name> [--json]` — the art style
     /// the whole game is drawn in (docs/RENDERING.md → "Art styles").
     style,
@@ -224,7 +231,7 @@ pub const Command = enum {
     /// `write_agent_files` op (docs/PROJECT_FORMAT.md → "The agent guide").
     agent_files,
     /// `zigame agent-model <dir> [<model>|default] [--effort <level>|default]
-    /// [--agent claude|codex|gemini] [--json]` — the model and reasoning effort
+    /// [--agent claude|codex|gemini|antigravity] [--json]` — the model and reasoning effort
     /// the project's agent CLI starts with, the `set_agent_model` op
     /// (docs/EDITOR.md → "Choosing the agent and model").
     agent_model,
@@ -370,8 +377,8 @@ pub const PerfAction = enum { ls, set };
 /// Read or patch the network settings (`net`).
 pub const NetworkAction = enum { ls, set };
 
-/// `zigame net simulate|host|join`.
-pub const NetAction = enum { simulate, host, join, serve };
+/// `zigame net simulate|host|join`, and `told`: who is told of what.
+pub const NetAction = enum { simulate, host, join, serve, told };
 /// `zigame crowd <dir> <action>`: the crowds' numbers. Spawning and killing
 /// are live session state with no CLI door, like the selection.
 pub const CrowdAction = enum { stats };
@@ -420,6 +427,8 @@ pub const TagsAction = enum { ls, set };
 pub const PermissionsAction = enum { ls, rm, reset, add, deny, bypass };
 /// The scene's `Environment`: read it, patch fields, or apply a sun preset.
 pub const EnvironmentAction = enum { ls, set, preset };
+/// The scene's `Weather`: read it, or have another.
+pub const WeatherAction = enum { ls, set };
 
 /// `zigame style <dir> <action>`: list the styles, or dress the game in one.
 pub const StyleAction = enum { ls, set };
@@ -570,6 +579,9 @@ pub const Invocation = struct {
     metadata_action: ?MetadataAction = null,
     snap_action: ?SnapAction = null,
     environment_action: ?EnvironmentAction = null,
+    weather_action: ?WeatherAction = null,
+    /// `weather set <kind> --in <seconds>`: how long the change takes.
+    in_seconds: ?f64 = null,
     style_action: ?StyleAction = null,
     camera_action: ?CameraAction = null,
     tags_action: ?TagsAction = null,
@@ -607,6 +619,8 @@ pub const Invocation = struct {
     stage: ?[]const u8 = null,
     /// `blender run --params <json-object>`: the script's `zigame.params`.
     params: ?[]const u8 = null,
+    /// `blender stage --spawn <json>`: where the stage's model stands in the scene.
+    spawn: ?[]const u8 = null,
     /// `blender run --file art/<name>.blend`: the file the script runs against.
     file: ?[]const u8 = null,
     /// `blender render --views front,three_quarter,turntable`.
@@ -690,7 +704,7 @@ pub const Invocation = struct {
     /// run, 1 or more (`agentMaxTurns`). A `--say` run without it is capped at
     /// `say_max_turns`; a person chatting has no cap unless they name one.
     max_turns: ?u32 = null,
-    /// `editor --agent claude|codex|gemini`: which agent CLI hosts the chat
+    /// `editor --agent claude|codex|gemini|antigravity`: which agent CLI hosts the chat
     /// (default: the project's choice, else the last one used, else whichever is installed).
     agent: ?[]const u8 = null,
     /// `agent-model --effort <level>|default`: the reasoning effort to pick.
@@ -776,6 +790,7 @@ pub const Invocation = struct {
     /// `rumble --pad N`: one controller, counted from 1 (null is player 1).
     pad: ?u8 = null,
     /// `rumble --player N`: that player's controllers (null is player 1's).
+    /// `net told --player N`: that player alone (null is all of them).
     player: ?u8 = null,
 
     // ─── Networking (docs/NETWORKING.md) ─────────────────────────────────
@@ -795,6 +810,8 @@ pub const Invocation = struct {
     loss_percent: ?f32 = null,
     /// `net simulate --seed N`: the network's randomness and the input scripts.
     seed: ?u64 = null,
+    /// `net simulate --shots N`: the host's last judged blows to list, 0 to 32.
+    shots: ?u32 = null,
     /// `net host --players N`: start once this many have joined (2 … 16; 8 in lockstep and rollback).
     players: ?u8 = null,
     /// `net host|join --delay N`: the input delay in ticks (null: adaptive).
@@ -820,9 +837,9 @@ pub const Invocation = struct {
     kind: ?[]const u8 = null,
     /// `events --since N`: only events from frame N on.
     since: ?u64 = null,
-    /// `events --entity N`: only events about one entity.
+    /// `events --entity N`: only events about one entity. `net told --entity N`: that one.
     entity: ?u32 = null,
-    /// `events --max N`: how many events to print.
+    /// `events --max N`: how many events to print. `net told --max N`: how many things.
     max: ?u32 = null,
     /// `bench --frames N`: how many frames to measure.
     frames: ?u32 = null,
@@ -1026,7 +1043,7 @@ pub const Invocation = struct {
             .sound => true,
             // A live match with a window is a game a person hears.
             // A server hears nothing and draws nothing.
-            .net => !self.headless and self.net_action != null and self.net_action.? != .simulate and self.net_action.? != .serve,
+            .net => !self.headless and self.net_action != null and (self.net_action.? == .host or self.net_action.? == .join),
             else => false,
         };
     }
@@ -1067,6 +1084,8 @@ pub const ParseError = error{
     UnknownMetadataAction,
     UnknownSnapAction,
     UnknownEnvironmentAction,
+    UnknownWeatherAction,
+    SecondsWithoutWeather,
     UnknownStyleAction,
     UnknownCameraAction,
     UnknownTagsAction,
@@ -1821,7 +1840,7 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.dir = found[2];
             invocation.rest_start = 3;
             try checkArity(found.len - 3, switch (action) {
-                .simulate, .host, .serve => .{ .min = 0, .max = 0 },
+                .simulate, .host, .serve, .told => .{ .min = 0, .max = 0 },
                 .join => .{ .min = 1, .max = 1 },
             });
             if (action == .join and !net_address.namesPort(found[3])) return error.MissingPort;
@@ -1857,6 +1876,19 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             try checkArity(found.len - 3, switch (action) {
                 .ls => .{ .min = 0, .max = 0 },
                 .set, .preset => .{ .min = 1, .max = 1 },
+            });
+        },
+        .weather => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action = std.meta.stringToEnum(WeatherAction, found[2]) orelse return error.UnknownWeatherAction;
+            invocation.weather_action = action;
+            // The seconds of a change, and `ls` changes nothing.
+            if (action == .ls and invocation.in_seconds != null) return error.SecondsWithoutWeather;
+            invocation.rest_start = 3;
+            try checkArity(found.len - 3, switch (action) {
+                .ls => .{ .min = 0, .max = 0 },
+                .set => .{ .min = 1, .max = 1 },
             });
         },
         .style => {
@@ -1999,8 +2031,8 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = 2;
             try checkArity(found.len - 2, .{ .min = 1, .max = 2 });
         },
-        // `zigame vat <dir> <model> [--clips A,B] [--fps N]`.
-        .vat => {
+        // `zigame vat <dir> <model> [--clips A,B] [--fps N]`, `zigame remove-file <dir> <path>`.
+        .vat, .remove_file => {
             if (found.len < 3) return error.MissingArgument;
             invocation.dir = found[1];
             invocation.rest_start = 2;
@@ -2268,6 +2300,8 @@ pub fn commandFromName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "agent_model")) return null;
     if (std.mem.eql(u8, name, "how-to")) return .how_to;
     if (std.mem.eql(u8, name, "how_to")) return null;
+    if (std.mem.eql(u8, name, "remove-file")) return .remove_file;
+    if (std.mem.eql(u8, name, "remove_file")) return null;
     if (std.mem.eql(u8, name, "agent_files")) return null;
     if (std.mem.eql(u8, name, "play_look")) return null;
     // `zigame serve <dir>` is `zigame net serve <dir>`.
@@ -2417,6 +2451,10 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.loss_percent = loss;
     } else if (std.mem.eql(u8, key, "seed")) {
         invocation.seed = std.fmt.parseInt(u64, value, 0) catch return error.InvalidOptionValue;
+    } else if (std.mem.eql(u8, key, "shots")) {
+        const shots = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
+        if (shots > 32) return error.InvalidOptionValue;
+        invocation.shots = shots;
     } else if (std.mem.eql(u8, key, "delay")) {
         const delay = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
         if (delay == 0 or delay > 60) return error.InvalidOptionValue;
@@ -2450,6 +2488,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.stage = value;
     } else if (std.mem.eql(u8, key, "params")) {
         invocation.params = value;
+    } else if (std.mem.eql(u8, key, "spawn")) {
+        invocation.spawn = value;
     } else if (std.mem.eql(u8, key, "file")) {
         if (value.len == 0) return error.InvalidOptionValue;
         invocation.file = value;
@@ -2625,6 +2665,10 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         const seconds = std.fmt.parseFloat(f64, value) catch return error.InvalidOptionValue;
         if (!(seconds > 0) or !std.math.isFinite(seconds)) return error.InvalidOptionValue;
         invocation.seconds = seconds;
+    } else if (std.mem.eql(u8, key, "in")) {
+        const seconds = std.fmt.parseFloat(f64, value) catch return error.InvalidOptionValue;
+        if (!(seconds >= 0 and seconds <= 3600)) return error.InvalidOptionValue;
+        invocation.in_seconds = seconds;
     } else {
         return error.UnknownOption;
     }
@@ -2697,21 +2741,24 @@ pub const UsageLine = struct {
     }
 };
 
+/// What `--agent` takes.
+const agent_names = agent_api.offeredNames("", "|");
+
 /// Every line of `zigame --help`, in the order it prints them.
 pub const usage_lines = [_]UsageLine{
-    .{ .syntax = "zigame [editor] [dir] [--port N] [--agent claude|codex|gemini] [--demo] [--say TEXT] [--max-turns N] [--driver FILE] [--dangerously-skip-permissions] [--turbo POLICY]", .text = "Open the editor on a project (default: the current directory) hosting an agent CLI (Claude Code, Codex or Gemini CLI; --agent picks one, else the last used here, else the project's choice, else the first of them installed, Gemini CLI last); a folder that is not a project opens the welcome sheet (recent projects, new project, open folder). --demo plays the scripted conversation, --say submits one turn at startup (dev; each turn of the run is capped at 40 agent steps), --max-turns N sets that cap for this run (Claude Code). --driver FILE opens the editor's driver (D45): a second MCP server on 127.0.0.1, for your own tools rather than the agent, that answers only a fresh token; its port, token and pid go to FILE (created 0600, outside the project, removed when the editor closes). Nothing listens without it. --dangerously-skip-permissions skips every permission prompt for this run, in a trusted project only (D49): the chat says so in red the whole time. --turbo POLICY turns Turbo mode on from the start: no one at the keyboard, the policy turbo/POLICY.json in your own config folder (safe is built in) answers every prompt, the agent decides its own questions, and the first message (--say's too) starts a run held to the policy's limits; a policy that does not load leaves it off and sends nothing." },
+    .{ .syntax = "zigame [editor] [dir] [--port N] [--agent " ++ agent_names ++ "] [--demo] [--say TEXT] [--max-turns N] [--driver FILE] [--dangerously-skip-permissions] [--turbo POLICY]", .text = "Open the editor on a project (default: the current directory) hosting an agent CLI (Claude Code, Codex, Gemini CLI or Antigravity CLI; --agent picks one, else the last used here, else the project's choice, else the first of them installed, Google's two last); a folder that is not a project opens the welcome sheet (recent projects, new project, open folder). --demo plays the scripted conversation, --say submits one turn at startup (dev; each turn of the run is capped at 40 agent steps), --max-turns N sets that cap for this run (Claude Code). --driver FILE opens the editor's driver (D45): a second MCP server on 127.0.0.1, for your own tools rather than the agent, that answers only a fresh token; its port, token and pid go to FILE (created 0600, outside the project, removed when the editor closes). Nothing listens without it. --dangerously-skip-permissions skips every permission prompt for this run, in a trusted project only (D49): the chat says so in red the whole time. --turbo POLICY turns Turbo mode on from the start: no one at the keyboard, the policy turbo/POLICY.json in your own config folder (safe is built in) answers every prompt, the agent decides its own questions, and the first message (--say's too) starts a run held to the policy's limits; a policy that does not load leaves it off and sends nothing." },
     .{ .syntax = "zigame drive <file> status | transcript [--since N] [--detail] | send <text> | answer <json> | decide approve|deny [note] | stop | capture <png> | dismiss", .text = "Drive a running editor that was started with --driver <file>: one driver tool per call, its answer printed. status: the agent, its turn and any open card; transcript: the chat from entry N on (whole texts with --detail); send: the words as typed into the composer and sent (slash commands too; refused while a turn runs); answer: the open question card, one answer per question (a label, its number, a list, or {\"pick\":…,\"words\":…}); decide: the open approval or plan card; stop: interrupt the turn; capture: a PNG of the editor window; dismiss: close the first-run tour over the chat, as Esc does. It clicks what you would click; it is not an ops command and the agent has no such tool." },
     .{ .syntax = "zigame new <dir> [--template empty|sandbox3d|platformer|top_down_2d|platformer_game | --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout] [--name X]", .text = "Create a project from a template, git init and make the first commit. --example makes a copy of one of the finished example games instead (docs/TEMPLATES.md)." },
     .{ .syntax = "zigame run <dir> [--headless] [--seconds N] [--size WxH] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]", .text = "Play the default scene in its own window using project.json window settings. --size overrides the saved dimensions for this run. WASD and arrow keys reach scripts; Esc opens a configured pause menu, otherwise it quits. The close button quits. --headless ticks with no window until Ctrl+C; --seconds N stops after N simulated seconds. --record writes input to a .replay file, --replay plays one back (headless, in a second session), --replay with --watch plays it in the window in real time and prints the same final digest, --until N stops at frame N, --digest prints each frame's state digest, --trace writes every game event as a JSON line, and --chrome-trace writes every frame split by system as a Chrome trace (open it in ui.perfetto.dev). Every 5 s a window logs its pacing line: frame intervals (p50/p95/p99/max), the steps each frame ran, and how far the motion strayed. An output path is absolute, or relative to the project." },
     .{ .syntax = "zigame build <dir> [--out <path>] [--name X] [--target windows-x86_64|linux-x86_64|macos-aarch64] [--single-file] [--mac-app] [--targz] [--installer] [--deb] [--update <base-url>] [--new-update-key] [--web [--wasm <path>]]", .text = "Package the project into a folder someone can double-click: <out>/<Name>/ (default <dir>/dist/<Name>) holds a copy of this executable, the game/ folder and zigame-launch.json. --target packages for another platform instead: its pinned zigame runtime is downloaded once into the per-user cache, verified by size and sha256, and the bundle goes to <out>/<target>/<Name>/ (`zigame runtimes`). --single-file also writes <out>/<Name>-single/<Name>.exe: the same bundle inside one executable, unpacked next to the user's other games the first time it runs. --mac-app writes <Name>.app + make_dmg.sh, --targz the Linux tarball + AppImage recipe, --installer the Inno Setup script + build-installer.cmd, each from a bundle for ITS platform (another platform's goes to <out>/<target>/ around its pinned runtime) and finished by hdiutil, appimagetool or ISCC when that tool is installed (ZIGAME_ISCC/ZIGAME_HDIUTIL/ZIGAME_APPIMAGETOOL, PATH, its install folder); a missing tool is named with where to get it. --deb writes a Debian package installing under /opt/<package> with a menu entry, from a bundle with a Linux launcher (built on Linux, or with --target linux-x86_64). --update <base-url> also writes <out>/<Name>-update/latest.json (Ed25519-signed; it needs .zigame/update-key.secret and an https:// base URL, and refuses the build without either) naming the single-file exe or, without --single-file, a fresh .tar.gz of the bundle; the launch file gains \"version\" and \"update\" so the built game checks <base-url>/latest.json on its own (docs/PACKAGING.md -> \"Updates\"). --new-update-key writes that secret and prints its public key, without building anything. --web builds for the browser instead (on its own, no other target): <out>/<Name>-web/ holds index.html, the page's scripts, zigame.wasm (the web game module: --wasm <path>, else ZIGAME_WEB_WASM, else web/zigame.wasm beside this zigame's folder, which `zig build web` makes) and game.tar (the project), and <out>/<Name>-web.zip is that folder with index.html at its root, for itch.io's HTML5 upload. A project with native code (src/root.zig) is built only once the folder is trusted (--trust, or the question at the terminal): its library goes into game/.native/ for the bundle's platform, and --web links it into zigame.wasm with the pinned Zig and the engine archive libzigame-web.a beside the module (`zig build web` makes both), else the one this engine pins (downloaded once, size and sha256 checked). Refuses a project that fails `zigame check` (docs/PACKAGING.md, docs/WEB.md -> \"Native code\")." },
     .{ .syntax = "zigame check <dir>", .tool = "check" },
     .{ .syntax = "zigame agent-files <dir> [--json]", .tool = "write_agent_files" },
-    .{ .syntax = "zigame agent-model <dir> [<model>|default] [--effort <level>|default] [--agent claude|codex|gemini]", .tool = "set_agent_model" },
+    .{ .syntax = "zigame agent-model <dir> [<model>|default] [--effort <level>|default] [--agent " ++ agent_names ++ "]", .tool = "set_agent_model" },
     .{ .syntax = "zigame native <dir> [--force] [--json]", .tool = "build_native" },
     .{ .syntax = "zigame blender <dir> status [--json]", .tool = "blender_status" },
     .{ .syntax = "zigame blender <dir> setup [--force] [--json]", .text = "Set up Blender for you (D36): find one on this machine (PATH, Program Files, Steam, zigame's own tools folder), or download the pinned LTS from blender.org, check its SHA-256 against the one blender.org publishes and this engine pins, unpack it into zigame's per-user tools folder (never onto PATH, no administrator rights), then write and enable zigame's add-on in Blender's user scripts. --force installs even when one is found. The person's command: there is no MCP tool for it, and the chat's /blender card is the same thing." },
     .{ .syntax = "zigame blender <dir> run [script.py] --file art/<name>.blend [--stage <name>] [--params <json-object>] [--background] [--json]", .tool = "blender_run" },
-    .{ .syntax = "zigame blender <dir> stage <stage> art/<name>.blend [--params <json-object>] [--json]", .tool = "blender_stage" },
+    .{ .syntax = "zigame blender <dir> stage <stage> art/<name>.blend [--params <json-object>] [--spawn <json>] [--json]", .tool = "blender_stage" },
     .{ .syntax = "zigame blender <dir> stages [stage] [--json]", .tool = "blender_stages" },
     .{ .syntax = "zigame blender <dir> render art/<name>.blend [--views front,three_quarter,turntable] [--size WxH] [--object <name>] [--json]", .tool = "blender_render" },
     .{ .syntax = "zigame blender <dir> export art/<name>.blend [--to assets/<path>.glb] [--object <name>] [--json]", .tool = "blender_export" },
@@ -2733,7 +2780,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame play-look <dir> \"90 up:hold\" \"jump until=landed\" ... [--size WxH] [--sheet] [--out p] [--json]", .tool = "play_look" },
     .{ .syntax = "zigame capture <dir> [--out p.png|folder|clip.mp4|clip.avi] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered, at the project's own render scale, into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). With --replay and an --out ending in .avi or .mp4 the recording becomes that one video, with sound (1280x720 unless --size says, 30 a second unless --fps does): the .avi is written by the engine itself, the .mp4 by ffmpeg when it is on PATH, else an .avi is left in its place; --progress prints how far it is. An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
-    .{ .syntax = "zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]", .tool = "net_simulate" },
+    .{ .syntax = "zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--shots N] [--json]", .tool = "net_simulate" },
+    .{ .syntax = "zigame net told <dir> [--player N] [--entity ID] [--max N] [--seconds N]", .tool = "who_is_told" },
     .{ .syntax = "zigame net host <dir> [--port N] [--ws-port N] [--model lockstep|rollback|state_sync] [--players N] [--delay N] [--headless] [--seconds N]", .text = "Host a match of this project over UDP on this machine (docs/NETWORKING.md): the window (or --headless) waits until --players (2) have joined, then the game runs in lockstep, or what --model names (rollback; or state sync: the host simulates, the clients draw its snapshots and predict their own players); a joiner plays the host's model, so a join line or link names none. --port picks the port (4242; 0 for any free one). It prints what the others type to join: this machine's own address and that port. --ws-port N also takes WebSocket joiners on TCP port N in the same match (a browser page opened with ?join=ws://<host>:N, or zigame net join ws://<host>:N; 0 for any free one; the ws:// address is printed); plain ws:// only, so an https page needs a proxy that ends the TLS in front (wss://). --seconds N ends it after N seconds. Sends datagrams to the peers that joined and to nobody else (docs/PRIVACY.md)." },
     .{ .syntax = "zigame net join <dir> <host:port|ws://host:port> [--model lockstep|rollback|state_sync] [--delay N] [--headless] [--bot [--seed N]] [--seconds N]", .text = "Join a match hosted at host:port over UDP (4242 is the port unless the host chose another; an address without one is refused), or at a ws://host:port URL over WebSocket (a host started with --ws-port), with the same project, with a window or --headless; it plays the host's model, which the host names as it lets it in (--model names one, and a host playing another refuses the join). --bot presses a seeded random walk over the input map instead of the keys (the one net simulate presses; --seed picks it, 1 by default): one machine can fill a server with players. A state-sync client prints its corrections and any desync when it ends. Sends datagrams to that host and to nobody else." },
     .{ .syntax = "zigame serve <dir> [--port N] [--ws-port N] [--bind ADDR] [--max-players N] [--seconds N]", .text = "Run a dedicated server for this project (docs/NETWORKING.md -> \"A dedicated server\"): state sync with no player of its own, no window, no GPU and no sound. Players join at any time, up to --max-players (16; 1 to 16), and leave; a leaver's slot goes to the next, and it runs on with nobody there. It listens on UDP --port (4242; 0 for any free one) on --bind (every interface, 0.0.0.0, unless told; 127.0.0.1 for this machine only), and with --ws-port N on that TCP port of the same interface too, for browser pages (?join=ws://<server>:N) and ws:// bots (0 for any free one); it prints the addresses to join, a status line every 10 s (players, bytes a second each way, tick p50/p99) and one at the end. --seconds N stops it after N seconds. Sends datagrams only to the players who joined (docs/PRIVACY.md)." },
@@ -2794,7 +2842,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame asset <dir> credit <path> [--license L] [--author A] [--source S] [--title T] [--attribution TEXT] | --remove | --refresh", .tool = "credit_asset" },
     .{ .syntax = "zigame asset <dir> ls [--json]", .tool = "list_assets" },
     .{ .syntax = "zigame asset <dir> render assets/x.glb[#Node] [--views front,back,left,right,top,three_quarter,turntable|none] [--frames N] [--size WxH] [--out .zigame/<folder>] [--json]", .tool = "render_asset" },
-    .{ .syntax = "zigame asset <dir> rm <path> [--force]", .text = "Delete a file from assets/ (and its .import.json sidecar). Refuses while any scene, material file or script names it — --force deletes it anyway. There is no MCP tool for this: throwing away a person's file is theirs to decide, and `list_assets` already tells the agent what is unused." },
+    .{ .syntax = "zigame remove-file <dir> <path> [--json]", .tool = "remove_file" },
+    .{ .syntax = "zigame asset <dir> rm <path> [--force]", .text = "Delete a file from assets/ (and its .import.json sidecar). Refuses while any scene, material file or script names it — --force deletes it anyway. That is the person's alone: the agent's `remove_file` takes only what nothing uses, and Undo brings it back." },
     .{ .syntax = "zigame prefab <dir> ls [--json]", .tool = "list_prefabs" },
     .{ .syntax = "zigame prefab <dir> make <id> [--out prefabs/<name>.json]", .tool = "make_prefab" },
     .{ .syntax = "zigame prefab <dir> instantiate <prefabs/x.json> [--at x,y,z] [--standing] [--parent <id>] [--name N]", .tool = "instantiate" },
@@ -2843,7 +2892,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame screen <dir> layout [name] [--size WxH] [--json]", .text = "Measure a screen for a window: every widget with the rectangle it lands on and the text it shows, then the layout findings over it (a widget outside its panel, two overlapping, a line that does not fit, a button under the hit target). This is how a screen is checked at 800x600 without looking at a picture." },
     .{ .syntax = "zigame window <dir> ls | set <json-object>", .text = "Read or save game window title, width, height, fullscreen and vsync. Set overlays only the named fields; null resets a field. Changes apply on the next run and in packaged games." },
     .{ .syntax = "zigame audio <dir> ls | set <json-object>", .text = "Read or save bus names and starting gains. Partial buses maps preserve other values; null resets a built-in or removes a custom bus. Apply requires stopped play. Runtime set_bus_volume remains temporary." },
-    .{ .syntax = "zigame rendering <dir> ls | set <json-object>", .text = "Read or save rendering defaults. Partial post_process fields preserve other values; null resets a field or removes the global fallback. Camera PostProcess components keep priority, including explicit disable. {\"resolution\":{\"scale\":0.67}} draws the scene smaller than the screen (0.33 to 2), with the HUD at full size, and rebuilds the picture from the frames before it; \"upscaler\":\"spatial\" uses one frame alone. \"frame_rate\":60 has the game's window choose the scale that holds it. {\"textures\":{\"budget_mb\":1536}} is the graphics memory textures may take, {\"textures\":{\"streaming\":false}} holds each one whole. {\"air_quality\":\"low\"} (or medium, high, auto) is how finely the light and the haze in the air are drawn. Applies during play and pause too." },
+    .{ .syntax = "zigame rendering <dir> ls | set <json-object>", .text = "Read or save rendering defaults. Partial post_process fields preserve other values; null resets a field or removes the global fallback. Camera PostProcess components keep priority, including explicit disable. {\"resolution\":{\"scale\":0.67}} draws the scene smaller than the screen (0.33 to 2), with the HUD at full size, and rebuilds the picture from the frames before it; \"upscaler\":\"spatial\" uses one frame alone. \"frame_rate\":60 has the game's window choose the scale that holds it. {\"textures\":{\"budget_mb\":1536}} is the graphics memory textures may take, {\"textures\":{\"streaming\":false}} holds each one whole. Applies during play and pause too." },
     .{ .syntax = "zigame trust ls | add <dir> | rm <dir>", .text = "The folders you trust to run their own code on this computer (your own trusted.json, never a project's; the editor's trust card and Settings > Privacy keep the same list). A command that opens a folder you have not trusted and that could run something of its own (.claude/ hooks, extra .mcp.json servers, native code in src/ or .native/, tools/*.lua, packages) lists it and asks at the terminal; nobody at a terminal (a script, CI) is never asked and the folder stays untrusted: no native code built or loaded, no project tools. `add` trusts a folder as it is now (a change to what it could run asks again), `rm` forgets it, `ls` lists them. --trust on any command, or ZIGAME_TRUST=1, answers yes ahead (docs/PRIVACY.md -> \"Trusting a project\")." },
     .{ .syntax = "zigame turbo ls | check <policy> | log [run-id] | new <policy>", .text = "Turbo mode's own files: `ls` lists the policies (safe is built in; yours are turbo/<policy>.json in your own config folder, %APPDATA%\\zigame\\turbo, ~/.config/zigame/turbo) and why one does not load; `check` prints what a run under a policy may do, its limits and the never-list, exit 1 when it does not load; `log` lists the runs in your state folder (%LOCALAPPDATA%\\zigame\\turbo, ~/.local/state/zigame/turbo) with how each ended, and `log <run-id>` prints one run's log, one JSON line per answer; `new` writes turbo/<policy>.json as a copy of safe for you to edit, never over a file that is there. Turbo mode itself is turned on in the editor (Settings > Permissions, --turbo, /turbo); no agent tool reads or changes any of it." },
     .{ .syntax = "zigame lanes <dir> [ls] [--json]", .tool = "lane_ls" },
@@ -2857,7 +2906,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame perf <dir> [--frames N] [--replay in.replay] [--frame N] [--scene s] [--render WxH] [--json]", .text = "Why is it slow? The answer comes first: whether a frame fits the budget, what costs the most (the script with its entity and line, the light, the model, its texture or material, the effect) and what to change; then what is next, and every system and GPU pass with what is under it. Plays the game headless for N frames (300 when unset: five seconds) or a recording, goes back to its slowest second, and draws that moment with and without each suspect. A game that is fast and still stutters is told so, with what happened in the frames it stopped at (a level loaded, a shader made, a garbage collection); --frame N opens one of them. The picture is 1920x1080, or the recording's. Changes nothing in the project." },
     .{ .syntax = "zigame perf <dir> --memory [--frames N | --replay in.replay] [--scene s] [--render WxH] [--json]", .text = "What holds the memory? Plays the saved scene in a session nobody sees (600 frames unless you say; --replay plays a recording) and looks at what is kept near the start, half way and at the end: every texture, model, sound, script and collision shape by its file, on the graphics card and in RAM, the entities by their name, and what the renderer keeps for itself. The answer comes first: whether it grew at every look or passes perf.memory_budget_mb, the file or the script's own table that is behind it, and what to change if it should have stopped by then." },
     .{ .syntax = "zigame perf <dir> ls | set <json-object>", .text = "Read or save the budgets (project.json perf): budget_ms, the milliseconds one frame (tick plus render) may take before the editor's perf overlay draws its budget line red and a sustained breach (45 of the last 60 frames) becomes a warning in the chat (16.6, 60 Hz, when unset; null resets), memory_budget_mb, the megabytes GPU textures, meshes, the ECS, the Lua heap and decoded audio may hold together, warned about the same way (none when unset; null removes it), and download_budget_mb, the megabytes the game's own files may take in a build, which check and a build warn past (none when unset; null removes it). A bench holds a run to all three. The overlay's warnings have no command: a CLI process has no live session, so they are the editor's overlay and the get_perf tool." },
-    .{ .syntax = "zigame network <dir> ls | set <json-object>", .text = "Read or save how the game plays over the network (project.json net): tick_rate, how many times a second lockstep exchanges input frames and steps the match (60, every fixed step, when unset; 30, 20 or 15 send fewer frames and digests while the game still steps at 60 Hz; null resets). Every peer must agree, and the game identity covers project.json, so peers on different rates never meet; refused while a match is live. Rollback and state sync do not read it." },
+    .{ .syntax = "zigame network <dir> ls | set <json-object>", .text = "Read or save how the game plays over the network (project.json net; null resets one). Lockstep's tick_rate: how many times a second it exchanges input frames and steps the match (60, every fixed step, when unset; 30, 20 or 15 send fewer frames and digests while the game still steps at 60 Hz). State sync's relevance (how many metres from a client's player a Replicated thing is told at all; 0, everywhere, when unset), sight (true: only what that player could see is told) and bytes_per_second (the most one client is sent; 30000 when unset, 3000 to 35000). Every peer must agree, and the game identity covers project.json, so peers on different settings never meet; refused while a match is live." },
     .{ .syntax = "zigame metadata <dir> ls | set <json-object>", .text = "Read or save game version, author and icon. Partial patches preserve unrelated fields; null resets. Icons are square PNG files under assets/, 16 to 4096 pixels, validated before saving. Saved metadata applies to the next game launch and package." },
     .{ .syntax = "zigame camera <dir> ls [--json]", .tool = "list_camera_bookmarks" },
     .{ .syntax = "zigame camera <dir> set <json-object>", .tool = "set_camera_bookmark" },
@@ -2868,6 +2917,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame snap <dir> ls | set <json-object>", .text = "Read or save the editor gizmo's snapping steps (project.json editor.snap): grid in metres, angle_degrees, scale_step. Set overlays only the named fields; null resets a field to its default (0.5, 15, 0.1). A running editor's gizmo uses a step saved through its own session at once." },
     .{ .syntax = "zigame environment <dir> ls", .tool = "get_environment" },
     .{ .syntax = "zigame environment <dir> set <json-object> | preset <noon|sunset|night>", .tool = "set_environment" },
+    .{ .syntax = "zigame weather <dir> ls", .text = "The scene's Weather component as JSON, or null when it has none." },
+    .{ .syntax = "zigame weather <dir> set <kind|json-object> [--in <seconds>]", .text = "Give the scene a weather and save it: clear, cloudy, overcast, rain, storm, snow, fog or sandstorm, or an object of Weather fields. --in is how long its changes take from now on, 0 to 3600 seconds. The scene's Weather is made when it has none." },
     .{ .syntax = "zigame style <dir> ls [--json]", .tool = "get_art_style" },
     .{ .syntax = "zigame style <dir> set <realistic|low_poly|toon|anime|comic|pixel|painterly|retro|none> [--json]", .tool = "set_art_style" },
     .{ .syntax = "zigame physics <dir> ls | set <json-object>", .text = "Read or save physics mode, gravity and collision layers/ignored pairs. Partial object patches preserve other fields; null resets a field. The stopped preview applies the new simulation; active or paused play refuses changes." },
@@ -3005,7 +3056,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownCommand => "unknown command",
         error.UnknownOption => "unknown option",
         error.MissingOptionValue => "option needs a value",
-        error.InvalidOptionValue => "invalid option value (--agent claude|codex|gemini, --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8)",
+        error.InvalidOptionValue => "invalid option value (--agent " ++ agent_names ++ ", --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8)",
         error.MissingArgument => "missing argument",
         error.TooManyArguments => "too many arguments",
         error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, aim, place, edit, read or unpack",
@@ -3029,11 +3080,13 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownPermissionsAction => "permissions action must be ls, add, deny, rm, reset or bypass (`zigame permissions . rm run_lua`)",
         error.UnknownSnapAction => "snap action must be ls or set (`zigame snap . set '{\"grid\":0.25}'`)",
         error.UnknownEnvironmentAction => "environment action must be ls, set or preset (`zigame environment . preset sunset`)",
+        error.SecondsWithoutWeather => "--in wants a weather to change to (`zigame weather . set rain --in 10`)",
+        error.UnknownWeatherAction => "weather action must be ls or set (`zigame weather . set rain --in 10`)",
         error.UnknownStyleAction => "style action must be ls or set (`zigame style . set toon`)",
         error.UnknownRenderingAction => "rendering action must be ls or set (`zigame rendering . ls`)",
         error.UnknownPerfAction => "perf takes a project alone (why is it slow?), or ls or set for its budgets (`zigame perf . set '{\"budget_ms\":33.3}'`)",
         error.UnknownNetworkAction => "network action must be ls or set (`zigame network . set '{\"tick_rate\":30}'`)",
-        error.UnknownNetAction => "net action must be simulate, host, join or serve (`zigame net simulate . --peers 2 --model rollback --latency 150`)",
+        error.UnknownNetAction => "net action must be simulate, host, join, serve or told (`zigame net simulate . --peers 2 --model rollback --latency 150`)",
         error.MissingPort => "net join needs the host's port after its address (`zigame net join . 192.168.0.20:4242`): it is 4242 unless the host chose another, and `zigame net host` prints it",
         error.UnknownCrowdAction => "crowd action must be stats (`zigame crowd . stats`)",
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",

@@ -95,11 +95,11 @@ pub fn getEnvironment(ctx: Context, out: *Stringify) CallError!void {
     try writeTextResult(out, json);
 }
 
-/// The tool's arguments ARE the request (`preset`, `environment`), handed to
+/// The tool's arguments ARE the request (`preset`, `environment`, `weather`), handed to
 /// the op as one object; the op refuses an empty one.
 pub fn setEnvironment(ctx: Context, args: Args, out: *Stringify) CallError!void {
-    if (args.get("preset") == null and args.get("environment") == null) {
-        return args.fail("set_environment needs a preset (noon, sunset, night) and/or an environment object", .{});
+    if (args.get("preset") == null and args.get("environment") == null and args.get("weather") == null) {
+        return args.fail("set_environment needs a preset (noon, sunset, night), an environment object and/or a weather object", .{});
     }
     var writer: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &writer.writer };
@@ -112,8 +112,19 @@ pub fn setEnvironment(ctx: Context, args: Args, out: *Stringify) CallError!void 
         json.objectField("environment") catch return error.OutOfMemory;
         json.write(fields) catch return error.OutOfMemory;
     }
+    if (args.get("weather")) |weather| {
+        json.objectField("weather") catch return error.OutOfMemory;
+        json.write(weather) catch return error.OutOfMemory;
+    }
     json.endObject() catch return error.OutOfMemory;
     ctx.ops.setEnvironment(writer.written()) catch |err| return writeOpsError(out, err);
+    if (args.get("weather") != null) {
+        const told = ctx.ops.getEnvironment(ctx.arena) catch |err| return writeOpsError(out, err);
+        const scene = std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, told, .{}) catch return error.OutOfMemory;
+        if (scene.object.get("environment").? == .null) {
+            return writeSentence(ctx, out, "The weather is set, but the scene has no Environment, and nothing of it is drawn without one: set_environment with a preset (noon) gives the scene a sky.", .{});
+        }
+    }
     try writeSentence(ctx, out, "Environment updated; take a screenshot to see it, and checkpoint to keep it.", .{});
 }
 
@@ -500,10 +511,12 @@ pub fn getDebugDraw(ctx: Context, out: *Stringify) CallError!void {
     try writeDebugDraw(ctx, out, current, view);
 }
 
+/// All on one line: every layer says what it draws, and with a line for each
+/// key the answer passes what a lean one may take (`answer_budget.ceiling`).
 fn writeDebugDraw(ctx: Context, out: *Stringify, current: api.DebugDraw, view: api.DebugView) CallError!void {
     const toggles = @import("../debug_draw/toggles.zig");
     var text: std.Io.Writer.Allocating = .init(ctx.arena);
-    var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
+    var json: Stringify = .{ .writer = &text.writer };
     try json.beginObject();
     try json.objectField("on");
     try json.beginArray();

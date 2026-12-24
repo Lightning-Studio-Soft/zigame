@@ -1,6 +1,7 @@
 const std = @import("std");
 const args = @import("args.zig");
 const api = @import("../ops/api.zig");
+const agent_api = @import("../agent/api.zig");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -167,6 +168,10 @@ test "net simulate, host and join take the action first, then the project, and t
     try expectEqual(@as(f32, 5), simulate.loss_percent.?);
     try expectEqual(@as(f64, 600), simulate.seconds.?);
     try expectEqual(@as(u64, 7), simulate.seed.?);
+    try std.testing.expect(simulate.shots == null);
+    const judged = try parse(&.{ "net", "simulate", "demo", "--shots", "12" });
+    try expectEqual(@as(u32, 12), judged.shots.?);
+    try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--shots", "33" }));
     try std.testing.expect(simulate.json);
     try std.testing.expect(!simulate.audible());
 
@@ -202,6 +207,20 @@ test "net simulate, host and join take the action first, then the project, and t
     try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--peers", "1" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--loss", "101" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "net", "simulate", "demo", "--model", "snapshot" }));
+}
+
+test "net told asks about every player or one, every thing or one, and is not heard" {
+    const all = try parse(&.{ "net", "told", "demo" });
+    try expectEqual(args.NetAction.told, all.net_action.?);
+    try expectEqualStrings("demo", all.dir.?);
+    try std.testing.expect(all.player == null and all.entity == null and all.max == null and !all.audible());
+    const one = try parse(&.{ "net", "told", "demo", "--player", "2", "--entity", "14", "--max", "5", "--seconds", "3" });
+    try expectEqual(@as(u8, 2), one.player.?);
+    try expectEqual(@as(u32, 14), one.entity.?);
+    try expectEqual(@as(u32, 5), one.max.?);
+    try expectEqual(@as(f64, 3), one.seconds.?);
+    try expectError(error.TooManyArguments, parse(&.{ "net", "told", "demo", "extra" }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "net", "told", "demo", "--player", "17" }));
 }
 
 test "serve is net serve: a project, a port, an interface and a player cap, and nothing heard; a bot joins with a seed" {
@@ -843,6 +862,28 @@ test "a Finder launch's process serial number is not an argument: the bare app o
     try expectEqual(@as(usize, 0), launched.positional_count);
 }
 
+test "every command the help names is one the parser knows" {
+    // A name with a hyphen is mapped by hand (`commandFromName`): one left out
+    // stands in the help and answers "unknown command".
+    var help: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer help.deinit();
+    try args.usage(&help.writer);
+    var lines = std.mem.splitScalar(u8, help.written(), '\n');
+    var named: usize = 0;
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "  zigame ")) continue;
+        var words = std.mem.tokenizeAny(u8, line["  zigame ".len..], " |");
+        const name = words.next() orelse continue;
+        if (name[0] == '[' or name[0] == '<' or name[0] == '-') continue;
+        named += 1;
+        _ = parse(&.{name}) catch |err| if (err == error.UnknownCommand) {
+            std.debug.print("the help names \"zigame {s}\", an unknown command\n", .{name});
+            return err;
+        };
+    }
+    try expect(named > 50);
+}
+
 test "publish-workflow takes a directory, checked --targets and --force" {
     const bare = try parse(&.{ "publish-workflow", "games/demo" });
     try expectEqual(args.Command.publish_workflow, bare.command);
@@ -883,20 +924,21 @@ test "update-check takes exactly a directory" {
 }
 
 test "editor --agent takes one of the providers the editor offers, and the help calls none untested" {
-    const codex = try parse(&.{ "editor", "games/demo", "--agent", "codex" });
-    try expectEqualStrings("codex", codex.agent.?);
-    const claude = try parse(&.{ "editor", "games/demo", "--agent", "claude" });
-    try expectEqualStrings("claude", claude.agent.?);
+    for (std.enums.values(agent_api.Provider)) |provider| {
+        const name = @tagName(provider);
+        const chosen = try parse(&.{ "editor", "games/demo", "--agent", name });
+        try expectEqualStrings(name, chosen.agent.?);
+        const model = try parse(&.{ "agent-model", "games/demo", "--agent", name });
+        try expectEqualStrings(name, model.agent.?);
+    }
     const none = try parse(&.{ "editor", "games/demo" });
     try expect(none.agent == null);
     try expectError(error.InvalidOptionValue, parse(&.{ "editor", "games/demo", "--agent", "cursor" }));
-    const gemini = try parse(&.{ "editor", "games/demo", "--agent", "gemini" });
-    try expectEqualStrings("gemini", gemini.agent.?);
-    // The help offers all three alike.
+    // The help offers them all alike.
     var help: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer help.deinit();
     try args.usage(&help.writer);
-    try expect(std.mem.indexOf(u8, help.written(), "--agent claude|codex|gemini") != null);
+    try expectEqual(@as(usize, 2), std.mem.count(u8, help.written(), "[--agent " ++ comptime agent_api.offeredNames("", "|") ++ "]"));
     try expect(std.mem.indexOf(u8, help.written(), "untested") == null);
 }
 
@@ -1254,6 +1296,24 @@ test "environment has CLI read, field patch and preset commands" {
     try expectError(error.MissingArgument, parse(&.{ "environment", "demo", "preset" }));
     try expectError(error.TooManyArguments, parse(&.{ "environment", "demo", "ls", "extra" }));
     try expectError(error.UnknownEnvironmentAction, parse(&.{ "environment", "demo", "rm" }));
+}
+
+test "weather has CLI read and change commands, and --in the seconds a change takes" {
+    try expectEqual(args.WeatherAction.ls, (try parse(&.{ "weather", "demo", "ls" })).weather_action.?);
+    const rain = try parse(&.{ "weather", "demo", "set", "rain", "--in", "12.5" });
+    try expectEqual(args.Command.weather, rain.command);
+    try expectEqual(args.WeatherAction.set, rain.weather_action.?);
+    try expectEqualStrings("rain", rain.rest()[0]);
+    try expectEqual(@as(?f64, 12.5), rain.in_seconds);
+    // At once is a time like any other.
+    try expectEqual(@as(?f64, 0), (try parse(&.{ "weather", "demo", "set", "snow", "--in", "0" })).in_seconds);
+    for ([_][]const u8{ "-1", "3601", "nan", "soon" }) |bad| {
+        try expectError(error.InvalidOptionValue, parse(&.{ "weather", "demo", "set", "snow", "--in", bad }));
+    }
+    try expectError(error.MissingArgument, parse(&.{ "weather", "demo", "set" }));
+    try expectError(error.TooManyArguments, parse(&.{ "weather", "demo", "ls", "extra" }));
+    try expectError(error.SecondsWithoutWeather, parse(&.{ "weather", "demo", "ls", "--in", "5" }));
+    try expectError(error.UnknownWeatherAction, parse(&.{ "weather", "demo", "rain" }));
 }
 
 test "scenes manages the scene files: every action checks its arity, and delete keeps its --force" {

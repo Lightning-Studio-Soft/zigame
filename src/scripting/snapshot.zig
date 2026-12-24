@@ -38,7 +38,7 @@ const Instance = runtime_mod.Instance;
 const Entity = runtime_mod.Entity;
 
 pub const magic: u32 = 0x534C_475A; // "ZGLS"
-pub const version: u16 = 1;
+pub const version: u16 = 2;
 
 /// Tables nested deeper than this are kept by identity rather than walked.
 pub const max_depth: u32 = 32;
@@ -335,6 +335,7 @@ const Encoder = struct {
             try self.int(u32, listener.id);
             try self.int(u32, listener.owner.entity);
             try self.bytes(listener.name);
+            try self.int(u8, @intFromBool(listener.predicted));
             try self.int(u32, try self.keepRef(listener.fn_ref));
         }
     }
@@ -344,6 +345,7 @@ const Encoder = struct {
         try self.int(u32, @intCast(self.runtime.pending.items.len));
         for (self.runtime.pending.items) |event| {
             try self.bytes(event.name);
+            try self.int(u8, @intFromBool(event.predicted));
             const base = lua.getTop();
             defer lua.setTop(base);
             self.runtime.pushRef(event.payload_ref);
@@ -482,6 +484,12 @@ fn handleId(lua: *Lua, absolute: i32) u32 {
     if (lua.getTableRaw(absolute) != .number) return 0;
     const raw = lua.toInteger(-1) catch return 0;
     return std.math.cast(u32, raw) orelse 0;
+}
+
+/// Where `math.random` keeps its state in `runtime`, to read it and put it
+/// back; null when it is not the one this engine ships.
+pub fn randomState(runtime: *ScriptRuntime) ?*[4]u64 {
+    return randomStatePointer(runtime.lua);
 }
 
 /// A pointer to Lua 5.4's `RanState` (four u64) behind `math.random`, or null
@@ -684,12 +692,13 @@ const Decoder = struct {
             const id = try self.int(u32);
             const entity = try self.int(u32);
             const name = try self.slice();
+            const predicted = try self.int(u8) != 0;
             const ref_index = try self.int(u32);
             const owner = runtime.find(entity) orelse continue;
             const name_copy = try runtime.allocator.dupe(u8, name);
             errdefer runtime.allocator.free(name_copy);
             const fn_ref = try self.takeRef(ref_index);
-            runtime.listeners.append(runtime.allocator, .{ .id = id, .owner = owner, .name = name_copy, .fn_ref = fn_ref }) catch {
+            runtime.listeners.append(runtime.allocator, .{ .id = id, .owner = owner, .name = name_copy, .fn_ref = fn_ref, .predicted = predicted }) catch {
                 runtime.dropRef(fn_ref);
                 return error.OutOfMemory;
             };
@@ -703,6 +712,7 @@ const Decoder = struct {
         var index: u32 = 0;
         while (index < count) : (index += 1) {
             const name = try self.slice();
+            const predicted = try self.int(u8) != 0;
             const base = lua.getTop();
             defer lua.setTop(base);
             try self.valueFresh();
@@ -711,6 +721,7 @@ const Decoder = struct {
                 runtime.dropRef(payload_ref);
                 return error.OutOfMemory;
             };
+            runtime.pending.items[runtime.pending.items.len - 1].predicted = predicted;
         }
     }
 

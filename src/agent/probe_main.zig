@@ -1,7 +1,7 @@
 //! `zig build agent-probe -- <chat|approve|interrupt|question|stream>
-//! [--provider claude|codex|gemini] [--claude <exe>] [--out <dir>]
-//! [--max-turns N] [--fake-model <url>] [--deny] [--transport app-server|exec]
-//! [--multi-agent]`: drives a REAL agent CLI through its
+//! [--provider claude|codex|gemini|antigravity] [--claude <exe>] [--out <dir>]
+//! [--max-turns N] [--fake-model <url>] [--home <dir>] [--deny]
+//! [--transport app-server|exec] [--multi-agent]`: drives a REAL agent CLI through its
 //! adapter and records what it sends (docs/AGENT_PROTOCOL.md is written from
 //! these captures). Every mode costs API money (prompts are tiny and
 //! `--max-turns` is small) EXCEPT a run with `--fake-model`, which points the
@@ -10,7 +10,10 @@
 //!   the codex_home the tool prints, so the person's own is not used;
 //! - Gemini: `tools/agent/gemini_fake_model.mjs serve`, with HOME set to the
 //!   home the tool prints. The key the CLI is given is made up, so no account
-//!   is ever used.
+//!   is ever used;
+//! - Antigravity: `tools/agent/antigravity_fake_model.mjs`, with `--home` set to
+//!   the home the tool prints. Only that home's settings send the CLI to the
+//!   stand-in, so the probe does not start without them.
 //!
 //! Codex turns run `codex app-server` (the reply streams) unless
 //! `--transport exec` asks for `codex exec --json`; `--multi-agent` turns on
@@ -23,8 +26,8 @@
 //! PermissionRequest hook: the real
 //! CodexHost looks up the hook's trust, runs the turn under
 //! `--approve-for-me`, and the REAL MCP server's `approve` tool answers in
-//! Codex's shape) and for Gemini (the CLI asks its host, which asks the same
-//! real `approve` tool: Part III); `--deny` answers every request with a no. `interrupt` runs everywhere, but on a one-process-per-turn
+//! Codex's shape) and for Google's two (the CLI asks its host, which asks the
+//! same real `approve` tool: Part III); `--deny` answers every request with a no. `interrupt` runs everywhere, but on a one-process-per-turn
 //! provider it verifies the process kill, not an in-band interrupt — which is
 //! exactly what `Capabilities.supports_interrupt` says. Raw stdout JSONL lands
 //! in `<out>/<mode>.jsonl`, stderr in `<out>/<mode>.stderr.txt`, the Claude
@@ -65,10 +68,13 @@ const Args = struct {
     claude: ?[]const u8 = null,
     out: []const u8 = "zig-out/agent-probe",
     max_turns: []const u8 = "3",
-    /// The base URL of `tools/agent/<codex|gemini>_fake_model.mjs serve`, a
-    /// scripted stand-in for the model — the run costs nothing (set CODEX_HOME
-    /// or HOME to the one it prints).
+    /// The base URL of `tools/agent/<codex|gemini|antigravity>_fake_model.mjs`,
+    /// a scripted stand-in for the model — the run costs nothing (set
+    /// CODEX_HOME, HOME or `home` to the one it prints).
     fake_model: ?[]const u8 = null,
+    /// Google's two with `--fake-model`: the home folder the CLI gets, null for
+    /// this process's own.
+    home: ?[]const u8 = null,
     /// Answer every permission request with a no.
     deny: bool = false,
     /// Codex: how a turn talks to the CLI (`--transport app-server|exec`).
@@ -128,7 +134,7 @@ const ProbeApprover = struct {
 /// This process's environment with the CLI pointed at the stand-in model and
 /// a key nobody issued. Only this machine: a real address here would send it
 /// the prompts.
-fn fakeGeminiEnviron(arena: std.mem.Allocator, url: []const u8) !*const std.process.Environ.Map {
+fn fakeGoogleEnviron(arena: std.mem.Allocator, url: []const u8, home: ?[]const u8) !*const std.process.Environ.Map {
     if (!std.mem.startsWith(u8, url, "http://127.0.0.1:")) {
         std.debug.print("--fake-model takes the 127.0.0.1 address the stand-in prints\n", .{});
         return error.InvalidArguments;
@@ -137,7 +143,23 @@ fn fakeGeminiEnviron(arena: std.mem.Allocator, url: []const u8) !*const std.proc
     environ.* = try zigame.util.program_path.readEnviron(arena);
     try environ.put("GOOGLE_GEMINI_BASE_URL", url);
     try environ.put("GEMINI_API_KEY", "offline-stand-in");
+    if (home) |folder| {
+        try environ.put("HOME", folder);
+        try environ.put("USERPROFILE", folder);
+    }
     return environ;
+}
+
+/// Whether a home's settings make Antigravity CLI use the address and the key of
+/// its environment. ⚠ Any other home would answer with the account signed in there.
+fn homeAsksTheStandIn(io: std.Io, arena: std.mem.Allocator, home: ?[]const u8) !bool {
+    const folder = home orelse return false;
+    const path = try std.fs.path.join(arena, &.{ folder, ".gemini", "antigravity-cli", "settings.json" });
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 * 1024)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    return std.mem.indexOf(u8, text, "\"modelProvider\":\"gemini\"") != null;
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -156,7 +178,11 @@ pub fn main(init: std.process.Init) !void {
         return error.ProviderHasNoApprovals;
     }
     if (args.fake_model != null and args.provider == .claude) {
-        std.debug.print("--fake-model stands in for Codex's and Gemini's model only\n", .{});
+        std.debug.print("--fake-model stands in for the model of every CLI but Claude Code\n", .{});
+        return error.InvalidArguments;
+    }
+    if (args.fake_model != null and args.provider == .antigravity and !try homeAsksTheStandIn(io, arena, args.home)) {
+        std.debug.print("--fake-model takes --home with Antigravity CLI: the home the stand-in prints\n", .{});
         return error.InvalidArguments;
     }
 
@@ -195,9 +221,9 @@ pub fn main(init: std.process.Init) !void {
             if (args.fake_model) |url| codex_host.options.extra_args = try fakeModelArgs(arena, url, args.multi_agent);
             codex_host.options.transport = args.transport;
         },
-        .gemini => |gemini_host| {
-            gemini_host.options.capture = capture;
-            if (args.fake_model) |url| gemini_host.options.environ = try fakeGeminiEnviron(arena, url);
+        .gemini, .antigravity => |google_host| {
+            google_host.options.capture = capture;
+            if (args.fake_model) |url| google_host.options.environ = try fakeGoogleEnviron(arena, url, args.home);
         },
     }
     const capabilities = host_union.capabilities();
@@ -252,6 +278,7 @@ pub fn main(init: std.process.Init) !void {
         .claude => &api.default_allowed_tools,
         .codex => &agent.codex.default_allowed_tools,
         .gemini => &agent.gemini.default_allowed_tools,
+        .antigravity => &agent.antigravity.default_allowed_tools,
     };
     const allowed: []const []const u8 = switch (args.mode) {
         .chat, .interrupt, .stream => provider_allowed,
@@ -280,6 +307,7 @@ pub fn main(init: std.process.Init) !void {
             .app_server => try agent.CodexHost.buildAppServerArgv(arena_argv.allocator(), config, codex_host.options.extra_args, null, null),
         },
         .gemini => |gemini_host| try agent.GeminiHost.buildArgv(arena_argv.allocator(), config, agent.gemini.policy_file, gemini_host.options.extra_args),
+        .antigravity => try arena_argv.allocator().dupe([]const u8, &.{ executable, "acp" }),
     };
     // For Codex this is the turn without its approval hook: the hook's trust
     // is looked up at spawn, and a turn that has it runs under
@@ -513,6 +541,8 @@ fn parseArgs(init: std.process.Init, arena: std.mem.Allocator) !Args {
             args.max_turns = try arena.dupe(u8, iterator.next() orelse return usage());
         } else if (std.mem.eql(u8, arg, "--fake-model")) {
             args.fake_model = try arena.dupe(u8, iterator.next() orelse return usage());
+        } else if (std.mem.eql(u8, arg, "--home")) {
+            args.home = try arena.dupe(u8, iterator.next() orelse return usage());
         } else if (std.mem.eql(u8, arg, "--deny")) {
             args.deny = true;
         } else if (std.mem.eql(u8, arg, "--multi-agent")) {
@@ -535,7 +565,7 @@ fn parseArgs(init: std.process.Init, arena: std.mem.Allocator) !Args {
 }
 
 fn usage() error{InvalidArguments} {
-    std.debug.print("usage: zig build agent-probe -- <chat|approve|interrupt|question|stream> [--provider claude|codex|gemini] [--exe <path>] [--out <dir>] [--max-turns N] [--fake-model <url>] [--deny] [--transport app-server|exec] [--multi-agent]\n", .{});
+    std.debug.print("usage: zig build agent-probe -- <chat|approve|interrupt|question|stream> [--provider claude|codex|gemini|antigravity] [--exe <path>] [--out <dir>] [--max-turns N] [--fake-model <url>] [--home <dir>] [--deny] [--transport app-server|exec] [--multi-agent]\n", .{});
     return error.InvalidArguments;
 }
 

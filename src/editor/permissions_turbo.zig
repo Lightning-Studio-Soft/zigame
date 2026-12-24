@@ -55,6 +55,11 @@ pub const money_tags = rowTags("permissions.turbo.money");
 pub const policy_tags = rowTags("permissions.turbo.policy");
 /// Where the policy files are.
 pub const where_tag = "permissions.turbo.where";
+/// Why Turbo mode cannot go on under a CLI without
+/// `Capabilities.approvals_via_mcp`, after the CLI's name.
+pub const no_bridge_reason = "has no approval bridge, so nothing could answer for you (Claude Code, Codex, Gemini CLI and Antigravity CLI have one)";
+/// …and under one without `Capabilities.exact_calls`.
+pub const inexact_reason = "says what a call will do in a line of text, not with its exact arguments, so no policy could check it (Claude Code, Codex and Antigravity CLI give them)";
 /// The copy's name, its button, and what the copy did.
 pub const name_tag = "permissions.turbo.name";
 pub const copy_tag = "permissions.turbo.copy";
@@ -76,7 +81,7 @@ pub const Now = struct {
     /// Its prompts carry the call's exact arguments (Gemini's do not), so a
     /// policy checks the call and not a description of it.
     exact_calls: bool = true,
-    /// It reports money (Claude Code); false: Codex, held to time and tokens.
+    /// It reports money (Claude Code); false: the others, held to time and tokens.
     reports_cost: bool = true,
     cli_buffer: [32]u8 = undefined,
     cli_len: usize = 0,
@@ -264,8 +269,8 @@ pub const Section = struct {
     pub fn stateText(self: *const Section, buffer: []u8) []const u8 {
         const now = &self.now;
         if (!now.agent) return "Off. Turbo mode needs the agent, and this chat has none.";
-        if (!now.bridge) return std.fmt.bufPrint(buffer, "Off. {s} has no approval bridge, so nothing could answer for you (Claude Code and Codex have one).", .{now.cliName()}) catch "Off.";
-        if (!now.exact_calls) return std.fmt.bufPrint(buffer, "Off. {s} says what a call will do in a line of text, not with its exact arguments, so no policy could check it (Claude Code and Codex give them).", .{now.cliName()}) catch "Off.";
+        if (!now.bridge) return std.fmt.bufPrint(buffer, "Off. {s} " ++ no_bridge_reason ++ ".", .{now.cliName()}) catch "Off.";
+        if (!now.exact_calls) return std.fmt.bufPrint(buffer, "Off. {s} " ++ inexact_reason ++ ".", .{now.cliName()}) catch "Off.";
         if (!now.on) return "Off: every prompt raises a card. Turn on a policy below, and the next message you send starts a run that no one answers.";
         const status = now.status orelse return std.fmt.bufPrint(buffer, "On under '{s}'.", .{now.policyName()}) catch "On.";
         if (!status.running) {

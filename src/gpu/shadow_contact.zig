@@ -8,6 +8,8 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const math = @import("../math/vec.zig");
+const env_uniforms = @import("../environment/uniforms.zig");
+const Rays = @import("../environment/air.zig").Rays;
 const forward = @import("forward_pipeline.zig");
 const kept_gather = @import("kept_gather.zig");
 const passes = @import("passes.zig");
@@ -23,12 +25,29 @@ pub const longest: f32 = 5;
 
 /// `ContactFrame` in the shader, field for field.
 const Frame = extern struct {
+    /// The camera turned as it is and standing at zero (`skyProjection`).
     view_proj: [16]f32,
-    inv_view_proj: [16]f32,
-    /// The way the camera looks, and how far a shadow reaches.
-    forward: [4]f32,
+    rays: Rays,
+    /// What a depth is made of (the projection's `[2][2]` and `[3][2]`), and how far
+    /// a shadow reaches.
+    depths: [4]f32,
     /// The target's size in pixels.
     screen: [4]f32,
+
+    fn of(view: *const ContactPass.View, width: u32, height: u32) Frame {
+        const turned = env_uniforms.skyProjection(view.view, view.projection);
+        const eye: [4]f32 = view.eye;
+        const forward_axis: [4]f32 = view.forward;
+        // From zero as well: only the lights and the maps ask where the camera is.
+        var rays = Rays.of(turned, .{ 0, 0, 0 }, forward_axis[0..3].*);
+        rays.eye[0..3].* = eye[0..3].*;
+        return .{
+            .view_proj = math.matToColMajor(turned),
+            .rays = rays,
+            .depths = .{ view.projection[2][2], view.projection[3][2], view.reach, 0 },
+            .screen = .{ @floatFromInt(width), @floatFromInt(height), 0, 0 },
+        };
+    }
 };
 
 /// How far `Environment.contact_shadows` reaches, whatever a file says; 0 is off.
@@ -64,8 +83,9 @@ pub const ContactPass = struct {
     picture: ?Picture = null,
 
     pub const View = struct {
-        view_proj: math.Mat,
-        inv_view_proj: math.Mat,
+        view: math.Mat,
+        projection: math.Mat,
+        eye: math.Vec,
         forward: math.Vec,
         reach: f32,
     };
@@ -138,12 +158,7 @@ pub const ContactPass = struct {
     /// Darken `target` by what `depth_view`, its own opaque depth, shows. Without
     /// `hdr` it gets what is in `pictureView`, darkened.
     pub fn render(self: *ContactPass, scene_group: wgpu.WGPUBindGroup, target: wgpu.WGPUTextureView, depth_view: wgpu.WGPUTextureView, view: *const View, width: u32, height: u32, hdr: bool) void {
-        const frame = Frame{
-            .view_proj = math.matToColMajor(view.view_proj),
-            .inv_view_proj = math.matToColMajor(view.inv_view_proj),
-            .forward = .{ view.forward[0], view.forward[1], view.forward[2], view.reach },
-            .screen = .{ @floatFromInt(width), @floatFromInt(height), 0, 0 },
-        };
+        const frame = Frame.of(view, width, height);
         wgpu.wgpuQueueWriteBuffer(self.queue, self.buffer, 0, &frame, @sizeOf(Frame));
         const entries = [_]wgpu.WGPUBindGroupEntry{
             .{ .binding = 8, .textureView = depth_view },

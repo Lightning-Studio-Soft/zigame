@@ -71,7 +71,7 @@ test "the descriptors cover every exposed field and carry their ranges" {
     const meta = components.material_meta;
     try std.testing.expectEqualStrings("Material", meta.name);
     try std.testing.expectEqualStrings("Rendering", meta.category);
-    try std.testing.expectEqual(@as(usize, 59), meta.fields.len);
+    try std.testing.expectEqual(@as(usize, 60), meta.fields.len);
     try std.testing.expectEqual(@sizeOf(Material), meta.size);
 
     for (meta.fields) |descriptor| {

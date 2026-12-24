@@ -147,7 +147,11 @@ pub fn opTripoClean(ctx: *anyopaque, allocator: Allocator, request: api.TripoCle
         return if (err == error.OutOfMemory) error.OutOfMemory else error.IoFailed;
     };
     if (!outcome.ok()) {
-        result.refused = if (outcome.exit_code == 0)
+        result.refused = if (outcome.ended.len > 0)
+            try std.fmt.allocPrint(arena, "{s} was not cleaned, and nothing was recorded: {s}", .{ record.model, outcome.ended })
+        else if (outcome.refused.len > 0)
+            try std.fmt.allocPrint(arena, "the clean-up refused {s}: {s}", .{ record.model, outcome.refused })
+        else if (outcome.exit_code == 0)
             "Blender ran but the clean-up answered nothing; nothing was recorded"
         else
             try std.fmt.allocPrint(arena, "Blender exited with exit {d} cleaning {s}, and nothing was recorded; the end of its output: {s}", .{ outcome.exit_code, record.model, std.mem.trim(u8, blender.report.tail(outcome.stderr, 600), " \t\r\n") });

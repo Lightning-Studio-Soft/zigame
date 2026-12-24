@@ -108,12 +108,21 @@ pub const Advanced = struct { before: Before, ended: bool };
 pub fn advance(layer: *Layer, duration: ?f32, dt: f32) Advanced {
     // Paused, or driven from outside: drawn as it stands, a new clip at once.
     if (!layer.playing) return .{ .before = .{ .time = layer.time, .from_time = layer.from_time }, .ended = false };
+    const asked = layer.asked or (layer.once and !layer.seen_once and layer.started);
+    layer.asked = false;
     if (!layer.started) {
         // As written: a scene or a save says where the clock and a fade are.
         layer.started = true;
         layer.finished = if (duration) |length| atEnd(layer, length) else false;
     } else if (!std.mem.eql(u8, layer.getSeenClip(), layer.getClip())) {
+        // Someone else's clip: the one played once is over.
+        if (!asked and layer.once) layer.endOnce();
         startFade(layer);
+    }
+    if (asked) {
+        layer.finished = false;
+        // Backwards, a clip starts at its end.
+        if (layer.speed < 0 and layer.time == 0) layer.time = duration orelse 0;
     }
     const before = Before{ .time = layer.time, .from_time = layer.from_time };
     var ended = false;
@@ -126,6 +135,12 @@ pub fn advance(layer: *Layer, duration: ?f32, dt: f32) Advanced {
         ended = at_end and !layer.finished;
         layer.finished = at_end;
     }
+    // Played once and over (or no clip of this model, which has no end).
+    if (layer.once and (ended or duration == null)) {
+        goBack(layer);
+        // How far this tick carried it is the end of the clip now fading out.
+        return .{ .before = .{ .time = layer.time, .from_time = before.time }, .ended = ended };
+    }
     if (layer.fade_left > 0) {
         layer.from_time += layer.from_speed * dt;
         layer.fade_left -= dt;
@@ -136,8 +151,24 @@ pub fn advance(layer: *Layer, duration: ?f32, dt: f32) Advanced {
 }
 
 fn atEnd(layer: *const Layer, duration: f32) bool {
-    if (layer.loop or !(duration > 0)) return false;
+    if (layer.loops() or !(duration > 0)) return false;
     return if (layer.speed < 0) layer.time <= 0 else layer.time >= duration;
+}
+
+/// Out of the last pose of the clip played once, into what the layer played
+/// before it, where that was.
+fn goBack(layer: *Layer) void {
+    remember(layer);
+    const time = layer.back_time;
+    layer.clip = layer.back_to;
+    layer.clip_len = layer.back_to_len;
+    layer.endOnce();
+    startFade(layer);
+    layer.time = time;
+    // A clip that had reached its end is still there: the next tick looks, and
+    // does not tell it again.
+    layer.finished = true;
+    remember(layer);
 }
 
 /// The clip of the last tick fades out from where it was; a fade still running
@@ -171,7 +202,8 @@ fn remember(layer: *Layer) void {
     layer.seen_clip_len = layer.clip_len;
     layer.seen_time = layer.time;
     layer.seen_speed = layer.speed;
-    layer.seen_loop = layer.loop;
+    layer.seen_loop = layer.loops();
+    layer.seen_once = layer.once;
 }
 
 // ─── The plan ───────────────────────────────────────────────────────────────
@@ -285,7 +317,7 @@ fn shareOf(world: *const World, entity: Entity, model: *const gltf.Model, layer:
     const name = layer.getClip();
     // Even at the first moment of a fade (a share of 0) the clip is asked
     // for: whether it plays at all decides what the old one fades to.
-    motion.addMotion(recipe, model, name, motion.steppedTime(layer.time, step_fps), layer.loop, treeOf(world, entity, name), if (leaving) fade_in else 1);
+    motion.addMotion(recipe, model, name, motion.steppedTime(layer.time, step_fps), layer.loops(), treeOf(world, entity, name), if (leaving) fade_in else 1);
     const arriving = recipe.count > before;
     if (leaving and arriving) return 1;
     if (leaving) return 1 - fade_in;

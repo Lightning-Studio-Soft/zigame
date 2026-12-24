@@ -78,6 +78,33 @@ test "the font size is a whole number of pixels" {
     try std.testing.expectEqual(@as(f32, @floatFromInt(item.size_px)), @round(@as(f32, @floatFromInt(item.size_px))));
 }
 
+test "a line that keeps itself inside slides in from every edge, its outline too; any other stays where it was" {
+    const words = [2]f32{ 200, 40 };
+    // A name tag: centred on its point, above it.
+    var tag: hud.Item = .{ .text = "Red mushroom", .x = 0, .y = 0, .align_x = 0.5, .align_y = 1, .size_px = 28, .color = .{ 1, 1, 1, 1 }, .font = "sans" };
+    for ([_]struct { point: [2]f32, off: [2]f32, on: [2]f32 }{
+        .{ .point = .{ 640, 360 }, .off = .{ 540, 320 }, .on = .{ 540, 320 } },
+        .{ .point = .{ 0, 360 }, .off = .{ -100, 320 }, .on = .{ 5, 320 } },
+        .{ .point = .{ 1280, 360 }, .off = .{ 1180, 320 }, .on = .{ 1075, 320 } },
+        .{ .point = .{ 640, 0 }, .off = .{ 540, -40 }, .on = .{ 540, 5 } },
+        .{ .point = .{ 640, 720 }, .off = .{ 540, 680 }, .on = .{ 540, 675 } },
+    }) |case| {
+        tag.x, tag.y = case.point;
+        tag.keep_inside = false;
+        try std.testing.expectEqual(case.off, hud.corner(tag, words, 5, 1280, 720));
+        tag.keep_inside = true;
+        try std.testing.expectEqual(case.on, hud.corner(tag, words, 5, 1280, 720));
+    }
+    // Wider than the picture: its start shows.
+    try std.testing.expectEqual([2]f32{ 5, 675 }, hud.corner(tag, .{ 2000, 40 }, 5, 1280, 720));
+
+    // The component's own switch reaches the item, and is off to begin with.
+    var label = labelWith("Red mushroom", .top);
+    try std.testing.expect(!hud.itemFor(&label, 1280, 720).?.keep_inside);
+    label.keep_inside = true;
+    try std.testing.expect(hud.itemFor(&label, 1280, 720).?.keep_inside);
+}
+
 test "hidden, empty and vanishingly small labels draw nothing" {
     var hidden = labelWith("x", .center);
     hidden.visible = false;

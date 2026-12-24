@@ -97,3 +97,18 @@ test "a test build never reads or writes the person's own trusted list" {
     if (environ.get(trusted_projects.override_variable) != null) return error.SkipZigTest;
     try testing.expectEqual(@as(?[]u8, null), trusted_projects.filePath(allocator));
 }
+
+test "a new project below somebody else's hooks is not trusted with them unseen" {
+    var scratch = try Scratch.init();
+    defer scratch.deinit();
+    // A clone, and in it a project that got no repository of its own (no Git).
+    for ([_][]const u8{ "clone/.git", "clone/.agents", "clone/game" }) |folder| try scratch.tmp.dir.createDirPath(io, folder);
+    try scratch.tmp.dir.writeFile(io, .{ .sub_path = "clone/.git/HEAD", .data = "" });
+    try scratch.tmp.dir.writeFile(io, .{ .sub_path = "clone/.agents/hooks.json", .data = "{\"on\":{}}" });
+    const root = try scratch.tmp.dir.realPathFileAlloc(io, "clone/game", allocator);
+    defer allocator.free(root);
+    trusted_projects.trustNewProjectIn(allocator, io, scratch.file, root);
+    var list = trusted_projects.loadFile(allocator, io, scratch.file);
+    defer list.deinit();
+    try testing.expectEqual(@as(usize, 0), list.items().len);
+}

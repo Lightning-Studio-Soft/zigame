@@ -13,6 +13,7 @@
 //! game is ever taken for an option; no shell is involved.
 const std = @import("std");
 const builtin = @import("builtin");
+const child_run = @import("../util/child_run.zig");
 const letters = @import("../util/letters.zig");
 const log = @import("../util/log.zig").scoped(.voice);
 const program_path = @import("../util/program_path.zig");
@@ -210,7 +211,7 @@ pub const Spoken = struct {
             argv[count] = spaced[0 .. kept.len + 1];
             count += 1;
         }
-        self.child = std.process.spawn(self.io, .{
+        self.child = child_run.start(self.io, .{
             .argv = argv[0..count],
             .stdin = .ignore,
             .stdout = .ignore,

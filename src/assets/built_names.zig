@@ -17,15 +17,36 @@ const max_len = asset_path.max_path_len;
 /// written there.
 pub const Names = struct {
     line: []const u8,
+    /// The line before it: a call can begin there.
+    before: []const u8 = "",
     at: usize = 0,
     buffer: [max_len]u8 = undefined,
     len: usize = 0,
-    /// Where the last one begins.
+    /// Where the last one begins, and where the reading of it began.
     from: usize = 0,
+    began: usize = 0,
+    /// It has a hole where a text is written, for there can be another.
+    left_out: bool = false,
 
     /// The next one, good until the next call.
     pub fn next(self: *Names) ?[]const u8 {
+        return self.join(.sure);
+    }
+
+    /// The last one with each text that is written there, put together in
+    /// `again`: `(folder or "assets/foes") .. "/" .. name` is `*/*` for any
+    /// folder, which says nothing, and `assets/foes*/*` for the one it has.
+    pub fn withText(self: *const Names, again: *Names) *const Names {
+        if (!self.left_out) return self;
+        again.* = .{ .line = self.line, .before = self.before, .at = self.began };
+        _ = again.join(.written);
+        return again;
+    }
+
+    fn join(self: *Names, texts: enum { sure, written }) ?[]const u8 {
         var part = quotedFrom(self.line, self.at) orelse return null;
+        self.began = self.at;
+        self.left_out = false;
         self.len = 0;
         self.from = part.from;
         if (joinsWhatFollows(self.line[self.at..part.from])) self.hole();
@@ -43,14 +64,24 @@ pub const Names = struct {
                 self.hole();
                 break;
             }
+            // `table.concat(parts, "/") .. ".png"`: it is joined to an answer.
+            const ended = endedIn(between);
+            const is_choice = ended != 0 and isOneOfMore(self.line[0..self.from]);
+            if (is_choice) {
+                self.left_out = true;
+                if (texts == .sure) self.len = 0;
+            }
             if (std.mem.trim(u8, between, " \t.+").len != 0) self.hole();
             // `path:gsub("%.png$", "") .. "_n.png"`: what the search gives back
-            // is before the name, and not the text it was handed.
-            if (std.mem.indexOfScalar(u8, between, ')') != null and isSearch(self.line[0..part.from])) {
-                self.len = 0;
-                self.hole();
-                self.from = following.from;
-            }
+            // is before the name, and not the text it was handed. In
+            // `path:gsub("hero", (kind or "foe") .. "_n")` it is that text.
+            if (std.mem.indexOfScalar(u8, between, ')') != null) if (depthInSearch(self.line[0..part.from])) |depth| {
+                if (!is_choice or ended >= depth) {
+                    self.len = 0;
+                    self.hole();
+                    self.from = following.from;
+                }
+            };
             part = following;
         }
         self.change();
@@ -64,10 +95,10 @@ pub const Names = struct {
         if (!std.mem.startsWith(u8, std.mem.trimStart(u8, after, " \t)"), ":gsub") or !isFile(self.name())) return;
         var at: usize = 0;
         const known = for (0..most_changes) |_| {
-            const call = std.mem.indexOfPos(u8, after, at, ":gsub") orelse break true;
-            const wanted = quotedFrom(after, call) orelse break false;
+            const changes = std.mem.indexOfPos(u8, after, at, ":gsub") orelse break true;
+            const wanted = quotedFrom(after, changes) orelse break false;
             // One that is no text here, or a pattern of Lua's, can be any part.
-            if (std.mem.trim(u8, after[call + ":gsub".len .. wanted.from], " \t(").len != 0) break false;
+            if (std.mem.trim(u8, after[changes + ":gsub".len .. wanted.from], " \t(").len != 0) break false;
             if (std.mem.indexOfAny(u8, wanted.text, "^$()%.[]*+-?") != null) break false;
             self.open(wanted.text);
             at = wanted.until;
@@ -99,12 +130,12 @@ pub const Names = struct {
     /// call puts in the place of another text: `path:gsub("%.png$", "_n.png")`,
     /// `path:gsub("diffuse", "normal")`. Null when it is not.
     pub fn putIn(self: *const Names, buffer: *[max_put_in]u8) ?[]const u8 {
-        const call = callAt(self.line[0..self.from]) orelse return null;
+        const called = callAt(self.line[0..self.from]) orelse return null;
         for ([_][]const u8{ "gsub", "replace", "replaceOwned" }) |known| {
-            if (std.mem.eql(u8, call.name, known)) break;
+            if (std.mem.eql(u8, called.name, known)) break;
         } else return null;
         // The first text it is handed is the one that is looked for.
-        if (std.mem.indexOfScalar(u8, self.line[call.from..self.from], ',') == null) return null;
+        if (std.mem.indexOfScalar(u8, self.line[called.from..self.from], ',') == null) return null;
         const text = self.name();
         buffer[0] = '*';
         var len: usize = 1;
@@ -142,6 +173,15 @@ pub const Names = struct {
         return isSearch(self.line[0..self.from]);
     }
 
+    /// The function the last one is handed to, `require` of
+    /// `zigame.require("util")`, or "".
+    pub fn call(self: *const Names) []const u8 {
+        const here = self.line[0..self.from];
+        const begins_before = std.mem.trim(u8, here, " \t").len == 0;
+        const called = callAt(if (begins_before) std.mem.trimEnd(u8, self.before, "\r") else here) orelse return "";
+        return called.name;
+    }
+
     /// The texts the last one is joined from, each as a name of its own.
     pub fn parts(self: *const Names) Parts {
         return .{ .line = self.line[0..self.at], .at = self.from };
@@ -161,7 +201,7 @@ pub const Names = struct {
     };
 
     /// What was put together. The `./` before a name says nothing.
-    fn name(self: *const Names) []const u8 {
+    pub fn name(self: *const Names) []const u8 {
         var start: usize = 0;
         while (std.mem.startsWith(u8, self.buffer[start..self.len], "./")) start += 2;
         return self.buffer[start..self.len];
@@ -289,18 +329,25 @@ const most_changes = 8;
 
 /// Whether a text after `before` is handed to a function that searches.
 fn isSearch(before: []const u8) bool {
-    const call = callAt(before) orelse return false;
-    for (searches) |search| if (std.mem.eql(u8, call.name, search)) return true;
-    return false;
+    return depthInSearch(before) != null;
 }
 
-/// The function that a text after `before` is handed to, and where what it is
-/// handed begins.
-fn callAt(before: []const u8) ?struct { name: []const u8, from: usize } {
+/// How many brackets, the search's own and those in it, are open around a text
+/// that is handed to a function that searches; null when it is handed to none.
+fn depthInSearch(before: []const u8) ?usize {
+    const called = callAt(before) orelse return null;
+    for (searches) |search| if (std.mem.eql(u8, called.name, search)) return called.depth;
+    return null;
+}
+
+/// The function that a text after `before` is handed to, where what it is
+/// handed begins, and how many brackets are open between the two.
+fn callAt(before: []const u8) ?struct { name: []const u8, from: usize, depth: usize } {
     const skipped = before.len -| near_call;
     const near = before[skipped..];
     var at = near.len;
-    while (true) {
+    var depth: usize = 0;
+    while (true) : (depth += 1) {
         // `path:find "assets/"` has no brackets.
         const end = std.mem.trimEnd(u8, near[0..at], " \t").len;
         var start = end;
@@ -309,21 +356,73 @@ fn callAt(before: []const u8) ?struct { name: []const u8, from: usize } {
         const joins = for ([_][]const u8{ "and", "or", "not", "orelse", "else" }) |word| {
             if (std.mem.eql(u8, called, word)) break true;
         } else called.len == 0;
-        if (!joins) return .{ .name = called, .from = skipped + end };
+        if (!joins) return .{ .name = called, .from = skipped + end, .depth = depth };
         // Out of the brackets it is in. Some are there for their own sake.
-        at = start;
-        var closed: usize = 0;
-        at = while (at != 0) {
-            at -= 1;
-            switch (near[at]) {
-                ')' => closed += 1,
-                '(' => if (closed == 0) break at else {
-                    closed -= 1;
-                },
-                else => {},
-            }
-        } else return null;
+        at = openedIn(near[0..start]) orelse return null;
     }
+}
+
+/// Where the last bracket opens that `text` does not close.
+fn openedIn(text: []const u8) ?usize {
+    var closed: usize = 0;
+    var at = text.len;
+    while (at != 0) {
+        at -= 1;
+        switch (text[at]) {
+            ')' => closed += 1,
+            '(' => if (closed == 0) return at else {
+                closed -= 1;
+            },
+            else => {},
+        }
+    }
+    return null;
+}
+
+/// How many brackets end in `between` that opened before it.
+fn endedIn(between: []const u8) usize {
+    var open: usize = 0;
+    var ended: usize = 0;
+    for (between) |byte| switch (byte) {
+        '(' => open += 1,
+        ')' => if (open == 0) {
+            ended += 1;
+        } else {
+            open -= 1;
+        },
+        else => {},
+    };
+    return ended;
+}
+
+/// Words before a bracket that call nothing.
+const no_functions = [_][]const u8{
+    "and",  "or",    "not", "return", "if", "elseif", "elif",  "else",
+    "then", "while", "do",  "until",  "in", "try",    "catch", "orelse",
+};
+
+/// Whether the name after `before` is one of several things its bracket can
+/// be, or handed to a function: `(big and "boss" or `, `pick(`. Not where a
+/// name is joined to the bracket on its left: that one has a `*` for it.
+fn isOneOfMore(before: []const u8) bool {
+    const near = before[before.len -| near_call..];
+    const open = openedIn(near) orelse return false;
+    const outside = std.mem.trimEnd(u8, near[0..open], " \t");
+    var start = outside.len;
+    while (start != 0) : (start -= 1) {
+        const byte = outside[start - 1];
+        if (isNameByte(byte)) continue;
+        // `table.concat`, and no `..`.
+        if ((byte != '.' and byte != ':') or start == 1 or !isNameByte(outside[start - 2])) break;
+    }
+    const left = outside[0..start];
+    if (joinsWhatFollows(left)) {
+        const joined = left[if (std.mem.lastIndexOfAny(u8, left, ",;=({")) |at| at + 1 else 0..];
+        if (std.mem.indexOfAny(u8, joined, "\"']") != null) return false;
+    }
+    if (std.mem.trim(u8, near[open + 1 ..], " \t").len != 0) return true;
+    for (no_functions) |word| if (std.mem.eql(u8, outside[start..], word)) return false;
+    return start != outside.len;
 }
 
 fn isNameByte(byte: u8) bool {
@@ -359,9 +458,10 @@ fn valueAt(text: []const u8) ?usize {
 
 /// Whether `name`, as `Names` or `read` gave it, is a file's rather than any
 /// text: it is in the assets' folder or a package, it ends as a file does
-/// that the engine reads, or it has a folder in it.
+/// that the engine reads, or it has a folder in it. A `#` is a letter of the
+/// name (`C#4.wav`) as well as what a model's node comes after.
 pub fn isFile(name: []const u8) bool {
-    if (asset_path.isAssetRef(name) or import_mod.classify(asset_path.parseRef(name).path) != null) return true;
+    if (asset_path.isAssetRef(name) or import_mod.classify(name) != null or import_mod.classify(asset_path.parseRef(name).path) != null) return true;
     if (std.mem.startsWith(u8, name, "packages/")) return true;
     if (!isPattern(name)) return false;
     var parts = std.mem.splitScalar(u8, name, '*');
@@ -378,7 +478,8 @@ pub fn isFile(name: []const u8) bool {
 /// Whether `name` is a file's from its beginning to its end: no part of it is
 /// put in as the game runs, and none is written elsewhere.
 pub fn isWhole(name: []const u8) bool {
-    return isFile(name) and !isPattern(name) and std.fs.path.extension(asset_path.parseRef(name).path).len != 0;
+    if (!isFile(name) or isPattern(name)) return false;
+    return std.fs.path.extension(name).len != 0 or std.fs.path.extension(asset_path.parseRef(name).path).len != 0;
 }
 
 pub fn isPattern(name: []const u8) bool {
@@ -387,7 +488,8 @@ pub fn isPattern(name: []const u8) bool {
 
 /// Whether the file at `path` (`assets/…`) can be one that `pattern` means.
 /// The folder `assets/` may be left out of a name, and a name without any
-/// folder may get one elsewhere.
+/// folder may get one elsewhere. In large or small letters: a disk may not
+/// tell two spellings apart.
 pub fn fits(pattern: []const u8, path: []const u8) bool {
     if (like(pattern, path)) return true;
     const prefix = asset_path.assets_dir ++ "/";
@@ -407,7 +509,7 @@ fn like(pattern: []const u8, text: []const u8) bool {
             star = at;
             taken = place;
             at += 1;
-        } else if (at < pattern.len and pattern[at] == text[place]) {
+        } else if (at < pattern.len and std.ascii.toLower(pattern[at]) == std.ascii.toLower(text[place])) {
             at += 1;
             place += 1;
         } else if (star) |last| {

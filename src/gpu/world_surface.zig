@@ -16,6 +16,7 @@ const math = @import("../math/vec.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const texture_mod = @import("../assets/texture.zig");
 const gpu_types = @import("gpu_types.zig");
+const adapter_class = @import("adapter_class.zig");
 const surface_pipeline = @import("surface_pipeline.zig");
 const texture_need = @import("../assets/texture_need.zig");
 const world_camera = @import("world_camera.zig");
@@ -71,6 +72,9 @@ pub const Look = struct {
     mask: ?*const texture_mod.Texture = null,
     /// There are heights, only for where it gathers.
     hollows: bool = false,
+    /// log2 of the longer side of the file that is read from, whichever of its
+    /// levels are in memory; 0 without one.
+    side_log: f32 = 0,
 
     pub fn parts(self: *const Look) PartSet {
         return .init(.{
@@ -124,7 +128,7 @@ pub const Look = struct {
         const wear = self.wear orelse return .{};
         return .{
             .mask = if (self.mask) |mask| mask.view else null,
-            .colors = if (self.mask == null and wear.vertex_mask) mesh.color_buffer orelse mesh.mask_colors else null,
+            .colors = if (self.mask == null and wear.vertex_mask) mesh.color_buffer orelse null else null,
             .rest = if (wear.moves) mesh.rest_positions else null,
             .wet = wear.wetness > 0,
         };
@@ -219,6 +223,17 @@ pub fn putWear(self: *WorldRenderer, overrides: ?*const Material, resolved: *Res
         look.mask = self.assets.materialTexture(wear.getMaskTexture(), .numbers) orelse return;
     }
     look.wear = wear;
+    if (surface_pipeline.isDrawnFlat(look.parts(), adapter_class.current())) {
+        // As with a `depth` of 0.
+        const flat = Look{};
+        look.depth = flat.depth;
+        look.shadow = flat.shadow;
+        look.bend = flat.bend;
+        look.cut = flat.cut;
+        resolved.maps.ramp = null;
+    }
+    // Heights that are not there are flat: the normal map says nothing of them.
+    look.side_log = sideOf(if (look.depth > 0) resolved.maps.ramp else resolved.maps.normal);
     if (look.depth > 0) return;
     const material = overrides orelse return;
     const heights = material.getHeightTexture();
@@ -228,6 +243,12 @@ pub fn putWear(self: *WorldRenderer, overrides: ?*const Material, resolved: *Res
     if (lie == null) return;
     resolved.maps.ramp = lie;
     look.hollows = true;
+    look.side_log = sideOf(lie);
+}
+
+fn sideOf(map: ?*const texture_mod.Texture) f32 {
+    const known = map orelse return 0;
+    return @log2(@as(f32, @floatFromInt(@max(known.width, known.height, 1))));
 }
 
 /// What wears `entity`: a `SurfaceWear` of its own, or else that of the nearest
@@ -245,7 +266,7 @@ pub fn putWearOf(self: *WorldRenderer, world: *const World, entity: Entity, over
     putWear(self, overrides, resolved);
 }
 
-fn wearParams(wear: *const SurfaceWear, painted: bool, material: *const gpu_types.InstanceData.Material, frame: *const math.Mat, origin: [3]f64) WearParams {
+fn wearParams(wear: *const SurfaceWear, look: *const Look, material: *const gpu_types.InstanceData.Material, frame: *const math.Mat, origin: [3]f64) WearParams {
     const patches = 1 / std.math.clamp(finite(wear.patch_size, 1.5), 0.01, 1000);
     var place = if (wear.moves) ownMetres(frame) else [3][4]f32{ .{ 1, 0, 0, 0 }, .{ 0, 1, 0, 0 }, .{ 0, 0, 1, 0 } };
     // The way to the world's origin, once that has moved: whole rounds of the
@@ -263,7 +284,7 @@ fn wearParams(wear: *const SurfaceWear, painted: bool, material: *const gpu_type
     };
     return .{
         .amounts = .{ share(wear.dirt), share(wear.dust), share(wear.moss), share(wear.snow) },
-        .more = .{ share(wear.wetness), share(wear.edge_wear), patches, if (painted) 1 else if (wear.vertex_mask) 2 else 0 },
+        .more = .{ share(wear.wetness), share(wear.edge_wear), patches, if (look.mask != null) 1 else if (wear.vertex_mask) 2 else 0 },
         .dirt = color(wear.dirt_color, if (wear.moves) 1 else 0),
         .dust = color(wear.dust_color, rounds[0]),
         .moss = color(wear.moss_color, rounds[1]),
@@ -273,6 +294,7 @@ fn wearParams(wear: *const SurfaceWear, painted: bool, material: *const gpu_type
         .place_y = place[1],
         .place_z = place[2],
         .mask = mask,
+        .maps = .{ look.side_log, 0, 0, 0 },
     };
 }
 
@@ -337,7 +359,7 @@ pub const FrameSurfaces = struct {
     pub fn numbersOf(self: *const FrameSurfaces, look: *const Look, uv_bounds: [4]f32, material: *const gpu_types.InstanceData.Material, frame: *const math.Mat) Numbers {
         return .{
             .surface = look.params(uv_bounds, material, frame, self.origin),
-            .wear = if (look.wear) |wear| wearParams(wear, look.mask != null, material, frame, self.origin) else null,
+            .wear = if (look.wear) |wear| wearParams(wear, look, material, frame, self.origin) else null,
         };
     }
 

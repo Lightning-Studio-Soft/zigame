@@ -331,6 +331,10 @@ pub fn writeAction(writer: *std.Io.Writer, row: *const Row) std.Io.Writer.Error!
         .enter_context => try writer.print("turn the {s} controls on", .{target}),
         .leave_context => try writer.print("turn the {s} controls off", .{target}),
         .pad_light => if (value.len == 0) try writer.writeAll("give the controller its own light back") else try writer.print("light the controller {s}", .{value}),
+        .cue => {
+            try writer.print("play cue {s}", .{target});
+            if (std.mem.eql(u8, value, "other")) try writer.writeAll(" on the other one");
+        },
     }
 }
 

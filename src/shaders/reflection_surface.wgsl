@@ -43,7 +43,7 @@ fn reflection_brdf(n_dot_v: f32, roughness: f32) -> vec2<f32> {
 fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
     let geometric_normal = normalize(in.world_normal);
     let maps = read_maps(in);
-    let albedo = in.material.xyz * maps.base.rgb;
+    var albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
     // ONE `discard`, as `shade_maps` has it.
     let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;
@@ -51,10 +51,19 @@ fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
         discard;
     }
 
-    let metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
-    let roughness = max(in.pbr.y * maps.surface.g, 0.04);
-    let normal = mapped_normal(in, geometric_normal, maps);
-    return reflection_of(in, albedo, select(1.0, saturate(alpha), translucent), metallic, roughness, normal, maps.occlusion);
+    var metallic = clamp(in.pbr.x * maps.surface.b, 0.0, 1.0);
+    var roughness = max(in.pbr.y * maps.surface.g, 0.04);
+    var occlusion = maps.occlusion;
+    var normal = mapped_normal(in, geometric_normal, maps);
+    if (LIT_WEATHER) {
+        let out = env_weathered(in.world_position, geometric_normal, env_weather_share(in.pbr.w), Weathered(albedo, metallic, roughness, occlusion, normal, 0.0, 0.0));
+        albedo = out.albedo;
+        metallic = out.metallic;
+        roughness = out.roughness;
+        occlusion = out.occlusion;
+        normal = out.normal;
+    }
+    return reflection_of(in, albedo, select(1.0, saturate(alpha), translucent), metallic, roughness, normal, occlusion);
 }
 
 /// The reflection on a surface that is so at this pixel. `opacity` is how much

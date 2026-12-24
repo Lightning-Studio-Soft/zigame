@@ -6,15 +6,15 @@
 #
 # params:
 #   name: string = "Crystal" -- the object's name in the file
-#   height: number = 1.0 -- the tallest gem (m)
-#   count: integer = 5 -- how many gems
+#   height: number(>0) = 1.0 -- the tallest gem (m)
+#   count: integer(0..200) = 5 -- how many gems
 #   seed: integer = 6 -- another seed, another cluster
-#   sides: integer = 6 -- facets round each gem
-#   spread: number = 32 -- how far the outer gems lean out (degrees)
-#   glow: number = 1.2 -- emission strength (0 for none)
-#   palette: object{crystal, rock, rock_top} = {"crystal": "#7fe3ff", "rock": "#6d6a80", "rock_top": "#8d8aa3"} -- colours
+#   sides: integer(3..128) = 6 -- facets round each gem
+#   spread: number(0..180) = 32 -- how far the outer gems lean out (degrees)
+#   glow: number(0..) = 1.2 -- emission strength (0 for none)
+#   palette: object{crystal, rock, rock_top} of colour = {"crystal": "#7fe3ff", "rock": "#6d6a80", "rock_top": "#8d8aa3"} -- colours
 #       (#rrggbb) laid over these, region by region
-#   triangle_budget: integer = 2000 -- the most triangles to keep
+#   triangle_budget: integer(0..) = 2000 -- the most triangles to keep; 0 keeps every one
 #
 import math
 
@@ -46,7 +46,7 @@ radii = (base_size[0] * 0.5, base_size[1] * 0.5, base_size[2] * 0.62)
 centre = (0.0, 0.0, base_size[2] * 0.38)
 planes = lib.stone_planes(radii, 12, seed, depth=(0.45, 0.7), floor=base_size[2] * 0.38)
 stone = lib.Cut("rock", centre, radii, planes, bevel=max(largest * 0.02, voxel * 1.5))
-body, field = lib.fuse(name, [stone], voxel, budget=int(budget * 0.3), symmetric=False, blend=voxel * 2.0)
+body, field = lib.fuse(name, [stone], voxel, budget=lib.share_of(budget, 0.3), symmetric=False, blend=voxel * 2.0)
 regions = lib.Regions([stone], surface=field)
 counts = lib.paint(body, regions, [{"color": "rock_top", "facing": (0.0, 0.0, 1.0), "min": 0.7}], palette, "rock")
 rock_vertices = len(body.data.vertices)

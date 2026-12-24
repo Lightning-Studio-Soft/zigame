@@ -215,6 +215,71 @@ test "a host and a client over the simulated network start together, tick from t
     try expectEqual(@as(usize, 0), after.peers.len);
 }
 
+test "a rollback match that comes to a tick it cannot save plays on, and its status says why until it ends" {
+    var pair = try Pair.init(.rollback, .{ .latency_ms = 20 });
+    defer pair.deinit();
+    pair.frames(60);
+    try expect(pair.host.isRunning() and pair.client.isRunning());
+    try expect(std.mem.indexOf(u8, pair.host.noteText(), "playing") != null);
+
+    // Bodies on ground that each machine builds around its own camera.
+    for ([_]*Session{ pair.host_session, pair.client_session }) |session| {
+        const world = &session.world;
+        const ground = try world.createNamedEntity("Ground");
+        try world.setComponent(ground, components.TerrainVolume, .{ .size = .{ 8, 8, 8, 0 }, .resolution = 8, .detail = 0 });
+        const walker = try world.createNamedEntity("Walker");
+        try world.setComponent(walker, Transform, .{ .position = .{ 0, 9, 0, 0 } });
+        try world.setComponent(walker, components.CharacterBody, .{});
+    }
+    const frame = pair.host_session.frame;
+    pair.frames(60);
+    try expect(pair.host_session.frame > frame + 40);
+    for ([_]*Live{ pair.host, pair.client }) |live| {
+        const status = try live.status(allocator);
+        defer Session.freeNetStatus(allocator, status);
+        try expect(std.mem.indexOf(u8, status.note, "bodies stand on a TerrainVolume") != null);
+        try expect(std.mem.indexOf(u8, status.note, "state_sync") != null);
+    }
+    // That is for whoever makes the game: its own screen says what a player can use.
+    for ([_]*Session{ pair.host_session, pair.client_session }) |session| {
+        try expect(std.mem.startsWith(u8, net_ops.scriptNetInfo(session).note, "playing"));
+    }
+
+    pair.client_session.netLeave();
+    pair.frames(30);
+    try expect(std.mem.indexOf(u8, pair.host.noteText(), "left") != null);
+}
+
+test "a match with more rooms than the host keeps apart plays on, and its status says so for as long as it is so" {
+    var pair = try Pair.init(.state_sync, .{ .latency_ms = 20 });
+    defer pair.deinit();
+    pair.frames(60);
+    try expect(std.mem.indexOf(u8, pair.host.noteText(), "playing") != null);
+
+    // A dungeon the game makes while it plays, which no check has seen.
+    const world = &pair.host_session.world;
+    const first = try world.createEntity();
+    try world.setComponent(first, components.Room, .{});
+    for (1..@import("rooms.zig").max_rooms + 1) |index| {
+        const room = try world.createEntity();
+        try world.setComponent(room, Transform, .{ .position = .{ @floatFromInt(index * 20), 0, 0, 0 } });
+        try world.setComponent(room, components.Room, .{});
+    }
+    const frame = pair.host_session.frame;
+    pair.frames(30);
+    try expect(pair.host_session.frame > frame + 20);
+    {
+        const status = try pair.host.status(allocator);
+        defer Session.freeNetStatus(allocator, status);
+        try expect(std.mem.indexOf(u8, status.note, "more than 256 Rooms") != null);
+    }
+    world.destroyEntity(first);
+    pair.frames(30);
+    const status = try pair.host.status(allocator);
+    defer Session.freeNetStatus(allocator, status);
+    try expect(std.mem.indexOf(u8, status.note, "playing") != null);
+}
+
 test "a menu on one machine is no part of the match: everybody plays on, and what is pressed in it stays there" {
     for ([_]live_mod.Model{ .lockstep, .rollback, .state_sync }) |model| {
         errdefer std.debug.print("{s}\n", .{@tagName(model)});
@@ -300,6 +365,49 @@ test "a menu one person has open is everybody's from the tick the game shows it 
             }
             try pair.settle();
         }
+    }
+}
+
+test "in a rollback match a screen that follows what the scripts keep is up where it belongs, whatever was guessed" {
+    for ([_]bool{ false, true }) |over| {
+        var pair = try Pair.withMenus(.rollback, .{ .latency_ms = 80 });
+        defer pair.deinit();
+        const root = std.Io.Dir.cwd().openDir(std.testing.io, pair.project.root, .{}) catch return error.TestUnexpectedResult;
+        defer root.close(std.testing.io);
+        // It stops nothing and takes no keys (docs/NETWORKING.md → "A menu in a match").
+        try root.writeFile(std.testing.io, .{ .sub_path = "ui/pause.json", .data =
+            \\{ "zigame_scene": 1, "entities": [
+            \\  { "id": 0, "name": "Result", "parent": null, "components": { "Screen": { "pauses_world": false, "captures_input": false } } } ] }
+        });
+        // The round is over once the host has held `right` for eight ticks.
+        try root.writeFile(std.testing.io, .{ .sub_path = "scripts/round.lua", .data =
+            \\local held, over = 0, false
+            \\function on_update(self)
+            \\  held = zigame.input.player(1).action("right") and held + 1 or 0
+            \\  if held == 8 then over = true end
+            \\  if over then zigame.ui.show("pause") else zigame.ui.hide("pause") end
+            \\end
+        });
+        const both = [_]*Session{ pair.host_session, pair.client_session };
+        for (both) |session| {
+            const entity = try session.world.createNamedEntity("Round");
+            var script: components.ScriptComponent = .{};
+            script.setPath("scripts/round.lua");
+            try session.world.setComponent(entity, components.ScriptComponent, script);
+        }
+        pair.frames(90);
+        try pair.host_session.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
+        pair.frames(7);
+        if (!over) try pair.host_session.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .release });
+        // The client guesses that it is held on: the round is over there, for a while at least.
+        var guessed = false;
+        for (0..120) |_| {
+            pair.frame();
+            guessed = guessed or pair.client_session.screens.isShown("pause");
+        }
+        try expect(guessed and pair.client.driver.?.stats().rollbacks > 0);
+        for (both) |session| try expectEqual(over, session.screens.isShown("pause"));
+        try expect(pair.host.driver.?.desync() == null and pair.client.driver.?.desync() == null);
     }
 }
 
@@ -407,6 +515,99 @@ test "the live log's digest line falls on a whole multiple of 300 steps, even wh
     try expect(pair.host.last_logged > 0);
     try expectEqual(@as(u64, 0), pair.host.last_logged % live_mod.digest_log_ticks);
     try expectEqual(@as(u64, 0), pair.client.last_logged % live_mod.digest_log_ticks);
+}
+
+test "the live log's digest line has no guess in it: both sides of a rollback match show the same one at the same tick" {
+    const options = live_mod.Options{ .model = .rollback, .expected_players = 2, .digest_interval = 60, .input_delay = 1 };
+    var pair = try Pair.initWith(.{ .latency_ms = 80 }, options, options);
+    defer pair.deinit();
+    // The host turns about all the time: the client's newest ticks stand on a wrong guess, that of the line too.
+    var frame: u32 = 0;
+    while (pair.host.last_logged == 0 or pair.client.last_logged == 0) : (frame += 1) {
+        if (frame > 2_000) return error.NeverGotThere;
+        try pair.turnAbout(1);
+    }
+    const stats = pair.client.driver.?.stats();
+    std.debug.print("\nlive log in rollback: {x:0>16} and {x:0>16} at tick {d}, {d} rollbacks\n", .{ pair.host.logged_digest, pair.client.logged_digest, pair.client.last_logged, stats.rollbacks });
+    try expect(stats.rollbacks > 50 and pair.client.driver.?.desync() == null);
+    try expectEqual(live_mod.digest_log_ticks, pair.host.last_logged);
+    try expectEqual(live_mod.digest_log_ticks, pair.client.last_logged);
+    try expectEqual(pair.host.logged_digest, pair.client.logged_digest);
+}
+
+test "Stop in the middle of a match leaves it: what still arrives does not touch the scene that is open again" {
+    for ([_]live_mod.Model{ .lockstep, .rollback, .state_sync }) |model| {
+        var pair = try Pair.init(model, .{ .latency_ms = 80 });
+        defer pair.deinit();
+        pair.frames(60);
+        try expect(pair.host.isRunning() and pair.client.isRunning());
+        // The host turns about all the time: the client's newest ticks stand on wrong guesses.
+        try pair.turnAbout(60);
+        const client = pair.client_session;
+        try expectEqual(model == .rollback, client.physics.?.canGoBack());
+        try client.ops().setPlayState(.stopped);
+        const opened = client.stateDigest();
+        try pair.turnAbout(30);
+        errdefer std.debug.print("{s}: the client is {s}\n", .{ @tagName(model), @tagName(client.play_state) });
+        try expectEqual(opened, client.stateDigest());
+        try expect(client.play_state == .stopped and client.net_live == null);
+        try expectEqual(@as(u64, 0), client.physics.?.rewindBytes());
+        try expect(std.mem.indexOf(u8, pair.host.noteText(), "left") != null);
+    }
+}
+
+test "Stop closes a match that still waits for its players" {
+    var pair = try Pair.init(.lockstep, .{ .latency_ms = 20 });
+    defer pair.deinit();
+    const host = pair.host_session;
+    _ = host.advance(1.0 / 60.0);
+    try expect(host.net_live != null and !pair.host.isRunning());
+    try host.ops().setPlayState(.stopped);
+    _ = host.advance(1.0 / 60.0);
+    try expect(host.net_live == null);
+}
+
+test "a level the match loads is no Stop: in the editor it waits there until Play is pressed, and goes on" {
+    for ([_]live_mod.Model{ .lockstep, .rollback }) |model| {
+        var made = try test_project.create();
+        {
+            errdefer made.deinit();
+            const path = try std.fs.path.join(allocator, &.{ made.root, "scripts/door.lua" });
+            defer allocator.free(path);
+            try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data =
+                \\local ticks = 0
+                \\function on_update(self)
+                \\  ticks = ticks + 1
+                \\  if ticks == 40 then zigame.scene.load("scenes/next.json") end
+                \\end
+            });
+            const session = try Session.open(allocator, std.testing.io, made.root);
+            defer session.deinit();
+            try session.loadDefaultScene();
+            const ops = session.ops();
+            try ops.saveScene("scenes/next.json");
+            _ = try ops.spawn(.{ .name = "Door", .components_json = "{\"Transform\":{},\"Script\":{\"path\":\"scripts/door.lua\"}}" });
+            try ops.saveScene(session.project.defaultScenePath());
+        }
+        const options = live_mod.Options{ .model = model, .expected_players = 2, .digest_interval = 30 };
+        // Its machines only tick, as the editor does: nobody starts the game again after a load.
+        var pair = try Pair.initIn(made, .{ .latency_ms = 40 }, options, options);
+        defer pair.deinit();
+        errdefer std.debug.print("{s}\n", .{@tagName(model)});
+        const both = [_]*Session{ pair.host_session, pair.client_session };
+        try pair.turnAbout(120);
+        for (both) |session| {
+            try std.testing.expectEqualStrings("scenes/next.json", session.scene_path.?);
+            try expect(session.play_state == .stopped and session.net_live != null);
+        }
+        const waited = pair.host.driver.?.nextTick();
+        for (both) |session| try session.ops().setPlayState(.playing);
+        try pair.turnAbout(60);
+        try pair.settle();
+        try expect(pair.host.driver.?.nextTick() > waited + 30);
+        try expect(pair.host.driver.?.desync() == null and pair.client.driver.?.desync() == null);
+        try expectEqual(pair.host_session.stateDigest(), pair.client_session.stateDigest());
+    }
 }
 
 test "a join nobody answers says so after ten seconds, and that the host's copy may be the older one" {

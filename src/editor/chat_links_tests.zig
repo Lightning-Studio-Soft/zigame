@@ -29,6 +29,28 @@ test "a relative path is kept, cleaned of dots" {
     try expectEqualStrings("scripts/fox.lua", relative("D:\\Games\\fox", "./scripts\\fox.lua").?);
 }
 
+test "a file's address is the path it leads to, without the lines it points at" {
+    try expectEqualStrings("scripts/fox.lua", relative("/home/me/fox", "file:///home/me/fox/scripts/fox.lua").?);
+    try expectEqualStrings("scripts/fox.lua", relative("/home/me/fox", "file:///home/me/fox/scripts/fox.lua#L10-L20").?);
+    try expectEqualStrings("art/red #1.png", relative("/home/me/my fox", "FILE://localhost/home/me/my%20fox/art/red%20%231.png").?);
+    try expectEqualStrings("scripts/fox.lua", relative("D:\\Games\\fox", "file:///D:/Games/fox/scripts/fox.lua").?);
+    const letters: [5000]u8 = @splat('a');
+    var long_buffer: [5100]u8 = undefined;
+    for ([_][]const u8{
+        "file:///etc/passwd",
+        "file:///home/me/fox/%2e%2e/secret.md",
+        "file:///home/me/fox",
+        // Another computer's, and a page.
+        "file://server/home/me/fox/DESIGN.md",
+        "https://example.com/home/me/fox/DESIGN.md",
+        "file://",
+        try std.fmt.bufPrint(&long_buffer, "file:///home/me/fox/{s}", .{&letters}),
+    }) |address| {
+        errdefer std.debug.print("a link: {s}\n", .{address});
+        try expect(relative("/home/me/fox", address) == null);
+    }
+}
+
 test "a path outside the project is never a link" {
     try expect(relative("D:\\Games\\fox", "D:\\Games\\other\\DESIGN.md") == null);
     // A sibling whose name starts with the root's is outside it too.

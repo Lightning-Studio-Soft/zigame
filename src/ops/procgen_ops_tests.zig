@@ -14,6 +14,7 @@ const scene_ops = @import("scene_ops.zig");
 const behaviour = @import("../project/behaviour.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
+const weather_rules = @import("../environment/weather.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -267,6 +268,33 @@ test "the visible chunks are static bodies a ray hits, dropped when collision is
     const none = try ops.planetStats(allocator, .{});
     defer Session.freePlanetStats(allocator, none);
     try expectEqual(@as(usize, 0), none.len);
+}
+
+test "ground that comes with the number of ground that went, within one frame, is solid where it stands" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const simulation = fixture.session.physics orelse return error.SkipZigTest;
+    const entity = try fixture.spawnPlanet();
+    fixture.session.flushProcgen(above_pole);
+    simulation.step(1.0 / 60.0);
+    const above = math.vec3(0, 60, 0);
+    const down = math.vec3(0, -1, 0);
+    const before = simulation.raycast(above, down, 40) orelse return error.TestUnexpectedResult;
+
+    // As one snapshot of a match brings them: a smaller planet in as many chunks.
+    procgen_ops.destroyWithGround(fixture.session, entity);
+    try expectEqual(@as(usize, 0), simulation.staticMeshCount());
+    try fixture.session.world.createEntityWithId(entity);
+    try fixture.ops().setComponent(.{ .entity = entity, .component = "Transform", .fields_json = "{}" });
+    try fixture.ops().setComponent(.{ .entity = entity, .component = "Planet", .fields_json =
+        \\{"radius":36,"seed":3,"max_height":4,"resolution":8,"detail":3,"graph":"assets/hills.gen.json"}
+    });
+    fixture.session.flushProcgen(above_pole);
+    simulation.step(1.0 / 60.0);
+    const after = simulation.raycast(above, down, 40) orelse return error.TestUnexpectedResult;
+    const surface = fixture.session.procgen.registry.get(entity).?.world.surfacePoint(.{ 0, 1, 0 });
+    try std.testing.expectApproxEqAbs(surface[1], after.point[1], 0.5);
+    try expect(before.point[1] - after.point[1] > 2);
 }
 
 test "zigame.planet.dig digs the world under a world point and density reads it" {
@@ -607,6 +635,51 @@ test "a save whose entities cannot be read leaves the world and its origin where
     try expectEqual(origin_at, floating_origin.placeOf(&session.world).?);
 }
 
+test "the gusts stay where they are over the land when a load moves the origin" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+    const player = try ops.spawn(.{ .name = "Player", .components_json = "{\"Transform\":{\"position\":[0,2,0]},\"Persist\":{\"key\":\"player\"}}" });
+    const rock = try ops.spawn(.{ .name = "Rock", .components_json = "{\"Transform\":{\"position\":[2900,2,0]}}" });
+    const sky = try ops.spawn(.{ .name = "Weather", .components_json = "{\"Weather\":{\"kind\":\"storm\"}}" });
+    var origin_buffer: [64]u8 = undefined;
+    _ = try ops.spawn(.{ .name = "Origin", .components_json = try std.fmt.bufPrint(&origin_buffer, "{{\"FloatingOrigin\":{{\"focus\":{d}}}}}", .{player}) });
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    const weather = session.world.getComponentMut(sky, components.Weather).?;
+    weather.now_wind = .{ 20, 6, 150, 40 };
+    weather.begun = true;
+    const here = gustAt(session, rock);
+    const at = floating_origin.placeOf(&session.world).?;
+    var far = at;
+    far.cells[0] += 3;
+    procgen_ops.moveOriginTo(session, far);
+    try expect(session.world.getComponent(rock, components.Transform).?.position[0] < 2900);
+    for (here, gustAt(session, rock)) |one, other| try std.testing.expectApproxEqAbs(one, other, 0.05);
+    procgen_ops.moveOriginTo(session, at);
+    for (here, gustAt(session, rock)) |one, other| try std.testing.expectApproxEqAbs(one, other, 0.05);
+    // And when the player walks far enough, as a game plays: the gusts are
+    // where they were on the land, but for the way of one tick.
+    const before = wayTo(session, rock);
+    session.world.getComponentMut(player, components.Transform).?.position = .{ 2000, 2, 0, 1 };
+    const stood = session.world.getComponent(rock, components.Transform).?.position[0];
+    try ops.step(1);
+    try expect(session.world.getComponent(rock, components.Transform).?.position[0] < stood - 500);
+    try std.testing.expectApproxEqAbs(before, wayTo(session, rock), 1);
+}
+
+/// Metres along X from the front of the gusts to `rock`.
+fn wayTo(session: *Session, rock: api.Entity) f32 {
+    return session.world.getComponent(rock, components.Transform).?.position[0] - weather_rules.windOf(&session.world).?.carried[0];
+}
+
+/// The wind where `rock` stands.
+fn gustAt(session: *Session, rock: api.Entity) [3]f32 {
+    const position = session.world.getComponent(rock, components.Transform).?.position;
+    return weather_rules.windOf(&session.world).?.at(.{ position[0], position[1], position[2] });
+}
+
 /// The save in `slot`, readable but for its entities.
 fn spoilEntities(session: *Session, slot: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(allocator);
@@ -684,6 +757,88 @@ test "behaviour scenes_follow_origin: a scene a game of 1.0.0 loads on top comes
         const beside_later = session.world.getComponent(beside, components.Transform).?.position;
         inline for (0..3) |axis| try expectEqual(beside_later[axis], later[axis]);
         try expect(later[2] != at[2]);
+    }
+}
+
+test "behaviour sky_follows_origin: the world of a game of 1.0.0 has its sky over y = 0, as it did, and over the land once that is on" {
+    for ([_]Whose{
+        .{},
+        .{ .engine = "\"1.0.0\"" },
+        .{ .engine = "\"1.0.0\"", .block = "{\"sky_follows_origin\":true}" },
+    }, [_]bool{ true, false, true }) |whose, follows| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const ops = fixture.ops();
+        const session = fixture.session;
+        try whose.tell(session);
+        try ops.setPlayState(.playing);
+        try ops.step(1);
+        try expectEqual(follows, session.world.sky_follows_origin);
+
+        // Every way another world takes its place: a snapshot into a running game, Stop, a scene.
+        try ops.snapshot(.{ .name = "aloft" });
+        try ops.loadSnapshot("aloft");
+        try expectEqual(follows, session.world.sky_follows_origin);
+        try ops.setPlayState(.stopped);
+        try expectEqual(follows, session.world.sky_follows_origin);
+        try ops.loadSnapshot("aloft");
+        try expectEqual(follows, session.world.sky_follows_origin);
+        try ops.setPlayState(.playing);
+        try expectEqual(follows, session.world.sky_follows_origin);
+    }
+}
+
+test "behaviour spin_follows_origin: a spinning body of a game of 1.0.0 stops as the origin moves, as it did, and spins on once that is on" {
+    for ([_]Whose{
+        .{},
+        .{ .engine = "\"1.0.0\"" },
+        .{ .engine = "\"1.0.0\"", .block = "{\"spin_follows_origin\":true}" },
+    }, [_]f32{ 3, 0, 3 }) |whose, kept| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const ops = fixture.ops();
+        const session = fixture.session;
+        try whose.tell(session);
+        const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
+        _ = try ops.spawn(.{ .name = "Origin", .components_json = "{\"FloatingOrigin\":{}}" });
+        const satellite = try ops.spawn(.{ .name = "Satellite", .components_json = "{\"Transform\":{\"position\":[0,40,0]},\"RigidBody\":{\"motion\":\"dynamic\",\"gravity_scale\":0,\"linear_damping\":0,\"angular_damping\":0},\"Collider\":{\"shape\":\"box\"}}" });
+        try ops.setPlayState(.playing);
+        try ops.step(1);
+        const simulation = session.physics orelse return error.TestUnexpectedResult;
+        try expect(simulation.setVelocity(satellite, math.vec3(0, 0, 2)));
+        try expect(simulation.setAngularVelocity(satellite, math.vec3(0, 3, 0)));
+
+        try walk(session, camera, 3000);
+        const origin = floating_origin.stateOf(&session.world) orelse return error.TestUnexpectedResult;
+        try expectEqual(@as(u32, 1), origin.shifts);
+        // Its speed is kept in every game.
+        const speed = simulation.getVelocity(satellite) orelse return error.TestUnexpectedResult;
+        try std.testing.expectApproxEqAbs(@as(f32, 2), speed[2], 1e-3);
+        const spin = simulation.getAngularVelocity(satellite) orelse return error.TestUnexpectedResult;
+        try std.testing.expectApproxEqAbs(kept, spin[1], 1e-3);
+    }
+}
+
+test "behaviour ground_made_anew: a graph file that changes on disk makes the ground anew in a game of 1.0.0 too, while it plays" {
+    for ([_]Whose{ .{}, .{ .engine = "\"1.0.0\"" } }) |whose| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const ops = fixture.ops();
+        const session = fixture.session;
+        try whose.tell(session);
+        const planet = try fixture.spawnPlanet();
+        try ops.setPlayState(.playing);
+        _ = session.pump();
+        const first = session.procgen.registry.get(planet).?.look;
+        // What the game does itself.
+        try ops.setComponent(.{ .entity = planet, .component = "Planet", .fields_json = "{\"seed\":4}" });
+        _ = session.pump();
+        const second = session.procgen.registry.get(planet).?.look;
+        try expectEqual(whose.engine == null, second != first);
+
+        procgen_ops.onAssetChanged(session, "assets/hills.gen.json");
+        _ = session.pump();
+        try expect(session.procgen.registry.get(planet).?.look != second);
     }
 }
 

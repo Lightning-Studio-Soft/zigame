@@ -54,10 +54,12 @@ pub fn version() []const u8 {
 test {
     _ = @import("buses.zig");
     _ = @import("host_mode.zig");
+    _ = @import("rerun.zig");
     std.testing.refAllDecls(@This());
     _ = @import("audio_tests.zig");
     _ = @import("meter_tests.zig");
     _ = @import("reverb_tests.zig");
     _ = @import("occlusion_tests.zig");
+    _ = @import("weather_audio.zig");
     _ = @import("held_clips.zig");
 }

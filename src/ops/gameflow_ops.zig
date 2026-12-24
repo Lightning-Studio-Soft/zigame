@@ -26,6 +26,7 @@
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const play_ops = @import("play_ops.zig");
 const player_ops = @import("player_ops.zig");
 const prompt_ops = @import("prompt_ops.zig");
 const scene_ops = @import("scene_ops.zig");
@@ -37,6 +38,7 @@ const variables = @import("../components/variables.zig");
 const progress_mod = @import("../save/progress.zig");
 const newer_file = @import("../project/newer_file.zig");
 const scene_set = @import("../scene/scene_set.zig");
+const floating_origin = @import("../procgen/floating_origin.zig");
 const audio_buses = @import("../audio/buses.zig");
 const scripting = @import("../scripting/scripting.zig");
 const ui = @import("../ui/mod.zig");
@@ -144,6 +146,79 @@ pub fn reset(session: *Session) void {
     state.last = .{};
     state.pending_count = 0;
     state.revision +%= 1;
+}
+
+// ─── Going back a few ticks ────────────────────────────────────────────────
+
+/// **Where a game is among its scenes and levels**, as the save of a match that
+/// can go back keeps it (`net/state_snapshot.zig`): which scenes are loaded
+/// (whose each entity is stands in the world) and where their files are counted
+/// from, the one the game last started in, the level being played and its
+/// clock. Not the progress: that is the player's, whatever becomes of the tick.
+pub const Moment = struct {
+    scenes: scene_set.SceneSet,
+    /// `Session.scene_path`, a copy.
+    path: ?[]u8,
+    /// Whether the game runs, which a scene that replaces the others ends until it is started again.
+    play_state: api.PlayState,
+    /// Which run it is: one that begins after a load keeps that scene for Stop.
+    run: @FieldType(Session, "runs"),
+    files_origin: floating_origin.Place,
+    started: @FieldType(Session, "started_scene"),
+    started_len: usize,
+    current: ?u8,
+    scene: @FieldType(State, "scene"),
+    scene_len: u8,
+    time: f64,
+    finished: bool,
+    last: progress_mod.Completion,
+
+    pub fn of(allocator: Allocator, session: *const Session) error{OutOfMemory}!Moment {
+        const state = &session.gameflow;
+        return .{
+            .scenes = session.scene_set,
+            .path = if (session.scene_path) |path| try allocator.dupe(u8, path) else null,
+            .play_state = session.play_state,
+            .run = session.runs,
+            .files_origin = session.procgen.files_origin,
+            .started = session.started_scene,
+            .started_len = session.started_scene_len,
+            .current = state.current,
+            .scene = state.scene,
+            .scene_len = state.scene_len,
+            .time = state.time,
+            .finished = state.finished,
+            .last = state.last,
+        };
+    }
+
+    pub fn deinit(self: *Moment, allocator: Allocator) void {
+        if (self.path) |path| allocator.free(path);
+        self.* = undefined;
+    }
+};
+
+/// Put the session back to `moment`, once its world is.
+pub fn goBack(session: *Session, moment: *const Moment) error{OutOfMemory}!void {
+    session.scene_set = moment.scenes;
+    if (moment.path) |path| try session.rememberScenePath(path);
+    // A load that is taken back ended nothing: the next tick goes on, where it would have begun a run
+    // (and forgotten what this one had said). A run that has begun since goes on too.
+    if (session.play_state == .stopped) session.play_state = moment.play_state;
+    // But what it kept for Stop is of the scene that was never loaded.
+    if (session.runs != moment.run) play_ops.dropSnapshot(session);
+    session.procgen.files_origin = moment.files_origin;
+    session.started_scene = moment.started;
+    session.started_scene_len = moment.started_len;
+    const state = &session.gameflow;
+    if (!std.meta.eql(state.current, moment.current) or state.finished != moment.finished) state.revision +%= 1;
+    state.current = moment.current;
+    state.scene = moment.scene;
+    state.scene_len = moment.scene_len;
+    state.time = moment.time;
+    state.finished = moment.finished;
+    state.last = moment.last;
+    state.pending_count = 0;
 }
 
 // ─── The progress file ─────────────────────────────────────────────────────

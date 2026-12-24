@@ -114,6 +114,11 @@ test "graph real tree: set_theme has every door" {
     try expectHas(answer, "zigame theme");
     try expectHas(answer, "docs/COMMANDS.md:");
     try expectHas(answer, "missing: none");
+    // Its usage line names the agents by their constant.
+    const joined = try repo.ask(&.{ "cap", "set_agent_model" });
+    defer gpa.free(joined);
+    try expectHas(joined, "zigame agent-model");
+    try expectHas(joined, "missing: none");
 }
 
 test "graph real tree: the editor is not in the core tier, the ECS is" {

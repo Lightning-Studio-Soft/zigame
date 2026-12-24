@@ -58,8 +58,9 @@ const forbidden_attributes = [_]struct { text: []const u8, message: []const u8 }
     .{ .text = "@compute", .message = "a custom material has no entry points of its own (@compute): write fn surface(in: Surface) -> vec4<f32>" },
 };
 
-/// The first breach of the contract in `source`, or null when it keeps it.
-pub fn check(source: []const u8) ?Finding {
+/// The first breach of the contract in `file`, or null when it keeps it.
+pub fn check(file: []const u8) ?Finding {
+    const source = wgsl.withoutByteOrderMark(file);
     if (source.len > max_bytes) return .{ .line = 0, .message = "the shader is larger than 256 KiB" };
     if (source.len == 0) return .{ .line = 0, .message = "the shader is empty: write fn surface(in: Surface) -> vec4<f32>" };
     const taken = firstTaken(source);

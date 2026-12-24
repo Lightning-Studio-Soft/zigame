@@ -154,18 +154,14 @@ fn patched(spot: Spot, one: Laid) -> Spot {
     if (SURFACE_WORLD) {
         first = first + one.cells;
     }
+    // Which half of the cell is chosen, not branched to: every `patch_shift`
+    // written here is one more in each place that reads the maps.
+    let lower = left > 0.0;
     var out = spot;
-    if (left > 0.0) {
-        out.share = vec3<f32>(left, part.y, part.x);
-        out.shift_a = patch_shift(first);
-        out.shift_b = patch_shift(first + vec2<i32>(0, 1));
-        out.shift_c = patch_shift(first + vec2<i32>(1, 0));
-    } else {
-        out.share = vec3<f32>(-left, 1.0 - part.y, 1.0 - part.x);
-        out.shift_a = patch_shift(first + vec2<i32>(1, 1));
-        out.shift_b = patch_shift(first + vec2<i32>(1, 0));
-        out.shift_c = patch_shift(first + vec2<i32>(0, 1));
-    }
+    out.share = select(vec3<f32>(-left, 1.0 - part.y, 1.0 - part.x), vec3<f32>(left, part.y, part.x), lower);
+    out.shift_a = patch_shift(first + select(vec2<i32>(1, 1), vec2<i32>(0, 0), lower));
+    out.shift_b = patch_shift(first + select(vec2<i32>(1, 0), vec2<i32>(0, 1), lower));
+    out.shift_c = patch_shift(first + select(vec2<i32>(0, 1), vec2<i32>(1, 0), lower));
     // One patch at a time over most of it: a mean of three is a blur. A share
     // that would change nothing is none, and its texels are not read.
     let sharp = out.share * out.share * out.share;
@@ -270,6 +266,11 @@ fn height_tap(uv: vec2<f32>, one: Laid, level: f32) -> f32 {
 
 /// The height at `uv`, 0 to 1 at the mesh itself. In the toon ramp's place: a
 /// toon surface has no depth.
+///
+/// ⚠ A compiler puts all of this wherever it is called, and with a copy for each
+/// height that is read, Windows' software card never got through the program
+/// (docs/RENDERING.md -> "What a lit pixel costs"). Read several in a loop with
+/// one call.
 fn height_at(uv: vec2<f32>, heights: Heights) -> f32 {
     let near = height_tap(uv, heights.grain.near, heights.level);
     if (SURFACE_FAR && heights.grain.share > 0.0) {
@@ -309,18 +310,20 @@ fn steps_over(shift: vec2<f32>, heights: Heights, fewest: f32, most: f32) -> f32
 /// the UV, and the height there.
 fn land(uv: vec2<f32>, shift: vec2<f32>, heights: Heights) -> vec3<f32> {
     let steps = steps_over(shift, heights, 6.0, EYE_STEPS);
+    let count = u32(steps);
     var above = 1.0;
-    var above_gap = 1.0 - top_at(uv, heights);
-    if (above_gap <= 0.0) {
-        return vec3<f32>(uv, 1.0);
-    }
+    var above_gap = 1.0;
     var under = 1.0;
-    var under_gap = above_gap;
-    for (var i: u32 = 1u; i <= u32(steps) && under_gap > 0.0; i = i + 1u) {
+    var under_gap = 1.0;
+    // The first at the mesh itself.
+    for (var i: u32 = 0u; i <= u32(EYE_STEPS) && i <= count && under_gap > 0.0; i = i + 1u) {
         above = under;
         above_gap = under_gap;
         under = 1.0 - f32(i) / steps;
         under_gap = under - top_at(uv + shift * (1.0 - under), heights);
+    }
+    if (under >= 1.0) {
+        return vec3<f32>(uv, 1.0);
     }
     // Between the last point over the surface and the first under it, by where
     // a straight slope between them would be met. In a hollow that is always
@@ -350,8 +353,9 @@ fn light_past_heights(uv: vec2<f32>, shift: vec2<f32>, heights: Heights, rise: f
     let height = top_at(uv, heights);
     let way = shift * (1.0 - height);
     let steps = steps_over(way, heights, 1.0, LIGHT_STEPS);
+    let count = u32(steps);
     var taken = 0.0;
-    for (var i: u32 = 1u; i < u32(steps); i = i + 1u) {
+    for (var i: u32 = 1u; i < u32(LIGHT_STEPS) && i < count; i = i + 1u) {
         let part = f32(i) / steps;
         let over = height_at(uv + way * part, heights) - mix(height, 1.0, part) - 0.01;
         taken = max(taken, over * rise / (part * (1.0 - height) * LIGHT_SPREAD));
@@ -362,9 +366,13 @@ fn light_past_heights(uv: vec2<f32>, shift: vec2<f32>, heights: Heights, rise: f
 /// How the heights lean the surface at `uv`, `depth` metres from black to white.
 fn lean_of_heights(lay: Lay, uv: vec2<f32>, heights: Heights, depth: f32) -> vec3<f32> {
     let texel = exp2(heights.level) / (height_size() * heights.grain.near.scale);
-    let along_u = height_at(uv + vec2<f32>(texel.x, 0.0), heights) - height_at(uv - vec2<f32>(texel.x, 0.0), heights);
-    let along_v = height_at(uv + vec2<f32>(0.0, texel.y), heights) - height_at(uv - vec2<f32>(0.0, texel.y), heights);
-    return (lay.along_u * (along_u / (2.0 * texel.x)) + lay.along_v * (along_v / (2.0 * texel.y))) * -depth;
+    // What is right less what is left, and the same of the layout's other way.
+    var along = vec2<f32>(0.0);
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+        let way = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), i < 2u) * select(1.0, -1.0, (i & 1u) == 1u);
+        along = along + way * height_at(uv + way * texel, heights);
+    }
+    return (lay.along_u * (along.x / (2.0 * texel.x)) + lay.along_v * (along.y / (2.0 * texel.y))) * -depth;
 }
 
 /// Where in one layout of the maps a pixel's ray comes down.
@@ -641,14 +649,24 @@ fn see(in: VertexOut) -> Seen {
     seen.occlusion = look.occlusion;
     seen.normal = normalize(mesh_normal + look.lean - mesh_normal * dot(mesh_normal, look.lean));
     if (SURFACE_WEAR) {
+        let file = wears[u32(surfaces[id].range.w)].maps.x;
         var lie = Lie(0.5, Seen01(0.0, 0.0), Seen01(0.0, 0.0), 0.0);
         if (SURFACE_DEPTH || SURFACE_HOLLOWS) {
-            lie = lie_in_heights(seen.landing.uv, seen.landing.heights);
+            lie = lie_in_heights(seen.landing.uv, seen.landing.heights, file);
         } else if (in.emissive.w != 0.0 && !on_second(in, UV1_NORMAL)) {
             let near = seen.landing.heights.grain.near;
-            lie = lie_in_normals(Spot(seen.landing.uv * near.scale + near.turn, across_x * near.scale, across_y * near.scale, vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(1.0, 0.0, 0.0)));
+            lie = lie_in_normals(Spot(seen.landing.uv * near.scale + near.turn, across_x * near.scale, across_y * near.scale, vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(1.0, 0.0, 0.0)), file);
         }
         seen = worn(seen, wears[u32(surfaces[id].range.w)], place, lie);
+    }
+    // What the sky does lies on all of it; an unlit one shows as it is.
+    if (LIT_WEATHER && in.unlit < 0.5) {
+        let out = env_weathered(in.world_position, mesh_normal, env_weather_share(in.pbr.w), Weathered(seen.albedo, seen.metallic, seen.roughness, seen.occlusion, seen.normal, 0.0, 0.0));
+        seen.albedo = out.albedo;
+        seen.metallic = out.metallic;
+        seen.roughness = out.roughness;
+        seen.occlusion = out.occlusion;
+        seen.normal = out.normal;
     }
     // Last, so that nothing lies where the picture has a hole.
     seen.alpha = seen.alpha * look.base.a;
@@ -714,11 +732,13 @@ fn fs_surface(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location
     let shaded = shade_surface(surf);
     var color = shaded.color;
     // As `fs_main`: a lit pixel meets the fog and the air as radiance, an unlit
-    // one as the picture shows it.
+    // one as the picture shows it. `air_over` and `air_over_shown`, but that the
+    // air is looked up in one place for both.
+    let air = air_before(in.world_position);
     if (!shaded.unlit) {
-        color = aces_filmic(air_over(mix(color, env.fog_color.rgb, shaded.fog), in.world_position));
+        color = aces_filmic(mix(color, env.fog_color.rgb, shaded.fog) * air.through + air.light);
     } else {
-        color = air_over_shown(mix(color, aces_filmic(env.fog_color.rgb), shaded.fog), in.world_position);
+        color = mix(color, aces_filmic(env.fog_color.rgb), shaded.fog) * air.through + aces_filmic(air.light);
     }
     return vec4<f32>(air_smooth(pow(saturate(color), vec3<f32>(1.0 / 2.2)), in.clip_position), shaded.alpha);
 }
