@@ -21,6 +21,7 @@ const variables_mod = @import("../components/variables.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const prefab_mod = @import("../scene/prefab.zig");
 const spawner_ops = @import("spawner_ops.zig");
+const procgen_ops = @import("procgen_ops.zig");
 const Entity = api.Entity;
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
@@ -139,6 +140,7 @@ pub fn spawnParsed(self: *Session, name: []const u8, object: std.json.ObjectMap,
     while (iter.next()) |entry| {
         const meta = self.registry.getMetaByName(entry.key_ptr.*).?;
         const ptr = self.world.ensureComponentByMeta(entity, meta) catch return error.OutOfMemory;
+        procgen_ops.startNew(meta, ptr);
         var diag = serialization.Diag{};
         serialization.applyComponentJsonRegistryDiag(&self.registry, meta, ptr, entry.value_ptr.*, &diag) catch |err| return Session.mapLoadError(err, &diag);
         // A Spawner's variation rows name real fields (the new entity goes
@@ -179,7 +181,9 @@ fn setComponentIn(self: *Session, world: *World, request: api.SetComponentReques
 /// its defaults when missing, then the fields applied (all or none). The
 /// single tool and an `edit_entities` row both end here.
 pub fn setComponentValue(self: *Session, world: *World, entity: Entity, meta: *const world_mod.ComponentMeta, fields: std.json.Value) api.Error!void {
+    const fresh = !world.hasComponentByMeta(entity, meta);
     const ptr = world.ensureComponentByMeta(entity, meta) catch return error.OutOfMemory;
+    if (fresh) procgen_ops.startNew(meta, ptr);
     // A Spawner's variation rows must name real fields: kept as it was to
     // put back when they do not.
     var before: components.Spawner = undefined;

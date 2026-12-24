@@ -1,0 +1,242 @@
+diff --git a/try-light.sh b/try-light.sh
+new file mode 100644
+index 0000000..96563cd
+--- /dev/null
++++ b/try-light.sh
+@@ -0,0 +1,105 @@
++#!/usr/bin/env bash
++# try-light.sh <part>...: what the bounced light is checked with, a part after the other, each with how it ended.
++#   compile                    the program, every core test and every engine test compiled, none of them run
++#   others                     the format, the browser, a Mac, Windows, the docs
++#   core=<word>[+<word>]       the core tier's tests with these words
++#   engine=<word>[+<word>]     the engine's
++#   break=<patch>=<core or engine>=<word>[+<word>]   the same with proofs/<patch>.patch in: every test of proofs/<patch>.must has to fail
++#   with=<patch>               proofs/<patch>.patch in from here on, as the reviewers' own tests are
++#   pictures                   the scenes of tests/light, off, high and path-traced, into try-out/pictures/
++#   ask=<name>[+<name>]        more from the tests that look for a file of that name in the lab folder; ask=none ends it
++# Words are joined by "+": a test's name has commas. Nothing after a "compile" that fails is tried. Every test's time, and what the tests write down, go to try-out/.
++set -uo pipefail
++zig=${ZIG:-zig} FLAGS=${FLAGS:-}  # a machine that isn't GitHub's: ZIG=tools/zig
++bad=0 part_number=0
++mkdir -p try-out/times try-out/lab .zig-cache/light_lab
++here=$PWD
++command -v cygpath > /dev/null && here=$(cygpath -m "$PWD")  # Windows' own way to write a path
++command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }  # a Mac has none
++one() {
++  local name=$1 start=$SECONDS code; shift
++  echo "::group::$name"
++  "$@" 2>&1; code=$?
++  echo "::endgroup::"
++  echo "@@ $name: exit $code after $((SECONDS - start)) s"
++  [ $code = 0 ] || bad=1
++  return $code
++}
++words() { local word; for word in $(tr "+" " " <<< "$1"); do printf -- '-Dtest-filter=%s ' "$word"; done; }
++tests() {
++  local step=$1 list=$2; shift 2
++  part_number=$((part_number + 1)); mkdir -p "try-out/times/$part_number"  # each part's own, or a break's would replace them
++  timeout "${LIMIT:-5400}" "$zig" build "test:$step" $(words "$list") --summary new "-j${JOBS:-4}" "-Dtest-jobs=${JOBS:-4}" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$here/try-out/times/$part_number" "$@" $FLAGS
++}
++none() { "$zig" build "test:$1" -Dtest-seconds=0 -Dtest-jobs=200 -Dtest-shard=200 --summary new -j4 $FLAGS; }
++asked=
++for part in "$@"; do
++  case $part in
++    with=*)
++      git apply "proofs/${part#with=}.patch" || { echo "@@ $part does not apply"; bad=1; break; } ;;
++    ask=*)
++      for name in $asked; do rm -f ".zig-cache/light_lab/$name"; done
++      asked=$(tr "+" " " <<< "${part#ask=}"); [ "$asked" = none ] && asked=
++      for name in $asked; do : > ".zig-cache/light_lab/$name"; done ;;
++    compile)
++      one "the program" "$zig" build check --summary new -j4 $FLAGS
++      one "every core test compiled" none core
++      one "every engine test compiled" none engine
++      [ $bad = 0 ] || break ;;
++    others)
++      one "format" "$zig" fmt --check build.zig src/ game/ tools/
++      one "browser" "$zig" build web-check --summary new
++      one "mac" "$zig" build mac-check --summary new
++      one "windows" env PKG_CONFIG=zigame-no-pkg-config "$zig" build check -Dtarget=x86_64-windows-gnu --summary new
++      one "names of 1.0.0" "$zig" build surface -- check
++      one "tools" "$zig" build test:tools --summary new $FLAGS
++      one "docs" "$zig" build docs-site ;;
++    pictures)
++      one "pictures" bash proofs/pictures.sh ;;
++    core=* | engine=*)
++      one "$part" tests "${part%%=*}" "${part#*=}" ;;
++    break=*)
++      IFS='=' read -r _ patch step list <<< "$part"
++      git apply "proofs/$patch.patch" || { echo "@@ RESULT $patch: does not apply"; bad=1; continue; }
++      log=try-out/break-$patch.log; start=$SECONDS
++      # What the tests write down of it is kept apart, and nothing slow is asked for.
++      mv .zig-cache/light_lab ".zig-cache/light_lab_kept_$patch"; mkdir .zig-cache/light_lab
++      LIMIT=1500 tests "$step" "$list" > "$log" 2>&1; code=$?
++      git apply -R "proofs/$patch.patch"
++      cp .zig-cache/light_lab/said.txt "try-out/lab/said-$patch.txt" 2>/dev/null
++      mv .zig-cache/light_lab ".zig-cache/light_lab_$patch"; mv ".zig-cache/light_lab_kept_$patch" .zig-cache/light_lab
++      echo "== $patch with $step $list: exit $code after $((SECONDS - start)) s"
++      grep -aE "' (failed|terminated)|expected |: error: |panic|leaked|Build Summary" "$log" | awk '!seen[$0]++' | cut -c1-300 | head -n 20
++      if [ $code = 0 ]; then echo "@@ RESULT $patch: PASSED, nothing guards it"; bad=1
++      elif grep -qaE "compile (exe|test|lib|obj) .* [0-9]+ errors" "$log"; then echo "@@ RESULT $patch: does not compile"; bad=1
++      elif grep -qaE "' (failed|terminated)" "$log"; then
++        missed=0
++        [ -f "proofs/$patch.must" ] && while IFS= read -r name; do
++          grep -aE "' (failed|terminated)" "$log" | grep -qaF -- "$name" || { echo "@@ MISSED $patch: $name"; missed=1; }
++        done < "proofs/$patch.must"
++        if [ $missed = 0 ]; then echo "@@ RESULT $patch: fails as it should"; else echo "@@ RESULT $patch: fails, but not everywhere"; bad=1; fi
++      else echo "@@ RESULT $patch: no test failed by name"; tail -n 40 "$log" | cut -c1-300; bad=1; fi ;;
++  esac
++done
++# What the tests wrote down, and their pictures as PNG.
++if [ -n "$(ls -A .zig-cache/light_lab 2>/dev/null)" ]; then
++  mkdir -p try-out/lab
++  cp .zig-cache/light_lab/said.txt try-out/lab/ 2>/dev/null
++  "$(command -v python3 || command -v python)" - <<'PY'
++import pathlib, struct, zlib
++def chunk(kind, body):
++    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++for path in sorted(pathlib.Path(".zig-cache/light_lab").glob("*.ppm")):
++    data = path.read_bytes()
++    parts = data.split(b"\n", 3)
++    if len(parts) < 4 or parts[0] != b"P6":
++        print("not a picture:", path.name)
++        continue
++    width, height = map(int, parts[1].split())
++    rows = b"".join(b"\0" + parts[3][row * width * 3:(row + 1) * width * 3] for row in range(height))
++    out = pathlib.Path("try-out/lab") / (path.stem + ".png")
++    out.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
++PY
++  echo "--- said.txt"; cat .zig-cache/light_lab/said.txt 2>/dev/null
++fi
++exit $bad
+diff --git a/proofs/b1.must b/proofs/b1.must
+new file mode 100644
+index 0000000..07fbb86
+--- /dev/null
++++ b/proofs/b1.must
+@@ -0,0 +1 @@
++a dark room beside a bright one stays dark
+diff --git a/proofs/b1.patch b/proofs/b1.patch
+new file mode 100644
+index 0000000..c9d9b64
+--- /dev/null
++++ b/proofs/b1.patch
+@@ -0,0 +1,21 @@
++diff --git a/src/shaders/light_probes.wgsl b/src/shaders/light_probes.wgsl
++--- a/src/shaders/light_probes.wgsl
+++++ b/src/shaders/light_probes.wgsl
++@@ -211,7 +211,7 @@
++             let past = max(nearness.x - from_there, 0.0);
++             let varies = max(nearness.y, nearness.x * nearness.x * 4.0e-4) + 1.0e-12;
++             let sees = varies / (varies + past * past);
++-            let faces = saturate(before / PROBE_LIFT);
+++            let faces = saturate(before / PROBE_LIFT) + 0.0 * sees;
++             // Where none of them sees the surface it lies in a gap: under a ball on the
++             // floor, or a car. How much light finds its way in there says the one that
++             // is least hidden, by how far behind what is in its way the surface lies.
++@@ -221,7 +221,7 @@
++             // out from behind the surface: no edge shows where it does.
++             let joins = saturate(min((before + PROBE_BESIDE) * 3.0, 8.0 * min(min(between.x, between.y), between.z)));
++             clear = max(clear, joins * max(smoothstep(0.05, 0.5, sees), around));
++-            var weight = sees * sees * sees;
+++            var weight = 1.0;
++             // A little of the light behind a wall can be more than all there is here.
++             weight *= saturate(weight * weight * 25.0) * faces;
++             let corner_at = vec2<f32>(column, row) * light_step;
+diff --git a/proofs/b2.must b/proofs/b2.must
+new file mode 100644
+index 0000000..ada96e6
+--- /dev/null
++++ b/proofs/b2.must
+@@ -0,0 +1,2 @@
++what stands on the floor has a soft shade
++one in a floor comes out on top
+diff --git a/proofs/b2.patch b/proofs/b2.patch
+new file mode 100644
+index 0000000..f6216f3
+--- /dev/null
++++ b/proofs/b2.patch
+@@ -0,0 +1,12 @@
++diff --git a/src/shaders/light_probe_update.wgsl b/src/shaders/light_probe_update.wgsl
++--- a/src/shaders/light_probe_update.wgsl
+++++ b/src/shaders/light_probe_update.wgsl
++@@ -145,7 +145,7 @@
++ // the side it leaves it by: `PROBE_CLEAR` then moves it on, or to the middle of a gap.
++ // A surface asks from a quarter of a step in front of it, so of those behind it that is
++ // all that have a say.
++-const PROBE_OUT: f32 = 0.8;
+++const PROBE_OUT: f32 = 0.0;
++ const PROBE_SQUEEZE: f32 = 0.06;
++ // How much farther a way out counts that leads down, for what stands on a floor has
++ // only the probes in the floor under it, and one that leads back to where it came from.
+diff --git a/proofs/b3.patch b/proofs/b3.patch
+new file mode 100644
+index 0000000..f391db0
+--- /dev/null
++++ b/proofs/b3.patch
+@@ -0,0 +1,12 @@
++diff --git a/src/shaders/light_probes.wgsl b/src/shaders/light_probes.wgsl
++--- a/src/shaders/light_probes.wgsl
+++++ b/src/shaders/light_probes.wgsl
++@@ -231,7 +231,7 @@
++             // of a roof, and by how far what it sees varies might see what is under it.
++             let bright = dot(light.rgb, vec3<f32>(50.0));
++             let sure = saturate(weight * 20.0) * (1.0 - smoothstep(PROBE_HIDDEN.x, PROBE_HIDDEN.y, behind));
++-            weight = max(weight, 1.0e-6 * joins * around * around) * mix(1.0 / (1.0 + bright * bright), 1.0, sure) * (near + 1.0e-4) * there;
+++            weight = max(weight, 1.0e-6 * joins * around * around) * (near + 1.0e-4) * there;
++             total.matte += light * weight;
++             if (shiny) {
++                 total.mirror += textureSampleLevel(env_brdf_lut, env_sampler, at_mirror + corner_at, 0.0) * weight;
+diff --git a/proofs/b4.patch b/proofs/b4.patch
+new file mode 100644
+index 0000000..7d4ddc9
+--- /dev/null
++++ b/proofs/b4.patch
+@@ -0,0 +1,11 @@
++diff --git a/src/shaders/light_probes.wgsl b/src/shaders/light_probes.wgsl
++--- a/src/shaders/light_probes.wgsl
+++++ b/src/shaders/light_probes.wgsl
++@@ -242,7 +242,6 @@
++         // larger than a step, they know nothing of the light here, and the next level
++         // is asked. After the last it is dark.
++         if (level + 1.5 < env.probe_size.w) {
++-            known *= saturate(clear / PROBE_DIM);
++         }
++         total.seen += there * known * clear;
++         total.share -= there * known;
+diff --git a/proofs/r5.must b/proofs/r5.must
+new file mode 100644
+index 0000000..970e3f7
+--- /dev/null
++++ b/proofs/r5.must
+@@ -0,0 +1,3 @@
++what stands on the floor has a soft shade
++one in a floor comes out on top
++a lamp that goes off in a closed room leaves it dark
+diff --git a/proofs/r5.patch b/proofs/r5.patch
+new file mode 100644
+index 0000000..3c47191
+--- /dev/null
++++ b/proofs/r5.patch
+@@ -0,0 +1,21 @@
++diff --git a/src/shaders/light_probe_update.wgsl b/src/shaders/light_probe_update.wgsl
++--- a/src/shaders/light_probe_update.wgsl
+++++ b/src/shaders/light_probe_update.wgsl
++@@ -145,7 +145,7 @@
++ // the side it leaves it by: `PROBE_CLEAR` then moves it on, or to the middle of a gap.
++ // A surface asks from a quarter of a step in front of it, so of those behind it that is
++ // all that have a say.
++-const PROBE_OUT: f32 = 0.8;
+++const PROBE_OUT: f32 = 0.0;
++ const PROBE_SQUEEZE: f32 = 0.06;
++ // How much farther a way out counts that leads down, for what stands on a floor has
++ // only the probes in the floor under it, and one that leads back to where it came from.
++@@ -570,7 +570,7 @@
++     var before = vec2<f32>(age, 0.0);
++     if ((pair.flags & PROBE_STILL) == 0u) {
++         let quiet = (pair.flags & PROBE_QUIET) != 0u;
++-        let follows = select(smoothstep(0.4, 0.7, probe_most(vec4<f32>(abs(lean), 0.0))), 1.0, quiet);
+++        let follows = 0.0;
++         // The eye sees a tenth of the light as a third of it.
++         let seen = 2.0 * abs(sqrt(mean) - sqrt(place.color)) / sqrt(brightest);
++         before = probe_age_now(

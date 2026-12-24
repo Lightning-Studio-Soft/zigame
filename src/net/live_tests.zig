@@ -222,22 +222,15 @@ test "a rollback match that comes to a tick it cannot save plays on, and its sta
     try expect(pair.host.isRunning() and pair.client.isRunning());
     try expect(std.mem.indexOf(u8, pair.host.noteText(), "playing") != null);
 
-    // Bodies on ground that each machine builds around its own camera.
-    for ([_]*Session{ pair.host_session, pair.client_session }) |session| {
-        const world = &session.world;
-        const ground = try world.createNamedEntity("Ground");
-        try world.setComponent(ground, components.TerrainVolume, .{ .size = .{ 8, 8, 8, 0 }, .resolution = 8, .detail = 0 });
-        const walker = try world.createNamedEntity("Walker");
-        try world.setComponent(walker, Transform, .{ .position = .{ 0, 9, 0, 0 } });
-        try world.setComponent(walker, components.CharacterBody, .{});
-    }
+    // More bodies than the memory they go back in has room for.
+    for ([_]*Session{ pair.host_session, pair.client_session }) |session| session.physics.?.rewind.?.block.spilled = true;
     const frame = pair.host_session.frame;
     pair.frames(60);
     try expect(pair.host_session.frame > frame + 40);
     for ([_]*Live{ pair.host, pair.client }) |live| {
         const status = try live.status(allocator);
         defer Session.freeNetStatus(allocator, status);
-        try expect(std.mem.indexOf(u8, status.note, "bodies stand on a TerrainVolume") != null);
+        try expect(std.mem.indexOf(u8, status.note, "the physics simulation outgrew") != null);
         try expect(std.mem.indexOf(u8, status.note, "state_sync") != null);
     }
     // That is for whoever makes the game: its own screen says what a player can use.

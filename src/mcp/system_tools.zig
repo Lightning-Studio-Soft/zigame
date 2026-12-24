@@ -54,6 +54,10 @@ fn writePlanetStats(json: *Stringify, row: api.PlanetStats) Stringify.Error!void
         try json.objectField(field);
         try json.write(@field(row, field));
     }
+    if (row.terrain) |terrain| {
+        try json.objectField("terrain");
+        try json.write(terrain);
+    }
     try json.objectField("per_level");
     try json.write(row.per_level);
     try json.objectField("digest");
@@ -118,6 +122,10 @@ pub fn editPlanet(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.write(result.saved);
     try json.objectField("edits_path");
     try json.write(result.getEditsPath());
+    if (result.getProblem().len > 0) {
+        try json.objectField("problem");
+        try json.write(result.getProblem());
+    }
     try json.endObject();
     try writeTextResult(out, document.written());
 }

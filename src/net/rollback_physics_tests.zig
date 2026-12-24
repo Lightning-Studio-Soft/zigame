@@ -194,6 +194,29 @@ test "a rollback match with physics ends, on a bad wire, where one that never gu
     }
 }
 
+/// On one of the machines there is no room for a body any more.
+fn outgrow(_: *anyopaque, slot: u8, tick: u64, session: *Session, _: *Driver) void {
+    if (slot == 2 and tick == 20) session.physics.?.rewind.?.block.spilled = true;
+}
+
+test "a rollback match whose simulation outgrows the memory it goes back in is not called in sync, and its report says why" {
+    var playground = try Playground.init(.three_d);
+    defer playground.deinit();
+    var nothing: u8 = 0;
+    var report = try sim_harness.run(allocator, std.testing.io, playground.root, .{
+        .model = .rollback,
+        .ticks = 60,
+        .watch = .{ .ctx = &nothing, .call = outgrow },
+    });
+    defer report.deinit(allocator);
+    try expect(!report.in_sync);
+    try expect(std.mem.indexOf(u8, report.refusal orelse "", "the physics simulation outgrew") != null);
+    var text: std.Io.Writer.Allocating = .init(allocator);
+    defer text.deinit();
+    try report.writeText(&text.writer);
+    try expect(std.mem.indexOf(u8, text.written(), "state_sync") != null);
+}
+
 test "the examples with physics play a rollback match of two as they are: ragdolls on their joints, a crowd between walls, a climber on lifts" {
     for ([_][]const u8{ "knockabout", "swarmfall", "sky_climb" }) |name| {
         var tmp = std.testing.tmpDir(.{});

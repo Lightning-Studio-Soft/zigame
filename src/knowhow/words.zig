@@ -74,15 +74,36 @@ pub fn isAskingWhether(word: []const u8, next: []const u8) bool {
 /// The longest word kept; the rest of a longer run is dropped.
 const max_word = 40;
 
+/// Two words that are one thing, and the word they are read as: `bounced_light`
+/// is no answer to who asks for bouncing balls, nor to who asks for a light.
+const compounds = [_][3][]const u8{.{ "bounced", "light", "bouncedlight" }};
+
 /// The words of `text`, one at a time, lower case: runs of letters and digits,
 /// split again where a lower-case letter meets a capital (`FollowCamera`) and
 /// between a word and the 2D or 3D it ends in (`Light2D` is `light` and `2d`).
+/// A compound's two words are one.
 pub const Tokens = struct {
     text: []const u8,
     at: usize = 0,
     buffer: [max_word]u8 = undefined,
 
     pub fn next(self: *Tokens) ?[]const u8 {
+        const word = self.single() orelse return null;
+        for (compounds) |compound| {
+            if (word[0] != compound[0][0] or termOf(word) != termOf(compound[0])) continue;
+            // The other one, right behind it or after one space, hyphen or underscore.
+            var ahead = self.*;
+            if (ahead.at < ahead.text.len and std.mem.indexOfScalar(u8, " -_", ahead.text[ahead.at]) != null) ahead.at += 1;
+            if (ahead.at >= ahead.text.len or !std.ascii.isAlphanumeric(ahead.text[ahead.at])) continue;
+            const other = ahead.single() orelse continue;
+            if (termOf(other) != termOf(compound[1])) continue;
+            self.at = ahead.at;
+            return compound[2];
+        }
+        return word;
+    }
+
+    fn single(self: *Tokens) ?[]const u8 {
         while (self.at < self.text.len and !std.ascii.isAlphanumeric(self.text[self.at])) self.at += 1;
         if (self.at >= self.text.len) return null;
         const start = self.at;
@@ -190,6 +211,13 @@ pub const synonyms = [_]Synonym{
     .{ "one hand", "hand accessibility option" },
     .{ "which button", "prompt device" },
     .{ "different buttons", "context action" },
+    .{ "global illumination", "environment bouncedlight" },
+    .{ "indirect light", "environment bouncedlight" },
+    .{ "realistic light", "environment bouncedlight" },
+    .{ "light bounce", "environment bouncedlight" },
+    .{ "light map", "environment bouncedlight" },
+    .{ "ray tracing", "environment bouncedlight" },
+    .{ "too bright", "environment bouncedlight exposure" },
     .{ "near", "enter trigger radius proximity within inside distance" },
     .{ "nearby", "enter trigger radius within inside" },
     .{ "close", "enter radius within" },
@@ -361,6 +389,8 @@ pub const synonyms = [_]Synonym{
     .{ "valley", "environment air fog haze" },
     .{ "night", "environment preset night" },
     .{ "daylight", "environment sun light" },
+    .{ "lightmap", "environment bouncedlight" },
+    .{ "bouncedlight", "environment" },
     .{ "lamps night", "lamp nightlight dusk" },
     .{ "lamp", "light" },
     .{ "lantern", "light" },
@@ -397,7 +427,11 @@ pub const synonyms = [_]Synonym{
     .{ "heightmap", "terrain heightmap" },
     .{ "planet", "planet procgen" },
     .{ "procedural", "procgen seed planet" },
-    .{ "voxel", "terrainvolume planet dig" },
+    .{ "voxel", "dig cave planet" },
+    .{ "tunnel", "cave dig" },
+    .{ "tree", "scatter trunk" },
+    .{ "forest", "scatter tree" },
+    .{ "bump", "collision solid" },
     .{ "ocean", "water" },
     .{ "river", "water" },
     .{ "swim", "buoyancy water" },
@@ -509,6 +543,19 @@ pub fn synonymsOf(word: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, stem(&theirs, row[0]), asked)) return row[1];
     }
     return null;
+}
+
+test "bounced light is one thing, and neither what bounces nor a light" {
+    for ([_][]const u8{ "bounced_light", "Bounced light", "BouncedLight", "bouncing-lights" }) |text| {
+        var tokens: Tokens = .{ .text = text };
+        try std.testing.expectEqualStrings("bouncedlight", tokens.next().?);
+        try std.testing.expectEqual(null, tokens.next());
+    }
+    var tokens: Tokens = .{ .text = "A light bounces. Light on bouncing balls, bounced" };
+    for ([_][]const u8{ "a", "light", "bounces", "light", "on", "bouncing", "balls", "bounced" }) |expected| {
+        try std.testing.expectEqualStrings(expected, tokens.next().?);
+    }
+    try std.testing.expectEqual(null, tokens.next());
 }
 
 test "an identifier splits into its words, and a word meets its other endings" {

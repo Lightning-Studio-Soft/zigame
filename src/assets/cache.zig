@@ -122,6 +122,8 @@ pub const MeshAsset = struct {
     /// The maps of each material's layers (docs/RENDERING.md → "Surface
     /// layers"), by material; empty when no material of the file has any.
     layers: []?LayerTextures = &.{},
+    /// Which of the cache's loads made it: another one once the file was read again.
+    load: u32 = 0,
 
     fn deinit(self: *MeshAsset, allocator: Allocator) void {
         for (self.buffers) |*buffer| buffer.deinit();
@@ -1406,7 +1408,7 @@ pub const AssetCache = struct {
         decoded.freeImages(self.allocator);
         self.noteLoad(key);
         log.info("{s}: {d} primitives, {d} triangles, {d} textures", .{ key, model.primitives.len, model.triangleCount(), texture_count });
-        return .{ .model = decoded.model, .buffers = buffers, .textures = textures, .layers = layers };
+        return .{ .model = decoded.model, .buffers = buffers, .textures = textures, .layers = layers, .load = self.loads };
     }
 
     // ─── Background loading ───────────────────────────────────────────────

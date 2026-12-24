@@ -320,6 +320,22 @@ pub fn holdsApart(owner: *const JoltWorld, first: Entity, second: Entity) bool {
     return owner.jointed.contains(types.OverlapSet.key(first, second));
 }
 
+/// Whether a joint has the body of `entity` turn or slide about a place that does not move:
+/// it is tied to the world, or to a body that is not dynamic, whichever of the two the
+/// `Joint` is on. A `distance` is as much as a rope, and what hangs on one goes where it likes.
+pub fn holdsInPlace(owner: *const JoltWorld, entity: Entity) bool {
+    var entries = owner.joints.iterator();
+    while (entries.next()) |entry| {
+        const record = entry.value_ptr;
+        if (record.constraint == null or !record.enabled or record.signature.kind == .distance) continue;
+        const target = record.signature.target;
+        const other = if (entry.key_ptr.* == entity) target else if (target == entity) entry.key_ptr.* else continue;
+        const body = owner.bodies.getPtr(other) orelse return true;
+        if (body.motion != .dynamic) return true;
+    }
+    return false;
+}
+
 /// Drop every joint that names `entity`, on either end: its body is about to
 /// be destroyed (or rebuilt), and the next `sync` builds them again.
 pub fn dropTouching(owner: *JoltWorld, entity: Entity) void {

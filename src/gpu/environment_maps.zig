@@ -80,6 +80,13 @@ pub const GpuTexture = struct {
         wgpu.wgpuTextureRelease(self.texture);
         self.* = undefined;
     }
+
+    /// Give it up while a bind group names it: it goes with the last that does.
+    fn letGo(self: *GpuTexture) void {
+        wgpu.wgpuTextureViewRelease(self.view);
+        wgpu.wgpuTextureRelease(self.texture);
+        self.* = undefined;
+    }
 };
 
 /// The views to bind and the numbers to pack for one frame.
@@ -110,6 +117,9 @@ pub const Source = struct {
     /// the asset cache's `Loading.background`. False resolves everything
     /// before the frame: every synchronous host, and every readback.
     background: bool = false,
+    /// Work the graphics card is still to get names the maps of an earlier frame
+    /// (`path_job.zig`): what is replaced stays until nothing names it.
+    named: bool = false,
     /// The full sky's moment (docs/RENDERING.md → "The full sky"): the maps are
     /// built from it, and from nothing of the component.
     moment: ?sky_model.Moment = null,
@@ -154,7 +164,7 @@ pub const EnvironmentMaps = struct {
         self.building.deinit();
         if (self.arrived) |*finished| if (finished.built) |*built| built.deinit(self.allocator);
         self.arrived = null;
-        self.freeRetired();
+        self.freeRetired(false);
         if (self.specular) |*texture| texture.deinit();
         if (self.background) |*texture| texture.deinit();
         self.specular = null;
@@ -175,7 +185,7 @@ pub const EnvironmentMaps = struct {
     /// that bind (a resized shadow map, grown light buffers) names them.
     pub fn prepare(self: *EnvironmentMaps, value: *const Environment, source: Source) error{OutOfMemory}!Prepared {
         // The pipeline bound the last answer: what it replaced is unused now.
-        self.freeRetired();
+        self.freeRetired(source.named);
         if (self.brdf_lut == null) try self.buildBrdfLut();
         self.pump();
         if (self.arrived) |finished| {
@@ -396,9 +406,9 @@ pub const EnvironmentMaps = struct {
         self.key = null;
     }
 
-    fn freeRetired(self: *EnvironmentMaps) void {
+    fn freeRetired(self: *EnvironmentMaps, named: bool) void {
         for (&self.retired) |*slot| {
-            if (slot.*) |*texture| texture.deinit();
+            if (slot.*) |*texture| if (named) texture.letGo() else texture.deinit();
             slot.* = null;
         }
     }

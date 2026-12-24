@@ -367,6 +367,7 @@ pub fn putBack(self: *Session, slot: []const u8, text: []const u8, restored: *sa
 
     // Restore procgen edit logs if saved.
     if (restored.procgen.len > 0) {
+        for (restored.procgen) |entry| self.procgen.registry.leaveToHolders(restored.resolve(entry.entity));
         procgen_ops.sync(self);
         for (restored.procgen) |entry| {
             const live_ent = restored.resolve(entry.entity);

@@ -9,6 +9,11 @@
 //! is worth nothing here: a `Hold` gives each shape more references than any
 //! number of bodies could give back, and the true number once the block is
 //! gone: at the first reset after the match.
+//!
+//! Ground that comes and goes with what moves on it (`JoltWorld.setGroundMesh`)
+//! would pile up like that. Its shapes count true: a save keeps those that
+//! bodies stand on in it, for as long as there is that save, and `goBack` has
+//! the bodies that go and those that come tell their shapes.
 const std = @import("std");
 const zphy = @import("zphysics");
 const jolt_glue = @import("jolt_glue.zig");
@@ -38,6 +43,8 @@ pub const Hold = struct {
     /// Settings whose file changed since: a body that is put back may still
     /// stand on the shape they made.
     retired: std.ArrayList(*zphy.ShapeSettings) = .empty,
+    /// In how many saves something stands on each of the shapes that count true.
+    pieces: std.AutoArrayHashMapUnmanaged(*zphy.Shape, u32) = .empty,
     /// Nobody goes back any more (`PhysicsWorld.stopRewinding`): a shape made
     /// from here on goes with its last body, as in any other world.
     over: bool = false,
@@ -49,6 +56,25 @@ pub const Hold = struct {
         if (slot.found_existing) return;
         slot.value_ptr.* = owner;
         jolt_glue.JPC_ZG_Shape_SetRefCount(shape, plenty);
+    }
+
+    /// One more save has a body on `shape`.
+    pub fn keepPiece(self: *Hold, shape: *zphy.Shape) error{OutOfMemory}!void {
+        const slot = try self.pieces.getOrPut(self.allocator, shape);
+        if (!slot.found_existing) {
+            slot.value_ptr.* = 0;
+            shape.addRef();
+        }
+        slot.value_ptr.* += 1;
+    }
+
+    /// One of those saves is no more.
+    pub fn letPieceGo(self: *Hold, shape: *zphy.Shape) void {
+        const saves = self.pieces.getPtr(shape) orelse return;
+        saves.* -= 1;
+        if (saves.* > 0) return;
+        _ = self.pieces.swapRemove(shape);
+        shape.release();
     }
 
     /// Settings a cache drops: kept until the block is gone.
@@ -76,6 +102,8 @@ pub const Hold = struct {
             shape.release();
         }
         self.shapes.deinit(self.allocator);
+        for (self.pieces.keys()) |shape| shape.release();
+        self.pieces.deinit(self.allocator);
         for (self.retired.items) |settings| settings.release();
         self.retired.deinit(self.allocator);
     }

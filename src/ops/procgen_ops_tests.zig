@@ -3,7 +3,8 @@
 //! the component names and the scene saved, and a second session replays it
 //! to the same digest; an edit while playing is the game's and Stop forgets
 //! it; `regenerate_region` drops and rebuilds; the chunks are static bodies a
-//! ray hits, dropped with `collision` off; `zigame.planet.dig` digs.
+//! ray hits, dropped with `collision` off; `zigame.planet.dig` digs. One that
+//! a person or an agent makes new is drawn as one surface.
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
@@ -22,11 +23,11 @@ const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
-/// A small, fast planet: 40 m, 4 m of relief, 8-cell chunks at 3 levels,
-/// over a graph file of hills and no caves (the default graph's caves open
-/// the pole, which is where every test here digs and casts).
+/// A small, fast planet: 40 m, 4 m of relief, 8-cell chunks at 3 levels, drawn
+/// in bands, over a graph file of hills and no caves (the default graph's caves
+/// open the pole, which is where every test here digs and casts).
 const planet_json =
-    \\{"Transform":{"position":[0,0,0]},"Planet":{"radius":40,"seed":3,"max_height":4,"resolution":8,"detail":3,"graph":"assets/hills.gen.json"}}
+    \\{"Transform":{"position":[0,0,0]},"Planet":{"radius":40,"seed":3,"max_height":4,"resolution":8,"detail":3,"seamless":false,"graph":"assets/hills.gen.json"}}
 ;
 const hills_graph =
     \\{"surface": "hills", "materials": ["#3f7a34", "#c9b784"], "nodes": [
@@ -88,7 +89,129 @@ const Fixture = struct {
     fn readFile(self: *Fixture, rel: []const u8) ![]u8 {
         return self.session.project.readFile(allocator, rel, 1 << 20);
     }
+
+    /// Dig at a place of the world, and answer the file that keeps it.
+    fn dig(self: *Fixture, entity: api.Entity, place: [3]f32) !api.EditPlanetResult {
+        const result = try self.ops().editPlanet(.{ .entity = entity, .op = .dig, .center = place, .radius = 1.5 });
+        try expect(result.saved);
+        try expectEqual(@as(usize, 0), result.getProblem().len);
+        return result;
+    }
+
+    /// A world's edits, as a file holds them. Free with the allocator.
+    fn editsOf(self: *Fixture, entity: api.Entity) ![]u8 {
+        procgen_ops.sync(self.session);
+        const instance = self.session.procgen.registry.get(entity) orelse return error.TestUnexpectedResult;
+        return instance.world.edits.toJson(allocator);
+    }
+
+    /// Two worlds with other edits each, and a second session finds them so.
+    fn expectKeptApart(self: *Fixture, entities: [2]api.Entity, names: [2][]const u8) !void {
+        var kept: [2][]u8 = undefined;
+        for (&kept, entities) |*text, entity| text.* = try self.editsOf(entity);
+        defer for (kept) |text| allocator.free(text);
+        try expect(!std.mem.eql(u8, kept[0], kept[1]));
+        try self.reopen();
+        for (kept, names) |text, name| {
+            const read = try self.editsOf(self.session.findEntityByName(name) orelse return error.TestUnexpectedResult);
+            defer allocator.free(read);
+            try std.testing.expectEqualStrings(text, read);
+        }
+    }
 };
+
+/// Whether the planet or the volume of an entity is drawn as one surface.
+fn seamlessOf(session: *Session, entity: api.Entity) !bool {
+    if (session.world.getComponent(entity, components.Planet)) |planet| return planet.seamless;
+    const volume = session.world.getComponent(entity, components.TerrainVolume) orelse return error.TestUnexpectedResult;
+    return volume.seamless;
+}
+
+test "a planet or a volume made new is drawn as one surface, unless the request says otherwise" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+
+    // Spawned.
+    try expect(try seamlessOf(session, try ops.spawn(.{ .name = "Moon", .components_json = "{\"Transform\":{},\"Planet\":{\"radius\":40}}" })));
+    const banded = try ops.spawn(.{ .name = "Banded", .components_json = "{\"Transform\":{},\"Planet\":{\"radius\":40,\"seamless\":false}}" });
+    try expect(!try seamlessOf(session, banded));
+    // One that is there keeps its own, whatever else of it is set.
+    try ops.setComponent(.{ .entity = banded, .component = "Planet", .fields_json = "{\"radius\":50}" });
+    try expect(!try seamlessOf(session, banded));
+
+    // Added to an entity, with nothing said of it.
+    var plain: [2]api.Entity = undefined;
+    for (&plain) |*entity| entity.* = try ops.spawn(.{ .name = "Plain", .components_json = "{\"Transform\":{}}" });
+    try ops.setComponent(.{ .entity = plain[0], .component = "TerrainVolume", .fields_json = "{}" });
+    try expect(try seamlessOf(session, plain[0]));
+
+    // In a batch: added, set where it is, spawned.
+    var text: [512]u8 = undefined;
+    const rows = try std.fmt.bufPrint(&text,
+        \\[{{"entity":{d},"component":"Planet","fields":{{"radius":30}}}},
+        \\ {{"entity":{d},"component":"Planet","fields":{{"radius":60}}}},
+        \\ {{"do":"spawn","name":"Hill","components":{{"Transform":{{}},"TerrainVolume":{{"size":[16,16,16]}}}}}}]
+    , .{ plain[1], banded });
+    const edited = try ops.editEntities(allocator, .{ .edits_json = rows });
+    defer edited.deinit();
+    try std.testing.expectEqualStrings("", edited.refused);
+    try expect(try seamlessOf(session, plain[1]));
+    try expect(!try seamlessOf(session, banded));
+    try expect(try seamlessOf(session, edited.spawned[0]));
+
+    // Placed.
+    const placed = try ops.place(allocator, .{ .checkpoint = false, .entities_json =
+        \\[{"name":"Field","position":[0,0,0],"components":{"TerrainVolume":{"size":[16,16,16]}}},
+        \\ {"name":"Old field","position":[0,0,0],"components":{"TerrainVolume":{"size":[16,16,16],"seamless":false}}}]
+    });
+    defer placed.deinit();
+    try std.testing.expectEqualStrings("", placed.refused);
+    try expect(try seamlessOf(session, placed.roots[0]));
+    try expect(!try seamlessOf(session, placed.roots[1]));
+}
+
+test "what the agent makes new while the game plays is one surface in the scene Stop restores too" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    const plain = try fixture.ops().spawn(.{ .name = "Plain", .components_json = "{\"Transform\":{}}" });
+    try fixture.ops().setPlayState(.playing);
+    try session.agentOps().setComponent(.{ .entity = plain, .component = "TerrainVolume", .fields_json = "{\"size\":[16,16,16]}" });
+    try expect(try seamlessOf(session, plain));
+    try fixture.ops().setPlayState(.stopped);
+    try expect(try seamlessOf(session, plain));
+}
+
+test "a scene that does not say how a world is drawn has it in bands, and so has a copy, a prefab of it and what a script adds" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.ops();
+    const session = fixture.session;
+    // As every scene was written before a world could be drawn otherwise.
+    try session.project.writeFile("scenes/old.json",
+        \\{"zigame_scene": 1, "entities": [{"id": 1, "name": "Old World", "components": {"Transform": {}, "Planet": {"radius": 40}}}]}
+    );
+    try ops.loadScene("scenes/old.json");
+    const old = session.findEntityByName("Old World") orelse return error.TestUnexpectedResult;
+    try expect(!try seamlessOf(session, old));
+    const copies = try ops.duplicate(allocator, &.{old});
+    defer allocator.free(copies);
+    try expect(!try seamlessOf(session, copies[0]));
+    const made = try ops.makePrefab(allocator, .{ .entity = old });
+    defer Session.freeMadePrefab(allocator, made);
+    try expect(!try seamlessOf(session, try ops.instantiate(.{ .path = made.path, .name = "Moon" })));
+    var script = try ops.runLua(allocator, .{ .source = "zigame.world.spawn('Scripted'):add('Planet', { radius = 40 })" });
+    defer script.deinit();
+    try std.testing.expectEqualStrings("", script.err);
+    try expect(!try seamlessOf(session, session.findEntityByName("Scripted") orelse return error.TestUnexpectedResult));
+    // Saved again, it still does not say.
+    try ops.saveScene("scenes/old.json");
+    const text = try fixture.readFile("scenes/old.json");
+    defer allocator.free(text);
+    try expect(std.mem.indexOf(u8, text, "seamless") == null);
+}
 
 test "a Planet component becomes a streamed world with numbers, and an entity without one is NotFound" {
     var fixture = try Fixture.init();
@@ -175,10 +298,61 @@ test "scene guard: an edit log that does not load is never written over" {
     try expect((try fixture.ops().editPlanet(request)).saved);
     const broken = "{\"version\":2,\"edits\":[]}";
     try fixture.session.project.writeFile("assets/home-world.edits.json", broken);
-    try expect(!(try fixture.ops().editPlanet(request)).saved);
+    const refused = try fixture.ops().editPlanet(request);
+    try expect(!refused.saved);
+    try std.testing.expectEqualStrings("assets/home-world.edits.json is no edit log, and was left as it is (NotAnEditLog)", refused.getProblem());
     const held = try fixture.readFile("assets/home-world.edits.json");
     defer allocator.free(held);
     try std.testing.expectEqualStrings(broken, held);
+}
+
+test "a copy that is dug keeps its digs in a file of its own, and what it is a copy of keeps its" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const first = try fixture.spawnPlanet();
+    _ = try fixture.dig(first, .{ 0, 40, 0 });
+    const copies = try fixture.ops().duplicate(allocator, &.{first});
+    defer allocator.free(copies);
+    // What it was copied with is in its file too.
+    const in_copy = try fixture.dig(copies[0], .{ 40, 0, 0 });
+    try std.testing.expectEqualStrings("assets/home-world-2.edits.json", in_copy.getEditsPath());
+    try expectEqual(@as(u32, 2), in_copy.edits);
+    const in_first = try fixture.dig(first, .{ 0, 0, 40 });
+    try std.testing.expectEqualStrings("assets/home-world.edits.json", in_first.getEditsPath());
+    try expectEqual(@as(u32, 2), in_first.edits);
+    // The one that was dug first goes on in its own file, and so does the copy.
+    _ = try fixture.dig(copies[0], .{ -40, 0, 0 });
+    try fixture.expectKeptApart(.{ first, copies[0] }, .{ "Home World", "Home World_2" });
+}
+
+test "an instance of a prefab that is dug keeps its digs to itself" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const first = try fixture.spawnPlanet();
+    _ = try fixture.dig(first, .{ 0, 40, 0 });
+    const made = try fixture.ops().makePrefab(allocator, .{ .entity = first });
+    defer Session.freeMadePrefab(allocator, made);
+    const moon = try fixture.ops().instantiate(.{ .path = made.path, .name = "Moon" });
+    const dug = try fixture.dig(moon, .{ 40, 0, 0 });
+    try std.testing.expectEqualStrings("assets/moon.edits.json", dug.getEditsPath());
+    try expectEqual(@as(u32, 2), dug.edits);
+    try fixture.expectKeptApart(.{ first, moon }, .{ "Home World", "Moon" });
+}
+
+test "worlds of one name dig into a file each, and never into one that is there already" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    // Another scene's world of that name, for all this one knows.
+    const others = "{\"version\":1,\"edits\":[]}";
+    try fixture.session.project.writeFile("assets/home-world-2.edits.json", others);
+    for ([3][]const u8{ "assets/home-world.edits.json", "assets/home-world-3.edits.json", "assets/home-world-4.edits.json" }) |path| {
+        const dug = try fixture.dig(try fixture.spawnPlanet(), .{ 0, 40, 0 });
+        try std.testing.expectEqualStrings(path, dug.getEditsPath());
+        try expectEqual(@as(u32, 1), dug.edits);
+    }
+    const held = try fixture.readFile("assets/home-world-2.edits.json");
+    defer allocator.free(held);
+    try std.testing.expectEqualStrings(others, held);
 }
 
 test "an edit while playing is the running game's: not saved, and Stop forgets it" {
@@ -206,6 +380,33 @@ test "an edit while playing is the running game's: not saved, and Stop forgets i
     const restored = try fixture.statsOf(planet);
     try expectEqual(@as(u32, 0), restored.edits);
     try expectEqual(clean, restored.digest);
+}
+
+test "how the levels of a world meet can change while the game plays, and what it dug stays dug" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    const planet = try fixture.spawnPlanet();
+    session.flushProcgen(above_pole);
+    try fixture.ops().setPlayState(.playing);
+    const instance = session.procgen.registry.get(planet) orelse return error.TestUnexpectedResult;
+    const serial = instance.serial;
+    try expect((procgen_ops.scriptEdit(session, .dig, instance.world.surfacePoint(.{ 0, 1, 0 }), 2) orelse 0) > 0);
+    session.flushProcgen(above_pole);
+    const in_bands = (try fixture.statsOf(planet)).digest;
+    for ([_]bool{ true, false }) |seamless| {
+        session.world.getComponentMut(planet, components.Planet).?.seamless = seamless;
+        session.flushProcgen(above_pole);
+        const now = session.procgen.registry.get(planet) orelse return error.TestUnexpectedResult;
+        const stats = now.world.stats();
+        errdefer std.debug.print("seamless {}: {d} edits, {d} chunks drawn, {d} to come\n", .{ seamless, stats.edits, stats.visible, stats.pending });
+        try expectEqual(seamless, now.world.currentSpec().seamless);
+        try expectEqual(@as(usize, 1), now.world.edits.count());
+        try expect(stats.visible > 0 and stats.pending == 0);
+        // The same world, so what stands on its ground goes on standing.
+        try expectEqual(serial, now.serial);
+    }
+    try expectEqual(in_bands, (try fixture.statsOf(planet)).digest);
 }
 
 test "regenerate_region drops chunks in a region or all of them and builds them back to the same digest" {
@@ -336,7 +537,7 @@ test "a script finds the ground from orbit, the up there, and the ruins the seed
         \\{"size": [3, 3], "tile_size": 2, "placement": {"count": 3, "slope_max": 5},
         \\ "tiles": [{"name": "stone", "sockets": ["o", "o", "o", "o"], "pieces": [{"mesh": "cube", "offset": [0, 0.5, 0]}]}]}
     );
-    const planet = try ops.spawn(.{ .name = "Ruined World", .components_json = "{\"Transform\":{\"position\":[0,0,0]},\"Planet\":{\"radius\":40,\"seed\":3,\"max_height\":4,\"resolution\":8,\"detail\":3,\"graph\":\"assets/hills.gen.json\",\"structures\":\"assets/ruins.wfc.json\"}}" });
+    const planet = try ops.spawn(.{ .name = "Ruined World", .components_json = "{\"Transform\":{\"position\":[0,0,0]},\"Planet\":{\"radius\":40,\"seed\":3,\"max_height\":4,\"resolution\":8,\"detail\":3,\"seamless\":false,\"graph\":\"assets/hills.gen.json\",\"structures\":\"assets/ruins.wfc.json\"}}" });
     const stats = try fixture.statsOf(planet);
     try expectEqual(@as(u32, 3), stats.structures);
     try expectEqual(@as(u32, 27), stats.structure_pieces);
@@ -829,16 +1030,19 @@ test "behaviour ground_made_anew: a graph file that changes on disk makes the gr
         const planet = try fixture.spawnPlanet();
         try ops.setPlayState(.playing);
         _ = session.pump();
-        const first = session.procgen.registry.get(planet).?.look;
+        const first = session.procgen.registry.get(planet).?.serial;
         // What the game does itself.
         try ops.setComponent(.{ .entity = planet, .component = "Planet", .fields_json = "{\"seed\":4}" });
         _ = session.pump();
-        const second = session.procgen.registry.get(planet).?.look;
-        try expectEqual(whose.engine == null, second != first);
+        const second = session.procgen.registry.get(planet).?;
+        const serial = second.serial;
+        try expect(serial != first);
+        try expectEqual(whose.engine == null, second.before == null);
 
         procgen_ops.onAssetChanged(session, "assets/hills.gen.json");
         _ = session.pump();
-        try expect(session.procgen.registry.get(planet).?.look != second);
+        const third = session.procgen.registry.get(planet).?;
+        try expect(third.serial != serial and third.before == null);
     }
 }
 
@@ -911,7 +1115,7 @@ test "a planet 6 km out is walked near zero: its chunks and its static bodies fo
     defer fixture.deinit();
     const ops = fixture.ops();
     const session = fixture.session;
-    const planet = try ops.spawn(.{ .name = "Far World", .components_json = "{\"Transform\":{\"position\":[6000,0,0]},\"Planet\":{\"radius\":40,\"seed\":3,\"max_height\":4,\"resolution\":8,\"detail\":3,\"graph\":\"assets/hills.gen.json\"}}" });
+    const planet = try ops.spawn(.{ .name = "Far World", .components_json = "{\"Transform\":{\"position\":[6000,0,0]},\"Planet\":{\"radius\":40,\"seed\":3,\"max_height\":4,\"resolution\":8,\"detail\":3,\"seamless\":false,\"graph\":\"assets/hills.gen.json\"}}" });
     const camera = session.findEntityByName("Camera") orelse return error.TestUnexpectedResult;
     try ops.setComponent(.{ .entity = camera, .component = "Transform", .fields_json = "{\"position\":[6000,46,0]}" });
     _ = try ops.spawn(.{ .name = "Origin", .components_json = "{\"FloatingOrigin\":{}}" });

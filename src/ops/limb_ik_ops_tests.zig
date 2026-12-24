@@ -184,6 +184,29 @@ test "limb IK: find casts through Jolt to the wall; plant holds the point the ha
     try expectEqual(held, fixture.hand().goal);
 }
 
+test "limb IK: a hand that found a wall lets go when the wall is moved away, and takes hold when it is back" {
+    var fixture = try Fixture.init(
+        \\function on_start(self)
+        \\  zigame.animation.find(self, "LeftHand", {x = 0.45, y = 1.8, z = 0.4}, {x = 0, y = 0, z = 0.3})
+        \\end
+    );
+    defer fixture.deinit();
+    try fixture.session.ops().setPlayState(.playing);
+    fixture.ticks(20);
+    try expectEqual(@as(usize, 0), fixture.session.script_errors.items.len);
+    try expect(fixture.hand().planted);
+    const wall = fixture.session.findEntityByName("Wall") orelse return error.TestUnexpectedResult;
+    fixture.session.world.getComponentMut(wall, components.Transform).?.position[2] += 1;
+    fixture.ticks(2);
+    try expect(!fixture.hand().planted);
+    // The clip has it back after its fade of a tenth of a second.
+    fixture.ticks(8);
+    try expectEqual(@as(f32, 0), fixture.hand().shown);
+    fixture.session.world.getComponentMut(wall, components.Transform).?.position[2] -= 1;
+    fixture.ticks(20);
+    try expect(fixture.hand().planted);
+}
+
 fn expectError(script: []const u8, message: []const u8) !void {
     var fixture = try Fixture.init(script);
     defer fixture.deinit();

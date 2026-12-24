@@ -99,6 +99,7 @@
           "resolution": 12,
           "detail": 6,
           "lod_distance": 1.5,
+          "seamless": true,
           "material": "ground",
           "cast_shadows": true,
           "receive_shadows": true,

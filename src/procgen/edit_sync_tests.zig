@@ -2,13 +2,14 @@
 //! the network"): the wire format and what it refuses, a client's request
 //! ordered by the host and applied everywhere in one order, an early edit
 //! held for its gap, a late joiner caught up from the log, and a joiner on
-//! another world left alone.
+//! another world left alone, but not one that only draws the same world otherwise.
 const std = @import("std");
 const edit_sync = @import("edit_sync.zig");
 const edits_mod = @import("edits.zig");
-const sim_network = @import("../net/sim_network.zig");
-const chunk_world = @import("chunk_world.zig");
+const field_mod = @import("field.zig");
 const graph_mod = @import("graph.zig");
+const chunk_world = @import("chunk_world.zig");
+const sim_network = @import("../net/sim_network.zig");
 const channel_mod = @import("../net/channel.zig");
 const session_mod = @import("../net/session.zig");
 
@@ -434,4 +435,22 @@ test "a ground's shape is what it is made from, not how finely it is built and s
         defer other.deinit();
         try expectEqual(case.is_same, edit_sync.shapeOf(&world) == edit_sync.shapeOf(&other));
     }
+}
+
+test "who joins has the host's world though it draws its levels another way" {
+    var graph = try graph_mod.Graph.parse(allocator, graph_mod.default_json);
+    defer graph.deinit();
+    const host = field_mod.Spec{ .kind = .planet, .radius = 100, .max_height = 10, .seed = 3 };
+    var guest = host;
+    guest.seamless = true;
+    var stranger = host;
+    stranger.seed = 4;
+    var identities: [3]u64 = undefined;
+    for ([_]field_mod.Spec{ host, guest, stranger }, &identities) |spec, *identity| {
+        var world = try chunk_world.ChunkWorld.init(allocator, &graph, spec, .{});
+        defer world.deinit();
+        identity.* = edit_sync.shapeOf(&world);
+    }
+    try expectEqual(identities[0], identities[1]);
+    try expect(identities[0] != identities[2]);
 }

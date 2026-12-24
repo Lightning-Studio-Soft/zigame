@@ -1,0 +1,773 @@
+//! Light follows what gives it (docs/RENDERING.md → "Bounced light"), picture
+//! after picture as a window has them: a lamp goes out or takes another colour, a
+//! thing that glowed is gone, a roof closes, the hours pass. A few seconds later a
+//! room shows what a renderer that never saw anything else shows of it, whatever
+//! colour its walls are.
+//!
+//! An empty file `.zig-cache/light_lab/follow` asks for every wall and quality,
+//! and for the pictures.
+const std = @import("std");
+const wgpu = @import("wgpu");
+const zm = @import("zmath");
+const headless = @import("headless.zig");
+const light_probes = @import("light_probes.zig");
+const reference_picture = @import("reference_picture.zig");
+const support = @import("trace_test_support.zig");
+const world_renderer = @import("world_renderer.zig");
+const components = @import("../components/mod.zig");
+const planet = @import("../procgen/planet.zig");
+const math = @import("../math/vec.zig");
+const Transform = @import("../math/transform.zig").Transform;
+const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/sparse_set.zig").Entity;
+const lab = support.lab;
+
+const testing = std.testing;
+const allocator = testing.allocator;
+const Quality = components.EnvironmentBouncedLight;
+const WorldRenderer = world_renderer.WorldRenderer;
+const width: u32 = 192;
+const height: u32 = 128;
+
+/// A world and a renderer that draws one picture of it after another.
+const Live = struct {
+    world: World,
+    renderer: WorldRenderer,
+    target: world_renderer.ColorTarget,
+    from: world_renderer.EntityCamera,
+
+    fn init() !*Live {
+        const device = try headless.sharedDevice();
+        const self = try allocator.create(Live);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .world = .init(allocator),
+            .renderer = .init(allocator, device.device, device.queue),
+            .target = try .create(device.device, width, height),
+            .from = .lookingAt(math.vec3(5.4, 1.7, 4.4), math.vec3(0.8, 1.0, 0.6)),
+        };
+        return self;
+    }
+
+    fn deinit(self: *Live) void {
+        self.target.deinit();
+        self.renderer.deinit();
+        self.world.deinit();
+        allocator.destroy(self);
+    }
+
+    fn frames(self: *Live, count: usize) !void {
+        const device = try headless.sharedDevice();
+        for (0..count) |_| {
+            try self.renderer.render(&self.world, self.from.camera(), &self.target, 0);
+            _ = wgpu.wgpuDevicePoll(device.device, 1, null);
+        }
+    }
+
+    /// Goes on until the probes trace nothing any more.
+    fn rest(self: *Live) !void {
+        // What was just changed is heard of by the first.
+        try self.frames(2);
+        for (0..3000) |_| {
+            if (self.renderer.bounced.live.?.probes.atRest()) return;
+            try self.frames(1);
+        }
+        return error.NeverAtRest;
+    }
+
+    fn shown(self: *Live) ![]u8 {
+        const device = try headless.sharedDevice();
+        return headless.readback(allocator, device.instance, device.device, device.queue, &self.target);
+    }
+
+    /// What a still picture shows of the world as it is: it knows nothing of what was.
+    fn right(self: *Live) ![]u8 {
+        return self.still(self.from);
+    }
+
+    fn still(self: *Live, from: world_renderer.EntityCamera) ![]u8 {
+        const device = try headless.sharedDevice();
+        return headless.renderToPixels(allocator, &self.renderer, device.instance, &self.world, from.camera(), width, height, 0, null);
+    }
+
+    fn stand(self: *Live, mesh: []const u8, transform: Transform, material: components.MaterialComponent) !Entity {
+        const entity = try self.world.createEntity();
+        try self.world.setComponent(entity, Transform, transform);
+        var renderer = components.MeshRenderer{};
+        renderer.setMesh(mesh);
+        try self.world.setComponent(entity, components.MeshRenderer, renderer);
+        try self.world.setComponent(entity, components.MaterialComponent, material);
+        return entity;
+    }
+
+    fn build(self: *Live, low: [3]f32, high: [3]f32, material: components.MaterialComponent) !Entity {
+        return self.stand("cube", .{
+            .position = math.vec3((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2),
+            .rotation = Transform.ident.rotation,
+            .scale = math.vec3(high[0] - low[0], high[1] - low[1], high[2] - low[2]),
+        }, material);
+    }
+
+    fn lampAt(self: *Live, position: [3]f32, colour: [3]f32, intensity: f32) !Entity {
+        const entity = try self.world.createEntity();
+        try self.world.setComponent(entity, Transform, Transform.ident.translate(math.vec3(position[0], position[1], position[2])));
+        try self.world.setComponent(entity, components.LightComponent, .{ .kind = .point, .color = .{ colour[0], colour[1], colour[2], 1 }, .intensity = intensity, .range = 12, .cast_shadows = false });
+        return entity;
+    }
+
+    /// A sun that comes in from beyond +z, and a sky.
+    fn daylight(self: *Live, quality: Quality) !void {
+        const sun = try self.world.createEntity();
+        try self.world.setComponent(sun, Transform, sunAt(200));
+        try self.world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .color = .{ 1, 0.92, 0.8, 1 }, .intensity = 8, .range = 14 });
+        const sky = try self.world.createEntity();
+        try self.world.setComponent(sky, components.Environment, .{ .sky = .gradient, .zenith_color = .{ 0.3, 0.5, 1, 1 }, .horizon_color = .{ 0.8, 0.85, 0.9, 1 }, .ground_color = .{ 0.3, 0.28, 0.25, 1 }, .bounced_light = quality });
+    }
+
+    /// Four walls of 6 x 5 metres, a floor and, where wanted, a ceiling; no window.
+    /// The ceiling, or null.
+    fn cellar(self: *Live, wall: components.MaterialComponent, floor: components.MaterialComponent, roofed: bool) !?Entity {
+        _ = try self.build(.{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 }, floor);
+        _ = try self.build(.{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 }, wall);
+        _ = try self.build(.{ 6, 0, -0.2 }, .{ 6.2, 3, 5.2 }, wall);
+        _ = try self.build(.{ 0, 0, -0.2 }, .{ 6, 3, 0 }, wall);
+        _ = try self.build(.{ 0, 0, 5 }, .{ 6, 3, 5.2 }, wall);
+        return if (roofed) try self.build(.{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 }, wall) else null;
+    }
+
+    /// Six blocks: a closed room around the view, or a courtyard a little smaller and
+    /// one block outside it. Not one of them is in the other where it is in this.
+    fn level(self: *Live, closed: bool) !void {
+        const wall = painted(.{ 0.8, 0.8, 0.8 }, 0.9);
+        const out: f32 = if (closed) 0.8 else 0;
+        const under: f32 = if (closed) -0.2 else 0;
+        _ = try self.build(.{ -0.2 - out, under - 0.2, -0.2 - out }, .{ 6.2 + out, under, 5.2 + out }, wall);
+        _ = try self.build(.{ -0.2 - out, under, -0.2 - out }, .{ -out, 3, 5.2 + out }, wall);
+        _ = try self.build(.{ 6 + out, under, -0.2 - out }, .{ 6.2 + out, 3, 5.2 + out }, wall);
+        _ = try self.build(.{ -out, under, -0.2 - out }, .{ 6 + out, 3, -out }, wall);
+        _ = try self.build(.{ -out, under, 5 + out }, .{ 6 + out, 3, 5.2 + out }, wall);
+        const roof: [2][3]f32 = if (closed) .{ .{ -0.2 - out, 3, -0.2 - out }, .{ 6.2 + out, 3.2, 5.2 + out } } else .{ .{ 20, 0, 0 }, .{ 26, 0.2, 5 } };
+        _ = try self.build(roof[0], roof[1], wall);
+    }
+
+    /// A white room with a red floor, and a wide window to the east.
+    fn morning(self: *Live) !void {
+        const plaster = painted(.{ 0.85, 0.85, 0.83 }, 0.9);
+        _ = try self.build(.{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 }, painted(.{ 0.75, 0.08, 0.05 }, 0.7));
+        _ = try self.build(.{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 }, plaster);
+        _ = try self.build(.{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 }, plaster);
+        _ = try self.build(.{ 0, 0, -0.2 }, .{ 6, 3, 0 }, plaster);
+        _ = try self.build(.{ 0, 0, 5 }, .{ 6, 3, 5.2 }, plaster);
+        _ = try self.build(.{ 6, 0, -0.2 }, .{ 6.2, 0.9, 5.2 }, plaster);
+        _ = try self.build(.{ 6, 2.4, -0.2 }, .{ 6.2, 3, 5.2 }, plaster);
+        _ = try self.build(.{ 6, 0.9, -0.2 }, .{ 6.2, 2.4, 1.1 }, plaster);
+        _ = try self.build(.{ 6, 0.9, 3.8 }, .{ 6.2, 2.4, 5.2 }, plaster);
+        _ = try self.build(.{ -60, -0.4, -60 }, .{ 60, -0.2, 60 }, painted(.{ 0.35, 0.4, 0.25 }, 0.9));
+    }
+
+    /// A furnished room with one window, a red wall and a tiled yard outside.
+    fn furnished(self: *Live) !void {
+        const plaster = painted(.{ 0.8, 0.8, 0.8 }, 0.9);
+        _ = try self.build(.{ -0.2, -0.2, -0.2 }, .{ 6.2, 0, 5.2 }, painted(.{ 0.5, 0.4, 0.3 }, 0.7));
+        _ = try self.build(.{ -0.2, 3, -0.2 }, .{ 6.2, 3.2, 5.2 }, plaster);
+        _ = try self.build(.{ -0.2, 0, -0.2 }, .{ 0, 3, 5.2 }, painted(.{ 0.75, 0.08, 0.06 }, 0.9));
+        _ = try self.build(.{ 6, 0, -0.2 }, .{ 6.2, 3, 5.2 }, plaster);
+        _ = try self.build(.{ 0, 0, -0.2 }, .{ 6, 3, 0 }, plaster);
+        _ = try self.build(.{ 0, 0, 5 }, .{ 2, 3, 5.2 }, plaster);
+        _ = try self.build(.{ 4, 0, 5 }, .{ 6, 3, 5.2 }, plaster);
+        _ = try self.build(.{ 2, 0, 5 }, .{ 4, 0.9, 5.2 }, plaster);
+        _ = try self.build(.{ 2, 2.3, 5 }, .{ 4, 3, 5.2 }, plaster);
+        _ = try self.build(.{ -40, -0.4, -40 }, .{ 40, -0.2, 40 }, painted(.{ 0.4, 0.4, 0.4 }, 0.9));
+        _ = try self.build(.{ 3.6, 0, 1 }, .{ 4.8, 0.8, 2.2 }, painted(.{ 0.3, 0.5, 0.7 }, 0.6));
+        _ = try self.stand("cylinder", Transform.ident.translate(math.vec3(2.2, 0.5, 0.9)), painted(.{ 0.15, 0.5, 0.25 }, 0.25));
+    }
+
+    /// A hut of boards 12 cm thick in a field, 4 metres wide and closed all around.
+    fn hut(self: *Live) !void {
+        const boards = painted(.{ 0.42, 0.25, 0.12 }, 0.8);
+        _ = try self.build(.{ -60, -0.5, -60 }, .{ 60, 0, 60 }, painted(.{ 0.24, 0.27, 0.1 }, 1));
+        _ = try self.build(.{ -0.12, 0, -0.12 }, .{ 4.12, 0.08, 4.12 }, painted(.{ 0.5, 0.33, 0.17 }, 0.6));
+        _ = try self.build(.{ -0.4, 2.5, -0.4 }, .{ 4.4, 2.62, 4.4 }, boards);
+        _ = try self.build(.{ -0.12, 0.08, -0.12 }, .{ 4.12, 2.5, 0 }, boards);
+        _ = try self.build(.{ -0.12, 0.08, 4 }, .{ 4.12, 2.5, 4.12 }, boards);
+        _ = try self.build(.{ -0.12, 0.08, 0 }, .{ 0, 2.5, 4 }, boards);
+        _ = try self.build(.{ 4, 0.08, 0 }, .{ 4.12, 2.5, 4 }, boards);
+        _ = try self.build(.{ 0.05, 0.08, 1.9 }, .{ 1, 0.5, 3.95 }, painted(.{ 0.8, 0.8, 0.75 }, 0.9));
+    }
+
+    /// A ball of metal in the furnished room, and a reflection probe for what it mirrors.
+    fn mirror(self: *Live) !void {
+        var metal = painted(.{ 0.9, 0.75, 0.5 }, 0.1);
+        metal.metallic = 1;
+        _ = try self.stand("sphere", .{ .position = math.vec3(1.6, 1, 2.2), .rotation = Transform.ident.rotation, .scale = math.vec3(1.6, 1.6, 1.6) }, metal);
+        const probe = try self.world.createEntity();
+        try self.world.setComponent(probe, Transform, Transform.ident.translate(math.vec3(3, 1.5, 2.5)));
+        try self.world.setComponent(probe, components.ReflectionProbe, .{ .size = .{ 6.4, 3.4, 5.4, 0 }, .resolution = 64 });
+    }
+};
+
+/// A sun 42 degrees above the ground, `turned` degrees around.
+fn sunAt(turned: f32) Transform {
+    var aimed = Transform.ident.withRotation(math.vec3_right, math.toRadians(-42));
+    aimed.rotation = zm.qmul(aimed.rotation, Transform.ident.withRotation(math.vec3_up, math.toRadians(turned)).rotation);
+    return aimed;
+}
+
+fn painted(colour: [3]f32, roughness: f32) components.MaterialComponent {
+    return .{ .base_color = .{ colour[0], colour[1], colour[2], 1 }, .roughness = roughness };
+}
+
+fn grey(share: f32) components.MaterialComponent {
+    return painted(.{ share, share, share }, 1);
+}
+
+const brown = painted(.{ 0.5, 0.4, 0.3 }, 0.8);
+
+/// How far two pictures are apart, the mean over every channel, of 255.
+fn apart(first: []const u8, second: []const u8) f64 {
+    var sum: f64 = 0;
+    for (0..first.len / 4) |pixel| for (first[pixel * 4 ..][0..3], second[pixel * 4 ..][0..3]) |one, other| {
+        sum += @floatFromInt(@abs(@as(i32, one) - other));
+    };
+    return sum / @as(f64, @floatFromInt(first.len / 4 * 3));
+}
+
+/// How far off the square of 16 x 16 pixels is that differs most, in its worst colour.
+fn worstSquare(first: []const u8, second: []const u8) f64 {
+    const square = 16;
+    var most: f64 = 0;
+    for (0..height / square) |row| for (0..width / square) |column| {
+        var off: [3]f64 = @splat(0);
+        for (0..square) |down| for (0..square) |across| {
+            const at = ((row * square + down) * width + column * square + across) * 4;
+            for (&off, first[at..][0..3], second[at..][0..3]) |*lane, one, other| lane.* += @as(f64, @floatFromInt(one)) - @as(f64, @floatFromInt(other));
+        };
+        for (off) |lane| most = @max(most, @abs(lane) / (square * square));
+    };
+    return most;
+}
+
+/// What was changed, as it is followed: how far the picture is from the right
+/// one `soon` pictures later, and once the probes are at rest.
+fn followed(live: *Live, name: []const u8, soon: usize) ![2]f64 {
+    const right = try live.right();
+    defer allocator.free(right);
+    try live.frames(soon);
+    const then = try live.shown();
+    defer allocator.free(then);
+    try live.rest();
+    const end = try live.shown();
+    defer allocator.free(end);
+    const off = [2]f64{ apart(then, right), apart(end, right) };
+    lab.say("follow {s}: {d} pictures later {d:.2} off, at rest {d:.2}\n", .{ name, soon, off[0], off[1] });
+    if (lab.wants("follow")) try lab.showPictures(name, width, height, &.{ then, end, right });
+    return off;
+}
+
+const both = [_]Quality{ .medium, .high };
+
+test "light_follow: a lamp that goes off in a closed room leaves it dark, whatever its walls" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for (both, [_]f32{ 0.9, 0.85 }) |quality, tried| for ([_]f32{ 0.8, 0.85, 0.9 }) |share| {
+        if (share != tried and !lab.wants("follow")) continue;
+        const live = try Live.init();
+        defer live.deinit();
+        try live.daylight(quality);
+        _ = try live.cellar(grey(share), brown, true);
+        const lamp = try live.lampAt(.{ 3, 2.4, 2.5 }, .{ 1, 0.9, 0.7 }, 8);
+        try live.rest();
+        live.world.getComponentMut(lamp, components.LightComponent).?.intensity = 0;
+        var name: [64]u8 = undefined;
+        const off = try followed(live, try std.fmt.bufPrint(&name, "lamp off, walls {d}, {s}", .{ share, @tagName(quality) }), 60);
+        try testing.expect(off[0] < 15);
+        try testing.expect(off[1] < 3);
+    };
+}
+
+test "light_follow: a lamp that goes off leaves a room dark while something turns in it" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for (both) |quality| {
+        const live = try Live.init();
+        defer live.deinit();
+        try live.daylight(quality);
+        _ = try live.cellar(grey(0.85), brown, true);
+        const lamp = try live.lampAt(.{ 3, 2.4, 2.5 }, .{ 1, 0.9, 0.7 }, 8);
+        const fan = try live.build(.{ 2.2, 2.75, 2.4 }, .{ 3.8, 2.8, 2.6 }, brown);
+        try live.rest();
+        live.world.getComponentMut(lamp, components.LightComponent).?.intensity = 0;
+        var off: [3]f64 = undefined;
+        var turned: f32 = 0;
+        for (&off, [_]usize{ 60, 60, 120 }) |*amount, pictures| {
+            for (0..pictures) |_| {
+                turned += 0.15;
+                const blade = live.world.getComponentMut(fan, Transform).?;
+                blade.* = blade.withRotation(math.vec3_up, turned);
+                try live.frames(1);
+            }
+            const shown = try live.shown();
+            defer allocator.free(shown);
+            const right = try live.right();
+            defer allocator.free(right);
+            amount.* = apart(shown, right);
+        }
+        lab.say("follow lamp off, a fan turns, {s}: 60 pictures later {d:.2} off, at rest {d:.2}\n", .{ @tagName(quality), off[0], off[2] });
+        lab.say("(a fan turns, {s}: {d:.2} off 120 pictures later)\n", .{ @tagName(quality), off[1] });
+        try testing.expect(off[0] < 15);
+        try testing.expect(off[2] < 3);
+    }
+}
+
+/// Lamps of the same brightness, each of another colour.
+const Hue = struct { name: []const u8, colour: [3]f32, intensity: f32 };
+const red: Hue = .{ .name = "red", .colour = .{ 1, 0.02, 0.02 }, .intensity = 15.8 };
+const green: Hue = .{ .name = "green", .colour = .{ 0.02, 1, 0.02 }, .intensity = 5 };
+const blue: Hue = .{ .name = "blue", .colour = .{ 0.02, 0.02, 1 }, .intensity = 39.7 };
+const white: Hue = .{ .name = "white", .colour = .{ 1, 1, 1 }, .intensity = 3.6 };
+const warm: Hue = .{ .name = "warm", .colour = .{ 1, 0.6, 0.3 }, .intensity = 5.43 };
+
+test "light_follow: a lamp that takes another colour leaves nothing of the old one" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for (both) |quality| {
+        const live = try Live.init();
+        defer live.deinit();
+        try live.daylight(quality);
+        _ = try live.cellar(grey(0.85), brown, true);
+        const lamp = try live.lampAt(.{ 3, 2.4, 2.5 }, red.colour, red.intensity);
+        try live.rest();
+        var before = red;
+        for ([_]Hue{ green, blue, red, white, warm }) |hue| {
+            const light = live.world.getComponentMut(lamp, components.LightComponent).?;
+            light.color = .{ hue.colour[0], hue.colour[1], hue.colour[2], 1 };
+            light.intensity = hue.intensity;
+            var name: [64]u8 = undefined;
+            const off = try followed(live, try std.fmt.bufPrint(&name, "lamp {s} to {s}, {s}", .{ before.name, hue.name, @tagName(quality) }), 60);
+            try testing.expect(off[1] < 2);
+            before = hue;
+        }
+    }
+}
+
+test "light_follow: a small thing that glowed is gone with its light" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for (both) |quality| {
+        const live = try Live.init();
+        defer live.deinit();
+        try live.furnished();
+        try live.daylight(quality);
+        var glow = painted(.{ 0.1, 0.1, 0.1 }, 1);
+        glow.emissive = .{ 1, 0.4, 0.2, 1 };
+        glow.emissive_strength = 60;
+        const cube = try live.build(.{ 1, 1.4, 1 }, .{ 1.2, 1.6, 1.2 }, glow);
+        glow.emissive_strength = 6;
+        const ring = try live.stand("torus", .{ .position = math.vec3(1.25, 1.85, 0.3), .rotation = Transform.ident.rotation, .scale = math.vec3(1.5, 0.7, 1) }, glow);
+        try live.rest();
+        for ([_]Entity{ cube, ring }, [_][]const u8{ "cube", "ring" }) |thing, what| {
+            live.world.destroyEntity(thing);
+            var name: [64]u8 = undefined;
+            const off = try followed(live, try std.fmt.bufPrint(&name, "glowing {s} gone, {s}", .{ what, @tagName(quality) }), 60);
+            // Its light reached much farther than it is large (`carries`).
+            try testing.expect(off[1] < 1.5);
+        }
+    }
+}
+
+test "light_follow: a lamp carried in its glass lights the walls as evenly as without one" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const steps = 160;
+    const every = 10;
+    var shown: [2][steps / every][]u8 = undefined;
+    var taken: usize = 0;
+    defer for (0..taken) |index| allocator.free(shown[index / (steps / every)][index % (steps / every)]);
+    for (&shown, [_]bool{ false, true }) |*pictures, glazed| {
+        const live = try Live.init();
+        defer live.deinit();
+        // It goes by behind the camera, so the pictures show its light alone.
+        live.from = .lookingAt(math.vec3(3, 1.5, 3), math.vec3(0.3, 1.2, 1));
+        _ = try live.cellar(grey(0.8), brown, true);
+        try live.daylight(.medium);
+        const lamp = try live.lampAt(.{ 5.2, 1.4, 1 }, .{ 1, 0.62, 0.28 }, 5);
+        var glass: ?Entity = null;
+        if (glazed) {
+            var glow = painted(.{ 1, 0.7, 0.4 }, 0.9);
+            glow.emissive = .{ 1, 0.62, 0.28, 1 };
+            glow.emissive_strength = 18;
+            glass = try live.stand("sphere", .{ .position = math.vec3(5.2, 1.4, 1), .rotation = Transform.ident.rotation, .scale = math.vec3(0.12, 0.12, 0.12) }, glow);
+            live.world.getComponentMut(glass.?, components.MeshRenderer).?.cast_shadows = false;
+        }
+        try live.rest();
+        for (0..steps) |step| {
+            const along = 1 + 3 * @as(f32, @floatFromInt(step + 1)) / steps;
+            live.world.getComponentMut(lamp, Transform).?.position[2] = along;
+            if (glass) |thing| live.world.getComponentMut(thing, Transform).?.position[2] = along;
+            try live.frames(1);
+            if ((step + 1) % every != 0) continue;
+            pictures[step / every] = try live.shown();
+            taken += 1;
+        }
+    }
+    var most: f64 = 0;
+    for (shown[0], shown[1]) |bare, glazed| most = @max(most, worstSquare(bare, glazed));
+    lab.say("follow a carried lamp: with its glass the worst square is {d:.2} off\n", .{most});
+    if (lab.wants("follow")) for (shown[0], shown[1], 0..) |bare, glazed, index| {
+        var name: [64]u8 = undefined;
+        try lab.showPictures(try std.fmt.bufPrint(&name, "carried lamp {d}", .{index}), width, height, &.{ bare, glazed });
+    };
+    try testing.expect(most < 12);
+}
+
+test "light_follow: a sun that fades, or from now on shines through everything, is noticed" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for (both) |quality| {
+        if (quality != .medium and !lab.wants("follow")) continue;
+        const live = try Live.init();
+        defer live.deinit();
+        try live.furnished();
+        try live.daylight(quality);
+        try live.rest();
+        const sun = live.world.entitiesWith(components.LightComponent)[0];
+        var name: [64]u8 = undefined;
+        live.world.getComponentMut(sun, components.LightComponent).?.intensity = 1;
+        const faded = try followed(live, try std.fmt.bufPrint(&name, "sun fades, {s}", .{@tagName(quality)}), 60);
+        try testing.expect(faded[1] < 3);
+        live.world.getComponentMut(sun, components.LightComponent).?.cast_shadows = false;
+        const everywhere = try followed(live, try std.fmt.bufPrint(&name, "sun without shadows, {s}", .{@tagName(quality)}), 60);
+        try testing.expect(everywhere[1] < 3);
+    }
+}
+
+test "light_follow: a sun that creeps is followed while a lamp flickers far away" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for (both) |quality| {
+        if (quality != .medium and !lab.wants("follow")) continue;
+        const live = try Live.init();
+        defer live.deinit();
+        try live.furnished();
+        try live.daylight(quality);
+        const sun = live.world.entitiesWith(components.LightComponent)[0];
+        const lamp = try live.lampAt(.{ 1000, 1, 0 }, .{ 1, 0.6, 0.3 }, 5);
+        try live.rest();
+        // Ninety degrees in steps that are too small to tell, one a picture. While the
+        // lamp is dark there is one light less.
+        for (0..450) |step| {
+            live.world.getComponentMut(sun, Transform).?.* = sunAt(200 + 0.2 * @as(f32, @floatFromInt(step + 1)));
+            live.world.getComponentMut(lamp, components.LightComponent).?.intensity = @floatFromInt(step % 4);
+            try live.frames(1);
+        }
+        var name: [64]u8 = undefined;
+        const off = try followed(live, try std.fmt.bufPrint(&name, "sun creeps beside a flicker, {s}", .{@tagName(quality)}), 60);
+        try testing.expect(off[1] < 3);
+    }
+}
+
+test "light_follow: light that is no number for a moment leaves nothing behind" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const live = try Live.init();
+    defer live.deinit();
+    try live.furnished();
+    try live.daylight(.medium);
+    _ = try live.lampAt(.{ 3, 2, 3 }, .{ 1, 0.6, 0.3 }, 1);
+    try live.rest();
+    const sun = live.world.entitiesWith(components.LightComponent)[0];
+    const right = live.world.getComponent(sun, components.LightComponent).?.*;
+    for ([_][]const u8{ "a sun of strength nan", "a sun of strength inf", "a sun with nan for green" }, 0..) |name, case| {
+        const light = live.world.getComponentMut(sun, components.LightComponent).?;
+        switch (case) {
+            0 => light.intensity = std.math.nan(f32),
+            1 => light.intensity = std.math.inf(f32),
+            else => light.color[1] = std.math.nan(f32),
+        }
+        try live.frames(3);
+        live.world.getComponentMut(sun, components.LightComponent).?.* = right;
+        const off = try followed(live, name, 60);
+        try testing.expect(off[1] < 3);
+    }
+}
+
+test "light_follow: a light that is no number reaches no ray" {
+    const live = try Live.init();
+    defer live.deinit();
+    // To hear of the lights one round is enough.
+    live.renderer.bounced.rounds = 1;
+    _ = try live.build(.{ -2, -0.2, -2 }, .{ 2, 0, 2 }, grey(0.5));
+    try live.daylight(.low);
+    const sun = live.world.entitiesWith(components.LightComponent)[0];
+    const right = live.world.getComponent(sun, components.LightComponent).?.*;
+    try live.frames(1);
+    const scene = &live.renderer.bounced.live.?.collector.scene;
+    try testing.expectEqual(@as(u32, 1), scene.sun_count);
+    for (0..4) |case| {
+        const light = live.world.getComponentMut(sun, components.LightComponent).?;
+        switch (case) {
+            0 => light.intensity = std.math.nan(f32),
+            1 => light.intensity = std.math.inf(f32),
+            2 => light.color[1] = std.math.nan(f32),
+            else => light.color[2] = std.math.inf(f32),
+        }
+        try live.frames(1);
+        try testing.expectEqual(@as(u32, 0), scene.sun_count);
+        live.world.getComponentMut(sun, components.LightComponent).?.* = right;
+        try live.frames(1);
+        try testing.expectEqual(@as(u32, 1), scene.sun_count);
+    }
+}
+
+test "light_follow: a roof that closes over a white courtyard takes the daylight away" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for (both) |quality| {
+        const live = try Live.init();
+        defer live.deinit();
+        try live.daylight(quality);
+        const wall = painted(.{ 0.8, 0.8, 0.8 }, 0.9);
+        _ = try live.cellar(wall, wall, false);
+        const roof = try live.build(.{ -0.2, 30, -0.2 }, .{ 6.2, 30.2, 5.2 }, wall);
+        try live.rest();
+        live.world.getComponentMut(roof, Transform).?.position[1] = 3.1;
+        var name: [64]u8 = undefined;
+        const off = try followed(live, try std.fmt.bufPrint(&name, "roof closed, {s}", .{@tagName(quality)}), 120);
+        try testing.expect(off[0] < 4);
+    }
+}
+
+test "light_follow: a cut from a field at noon into a dark hut shows no light that isn't there" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for ([_]Quality{ .medium, .low, .high }) |quality| {
+        if (quality != .medium and !lab.wants("follow")) continue;
+        const live = try Live.init();
+        defer live.deinit();
+        try live.hut();
+        try live.daylight(quality);
+        // So near that some of the finest probes are the same before and after.
+        live.from = .lookingAt(math.vec3(2, 1.6, 11), math.vec3(2, 1.4, 2));
+        try live.rest();
+        live.from = .lookingAt(math.vec3(3.5, 1.6, 0.5), math.vec3(1.4, 1.1, 3.8));
+        const right = try live.right();
+        defer allocator.free(right);
+        var picture: usize = 0;
+        for ([_]usize{ 1, 2, 6, 9 }) |more| {
+            try live.frames(more);
+            picture += more;
+            try testing.expect(live.renderer.bounced.live.?.probes.hasLearned(8));
+            const then = try live.shown();
+            defer allocator.free(then);
+            var name: [64]u8 = undefined;
+            const file = try std.fmt.bufPrint(&name, "into the dark, {s}, picture {d}", .{ @tagName(quality), picture });
+            lab.say("follow {s}: {d:.2} off, {d:.1} in the worst square\n", .{ file, apart(then, right), worstSquare(then, right) });
+            if (lab.wants("follow")) try lab.showPictures(file, width, height, &.{ then, right });
+            try testing.expect(apart(then, right) < 2);
+        }
+    }
+}
+
+test "light_follow: another level of the same shapes shows nothing of the last one's light" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for (both) |quality| for ([_]bool{ false, true }) |other_sky| {
+        if (quality != .medium and !lab.wants("follow")) continue;
+        const live = try Live.init();
+        defer live.deinit();
+        try live.level(false);
+        try live.daylight(quality);
+        try live.rest();
+        // A session reads a level into a new world, and its things have the old numbers.
+        live.world.deinit();
+        live.world = .init(allocator);
+        try live.level(true);
+        try live.daylight(quality);
+        const sky = live.world.entitiesWith(components.Environment)[0];
+        if (other_sky) live.world.getComponentMut(sky, components.Environment).?.zenith_color = .{ 0.6, 0.5, 0.2, 1 };
+        const right = try live.right();
+        defer allocator.free(right);
+        try live.frames(1);
+        const first = try live.shown();
+        defer allocator.free(first);
+        lab.say("follow another level, {s} sky, {s}: the first picture {d:.2} off\n", .{ if (other_sky) "another" else "the same", @tagName(quality), apart(first, right) });
+        if (lab.wants("follow")) try lab.showPictures(if (other_sky) "another level and sky" else "another level", width, height, &.{ first, right });
+        try testing.expect(apart(first, right) < 6);
+    };
+}
+
+test "light_follow: a still from somewhere else changes nothing of what a window shows, nor of its reflections" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const live = try Live.init();
+    defer live.deinit();
+    try live.furnished();
+    try live.daylight(.low);
+    try live.mirror();
+    try live.rest();
+    try live.frames(4);
+    const before = try live.shown();
+    defer allocator.free(before);
+    // As the agent takes them, of anything, while a person looks at the window.
+    const afar = try live.still(.lookingAt(math.vec3(300, 20, 300), math.vec3(280, 0, 280)));
+    defer allocator.free(afar);
+    const taken = live.renderer.probe_captures_total;
+    try live.frames(40);
+    const after = try live.shown();
+    defer allocator.free(after);
+    lab.say("follow a still from afar: the window {d:.3} off\n", .{apart(before, after)});
+    if (lab.wants("follow")) try lab.showPictures("a still from afar", width, height, &.{ before, after, afar });
+    try testing.expectEqual(taken, live.renderer.probe_captures_total);
+    try reference_picture.expectExact((try headless.sharedDevice()).repeats, before, after);
+}
+
+test "light_follow: light that is turned off is gone from what a window shows, mirrors and all" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const live = try Live.init();
+    defer live.deinit();
+    try live.furnished();
+    try live.daylight(.off);
+    try live.mirror();
+    try live.frames(3);
+    const before = try live.shown();
+    defer allocator.free(before);
+    const sky = live.world.entitiesWith(components.Environment)[0];
+    live.world.getComponentMut(sky, components.Environment).?.bounced_light = .low;
+    try live.rest();
+    try live.frames(4);
+    const lit = try live.shown();
+    defer allocator.free(lit);
+    const taken = live.renderer.probe_captures_total;
+    live.world.getComponentMut(sky, components.Environment).?.bounced_light = .off;
+    try live.frames(2);
+    const after = try live.shown();
+    defer allocator.free(after);
+    lab.say("follow light turned off: {d:.2} from what it was with it, {d:.3} from before it\n", .{ apart(after, lit), apart(after, before) });
+    if (lab.wants("follow")) try lab.showPictures("turned off", width, height, &.{ before, lit, after });
+    try testing.expect(apart(before, lit) > 20);
+    // Once, and it is what it was.
+    try testing.expectEqual(taken + 1, live.renderer.probe_captures_total);
+    try reference_picture.expectExact((try headless.sharedDevice()).repeats, before, after);
+}
+
+test "light_follow: a reflection is captured in the room's light once, wherever a lamp flickers" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    // Out of reach, near enough to light something else, and right beside the ball.
+    for ([_][3]f32{ .{ 1000, 1, 0 }, .{ 30, 1, 0 }, .{ 1.2, 1.8, 4 } }, [_][]const u8{ "far away", "in the yard", "in the room" }) |place, name| {
+        const live = try Live.init();
+        defer live.deinit();
+        try live.furnished();
+        try live.daylight(.low);
+        try live.mirror();
+        const lamp = try live.lampAt(place, .{ 1, 0.6, 0.3 }, 1);
+        // The first picture's knows of no light, and the next one of what there is.
+        var step: usize = 0;
+        var after: usize = 0;
+        while (step < 3000 and after < 200) : (step += 1) {
+            live.world.getComponentMut(lamp, components.LightComponent).?.intensity = 1 + 0.2 * @sin(@as(f32, @floatFromInt(step)));
+            try live.frames(1);
+            if (live.renderer.probe_captures_total >= 2) after += 1;
+        }
+        const taken = live.renderer.probe_captures_total;
+        const then = try live.shown();
+        defer allocator.free(then);
+        const right = try live.right();
+        defer allocator.free(right);
+        lab.say("follow a reflection, a flicker {s}: {d} captures in {d} pictures, {d:.2} off\n", .{ name, taken, step, apart(then, right) });
+        if (lab.wants("follow")) try lab.showPictures(name, width, height, &.{ then, right });
+        try testing.expectEqual(@as(u32, 2), taken);
+        try testing.expect(apart(then, right) < 3);
+    }
+}
+
+test "light_follow: a door that opened is open in what mirrors the room" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    const live = try Live.init();
+    defer live.deinit();
+    try live.furnished();
+    try live.daylight(.low);
+    try live.mirror();
+    // It closes the one window.
+    const door = try live.build(.{ 1.9, 0.8, 5.2 }, .{ 4.1, 2.4, 5.3 }, brown);
+    try live.rest();
+    try live.frames(4);
+    const closed = try live.shown();
+    defer allocator.free(closed);
+    const before = live.renderer.probe_captures_total;
+    // Up, in a second. Nobody waits for six pictures more while something moves.
+    for (0..60) |_| {
+        live.world.getComponentMut(door, Transform).?.position[1] += 0.05;
+        try live.frames(1);
+    }
+    try testing.expectEqual(before, live.renderer.probe_captures_total);
+    try live.rest();
+    try live.frames(4);
+    const taken = live.renderer.probe_captures_total - before;
+    const open = try live.shown();
+    defer allocator.free(open);
+    const right = try live.right();
+    defer allocator.free(right);
+    lab.say("follow a door: {d} captures after it, {d:.2} off, {d:.2} from where it was closed\n", .{ taken, apart(open, right), apart(open, closed) });
+    if (lab.wants("follow")) try lab.showPictures("a door in a mirror", width, height, &.{ closed, open, right });
+    try testing.expect(taken >= 1 and taken <= 2);
+    try testing.expect(apart(open, right) < 3);
+}
+
+test "light_follow: a hole dug into a cave lets the daylight in, and filled again it is dark in there" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    var registry = planet.Registry.init(allocator);
+    defer registry.deinit();
+    const live = try Live.init();
+    defer live.deinit();
+    live.renderer.chunk_source = &registry;
+    live.renderer.chunk_stream_on_render = true;
+    // Flat ground at a height of 8, a cave of 6 x 3 x 5 metres in it, and no window.
+    const ground = try live.world.createEntity();
+    try live.world.setComponent(ground, Transform, .{ .position = math.vec3(0, 8, 0) });
+    const graph = try planet.Graph.parse(allocator, "{\"surface\": \"level\", \"nodes\": [{\"name\": \"level\", \"kind\": \"constant\", \"value\": 0}]}");
+    const cave = try registry.create(ground, graph, .{ .kind = .volume, .size = .{ 40, 24, 40 }, .max_height = 4, .detail = 3, .seamless = true }, .{}, 1);
+    cave.setFallbackMaterial("#b0a898");
+    _ = try cave.world.edit(.{ .op = .dig, .shape = .box, .center = .{ 3, -6.5, 2.5 }, .half_extents = .{ 3, 1.5, 2.5 } });
+    try live.daylight(.medium);
+    try live.rest();
+    const closed = try live.shown();
+    defer allocator.free(closed);
+
+    // A shaft up to the sky, and filled again.
+    _ = try cave.world.edit(.{ .op = .dig, .shape = .box, .center = .{ 2.5, -2, 2 }, .half_extents = .{ 1.5, 4, 1.5 } });
+    const dug = try followed(live, "a hole dug into a cave", 60);
+    const open = try live.shown();
+    defer allocator.free(open);
+    _ = try cave.world.edit(.{ .op = .fill, .shape = .box, .center = .{ 2.5, -2.5, 2 }, .half_extents = .{ 1.6, 2.5, 1.6 } });
+    const filled = try followed(live, "the hole filled again", 60);
+    const end = try live.shown();
+    defer allocator.free(end);
+
+    var bright: [3]f64 = undefined;
+    for ([_][]const u8{ closed, open, end }, &bright) |picture, *mean| {
+        var sum: f64 = 0;
+        for (0..picture.len / 4) |pixel| sum += @floatFromInt(std.mem.max(u8, picture[pixel * 4 ..][0..3]));
+        mean.* = sum / @as(f64, @floatFromInt(picture.len / 4));
+    }
+    lab.say("follow a cave: {d:.2} bright, {d:.2} with a hole, {d:.2} once it is filled\n", .{ bright[0], bright[1], bright[2] });
+    try testing.expect(bright[0] < 2 and bright[2] < 2);
+    try testing.expect(bright[1] > 30);
+    // Probes that stood in the rock went to its nearest side, and stay there when it is
+    // gone. A still's never left their points, so the two are farther apart than elsewhere.
+    try testing.expect(dug[1] < 12 and filled[1] < 2);
+}
+
+test "light_follow: three hours that pass in a few seconds leave a room as it is at their end" {
+    if (!try support.tracesFast()) return error.SkipZigTest;
+    for (both) |quality| {
+        if (quality != .medium and !lab.wants("follow")) continue;
+        const live = try Live.init();
+        defer live.deinit();
+        try live.morning();
+        try live.daylight(quality);
+        const sun = live.world.entitiesWith(components.LightComponent)[0];
+        live.world.getComponentMut(sun, components.LightComponent).?.intensity = 12;
+        const sky = live.world.entitiesWith(components.Environment)[0];
+        live.world.getComponentMut(sky, components.Environment).?.sky = .atmosphere;
+        live.world.getComponentMut(sky, components.Environment).?.sun_tilt = 25;
+        live.world.getComponentMut(sky, components.Environment).?.time_of_day = 8;
+        try live.rest();
+        for (0..450) |step| {
+            live.world.getComponentMut(sky, components.Environment).?.time_of_day = 8 + 3 * @as(f32, @floatFromInt(step + 1)) / 450;
+            try live.frames(1);
+        }
+        var name: [64]u8 = undefined;
+        const off = try followed(live, try std.fmt.bufPrint(&name, "from 8 to 11, {s}", .{@tagName(quality)}), 60);
+        // 4.5 while what the probes knew of eight o'clock still counted, and 2.5 while what
+        // they knew of ten did.
+        try testing.expect(off[1] < 2);
+    }
+}

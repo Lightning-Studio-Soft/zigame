@@ -296,6 +296,31 @@ async function renderCheck(gpu, config) {
   await shaderCheck(bridge, exports);
 }
 
+/**
+ * A courtyard with its light bounced (docs/RENDERING.md → "Bounced light"): the compute shaders that
+ * trace rays and teach the probes, and the lit surfaces that read them. The default frame needs none
+ * of these. The engine runs a second time for it, so it changes nothing about the frames above.
+ */
+async function lightCheck(gpu, config) {
+  const bridge = createWebGpuBridge(gpu);
+  const exports = await instantiate("/out/wgpu_render_check.wasm", bridge);
+  if (exports.render_check_init() !== 1) throw new Error("the engine did not start for the courtyard");
+  const scene = new Uint8Array(await (await fetch("/out/light.json")).arrayBuffer());
+  const address = exports.render_check_alloc(scene.length);
+  new Uint8Array(exports.memory.buffer, address, scene.length).set(scene);
+  const entities = exports.render_check_load(address, scene.length);
+  const handle = entities > 0 ? exports.render_check_still(config.width, config.height) : 0;
+  if (handle !== 0) {
+    keep("web-light", await readTexture(gpu.device, bridge.lookup(handle)));
+    exports.render_check_release(handle);
+  }
+  await gpu.device.queue.onSubmittedWorkDone();
+  await new Promise((resolve) => setTimeout(resolve, 50)); // let WGSL compilation messages arrive
+  results.errors.push(...bridge.errors.map((error) => `light: ${error}`));
+  check("light: a courtyard with its light bounced is drawn, and no shader that traces rays is refused", handle !== 0 && bridge.errors.length === 0,
+    bridge.errors.slice(0, 5).join(" | ") || `${entities} entities`);
+}
+
 async function main() {
   const config = await (await fetch("/out/config.json")).json();
   try {
@@ -304,6 +329,7 @@ async function main() {
     results.info.preferredCanvasFormat = navigator.gpu.getPreferredCanvasFormat();
     await smoke(gpu, config);
     await renderCheck(gpu, config);
+    await lightCheck(gpu, config);
   } catch (error) {
     check("the page ran to the end", false, `${error.message}\n${error.stack}`);
   }

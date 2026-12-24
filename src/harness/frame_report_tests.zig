@@ -398,6 +398,19 @@ test "frame report: the side that sets the frame rate leads, however dear a scri
     try testing.expectEqual(report.Kind.script, found.findings[2].kind);
 }
 
+test "frame report: the rays of light that bounces are one cost, under the setting that asked for them" {
+    const passes = [_]report.Pass{ .{ .name = "main", .ms = 3 }, .{ .name = "probe_rays", .ms = 9 }, .{ .name = "probe_blend", .ms = 2 }, .{ .name = "trace_tiles", .ms = 1 }, .{ .name = "probe_prefilter", .ms = 0.5 } };
+    try expectFirst(
+        .effect,
+        "Light that bounces takes 12.0 ms of the GPU a frame (`bounced_light` on Weather's Environment).",
+        "While the light changes, `medium` follows twice as many rays as `low` and `high` four times: set `bounced_light` to `low` or `off` on the Environment of Weather.",
+        &.{ .budget_ms = 16.6, .gpu_ms = 17, .passes = &passes, .environment = .{ .entity = 4, .name = "Weather" } },
+    );
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.expectEqualStrings("the light that bounces (`bounced_light`)", try words.passName(arena_state.allocator(), "probe_rays"));
+}
+
 test "frame report: a cost that is a share of a bigger time says about, and a timed one does not" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -795,6 +808,7 @@ test "frame report: each thing made for a picture says what to do about it, with
         .{ .decals, "The decals take 9.0 ms of the CPU a frame: 12,000 Decals, all of Home.", "Take out the Decals" },
         .{ .probes, "The reflection probes take 9.0 ms of the CPU a frame: 12,000 `realtime` ReflectionProbes, all of Home.", "Turn `realtime` off" },
         .{ .air, "The air and the full sky take 9.0 ms of the CPU a frame: 12,000 Environments, all of Home.", "Have fewer FogVolumes" },
+        .{ .bounced_light, "Light that bounces takes 9.0 ms of the CPU a frame.", "`bounced_light`" },
     };
     var told: std.EnumSet(parts.Kind) = .empty;
     for (expected) |one| {

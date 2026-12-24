@@ -21,6 +21,8 @@ const height_terrain = @import("height_terrain.zig");
 const height_map = @import("../terrain/height_map.zig");
 const height_ground = @import("height_ground.zig");
 const height_scatter = @import("height_scatter.zig");
+const height_window = @import("height_window.zig");
+const opening_mod = @import("../terrain/opening.zig");
 const ground_rules = @import("../terrain/ground_rules.zig");
 const world_materials = @import("world_materials.zig");
 const Vec = math.Vec;
@@ -52,8 +54,8 @@ pub const ChunkBufferKey = struct {
 /// The GPU copy of one chunk part, kept while the chunk stands at that
 /// version and dropped when it is rebuilt, evicted or its instance goes.
 pub const ChunkBuffer = struct {
-    /// The ground it is of (`Instance.look`): one made anew counts its versions from the start.
-    look: u64,
+    /// The instance it is of: one made anew counts its versions from the start.
+    serial: u64,
     version: u32,
     material: u8,
     buffer: forward.MeshBuffer,
@@ -112,6 +114,9 @@ pub const WaterMesh = struct {
 pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
     const began = self.work.begin(world.entitiesWith(components.Terrain).len != 0);
     defer self.work.end(.drawn_ground, began);
+    // What of a map is a volume's ground goes by the chunks there are.
+    if (self.chunk_stream_on_render) streamChunks(self, world, camera_pos);
+    self.window_looks.clearRetainingCapacity();
     self.height_terrains.begin();
     defer self.height_terrains.finish(self.allocator, self.device, self.queue);
     self.height_scatter.begin(self.allocator, world, if (self.readback or self.capturing) per_view.picture else world_air.liveView(self));
@@ -175,6 +180,8 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
     }
     const eye = zm.mul(math.vec4(camera_pos[0], camera_pos[1], camera_pos[2], 1), zm.inverse(model));
     const scale = height_map.Scale.of(terrain.size, terrain.height);
+    var held: [opening_mod.most_openings]opening_mod.Opening = undefined;
+    const openings = if (self.chunk_source) |registry| registry.openingsOf(entity, .drawn, &held) else &.{};
     const picks = try self.height_terrains.choose(self.allocator, self.device, self.queue, .{
         .entity = entity,
         .map = handle.map,
@@ -185,24 +192,34 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
         .pixels = self.detail.height,
         .whole = self.chunk_stream_on_render or self.readback,
         .glance = self.capturing,
+        .openings = openings,
     });
     const choice = self.materialChoice(terrain.getMaterial());
     const overrides = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(terrain.getMaterial());
     var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
     world_surface.putWearOf(self, world, entity, overrides, &material);
-    if (world.getComponent(entity, components.TerrainMaterials)) |set| if (set.material_count > 0) {
+    const rows = if (world.getComponent(entity, components.TerrainMaterials)) |set| set.rows() else &.{};
+    const own = material;
+    const rocks: ?height_window.Rocks = if (openings.len > 0) .of(self.chunk_source.?, entity, rows) else null;
+    if (rows.len > 0) {
         // Its own material and every row read in the ground's metres, the
         // map's UVs as they are.
-        material.ground = try groundOf(self, world, entity, terrain, set, model, material);
+        material.ground = try groundOf(self, world, entity, terrain, rows, if (rocks) |*held_rocks| held_rocks else null, model, own);
         material.params.uv_scale = .{ 1, 1 };
         material.params.uv_offset = .{ 0, 0 };
-    };
+        // The number of a volume's rock is told here (`height_window.Look`).
+        material.params.second_uv = 0;
+    }
+    if (rocks) |*held_rocks| {
+        const ground = material.ground orelse try groundOf(self, world, entity, terrain, rows, held_rocks, model, own);
+        try self.window_looks.put(self.allocator, entity, .{ .own = material, .ground = ground, .rocks = held_rocks.* });
+    }
     const flags = InstanceData.Flags{ .receive_shadows = terrain.receive_shadows, .receiver = self.receiverOf(entity, true) };
     const previous = self.previousWorld(entity, model);
     self.draw_scene_group = self.probeGroupFor(model);
     var triangles: u64 = 0;
     for (picks) |pick| {
-        const mesh = self.height_terrains.meshOf(self.device, pick);
+        const mesh = try self.height_terrains.meshOf(self.allocator, self.device, pick) orelse continue;
         const visibility = try self.pushDraw(&mesh, model, previous, material, flags, terrain.cast_shadows, camera_pos, null, 0, height_terrain.boxOf(handle.map, scale, pick));
         if (visibility == .culled) continue;
         try self.height_terrains.need(self.allocator, pick);
@@ -213,22 +230,31 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
 }
 
 /// The ground materials of a terrain with `TerrainMaterials` (docs/RENDERING.md
-/// → "Ground materials"): its own material in slot 0 and each row after it,
-/// their pictures copied into the ground's arrays when they change and their
-/// numbers written when only those do.
-fn groundOf(self: *WorldRenderer, world: *const World, entity: Entity, terrain: *const components.Terrain, set: *const components.TerrainMaterials, model: Mat, own: world_materials.ResolvedMaterial) !*const height_ground.Ground {
+/// → "Ground materials"): its own material in slot 0, each row after it and the
+/// rock of the volumes set into it after those, their pictures copied into the
+/// ground's arrays when they change and their numbers written when only those do.
+fn groundOf(self: *WorldRenderer, world: *const World, entity: Entity, terrain: *const components.Terrain, rows: []const components.GroundMaterial, rocks: ?*const height_window.Rocks, model: Mat, own: world_materials.ResolvedMaterial) !*const height_ground.Ground {
     const masks = world.getComponent(entity, ground_rules.Masks);
     const scale = height_map.Scale.of(terrain.size, terrain.height);
     const inverse = zm.inverse(model);
     var params = height_ground.Params{
         .local_y = .{ inverse[0][1], inverse[1][1], inverse[2][1], inverse[3][1] },
-        .shape = .{ scale.size, @floatFromInt(set.rows().len), 0, 0 },
+        .shape = .{ scale.size, @floatFromInt(rows.len), 0, 0 },
+        .local_x = .{ inverse[0][0], inverse[1][0], inverse[2][0], inverse[3][0] },
+        .local_z = .{ inverse[0][2], inverse[1][2], inverse[2][2], inverse[3][2] },
     };
     var pictures: [height_ground.slots]height_ground.Pictures = @splat(.{});
     var sources: [ground_rules.max_materials]height_ground.MaskSource = @splat(.none);
     // Its own material repeats as its UV scale says across the whole map.
     fillLayer(&params.layers[0], &pictures[0], own, finite(own.params.uv_scale[0], 1) / scale.size, 0, 90, 0, components.terrain_materials_mod.lowest, components.terrain_materials_mod.highest, 0);
-    for (set.rows(), 0..) |*row, index| {
+    if (rows.len == 0) {
+        // The tiles are drawn with that material as any surface is: so is the
+        // ground of a volume where nobody dug.
+        params.shape[2] = 1;
+        params.layers[0].slope = .{ own.params.uv_scale[0], own.params.uv_scale[1], own.params.uv_offset[0], 0 };
+        params.layers[0].height[0] = own.params.uv_offset[1];
+    }
+    for (rows, 0..) |*row, index| {
         const name = if (row.getMaterial().len > 0) row.getMaterial() else "white";
         const choice = self.materialChoice(name);
         const material = self.resolveMaterial(choice.material, choice.texture, self.materialFileFor(name), choice.filter);
@@ -236,6 +262,13 @@ fn groundOf(self: *WorldRenderer, world: *const World, entity: Entity, terrain: 
         fillLayer(&params.layers[1 + index], &pictures[1 + index], material, 1 / tile, row.slope_min, row.slope_max, row.slope_blend, row.height_min, row.height_max, row.height_blend);
         if (row.mask_len > 0) sources[index] = if (masks) |held| (if (held.materials[index]) |mask| .{ .there = .{ .mask = mask, .channel = row.mask_channel } } else .missing) else .missing;
     }
+    if (rocks) |held| for (held.names[0..held.count], held.slots[0..held.count]) |name, slot| {
+        if (slot <= rows.len) continue;
+        const choice = self.materialChoice(if (name.len > 0) name else "white");
+        const material = self.resolveMaterial(choice.material, choice.texture, self.materialFileFor(name), choice.filter);
+        // As far apart as on any chunk: four metres a repeat.
+        fillLayer(&params.layers[slot], &pictures[slot], material, 0.25 * finite(material.params.uv_scale[0], 1), 0, 90, 0, components.terrain_materials_mod.lowest, components.terrain_materials_mod.highest, 0);
+    };
 
     // What the arrays are made of, and the numbers alone.
     var hasher = std.hash.Wyhash.init(0x6A0D);
@@ -313,6 +346,24 @@ fn pruneGrounds(self: *WorldRenderer) void {
     }
 }
 
+/// Have every procedural world build what this camera wants of it: a still
+/// picture is complete.
+fn streamChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec) void {
+    const registry = self.chunk_source orelse return;
+    var instances = registry.iterator();
+    while (instances.next()) |entry| {
+        const instance = entry.*;
+        const entity = instance.entity;
+        if (!world.isAlive(entity)) continue;
+        const local = zm.mul(math.vec4(camera_pos[0], camera_pos[1], camera_pos[2], 1), zm.inverse(self.world_matrices.worldOf(entity)));
+        instance.world.update(.{ local[0], local[1], local[2] }) catch |err| {
+            log.warn("entity {d}: chunk streaming failed ({s})", .{ entity, @errorName(err) });
+            continue;
+        };
+        instance.world.flush() catch |err| log.warn("entity {d}: chunk build failed ({s})", .{ entity, @errorName(err) });
+    }
+}
+
 /// Every visible chunk of every `Planet` / `TerrainVolume` in
 /// `chunk_source` becomes one draw per part — the biome's material, the
 /// entity's world matrix, the component's shadow flags — uploaded when the
@@ -327,34 +378,33 @@ pub fn collectChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         const entity = instance.entity;
         if (!world.isAlive(entity)) continue;
         const model = self.world_matrices.worldOf(entity);
-        if (self.chunk_stream_on_render) {
-            // The camera in the entity's local space: a screenshot streams
-            // what its own camera wants and builds all of it first.
-            const local = zm.mul(math.vec4(camera_pos[0], camera_pos[1], camera_pos[2], 1), zm.inverse(model));
-            instance.world.update(.{ local[0], local[1], local[2] }) catch |err| {
-                log.warn("entity {d}: chunk streaming failed ({s})", .{ entity, @errorName(err) });
-                continue;
-            };
-            instance.world.flush() catch |err| log.warn("entity {d}: chunk build failed ({s})", .{ entity, @errorName(err) });
-        }
+        // One set into a landscape is its ground.
+        const look: ?*const height_window.Look = if (instance.window != null) self.window_looks.getPtr(instance.terrain) else null;
         const flags = InstanceData.Flags{ .receive_shadows = instance.receive_shadows, .receiver = self.receiverOf(entity, true) };
         const previous = self.previousWorld(entity, model);
         self.draw_scene_group = self.probeGroupFor(model);
         for (instance.world.visibleChunks()) |key| {
             const chunk = instance.world.chunkAt(key) orelse continue;
-            const mesh = if (chunk.mesh) |*live| live else continue;
+            // In a game of 1.0.0 it may be the ground before it that one sees there.
+            const ground = instance.groundAt(key);
+            const drawn_chunk = if (ground == instance) chunk else ground.world.chunkAt(key) orelse chunk;
+            const mesh = drawn_chunk.drawn() orelse continue;
             for (mesh.parts, 0..) |part, part_index| {
                 const buffer_key = ChunkBufferKey{ .entity = entity, .chunk = key.pack(), .part = @intCast(@min(part_index, 255)) };
                 var slot = try self.chunk_buffers.getOrPut(self.allocator, buffer_key);
-                if (slot.found_existing and (slot.value_ptr.version != chunk.version or slot.value_ptr.look != instance.look)) {
+                if (slot.found_existing and (slot.value_ptr.version != drawn_chunk.drawnVersion() or slot.value_ptr.serial != ground.serial)) {
                     slot.value_ptr.buffer.deinit();
                     slot.found_existing = false;
                 }
                 if (!slot.found_existing) {
-                    const view = mesh.partView(part);
+                    errdefer _ = self.chunk_buffers.remove(buffer_key);
+                    var view = mesh.partView(part);
+                    const placed: ?[]mesh_mod.Vertex = if (instance.window) |window| try height_window.verticesOf(self.allocator, window, mesh) else null;
+                    defer if (placed) |vertices| self.allocator.free(vertices);
+                    if (placed) |vertices| view.vertices = vertices;
                     slot.value_ptr.* = .{
-                        .look = instance.look,
-                        .version = chunk.version,
+                        .serial = ground.serial,
+                        .version = drawn_chunk.drawnVersion(),
                         .material = part.material,
                         .buffer = self.pipeline.uploadMesh(view),
                         .bounds = culling.boxOfVertices(view.vertices),
@@ -364,9 +414,12 @@ pub fn collectChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec)
                     self.chunk_uploads_total +|= 1;
                 }
                 slot.value_ptr.seen = self.frame_index;
+                const untouched = instance.window != null and slot.value_ptr.material == height_window.map_biome;
                 const name = instance.materialFor(slot.value_ptr.material);
-                const choice = self.materialChoice(name);
-                const material = self.resolveMaterial(choice.material, choice.texture, self.materialFileFor(name), choice.filter);
+                const material = if (look) |seen| seen.materialOf(if (untouched) null else name) else plain: {
+                    const choice = self.materialChoice(name);
+                    break :plain self.resolveMaterial(choice.material, choice.texture, self.materialFileFor(name), choice.filter);
+                };
                 if (try self.pushDraw(&slot.value_ptr.buffer, model, previous, material, flags, instance.cast_shadows, camera_pos, null, 0, slot.value_ptr.bounds) == .drawn) {
                     self.noteHeaviest(entity, meshTriangles(slot.value_ptr.buffer));
                 }
@@ -584,6 +637,7 @@ pub fn dropTerrainAndWater(self: *WorldRenderer) void {
         self.allocator.destroy(ground.*);
     }
     self.grounds.clearAndFree(self.allocator);
+    self.window_looks.deinit(self.allocator);
     self.height_scatter.deinit(self.allocator);
     dropWaters(self, self.allocator);
 }
