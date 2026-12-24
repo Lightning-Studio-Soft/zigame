@@ -7,6 +7,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const Project = @import("../project/project.zig").Project;
 const git_mod = @import("../history/git.zig");
+const whole_file_testing = @import("../util/whole_file_testing.zig");
 
 const Session = ops_mod.Session;
 const testing = std.testing;
@@ -497,6 +498,22 @@ test "lane_keep reads and changes the person's kept-copies settings, refuses a l
     try expectEqual(@as(u32, 3), again.max_kept);
     try expect(again.upload);
 
+    // Another zigame changes the limit at the moment this one turns off the
+    // upload: both stay.
+    const Off = struct {
+        ops: @TypeOf(fixture.ops()),
+
+        pub fn run(self: @This(), _: std.Io) !void {
+            (try self.ops.laneKeep(std.heap.page_allocator, .{ .upload = false })).deinit();
+        }
+    };
+    try whole_file_testing.whileAnotherWrites(testing.io, file, "{\"version\":1,\"max_kept\":7,\"upload\":true}", Off{ .ops = fixture.ops() });
+    const both = try fixture.ops().laneKeep(testing.allocator, .{});
+    defer both.deinit();
+    try expectEqual(@as(u32, 7), both.max_kept);
+    try expect(!both.upload);
+    (try fixture.ops().laneKeep(testing.allocator, .{ .max_kept = 3, .upload = true })).deinit();
+
     const too_many = try fixture.ops().laneKeep(testing.allocator, .{ .max_kept = 5000, .upload = false });
     defer too_many.deinit();
     try expectEqualStrings("the limit of kept lane copies is 0 to 1000", too_many.refused);
@@ -512,4 +529,56 @@ test "lane_keep reads and changes the person's kept-copies settings, refuses a l
     try expectEqualStrings("origin", listed.remote);
     try expectEqual(@as(usize, 1), listed.kept.len);
     try expectEqualStrings("fork/sky", listed.kept[0]);
+}
+
+test "lane_rm names a .env that is nowhere else, and says to move it out of the lane; forced, the lane goes" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The first checkpoint since zigame tells git of it.
+    try fixture.write("notes.txt", "mine\n");
+    Session.freeCheckpointResult(testing.allocator, try fixture.ops().checkpoint(testing.allocator, .{ .summary = "notes" }));
+    (try fixture.ops().laneNew(testing.allocator, .{ .name = "sky" })).deinit();
+    const key = "API_KEY=made in the lane\n";
+    try fixture.write(".claude/worktrees/sky/server/.env", key);
+    // Caches count for nothing, and what is made to be shared is a file like any other.
+    try fixture.write(".claude/worktrees/sky/.zigame/cooked/.env", "none\n");
+    {
+        const kept = try fixture.ops().laneRm(testing.allocator, .{ .name = "sky" });
+        defer kept.deinit();
+        try expectEqualStrings("lane 'sky' has server/.env, which no checkpoint takes: move it out of the lane first, or remove it anyway with force", kept.refused);
+        try expectEqual(@as(u32, 1), kept.lane.?.unsaved);
+    }
+    try fixture.write(".claude/worktrees/sky/.env.sample", "API_KEY=\n");
+    {
+        const kept = try fixture.ops().laneRm(testing.allocator, .{ .name = "sky" });
+        defer kept.deinit();
+        try expectEqualStrings("lane 'sky' has server/.env, which no checkpoint takes: move it out of the lane first, save its 1 other file(s) not in a checkpoint, or remove it anyway with force", kept.refused);
+    }
+    try expectEqualStrings(key, try fixture.read(arena, ".claude/worktrees/sky/server/.env"));
+    const forced = try fixture.ops().laneRm(testing.allocator, .{ .name = "sky", .force = true });
+    defer forced.deinit();
+    try expectEqualStrings("", forced.refused);
+    try expectEqualStrings("fork/sky", forced.kept_as);
+}
+
+test "lane_rm removes no lane whose files git cannot tell, unless it is forced" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    (try fixture.ops().laneNew(testing.allocator, .{ .name = "sky" })).deinit();
+    try fixture.write(".claude/worktrees/sky/notes.txt", "unsaved\n");
+    try fixture.write(".git/worktrees/sky/index", "no index");
+    const kept = try fixture.ops().laneRm(testing.allocator, .{ .name = "sky" });
+    defer kept.deinit();
+    try std.testing.expectStringStartsWith(kept.refused, "git could not say what in lane 'sky' is not in a checkpoint");
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try expectEqualStrings("unsaved\n", try fixture.read(arena_state.allocator(), ".claude/worktrees/sky/notes.txt"));
+    const forced = try fixture.ops().laneRm(testing.allocator, .{ .name = "sky", .force = true });
+    defer forced.deinit();
+    try expectEqualStrings("", forced.refused);
 }

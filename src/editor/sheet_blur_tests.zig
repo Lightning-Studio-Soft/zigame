@@ -40,7 +40,7 @@ pub const Editor = struct {
     root: []u8,
     session: *ops_mod.Session,
     harness: harness_mod.Harness,
-    scene: ui_dump.Scene,
+    scene: *ui_dump.Scene,
     store: settings.Store,
 
     /// A window `width` x `height` in logical pixels, drawn at `scale`, over a
@@ -76,7 +76,7 @@ pub const Editor = struct {
         self.harness = try harness_mod.openShared(allocator, @intFromFloat(@round(width * scale)), @intFromFloat(@round(height * scale)));
         self.harness.scale = scale;
         self.harness.fixed_clock = true;
-        self.scene = try ui_dump.Scene.init(allocator, &self.harness, self.session);
+        self.scene = try ui_dump.Scene.create(allocator, &self.harness, self.session);
         self.scene.live_preview = true;
         self.scene.title_bar = true;
         self.store = .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} };
@@ -85,7 +85,7 @@ pub const Editor = struct {
     }
 
     pub fn destroy(self: *Editor) void {
-        self.scene.deinit();
+        self.scene.destroy();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);

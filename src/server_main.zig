@@ -8,6 +8,7 @@ const std = @import("std");
 const console_log = @import("package/console_log.zig");
 const crash_report = @import("util/crash_report.zig");
 const fatal_signal = @import("util/fatal_signal.zig");
+const open_file_limit = @import("util/open_file_limit.zig");
 const server_commands = @import("cli/server_commands.zig");
 
 /// The same `std.log` as `zigame`: the ring buffer and stderr, at the same
@@ -28,6 +29,7 @@ pub const zigame_windowless = true;
 
 pub fn main(init: std.process.Init) u8 {
     fatal_signal.install();
+    open_file_limit.raise();
     return server_commands.run(init);
 }
 

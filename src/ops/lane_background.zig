@@ -3,7 +3,7 @@
 //! takes to write every file; in the editor the agent's `lane_new` reaches
 //! the Session through the mailbox, whose owner is the frame, so run there in
 //! line it held the editor for as long. So the Session's mailbox hands it
-//! here (`Mailbox.Deferrer`, ahead of `blender_background.zig`'s), in the
+//! here (`Mailbox.Deferrer`, ahead of `history_background.zig`'s), in the
 //! three halves `lane_ops.opLaneNew` runs in line:
 //!
 //! - **The plan**, at once on the Session's thread (`lane_ops.planNew`):
@@ -29,7 +29,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const mailbox_mod = @import("mailbox.zig");
 const lane_ops = @import("lane_ops.zig");
-const blender_background = @import("blender_background.zig");
+const history_background = @import("history_background.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const log = @import("../util/log.zig").scoped(.lanes);
 
@@ -262,7 +262,8 @@ pub fn step(session: *Session, frame: bool) void {
     jobs.fold(session);
 }
 
-/// What `Session.open` installs on its mailbox: lanes first, then Blender's.
+/// What `Session.open` installs on its mailbox: lanes first, then a history's
+/// beginning and Blender's.
 pub fn deferrer(session: *Session) Mailbox.Deferrer {
     return .{ .ctx = session, .take = takeCall, .close = closeCalls };
 }
@@ -270,14 +271,14 @@ pub fn deferrer(session: *Session) Mailbox.Deferrer {
 fn takeCall(ctx: *anyopaque, request: *Request) bool {
     const session: *Session = @ptrCast(@alignCast(ctx));
     if (session.lanes.jobs.take(session, request)) return true;
-    const next = blender_background.deferrer(session);
+    const next = history_background.deferrer(session);
     return next.take(next.ctx, request);
 }
 
 fn closeCalls(ctx: *anyopaque) void {
     const session: *Session = @ptrCast(@alignCast(ctx));
     session.lanes.jobs.abandon(session);
-    const next = blender_background.deferrer(session);
+    const next = history_background.deferrer(session);
     next.close(next.ctx);
 }
 

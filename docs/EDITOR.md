@@ -132,7 +132,8 @@ zigame's tools.
 - **Every turn is a checkpoint.** `Ctrl+Z` takes the last one back. The row over the chat has Undo,
   Redo and the history button, whose list shows the latest checkpoints with their pictures: click an
   older one to go back to it. `/history` shows the newest 50, with named versions and a comparison, and
-  `zigame history --limit 500` prints more ([history](HISTORY.md)).
+  `zigame history --limit 500` prints more ([history](HISTORY.md)). A project made while Git was not
+  installed has no history: once Git is there, the same list has a button that starts one.
 - **Close the project and open it again**, and the chat is where you left it: the messages, the tool
   calls, the pictures and the checkpoints, with the agent going on with the same conversation. `/clear`
   empties the chat.
@@ -475,9 +476,9 @@ A sheet sits on a scrim over the picture: what it covers is blurred under a dim 
 whole lane grid), fading in and out with the sheet. A click there still reaches the picture behind.
 One sheet is up at a time: opening another, `F1` too, closes it. A sheet is as tall as what is in it,
 and when that changes it grows or shrinks under its title; in a low window its list scrolls and its
-buttons stay. A list without a row for everything says how many it leaves out. The settings, input,
-assets, theme, publish and shortcuts sheets keep one size, so nothing jumps while you filter or change
-the page.
+buttons stay. A list without a row for everything says how many it leaves out, and `/scenes` then has a
+search that finds them by name. The settings, input, assets, theme, publish and shortcuts sheets keep one
+size, so nothing jumps while you filter or change the page.
 
 ## Finding an entry in a list
 

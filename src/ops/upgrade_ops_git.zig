@@ -6,7 +6,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("api.zig");
-const engine_store = @import("../package/engine_store.zig");
+
+const whole_file = @import("../util/whole_file.zig");
 const files_mod = @import("../project/upgrade_files.zig");
 const upgrade = @import("../project/upgrade.zig");
 const git = @import("../history/git.zig");
@@ -239,6 +240,6 @@ fn pathsFile(arena: Allocator, io: std.Io, folder: []const u8, name: []const u8,
     var list: std.Io.Writer.Allocating = .init(arena);
     for (paths) |path| list.writer.print("{s}{s}\x00", .{ merge.literal_magic, path }) catch return error.OutOfMemory;
     const path = try std.fs.path.join(arena, &.{ folder, name });
-    engine_store.writeWhole(arena, io, path, list.written()) catch |err| return (files_mod.Watch{ .trouble = trouble }).failed(path, .written, err);
+    whole_file.replace(io, path, list.written(), .{}) catch |err| return (files_mod.Watch{ .trouble = trouble }).failed(path, .written, err);
     return path;
 }

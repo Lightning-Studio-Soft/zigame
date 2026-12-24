@@ -300,9 +300,9 @@ pub const Server = struct {
         return std.fmt.allocPrint(allocator, "http://{s}:{d}{s}", .{ self.options.host, self.port(), self.options.path });
     }
 
-    /// Stops accepting, waits for the listener thread, ends every connection
-    /// still being served, closes the socket and frees the server. Safe to call
-    /// from any thread but the listener's.
+    /// Stops accepting, waits for the listener thread, which closes its socket,
+    /// ends every connection still being served and frees the server. Safe to
+    /// call from any thread but the listener's.
     ///
     /// A connection still reading a stalled client, or writing to one that
     /// stopped reading, is ended; a call waiting on the person's card is
@@ -320,7 +320,6 @@ pub const Server = struct {
         }
         self.awaitConnections(self.options.stop_patience_ms);
         self.connections.cancel(self.io);
-        self.listener.deinit(self.io);
         if (self.options.io == null) self.threaded.deinit();
         self.allocator.destroy(self);
     }
@@ -412,13 +411,22 @@ pub const Server = struct {
     fn wake(self: *Server) void {
         const address = self.listener.socket.address;
         const stream = address.connect(self.io, .{ .mode = .stream }) catch |err| {
-            log.warn("could not wake the listener: {s}", .{@errorName(err)});
+            switch (err) {
+                // Somebody else's connection ended it before this one. A Mac
+                // resets the one that stands at the door while it closes.
+                error.ConnectionRefused, error.ConnectionResetByPeer => {},
+                else => log.warn("could not wake the listener: {s}", .{@errorName(err)}),
+            }
             return;
         };
         stream.close(self.io);
     }
 
     fn listenLoop(self: *Server) void {
+        // Closed as soon as nobody accepts any more. With a hundred clients at
+        // the door `wake` waits behind them, for two minutes if nobody comes to
+        // open; at a closed one it is refused at once.
+        defer self.listener.socket.close(self.io);
         while (!self.stopping.load(.acquire)) {
             const stream = self.listener.accept(self.io) catch |err| {
                 if (self.stopping.load(.acquire)) return;

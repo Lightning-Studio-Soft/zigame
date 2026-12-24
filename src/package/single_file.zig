@@ -35,7 +35,8 @@
 //!   3. extract into `<data dir>/zigame/games/<Name>-<id>/` **once** — the
 //!      payload is hashed and checked against the trailer's digest FIRST, so a
 //!      damaged file never writes a folder; the marker file `.zigame-extracted`
-//!      holds the full digest, so a second run reads 64 bytes and starts;
+//!      holds the full digest, so a second run reads 64 bytes and starts. Of
+//!      several first starts one unpacks and the others wait for it (`Turn`);
 //!   4. hold the folder (a shared lock on `<Name>-<id>.lock`) for as long as
 //!      the game plays, and remove the game's older unpacked versions
 //!      (`prune.zig`: the running one and the newest two stay);
@@ -51,11 +52,13 @@ const builtin = @import("builtin");
 const archive = @import("archive.zig");
 const name_mod = @import("name.zig");
 const prune_mod = @import("prune.zig");
+const shared_file = @import("../util/shared_file.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const log = @import("../util/log.zig").scoped(.launch);
+const folder_walk = @import("../util/folder_walk.zig");
 const is_windows = builtin.os.tag == .windows;
 
 /// Marks the last bytes of a single-file game.
@@ -667,7 +670,7 @@ fn packGameDir(options: PackOptions, tar: *archive.Writer) !void {
     var game = try Dir.cwd().openDir(io, game_root, .{ .iterate = true });
     defer game.close(io);
     var walker = try game.walk(allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
         const stat = try entry.dir.statFile(io, entry.basename, .{});
@@ -740,6 +743,15 @@ pub const Prepared = struct {
         return self.digest[0..id_hex_len];
     }
 
+    /// Something took a file out of the folder, or damaged one: it counts as whole
+    /// no more, and the next start unpacks it again, beside a copy that still plays
+    /// from it. A new download alone would not: the same game has the same folder.
+    pub fn unpackAgain(self: *const Prepared, io: std.Io) void {
+        const marker = std.fs.path.join(self.allocator, &.{ self.dir, marker_name }) catch return;
+        defer self.allocator.free(marker);
+        Dir.cwd().deleteFile(io, marker) catch |err| log.warn("{s}: the next start takes it for whole ({s})", .{ self.dir, @errorName(err) });
+    }
+
     /// Frees the path and lets go of the folder (the process ending does too).
     pub fn deinit(self: *Prepared) void {
         if (self.in_use) |*held| held.release();
@@ -758,22 +770,23 @@ pub const PrepareError = error{
     /// or damaged after it was built. The `Damage` out-parameter says which,
     /// and `Damage.describe` says it to a person.
     GameFileDamaged,
+    /// The program's own file cannot be read, so it does not say whether it
+    /// carries a game.
+    ProgramUnreadable,
 };
 
 /// The single-file door: if the running executable carries a payload, make sure
 /// it is extracted and say where. `null` means it does not — the plain engine,
 /// or a folder bundle, both of which the caller handles next. A damaged or
 /// truncated single file is `error.GameFileDamaged`, with `damage` filled in:
-/// it must not fall through to the editor as if it were the engine.
+/// it must not fall through to the editor as if it were the engine. Nor must
+/// one that cannot be read, `error.ProgramUnreadable`.
 pub fn prepareSelf(allocator: Allocator, io: std.Io, damage: *Damage) !?Prepared {
     var path_buffer: [Dir.max_path_bytes]u8 = undefined;
     const path_len = std.process.executablePath(io, &path_buffer) catch return PrepareError.ExePathUnavailable;
     const exe_path = path_buffer[0..path_len];
 
-    var file = std.process.openExecutable(io, .{}) catch |err| {
-        log.warn("cannot read this executable ({s}); no single-file payload", .{@errorName(err)});
-        return null;
-    };
+    var file = std.process.openExecutable(io, .{}) catch |err| return unreadable(exe_path, err);
     defer file.close(io);
 
     const buffer = try allocator.alloc(u8, copy_buffer_len);
@@ -787,12 +800,17 @@ pub fn prepareSelf(allocator: Allocator, io: std.Io, damage: *Damage) !?Prepared
 /// the payload, check it, hold its folder, unpack it, prune older versions —
 /// without the running process. What the tests drive.
 pub fn launchIn(allocator: Allocator, io: std.Io, exe_path: []const u8, games: ?[]const u8, damage: *Damage) !?Prepared {
-    var file = try Dir.cwd().openFile(io, exe_path, .{});
+    var file = Dir.cwd().openFile(io, exe_path, .{}) catch |err| return unreadable(exe_path, err);
     defer file.close(io);
     const buffer = try allocator.alloc(u8, copy_buffer_len);
     defer allocator.free(buffer);
     var reader = file.reader(io, buffer);
     return prepareFrom(allocator, io, &reader, exe_path, games, damage);
+}
+
+fn unreadable(exe_path: []const u8, err: anyerror) PrepareError {
+    log.warn("{s} cannot be read ({s})", .{ exe_path, @errorName(err) });
+    return PrepareError.ProgramUnreadable;
 }
 
 /// A start: locate the payload, check it, hold its folder, unpack it into
@@ -942,16 +960,71 @@ fn unpack(
     // it was built never becomes a folder anybody plays.
     if (checked == .unchecked) try verifyPayload(reader, trailer, digest_hex, bundle_name);
 
-    // A folder that is there but not marked is a half-written extraction (a
-    // crash, a full disk): start it again rather than play half a game.
-    try Dir.cwd().deleteTree(io, dir);
+    var turn: Turn = .take(allocator, io, dir);
+    defer turn.end(io);
+    if (try isExtracted(allocator, io, dir, digest_hex)) {
+        log.info("{s}: another start has just unpacked it in {s}", .{ bundle_name, dir });
+        return prepared;
+    }
+
+    // A folder that is there but not marked is half written: a start crashed, or
+    // is still at it. Nothing in it is deleted. Every file is written over whole,
+    // and whoever else is unpacking writes the same bytes to the same places.
     try Dir.cwd().createDirPath(io, dir);
-    prepared.files = try extract(allocator, io, reader, trailer, dir);
-    try writeMarker(allocator, io, dir, digest_hex);
+    prepared.files = extractWhole(allocator, io, reader, trailer, dir, digest_hex) catch |err| {
+        // Another start was quicker, and plays a file that nobody else may write.
+        if (try isExtracted(allocator, io, dir, digest_hex)) return prepared;
+        return err;
+    };
     prepared.extracted = true;
     log.info("{s}: unpacked {d} files into {s}", .{ bundle_name, prepared.files, dir });
     return prepared;
 }
+
+/// How long a start waits for another one that is unpacking the same game: a
+/// game of some hundred megabytes is there by then. A test's is shorter.
+pub var unpack_wait_ms: u32 = 10_000;
+const unpack_pause_ms = 20;
+
+/// The suffix of the file beside the folder that is locked meanwhile. It stays,
+/// as `prune.zig`'s does; the system lets go of the lock when a program ends.
+pub const unpacking_suffix = ".unpacking";
+
+/// **One start at a time unpacks a game**: somebody who double-clicks twice, or
+/// an update that waits for whoever starts first, makes two of them. Both at once
+/// would do all of it twice, and Windows lets nobody write a file of a game that
+/// already plays.
+const Turn = struct {
+    /// Null when this start has no turn: where files have no locks it unpacks as
+    /// if it were alone.
+    lock: ?std.Io.File = null,
+
+    fn take(allocator: Allocator, io: std.Io, dir: []const u8) Turn {
+        const path = std.mem.concat(allocator, u8, &.{ dir, unpacking_suffix }) catch return .{};
+        defer allocator.free(path);
+        if (std.fs.path.dirname(path)) |parent| Dir.cwd().createDirPath(io, parent) catch return .{};
+        const lock = shared_file.create(.cwd(), io, path, .{}) catch return .{};
+        const began: std.Io.Timestamp = .now(io, .awake);
+        while (true) {
+            if (lock.tryLock(io, .exclusive) catch break) return .{ .lock = lock };
+            if (began.durationTo(.now(io, .awake)).toMilliseconds() >= unpack_wait_ms) {
+                log.warn("{s}: another start has not finished unpacking it; this one goes on beside it", .{dir});
+                lock.close(io);
+                return .{};
+            }
+            std.Io.sleep(io, .fromMilliseconds(unpack_pause_ms), .awake) catch {};
+        }
+        lock.close(io);
+        return .{};
+    }
+
+    fn end(self: *Turn, io: std.Io) void {
+        const lock = self.lock orelse return;
+        lock.unlock(io);
+        lock.close(io);
+        self.lock = null;
+    }
+};
 
 /// SHA-256 of the payload, written into `out` as hex. One sequential read of
 /// the appended bytes — the executable image itself is never touched.
@@ -1001,10 +1074,22 @@ fn writeMarker(allocator: Allocator, io: std.Io, dir: []const u8, digest: []cons
         \\
     , .{digest});
     defer allocator.free(contents);
-    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = contents });
+    // Another start may have written the same just now, and a third one read it.
+    const file = try shared_file.create(.cwd(), io, path, .{});
+    defer file.close(io);
+    try file.writePositionalAll(io, contents, 0);
 }
 
-/// Write the payload's entries under `dir`. Returns the number of files.
+/// `extract`, and the marker once all of it is there.
+fn extractWhole(allocator: Allocator, io: std.Io, reader: *std.Io.File.Reader, trailer: Trailer, dir: []const u8, digest: []const u8) !usize {
+    const files = try extract(allocator, io, reader, trailer, dir);
+    try writeMarker(allocator, io, dir, digest);
+    return files;
+}
+
+/// Write the payload's entries under `dir`. Returns the number of files. A file
+/// that is there is written over and at no moment shorter than it was: another
+/// start may be playing it.
 pub fn extract(allocator: Allocator, io: std.Io, reader: *std.Io.File.Reader, trailer: Trailer, dir: []const u8) !usize {
     try reader.seekTo(trailer.offset);
     const window = try allocator.alloc(u8, copy_buffer_len);
@@ -1024,7 +1109,7 @@ pub fn extract(allocator: Allocator, io: std.Io, reader: *std.Io.File.Reader, tr
             .directory => try target.createDirPath(io, entry.path),
             .file => {
                 if (std.fs.path.dirname(entry.path)) |parent| try target.createDirPath(io, parent);
-                var file = try target.createFile(io, entry.path, .{
+                var file = try shared_file.create(target, io, entry.path, .{
                     .permissions = if (entry.executable) .executable_file else .default_file,
                 });
                 defer file.close(io);

@@ -49,6 +49,11 @@ const Fixture = struct {
             .{ "project/art/hero.blend.png", "a picture is the game's" },
             .{ "project/replays/bug.replay.perf.json", "the machine it was played on" },
             .{ "project/data/engine.perf.json", "a table of the game's own" },
+            // …a file or a folder where tools keep their keys, but not the one that says which there are.
+            .{ "project/.env", "API_KEY=for this person alone" },
+            .{ "project/scripts/.env.local", "API_KEY=for this person alone" },
+            .{ "project/server/.env/keys.txt", "API_KEY=for this person alone" },
+            .{ "project/tests/.env.example", "API_KEY=" },
             // …and nested, where only `.zigame` and `.git` are the workshop's:
             .{ "project/assets/.zigame/thumb.png", "cache" },
             .{ "project/scripts/.git/HEAD", "ref" },
@@ -141,6 +146,7 @@ test "game.tar holds the launch file first, then exactly the game's files under 
         "game/project.json",
         "game/scenes/main.json",
         "game/scripts/player.lua",
+        "game/tests/.env.example",
         "game/tests/title.lua",
     };
     try expectEqual(expected.len, entries.len);
@@ -237,5 +243,5 @@ test "an --out folder inside the project is never archived into itself" {
     }
     for (entries) |entry| try expect(std.mem.indexOf(u8, entry.path, "Web Test-web") == null);
     try expectEqualStrings("game/web-out/notes.txt", entries[entries.len - 1].path);
-    try expectEqual(@as(usize, 14), entries.len);
+    try expectEqual(@as(usize, 15), entries.len);
 }

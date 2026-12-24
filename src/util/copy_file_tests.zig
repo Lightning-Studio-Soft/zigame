@@ -1,9 +1,10 @@
 //! `copy_file.copyFile`: a copy that cannot be written fails with the reason,
 //! never a panic, and leaves nothing under the name; and nothing in src/
-//! calls the pinned std's `Dir.copyFile` directly.
+//! calls the pinned std's `Dir.copyFile`, nor its `Dir.copyFileAbsolute`.
 const std = @import("std");
 const builtin = @import("builtin");
 const copy_file = @import("copy_file.zig");
+const folder_walk = @import("folder_walk.zig");
 
 const allocator = std.testing.allocator;
 
@@ -56,15 +57,18 @@ test "a copy that can be written is the same bytes, with the source's permission
     try std.testing.expectEqualStrings("newer\n", replaced);
 }
 
-/// Whether `source` calls a `copyFile` method other than this module's.
+/// Whether `source` calls a `copyFile` or `copyFileAbsolute` other than this
+/// module's.
 fn callsStdCopyFile(source: []const u8) bool {
     var rest = source;
-    while (std.mem.indexOf(u8, rest, ".copyFile(")) |at| {
+    while (std.mem.indexOf(u8, rest, ".copyFile")) |at| {
+        const after = rest[at + ".copyFile".len ..];
+        const called = std.mem.startsWith(u8, after, "(") or std.mem.startsWith(u8, after, "Absolute(");
         const line_start = if (std.mem.lastIndexOfScalar(u8, rest[0..at], '\n')) |newline| newline + 1 else 0;
         const before = std.mem.trimStart(u8, rest[line_start..at], " \t");
         const ours = std.mem.endsWith(u8, rest[0..at], "copy_file");
-        if (!ours and !std.mem.startsWith(u8, before, "//")) return true;
-        rest = rest[at + ".copyFile(".len ..];
+        if (called and !ours and !std.mem.startsWith(u8, before, "//")) return true;
+        rest = after;
     }
     return false;
 }
@@ -72,6 +76,7 @@ fn callsStdCopyFile(source: []const u8) bool {
 test "the scan tells std's copyFile from ours and from a comment" {
     try std.testing.expect(callsStdCopyFile("    try Dir.cwd().copyFile(a, Dir.cwd(), b, io, .{});"));
     try std.testing.expect(callsStdCopyFile("from.copyFile(rel, to, rel, io, .{}) catch return error.IoFailed;"));
+    try std.testing.expect(callsStdCopyFile("    std.Io.Dir.copyFileAbsolute(source, destination, io, .{}) catch |err| {"));
     try std.testing.expect(!callsStdCopyFile("    try copy_file.copyFile(Dir.cwd(), a, Dir.cwd(), b, io, .{});"));
     try std.testing.expect(!callsStdCopyFile("    // never Dir.copyFile(...): it panics"));
 }
@@ -84,7 +89,7 @@ test "nothing in src/ calls the pinned std's Dir.copyFile, which panics when a c
     };
     defer dir.close(std.testing.io);
     var walker = try dir.walk(allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, std.testing.io);
     var scanned: usize = 0;
     var offenders: usize = 0;
     while (try walker.next(std.testing.io)) |entry| {

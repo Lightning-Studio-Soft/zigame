@@ -33,11 +33,11 @@ const mac_app = @import("mac_app.zig");
 const tree = @import("tree.zig");
 const metadata = @import("metadata.zig");
 const signing = @import("signing.zig");
+const child_run = @import("../util/child_run.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const log = @import("../util/log.zig").scoped(.build);
-const child_run = @import("../util/child_run.zig");
 
 const is_windows = builtin.os.tag == .windows;
 

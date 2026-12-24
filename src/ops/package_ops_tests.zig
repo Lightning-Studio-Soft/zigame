@@ -232,6 +232,44 @@ test "a changed package file is a check error; update puts it back and re-pins a
     try expect(!pinned.was_modified);
 }
 
+test "a package's folder with somebody's .env in it is neither replaced nor deleted, unless a checkpoint has that file" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    try requireGit(&fixture);
+    var repo = try walkerRepo();
+    defer repo.deinit();
+    var added = try fixture.ops().addPackage(allocator, .{ .url = repo.bare });
+    defer added.deinit();
+    const file = "packages/walkers/server/.env.local";
+    const key = "API_KEY=for this person alone\n";
+    try fixture.writeFile(file, key);
+
+    for ([_]bool{ true, false }) |update| {
+        errdefer std.debug.print("update: {}\n", .{update});
+        var failure: api.PackageFailure = .{};
+        const done = if (update)
+            fixture.ops().updatePackage(allocator, .{ .name = "walkers", .failure = &failure })
+        else
+            fixture.ops().removePackage(allocator, .{ .name = "walkers", .force = true, .failure = &failure });
+        try std.testing.expectError(error.EnvInTheWay, done);
+        try expect(std.mem.indexOf(u8, failure.message(), file) != null);
+        const left = try fixture.readFile(file);
+        defer allocator.free(left);
+        try expectEqualStrings(key, left);
+    }
+
+    for ([_][]const []const u8{ &.{ "git", "add", "-f", file }, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "by hand" } }) |argv| {
+        const result = try std.process.run(allocator, io, .{ .argv = argv, .cwd = .{ .path = fixture.root } });
+        defer allocator.free(result.stdout);
+        defer allocator.free(result.stderr);
+        try expect(result.term.success());
+    }
+    var removed = try fixture.ops().removePackage(allocator, .{ .name = "walkers" });
+    defer removed.deinit();
+    try expect(removed.was_modified);
+    try expect(!fixture.exists("packages"));
+}
+
 test "a shipped game does not re-hash its packages at launch; the workshop does" {
     var fixture = try Fixture.init("empty");
     defer fixture.deinit();

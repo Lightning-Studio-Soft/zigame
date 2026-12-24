@@ -16,6 +16,7 @@
 const std = @import("std");
 const asset_path = @import("../assets/asset_path.zig");
 const formats = @import("../project/formats.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -136,7 +137,7 @@ pub fn listSources(arena: Allocator, io: std.Io, project_root: []const u8) error
     var dir = Dir.cwd().openDir(io, art_dir, .{ .iterate = true }) catch return &.{};
     defer dir.close(io);
     var walker = try dir.walk(arena);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     var list: std.ArrayList([]const u8) = .empty;
     while (walker.next(io) catch null) |entry| {
         if (entry.kind != .file) continue;

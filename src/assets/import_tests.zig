@@ -4,6 +4,7 @@ const std = @import("std");
 const import = @import("import.zig");
 const fixtures = @import("fixtures.zig");
 const project_mod = @import("../project/project.zig");
+const open_files = @import("../harness/open_files.zig");
 const png = @import("../image/png.zig");
 
 const allocator = std.testing.allocator;
@@ -210,6 +211,41 @@ test "place: the first copy lands in assets/<kind>/, identical bytes are never c
     try std.testing.expectEqualStrings("assets/textures/checker.png", again.path);
     try std.testing.expect(again.deduplicated);
     try std.testing.expect(!host.project.exists("assets/textures/copy-of-checker.png"));
+}
+
+test "place: a file that the project has already, imported twenty times over, leaves no folder open" {
+    var host = try TestProject.init();
+    defer host.deinit();
+    const bytes = try checkerBytes();
+    defer allocator.free(bytes);
+    const first = try import.place(allocator, &host.project, .texture, "checker.png", bytes);
+    defer allocator.free(first.path);
+
+    const Again = struct {
+        project: *const project_mod.Project,
+        bytes: []const u8,
+
+        fn place(again: @This()) !void {
+            const placed = try import.place(allocator, again.project, .texture, "checker.png", again.bytes);
+            defer allocator.free(placed.path);
+            try std.testing.expect(placed.deduplicated);
+        }
+    };
+    try open_files.expectNoneKept(20, Again{ .project = &host.project, .bytes = bytes }, Again.place);
+}
+
+test "place: a file that a repository inside assets/ keeps in its .git is no copy of the asset" {
+    var host = try TestProject.init();
+    defer host.deinit();
+    const bytes = try checkerBytes();
+    defer allocator.free(bytes);
+    // Git LFS keeps a large file as it is.
+    try host.project.writeFile("assets/kit/.git/lfs/objects/ab/cd/abcd", bytes);
+
+    const placed = try import.place(allocator, &host.project, .texture, "checker.png", bytes);
+    defer allocator.free(placed.path);
+    try std.testing.expectEqualStrings("assets/textures/checker.png", placed.path);
+    try std.testing.expect(!placed.deduplicated);
 }
 
 test "place: a name taken by different bytes becomes _2" {

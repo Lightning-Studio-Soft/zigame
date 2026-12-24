@@ -12,6 +12,7 @@ const package = @import("../package/package.zig");
 const native_compiler = @import("../native/compiler.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const zigame_startup = @import("../runtime/startup.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -629,11 +630,11 @@ fn runNewUpdateKey(init: std.process.Init, dir: []const u8, out: *Writer) !u8 {
         else => return err,
     };
     const public = package.manifest_sign.publicText(pair);
-    try out.print("wrote {s}/{s} (git-ignored; never publish it)\npublic key: {s}\nnext: zigame build {s} --update <base-url>\n", .{
+    try out.print("wrote {s}/{s} (git-ignored; never publish it)\npublic key: {s}\nnext: zigame build {f} --update <base-url>\n", .{
         dir,
         package.manifest_sign.secret_path,
         &public,
-        dir,
+        shell_word.of(dir),
     });
     return exit_ok;
 }
@@ -684,7 +685,7 @@ fn writePlatformArtefacts(init: std.process.Init, invocation: Invocation, result
         .signer = &signer,
     });
     defer report.deinit();
-    for (report.items) |*item| try printArtefact(out, item);
+    for (report.items) |*item| try printArtefact(out, item, invocation.update_url != null);
     try printSigning(out, result.root, &signer.report);
 }
 
@@ -713,8 +714,9 @@ fn writeDeb(init: std.process.Init, result: *const package.bundle.Result, out: *
 }
 
 /// One artefact's lines: what was written (and from which runtime), what the
-/// tool made, and the sentence that says what is missing.
-fn printArtefact(out: *Writer, item: *const package.platform_tools.Item) !void {
+/// tool made, and the sentence that says what is missing. `updates` is whether
+/// the build was given `--update`.
+pub fn printArtefact(out: *Writer, item: *const package.platform_tools.Item, updates: bool) !void {
     const label = switch (item.artefact) {
         .installer => "installer",
         .mac_app => "mac app",
@@ -724,6 +726,8 @@ fn printArtefact(out: *Writer, item: *const package.platform_tools.Item) !void {
         try out.print("{s}: {s}", .{ label, written });
         if (item.runtime) |source| try out.print(" (the {s} runtime, {s})", .{ item.target.key(), @tagName(source) });
         try out.writeAll("\n");
+        // `mac_app.write` leaves the updater out.
+        if (updates and item.artefact == .mac_app) try out.writeAll("  this app does not update itself: macOS may refuse to open an app that an update wrote into. Put each new version where players download it\n");
     } else {
         try out.print("{s}: not written\n", .{label});
     }
@@ -760,8 +764,8 @@ fn describeBuildError(init: std.process.Init, err: anyerror, dir: []const u8, re
         // that is THERE but unreadable is refused rather than silently
         // publishing unsigned (`manifest_sign.zig`).
         error.NoSigningKey => try out.print(
-            "zigame: --update needs a signing key: {s}/{s} is missing. Run `zigame build {s} --new-update-key` first (an unsigned manifest is ignored by a game that HAS the key, and accepted from anybody by a game that does not).\n",
-            .{ dir, package.manifest_sign.secret_path, dir },
+            "zigame: --update needs a signing key: {s}/{s} is missing. Run `zigame build {f} --new-update-key` first (an unsigned manifest is ignored by a game that HAS the key, and accepted from anybody by a game that does not).\n",
+            .{ dir, package.manifest_sign.secret_path, shell_word.of(dir) },
         ),
         error.InsecureUpdateUrl => try out.writeAll("zigame: --update needs an https:// base URL (an update served over plain http can be watched and reshaped in transit)\n"),
         error.LauncherNotForTarget => try out.writeAll("zigame: the launcher is not an executable for that --target (a Windows .exe never ships as a Linux or macOS game)\n"),
@@ -773,8 +777,8 @@ fn describeBuildError(init: std.process.Init, err: anyerror, dir: []const u8, re
         },
         error.CrossTargetUpdate => try out.writeAll("zigame: --update publishes this machine's own platform; publish another platform's update from that platform, or from the GitHub workflow (`zigame publish-workflow`)\n"),
         error.NotAKeyFile, error.MalformedKey => try out.print(
-            "zigame: {s}/{s} is not a valid signing key ({s}); delete it and `zigame build {s} --new-update-key` a fresh one\n",
-            .{ dir, package.manifest_sign.secret_path, @errorName(err), dir },
+            "zigame: {s}/{s} is not a valid signing key ({s}); delete it and `zigame build {f} --new-update-key` a fresh one\n",
+            .{ dir, package.manifest_sign.secret_path, @errorName(err), shell_word.of(dir) },
         ),
         error.FileNotFound, error.NotDir => try out.print("zigame: no such directory: {s}\n", .{dir}),
         else => return err,
@@ -834,7 +838,7 @@ pub fn runPublish(init: std.process.Init, invocation: Invocation, out: *Writer) 
     }
     try printRelease(out, &report);
     if (!invocation.upload) {
-        try out.print("next: `zigame publish {s} upload` pushes it to itch.io (publish.itch), or hand over the files above\n", .{invocation.dir.?});
+        try out.print("next: `zigame publish {f} upload` pushes it to itch.io (publish.itch), or hand over the files above\n", .{shell_word.of(invocation.dir.?)});
         return exit_ok;
     }
     return runUpload(ops, arena, invocation, report.version, out);
@@ -927,4 +931,8 @@ fn printPlan(out: *Writer, plan: *const api.PublishPlan) !void {
 fn describePublishError(err: api.PublishError, out: *Writer) !u8 {
     try out.print("zigame: {s}\n", .{@import("../ops/publish_json.zig").describeError(err)});
     return exit_failure;
+}
+
+test {
+    _ = @import("build_commands_tests.zig");
 }

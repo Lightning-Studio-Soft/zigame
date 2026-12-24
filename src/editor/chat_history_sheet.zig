@@ -83,7 +83,7 @@ pub fn drawHistorySheet(self: *ChatPane, ctx: *Context, column: dvui.Rect.Physic
             .gravity_y = 0.5,
         });
         var branch_buffer: [96]u8 = undefined;
-        const branch = std.fmt.bufPrint(&branch_buffer, "on {s}", .{self.history.branch}) catch "";
+        const branch = if (self.history_missing) "" else std.fmt.bufPrint(&branch_buffer, "on {s}", .{self.history.branch}) catch "";
         dvui.labelNoFmt(@src(), branch, .{ .ellipsize = true }, .{
             .font = ds.fontMono(theme.font_size_sm),
             .color_text = .{ .color = theme.text_ghost },
@@ -95,6 +95,8 @@ pub fn drawHistorySheet(self: *ChatPane, ctx: *Context, column: dvui.Rect.Physic
             return;
         }
     }
+
+    if (self.history_missing) return self.drawNoHistory(chat_pane.history_start_tag);
 
     drawTabs(sheet);
 
@@ -139,6 +141,40 @@ pub fn drawHistorySheet(self: *ChatPane, ctx: *Context, column: dvui.Rect.Physic
         .versions => self.drawVersionRows(sheet, ctx),
         .forks => self.drawForkRows(sheet),
     }
+}
+
+/// **A project without a history** (docs/HISTORY.md → "A project without a
+/// history"), in the place of its checkpoints: what one is good for, and the
+/// button that begins it. Nothing begins one by itself. While git takes the
+/// files in, what is going on in the button's place.
+pub fn drawNoHistory(self: *ChatPane, start_tag: []const u8) void {
+    const theme = ds.tokens.current;
+    var column = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal });
+    defer column.deinit();
+    const begins = self.session.history_start.busy();
+    theme_dvui.words(@src(), if (begins) "This project's history is beginning." else "This project has no history yet.", .{
+        .font = ds.fontMedium(theme.font_size_md),
+        .color_text = .{ .color = theme_dvui.onGlass(.primary) },
+    });
+    theme_dvui.words(@src(), if (begins)
+        "Git is taking in every file of the project, which can take minutes for a big one. Go on working: Undo and checkpoints are there once it is done."
+    else
+        "Start one, and everything that changes from then on can be undone and rolled back. What is in the project now is the first checkpoint.", .{
+        .font = ds.font(theme.font_size_md),
+        .color_text = .{ .color = theme_dvui.onGlass(.muted) },
+    });
+    if (!begins) {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .expand = .horizontal,
+            .padding = .{ .x = layout.snap(layout.text_inset) },
+        });
+        defer row.deinit();
+        if (layout.button(@src(), "Start one", .filled).tag(start_tag).draw()) self.queue(.history_start);
+    }
+    if (self.history_start_problem.len > 0) theme_dvui.words(@src(), self.history_start_problem, .{
+        .font = ds.font(theme.font_size_md),
+        .color_text = .{ .color = theme.onDangerSoft() },
+    });
 }
 
 /// **The sheet's tabs, whole at any width.** Where the column is narrower
@@ -249,7 +285,7 @@ pub fn drawCheckpointRows(self: *ChatPane, sheet: *HistorySheet) void {
             search_field.nothing(@src(), if (kept == 0 and self.aside.len > 0) "checkpoint or kept file" else "checkpoint", query);
             return drawOlderLine(self);
         }
-        dvui.labelNoFmt(@src(), "No checkpoints yet.", .{}, .{
+        theme_dvui.words(@src(), if (self.history_problem.len > 0) self.history_problem else "No checkpoints yet.", .{
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = theme.text_muted },
         });

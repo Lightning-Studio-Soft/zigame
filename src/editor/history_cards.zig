@@ -323,7 +323,7 @@ pub fn build(arena: Allocator, log: api.HistoryLog, now_seconds: i64) Allocator.
 
     // The stack, over the subjects git actually wrote, newest first.
     const subjects = try arena.alloc([]const u8, log.checkpoints.len);
-    for (log.checkpoints, subjects) |checkpoint, *subject| subject.* = checkpoint.subject;
+    for (log.checkpoints, subjects) |checkpoint, *subject| subject.* = checkpoint.stackSubject();
 
     const shown = @min(rows.len, strip_rows);
     const strip = try arena.alloc(usize, shown);

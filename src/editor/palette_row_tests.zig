@@ -36,8 +36,8 @@ test "the palette's two destinations are radios that switch, and the drawer lint
         defer harness.deinit();
         harness.scale = scale;
         harness.fixed_clock = true;
-        var scene = try ui_dump.Scene.init(allocator, &harness, session);
-        defer scene.deinit();
+        const scene = try ui_dump.Scene.create(allocator, &harness, session);
+        defer scene.destroy();
 
         // "Platform 1" selected, the drawer open on the palette.
         var iterator = session.world.entityIterator();
@@ -47,19 +47,19 @@ test "the palette's two destinations are radios that switch, and the drawer lint
         scene.preview.drawer.state.selectAndOpen(platform);
         scene.preview.drawer.palette_at_root = false;
         scene.preview.drawer.openPalette();
-        try harness.settle(&scene, ui_dump.Run.settle_frames);
+        try harness.settle(scene, ui_dump.Run.settle_frames);
 
         for ([_]bool{ false, true }) |at_root| {
             if (at_root) {
                 // Click the second radio's label: the whole radio is the hit area.
-                const found = try findLabel(&harness, &scene, "at the scene root");
-                try harness.clickAt(&scene, found.x, found.y);
+                const found = try findLabel(&harness, scene, "at the scene root");
+                try harness.clickAt(scene, found.x, found.y);
                 try std.testing.expect(scene.preview.drawer.palette_at_root);
                 try std.testing.expectEqual(@as(?u32, null), scene.preview.drawer.paletteParent());
             } else {
                 try std.testing.expectEqual(@as(?u32, platform), scene.preview.drawer.paletteParent());
             }
-            var lint = try harness.lintUi(&scene, allocator);
+            var lint = try harness.lintUi(scene, allocator);
             defer lint.findings.deinit();
             defer lint.dump.deinit();
             // The whole shell's frame, palette open: nothing, in either state.
@@ -69,8 +69,8 @@ test "the palette's two destinations are radios that switch, and the drawer lint
             try std.testing.expectEqual(@as(usize, 0), lint.findings.items.len);
         }
         // …and the first radio puts it back under the selection.
-        const under = try findLabel(&harness, &scene, "under Platform 1");
-        try harness.clickAt(&scene, under.x, under.y);
+        const under = try findLabel(&harness, scene, "under Platform 1");
+        try harness.clickAt(scene, under.x, under.y);
         try std.testing.expect(!scene.preview.drawer.palette_at_root);
     }
 }

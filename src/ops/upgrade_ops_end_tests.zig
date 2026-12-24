@@ -4,6 +4,7 @@
 //! meanwhile is a git hook here, which runs at one place every time.
 const std = @import("std");
 const api = @import("api.zig");
+const Session = @import("ops.zig").Session;
 const upgrade_ops = @import("upgrade_ops.zig");
 const common = @import("upgrade_ops_tests.zig");
 
@@ -174,7 +175,15 @@ test "upgrade project: with no history left at all, a take that was cut short is
     // Undo needs one, and the answer says how to get it.
     const refused = try ask(arena, &bench, .take);
     try expectSays(refused, "\"state\": \"refused\"");
-    try expectSays(refused, "run `git init` in its folder");
+    try expectSays(refused, "begin one with `zigame start-history ");
+    const begun = try bench.session.ops().startHistory(allocator);
+    defer Session.freeCheckpointResult(allocator, begun);
+    try expect(begun.commit.len > 0);
+    try expectSays(try ask(arena, &bench, .take), "\"state\": \"taken\"");
+    try expectEqualStrings("1.2.0", try bench.engineOnDisk(arena));
+    const undone = try bench.session.undoLastCheckpoint(allocator);
+    defer Session.freeUndoResult(allocator, undone);
+    try expectEqualStrings("1.0.0", try bench.engineOnDisk(arena));
 }
 
 test "upgrade project: a file that cannot be put back yet is named, and so are those that were" {

@@ -12,9 +12,9 @@ const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const lane_views = @import("lane_views.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
+const child_run = @import("../util/child_run.zig");
 
 const log = @import("../util/log.zig").scoped(.lanes);
-const child_run = @import("../util/child_run.zig");
 
 pub const Launcher = struct {
     ctx: *anyopaque,

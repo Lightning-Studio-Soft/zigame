@@ -35,7 +35,9 @@ const components = @import("../components/mod.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const held_file = @import("../util/held_file.zig");
+const staged_file = @import("../util/staged_file.zig");
 const history_git = @import("../history/git.zig");
+const left_out = @import("../history/left_out.zig");
 const formats = @import("formats.zig");
 const newer_file = @import("newer_file.zig");
 
@@ -283,7 +285,7 @@ pub const Project = struct {
         try project.writeAgentFiles(options.mcp_port);
         if (options.git) {
             project.gitInit(template.name) catch |err| {
-                log.warn("{s}: git not initialised ({s}); the project works without it", .{ project.root, @errorName(err) });
+                log.warn("{s}: git not initialised ({s}); the project works without it, and `zigame start-history` begins its history later", .{ project.root, @errorName(err) });
             };
         }
         log.info("created project \"{s}\" from template {s} at {s}", .{ project_name, template.name, project.root });
@@ -624,7 +626,7 @@ pub const Project = struct {
         // file's signature as it is, and a later real edit is still reported.
         if (self.write_hook) |hook| hook.before(hook.ctx, manifest_mod.file_name);
         defer if (self.write_hook) |hook| hook.after(hook.ctx, manifest_mod.file_name);
-        var staged = std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true, .permissions = info.permissions }) catch return error.ManifestWriteFailed;
+        var staged = staged_file.create(.cwd(), io, path, .{ .replace = true, .permissions = info.permissions }) catch return error.ManifestWriteFailed;
         defer staged.deinit(io);
         var buffer: [4096]u8 = undefined;
         var writer = staged.file.writer(io, &buffer);
@@ -932,6 +934,12 @@ pub const Project = struct {
         // would rewrite every checkout to CRLF and show whole-file diffs. Pin it
         // off for engine-made repositories (a user setting never leaks in).
         try self.git(&.{ "config", "core.autocrlf", "false" });
+        {
+            // The folder may have been there before, with somebody's `.env` in it.
+            var scratch: std.heap.ArenaAllocator = .init(self.allocator);
+            defer scratch.deinit();
+            left_out.ensure(scratch.allocator(), blocking_io.io(), self.root) catch |err| log.warn(left_out.not_told, .{@errorName(err)});
+        }
         try self.git(&.{ "add", "-A" });
         var message_buffer: [128]u8 = undefined;
         const message = std.fmt.bufPrint(&message_buffer, "zigame: new project from template {s}", .{template_name}) catch "zigame: new project";

@@ -2,6 +2,7 @@
 const std = @import("std");
 const git_process = @import("git_process.zig");
 const repo_template = @import("repo_template.zig");
+const folder_walk = @import("folder_walk.zig");
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -129,7 +130,7 @@ test "a project Project.create makes names its own folder in no file, so a templ
     var dir = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(arena);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     var files: usize = 0;
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;

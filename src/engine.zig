@@ -496,11 +496,15 @@ test {
     // executable and this tier, never the core tier.
     _ = @import("assets/fbx.zig");
     _ = @import("ops/model_import_tests.zig");
+    // What `zigame build` says, beside a command that only this tier compiles.
+    _ = @import("cli/build_commands_tests.zig");
     _ = @import("ops/tripo_fbx_tests.zig");
     // Two lanes with real worker processes: it starts the zigame
     // executable this build makes, which only this tier builds.
     _ = @import("lanes/workers_e2e_tests.zig");
     _ = @import("ops/test_children_e2e_tests.zig");
+    _ = @import("util/open_file_limit_e2e_tests.zig");
+    _ = @import("cli/start_history_e2e_tests.zig");
     // The person's edits in a lane's view, through its worker's control door.
     _ = @import("lanes/person_door_e2e_tests.zig");
     _ = @import("editor/lane_views_edit_e2e_tests.zig");

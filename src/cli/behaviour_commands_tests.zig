@@ -67,6 +67,13 @@ test "behaviour command: it prints each change with both ways, and turns the one
     try expect(std.mem.startsWith(u8, said.written(), "game: slow_doors is on; 1 of 2 is still the way zigame 1.0.0 did it.\n"));
     try expect(std.mem.indexOf(u8, said.written(), "  on  slow_doors (since 1.1.0)\n") != null);
 
+    // Turned off by hand in a game that is as this zigame does it: no version
+    // to name, and never this one.
+    try session.project.setManifestKey(allocator, behaviour.key, "{\"slow_doors\":false}");
+    said.clearRetainingCapacity();
+    try expectEqual(0, try behaviour_commands.run(arena, session, try args.parse(&.{ "behaviour", "game" }), &said.writer));
+    try expect(std.mem.startsWith(u8, said.written(), "game: 1 of 2 is still the way an older zigame did it.\n"));
+
     said.clearRetainingCapacity();
     try expectEqual(1, try behaviour_commands.run(arena, session, try args.parse(&.{ "behaviour", "game", "on", "doors" }), &said.writer));
 }

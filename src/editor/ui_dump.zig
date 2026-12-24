@@ -793,14 +793,11 @@ pub const Scene = struct {
     /// The chat column's share of the width, as the shell's default.
     pub const split_ratio: f32 = 0.30;
 
-    /// Build both panes over `session` (which the caller owns and keeps alive).
-    pub fn init(allocator: std.mem.Allocator, harness: *Harness, session: *Session) !Scene {
-        var scene: Scene = undefined;
-        try scene.initInPlace(allocator, harness, session);
-        return scene;
-    }
-
-    /// `init` on the heap, where the panes are made and stay: `destroy` ends it.
+    /// Build both panes over `session` (which the caller owns and keeps alive),
+    /// on the heap, where they are made and stay: `destroy` ends them. **There
+    /// is no `init` that returns a `Scene`:** it is half a megabyte, and in a
+    /// Debug build each call that hands one back keeps a copy of its own on the
+    /// stack, which took a test ten megabytes and more.
     pub fn create(allocator: std.mem.Allocator, harness: *Harness, session: *Session) !*Scene {
         const self = try allocator.create(Scene);
         errdefer allocator.destroy(self);
@@ -814,8 +811,8 @@ pub const Scene = struct {
         allocator.destroy(self);
     }
 
-    /// `init`, written straight to where the scene stays
-    /// (`PreviewPane.initInPlace` says why).
+    /// `create` for a scene that has its place already: written straight to
+    /// where it stays (`PreviewPane.initInPlace` says why). `deinit` ends it.
     pub fn initInPlace(self: *Scene, allocator: std.mem.Allocator, harness: *Harness, session: *Session) !void {
         self.* = .{
             .allocator = allocator,

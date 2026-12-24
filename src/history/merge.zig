@@ -31,6 +31,7 @@ const std = @import("std");
 
 const git = @import("git.zig");
 const history = @import("history.zig");
+const left_out = @import("left_out.zig");
 const scene_merge = @import("scene_merge.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
@@ -284,8 +285,15 @@ pub fn plan(allocator: Allocator, io: std.Io, root: []const u8, options: Options
     var conflicts: std.ArrayList(Conflict) = .empty;
     var renumbered: std.ArrayList(Renumbered) = .empty;
     var considered: std.ArrayList([]const u8) = .empty;
+    // A `.env` that the main copy has for itself: git would write the lane's
+    // over it. One that both lost since is no matter.
+    var written: std.ArrayList([]const u8) = .empty;
+    for (lane_changes) |change| if (!change.removes()) try written.append(arena, change.path);
+    const only_here = try left_out.onlyHere(arena, io, root, written.items);
+    for (only_here) |path| try notes.append(arena, try std.fmt.allocPrint(arena, "{s}: stays as it is in the main copy, where it is in no checkpoint", .{path}));
     for (lane_changes) |lane_change| {
         const path = lane_change.path;
+        if (left_out.isOneOf(only_here, path)) continue;
         const whole_file = !parts or wanted_files.contains(path);
         const only_entities = if (whole_file) null else wanted_entities.get(path);
         if (!whole_file and only_entities == null) {

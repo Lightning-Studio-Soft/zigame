@@ -21,7 +21,7 @@ const expectEqual = std.testing.expectEqual;
 const Editor = struct {
     tmp: std.testing.TmpDir,
     session: *Session,
-    scene: ui_dump.Scene,
+    scene: *ui_dump.Scene,
     harness: *Harness,
 
     fn open() !*Editor {
@@ -40,14 +40,14 @@ const Editor = struct {
         const session = try Session.open(allocator, std.testing.io, path[0..length]);
         errdefer session.deinit();
         try session.loadDefaultScene();
-        self.* = .{ .tmp = tmp, .session = session, .scene = try ui_dump.Scene.init(allocator, harness, session), .harness = harness };
+        self.* = .{ .tmp = tmp, .session = session, .scene = try ui_dump.Scene.create(allocator, harness, session), .harness = harness };
         try self.settle(3);
         return self;
     }
 
     fn close(self: *Editor) void {
         const harness = self.harness;
-        self.scene.deinit();
+        self.scene.destroy();
         self.session.deinit();
         self.tmp.cleanup();
         allocator.destroy(self);

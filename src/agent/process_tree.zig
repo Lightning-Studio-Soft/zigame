@@ -77,6 +77,14 @@ pub const ProcessTree = struct {
         return adoptWith(child, label, job_object.limit_breakaway_ok, "a kill ends only its first process");
     }
 
+    /// `adopt` for a child whose pipes are waited for after the kill: on
+    /// Windows nothing it starts may leave the job. The shell that comes with
+    /// Git for Windows leaves every job it may leave, so a filter that a killed
+    /// git had started would run on and keep git's pipes open.
+    pub fn adoptWhole(child: *const std.process.Child, label: []const u8) ProcessTree {
+        return adoptWith(child, label, 0, "a kill ends only its first process");
+    }
+
     /// `adopt` for the child alone: what it starts is never in the job, and
     /// lives on after both. For a program that stands in the place of this one
     /// (`package/engine_store_start.zig`).

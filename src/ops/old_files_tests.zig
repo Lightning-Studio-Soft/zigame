@@ -18,6 +18,7 @@ const json_rewrite = @import("../util/json_rewrite.zig");
 const ops_mod = @import("ops.zig");
 const tree = @import("../package/tree.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 const World = @import("../ecs/world.zig").World;
 const ComponentRegistry = @import("../ecs/component_registry.zig").ComponentRegistry;
 const components = @import("../components/mod.zig");
@@ -417,6 +418,7 @@ test "old_files: each kept file is the one that was frozen, and every one is lis
     var dir = try std.Io.Dir.cwd().openDir(std.testing.io, try museumPath(arena, "files"), .{ .iterate = true });
     defer dir.close(std.testing.io);
     var walker = try dir.walk(arena);
+    defer folder_walk.end(&walker, std.testing.io);
     var on_disk: usize = 0;
     while (try walker.next(std.testing.io)) |entry| on_disk += @intFromBool(entry.kind == .file);
     try expectEqual(museum.files.len, on_disk);

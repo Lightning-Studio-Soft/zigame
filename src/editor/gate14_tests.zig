@@ -64,7 +64,7 @@ const Gate = struct {
     sandbox: []u8,
     root: []u8,
     session: *Session,
-    scene: ui_dump.Scene,
+    scene: *ui_dump.Scene,
     harness: *Harness,
     launcher: []u8,
     bin: []u8,
@@ -129,13 +129,13 @@ const Gate = struct {
             .fetch_runtimes = false,
         };
         try fixture.prepareGame(allocator, session, self.key);
-        self.scene = try ui_dump.Scene.init(allocator, harness, session);
+        self.scene = try ui_dump.Scene.create(allocator, harness, session);
         self.scene.preview.publish_sheet.recorder = &self.recorder;
         return self;
     }
 
     fn deinit(self: *Gate) void {
-        self.scene.deinit();
+        self.scene.destroy();
         self.session.deinit();
         allocator.free(self.launcher);
         allocator.free(self.bin);
@@ -504,7 +504,7 @@ test "gate 14 editor step 5: a tester plays what the sheet built, and the sheet'
     var fetcher = fixture.FolderFetcher{ .base = fixture.update_base, .folder = std.fs.path.dirname(manifest_path).? };
     var found = (try @import("../package/launch.zig").findIn(allocator, io, unpacked.dir)).?;
     defer found.deinit(allocator);
-    try expectEqual(update.Outcome.available, update.runForLaunch(allocator, io, fetcher.fetcher(), tester.downloads, found.config()));
+    try expectEqual(update.Outcome.available, update.runForLaunch(allocator, io, fetcher.fetcher(), .{ .exe_dir = tester.downloads, .one_file = "Gate14.exe" }, found.config()));
     const swap = update.applyPendingIn(allocator, io, tester.downloads, "Gate14.exe");
     try expect(swap.swapped);
     try expectEqualStrings("1.0.1", swap.version());

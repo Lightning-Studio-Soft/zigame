@@ -1222,6 +1222,7 @@ pub const Ops = struct {
         debugView: *const fn (ctx: *anyopaque, change: ?DebugView) Error!DebugView,
         // ─── Checkpoint history (docs/HISTORY.md) ────────────────────────
         history: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, options: HistoryOptions) HistoryError!HistoryLog,
+        startHistory: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) HistoryError!CheckpointResult,
         planRollback: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, id: []const u8) HistoryError!RollbackPlan,
         rollback: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: RollbackRequest) HistoryError!RollbackResult,
         returnToLatest: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, choices: RollbackChoices) HistoryError!RollbackResult,
@@ -2185,6 +2186,12 @@ pub const Ops = struct {
     /// main line. Free with `log.deinit()`.
     pub fn history(self: Ops, allocator: std.mem.Allocator, options: HistoryOptions) HistoryError!HistoryLog {
         return self.vtable.history(self.ctx, allocator, options);
+    }
+    /// Begin the history of a project that has none (`error.NotARepository`
+    /// above): what is in its folder now is the first checkpoint. An empty
+    /// `commit` says that there is a history already, and nothing was done.
+    pub fn startHistory(self: Ops, allocator: std.mem.Allocator) HistoryError!CheckpointResult {
+        return self.vtable.startHistory(self.ctx, allocator);
     }
     /// What rolling back to `id` would change, delete and restore. Touches
     /// nothing; it is what the confirmation card renders.

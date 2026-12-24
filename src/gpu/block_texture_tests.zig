@@ -21,6 +21,7 @@ const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const reference_picture = @import("reference_picture.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -400,7 +401,7 @@ test "block textures: a live host draws at once, and the blocks made beside it t
         var folder = try wall.tmp.dir.openDir(io, ".", .{ .iterate = true });
         defer folder.close(io);
         var walker = try folder.walk(allocator);
-        defer walker.deinit();
+        defer folder_walk.end(&walker, io);
         var files: usize = 0;
         while (try walker.next(io)) |entry| {
             if (entry.kind == .file and !std.mem.startsWith(u8, entry.path, ".zigame")) files += 1;

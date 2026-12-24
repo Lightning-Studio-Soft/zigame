@@ -11,6 +11,7 @@ const ops_mod = @import("../ops/ops.zig");
 const signing = @import("signing.zig");
 const check_mod = @import("signing_check.zig");
 const support = @import("signing_test_support.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 
 const io = std.testing.io;
 const allocator = std.testing.allocator;
@@ -32,7 +33,7 @@ test "set_signing writes the person's own file, never the project, and get_signi
     var project = try std.Io.Dir.cwd().openDir(io, fixture.root, .{ .iterate = true });
     defer project.close(io);
     var walker = try project.walk(allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     while (try walker.next(io)) |entry| try expect(!std.mem.eql(u8, entry.basename, signing.file_name));
 
     const json = try session.ops().getSigning(allocator);

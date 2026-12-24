@@ -169,7 +169,7 @@ const still_asks = [_][]const u8{
     "bench",                  "restart_from_checkpoint", "load_snapshot",     "reset_progress",
     "save_version",           "fork",                    "load_game",         "apply_engine_update",
     "rollback_engine_update", "fetch_engine",            "keep_engine",       "set_update_channel",
-    "remove_file",
+    "start_history",          "remove_file",
 };
 
 test "a shell command, the web, a download and what no checkpoint brings back still ask" {

@@ -8,6 +8,7 @@ const std = @import("std");
 const conversation = @import("conversation.zig");
 const history_cards = @import("history_cards.zig");
 const Session = @import("../ops/ops.zig").Session;
+const history_background = @import("../ops/history_background.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
 const tip_line = @import("tip_line.zig");
@@ -76,6 +77,7 @@ pub fn rebuildSideLists(self: *ChatPane) void {
     self.forks = &.{};
     self.main_line = "";
     self.aside = &.{};
+    if (self.history_missing) return;
     const seconds = @divFloor(std.Io.Timestamp.now(self.session.io, .real).toMilliseconds(), 1000);
     const ops = self.session.ops();
 
@@ -103,6 +105,7 @@ pub fn rebuildHistory(self: *ChatPane) void {
     const arena = self.history_arena.allocator();
     self.history = .{};
     self.history_problem = "";
+    self.history_missing = false;
     // An open "What changed" list lived in the arena just reset.
     self.row_changes = .{};
     if (self.sheet) |*sheet| sheet.changes_open = null;
@@ -114,12 +117,18 @@ pub fn rebuildHistory(self: *ChatPane) void {
     // reading it is a `git config` process of its own.
     // One more than is listed: it only tells whether there are older ones.
     const log_result = ops.history(self.allocator, .{ .limit = history_cards.list_limit + 1, .main_line = false }) catch |err| {
+        self.history_missing = err == error.NotARepository;
         // A detached HEAD or a half-finished merge is a state to NAME, not
         // an empty strip: the person can act on the words.
         self.history_problem = whyNoHistory(err, ThisComputer.of(self.session).has(.git));
         return;
     };
     defer log_result.deinit();
+    if (log_result.head.len == 0) {
+        // A repository with no commit in it: the same to a person.
+        self.history_missing = true;
+        self.history_problem = historyProblemText(error.NotARepository);
+    }
     var listed = log_result;
     listed.checkpoints = listed.checkpoints[0..@min(listed.checkpoints.len, history_cards.list_limit)];
     self.history = history_cards.build(arena, listed, seconds) catch |err| {
@@ -142,7 +151,7 @@ pub fn whyNoHistory(err: anyerror, has_git: ?bool) []const u8 {
 /// a person can get out of, so each is named rather than logged.
 pub fn historyProblemText(err: anyerror) []const u8 {
     return switch (err) {
-        error.NotARepository => "this project is not its own git repository, so there is no history",
+        error.NotARepository => "this project has no history yet",
         error.NotAProject => "no project.json here",
         error.DetachedHead => "git is on a detached HEAD; check a branch out to use the history",
         error.OperationInProgress => "git is mid-merge or mid-rebase; finish or abort it first",
@@ -180,6 +189,7 @@ pub fn applyHistory(self: *ChatPane, followup: Followup) !void {
         .history_compare => |ref| try self.applyCompare(ref.slice()),
         .history_make_main => |ref| try self.applyMakeMainLine(ref.slice()),
         .history_keep_both => |ref| try self.applyKeepBoth(ref.slice()),
+        .history_start => try self.applyStartHistory(),
         else => {},
     }
 }
@@ -344,7 +354,46 @@ pub fn reportHistoryFailure(self: *ChatPane, index: usize, err: anyerror) !void 
         error.AlreadyAtLatest => "you are already at the latest checkpoint",
         error.NotFound => "that checkpoint is not in this project's history any more",
         error.TreeNotClean => "git left the tree unclean; see the log drawer",
+        error.EnvInTheWay => "it would write over a .env that no checkpoint holds: move that file out of the project first (the log drawer names it)",
         else => try self.convo.ownFmt("it did not run: {s}", .{historyProblemText(err)}),
+    };
+}
+
+/// "Start one": what is in the project now becomes its first checkpoint. Git
+/// works at it off the frame; `pumpHistoryStart` says how it ended.
+pub fn applyStartHistory(self: *ChatPane) !void {
+    self.history_start_problem = "";
+    if (self.session.history_start.background()) {
+        const begins = history_background.start(self.session) catch |err| return historyDidNotStart(self, err);
+        // Begun somewhere else in the meantime: the list is read again.
+        if (!begins) self.history_revision = null;
+        return;
+    }
+    const first = self.session.ops().startHistory(self.allocator) catch |err| return historyDidNotStart(self, err);
+    defer Session.freeCheckpointResult(self.allocator, first);
+    self.history_revision = null;
+    if (first.commit.len > 0) try historyStarted(self, .{ .files = first.files_changed, .kept_out = first.kept_out });
+}
+
+/// Once a frame: the history the button began is there, or is not.
+pub fn pumpHistoryStart(self: *ChatPane) void {
+    const news = self.session.history_start.takeNews() orelse return;
+    self.history_revision = null;
+    const begun = news catch |err| return historyDidNotStart(self, err);
+    historyStarted(self, begun) catch |err| log.err("the history began, and the chat could not say so ({s})", .{@errorName(err)});
+}
+
+fn historyStarted(self: *ChatPane, begun: history_background.Jobs.Begun) !void {
+    try self.convo.appendSystemFmt("This project has a history now: {d} file{s} in its first checkpoint", .{ begun.files, if (begun.files == 1) "" else "s" });
+    if (begun.kept_out.any()) try self.convo.appendSystemFmt("{f}", .{begun.kept_out});
+    self.stick_to_bottom = true;
+}
+
+/// Said under the button, which stays.
+fn historyDidNotStart(self: *ChatPane, err: anyerror) void {
+    self.history_start_problem = switch (err) {
+        error.GitFailed => "Git could not make the first checkpoint (see the log drawer)",
+        else => historyProblemText(err),
     };
 }
 

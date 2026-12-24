@@ -1112,7 +1112,7 @@ test "settings_keys: the farthest look back is Auto until somebody says it, what
 /// Whether the page that is up shows `words`.
 fn showsWords(bench: Bench, words: []const u8) !bool {
     bench.editor.scene.pass = .only;
-    var lint = try bench.editor.harness.lintUi(&bench.editor.scene, allocator);
+    var lint = try bench.editor.harness.lintUi(bench.editor.scene, allocator);
     defer lint.dump.deinit();
     defer lint.findings.deinit();
     for (lint.dump.frame.widgets) |*widget| {
@@ -1339,7 +1339,7 @@ fn benchWithHistory() !Bench {
     editor.harness = try harness_mod.openShared(allocator, 1280, 720);
     editor.harness.scale = 1;
     editor.harness.fixed_clock = true;
-    editor.scene = try ui_dump.Scene.init(allocator, &editor.harness, editor.session);
+    editor.scene = try ui_dump.Scene.create(allocator, &editor.harness, editor.session);
     editor.scene.title_bar = true;
     editor.store = .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} };
     editor.scene.preview.settings_store = &editor.store;
@@ -1523,7 +1523,7 @@ fn sameWords(shown: []const u8, name: []const u8) bool {
 fn nameInSight(bench: Bench, setting: Setting) !bool {
     const room = try bench.room();
     bench.editor.scene.pass = .only;
-    var lint = try bench.editor.harness.lintUi(&bench.editor.scene, allocator);
+    var lint = try bench.editor.harness.lintUi(bench.editor.scene, allocator);
     defer lint.dump.deinit();
     defer lint.findings.deinit();
     for (lint.dump.frame.widgets) |*widget| {

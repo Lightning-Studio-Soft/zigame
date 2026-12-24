@@ -9,6 +9,8 @@ const publish_zip = @import("publish_zip.zig");
 const butler = @import("publish_butler.zig");
 const update = @import("update.zig");
 const fixture = @import("../ops/gate14/fixture.zig");
+const open_files = @import("../harness/open_files.zig");
+const stand_in = @import("../util/stand_in_testing.zig");
 
 const Dir = std.Io.Dir;
 const allocator = std.testing.allocator;
@@ -209,6 +211,19 @@ fn expectEqualSlices(expected: []const u8, actual: []const u8) !void {
 }
 
 // ─── butler ──────────────────────────────────────────────────────────────────
+
+test "a butler that is over leaves nothing open" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    try open_files.expectNoneKept(8, try stand_in.path(arena_state.allocator(), io), struct {
+        fn run(path: []const u8) !void {
+            const running = try butler.Running.start(allocator, &.{ path, "ends", "0" });
+            defer running.destroy();
+            running.wait();
+            try expectEqual(butler.Status.exited, running.poll().status);
+        }
+    }.run);
+}
 
 test "butler is found by the path given, then ZIGAME_BUTLER, then PATH, and nowhere else" {
     var tmp = std.testing.tmpDir(.{});

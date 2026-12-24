@@ -770,19 +770,22 @@ pub const Welcome = struct {
     pub fn removeRecent(self: *Welcome, index: usize) void {
         if (index >= self.rows.len or self.rows[index].removed) return;
         self.rows[index].removed = true;
-        _ = self.recent.remove(self.rows[index].entry.path);
-        self.saveRecent();
+        const path = self.rows[index].entry.path;
+        _ = self.recent.remove(path);
+        self.saveRecent(&.{.{ .path = path }});
     }
 
     /// Forget every row that can't be found ("Remove all").
     pub fn removeGone(self: *Welcome) void {
+        var gone: std.ArrayList(recent.Change) = .empty;
         for (self.rows) |*row| {
             if (row.removed or row.found == .present) continue;
             row.removed = true;
             _ = self.recent.remove(row.entry.path);
+            gone.append(self.arena.allocator(), .{ .path = row.entry.path }) catch continue;
         }
         self.show_gone = false;
-        self.saveRecent();
+        self.saveRecent(gone.items);
     }
 
     /// Show or fold the rows that can't be found.
@@ -859,7 +862,8 @@ pub const Welcome = struct {
             self.failAt(.recent, "{s} has no {s}: pick the folder {s} moved to.", .{ path, manifest_mod.file_name, name });
             return;
         }
-        _ = self.recent.relocate(row.entry.path, path) catch |err| {
+        const moved_from = row.entry.path;
+        _ = self.recent.relocate(moved_from, path) catch |err| {
             self.failAt(.recent, "The recent list could not be changed: {s}", .{@errorName(err)});
             return;
         };
@@ -870,7 +874,7 @@ pub const Welcome = struct {
         row.found = .present;
         row.removed = false;
         row.appear = true;
-        self.saveRecent();
+        self.saveRecent(&.{.{ .path = moved_from, .to = path }});
         self.noteAt(.recent, "{s} is listed at {s} now.", .{ name, path });
     }
 
@@ -930,11 +934,11 @@ pub const Welcome = struct {
         return self.own(parsed.value.name);
     }
 
-    /// Write `recent` back to its file. A failure is said under the list; the
-    /// list on screen keeps the change either way.
-    fn saveRecent(self: *Welcome) void {
+    /// Make the changes just made to `recent` in its file too. A failure is said
+    /// under the list; the list on screen keeps the change either way.
+    fn saveRecent(self: *Welcome, changes: []const recent.Change) void {
         const path = self.recent_path orelse return;
-        recent.saveFile(&self.recent, self.allocator, self.io, path) catch |err| {
+        recent.change(self.allocator, self.io, path, changes) catch |err| {
             self.failAt(.recent, "The recent list could not be saved: {s}", .{@errorName(err)});
         };
     }

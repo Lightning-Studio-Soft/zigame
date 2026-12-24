@@ -50,7 +50,7 @@ fn wordsLost(widgets: []const ui_lint.Widget, widget: *const ui_lint.Widget) f32
 /// Draws the sheet's findings, and answers how many there are.
 fn findings(editor: *blur.Editor, what: []const u8, scale: f32) !usize {
     editor.scene.pass = .only;
-    var lint = try editor.harness.lintUi(&editor.scene, allocator);
+    var lint = try editor.harness.lintUi(editor.scene, allocator);
     defer lint.dump.deinit();
     defer lint.findings.deinit();
     var count: usize = 0;
@@ -184,7 +184,7 @@ test "settings_pages: a page keeps room for a setting and every word is whole, i
             preview.settings_sheet.rendering_page.more_open = true;
             try editor.frames(12);
             editor.scene.pass = .only;
-            var lint = try editor.harness.lintUi(&editor.scene, allocator);
+            var lint = try editor.harness.lintUi(editor.scene, allocator);
             defer lint.dump.deinit();
             defer lint.findings.deinit();
             // The whole page, what is scrolled out of sight too.
@@ -290,7 +290,7 @@ test "settings_pages: the Input page's words start and its boxes end where every
         preview.settings_sheet.go(.input, editor.session, allocator);
         try editor.frames(20);
         editor.scene.pass = .only;
-        var lint = try editor.harness.lintUi(&editor.scene, allocator);
+        var lint = try editor.harness.lintUi(editor.scene, allocator);
         defer lint.dump.deinit();
         defer lint.findings.deinit();
         const widgets = lint.dump.frame.widgets;

@@ -1,6 +1,6 @@
-//! The `zigame` subcommands for the checkpoint history: `undo`, `redo`, `history`, `rollback`,
-//! `version`, `fork`, `aside`. Split out of `commands.zig`, whose `execute` dispatches here; each
-//! command opens a `Session`, calls an op or two, prints the result and exits.
+//! The `zigame` subcommands for the checkpoint history: `undo`, `redo`, `history`, `start-history`,
+//! `rollback`, `version`, `fork`, `aside`. Split out of `commands.zig`, whose `execute` dispatches
+//! here; each command opens a `Session`, calls an op or two, prints the result and exits.
 const std = @import("std");
 const args_mod = @import("args.zig");
 const api = @import("../ops/api.zig");
@@ -10,6 +10,7 @@ const history_json = @import("../ops/history_json.zig");
 const edit_trail = @import("../ops/edit_trail.zig");
 const headless = @import("../gpu/headless.zig");
 const picture_mod = @import("../image/picture.zig");
+const shell_word = @import("../util/shell_word.zig");
 
 const Invocation = args_mod.Invocation;
 const Writer = std.Io.Writer;
@@ -111,8 +112,7 @@ pub fn runRedo(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
 
 // ─── Checkpoint history (docs/HISTORY.md) ────────────────────────────────────
 //
-// Five commands over the sixteen history ops. Two rules run through all of
-// them:
+// Two rules run through all of the commands over the history ops:
 //
 //   * **Nothing guesses.** `rollback` and `fork switch` print the plan and
 //     refuse unless the flags the plan asks for are on the command line. A
@@ -133,7 +133,7 @@ fn historyDir(invocation: Invocation) []const u8 {
 fn describeHistoryError(err: api.HistoryError, out: *Writer) !u8 {
     const text: []const u8 = switch (err) {
         error.NotAProject => "not a zigame project (no project.json), so there is no history here",
-        error.NotARepository => "the project is not the root of its own git repository, so it has no checkpoint history",
+        error.NotARepository => "this project has no checkpoint history yet; `zigame start-history <dir>` begins one with what is there now",
         error.DetachedHead => "HEAD is not on a branch; check one out before using the history",
         error.OperationInProgress => "a merge, rebase, revert, cherry-pick or bisect is half-finished; finish or abort it first",
         error.DeletedChoiceRequired => "files would be deleted: add --delete or --keep-aside",
@@ -143,6 +143,7 @@ fn describeHistoryError(err: api.HistoryError, out: *Writer) !u8 {
         error.AlreadyAtLatest => "nothing was rolled back, so there is nothing to return to",
         error.NotOnFork => "switch to the fork first, look at it, then promote it",
         error.UncommittedChanges => "the project has uncommitted work; commit or discard it first",
+        error.EnvInTheWay => "a .env that no checkpoint holds would be written over; move it out of the project first (it is named above)",
         error.TreeNotClean => "the write left the tree dirty (see the log above)",
         error.PlayInProgress => "the game is playing and this rewrites files under it; stop it first",
         else => |narrow| return describeOpsError(@errorCast(narrow), out),
@@ -193,6 +194,25 @@ pub fn runHistory(init: std.process.Init, invocation: Invocation, out: *Writer) 
         try out.writeAll(", ^ was rolled back past (`zigame rollback <dir> --latest ...` returns to it)");
     }
     try out.writeAll("\n");
+    return exit_ok;
+}
+
+/// `zigame start-history [dir] [--json]`: the `start_history` op. No scene is
+/// loaded for it: what is on disk is what the history begins with.
+pub fn runStartHistory(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    const session = (try openSession(init, historyDir(invocation), out)) orelse return exit_failure;
+    defer session.deinit();
+    const first = session.ops().startHistory(init.arena.allocator()) catch |err| return describeHistoryError(err, out);
+    if (invocation.json) {
+        try out.print("{{\"commit\":\"{s}\",\"files_changed\":{d}", .{ first.commit, first.files_changed });
+        if (first.kept_out.any()) try out.print(",\"kept_out\":\"{f}\"", .{first.kept_out});
+        try out.writeAll("}\n");
+    } else if (first.commit.len == 0) {
+        try out.writeAll("this project has a history already; nothing was done\n");
+    } else {
+        try out.print("the history begins with {s}: {d} file(s), as they are now\n", .{ shortSha(first.commit), first.files_changed });
+        if (first.kept_out.any()) try out.print("{f}\n", .{first.kept_out});
+    }
     return exit_ok;
 }
 
@@ -280,7 +300,7 @@ pub fn runRollback(init: std.process.Init, invocation: Invocation, out: *Writer)
         result.files_changed,
     });
     if (result.saved_commit) |sha| try out.print("  your unsaved work is checkpoint {s}\n", .{shortSha(sha)});
-    if (result.aside) |set| try out.print("  {d} file(s) kept aside as {s} (`zigame aside {s} restore {s}`)\n", .{ result.deleted.len, set, invocation.dir.?, set });
+    if (result.aside) |set| try out.print("  {d} file(s) kept aside as {s} (`zigame aside {f} restore {f}`)\n", .{ result.deleted.len, set, shell_word.of(invocation.dir.?), shell_word.of(set) });
     return exit_ok;
 }
 
@@ -347,7 +367,7 @@ pub fn runFork(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
             if (invocation.json) {
                 try out.print("{{\"slug\":\"{s}\",\"branch\":\"fork/{s}\",\"name\":{f}}}\n", .{ branched, branched, std.json.fmt(name, .{}) });
             } else {
-                try out.print("fork/{s}  {s}  (not switched to; `zigame fork {s} switch {s} ...` checks it out)\n", .{ branched, name, dir, branched });
+                try out.print("fork/{s}  {s}  (not switched to; `zigame fork {f} switch {f} ...` checks it out)\n", .{ branched, name, shell_word.of(dir), shell_word.of(branched) });
             }
         },
         .list => {

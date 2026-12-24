@@ -5,6 +5,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const trusted_projects = @import("trusted_projects.zig");
+const whole_file_testing = @import("../util/whole_file_testing.zig");
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -65,6 +66,41 @@ test "trust persists in the file across a reload, and Remove forgets it" {
     try testing.expect(!trusted_projects.forget(allocator, io, scratch.file, "/home/me/one"));
     try testing.expectEqual(trusted_projects.Standing.unknown, trusted_projects.standingIn(allocator, io, scratch.file, "/home/me/one", digest_a));
     try testing.expectEqual(trusted_projects.Standing.trusted, trusted_projects.standingIn(allocator, io, scratch.file, "/home/me/two", digest_b));
+}
+
+test "trusting a folder, or taking one back, keeps what another zigame trusts at that moment" {
+    var scratch = try Scratch.init();
+    defer scratch.deinit();
+    const Trust = struct {
+        file: []const u8,
+
+        pub fn run(self: @This(), own: std.Io) !void {
+            if (!trusted_projects.remember(std.heap.page_allocator, own, self.file, "/home/me/mine", digest_a)) return error.NotWritten;
+        }
+    };
+    const TakeBack = struct {
+        file: []const u8,
+
+        pub fn run(self: @This(), own: std.Io) !void {
+            if (!trusted_projects.forget(std.heap.page_allocator, own, self.file, "/home/me/mine")) return error.NotWritten;
+        }
+    };
+    var other = trusted_projects.List.init(allocator);
+    defer other.deinit();
+    try other.trustFolder("/home/me/theirs", digest_b, 7);
+    const theirs = try other.encode(allocator);
+    defer allocator.free(theirs);
+    try whole_file_testing.whileAnotherWrites(io, scratch.file, theirs, Trust{ .file = scratch.file });
+    try testing.expectEqual(trusted_projects.Standing.trusted, trusted_projects.standingIn(allocator, io, scratch.file, "/home/me/theirs", digest_b));
+    try testing.expectEqual(trusted_projects.Standing.trusted, trusted_projects.standingIn(allocator, io, scratch.file, "/home/me/mine", digest_a));
+
+    try other.trustFolder("/home/me/mine", digest_a, 8);
+    try other.trustFolder("/home/me/later", digest_b, 9);
+    const later = try other.encode(allocator);
+    defer allocator.free(later);
+    try whole_file_testing.whileAnotherWrites(io, scratch.file, later, TakeBack{ .file = scratch.file });
+    try testing.expectEqual(trusted_projects.Standing.trusted, trusted_projects.standingIn(allocator, io, scratch.file, "/home/me/later", digest_b));
+    try testing.expectEqual(trusted_projects.Standing.unknown, trusted_projects.standingIn(allocator, io, scratch.file, "/home/me/mine", digest_a));
 }
 
 test "a Windows folder is the same folder in either case and either separator" {

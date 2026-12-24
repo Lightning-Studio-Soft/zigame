@@ -204,6 +204,19 @@ pub const Harness = struct {
         return self.scale * (if (interface > 0) interface else 1);
     }
 
+    /// **The open window in another size**, in physical pixels, on a screen of that
+    /// `scale`: what is open in it stays open. Its new target holds no picture, so
+    /// `readback` asks for two drawn frames again, as after measured ones.
+    pub fn resize(self: *Harness, width: u32, height: u32, scale: f32) Error!void {
+        const target = ColorTarget.create(self.device.device, width, height) catch return error.FrameFailed;
+        self.target.deinit();
+        self.target = target;
+        self.width = width;
+        self.height = height;
+        self.scale = scale;
+        self.picture = .measured;
+    }
+
     /// Start a frame. Events injected after this land in THIS frame, exactly as
     /// a backend's would (`dvui.Window.begin` is what clears the last frame's).
     pub fn open(self: *Harness) Error!void {

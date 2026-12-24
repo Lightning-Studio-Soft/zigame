@@ -22,7 +22,9 @@ const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const headless = @import("../gpu/headless.zig");
 const git_process = @import("../util/git_process.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const Transform = @import("../math/transform.zig").Transform;
+const Shell = @import("shell.zig").Shell;
 
 const ChatPane = chat_pane.ChatPane;
 const Context = context_mod.Context;
@@ -50,13 +52,23 @@ const Fixture = struct {
     cover: bool = true,
 
     fn init() !Fixture {
+        return over(true);
+    }
+
+    /// A project that was made while git was not installed: the crate and the
+    /// lamp are in it, and no checkpoint.
+    fn withoutHistory() !Fixture {
+        return over(false);
+    }
+
+    fn over(git: bool) !Fixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const length = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = true });
+        var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = git });
         project.deinit();
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
@@ -64,11 +76,15 @@ const Fixture = struct {
 
         const ops = session.ops();
         _ = try ops.spawn(.{ .name = "Crate", .components_json = "{\"Transform\":{\"position\":[1,2,3]}}" });
-        const first = try ops.checkpoint(allocator, .{ .summary = "add a crate", .kind = .agent_turn });
-        Session.freeCheckpointResult(allocator, first);
+        if (git) {
+            const first = try ops.checkpoint(allocator, .{ .summary = "add a crate", .kind = .agent_turn });
+            Session.freeCheckpointResult(allocator, first);
+        }
         _ = try ops.spawn(.{ .name = "Lamp", .components_json = "{\"Transform\":{\"position\":[0,4,0]}}" });
-        const second = try ops.checkpoint(allocator, .{ .summary = "nudge the lamp", .kind = .direct_edit });
-        Session.freeCheckpointResult(allocator, second);
+        if (git) {
+            const second = try ops.checkpoint(allocator, .{ .summary = "nudge the lamp", .kind = .direct_edit });
+            Session.freeCheckpointResult(allocator, second);
+        }
 
         var pane = try ChatPane.initDemo(allocator, session);
         errdefer pane.deinit();
@@ -486,6 +502,128 @@ fn clickText(harness: *harness_mod.Harness, fixture: *Fixture, text: []const u8)
     };
     try harness.clickAt(fixture, rect.x + rect.w / 2, rect.y + rect.h / 2);
     try harness.settle(fixture, 2);
+}
+
+/// Whether a visible widget of the frame says `words`.
+fn shows(harness: *harness_mod.Harness, fixture: *Fixture, words: []const u8) !bool {
+    var lint = try harness.lintUi(fixture, allocator);
+    defer lint.findings.deinit();
+    defer lint.dump.deinit();
+    for (lint.dump.frame.widgets) |widget| {
+        if (widget.visible and std.mem.indexOf(u8, widget.text, words) != null) return true;
+    }
+    return false;
+}
+
+/// The chat's newest note.
+fn lastSystem(fixture: *Fixture) []const u8 {
+    var newest: []const u8 = "";
+    for (fixture.pane.convo.entries.items) |entry| switch (entry) {
+        .system => |system| newest = system.text,
+        else => {},
+    };
+    return newest;
+}
+
+const no_history = "This project has no history yet.";
+
+test "a project without a history says so on the sheet and in the timeline, and Start one begins it" {
+    if (!hasGit()) return error.SkipZigTest;
+    // The sheet in the chat column of the smallest window, the timeline over a larger one.
+    const smallest = [2]f32{ Shell.chat_min_width, Shell.min_window_height - 36 };
+    for ([_]bool{ true, false }) |sheet| for ([_]f32{ 1, 1.75 }) |scale| {
+        const size: [2]f32 = if (sheet) smallest else .{ 560, 760 };
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(size[0] * scale), @intFromFloat(size[1] * scale));
+        defer harness.deinit();
+        harness.scale = scale;
+        var fixture = try Fixture.withoutHistory();
+        defer fixture.deinit();
+        fixture.cover = false;
+        fixture.pane.history_popover_open = !sheet;
+        if (!sheet) fixture.pane.sheet = null;
+        try fixture.session.project.writeFile(".gemini/settings.json", "{}");
+
+        try harness.settle(&fixture, 3);
+        try expect(try shows(&harness, &fixture, no_history));
+        try expectEqual(@as(usize, 0), try sheetFindings(&harness, &fixture, "no history yet"));
+        try clickTag(&harness, &fixture, if (sheet) chat_pane.history_start_tag else chat_pane.history_popover_start_tag);
+
+        // The list is where the button was, with what is there now in it.
+        try expect(!try shows(&harness, &fixture, no_history));
+        try expectEqualStrings("", fixture.pane.history_problem);
+        try expectEqual(@as(usize, 1), fixture.pane.history.rows.len);
+        try expect(fixture.pane.history.rows[0].is_current);
+        try expectEqualStrings("Kept out: .gemini (it can hold keys)", lastSystem(&fixture));
+        const scene = try fixture.session.project.readFile(allocator, fixture.session.scene_path.?, 1 << 20);
+        defer allocator.free(scene);
+        try expect(std.mem.indexOf(u8, scene, "\"Lamp\"") != null);
+    };
+}
+
+test "while a history begins the sheet and the timeline say so in the button's place, and the turn that ends says it has no checkpoint" {
+    if (!hasGit()) return error.SkipZigTest;
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(Shell.chat_min_width * scale), @intFromFloat((Shell.min_window_height - 36) * scale));
+        defer harness.deinit();
+        harness.scale = scale;
+        var fixture = try Fixture.withoutHistory();
+        defer fixture.deinit();
+        fixture.cover = false;
+        try fixture.session.project.writeFile(".gemini/settings.json", "{}");
+        // A host that pumps, as the editor. No frame below does it again, so
+        // git may be done long before anybody has looked.
+        _ = fixture.session.pump();
+        try clickTag(&harness, &fixture, chat_pane.history_start_tag);
+        try expect(fixture.session.history_start.busy());
+        try harness.settle(&fixture, 2);
+        const begins = "This project's history is beginning.";
+        try expect(try shows(&harness, &fixture, begins));
+        try expect(!try shows(&harness, &fixture, "Start one"));
+        try expectEqual(@as(usize, 0), try sheetFindings(&harness, &fixture, "a history begins"));
+
+        _ = try fixture.pane.checkpointTurn("Painted the crate", "");
+        try expect(fixture.pane.latest_checkpoint == null);
+
+        var patience: Patience = .start(std.testing.io, "the history");
+        while (fixture.session.history_start.busy()) {
+            _ = patience.due();
+            _ = fixture.session.pump();
+            std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
+        }
+        try harness.settle(&fixture, 3);
+        try expect(!try shows(&harness, &fixture, begins));
+        try expectEqual(@as(usize, 1), fixture.pane.history.rows.len);
+        try expectEqualStrings("Kept out: .gemini (it can hold keys)", lastSystem(&fixture));
+    }
+}
+
+test "a history that cannot begin says why under its button, and one that cannot be read has none" {
+    if (!hasGit()) return error.SkipZigTest;
+    var harness = try harness_mod.openShared(allocator, 560, 760);
+    defer harness.deinit();
+    var fixture = try Fixture.withoutHistory();
+    defer fixture.deinit();
+    fixture.cover = false;
+    // Git is told to leave everything out, so there is nothing for a checkpoint.
+    try fixture.session.project.writeFile(".gitignore", "*\n");
+    try clickTag(&harness, &fixture, chat_pane.history_start_tag);
+    try harness.settle(&fixture, 2);
+    try expect(try shows(&harness, &fixture, "Git could not make the first checkpoint"));
+    try expectEqual(@as(usize, 0), try sheetFindings(&harness, &fixture, "it could not begin"));
+
+    // The project is as it was, so the next click begins anew.
+    try fixture.session.project.writeFile(".gitignore", ".zigame/\n");
+    try clickTag(&harness, &fixture, chat_pane.history_start_tag);
+    try expectEqual(@as(usize, 1), fixture.pane.history.rows.len);
+
+    // Somebody's history is in there, so nothing offers to begin another.
+    const head = try std.fs.path.join(allocator, &.{ fixture.root, ".git", "HEAD" });
+    defer allocator.free(head);
+    try std.Io.Dir.cwd().deleteFile(std.testing.io, head);
+    fixture.pane.history_revision = null;
+    try harness.settle(&fixture, 3);
+    try expect(!fixture.pane.history_missing);
+    try expect(try shows(&harness, &fixture, "git could not read the history"));
 }
 
 test "a rollback card that deletes a file lints clean at 1.0 and 1.75, before and after its choice" {

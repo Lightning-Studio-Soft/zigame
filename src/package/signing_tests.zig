@@ -12,6 +12,7 @@ const update = @import("update.zig");
 const sign_key = @import("manifest_sign.zig");
 const project_mod = @import("../project/project.zig");
 const support = @import("signing_test_support.zig");
+const whole_file_testing = @import("../util/whole_file_testing.zig");
 
 const io = std.testing.io;
 const allocator = std.testing.allocator;
@@ -84,6 +85,29 @@ test "set merges into what is there, a null field goes back to its default, a nu
     defer parsed.deinit();
     try expectEqualStrings(signing.default_timestamp_url, parsed.value.windows.?.timestamp_url);
     try expect(parsed.value.macos == null);
+}
+
+test "set keeps what another zigame sets at that moment" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(io, &buffer);
+    const file = try std.fs.path.join(allocator, &.{ buffer[0..length], "config", "signing.json" });
+    defer allocator.free(file);
+    const Set = struct {
+        file: []const u8,
+
+        pub fn run(self: @This(), own: std.Io) !void {
+            try signing.saveAt(std.heap.page_allocator, own, self.file, "{\"macos\":{\"identity\":\"" ++ identity ++ "\"}}", null);
+        }
+    };
+    const theirs = try signing.applyPatch(allocator, null, "{\"windows\":{\"thumbprint\":\"" ++ thumbprint ++ "\"}}", null);
+    defer allocator.free(theirs);
+    try whole_file_testing.whileAnotherWrites(io, file, theirs, Set{ .file = file });
+    var both = (try signing.load(allocator, io, file)).?;
+    defer both.deinit();
+    try expect(std.ascii.eqlIgnoreCase(thumbprint, both.value.windows.?.thumbprint));
+    try expectEqualStrings(identity, both.value.macos.?.identity);
 }
 
 test "a setup that breaks a rule is refused and names the field" {

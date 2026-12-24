@@ -5,6 +5,7 @@
 //! The scan is apart from them because it reads every file: `tools/graph plan`
 //! puts a test that does near any change, and those tests need a GPU.
 const std = @import("std");
+const folder_walk = @import("../util/folder_walk.zig");
 
 const expectEqual = std.testing.expectEqual;
 
@@ -41,7 +42,7 @@ test "every test reads a harness's pixels through Harness.readback, which refuse
     var folder = try std.Io.Dir.cwd().openDir(std.testing.io, "src", .{ .iterate = true });
     defer folder.close(std.testing.io);
     var walker = try folder.walk(std.testing.allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, std.testing.io);
     var scanned: usize = 0;
     var offenders: usize = 0;
     while (try walker.next(std.testing.io)) |entry| {

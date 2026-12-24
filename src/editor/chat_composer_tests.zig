@@ -41,7 +41,7 @@ const Window = struct {
     store_file: []u8,
     session: *ops.Session,
     agent: *AgentSession,
-    scene: ui_dump.Scene,
+    scene: *ui_dump.Scene,
     ratio: f32 = ui_dump.Scene.split_ratio,
 
     fn create(harness: *Harness) !*Window {
@@ -71,7 +71,7 @@ const Window = struct {
         try agent.setPermissionsFile(store_file);
         try agent.setMcpUrl("http://127.0.0.1:1/mcp");
         agent.status = .ready;
-        self.* = .{ .tmp = tmp, .store_file = store_file, .session = session, .agent = agent, .scene = try .init(allocator, harness, session) };
+        self.* = .{ .tmp = tmp, .store_file = store_file, .session = session, .agent = agent, .scene = try ui_dump.Scene.create(allocator, harness, session) };
         self.scene.chat.deinit();
         self.scene.chat = ChatPane.initLive(allocator, session, agent);
         // What the CLI's own `init` reports: the slug it runs.
@@ -82,7 +82,7 @@ const Window = struct {
     }
 
     fn destroy(self: *Window) void {
-        self.scene.deinit();
+        self.scene.destroy();
         self.agent.destroy();
         self.session.deinit();
         allocator.free(self.store_file);

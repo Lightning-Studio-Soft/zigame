@@ -531,13 +531,14 @@ pub fn applyScript(self: *ChatPane, followup: Followup) !void {
     }
 }
 
-/// **Stop**: the turn ends, and what Blender was still making for it.
+/// **Stop**: the turn ends, and with it what Blender was still making and the
+/// calls that wait for a history to begin.
 pub fn interrupt(self: *ChatPane) void {
     const agent = switch (self.mode) {
         .live => |agent| agent,
         .demo => return,
     };
-    _ = self.session.blender_jobs.stop(self.session);
+    self.session.stopAgentsWork();
     // The agent had ended its turn already: Blender was all there was to stop.
     if (self.turn_end.waits()) return;
     agent.interrupt() catch |err| log.warn("interrupt failed: {s}", .{@errorName(err)});

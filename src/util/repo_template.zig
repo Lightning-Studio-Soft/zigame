@@ -18,6 +18,7 @@
 //! hooks (`.git/hooks/*.sample`, which never run) are left out; their folder
 //! stays. Tests run one at a time: a template is not for a test's own threads.
 const std = @import("std");
+const folder_walk = @import("folder_walk.zig");
 
 /// A folder's entries in memory: empty until the first `layOrMake`.
 pub const Template = struct {
@@ -88,7 +89,7 @@ fn capture(io: std.Io, root: []const u8) ![]const Template.Entry {
     var dir = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(std.heap.page_allocator);
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     var entries: std.ArrayList(Template.Entry) = .empty;
     while (try walker.next(io)) |entry| {
         switch (entry.kind) {

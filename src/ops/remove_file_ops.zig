@@ -65,6 +65,8 @@ fn remove(session: *Session, arena: Allocator, given: []const u8, by: Remover, r
         return try std.fmt.allocPrint(arena, "there is no {s}.", .{asked});
     if (stat.kind == .directory) return try std.fmt.allocPrint(arena, "{s} is a folder: name one file.", .{asked});
 
+    // The agent's call waits for the end of it (`history_background.zig`).
+    if (session.history_start.busy()) return "this project's history is only beginning, and nothing could bring the file back before it is there: try again in a moment.";
     // What Undo can bring back is what Git keeps.
     const files = try checkpoint_ops.keptFiles(session, arena) orelse
         return "this project has no Git history, so nothing could bring the file back: the person can delete it by hand.";

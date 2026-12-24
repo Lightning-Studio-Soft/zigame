@@ -11,6 +11,7 @@
 //! project, neither closing, are as they always were.
 const std = @import("std");
 const project_mod = @import("../project/project.zig");
+const shared_file = @import("../util/shared_file.zig");
 const log = @import("../util/log.zig").scoped(.editor);
 
 const Allocator = std.mem.Allocator;
@@ -38,7 +39,7 @@ pub const Lock = struct {
         const path = std.fs.path.join(allocator, &.{ project.root, file_name }) catch return lock;
         defer allocator.free(path);
         if (!project_mod.writableUnder(io, project.root, path)) return lock;
-        const file = Dir.cwd().createFile(io, path, .{ .truncate = false }) catch |err| {
+        const file = shared_file.create(.cwd(), io, path, .{}) catch |err| {
             log.debug("{s} not opened: {s}", .{ file_name, @errorName(err) });
             return lock;
         };

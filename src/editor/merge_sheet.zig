@@ -709,7 +709,18 @@ pub const MergeSheet = struct {
         var count_buffer: [64]u8 = undefined;
         var taken: usize = 0;
         for (self.rows.items) |row| taken += @intFromBool(row.take);
-        line(std.fmt.bufPrint(&count_buffer, "{d} of {d} ticked · Undo takes the merge back", .{ taken, self.rows.items.len }) catch "", theme.text_muted, 1);
+        const ticked = std.fmt.bufPrint(&count_buffer, "{d} of {d} ticked · Undo takes the merge back", .{ taken, self.rows.items.len }) catch "";
+        countLine(footer, ticked, " · Undo takes the merge back", 1);
+    }
+
+    /// A count beside the buttons, whole: without `extra` at its end where the
+    /// row has no room for that, and not at all where it has none for the rest.
+    fn countLine(row: *const dvui.BoxWidget, text: []const u8, extra: []const u8, id: usize) void {
+        const theme = ds.tokens.current;
+        const room = row.child_rect.w - 2 * layout.text_inset;
+        for ([_][]const u8{ text, text[0..text.len -| extra.len] }) |form| {
+            if (ds.font(theme.font_size_md).textSize(form).w <= room) return line(form, theme.text_muted, id);
+        }
     }
 
     fn drawRow(self: *MergeSheet, index: usize, position: usize, room: f32) void {
@@ -822,7 +833,7 @@ pub const MergeSheet = struct {
         }
         if (layout.button(@src(), "Cancel", .ghost).tag(cancel_tag).gravityX(1).draw()) return self.close();
         if (self.has_parts and layout.button(@src(), "Back", .ghost).tag(back_tag).gravityX(1).draw()) self.page = .parts;
-        if (!narrow) line(chosen, theme.text_muted, 2);
+        if (!narrow) countLine(footer, chosen, "", 2);
     }
 
     /// What is asked of each choice.

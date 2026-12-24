@@ -25,6 +25,7 @@ const child_run = @import("../util/child_run.zig");
 const test_runner = @import("../harness/test_runner.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
 const log = @import("../util/log.zig").scoped(.ops);
+const folder_walk = @import("../util/folder_walk.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -332,7 +333,7 @@ pub fn projectSaves(allocator: Allocator, io: std.Io, root: []const u8) bool {
     var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return true;
     defer dir.close(io);
     var walker = dir.walkSelectively(allocator) catch return true;
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     while (walker.next(io) catch return true) |entry| {
         if (entry.kind == .directory) {
             // `.git`, `.zigame`, caches: none of them hold a script that runs.

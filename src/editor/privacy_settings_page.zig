@@ -16,7 +16,6 @@ const catalog = @import("settings_catalog.zig");
 const settings = @import("settings.zig");
 const trusted_projects = @import("trusted_projects.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const log = @import("../util/log.zig").scoped(.settings);
 
 const Allocator = std.mem.Allocator;
 
@@ -131,10 +130,10 @@ pub const Page = struct {
         const name = std.fs.path.basename(path);
         const kept = self.removed_name[0..@min(name.len, self.removed_name.len)];
         @memcpy(kept, name[0..kept.len]);
+        // Out of the file as it is now: another window may have trusted a
+        // folder since this page was opened.
+        if (self.file) |file| _ = trusted_projects.forget(allocator, blocking_io.io(), file, path);
         _ = list.remove(path);
-        if (self.file) |file| trusted_projects.saveFile(list, allocator, blocking_io.io(), file) catch |err| {
-            log.warn("trusted list not written ({s})", .{@errorName(err)});
-        };
         return kept;
     }
 };

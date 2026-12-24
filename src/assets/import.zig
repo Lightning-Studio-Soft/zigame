@@ -33,6 +33,7 @@ const project_mod = @import("../project/project.zig");
 const asset_path = @import("asset_path.zig");
 const import_settings = @import("import_settings.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 const hdr = @import("../image/hdr.zig");
 
 const Allocator = std.mem.Allocator;
@@ -569,7 +570,8 @@ fn candidatePath(allocator: Allocator, kind: Kind, stem: []const u8, ext: []cons
 }
 
 /// The project-relative path of a file under `assets/` whose bytes are exactly
-/// `bytes`, or null. Caller frees the result.
+/// `bytes`, or null. Caller frees the result. Not in a folder that begins with
+/// a dot: a repository inside `assets/` keeps large files whole in its `.git`.
 pub fn findIdentical(allocator: Allocator, project: *const project_mod.Project, bytes: []const u8) error{OutOfMemory}!?[]u8 {
     const io = blocking_io.io();
     var digest: [Sha256.digest_length]u8 = undefined;
@@ -584,8 +586,8 @@ pub fn findIdentical(allocator: Allocator, project: *const project_mod.Project, 
 
     var dir = std.Io.Dir.cwd().openDir(io, assets_root, .{ .iterate = true }) catch return null;
     defer dir.close(io);
-    var walker = dir.walk(allocator) catch return error.OutOfMemory;
-    defer walker.deinit();
+    var walker = dir.walkSelectively(allocator) catch return error.OutOfMemory;
+    defer folder_walk.end(&walker, io);
 
     // Running out of memory is reported, not read as "no duplicate": that
     // answer would copy the same bytes in a second time.
@@ -593,6 +595,10 @@ pub fn findIdentical(allocator: Allocator, project: *const project_mod.Project, 
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
     }) |entry| {
+        if (entry.kind == .directory and entry.basename[0] != '.') walker.enter(io, entry) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {},
+        };
         if (entry.kind != .file) continue;
         // A sidecar never has the same bytes as its asset, and skipping it
         // keeps a big walk cheap.

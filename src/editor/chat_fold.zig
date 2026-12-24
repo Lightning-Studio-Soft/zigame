@@ -280,8 +280,8 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             try self.closeStream();
             // A turn the fresh session was sent again is still running.
             const resent = agent.resume_fallback and agent.resent_turns;
-            // Nobody is left to use what Blender makes for it.
-            if (!resent) _ = self.session.blender_jobs.stop(self.session);
+            // Nobody is left to use what Blender makes for it, or to hear an answer.
+            if (!resent) self.session.stopAgentsWork();
             self.busy = self.busy and resent;
             self.plan_turn = self.plan_turn and resent;
             self.announced = false;
@@ -330,6 +330,11 @@ pub fn checkpointTurn(self: *ChatPane, reply: []const u8, caption: []const u8) !
     self.turn_base = .{};
     const agent_files = self.turn_files_changed;
     self.turn_files_changed = 0;
+    if (self.session.history_start.busy()) {
+        try self.convo.appendSystemFmt("Turn {d} · no checkpoint: this project's history is still beginning. What the turn changed is in its first checkpoint or in the next one", .{self.turn});
+        if (caption.len > 0) try self.convo.appendSystemOwned(caption);
+        return agent_files;
+    }
     const first = agent_session.firstLine(reply, summary_max_len);
     var fallback_buffer: [24]u8 = undefined;
     const summary = if (first.len > 0) first else std.fmt.bufPrint(&fallback_buffer, "turn {d}", .{self.turn}) catch "turn";

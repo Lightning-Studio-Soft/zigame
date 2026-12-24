@@ -35,6 +35,7 @@ const mcp = @import("../mcp/server.zig");
 const components = @import("../components/mod.zig");
 const component_docs = @import("../components/docs.zig");
 const engine_version = @import("../version.zig");
+const shell_word = @import("../util/shell_word.zig");
 const package_commands = @import("package_commands.zig");
 const lua_command = @import("lua_command.zig");
 const blender_command = @import("blender_command.zig");
@@ -259,6 +260,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .snapshot => return test_commands.runSnapshot(init, invocation, out),
         .replay => return play_commands.runReplayList(init, invocation, out),
         .history => return history_commands.runHistory(init, invocation, out),
+        .start_history => return history_commands.runStartHistory(init, invocation, out),
         .trail => return history_commands.runTrail(init, invocation, out),
         .rollback => return history_commands.runRollback(init, invocation, out),
         .version_history => return history_commands.runVersion(init, invocation, out),
@@ -589,12 +591,12 @@ fn runNew(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     // The person just made it, so the editor will not ask its trust card
     // (docs/PRIVACY.md -> "Trusting a project").
     trusted_projects.trustNewProject(init.gpa, init.io, project.root);
-    try out.print("created {s}\n  {s} {s}\n  scene:    {s}\n  next:     zigame editor {s}   (or `claude` in that folder, .mcp.json is written)\n", .{
+    try out.print("created {s}\n  {s} {s}\n  scene:    {s}\n  next:     zigame editor {f}   (or `claude` in that folder, .mcp.json is written)\n", .{
         project.root,
         if (invocation.example != null) "example: " else "template:",
         source,
         project.defaultScenePath(),
-        dir,
+        shell_word.of(dir),
     });
     return exit_ok;
 }
@@ -968,7 +970,7 @@ fn runPermissions(init: std.process.Init, invocation: Invocation, out: *Writer) 
         .bypass => blk: {
             if (std.mem.eql(u8, target.tool, "on")) break :blk .{ .bypass = true };
             if (std.mem.eql(u8, target.tool, "off")) break :blk .{ .bypass = false };
-            try out.print("zigame: bypass takes on or off (`zigame permissions {s} bypass off`)\n", .{invocation.dir.?});
+            try out.print("zigame: bypass takes on or off (`zigame permissions {f} bypass off`)\n", .{shell_word.of(invocation.dir.?)});
             return exit_failure;
         },
     };

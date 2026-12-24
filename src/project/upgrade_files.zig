@@ -17,6 +17,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const copy_file = @import("../util/copy_file.zig");
 const held_file = @import("../util/held_file.zig");
+const folder_walk = @import("../util/folder_walk.zig");
 const upgrade = @import("upgrade.zig");
 
 const Allocator = std.mem.Allocator;
@@ -131,7 +132,7 @@ fn listed(arena: Allocator, io: std.Io, root: []const u8, asked: Asked) Error![]
     var dir = Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| return watch.failed(root, .read, err);
     defer dir.close(io);
     var walker = dir.walkSelectively(arena) catch return error.OutOfMemory;
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     while (walker.next(io) catch |err| return watch.failed(root, .read, err)) |entry| {
         if (watch.stopped()) return error.IoFailed;
         const path = try slashed(arena, entry.path);
@@ -173,7 +174,7 @@ pub fn linkedFolder(arena: Allocator, io: std.Io, root: []const u8) Error!?[]con
     var dir = Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return error.IoFailed;
     defer dir.close(io);
     var walker = dir.walkSelectively(arena) catch return error.OutOfMemory;
-    defer walker.deinit();
+    defer folder_walk.end(&walker, io);
     while (walker.next(io) catch return error.IoFailed) |entry| {
         if (entry.basename[0] == '.') continue;
         const path = try slashed(arena, entry.path);

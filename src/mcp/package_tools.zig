@@ -34,6 +34,7 @@ pub fn describePackageError(err: api.PackageError) []const u8 {
         error.PackageRenamed => "PackageRenamed: that revision is a different package",
         error.PackageInUse => "PackageInUse: scenes, screens or prefabs still name its files (remove with force to delete it anyway)",
         error.PackageTooLarge => "PackageTooLarge: more files than a package may hold, or one too large",
+        error.EnvInTheWay => "EnvInTheWay: somebody's .env is in its folder and would be gone with it; the person has to move it away first",
         error.PlayInProgress => "PlayInProgress: the scene is playing and a package's scripts may be running; stop first",
         else => |narrow| describeOpsError(@errorCast(narrow)),
     };

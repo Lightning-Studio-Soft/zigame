@@ -5,6 +5,7 @@
 //! says where it is.
 const std = @import("std");
 const builtin = @import("builtin");
+const exit_code = @import("exit_code");
 
 const Io = std.Io;
 
@@ -17,11 +18,15 @@ const forever_seconds = 600;
 const behaviours = .{
     .pair = pair,
     .hold = hold,
+    .talk = talk,
     .leaver = leaver,
     .until_told = untilTold,
     .answer = answer,
     .print = print,
     .forever = forever,
+    .lives_on = livesOn,
+    .ends = ends,
+    .stands_for = standsFor,
 };
 
 pub fn main(init: std.process.Init) !u8 {
@@ -49,6 +54,20 @@ fn hold(init: std.process.Init, words: []const [:0]const u8) !u8 {
     try say(init.io, .stdout(), "started\n");
     try Io.sleep(init.io, .fromSeconds(hold_seconds), .awake);
     return 0;
+}
+
+/// Says more and more, and waits for somebody to read it, until it is ended.
+fn talk(init: std.process.Init, words: []const [:0]const u8) !u8 {
+    _ = words;
+    const ending = try std.Thread.spawn(.{}, endLater, .{init.io});
+    ending.detach();
+    const more: [4096]u8 = @splat('.');
+    while (true) try say(init.io, .stdout(), &more);
+}
+
+fn endLater(io: Io) void {
+    Io.sleep(io, .fromSeconds(hold_seconds), .awake) catch {};
+    std.process.exit(0);
 }
 
 /// Starts another one that has its input and output too and waits to be told
@@ -113,6 +132,34 @@ fn forever(init: std.process.Init, words: []const [:0]const u8) !u8 {
     try Io.Dir.cwd().writeFile(init.io, .{ .sub_path = "runs", .data = "" });
     try Io.sleep(init.io, .fromSeconds(forever_seconds), .awake);
     return 0;
+}
+
+/// Makes the file `runs` in its folder, and once somebody puts `go` there, says
+/// `survived` in a file too.
+fn livesOn(init: std.process.Init, words: []const [:0]const u8) !u8 {
+    _ = words;
+    const here = Io.Dir.cwd();
+    try here.writeFile(init.io, .{ .sub_path = "runs", .data = "" });
+    for (0..forever_seconds * 20) |_| {
+        try Io.sleep(init.io, .fromMilliseconds(50), .awake);
+        here.access(init.io, "go", .{}) catch continue;
+        try here.writeFile(init.io, .{ .sub_path = "survived", .data = "" });
+        return 0;
+    }
+    return 0;
+}
+
+/// `ends <code>`: ends with that code, all 32 bits of it on Windows.
+fn ends(init: std.process.Init, words: []const [:0]const u8) !u8 {
+    _ = init;
+    return exit_code.own(try std.fmt.parseInt(u32, words[2], 0));
+}
+
+/// `stands_for <code>`: starts another one that ends with that code, waits for
+/// it, and ends as it did.
+fn standsFor(init: std.process.Init, words: []const [:0]const u8) !u8 {
+    var other = try std.process.spawn(init.io, .{ .argv = &.{ words[0], "ends", words[2] }, .stdin = .ignore });
+    return exit_code.own(try exit_code.wait(init.io, &other));
 }
 
 /// `<any command> <project>`, as zigame is asked: a zigame that saves a game in

@@ -238,7 +238,8 @@ pub const SoundSheet = struct {
     pub fn draw(self: *SoundSheet, session: *Session, allocator: Allocator, scene: ds.GlassSceneHandle, rect: dvui.Rect) Outcome {
         const theme = ds.tokens.current;
         // Out of sight, where it is measured first (`fittedSheetRect`), it has all the room it wants.
-        const small = (rect.h < low_sheet and rect.y >= 0) or rect.w < narrow_sheet;
+        const low = rect.h < low_sheet and rect.y >= 0;
+        const small = low or rect.w < narrow_sheet;
         var sheet = ds.glass(@src()).rect(rect).scene(scene).tag(sheet_tag).padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
         defer sheet.deinit();
         chrome.focusGlassOnPress(sheet);
@@ -267,7 +268,9 @@ pub const SoundSheet = struct {
             var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{ .tag = list_tag, .expand = .horizontal });
             defer list.deinit();
             if (small) {
-                if (self.status_len > 0) self.drawWords(self.statusText(), 0);
+                // Two lines from the start where there is room for them: an
+                // answer moves neither the list nor the buttons under it.
+                if (!low) self.drawWords(0, 2) else if (self.status_len > 0) self.drawWords(0, 1);
                 self.drawModes(narrow);
             }
             switch (self.mode) {
@@ -284,7 +287,7 @@ pub const SoundSheet = struct {
             if (ds.button(@src(), "Play").tag(play_tag).variant(.outlined).size(.sm).draw()) self.run(session, allocator, true);
             if (ds.button(@src(), "Save").tag(save_tag).variant(.filled).size(.sm).draw()) self.run(session, allocator, false);
             // Beside them, not in a row of its own: that room is a slider's.
-            if (!small) self.drawWords(if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.", 0.5);
+            if (!small) self.drawWords(0.5, 1);
         }
         return .none;
     }
@@ -316,15 +319,20 @@ pub const SoundSheet = struct {
         self.search.draw(@src(), presets, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search presets", .in_row = in_row });
     }
 
-    /// What Play or Save answered, or what they do. In the list `gravity_y` is 0: anything
-    /// between 0 and 1 lays the words over the middle of it.
-    fn drawWords(self: *const SoundSheet, text: []const u8, gravity_y: f32) void {
+    /// What Play or Save answered, or what they do, with the room of at least
+    /// `lines` lines. In the list `gravity_y` is 0: anything between 0 and 1 lays
+    /// the words over the middle of it.
+    fn drawWords(self: *const SoundSheet, gravity_y: f32, lines: f32) void {
         const theme = ds.tokens.current;
+        const font = ds.font(theme.font_size_md);
+        const text = if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.";
         chrome.words(@src(), text, .{
             .tag = status_tag,
             .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(layout.text_inset) },
             .gravity_y = gravity_y,
-            .font = ds.font(theme.font_size_md),
+            // As tall as the letters of its lines, or one line stands above the buttons' middle.
+            .min_size_content = .{ .w = 0, .h = (lines - 1) * font.lineHeight() + font.textHeight() },
+            .font = font,
             .color_text = .{ .color = if (self.refused) theme.destructive else chrome.onGlass(.weak) },
         });
     }
