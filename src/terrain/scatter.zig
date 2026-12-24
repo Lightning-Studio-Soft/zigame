@@ -116,123 +116,24 @@ fn ownedRange(cell: u32, pitch: f32) struct { first: u32, last: u32 } {
     };
 }
 
-/// What every place of a rule has in common, worked out once.
-const Grower = struct {
-    ground: Ground,
-    rule: *const ScatterRule,
-    mask: ?*const Mask,
-    index: u32,
-    half: f32,
-    pitch: f32,
-    keep: f32,
-    jitter: f32,
-    on: ?usize,
-    scale: [3]f32,
-    spread: f32,
-    tilt: f32,
-    sink: f32,
-
-    /// Null for a rule that grows nowhere.
-    fn of(ground: Ground, rule: *const ScatterRule, rule_mask: ?*const Mask, rule_index: u32) ?Grower {
-        const grid = pitchOf(rule) orelse return null;
-        if (rule.mask_len > 0 and rule_mask == null) return null;
-        const spacing = if (std.math.isFinite(rule.spacing)) @max(rule.spacing, 0) else 0;
-        return .{
-            .ground = ground,
-            .rule = rule,
-            .mask = rule_mask,
-            .index = rule_index,
-            .half = ground.scale.size * 0.5,
-            .pitch = grid.pitch,
-            .keep = grid.keep,
-            .jitter = @max(grid.pitch - spacing, 0),
-            .on = if (rule.on_material >= 0) @intCast(rule.on_material) else null,
-            .scale = .{ finiteOr(rule.scale[0], 1), finiteOr(rule.scale[1], 1), finiteOr(rule.scale[2], 1) },
-            .spread = std.math.clamp(finiteOr(rule.scale_jitter, 0), 0, 0.9),
-            .tilt = std.math.clamp(finiteOr(rule.tilt, 0), 0, 1),
-            .sink = finiteOr(rule.sink, 0),
-        };
-    }
-
-    /// What stands at one point of the rule's grid, or null for nothing. It
-    /// follows from the point's number alone, whoever asks and in whatever order.
-    fn at(self: *const Grower, column: u32, row: u32) ?Placed {
-        const ground = &self.ground;
-        const rule = self.rule;
-        const half = self.half;
-        var stream = streamOf(rule, self.index, column, row);
-        const x = -half + (@as(f32, @floatFromInt(column)) + 0.5) * self.pitch + (stream.unit() - 0.5) * self.jitter;
-        const z = -half + (@as(f32, @floatFromInt(row)) + 0.5) * self.pitch + (stream.unit() - 0.5) * self.jitter;
-        const chance = stream.unit();
-        const rank = stream.unit();
-        const size = 1 + self.spread * (stream.unit() * 2 - 1);
-        const height = ground.map.heightAt(ground.scale, x, z) orelse return null;
-        const normal = ground.map.normalAt(ground.scale, x, z) orelse return null;
-        const point = ground_rules.Point{
-            .slope = ground_rules.slopeOf(normal[1]),
-            .height = height,
-            .x = x,
-            .z = z,
-            .u = (x + half) / ground.scale.size,
-            .v = (z + half) / ground.scale.size,
-        };
-        var allowed = self.keep;
-        allowed *= ground_rules.within(point.slope, rule.slope_min, rule.slope_max, 0, rule.slope_min <= 0, rule.slope_max >= 90);
-        allowed *= ground_rules.within(point.height, rule.height_min, rule.height_max, 0, rule.height_min <= terrain_materials.lowest, rule.height_max >= terrain_materials.highest);
-        if (self.mask) |mask| allowed *= mask.value(point.u, point.v, rule.mask_channel);
-        if (self.on) |slot| {
-            const shares = ground_rules.shares(ground.materials, ground.material_masks, point);
-            allowed *= if (slot < shares.len and slot <= ground.materials.len) shares[slot] else 0;
-        }
-        if (!(chance < allowed)) return null;
-
-        // A heading: a point of the square kept inside the unit circle.
-        var heading = [3]f32{ 1, 0, 0 };
-        for (0..8) |_| {
-            const a = stream.unit() * 2 - 1;
-            const b = stream.unit() * 2 - 1;
-            const length = a * a + b * b;
-            if (length > 0.0001 and length <= 1) {
-                heading = normalized(.{ a, 0, b });
-                break;
-            }
-        }
-        const tilt = self.tilt;
-        const up = normalized(.{ normal[0] * tilt, 1 - tilt + normal[1] * tilt, normal[2] * tilt });
-        const along = heading[0] * up[0] + heading[1] * up[1] + heading[2] * up[2];
-        const side = normalized(.{ heading[0] - up[0] * along, heading[1] - up[1] * along, heading[2] - up[2] * along });
-        const front = cross(side, up);
-        return .{
-            .axis_x = scaled(side, self.scale[0] * size),
-            .axis_y = scaled(up, self.scale[1] * size),
-            .axis_z = scaled(front, self.scale[2] * size),
-            .position = .{ x, height - self.sink, z },
-            .rank = rank,
-        };
-    }
-
-    /// The columns, or the rows, of the grid whose places can lie between two
-    /// lines of the terrain's own space: each is in the square round its point.
-    fn between(self: *const Grower, low: f32, high: f32) struct { first: u32, last: u32 } {
-        const every: f32 = @floatFromInt(ownedRange(cellsAcross(self.ground.scale) - 1, self.pitch).last);
-        // Room for the rounding where one lies right on a line.
-        const slack = 0.01 * self.pitch;
-        return .{
-            .first = @intFromFloat(std.math.clamp(@floor((low - slack + self.half) / self.pitch), 0, every)),
-            .last = @intFromFloat(std.math.clamp(@floor((high + slack + self.half) / self.pitch) + 1, 0, every)),
-        };
-    }
-};
-
 /// Append the places of `rule` in cell (`cell_x`, `cell_z`) to `out`, by
 /// `rank`. `rule_mask` is the rule's own mask if it names one and it is there
 /// (naming one that is not: nothing grows).
 pub fn place(allocator: std.mem.Allocator, ground: Ground, rule: *const ScatterRule, rule_mask: ?*const Mask, rule_index: u32, cell_x: u32, cell_z: u32, out: *std.ArrayList(Placed)) error{OutOfMemory}!void {
-    const grower = Grower.of(ground, rule, rule_mask, rule_index) orelse return;
+    const grid = pitchOf(rule) orelse return;
+    if (rule.mask_len > 0 and rule_mask == null) return;
     const across = cellsAcross(ground.scale);
     if (cell_x >= across or cell_z >= across) return;
-    const columns = ownedRange(cell_x, grower.pitch);
-    const rows = ownedRange(cell_z, grower.pitch);
+    const half = ground.scale.size * 0.5;
+    const spacing = if (std.math.isFinite(rule.spacing)) @max(rule.spacing, 0) else 0;
+    const jitter = @max(grid.pitch - spacing, 0);
+    const columns = ownedRange(cell_x, grid.pitch);
+    const rows = ownedRange(cell_z, grid.pitch);
+    const on: ?usize = if (rule.on_material >= 0) @intCast(rule.on_material) else null;
+    const scale = [3]f32{ finiteOr(rule.scale[0], 1), finiteOr(rule.scale[1], 1), finiteOr(rule.scale[2], 1) };
+    const spread = std.math.clamp(finiteOr(rule.scale_jitter, 0), 0, 0.9);
+    const tilt = std.math.clamp(finiteOr(rule.tilt, 0), 0, 1);
+    const sink = finiteOr(rule.sink, 0);
     const start = out.items.len;
 
     var row = rows.first;
@@ -240,24 +141,57 @@ pub fn place(allocator: std.mem.Allocator, ground: Ground, rule: *const ScatterR
         var column = columns.first;
         while (column < columns.last) : (column += 1) {
             if (out.items.len - start >= max_per_cell) break;
-            try out.append(allocator, grower.at(column, row) orelse continue);
+            var stream = streamOf(rule, rule_index, column, row);
+            const x = -half + (@as(f32, @floatFromInt(column)) + 0.5) * grid.pitch + (stream.unit() - 0.5) * jitter;
+            const z = -half + (@as(f32, @floatFromInt(row)) + 0.5) * grid.pitch + (stream.unit() - 0.5) * jitter;
+            const chance = stream.unit();
+            const rank = stream.unit();
+            const size = 1 + spread * (stream.unit() * 2 - 1);
+            const height = ground.map.heightAt(ground.scale, x, z) orelse continue;
+            const normal = ground.map.normalAt(ground.scale, x, z) orelse continue;
+            const point = ground_rules.Point{
+                .slope = ground_rules.slopeOf(normal[1]),
+                .height = height,
+                .x = x,
+                .z = z,
+                .u = (x + half) / ground.scale.size,
+                .v = (z + half) / ground.scale.size,
+            };
+            var allowed = grid.keep;
+            allowed *= ground_rules.within(point.slope, rule.slope_min, rule.slope_max, 0, rule.slope_min <= 0, rule.slope_max >= 90);
+            allowed *= ground_rules.within(point.height, rule.height_min, rule.height_max, 0, rule.height_min <= terrain_materials.lowest, rule.height_max >= terrain_materials.highest);
+            if (rule_mask) |mask| allowed *= mask.value(point.u, point.v, rule.mask_channel);
+            if (on) |slot| {
+                const shares = ground_rules.shares(ground.materials, ground.material_masks, point);
+                allowed *= if (slot < shares.len and slot <= ground.materials.len) shares[slot] else 0;
+            }
+            if (!(chance < allowed)) continue;
+
+            // A heading: a point of the square kept inside the unit circle.
+            var heading = [3]f32{ 1, 0, 0 };
+            for (0..8) |_| {
+                const a = stream.unit() * 2 - 1;
+                const b = stream.unit() * 2 - 1;
+                const length = a * a + b * b;
+                if (length > 0.0001 and length <= 1) {
+                    heading = normalized(.{ a, 0, b });
+                    break;
+                }
+            }
+            const up = normalized(.{ normal[0] * tilt, 1 - tilt + normal[1] * tilt, normal[2] * tilt });
+            const along = heading[0] * up[0] + heading[1] * up[1] + heading[2] * up[2];
+            const side = normalized(.{ heading[0] - up[0] * along, heading[1] - up[1] * along, heading[2] - up[2] * along });
+            const front = cross(side, up);
+            try out.append(allocator, .{
+                .axis_x = scaled(side, scale[0] * size),
+                .axis_y = scaled(up, scale[1] * size),
+                .axis_z = scaled(front, scale[2] * size),
+                .position = .{ x, height - sink, z },
+                .rank = rank,
+            });
         }
     }
     std.mem.sort(Placed, out.items[start..], {}, byRank);
-}
-
-/// Append every place of `rule` between two corners (x, z) of the terrain's own
-/// space, and maybe a few right beside, whatever cells they are of: the same
-/// places as `place` gives there, row by row. For one who asks about less than a cell.
-pub fn placeBetween(allocator: std.mem.Allocator, ground: Ground, rule: *const ScatterRule, rule_mask: ?*const Mask, rule_index: u32, low: [2]f32, high: [2]f32, out: *std.ArrayList(Placed)) error{OutOfMemory}!void {
-    const grower = Grower.of(ground, rule, rule_mask, rule_index) orelse return;
-    const columns = grower.between(low[0], high[0]);
-    const rows = grower.between(low[1], high[1]);
-    var row = rows.first;
-    while (row < rows.last) : (row += 1) {
-        var column = columns.first;
-        while (column < columns.last) : (column += 1) try out.append(allocator, grower.at(column, row) orelse continue);
-    }
 }
 
 fn finiteOr(value: f32, fallback: f32) f32 {

@@ -403,11 +403,9 @@ const kept_categories = [_][]const u8{ "Transform", "Rendering", "UI", "Audio", 
 /// Physics components a client keeps on an entity that is not its own.
 const kept_physics = [_][]const u8{ "RigidBody", "Collider", "Joint", "Rope", "Breakable" };
 /// Behaviours a client keeps on an entity that is not its own (they drive
-/// nothing another peer owns). What a level says about its walkable ground is
-/// part of the level: a client asks for a way over the same ground as the host.
-/// A `SpriteAnimator` only turns a picture's pages: every machine does that by
-/// itself, `state` is what is worth sending.
-const kept_behaviours = [_][]const u8{ "PlayerSlot", "FollowCamera", "Tag", "SpriteAnimator", "NavArea", "NavLink", "NavMesh" };
+/// nothing another peer owns). A `SpriteAnimator` only turns a picture's pages:
+/// every machine does that by itself, `state` is what is worth sending.
+const kept_behaviours = [_][]const u8{ "PlayerSlot", "FollowCamera", "Tag", "SpriteAnimator" };
 
 /// Whether a client keeps the component on an entity that is not its own.
 pub fn isKept(meta_name: []const u8, category: []const u8) bool {

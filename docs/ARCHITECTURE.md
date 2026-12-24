@@ -127,14 +127,6 @@ src/
 │                       Part 2, drawing (docs/SCALE.md -> "Drawing"): gpu/crowd_draw.zig (rows up once a frame, the cull pass, indirect draws, impostor atlases, baked
 │                       models on the GPU) over shaders/crowd_*.wgsl; assets/vat.zig (a skinned glTF's clips baked to vertex animation, core tier);
 │                       crowd/render_tests.zig + gpu/gate25b_tests.zig (the draw gate: 250,000 simulated + 1,000,000 drawn at 1080p)
-├── nav/                agents that find their way (core tier, pure, browser-clean; docs/NAVIGATION.md): the ground in tiles, from solids to polygons —
-│                       sources.zig (what is solid, and what changed) with height_ground.zig and voxel_ground.zig, shapes.zig + voxels.zig (solids cut into
-│                       columns), open_field.zig (where a body fits), regions.zig, contours.zig, triangulate.zig + polygons.zig, heights.zig, narrows.zig (ways for
-│                       one), leaps.zig (jumps, drops and ledges found by rule), builder.zig (one tile), tile.zig, mesh.zig (tiles joined), grounds.zig (a mesh a
-│                       size of body, built on the job pool a few tiles a tick). Ways: search.zig (A*, the funnel), target.zig (where one ends), far.zig (the
-│                       long look), areas.zig, link.zig, placed.zig (`NavLink`, doors), crossing.zig. Agents: system.zig (`Navigation`, the Session's),
-│                       agents.zig + walker.zig (the phases of a tick), avoid.zig (reciprocal avoidance), others.zig, doorways.zig + manners.zig (a crowd at a
-│                       door), sharing.zig (turns on a ladder). Asking: questions.zig, islands.zig, words.zig, map.zig + picture.zig. grid_nav.zig is `zigame.nav.find_path`'s flat grid, on its own
 ├── audio/              AudioEngine over miniaudio (vendor/miniaudio); AudioSource/AudioListener live in components/; host_mode.zig: a window host (`zigame run`, a packaged game, the editor, `zigame sound`) opens the sound device, everything headless and every test build none, ZIGAME_AUDIO=none mutes a run; nodes.zig: zigame's own miniaudio nodes (per-bus meters behind `get_buses`' rms/peak, the ReverbZone room, the AudioOcclusion low-pass fed by a physics ray the Session hands over as `AudioEngine.occluder`); docs/AUDIO.md
 ├── cues/               cue_file.zig (the `cues/<name>.cue.json` format: an effect, a sound and an animation under one name; docs/PROJECT_FORMAT.md -> "Cues").
 │                       ops/cue_ops.zig plays one, net/cues.zig sends it
@@ -192,7 +184,7 @@ src/
 game/game.zig           starter game template (override with -Dgame=<path>)
 web/                    the browser build's JS: zigame-webgpu.js (the engine's wgpu* calls over WebGPU) + wgpu-layout.js (generated); src/web/wgpu.zig is the wasm32 `wgpu` module it implements — docs/WEB.md -> "The WebGPU bridge";
                         index.html + zigame.js (the page runtime `zigame build --web` ships: GPU, game.tar or a project's files into memory over its own WASI, saves in localStorage, input, one frame per animation frame),
-                        zigame-ui.js (paints the screens + HUD from zigame_web_ui()), zigame-typing.js (typing into a text field: input methods, a phone's keyboard, the clipboard), zigame-touch.js (the touch controls on a phone), zigame-net.js (joins a match over the page's WebSocket), zigame-audio.js (the AudioWorklet processor the game's sound plays through; zigame.js
+                        zigame-ui.js (paints the screens + HUD from zigame_web_ui()), zigame-touch.js (the touch controls on a phone), zigame-net.js (joins a match over the page's WebSocket), zigame-audio.js (the AudioWorklet processor the game's sound plays through; zigame.js
                         pulls the mix into it 80 ms ahead — docs/WEB.md -> "Sound"), page.zig (the `web_page` module: the page files embedded for
                         `zigame build --web`, src/package/web.zig; the faces come from dvui_ds via src/web/faces.zig) — docs/WEB.md -> "The page"
 vendor/zmath/           vendored zmath (path dependency)
@@ -358,10 +350,6 @@ movers           the bus opens; every Mover that MOVES (waypoints, oscillate,
                  "Moving platforms"); `behaviours.beforePhysics`
                  ↑ …and everything from here to `Spinner` is SKIPPED entirely
                    while a shown screen has `pauses_world` on
-navigation       the voxel chunks a body may stand on are built, then the ground
-                 that changed (a few tiles), then every NavAgent finds its way,
-                 steps round the others and asks for this frame's velocity — before
-                 physics, which moves the bodies (docs/NAVIGATION.md)
 physics          sync → step → write-back → collision events + ground state
 behaviours       CharacterBody  landed / fell   (physics already said so)  ─┐
                  Mover look_at  (faces where its target is this frame)      │
@@ -582,22 +570,9 @@ interrupt and no approval hook each broke an assumption the editor had been maki
 
 **Provider selection** (`src/editor/agent_session.zig`): `--agent`/`Options.provider` →
 `.zigame/agent.json`'s `provider` → `project.json`'s `agent.provider` (read as raw JSON;
-`project.Manifest` does not model the key) → of the CLIs that work, the one used last on
-this computer. The recorded `provider` is what stops a resume crossing providers. Which CLIs
-are here, whether each works and what a person does next is `src/agent/setup.zig`'s one
-answer, looked up on a thread beside the window; the card in the chat (`src/editor/agent_card.zig`),
-`zigame agent-setup` and `zigame doctor` all ask it. `setup_offers.zig` is what each maker
-charges, `maker_install.zig` runs its installer, `setup_trouble.zig` has every failure's
-sentence and next step.
-
-**Accounts** (docs/EDITOR.md → "Your accounts"): `ways.zig` is every way into an agent, one table
-behind the card, Settings and the command line. `accounts.zig` keeps the person's accounts in their
-own folder, and `launch.zig` makes one a `SetUp`: the program, folder, variables and arguments an
-agent starts with. **Every start of an agent goes through `launch.zig`**, a status question and a
-sign-out too, or another account than the chosen one would run; `launch_tests.zig` looks through
-`src/` for one that does not. What a secret holds is hidden in every line a program prints, in the log
-and in a crash report (`util/secret_words.zig`). Which account a project uses is in the person's file by
-the project's path, never the project's own word: a cloned one could name an account otherwise.
+`project.Manifest` does not model the key) → Claude if installed → whichever CLI is. The
+recorded `provider` is what stops a resume crossing providers. The first-run card lists all
+four with their install commands, Claude first.
 
 **Implemented:** `src/agent/` (the trait as `api.AgentHost`, the three adapters, the Claude
 stream parser, discovery) and `src/editor/agent_session.zig` (the editor's session:

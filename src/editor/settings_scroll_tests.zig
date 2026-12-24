@@ -46,8 +46,7 @@ pub const Fixture = struct {
     permissions_file: []u8,
     session: *ops_mod.Session,
     counting: *CountingAllocator,
-    /// On the heap: half a megabyte (docs/TESTING.md → "The stack a call takes").
-    preview: *preview_pane_mod.PreviewPane,
+    preview: preview_pane_mod.PreviewPane,
     store: settings.Store,
     ctx: context_mod.Context,
     harness: *harness_mod.Harness,
@@ -74,8 +73,6 @@ pub const Fixture = struct {
         const counting = try allocator.create(CountingAllocator);
         errdefer allocator.destroy(counting);
         counting.* = .{ .child = allocator };
-        const preview = try allocator.create(preview_pane_mod.PreviewPane);
-        preview.initInPlace(counting.allocator(), harness.device.device, harness.device.queue, harness.device.instance, &harness.overlay.renderer, session);
         var fixture: Fixture = .{
             .tmp = tmp,
             .root = root,
@@ -83,7 +80,7 @@ pub const Fixture = struct {
             .permissions_file = permissions_file,
             .session = session,
             .counting = counting,
-            .preview = preview,
+            .preview = preview_pane_mod.PreviewPane.init(counting.allocator(), harness.device.device, harness.device.queue, harness.device.instance, &harness.overlay.renderer, session),
             .store = .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} },
             .ctx = .{ .window = undefined, .now = 1.0, .dt = ops_mod.Session.fixed_dt, .settle_pass = true, .text_input_active = false, .fps = 60, .frame_ms = 16 },
             .harness = harness,
@@ -95,7 +92,6 @@ pub const Fixture = struct {
 
     pub fn deinit(self: *Fixture) void {
         self.preview.deinit();
-        allocator.destroy(self.preview);
         self.session.deinit();
         allocator.destroy(self.counting);
         allocator.free(self.permissions_file);

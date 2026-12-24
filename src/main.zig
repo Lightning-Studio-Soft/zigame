@@ -10,7 +10,6 @@ const fbx = @import("assets/fbx.zig");
 const model_convert = @import("assets/model_convert.zig");
 const crash_report = @import("util/crash_report.zig");
 const fatal_signal = @import("util/fatal_signal.zig");
-const open_file_limit = @import("util/open_file_limit.zig");
 
 /// Route `std.log` through the ring buffer the `logs` op and the log drawer
 /// read, as well as stderr — where a runtime level decides what is worth
@@ -56,7 +55,6 @@ pub fn main(init: std.process.Init) u8 {
     // The first thing: where `zigame run`'s startup timeline starts.
     zigame.runtime.startup.process_started_ns = std.Io.Timestamp.now(init.io, .awake).nanoseconds;
     fatal_signal.install();
-    open_file_limit.raise();
     // The faces a web build's page paints its screens with are the design system's, which
     // the core layer cannot reach: hand them over before any command runs (docs/WEB.md).
     web.setDefaultFonts(&web_faces.files);

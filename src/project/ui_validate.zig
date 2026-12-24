@@ -7,8 +7,7 @@
 //! than as an error:
 //!
 //!  - a `Screens` row naming a file that is not there — the menu never opens;
-//!  - a `@key` no `strings.json` answers — the button is labelled `@play`, and what a
-//!    translation of it leaves out (`ui_validate_languages.zig`);
+//!  - a `@key` no `strings.json` answers — the button is labelled `@play`;
 //!  - a `Bar.source` naming a component, field or variable that does not
 //!    exist — the bar reads empty for ever.
 //!
@@ -26,9 +25,7 @@ const components = @import("../components/mod.zig");
 const manifest_mod = @import("manifest.zig");
 const action_map = @import("../runtime/action_map.zig");
 const button_prompt = @import("../ui/button_prompt.zig");
-const newer_file = @import("newer_file.zig");
 const strings_mod = @import("../ui/strings.zig");
-const behaviour = @import("behaviour.zig");
 const theme_mod = @import("../ui/theme.zig");
 const field_access = @import("../ecs/field_access.zig");
 const prefab = @import("../scene/prefab.zig");
@@ -38,13 +35,6 @@ const audio_buses = @import("../audio/buses.zig");
 const setting_mod = @import("../components/setting.zig");
 const credits_assets = @import("../assets/credits.zig");
 const bundled_fonts = @import("bundled_fonts.zig");
-const screen_files = @import("screen_files.zig");
-const ui_rules = @import("ui_validate_rules.zig");
-const SpokenNames = @import("spoken_names.zig").SpokenNames;
-const language_rules = @import("ui_validate_languages.zig");
-const Languages = @import("../ui/languages.zig").Languages;
-const words = @import("../ui/words.zig");
-const Entity = @import("../ecs/sparse_set.zig").Entity;
 
 pub const Project = project_mod.Project;
 pub const ComponentRegistry = registry_mod.ComponentRegistry;
@@ -105,87 +95,49 @@ fn diagnoseWorld(
     var list: std.ArrayList(Diagnostic) = .empty;
     errdefer freeList(allocator, &list);
 
-    const known = try language_rules.checkFiles(allocator, &list, project, table);
     const theme = try checkTheme(allocator, &list, project);
     var map = try inputMap(allocator, project);
-    defer if (map) |*found| found.deinit();
-    const lines: Lines = .{ .table = table, .map = if (map) |*found| found else null };
+    defer if (map) |*known| known.deinit();
+    const lines: Lines = .{ .table = table, .map = if (map) |*known| known else null };
     // The open scene's own text: a `Label` naming a key nothing answers.
     try checkLabels(allocator, &list, world, lines, "the open scene");
-    try language_rules.checkLabels(allocator, &list, world, &known);
     for (world.entitiesWith(components.Label)) |entity| {
         const label = world.getComponent(entity, components.Label).?;
         try checkFont(allocator, &list, project, null, world.getName(entity) orelse "a Label", label.getFont());
     }
 
-    var spoken = SpokenNames.init(allocator, project);
-    defer spoken.deinit();
-    var files = try screen_files.list(allocator, project);
-    defer files.deinit();
+    const listed = components.screens_mod.find(world) orelse return list.toOwnedSlice(allocator);
     // What a client of a networked game would see stand still (docs/NETWORKING.md).
     const networked = try net_check.asksScreens(allocator, project, registry, world);
-    const listed = components.screens_mod.find(world);
-    if (listed) |rows| for (rows.rows()) |*row| {
+    for (listed.rows()) |row| {
         var path_buffer: [128]u8 = undefined;
         const path = row.resolvePath(&path_buffer);
         if (row.getName().len == 0) {
             try add(allocator, &list, .err, null, "Screens has a row with no name", .{});
             continue;
         }
-        if (!project.exists(path)) {
+        const bytes = project.readFile(allocator, path, max_screen_bytes) catch {
             try add(allocator, &list, .err, path, "screen \"{s}\" names {s}, which is not there", .{ row.getName(), path });
             continue;
-        }
-        try checkFile(allocator, &list, registry, world, lines, &known, project, &spoken, &theme, networked, path);
-    };
+        };
+        defer allocator.free(bytes);
 
-    // **A file no row names is a screen too** (docs/UI.md -> "Screens"): shown
-    // by its name, so it is read like the rest. What is wrong in one is a
-    // warning: a project keeps a half-made screen, and still builds.
-    for (files.names) |name| {
-        if (listed) |rows| {
-            if (rows.showsFile(name)) continue;
-        }
-        var path_buffer: [128]u8 = undefined;
-        const path = std.fmt.bufPrint(&path_buffer, screen_files.folder ++ "/{s}.json", .{name}) catch continue;
-        const before = list.items.len;
-        try checkFile(allocator, &list, registry, world, lines, &known, project, &spoken, &theme, networked, path);
-        for (list.items[before..]) |*found| found.severity = .warn;
+        var screen = World.init(allocator);
+        defer screen.deinit();
+        var diag = serialization.Diag{};
+        serialization.worldFromJsonDiag(allocator, &screen, registry, bytes, &diag) catch |err| {
+            const detail = if (diag.message().len > 0) diag.message() else @errorName(err);
+            try add(allocator, &list, .err, path, "{s}", .{detail});
+            continue;
+        };
+        try checkScreen(allocator, &list, registry, world, &screen, lines, project, &theme, path);
+        if (networked) try net_check.screen(Finds{ .allocator = allocator, .list = &list }, registry, world, &screen, path);
     }
-    return list.toOwnedSlice(allocator);
-}
 
-/// One screen file: whether it loads, and then what is in it.
-fn checkFile(
-    allocator: std.mem.Allocator,
-    list: *std.ArrayList(Diagnostic),
-    registry: *const ComponentRegistry,
-    game: *const World,
-    lines: Lines,
-    known: *const Languages,
-    project: *const Project,
-    spoken: *SpokenNames,
-    theme: *const theme_mod.Theme,
-    networked: bool,
-    path: []const u8,
-) error{OutOfMemory}!void {
-    const bytes = project.readFile(allocator, path, max_screen_bytes) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        return add(allocator, list, .err, path, "this screen could not be read ({s})", .{@errorName(err)});
-    };
-    defer allocator.free(bytes);
-    var screen = World.init(allocator);
-    defer screen.deinit();
-    var diag = serialization.Diag{};
-    serialization.worldFromJsonDiag(allocator, &screen, registry, bytes, &diag) catch |err| {
-        // `newer_file.checkProject` says it of a newer zigame's, with both numbers.
-        var newer: [newer_file.max_words]u8 = undefined;
-        if (newer_file.inText(allocator, .scene, bytes, &newer) != null) return;
-        const detail = if (diag.message().len > 0) diag.message() else @errorName(err);
-        return add(allocator, list, .err, path, "{s}", .{detail});
-    };
-    try checkScreen(allocator, list, registry, game, &screen, lines, known, project, spoken, theme, path);
-    if (networked) try net_check.screen(Finds{ .allocator = allocator, .list = list }, registry, game, &screen, path);
+    // A screen file nobody lists is dead weight, and a person who renamed one
+    // in `Screens` has no other way of being told.
+    try checkOrphans(allocator, &list, project, listed);
+    return list.toOwnedSlice(allocator);
 }
 
 fn checkScreen(
@@ -195,9 +147,7 @@ fn checkScreen(
     game: *const World,
     screen: *const World,
     lines: Lines,
-    known: *const Languages,
     project: *const Project,
-    spoken: *SpokenNames,
     theme: *const theme_mod.Theme,
     path: []const u8,
 ) error{OutOfMemory}!void {
@@ -219,35 +169,16 @@ fn checkScreen(
         const button = screen.getComponent(entity, components.Button).?;
         try checkLine(allocator, list, lines, path, screen.getName(entity) orelse "Button", button.getLabel());
         try checkStyle(allocator, list, theme, path, screen.getName(entity) orelse "a Button", button.getStyle());
-        if (button.getLabel().len == 0 and button.icon_len == 0) {
+        if (button.getLabel().len == 0) {
             try add(allocator, list, .warn, path, "{s} has no label, so nothing on it says what it does", .{screen.getName(entity) orelse "a Button"});
         }
-    }
-    for (screen.entitiesWith(components.TextField)) |entity| {
-        const field = screen.getComponent(entity, components.TextField).?;
-        const who = screen.getName(entity) orelse "a TextField";
-        try checkLine(allocator, list, lines, path, who, field.getPlaceholder());
-        try checkLine(allocator, list, lines, path, who, field.getText());
-        try checkStyle(allocator, list, theme, path, who, field.getStyle());
-    }
-    for (screen.entitiesWith(components.Toggle)) |entity| {
-        try checkLine(allocator, list, lines, path, screen.getName(entity) orelse "a Toggle", screen.getComponent(entity, components.Toggle).?.getLabel());
-    }
-    for (screen.entitiesWith(components.Tabs)) |entity| {
-        for (screen.getComponent(entity, components.Tabs).?.getTabs()) |*tab| try checkLine(allocator, list, lines, path, screen.getName(entity) orelse "a Tabs", tab.getLabel());
-    }
-    for (screen.entitiesWith(components.Dropdown)) |entity| {
-        const dropdown = screen.getComponent(entity, components.Dropdown).?;
-        const who = screen.getName(entity) orelse "a Dropdown";
-        for ([_][]const u8{ dropdown.getPlaceholder(), dropdown.getItemLabel() }) |line| try checkLine(allocator, list, lines, path, who, line);
-        for (dropdown.getOptions()) |*option| try checkLine(allocator, list, lines, path, who, option.getLabel());
     }
     for (screen.entitiesWith(components.Panel)) |entity| {
         const panel = screen.getComponent(entity, components.Panel).?;
         const who = screen.getName(entity) orelse "a Panel";
         try checkStyle(allocator, list, theme, path, who, panel.getStyle());
         const file = panel.getImage();
-        if (file.len != 0 and !words.hasValues(file) and !project.exists(file)) {
+        if (file.len != 0 and !project.exists(file)) {
             try add(allocator, list, .err, path, "{s} shows \"{s}\", which is not in the project", .{ who, file });
         }
     }
@@ -256,49 +187,16 @@ fn checkScreen(
         const file = image.getTexture();
         if (file.len == 0) {
             try add(allocator, list, .warn, path, "{s} has no texture", .{screen.getName(entity) orelse "an Image"});
-        } else if (!words.hasValues(file) and !project.exists(file)) {
+        } else if (!project.exists(file)) {
             try add(allocator, list, .err, path, "{s} shows \"{s}\", which is not in the project", .{ screen.getName(entity) orelse "an Image", file });
         }
     }
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    var judge = ui_rules.Judge{
-        .allocator = allocator,
-        .arena = arena.allocator(),
-        .found = list,
-        .registry = registry,
-        .game = game,
-        .screen = screen,
-        .project = project,
-        .spoken = spoken,
-        .theme = theme,
-        .path = path,
-        .strings = lines.table,
-        .languages = known,
-    };
-    try judge.run();
     for (screen.entitiesWith(components.Bar)) |entity| {
         const bar = screen.getComponent(entity, components.Bar).?;
-        const who = screen.getName(entity) orelse "a Bar";
-        if (!try judge.checkOwnName(who, bar.getSource(), entity)) try checkSource(allocator, list, registry, game, path, who, bar.getSource());
-        if (bar.max_source_len != 0) {
-            if (!try judge.checkOwnName(who, bar.getMaxSource(), entity)) try checkSource(allocator, list, registry, game, path, who, bar.getMaxSource());
-        } else if (bar.max == bar.min) {
-            try add(allocator, list, .err, path, "{s} has min == max, so it can only ever read empty", .{who});
+        try checkSource(allocator, list, registry, game, path, screen.getName(entity) orelse "a Bar", bar.getSource());
+        if (bar.max == bar.min) {
+            try add(allocator, list, .err, path, "{s} has min == max, so it can only ever read empty", .{screen.getName(entity) orelse "a Bar"});
         }
-        if (bar.safe_area) if (screen.getParent(entity)) |around| if (!screen.hasComponent(around, components.Screen) and isPlacedIn(screen, around)) {
-            // It begins as a bar on the window's edge, which nothing else on a screen does.
-            try add(allocator, list, .warn, path, "{s} is a Bar in {s} and still keeps clear of the window's edge, which puts it beside its place: say \"safe_area\": false, and an \"offset\" (it begins at 24, 24)", .{ who, screen.getName(around) orelse "another widget" });
-        };
-    }
-    for (screen.entitiesWith(components.List)) |entity| {
-        const shown = screen.getComponent(entity, components.List).?;
-        const who = screen.getName(entity) orelse "a List";
-        try checkStyle(allocator, list, theme, path, who, shown.getStyle());
-        // The row's own default is a style a theme may well not have.
-        if (!std.mem.eql(u8, shown.getRowStyle(), "row")) try checkStyle(allocator, list, theme, path, who, shown.getRowStyle());
-        try checkLine(allocator, list, lines, path, who, shown.getEmptyText());
-        for (shown.getColumns()) |*column| try checkLine(allocator, list, lines, path, who, column.getTitle());
     }
     try checkGameflow(allocator, list, registry, game, screen, project, path);
 }
@@ -481,14 +379,6 @@ fn checkSource(
     }
 }
 
-/// Whether what stands in `around` goes where its own anchor and offset say, as it does
-/// on the window: not in a row, a column or a list.
-fn isPlacedIn(screen: *const World, around: Entity) bool {
-    if (screen.hasComponent(around, components.List)) return false;
-    const panel = screen.getComponent(around, components.Panel) orelse return true;
-    return panel.layout == .absolute;
-}
-
 fn hasEntityNamed(world: *const World, name: []const u8) bool {
     var iter = world.entityIterator();
     while (iter.next()) |entity| {
@@ -506,44 +396,31 @@ fn checkTheme(
     list: *std.ArrayList(Diagnostic),
     project: *const Project,
 ) error{OutOfMemory}!theme_mod.Theme {
-    const plain = theme_mod.Theme{ .draws_as_written = behaviour.of(project.manifest()).screens_draw_as_written };
-    const bytes = project.readFile(allocator, "project.json", max_screen_bytes) catch return plain;
+    const bytes = project.readFile(allocator, "project.json", max_screen_bytes) catch return .{};
     defer allocator.free(bytes);
-    if (std.mem.indexOf(u8, bytes, "\"theme\"") == null) return plain;
-    const theme = theme_mod.fromManifestJsonAs(allocator, bytes, plain.draws_as_written) catch |err| switch (err) {
+    if (std.mem.indexOf(u8, bytes, "\"theme\"") == null) return .{};
+    const theme = theme_mod.fromManifestJson(allocator, bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NotJson => {
             try add(allocator, list, .err, "project.json", "\"theme\" is not an object of theme keys", .{});
-            return plain;
+            return .{};
         },
     };
     try checkFont(allocator, list, project, "project.json", "the theme", theme.getFont());
-    if (theme.styles_dropped != 0) {
-        try add(allocator, list, .warn, "project.json", "the theme names {d} style(s) it cannot keep: a theme holds {d}{s}, and a style's name has at most {d} letters", .{
-            theme.styles_dropped,
-            theme.styleRoom(),
-            if (theme.draws_as_written) "" else " with screens_draw_as_written off (docs/PROJECT_FORMAT.md, \"Behaviour\")",
-            theme_mod.max_style_name_len,
-        });
-    }
     for (theme.styles[0..theme.style_count]) |*entry| {
         const file = entry.getImage();
-        var who_buffer: [96]u8 = undefined;
-        const who = (if (entry.state == .normal)
-            std.fmt.bufPrint(&who_buffer, "theme style \"{s}\"", .{entry.getName()})
-        else
-            std.fmt.bufPrint(&who_buffer, "theme style \"{s}\", {s}", .{ entry.getName(), @tagName(entry.state) })) catch "a theme style";
         if (file.len != 0 and !project.exists(file)) {
-            try add(allocator, list, .err, "project.json", "{s} shows \"{s}\", which is not in the project", .{ who, file });
+            try add(allocator, list, .err, "project.json", "theme style \"{s}\" shows \"{s}\", which is not in the project", .{ entry.getName(), file });
         }
+        var who_buffer: [96]u8 = undefined;
+        const who = std.fmt.bufPrint(&who_buffer, "theme style \"{s}\"", .{entry.getName()}) catch "a theme style";
         try checkFont(allocator, list, project, "project.json", who, entry.getFont());
     }
     return theme;
 }
 
 /// A widget's `style` names one the theme has; otherwise it silently takes
-/// none, which is a typo's usual way of hiding. One a row names (`{item.rank}`) is
-/// `ui_validate_rules.zig`'s.
+/// none, which is a typo's usual way of hiding.
 fn checkStyle(
     allocator: std.mem.Allocator,
     list: *std.ArrayList(Diagnostic),
@@ -552,7 +429,7 @@ fn checkStyle(
     who: []const u8,
     name: []const u8,
 ) error{OutOfMemory}!void {
-    if (name.len == 0 or words.hasValues(name) or theme.style(name) != null) return;
+    if (name.len == 0 or theme.style(name) != null) return;
     try add(allocator, list, .warn, path, "{s} names style \"{s}\", which the theme does not have, so it takes none (project.json theme.styles)", .{ who, name });
 }
 
@@ -582,7 +459,43 @@ fn checkFont(
     }
 }
 
-pub fn add(
+/// A `ui/*.json` on disk that no `Screens` row names.
+fn checkOrphans(
+    allocator: std.mem.Allocator,
+    list: *std.ArrayList(Diagnostic),
+    project: *const Project,
+    listed: *const components.Screens,
+) error{OutOfMemory}!void {
+    var directory = std.Io.Dir.cwd().openDir(blocking_io(), joinPath(project, "ui"), .{ .iterate = true }) catch return;
+    defer directory.close(blocking_io());
+    var walker = directory.iterate();
+    while (walker.next(blocking_io()) catch null) |entry| {
+        if (entry.kind != .file) continue;
+        if (!std.mem.endsWith(u8, entry.name, ".json")) continue;
+        var named = false;
+        for (listed.rows()) |row| {
+            var buffer: [128]u8 = undefined;
+            const path = row.resolvePath(&buffer);
+            const base = std.fs.path.basename(path);
+            if (std.mem.eql(u8, base, entry.name)) named = true;
+        }
+        if (named) continue;
+        try add(allocator, list, .warn, null, "ui/{s} is not in the scene's Screens list, so nothing can show it", .{entry.name});
+    }
+}
+
+/// `<root>/ui`, in a static buffer (the walk is one call deep).
+var path_scratch: [std.Io.Dir.max_path_bytes]u8 = undefined;
+
+fn joinPath(project: *const Project, rest: []const u8) []const u8 {
+    return std.fmt.bufPrint(&path_scratch, "{s}/{s}", .{ project.root, rest }) catch project.root;
+}
+
+fn blocking_io() std.Io {
+    return @import("../util/blocking_io.zig").io();
+}
+
+fn add(
     allocator: std.mem.Allocator,
     list: *std.ArrayList(Diagnostic),
     severity: api.Severity,
@@ -606,5 +519,4 @@ fn freeList(allocator: std.mem.Allocator, list: *std.ArrayList(Diagnostic)) void
 
 test {
     _ = @import("ui_validate_tests.zig");
-    _ = ui_rules;
 }

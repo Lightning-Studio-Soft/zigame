@@ -46,7 +46,7 @@ const agent_api = @import("../agent/api.zig");
 const agent_models = @import("../agent/models.zig");
 const discover = @import("../agent/discover.zig");
 const agent_mod = @import("../agent/agent.zig");
-const console_card = @import("../agent/console_process.zig");
+const console_card = @import("console_card.zig");
 const ops_api = @import("../ops/api.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const mentions = @import("mentions.zig");
@@ -61,7 +61,6 @@ const document_sheet = @import("document_sheet.zig");
 const chat_links = @import("chat_links.zig");
 const chat_log = @import("chat_log.zig");
 const history_cards = @import("history_cards.zig");
-const search_field = @import("search_field.zig");
 const history_thumbs = @import("history_thumbs.zig");
 const prompt_chips = @import("prompt_chips.zig");
 const prompts_mod = @import("../project/prompts.zig");
@@ -93,7 +92,6 @@ const chat_top_row = @import("chat_top_row.zig");
 const chat_history_strip = @import("chat_history_strip.zig");
 const chat_history_sheet = @import("chat_history_sheet.zig");
 const chat_transcript = @import("chat_transcript.zig");
-const agent_card = @import("agent_card.zig");
 const chat_setup = @import("chat_setup.zig");
 const chat_history_cards = @import("chat_history_cards.zig");
 const chat_history_actions = @import("chat_history_actions.zig");
@@ -141,7 +139,6 @@ pub const source_files = [_][]const u8{
     "chat_pictures.zig",
     "tip_line.zig",
     "whats_new.zig",
-    "search_field.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -174,10 +171,6 @@ pub const redo_tag = "chat.redo";
 pub const history_button_tag = "chat.history";
 pub const history_popover_tag = "chat.history-popover";
 pub const history_all_tag = "chat.history.all";
-/// "Start one", in a project that has no history: on the sheet and in the
-/// timeline, which may both be open.
-pub const history_start_tag = "chat.history.start";
-pub const history_popover_start_tag = "chat.history-popover.start";
 pub const history_return_tag = "chat.history.return";
 /// The timeline's rows, newest first.
 pub const history_row_tags = [_][]const u8{ "chat.history.row.0", "chat.history.row.1", "chat.history.row.2", "chat.history.row.3", "chat.history.row.4", "chat.history.row.5", "chat.history.row.6", "chat.history.row.7" };
@@ -210,6 +203,23 @@ pub const thinking_tag = "chat-thinking";
 /// The message list's visible region (the box around its scroll area): what a
 /// test measures "is this card still on screen" against.
 pub const messages_tag = "chat-messages";
+
+/// The setup card's per-provider button (Install / Confirm install, or Sign
+/// in / Confirm sign in), by `@intFromEnum(provider)` — what a test presses.
+pub const setup_install_tags = setupTags("chat-setup-install-");
+pub const setup_sign_in_tags = setupTags("chat-setup-sign-in-");
+/// The setup card's two global buttons.
+pub const setup_check_again_tag = "chat-setup-check-again";
+pub const setup_copy_command_tag = "chat-setup-copy-command";
+
+/// The newest sign-in console card's parts:
+/// the whole link, its Open and Copy link, the code
+/// field and its Send.
+pub const console_link_tag = "chat-console-link";
+pub const console_open_link_tag = "chat-console-open-link";
+pub const console_copy_link_tag = "chat-console-copy-link";
+pub const console_code_tag = "chat-console-code";
+pub const console_send_tag = "chat-console-send";
 
 /// **Where Open link and Copy link go in a test**: the browser and the
 /// clipboard belong to the person whose desktop runs the test, so a test
@@ -348,7 +358,7 @@ pub const AssetsRequest = struct {
 /// pane. `/assets` has carried its own request since Phase 9; `/input` and
 /// `/settings` are the same handoff, one field wider.
 pub const SheetRequest = struct {
-    which: enum { input, settings, permissions, accounts, theme, style, screens, camera, prefabs, scenes, publish, sounds, upgrade, graph, features, news },
+    which: enum { input, settings, permissions, theme, style, screens, camera, prefabs, scenes, publish, sounds, upgrade, graph, features, news },
     filter: [64]u8 = @splat(0),
 
     pub fn filterText(self: *const SheetRequest) []const u8 {
@@ -358,10 +368,8 @@ pub const SheetRequest = struct {
 
 pub const HistorySheet = struct {
     tab: HistoryTab = .checkpoints,
-    /// The words the tab is searched for, and the row the keys are on.
-    search: search_field.Search = .{},
-    /// The tab that search was made on: another one starts with its own.
-    searched: HistoryTab = .checkpoints,
+    /// The filter field's text (`\0`-terminated, as every `ds.textInput` is).
+    filter: [64]u8 = @splat(0),
     /// The row the inline name field ("Save version", "Fork from here") is
     /// open on, by short sha.
     naming: ?HistoryRef = null,
@@ -416,14 +424,20 @@ pub const Followup = union(enum) {
     /// A click on the open document sheet.
     document_action: document_sheet.Action,
     restart,
-    /// The setup card's buttons (`agent_card.zig`).
-    agent_setup: agent_card.Click,
+    copy_command,
+    check_again,
     /// The Set up Blender card's buttons.
     blender_install,
     blender_check_again,
     blender_close,
-    /// A console card (Blender's setup, a replay run) finished running.
+    /// A console card (Install / Sign in / a replay run) finished running.
     console_exited: usize,
+    /// The sign-in card at this entry: send its code field to the child.
+    console_send: usize,
+    /// The sign-in card at this entry: open its link in the browser.
+    console_open_link: usize,
+    /// The sign-in card at this entry: its link on the clipboard.
+    console_copy_link: usize,
     /// Keep (or discard) the edits made while the scene was playing.
     play_changes: struct { index: usize, keep: bool },
     /// "Fix it" on one failing case of the test card at `card`.
@@ -460,8 +474,6 @@ pub const Followup = union(enum) {
     history_make_main: HistoryRef,
     /// "Keep both": report the two lines, change nothing.
     history_keep_both: HistoryRef,
-    /// Begin the history of a project that has none (`startHistory`).
-    history_start,
     /// Undo / redo from the strip's two buttons.
     history_undo,
     history_redo,
@@ -480,7 +492,7 @@ pub const Followup = union(enum) {
     /// itself.
     pub fn movesToLiveEnd(self: Followup) bool {
         return switch (self) {
-            .agent_setup, .console_exited, .copy_error => false,
+            .copy_command, .check_again, .console_exited, .copy_error, .console_send, .console_open_link, .console_copy_link => false,
             // A file or a picture opened from a card the person scrolled to.
             .screenshot, .open_document, .document_action => false,
             .blender_check_again, .blender_close => false,
@@ -489,6 +501,26 @@ pub const Followup = union(enum) {
             else => true,
         };
     }
+};
+
+/// What a running `console_card.Probe`'s answer is for. Both questions block
+/// (a PATH scan; a child process with a 20-second budget) and used to be asked
+/// from the draw path — see `Probe`'s doc comment.
+pub const ProbePurpose = union(enum) {
+    /// "Install" was confirmed for a provider that needs npm: run the install
+    /// command if npm is there, explain if it is not.
+    install: agent_api.Provider,
+    /// A sign-in console card exited: say what the provider's own status
+    /// command reports.
+    sign_in: agent_api.Provider,
+    /// An install just found the CLI: is it signed in already (a reinstall)?
+    after_install: agent_api.Provider,
+    /// **Check again** on the setup card while it is up for signing in: the
+    /// agent starts once the CLI's own status says it is signed in.
+    check_again: agent_api.Provider,
+    /// **The agent just started** (`checkSignInAtStart`): signed out, the
+    /// setup card comes up with its Sign in before the person types.
+    at_start: agent_api.Provider,
 };
 
 /// What feeds the conversation.
@@ -725,6 +757,9 @@ pub const ChatPane = struct {
     /// isTurnScoped`) and its row is no longer the one Undo reverts
     /// (`refreshHistory`).
     turn_revision: ?u32 = null,
+    /// The "Sign in" chip was pressed: the setup card scrolls its active
+    /// provider's Sign in row into view and arms it (`drawProviderRow`).
+    open_sign_in: bool = false,
     /// **"Plan first"** (the agent picker's switch): every turn the person
     /// sends is a plan turn (`api.Turn.plan`) until they turn it off. Read it
     /// through `planFirstOn`: not every CLI, nor Turbo mode, has one.
@@ -736,19 +771,19 @@ pub const ChatPane = struct {
     mcp_connected: bool = false,
     /// The first `init` of a spawn has been announced with a system note.
     announced: bool = false,
-    /// The CLI reported a sign-in failure: the setup card is up for it.
+    /// The CLI reported a sign-in failure: the first-run sheet says so.
     auth_error: bool = false,
-    /// **The setup card stays up**: the agent's own status says it is signed out, an
-    /// install or a sign-in is under way, or the person asked for it. It goes once an
-    /// agent works (`useAgent`), or when a turn succeeds.
+    /// **The setup card stays up for signing in** (the clean-account live
+    /// gate, 2026-09-27): an Install found the CLI, a sign-in was started, or
+    /// Check again found a CLI installed by hand. It goes when Check again
+    /// finds the CLI signed in (`discover.checkSignedIn`, on a probe) and
+    /// starts the agent, or when a turn succeeds. Without it the card vanished
+    /// the moment the CLI existed, and the note under it named a Sign in and
+    /// a Check again that were nowhere.
     setup_open: bool = false,
-    /// The step the setup card was at in the last frame: each one is shown from its title
-    /// (`chat_setup.drawFirstRun`).
-    setup_step: ?agent_card.StageName = null,
-    /// **The setup card** (`agent_card.zig`): from no agent to one that answers.
-    agent_card: agent_card.AgentCard = .{},
-    /// The CLI's last words before it ended: it does not know what it was asked.
-    agent_too_old: bool = false,
+    /// The setup card stood in the last frame: when it comes up it is shown from
+    /// its title (`chat_setup.drawFirstRun`).
+    setup_drawn: bool = false,
     /// **The Set up Blender card**:
     /// `/blender`, the Settings sheet, or a Blender tool the agent
     /// called while Blender was missing open it; its Close closes it.
@@ -763,6 +798,10 @@ pub const ChatPane = struct {
     /// The Blender card (`blender_jobs_card.zig`): one for every Blender step the
     /// agent has under way off the frame; `pumpAgent` answers the finished.
     blender_jobs_card: blender_jobs_card_mod.BlenderJobsCard = .{},
+    /// What each provider's own status command last said
+    /// (`discover.checkSignedIn`, by `@intFromEnum(provider)`); null before
+    /// anything asked. The setup card's row shows "Signed in" for `.signed_in`.
+    sign_in_status: [agent_session.provider_count]?discover.SignInStatus = @splat(null),
     /// **Ask the CLI's own sign-in status each time it starts**
     /// (`checkSignInAtStart`). The editor's shell turns it on; a test over a
     /// stand-in CLI that does not answer `auth status` leaves it off.
@@ -873,6 +912,11 @@ pub const ChatPane = struct {
     mention: ?MentionPopup = null,
     /// The footer's rect this frame, physical: the popup stands on its top edge.
     popup_anchor: dvui.Rect.Physical = .{},
+    /// First-run card: "Install"/"Sign in" arm-then-confirm state, indexed by
+    /// `@intFromEnum(provider)` — a timestamp (`ctx.now`) the button stays
+    /// armed until; a second click within the window runs the command.
+    install_armed_until: [agent_session.provider_count]f64 = @splat(0),
+    sign_in_armed_until: [agent_session.provider_count]f64 = @splat(0),
     /// **Install runs the harmless `echo installed`** — what
     /// `ZIGAME_FAKE_INSTALL` does for a live drive, set directly by a test
     /// (a test cannot give its own process an environment variable).
@@ -880,7 +924,10 @@ pub const ChatPane = struct {
     /// Where Open link / Copy link go instead of the browser and the
     /// clipboard — a test's (`LinkRecorder`); null is the real ones.
     link_recorder: ?*LinkRecorder = null,
-    /// The newest console card, by entry index: its output's tag.
+    /// The newest sign-in console card, by entry index: the one that carries
+    /// the tags (a tag is unique in a frame). Found each frame before the list.
+    newest_sign_in: ?usize = null,
+    /// The newest console card of any kind, the same way: its output's tag.
     newest_console: ?usize = null,
     /// Backing storage for `mention.candidates[i].name`/`.entity` while the
     /// trigger is `.mention`, plus the per-entity "another entity shares this
@@ -896,7 +943,7 @@ pub const ChatPane = struct {
     /// by a button the card hides while it is armed, and a second click while
     /// one is running is answered with a note instead of a second thread.
     probe: ?*console_card.Probe = null,
-    probe_provider: agent_api.Provider = .claude,
+    probe_purpose: ProbePurpose = .{ .sign_in = .claude },
     /// Where a console card copies its lines to for drawing, so the process's
     /// mutex is held for a memcpy and not for a card's worth of widgets. A
     /// field, not a local: 32 KB does not belong on the frame's stack, and one
@@ -936,11 +983,6 @@ pub const ChatPane = struct {
     /// half-finished merge is a state the strip must NAME rather than draw an
     /// empty list for (`History.checkHealth`, docs/HISTORY.md → "Safety").
     history_problem: []const u8 = "",
-    /// The problem is that this project has no history, and one can begin
-    /// (`chat_history_sheet.drawNoHistory`).
-    history_missing: bool = false,
-    /// Why the last try to begin one did not work, or "".
-    history_start_problem: []const u8 = "",
     /// `/ui-dump`: the pending capture of the editor's own layout
     /// (docs/TESTING.md -> "The UI dump and lint"). Idle unless the command
     /// armed it.
@@ -1072,14 +1114,8 @@ pub const ChatPane = struct {
     /// What the person still has to do before there is an agent to talk to: the
     /// card in the chat is where they do it (`chat_setup.zig`).
     pub fn agentNeed(self: *const ChatPane) AgentNeed {
-        const looking = switch (self.mode) {
-            .live => |agent| agent.looking,
-            .demo => false,
-        };
-        if (looking) return .nothing;
         if (!self.agentsHere().any) return .install;
-        // One that may answer all the same needs nothing first, whatever its card asks.
-        if (self.setupNeeded() and !self.mayAnswer()) return .sign_in;
+        if (self.setupCardShown()) return .sign_in;
         return if (self.agentIsDown()) .restart else .nothing;
     }
 
@@ -1171,7 +1207,6 @@ pub const ChatPane = struct {
         if (self.trust_prompt) |prompt| prompt.destroy();
         self.trust_prompt = null;
         self.blender_card.deinit();
-        self.agent_card.deinit();
         self.thumbs.deinit();
         self.history_arena.deinit();
         self.side_arena.deinit();
@@ -1209,7 +1244,6 @@ pub const ChatPane = struct {
         self.pumpReplay();
         self.pumpPerfWarnings();
         self.pumpProbe();
-        chat_history_actions.pumpHistoryStart(self);
         self.refreshHistory();
         const agent = switch (self.mode) {
             .live => |agent| agent,
@@ -1220,13 +1254,6 @@ pub const ChatPane = struct {
         agent.followPermissions(self.isBusy());
         // A model or effort chosen through any door (`state_file.writeChoice`).
         _ = agent.followChoice(self.isBusy());
-        // An account changed or removed in Settings.
-        if (agent.followAccounts(self.isBusy())) {
-            self.agent_card.forget();
-            self.announced = false;
-        }
-        // The look at this computer, an installer, a sign-in under way.
-        self.agent_card.pump(self, agent);
         // A CLI that just started (any of the doors above, or the shell's
         // own spawn): is it signed in? Asked off the frame, once per start.
         self.checkSignInAtStart(agent);
@@ -1404,7 +1431,6 @@ pub const ChatPane = struct {
     pub const runHistoryAction = chat_history_actions.runHistoryAction;
     const asidePrefix = chat_history_actions.asidePrefix;
     pub const reportHistoryFailure = chat_history_actions.reportHistoryFailure;
-    pub const applyStartHistory = chat_history_actions.applyStartHistory;
     pub const applyRedo = chat_history_actions.applyRedo;
     pub const applyUndo = chat_history_actions.applyUndo;
     pub const applySaveVersion = chat_history_actions.applySaveVersion;
@@ -1638,7 +1664,6 @@ pub const ChatPane = struct {
     const consumeDocumentKeys = chat_documents.consumeDocumentKeys;
     const drawDocument = chat_documents.drawDocument;
     pub const applyDocument = chat_documents.applyDocument;
-    pub const drawNoHistory = chat_history_sheet.drawNoHistory;
     pub const drawCheckpointRows = chat_history_sheet.drawCheckpointRows;
     pub const drawAsideRows = chat_history_sheet.drawAsideRows;
     pub const drawCheckpointRow = chat_history_sheet.drawCheckpointRow;
@@ -1667,31 +1692,34 @@ pub const ChatPane = struct {
     const error_lead_width = chat_transcript.error_lead_width;
     pub const drawErrorCard = chat_transcript.drawErrorCard;
 
-    pub const changeAgent = chat_followups.changeAgent;
-    pub const agentChanged = chat_followups.agentChanged;
-
-    // The setup card's doings and the console cards: `chat_setup.zig`.
+    // The setup card and its console cards: `chat_setup.zig`.
     pub const drawFirstRun = chat_setup.drawFirstRun;
     pub const setupCardShown = chat_setup.setupCardShown;
-    pub const setupNeeded = chat_setup.setupNeeded;
-    pub const mayAnswer = chat_setup.mayAnswer;
-    pub const useAgent = chat_setup.useAgent;
-    pub const restartAgent = chat_setup.restartAgent;
-    pub const answeredSignedOut = chat_setup.answeredSignedOut;
-    pub const rememberAnswered = chat_setup.rememberAnswered;
+    pub const drawProviderRow = chat_setup.drawProviderRow;
+    pub const drawInstallButton = chat_setup.drawInstallButton;
+    pub const drawSignInButton = chat_setup.drawSignInButton;
+    pub const startInstall = chat_setup.startInstall;
     pub const fakeInstall = chat_setup.fakeInstall;
+    pub const runInstallCommand = chat_setup.runInstallCommand;
+    pub const startProbe = chat_setup.startProbe;
     const pumpProbe = chat_setup.pumpProbe;
+    const signInAnswer = chat_setup.signInAnswer;
+    pub const startSignIn = chat_setup.startSignIn;
     pub const startConsole = chat_setup.startConsole;
+    const commandStyle = chat_setup.commandStyle;
     pub const drawConsoleCard = chat_setup.drawConsoleCard;
+    pub const drawSignInHelp = chat_setup.drawSignInHelp;
     pub const consoleExited = chat_setup.consoleExited;
     pub const openBlenderCard = chat_setup.openBlenderCard;
     pub const startBlenderSetup = chat_setup.startBlenderSetup;
     pub const noteBlenderStatus = chat_setup.noteBlenderStatus;
+    pub const sendConsoleCode = chat_setup.sendConsoleCode;
+    pub const handOverLink = chat_setup.handOverLink;
     pub const providerExecutable = chat_setup.providerExecutable;
     pub const checkAgain = chat_setup.checkAgain;
+    pub const startAgentFromCard = chat_setup.startAgentFromCard;
     pub const checkSignInAtStart = chat_setup.checkSignInAtStart;
     pub const signInAgain = chat_setup.signInAgain;
-    pub const setUpAgent = chat_setup.setUpAgent;
     pub const noteSignInFailed = chat_setup.noteSignInFailed;
 
     // ─── Thinking and plan cards ─
@@ -1995,6 +2023,7 @@ test {
     // turn's caption and next steps, and a plan turn end to end.
     _ = @import("chat_turn_tests.zig");
     // The setup card as the clean-account live gate met it: Install, sign in.
+    _ = @import("setup_card_tests.zig");
     // The next steps after a sign-in error and after a rollback, and what a
     // turn sent while the game plays tells the agent.
     _ = @import("firstrun_chat_tests.zig");

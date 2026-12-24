@@ -17,7 +17,6 @@
 const std = @import("std");
 const api = @import("api.zig");
 const codex = @import("codex.zig");
-const secret_words = @import("../util/secret_words.zig");
 const codex_hook = @import("codex_hook.zig");
 const ops_api = @import("../ops/api.zig");
 
@@ -1814,21 +1813,6 @@ test "Stop ends a turn with everything it started, at once" {
     try expect(!survived(&turn.tmp));
 }
 
-test "Stop ends what a turn is starting at that moment too" {
-    // A job object misses nobody (`process_tree_tests.zig`).
-    if (is_windows) return error.SkipZigTest;
-    const starts_many = sh_opening ++ "i=0; while [ $i -lt 100 ]; do (" ++ sh_gate ++ "; echo > survived) & i=$((i + 1)); done; wait\n";
-    for (0..10) |_| {
-        var turn = try StandInTurn.start("starting-codex", starts_many, "", .{ .stop_grace_ms = never_ms });
-        defer turn.deinit();
-        try pollUntil(turn.host, turnTaken);
-        try turn.host.interrupt();
-        try turn.release();
-        awaitOrphans(turn.host);
-        try expect(!survived(&turn.tmp));
-    }
-}
-
 test "an editor that closes ends a turn with everything it started, in the grace it is given" {
     // The host's own grace never passes: only the editor's ends this.
     var turn = try StandInTurn.start("closing-codex", comptime sh_opening ++ sh_outlive, comptime ps_opening ++ ps_outlive, .{ .stop_grace_ms = never_ms });
@@ -2265,16 +2249,16 @@ test "a lane session's token is in Codex's environment, and its command line nam
     try expect(indexOfArg(argv, "mcp_servers.zigame.url=\"http://127.0.0.1:51800/mcp\"") != null);
     try expectEqualStrings("-", argv[argv.len - 1]);
 
-    var environ = try codex.CodexHost.turnEnviron(testing.allocator, null, token);
+    var environ = (try codex.CodexHost.turnEnviron(testing.allocator, token)).?;
     defer environ.deinit();
-    try expectEqualStrings(token, environ.map.get(codex.lane_token_variable).?);
+    try expectEqualStrings(token, environ.get(codex.lane_token_variable).?);
 
     // The main session: neither.
     const plain = try codex.CodexHost.turnExtraArgs(arena, &.{"--dev"}, null);
     try expectEqual(@as(usize, 1), plain.len);
-    var main_environ = try codex.CodexHost.turnEnviron(testing.allocator, null, null);
-    defer main_environ.deinit();
-    try expect(main_environ.map.get(codex.lane_token_variable) == null);
+    var main_environ = try codex.CodexHost.turnEnviron(testing.allocator, null);
+    defer if (main_environ) |*map| map.deinit();
+    if (main_environ) |*map| try expect(map.get(codex.lane_token_variable) == null);
 }
 
 test "the lane guide tells the main Codex agent how to start lanes and hear from them, that its own subagents are not lanes, and stays short" {
@@ -2317,15 +2301,4 @@ test "a chosen effort is passed as Codex's model_reasoning_effort, and none leav
     plain.effort = null;
     const none = try codex.CodexHost.buildArgv(arena_state.allocator(), plain, .workspace_write, null, &.{}, null);
     for (none) |arg| try expect(std.mem.indexOf(u8, arg, "model_reasoning_effort") == null);
-}
-
-test "a secret that comes in two pieces of a reasoning summary is hidden in the whole of it" {
-    try secret_words.hold("made-up-token");
-    defer secret_words.letGo("made-up-token");
-    var parsed = try Parsed.run(
-        \\{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"m","turnId":"t","itemId":"r1","summaryIndex":0,"delta":"The key is made-up"}}
-        \\{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"m","turnId":"t","itemId":"r1","summaryIndex":0,"delta":"-token."}}
-    );
-    defer parsed.deinit();
-    try expectEqualStrings("The key is *************.", parsed.items()[parsed.items().len - 1].thinking.text);
 }

@@ -272,14 +272,8 @@ pub const LiveSource = struct {
         } catch |err| return std.fmt.bufPrint(buffer, "{s}: {s}", .{ name, @errorName(err) }) catch "refused";
         defer answer.deinit();
         refreshFn(ctx);
-        const refused = answer.refused;
-        if (refused.len == 0) return null;
-        // Whole there: the caller has room for a line.
-        log.info("{s}", .{refused});
-        var cut = @min(refused.len, buffer.len);
-        while (cut > 0 and cut < refused.len and (refused[cut] & 0xC0) == 0x80) cut -= 1;
-        @memcpy(buffer[0..cut], refused[0..cut]);
-        return buffer[0..cut];
+        if (answer.refused.len == 0) return null;
+        return std.fmt.bufPrint(buffer, "{s}", .{answer.refused}) catch answer.refused[0..@min(answer.refused.len, buffer.len)];
     }
 
     /// On the frame thread: the session's merge job takes it off the frame
@@ -393,7 +387,7 @@ pub const LiveSource = struct {
             };
             if (!one.missing) {
                 row.changed = changedCount(arena, self.io, one.path, one.record.base);
-                row.unsaved = std.math.lossyCast(u32, lane_mod.unsavedCount(arena, self.io, one.path) catch 0);
+                row.unsaved = unsavedCount(arena, self.io, one.path);
                 row.checkpoint_at = lastCheckpoint(arena, self.io, one.path);
             }
             try self.fillWorker(arena, &row);
@@ -454,6 +448,16 @@ pub fn changedCount(arena: Allocator, io: std.Io, lane_path: []const u8, base: [
         }
     }
     return @intCast(@min(names.count(), std.math.maxInt(u32)));
+}
+
+/// Files in a lane that differ from its last checkpoint. Read-only.
+pub fn unsavedCount(arena: Allocator, io: std.Io, lane_path: []const u8) u32 {
+    var runner: git_mod.Runner = .{ .io = io, .root = lane_path };
+    const text = (runner.probe(arena, &.{ "--no-optional-locks", "status", "--porcelain" }) catch null) orelse return 0;
+    var count: u32 = 0;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |_| count += 1;
+    return count;
 }
 
 /// A folder's last checkpoint (its last commit), Unix seconds; 0 when none.

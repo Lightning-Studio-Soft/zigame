@@ -187,7 +187,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const executable = args.claude orelse blk: {
-        var discovery = try agent.discover.discover(gpa, args.provider, null);
+        var discovery = try agent.discover.discover(gpa, args.provider);
         defer agent.discover.deinitDiscovery(gpa, &discovery);
         const found = discovery.executable orelse {
             std.debug.print("{s} not found; pass --claude <exe>\n", .{@tagName(args.provider)});

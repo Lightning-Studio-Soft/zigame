@@ -248,27 +248,34 @@ fn paragraph(src: std.builtin.SourceLocation, id_extra: usize, text: []const u8,
 }
 
 /// **Apply the person's answer**: remember it (Trust only), make the Session
-/// trusted (Trust only), and let the agent CLI start either way, with the
+/// trusted (Trust only), and start the agent CLI either way — with the
 /// project's own settings on or off (one that cannot leave them off says that
-/// it does not start). The chat starts it (`chat_followups.answerTrust`).
-/// Returns the chat's note.
+/// it does not start). Returns the chat's note.
 pub fn answer(prompt: *const Prompt, choice: Choice, session: *Session, agent: ?*AgentSession) []const u8 {
     switch (choice) {
         .trust => {
             const digest = prompt.report.digestHex();
             const kept = trusted_projects.remember(prompt.allocator, session.io, prompt.store_file, prompt.root, &digest);
             session.trustProject();
-            if (agent) |live| live.trust = .trusted;
+            if (agent) |live| start(live, .trusted);
             log.info("{s}: trusted ({s})", .{ prompt.root, if (kept) "remembered" else "this session only" });
             return if (kept) trusted_note else trusted_once_note;
         },
         .open_untrusted => {
-            if (agent) |live| live.trust = .untrusted;
+            if (agent) |live| start(live, .untrusted);
             log.info("{s}: opened without trusting", .{prompt.root});
             const starts = if (agent) |live| !live.capabilities().needs_trust else true;
             return if (starts) untrusted_note else unstarted_note;
         },
     }
+}
+
+/// Set the agent's trust and start it when it can start (a CLI was found
+/// and the MCP server is up — the runtime's own condition).
+fn start(live: *AgentSession, standing: agent_session.Trust) void {
+    live.trust = standing;
+    if (!live.available() or live.mcp_url == null) return;
+    live.spawn() catch |err| log.err("agent not started: {s}", .{@errorName(err)});
 }
 
 test {

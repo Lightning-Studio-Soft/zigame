@@ -170,12 +170,9 @@ are allowed) is a perfectly good regression test.
 | `seed` | the project seed the run used |
 | `step` | the fixed simulation step, in seconds |
 | `viewport` | physical `[width,height]` in the header and on resize rows; omitted in older files means 1280×720 |
-| `edges` | `[left,top,right,bottom]`, how many of those pixels the machine said are covered (a phone's notch and home bar, docs/UI.md → "Every window"), in the header and on a row when it changes; omitted means none |
-| `language` | the tag of the language the screens spoke, in the header, since a longer line moves what is pressed; omitted means the game's own |
 | `screens` | header list of screens shown before frame 0, in stack order; omitted means none |
-| `windows` | header list of where the player had put the game's windows (as in `progress.json`, docs/PROJECT_FORMAT.md → "The player's progress"), so that a press in one is where it was; played again, the recording keeps its own and the player's file is not touched. Omitted means where the screens' files have them |
 | `player_settings` | what the players had changed for themselves when it began (docs/CONTROLS.md): a script may read an option. The replay plays with these, whatever the settings of whoever runs it; omitted means nothing |
-| `kind` | `key`, `action`, `mouse_move`, `mouse_button`, `gamepad_axis`, `gamepad_button`; `action_state`, an action itself down (`hold`) or up (`release`) whatever its keys do, and `action_axis`, an axis action's `value`; `text`, letters typed or pasted into the text field that is typed in (`name` is the text, 31 bytes a row at most: a long one is several); and `controller`, one that came, changed hands or left (`value` its number, `name`, `player`, `phase` `hold` or `release`; `value` 0 named `Keyboard` is the seat the keyboard took, named by a prefix such as `p2_` the seat that hand of a split keyboard took), so a replay needs none attached; and `join`, the join screen (`phase` `hold` up, with `value` its minimum, `release` down; `name` `people` says people held the controllers in that run, so a game that becomes two players goes to it on the same step; a play test's `press` is device `value` pressing `name`) |
+| `kind` | `key`, `action`, `mouse_move`, `mouse_button`, `gamepad_axis`, `gamepad_button`; `action_state`, an action itself down (`hold`) or up (`release`) whatever its keys do, and `action_axis`, an axis action's `value`; and `controller`, one that came, changed hands or left (`value` its number, `name`, `player`, `phase` `hold` or `release`; `value` 0 named `Keyboard` is the seat the keyboard took, named by a prefix such as `p2_` the seat that hand of a split keyboard took), so a replay needs none attached; and `join`, the join screen (`phase` `hold` up, with `value` its minimum, `release` down; `name` `people` says people held the controllers in that run, so a game that becomes two players goes to it on the same step; a play test's `press` is device `value` pressing `name`) |
 | `value` | an axis value: usually −1 … 1 for a controller, physical pixels for `MouseX`/`MouseY` |
 | `phase` | `press` (down for `frames` frames), `hold` (until released), `release` |
 | `player` | which player slot the input is for, 1 … 16 (docs/NETWORKING.md → "Players"); written only when it is not 1, so a one-player recording is the file it always was, and a file from before players existed reads as player 1. A slot the engine does not have is `Malformed` |
@@ -193,9 +190,8 @@ zigame capture <dir> --replay bug.replay --out bug.mp4   # a video of it, with s
 button write their input through one function, `Replay.recordHostInput` (a row per change —
 a key down or up, an axis moving or going back to zero; an unchanged input costs none),
 the screens shown before frame 0 into the header's `screens`, and the physical
-viewport into the header and a resize row whenever it changes (`recordViewport`, and
-`recordEdges` for what a machine covers of it). ⚠ A change
-to host input keeps all of them: a recorded click only lands on its button if the replay has the
+viewport into the header and a resize row whenever it changes (`recordViewport`). ⚠ A change
+to host input keeps all three: a recorded click only lands on its button if the replay has the
 screens and the physical size it was clicked on. A keyboard-only replay does not verify a
 screen's hit testing.
 
@@ -350,7 +346,7 @@ every standard library: a test file could write any file or run any command the 
 | `t.snapshot(name)` / `t.load_snapshot(name)` | write / restore `snapshots/<name>.json` |
 | `t.press(action, seconds)` | press an input action, as its key or button does, for a duration **and step through it** (default one frame) |
 | `t.hold(action)` / `t.release(action)` | hold until released / release now (no stepping) |
-| `t.key(name, seconds)` | the raw-key layer: an SDL key name (`"Space"`, `"Left Shift"`), or a pad's button (`"south"`, `"dpdown"`) |
+| `t.key(name, seconds)` | the raw-key layer: an SDL key name (`"Space"`, `"Left Shift"`) |
 | `t.mouse(x, y [, button])` | move the pointer, or click at that pixel |
 | `t.gamepad(axis, value)` | hold a named analogue axis at a value |
 | `t.player(n)` | the same `press`, `hold`, `release`, `key`, `mouse` and `gamepad`, bound to player slot `n` (1 … 16): `t.player(2).press("right", 0.5)` drives the second player (docs/NETWORKING.md → "Players") |
@@ -359,7 +355,7 @@ every standard library: a test file could write any file or run any command the 
 | `t.step(frames)` / `t.wait(seconds)` | advance the simulation: steps of 1/60 s, never scaled by slow motion. Behind a screen that pauses the world the world stays frozen, the scripts that `runs_while_paused` run and every listener hears its events (docs/SCRIPTING.md → "While the world is paused") |
 | `t.entity(name)` | `{ id, name, x, y, z }`, or nil |
 | `t.component(entity, component)` | the component's fields as a JSON string |
-| `t.var(name)` | a game variable (the scene's `Variables` component): its number, its words, or 1 and 0 for a flag |
+| `t.var(name)` | a game variable (the scene's `Variables` component) |
 | `t.events{ kind =, since =, max = }` | an array of `{ frame, kind, entity, name, detail }` |
 | `t.rumbles{ since = }` | every `rumble` row as numbers: `{ frame, low, high, seconds, player, pad, from, muted, entity, name, pattern, strength, left, right }` (below, "Rumble") |
 | `t.expect(cond, message)` | fail with `message` when false |
@@ -399,51 +395,6 @@ test("the flag completes the level and opens the next", function(t)
   t.expect_event("level")            -- a `level` trace row: start, complete, leave
 end)
 ```
-
-### Screens by name
-
-A test of a screen says what a person would do there: open the bag, drag the sword to the main
-hand, see that it is equipped.
-
-```lua
-test("the sword goes into the main hand", function(t)
-  t.load("scenes/main.json")
-  t.press("bag")                     -- the game's own action opens its window
-  t.step(2)
-  t.expect(t.drag("Sword", { "Worn", row = "Main hand" }), "the main hand takes a sword")
-  t.expect(t.widget{ "Worn", row = "Main hand" }.item.name == "Sword", "it is equipped")
-end)
-```
-
-| Call | What it does |
-| --- | --- |
-| `t.widget(what)` | reads it and changes nothing: nil when it is not up, else `{ name, screen, kind, text, x, y, w, h, focused, enabled, selected, seen }`; also `value` of what holds one, `fill` of a bar, `model` (whom a `ModelView` shows, its turn being its `value`), `rows`, `shown`, `first`, `last` and `chosen` of a list, and in a list `row` and `item` (the row's values) |
-| `t.click(what)` | the pointer goes there and presses. `button = "right"` (or `"middle"`) and `times = 2` stand in the same table |
-| `t.drag(from, to)` | presses, goes over and lets go. Of a thing that is carried it returns whether the slot took it, and it fails when something else lies over the slot; a window, a slider's knob and a 3D model that is `turnable` are dragged the same way |
-| `t.hover(what [, seconds])` | the pointer rests there, for a tooltip |
-| `t.type(text)` | types into the field that has the caret: click on it first |
-| `t.scroll(what [, notches])` | the wheel over it, more than 0 being down; without a number, only until it is in sight |
-| `t.pad_to(what)` | brings the focus there with the d-pad alone, and returns how many presses that took. `t.key("south")` then presses it |
-
-**What** is a widget's name or, when nothing has that name, exactly what one says. A table says more:
-
-| `what` | |
-| --- | --- |
-| `{ "Worn", row = 2 }`, `{ "Take", row = "Lantern" }` | in a list, the row by its place among those shown or by anything it says. With the list's own name it is the row itself |
-| `{ "Buffs", row = "Tovik" }` | a list that stands in a list's row (docs/UI.md → "A list in a row"), or something in it: the row is always the outer one's, and `shown` says how many are in the list there |
-| `{ "Close", screen = "bag" }` | on that screen. Otherwise the front-most that has it |
-| `{ "BagBox", part = "title" }` | a piece of a player's window: `title`, `lock`, `close` or `corner` |
-| `{ "Volume", along = 0.5 }` | so far along a slider |
-| `{ x = 400, y = 300 }` | a place in the window, in pixels |
-
-The hands are a person's (a pointer that goes there, a button, the wheel, a d-pad), so the game hears
-what it hears from a player and a test goes the same way every time. What is out of sight is scrolled
-to, a row a thousand lines down too. `seen` is what a player sees: false for what is past the edge of the
-window, scrolled out of its list, or under something that hides most of it. **What a player could not press
-is not pressed**, with neither button, nor pointed at: the test fails and says what is in the way (`"Buy" is behind the screen pause`, `there are 5 of "Take" on shop, in the
-rows 1, 2, 3, 4, 5 of Goods: say which with row = 1`), and for a name nobody has, which screens are up
-and what can be pressed on them. The code is `src/harness/screen_tests.zig` (what a test may ask) and
-`src/ops/named_hands.zig` (the hands).
 
 **A play test plays from no progress, and keeps none.** `run_tests` (and `zigame test`, and
 `zigame check`'s run of them) hands the session a scratch copy of the player's progress that
@@ -668,7 +619,7 @@ session reproducible.
 
 | Tool | Answers |
 | --- | --- |
-| `inject_input` | press/hold/release an action, a key, a mouse button or a gamepad axis for N frames, or type a text (kind `text`, docs/UI.md → "Typing"), for player 1 or another `player` slot |
+| `inject_input` | press/hold/release an action, a key, a mouse button or a gamepad axis for N frames, for player 1 or another `player` slot |
 | `controllers` | this machine's controllers and the player each drives; with `controller` and `player`, gives one to another player |
 | `rumble` | shake the live host's controller (a `player`'s, or one `pad`); answers how many took it, and writes a `rumble` row either way |
 | `crowd_stats`, `crowd_spawn`, `crowd_query`, `crowd_damage` | a `Crowd`'s units (docs/SCALE.md): how many and how much a step costs; units into it; the ones in a radius; hurt or kill in a radius — each death a `crowd_death` row with the unit's id and where it fell |
@@ -1022,10 +973,9 @@ zigame perf <dir> [--frames N | --replay R] [--scene S] [--render WxH] [--json]
 ```
 
 One answer for a person and for an agent: `zigame perf`, the `get_perf` tool and the **Why** page
-of the editor's performance panel (`F3`, or `/settings` → Performance → **Why is it slow?**) are one
-op (`perfReport`, `ops/frame_report_ops.zig`). It begins with the verdict, then names what costs the
-most, on whom, and the next step (`/get_perf` in the chat is these sentences alone). The numbers come
-after that:
+of the editor's performance panel are one op (`perfReport`, `ops/frame_report_ops.zig`). It begins
+with the verdict, then names what costs the most, on whom, and the next step (`/get_perf` in the chat
+is these sentences alone). The numbers come after that:
 
 ```
 Too slow: a frame takes 32.6 ms on the CPU, and 60 pictures a second leave 16.6 ms.
@@ -1047,9 +997,8 @@ of the budget or more, its next step is there too, for a slower computer than th
   the system's. The built-in behaviours are one walk after the other: the report says who has one of them,
   and that it was not measured which takes the most.
 - **The game's screens** have the time to draw them too, on a clock of their own, and the one with the most on
-  it is named; what stands in each row a `List` shows is counted. It is not in what making the picture takes.
-  With fewer than 50 things on them it is not their number that takes long, and the advice is to hide a part
-  and ask again. The 3D models on them have a row of their own among the GPU's passes (`screen_models`).
+  it is named. It is not in what making the picture takes. With fewer than 50 things on them it is not
+  their number that takes long, and the advice is to hide a part and ask again.
 - **What the processor makes for a picture beside its models** has a time of its own as well
   (`harness/picture_work.zig`): the waves of a `Water`, the particles it moves and turns to the camera, the pose
   of each animated model, the ground's pieces and what grows on them, cloth, `Sprite`s and tiles, crowds, decals,
@@ -1339,8 +1288,6 @@ GPU spent is measured apart, on the GPU's own clock, one time per pass:
   triangle before is not shaded again, so a mesh in a good order shades 0.6 to 0.7 vertices a
   triangle and one in a bad order up to 3. A count too. `gpu_texture_bytes` and `gpu_mesh_bytes`
   beside `triangles` are what the renderer held on the GPU ("GPU memory" in the text).
-- **`screen_models`** is all that draws the 3D models on the game's screens (docs/UI.md → "A 3D
-  model on a screen"): each is a picture of its own, with passes of its own.
 - **`gpu` is null** where nothing was timed: no render, a GPU or a browser without timestamp
   queries, or the preview with the overlay closed (it times passes only while the overlay is
   open).
@@ -1699,14 +1646,12 @@ way. A big one that is made in one function and returned through three more take
 times over: the editor's two panes are half a megabyte, and opening them took 12 MB. A program's
 first thread has 16 MB, and what else lies on it depends on which test of the process came first. So
 such an overflow comes by chance, and it ends the whole test program where a failure would name one
-test. The engine's tests get 32 MB (`build.zig`), because the measurement below paints 16 of them. No
-test needs more than 9 MB of its own: 8.9 on Windows and 7.5 on Linux, for the lanes' views, merging and
-the fixtures that still keep a `PreviewPane` by value.
+test. The engine's tests get 32 MB (`build.zig`), because many of them still hand the panes on by
+value.
 
 What is big is therefore made where it stays, on the heap: `ui_dump.Scene.create`, `Shell.init` and
 `PreviewPane.initInPlace` fill their own place with `self.* = .{ … }`, where `self.* = try T.init(…)`
-makes the value on the stack first. A fixture keeps the pointer (`scene: *ui_dump.Scene`), never the
-scene itself. A test holds the number:
+makes the value on the stack first. A test holds the number:
 
 ```zig
 const bytes = try stack_depth.of(16 * 1024 * 1024, session, struct {
@@ -1718,21 +1663,6 @@ const bytes = try stack_depth.of(16 * 1024 * 1024, session, struct {
 it wrote into. The room it paints (16 MB here) has to be deeper than the call can go. "The editor
 opens in a small part of a program's stack" (`src/editor/ui_dump_tests.zig`) holds the editor's panes,
 a sheet and the shell to 4 MB.
-
-### What a piece of work leaves open
-
-A file, a pipe or a folder that is never closed fails nothing until there are too many of them: a
-program that a Mac's Finder started may have 256 open, one of a Linux desktop 1,024, and zigame asks
-for 4,096. So work that opens something is done a few times over, and what is open is counted:
-
-```zig
-try open_files.expectNoneKept(8, session, struct {
-    fn importAgain(live: *Session) !void { … }
-}.importAgain);
-```
-
-`harness/open_files.zig` counts every file, folder, pipe and socket this program has open, on Windows
-everything it has a handle to. The first time is left out, since some files are opened once and kept.
 
 ### The perf monitor
 
@@ -1792,7 +1722,7 @@ window's over-budget frames; the Session asks the world who is behind it
 | --- | --- |
 | `scripts` | the entity whose script cost the most, summed over those frames, with the script's path — every Lua call (`on_update`, a timer, a listener, a coroutine) is timed per instance (`ScriptRuntime.slowest`) |
 | `particles` | the emitter with the most live particles |
-| `physics` | how many rigid bodies (no one body is "the slow one" in a broad phase), and how much of the time went to navigation, which walks in the same lap |
+| `physics` | how many rigid bodies (no one body is "the slow one" in a broad phase) |
 | `render` | the entity whose meshes had the most triangles in the last render (`WorldRenderer.frameStats`), with the frame's triangles and draw calls |
 | `animation` | how many animators |
 | `ui` | the screen in front |
@@ -2013,13 +1943,9 @@ the ten rules run over it: `contained`, `overlap`, `clipped` and `hit_target`. T
 other six rules are about the editor's own property grid and are skipped by name
 (`src/ui/dump.zig` says which and why). A screen that is not up is loaded into a scratch
 world and measured cold, so a game-over screen is checkable at 800×600 without showing it
-to the player. ⚠ Words are judged by the lines the layout put them in, and it measures those
-with the font itself, with a window or without one. What is wrong in every row of a list is
-one finding, for the row where it is worst ("in row 2 and 17 more"); a row half out of its
-list, or a page scrolled under its panel, is no fault, only what sticks out the way it does
-not scroll. `zigame screen <dir> check` looks at all of a game's screens that way, in every
-window and language and with a pad, and says what to write (docs/UI.md → "Checking every
-screen").
+to the player. ⚠ Text is measured by whoever laid the screen out: the dvui host uses its
+real font, a headless caller a fixed advance per byte — deterministic, which is what a test
+needs.
 
 **`--baseline <file>`** takes a `tests/ui/lint-baseline.json`-shaped file of findings that
 are somebody ELSE's to fix — in this repository, the design system's, which arrives by a
@@ -2356,10 +2282,8 @@ that each row starts below the one before it.
 `settings_pages_tests.zig` lints every page of Settings and its search, in a usual and a small window
 at 1.0 and 1.75, with no words cut off, and leaves a picture of each in
 `.zig-cache/ui-review/settings/`. In the smallest window it holds that every page keeps room for a
-setting and that every word of it is whole, neither cut off nor broken inside
-(`ui_lint.wordsCut`, `ui_lint.wordsBroken`), what is scrolled out of sight too. Opened at any
-setting, as the search and the tour open it, a page shows that one from its first line, as much as
-there is room for.
+setting and that no word is broken inside (`ui_lint.wordsBroken`). Opened at any setting, as the
+search and the tour open it, a page shows that one from its first line, as much as there is room for.
 
 ### The blur under a sheet
 
@@ -2726,10 +2650,9 @@ name inside the one the build gives it (`--world`), removes it when its run ends
 it in `TMPDIR`, `TMP`, `TEMP`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and
 `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, for the tests and for
 every program they start. It
-drops `ZIGAME_TRUSTED_PROJECTS`, `ZIGAME_PERMISSIONS`, `ZIGAME_EDITOR_SETTINGS`,
-`ZIGAME_RECENT_PROJECTS` and `ZIGAME_AGENT_ACCOUNTS`: a test build writes those files only where
-such a variable says, so one set in the shell would be one file for every test of the shard.
-`CLAUDE_CONFIG_DIR` and `CODEX_HOME` go too: no test meets the person's agents. `ZIG_GLOBAL_CACHE_DIR`
+drops `ZIGAME_TRUSTED_PROJECTS`, `ZIGAME_PERMISSIONS`, `ZIGAME_EDITOR_SETTINGS` and
+`ZIGAME_RECENT_PROJECTS`: a test build writes those files only where such a variable says,
+so one set in the shell would be one file for every test of the shard. `ZIG_GLOBAL_CACHE_DIR`
 keeps Zig's own cache where it was. So a new test:
 
 - takes its folders from `std.testing.tmpDir` (a random name) or from those variables, never
@@ -3106,11 +3029,6 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | `format_steps` | `project/formats.zig` — a file of an earlier format, with made-up steps (docs/PROJECT_FORMAT.md → "Every file's number") | what an upgrade writes says what a reader makes of the old file, has no step left to take, and is the same by way of the version between |
 | `json_rewrite` | `util/json_rewrite.zig` — a JSON file written again after a change to what it says | unchanged it is the same bytes; changed it is JSON that says exactly that |
 | `shader` | `project/shader_check.zig` and `gpu/custom_module.zig` — a custom material's shader and the module it is compiled in (docs/RENDERING.md → "Custom materials"), with a small made-up engine | nothing of the module but a name is changed and no line moves; it declares no name twice that the file declares once; a breach is said on a line the file has |
-| `ui_data` | `ui/data_json.zig` — a JSON file a `List` shows (docs/UI.md → "Lists") | every row is in the table; the same rows given again are nothing new; a sort loses no row; a line cut to its room is still text |
-| `ui_font` | `ui/font_metrics.zig` — a project's font, as the widths a screen is laid out by | every word has a finite width and every line a height |
-| `ui_screen` | a whole screen (`ui/*.json`): `ui/layout.zig`, `ui/kept.zig`, `ui/interact.zig`, `ui/names.zig` — shown in a window of some shape, with tables and a game behind it, and worked by a pointer, keys, a pad and typing | every box is one a painter can draw and every line is text, also while it moves; a layout from nothing is the one that was kept |
-| `ui_text` | `ui/edit.zig`, `ui/field_shape.zig` and `ui/text_rules.zig` — a text field: the `allow` and `pattern` of a screen's file, then a text that is typed with walks, clicks, erasing, undo and an input method between (docs/UI.md → "Typing") | the text is text and what the field allows; the caret stands between two letters and has a place in the field; every step back leads to an empty field, and every step on leads here again |
-| `nav_level` | `nav/system.zig` `Navigation.tick` and `nav/questions.zig` — the bodies, agents, areas, links and doors a scene can hold, with any number in any field (docs/NAVIGATION.md) | every agent that stood somewhere still does; a way has a length; the level goes the same way on one thread and on three |
 
 The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzzed here;
 `node tools/web/page-tests.mjs` covers it.
@@ -3156,7 +3074,7 @@ fuzz: scene: asked for 12884902016 more bytes holding 57742 (past the budget)
 
 | variable | what it does |
 | --- | --- |
-| `ZIGAME_FUZZ_ITERATIONS` | variants per target (default 200; `nav_level`, which plays a level with each, takes one in eight: `Target.share`); also lengthens the property tests (a fifth as many cases) |
+| `ZIGAME_FUZZ_ITERATIONS` | variants per target (default 200); also lengthens the property tests (a fifth as many cases) |
 | `ZIGAME_FUZZ_SEED` | where the variants (and the property tests) start; decimal or `0x…` |
 | `ZIGAME_FUZZ_ONLY` | run only these targets (names separated by spaces or commas), corpus and coverage-guided alike |
 | `ZIGAME_FUZZ_INPUT` | run this one file through the target `ZIGAME_FUZZ_ONLY` names, and nothing else: how a coverage-guided finding runs again |
@@ -3410,7 +3328,6 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   out, answering input, every draw call a no-op. A test that looks at pixels, or counts what drawing
   makes, sets `harness.drawn = true` a frame before the one it needs (a blur shows a frame late);
   `Harness.readback`, the one way to the pixels, fails on a frame that was not drawn.
-  `Harness.resize` gives the open window another size.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
   On macOS it is `SDL_VIDEO_DRIVER=dummy`: SDL gives an offscreen window an OpenGL context there,

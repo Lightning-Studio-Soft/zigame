@@ -130,15 +130,6 @@ export async function loadGame({ wasm, project, width = 1280, height = 720, wasi
     pointer(x, y, buttons = 0) {
       abi.zigame_web_pointer(x, y, buttons);
     },
-    /** `typed` goes into the field of the game that is typed in, as the keyboard or a paste gives it. */
-    text(typed) {
-      const block = new Uint8Array(memory.buffer, abi.zigame_web_text_block() >>> 0, abi.zigame_web_text_room() >>> 0);
-      abi.zigame_web_text(new TextEncoder().encodeInto(typed, block).written);
-    },
-    /** The wheel turned `notches` over the canvas: more than 0 is away from the person. */
-    wheel(notches) {
-      abi.zigame_web_wheel(notches);
-    },
     /** `report`: { buttons: bitmask, leftx, lefty, rightx, righty, lefttrigger, righttrigger }. */
     gamepad(pad, report) {
       abi.zigame_web_gamepad(pad, report.buttons ?? 0, ...padAxes.map((axis) => report[axis] ?? 0));

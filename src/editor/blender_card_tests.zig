@@ -99,6 +99,7 @@ const Fixture = struct {
             .agent = agent,
             .pane = ChatPane.initLive(allocator, session, agent),
         };
+        self.agent.discovery_env = .{ .path = self.bin_path };
         self.pane.force_fake_install = true;
         return self;
     }

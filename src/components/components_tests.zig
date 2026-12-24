@@ -10,7 +10,7 @@ test "registerBuiltins succeeds" {
     defer reg.deinit();
 
     try components.registerBuiltins(&reg);
-    try std.testing.expectEqual(@as(usize, 126), reg.count());
+    try std.testing.expectEqual(@as(usize, 108), reg.count());
 }
 
 /// What a scene, a script or a project's own code could name in 1.0.0.

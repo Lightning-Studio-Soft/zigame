@@ -13,17 +13,6 @@ const layout_mod = @import("layout.zig");
 const Node = layout_mod.Node;
 const Rect = layout_mod.Rect;
 
-/// What was found for one window: how much larger somebody wants it, and how much of that
-/// there is room for.
-pub const Found = struct { wanted: f32 = 1, larger: f32 = 1 };
-
-/// Whoever knows what the player wants: asked when what the screen shows is another than it
-/// was, with what was found for this window before (`kept.zig`).
-pub const Ask = struct {
-    ctx: *anyopaque,
-    call: *const fn (ctx: *anyopaque, options: *const layout_mod.Options, before: Found) std.mem.Allocator.Error!Found,
-};
-
 /// How much smaller the next try is, and the most anybody can ask for.
 const step: f32 = 0.05;
 const most: f32 = 4;
@@ -48,71 +37,31 @@ pub const Prepare = struct {
 /// **How much larger `world`'s screen can be shown**, from 1 to `wanted`; it is
 /// left prepared for the answer.
 pub fn fitting(allocator: std.mem.Allocator, world: *const layout_mod.World, options: layout_mod.Options, wanted: f32, prepare: ?Prepare) std.mem.Allocator.Error!f32 {
-    var plain: Laid = .init(allocator);
-    defer plain.deinit();
-    var larger: Laid = .init(allocator);
-    defer larger.deinit();
+    var plain: std.ArrayList(Node) = .empty;
+    defer plain.deinit(allocator);
+    var larger: std.ArrayList(Node) = .empty;
+    defer larger.deinit(allocator);
     const largest = if (wanted > 1) @min(wanted, most) else 1;
     var smaller: f32 = 0;
     while (largest - smaller * step > 1) : (smaller += 1) {
         const tries = largest - smaller * step;
         if (!Prepare.at(prepare, tries)) continue;
         // As it was made, with what it was just made to show.
-        if (prepare != null or plain.nodes.items.len == 0) try plain.layOut(world, options, 1);
-        if (plain.nodes.items.len == 0) break;
-        try larger.layOut(world, options, tries);
-        if (isWhole(plain.nodes.items, larger.nodes.items, options)) return tries;
+        if (prepare != null or plain.items.len == 0) try layOut(allocator, world, options, 1, &plain);
+        if (plain.items.len == 0) break;
+        try layOut(allocator, world, options, tries, &larger);
+        if (isWhole(plain.items, larger.items, options)) return tries;
     }
     _ = Prepare.at(prepare, 1);
     return 1;
 }
 
-/// A screen as it would be, and what its words are kept in.
-const Laid = struct {
-    allocator: std.mem.Allocator,
-    arena: std.heap.ArenaAllocator,
-    nodes: std.ArrayList(Node) = .empty,
-
-    fn init(allocator: std.mem.Allocator) Laid {
-        return .{ .allocator = allocator, .arena = .init(allocator) };
-    }
-
-    fn deinit(self: *Laid) void {
-        self.nodes.deinit(self.allocator);
-        self.arena.deinit();
-    }
-
-    /// As it is with nobody at it: a list is its row once, however many there are, and
-    /// nothing is open, in a hand or scrolled away.
-    fn layOut(self: *Laid, world: *const layout_mod.World, options: layout_mod.Options, enlarged: f32) std.mem.Allocator.Error!void {
-        self.nodes.clearRetainingCapacity();
-        _ = self.arena.reset(.retain_capacity);
-        var asked = options;
-        asked.enlarged = enlarged;
-        asked.view = null;
-        asked.kept = null;
-        asked.working = null;
-        asked.arena = self.arena.allocator();
-        try layout_mod.layout(self.allocator, world, asked, &self.nodes);
-        try self.leaveBarsOut();
-    }
-
-    /// The bar of what scrolls is there or not as there is room: no widget came or went.
-    fn leaveBarsOut(self: *Laid) std.mem.Allocator.Error!void {
-        const nodes = self.nodes.items;
-        const places = try self.arena.allocator().alloc(usize, nodes.len);
-        var count: usize = 0;
-        for (nodes, places) |node, *place| {
-            place.* = count;
-            if (node.part == .scroll_track or node.part == .scroll_thumb) continue;
-            nodes[count] = node;
-            // A parent comes before its children, and a bar has none.
-            if (node.parent) |parent| nodes[count].parent = places[parent];
-            count += 1;
-        }
-        self.nodes.shrinkRetainingCapacity(count);
-    }
-};
+fn layOut(allocator: std.mem.Allocator, world: *const layout_mod.World, options: layout_mod.Options, enlarged: f32, out: *std.ArrayList(Node)) std.mem.Allocator.Error!void {
+    out.clearRetainingCapacity();
+    var asked = options;
+    asked.enlarged = enlarged;
+    try layout_mod.layout(allocator, world, asked, out);
+}
 
 /// Whether everything the player could see and read before still can be.
 fn isWhole(plain: []const Node, larger: []const Node, options: layout_mod.Options) bool {
@@ -124,20 +73,18 @@ fn isWhole(plain: []const Node, larger: []const Node, options: layout_mod.Option
     const tall: f32 = @floatFromInt(options.height);
     const window: Rect = .{ .x = 0, .y = 0, .w = wide, .h = tall };
     for (plain, larger) |*before, *after| {
-        // What stands in something that scrolls has all the room it wants.
-        const scrolls = before.clip != null;
         if (before.parent) |parent| {
-            if (!scrolls and parent < plain.len and isInside(before.rect, plain[parent].content) and !isInside(after.rect, larger[parent].content)) return false;
+            if (parent < plain.len and isInside(before.rect, plain[parent].content) and !isInside(after.rect, larger[parent].content)) return false;
         }
         if (!isRead(before)) continue;
-        if (!scrolls and isInside(before.rect, window) and !isInside(after.rect, window)) return false;
+        if (isInside(before.rect, window) and !isInside(after.rect, window)) return false;
         if (!isCut(before, measure) and isCut(after, measure)) return false;
     }
     if (plain.len > most_paired) return true;
     for (plain, larger, 0..) |*before, *after, index| {
-        if (!isRead(before) or before.clip != null) continue;
+        if (!isRead(before)) continue;
         for (plain[0..index], larger[0..index], 0..) |*other_before, *other_after, other| {
-            if (!isRead(other_before) or other_before.clip != null or isAbove(plain, other, index)) continue;
+            if (!isRead(other_before) or isAbove(plain, other, index)) continue;
             if (!cover(before.rect, other_before.rect) and cover(after.rect, other_after.rect)) return false;
         }
     }
@@ -164,7 +111,6 @@ fn cover(first: Rect, second: Rect) bool {
 
 /// Words that have no room: too long for their line, or too tall for the box.
 fn isCut(node: *const Node, measure: layout_mod.Measure) bool {
-    if (node.cut > slack) return true;
     if (node.text.len == 0 or node.content.w <= 0) return false;
     if (node.text_size > node.content.h + slack) return true;
     const wide = measure.call(measure.ctx, node.text, node.text_size, node.font);

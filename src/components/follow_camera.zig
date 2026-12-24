@@ -172,7 +172,6 @@ pub const meta = component_meta.describe(FollowCamera, .{
     .name = "FollowCamera",
     .category = "Behaviour",
     .description = "Keeps the camera on a target with damping, a dead zone, look-ahead and optional bounds; fades whatever stands between it and the target and pulls in against walls.",
-    .also = "camera shake third person first person orbit chase zoom",
 }, &fields);
 
 /// Below this the offset counts as "not authored" and is captured from the

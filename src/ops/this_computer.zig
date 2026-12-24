@@ -14,7 +14,6 @@ const butler = @import("../package/publish_butler.zig");
 const child_run = @import("../util/child_run.zig");
 const discover = @import("../blender/discover.zig");
 const features = @import("../project/features.zig");
-const git_process = @import("../util/git_process.zig");
 const program_path = @import("../util/program_path.zig");
 const signing = @import("../package/signing.zig");
 const tripo_key = @import("../tripo/key.zig");
@@ -99,13 +98,32 @@ fn program(self: *const ThisComputer, name: []const u8) !?[]u8 {
 }
 
 fn hasGit(self: *const ThisComputer) !?bool {
-    if (self.program_folders == null and builtin.is_test) return error.NotLooked;
-    const path = (try git_process.locate(self.allocator, self.io, .{ .path = self.program_folders })) orelse return false;
-    self.allocator.free(path);
-    return true;
+    const path = (try self.program("git")) orelse return false;
+    defer self.allocator.free(path);
+    if (builtin.os.tag != .macos) return true;
+    return try worksOnMac(self.allocator, self.io, path, "");
 }
 
-pub const worksOnMac = git_process.worksOnMac;
+/// Where a Mac has the git that its /usr/bin/git only stands in for: with Apple's
+/// developer tools, wherever those are.
+const mac_git = [_][]const u8{
+    "/Library/Developer/CommandLineTools/usr/bin/git",
+    "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+    "/var/db/xcode_select_link/usr/bin/git",
+};
+
+/// Whether the git at `path` is one. Every Mac has a /usr/bin/git: without the
+/// developer tools it only opens a window that asks to install them, so it is never
+/// started to find out. `root` is where a test keeps the Mac's folders.
+pub fn worksOnMac(allocator: Allocator, io: std.Io, path: []const u8, root: []const u8) !bool {
+    if (!std.mem.startsWith(u8, path, root) or !std.mem.eql(u8, path[root.len..], "/usr/bin/git")) return true;
+    for (mac_git) |place| {
+        const real = try std.mem.concat(allocator, u8, &.{ root, place });
+        defer allocator.free(real);
+        if (discover.isFile(io, real)) return true;
+    }
+    return false;
+}
 
 /// Where Blender is, as `program` answers.
 fn blenderPath(self: *const ThisComputer) !?[]u8 {

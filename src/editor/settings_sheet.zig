@@ -62,7 +62,6 @@ pub const max_trusted_rows = privacy_page_mod.max_trusted_rows;
 pub const trusted_remove_tags = privacy_page_mod.trusted_remove_tags;
 pub const agent_compact_tags = agent_page_mod.agent_compact_tags;
 pub const sign_in_again_tag = agent_page_mod.sign_in_again_tag;
-pub const Provider = agent_page_mod.Provider;
 pub const blender_tag = art_page_mod.blender_tag;
 
 pub const Bus = settings_mix.Bus;
@@ -92,12 +91,7 @@ pub const Outcome = union(enum) {
     window_saved,
     physics_saved,
     audio_saved,
-    network_saved,
     rendering_saved,
-    performance_saved,
-    /// Performance → "Why is it slow?": the panel `F3` opens says it, over the
-    /// picture this sheet covers.
-    why_slow,
     metadata_saved,
     /// Something the game keeps from an older zigame was turned on or off
     /// (`behaviour_ops.turn`), in the words its checkpoint takes.
@@ -115,9 +109,6 @@ pub const Outcome = union(enum) {
     /// (`ChatPane.signInAgain`, its console card and the setup card's Check
     /// again), so the request crosses to it through the shell.
     sign_in_again,
-    /// Agent → "Set up" beside one that isn't there or doesn't work: the
-    /// setup card is the CHAT's too (`ChatPane.setUpAgent`).
-    set_up_agent: Provider,
 };
 
 /// Where the sheet is drawn, and what it changes.
@@ -165,11 +156,9 @@ pub const SettingsSheet = struct {
     window_page: window_page_mod.Page = .{},
     physics_page: @import("physics_settings_page.zig").Page = .{},
     audio_page: @import("audio_settings_page.zig").Page = .{},
-    network_page: @import("network_settings_page.zig").Page = .{},
     /// The session's mix, over the starting volumes on the Audio page.
     mix: settings_mix.Mix = .{},
     rendering_page: @import("rendering_settings_page.zig").Page = .{},
-    performance_page: @import("performance_settings_page.zig").Page = .{},
     metadata_page: @import("metadata_settings_page.zig").Page = .{},
     snap_page: snap_page_mod.Page = .{},
     /// What the game keeps from an older zigame, on the Project details page.
@@ -193,9 +182,7 @@ pub const SettingsSheet = struct {
         window_page: window_page_mod.Page = .{},
         physics_page: @import("physics_settings_page.zig").Page = .{},
         audio_page: @import("audio_settings_page.zig").Page = .{},
-        network_page: @import("network_settings_page.zig").Page = .{},
         rendering_page: @import("rendering_settings_page.zig").Page = .{},
-        performance_page: @import("performance_settings_page.zig").Page = .{},
         metadata_page: @import("metadata_settings_page.zig").Page = .{},
         snap_page: snap_page_mod.Page = .{},
     };
@@ -207,9 +194,7 @@ pub const SettingsSheet = struct {
         .{ .field = "window_page", .page = .window },
         .{ .field = "physics_page", .page = .physics },
         .{ .field = "audio_page", .page = .audio },
-        .{ .field = "network_page", .page = .network },
         .{ .field = "rendering_page", .page = .rendering },
-        .{ .field = "performance_page", .page = .performance },
         .{ .field = "metadata_page", .page = .metadata },
         .{ .field = "snap_page", .page = .snap },
     };
@@ -221,7 +206,6 @@ pub const SettingsSheet = struct {
         _ = self.nav.clear();
         rows.forget();
         self.privacy_page.show(allocator);
-        if (self.page == .agent) self.agent_page.accounts.show(allocator);
         const live = session orelse {
             if (self.page.needsProject()) self.page = .appearance;
             return;
@@ -243,7 +227,6 @@ pub const SettingsSheet = struct {
         _ = self.nav.clear();
         rows.forget();
         self.page = page;
-        if (page == .agent) self.agent_page.accounts.show(allocator);
         if (session) |live| self.enter(live, allocator);
     }
 
@@ -254,18 +237,9 @@ pub const SettingsSheet = struct {
             .permissions => self.permissions_page.open(session, allocator),
             .art_tools => self.tripo_page.open(session, allocator),
             .audio => self.mix.refresh(session, allocator),
-            .physics => {
-                self.physics_page.collision_open = false;
-                self.physics_page.search = .{ .opening = false };
-            },
+            .physics => self.physics_page.collision_open = false,
             else => {},
         }
-    }
-
-    /// The sheet goes off the screen, however: an account's form and a sign-in that runs
-    /// there go with it, and nobody waits for one that nobody sees.
-    pub fn closed(self: *SettingsSheet) void {
-        self.agent_page.accounts.forget();
     }
 
     /// Release what `show` read (the trusted list, the always-allowed rows).
@@ -273,7 +247,6 @@ pub const SettingsSheet = struct {
         self.privacy_page.deinit(allocator);
         self.permissions_page.deinit();
         self.tripo_page.deinit();
-        self.agent_page.accounts.deinit();
     }
 
     pub fn slice(self: *const SettingsSheet) []const Bus {
@@ -315,8 +288,7 @@ pub const SettingsSheet = struct {
             // scroll), and a page that follows the file stays where it was.
             var fresh = page.*;
             fresh.show(session, allocator);
-            // One that could not be read holds nothing of anybody's.
-            if (!wasRead(Draft, page) or sameDraft(Draft, page, baseline)) copyDraft(Draft, page, &fresh);
+            if (sameDraft(Draft, page, baseline)) copyDraft(Draft, page, &fresh);
             baseline.* = fresh;
         }
         // The buses (names and starting gains) are the mixer's, rebuilt when
@@ -324,43 +296,32 @@ pub const SettingsSheet = struct {
         self.mix.refresh(session, allocator);
     }
 
-    /// The fields that only say how a page is VIEWED — its scroll, whether a
-    /// section is open, a search, a button for a value the file had — and are no part of
-    /// its draft.
-    const view_fields = [_][]const u8{ "scroll", "scroll_to_end", "collision_open", "more_open", "own_values", "search", "left" };
-    /// What reading or writing the file came to. No draft differs in it, and a
-    /// page that is read again has it anew.
-    const said_fields = [_][]const u8{ "problem", "problem_buffer", "problem_at", "read_ok" };
+    /// The fields that only say how a page is VIEWED — its scroll, a message,
+    /// whether a section is open — and are no part of its draft.
+    const view_fields = [_][]const u8{ "scroll", "scroll_to_end", "problem", "problem_buffer", "read_ok", "collision_open" };
 
-    fn isOneOf(comptime names: []const []const u8, comptime field_name: []const u8) bool {
-        for (names) |name| {
+    fn isView(comptime field_name: []const u8) bool {
+        for (view_fields) |name| {
             if (std.mem.eql(u8, name, field_name)) return true;
         }
         return false;
     }
 
-    /// Whether the file could be read when `page` was, or its rows were.
-    fn wasRead(comptime Draft: type, page: *const Draft) bool {
-        if (@hasField(Draft, "read_ok")) return page.read_ok;
-        return if (@hasField(Draft, "keys")) page.keys.read_ok else true;
-    }
-
     /// Whether two copies of a settings page hold the same draft: every field
-    /// but the `view_fields` and the `said_fields`, compared by value.
+    /// but the `view_fields`, compared by value.
     fn sameDraft(comptime Draft: type, left: *const Draft, right: *const Draft) bool {
         inline for (@typeInfo(Draft).@"struct".field_names) |field_name| {
-            if (comptime isOneOf(&(view_fields ++ said_fields), field_name)) continue;
+            if (comptime isView(field_name)) continue;
             if (!sameValue(&@field(left.*, field_name), &@field(right.*, field_name))) return false;
         }
         return true;
     }
 
     /// Text is compared up to its end: a field typed in and put back keeps old
-    /// bytes past it. A draft in a page's draft (`settings_keys.zig`) is one too.
+    /// bytes past it.
     fn sameValue(left: anytype, right: @TypeOf(left)) bool {
         const Value = @TypeOf(left.*);
         const info = @typeInfo(Value);
-        if (info == .@"struct") return sameDraft(Value, left, right);
         if (info != .array) return std.meta.eql(left.*, right.*);
         if (info.array.child == u8) return std.mem.eql(u8, std.mem.sliceTo(left, 0), std.mem.sliceTo(right, 0));
         for (left, right) |*one, *other| {
@@ -372,11 +333,7 @@ pub const SettingsSheet = struct {
     /// Copy `from`'s draft into `into`, leaving how `into` is viewed alone.
     fn copyDraft(comptime Draft: type, into: *Draft, from: *const Draft) void {
         inline for (@typeInfo(Draft).@"struct".field_names) |field_name| {
-            if (comptime isOneOf(&view_fields, field_name)) continue;
-            const Value = @TypeOf(@field(into.*, field_name));
-            if (@typeInfo(Value) == .@"struct") {
-                copyDraft(Value, &@field(into.*, field_name), &@field(from.*, field_name));
-            } else @field(into.*, field_name) = @field(from.*, field_name);
+            if (comptime !isView(field_name)) @field(into.*, field_name) = @field(from.*, field_name);
         }
     }
 
@@ -387,9 +344,7 @@ pub const SettingsSheet = struct {
             .window_saved => .window,
             .physics_saved => .physics,
             .audio_saved => .audio,
-            .network_saved => .network,
             .rendering_saved => .rendering,
-            .performance_saved => .performance,
             .metadata_saved => .metadata,
             .snap_saved => .snap,
             else => return,
@@ -427,8 +382,6 @@ pub const SettingsSheet = struct {
         // A typed Tripo key goes the moment its page is left or the sheet
         // closes: it is wiped, never kept for a later visit.
         if (self.page != .art_tools or self.nav.searching() or outcome == .close or outcome == .open_blender_card) self.tripo_page.forget();
-        // An account's form and a sign-in under way go the same way.
-        if (self.page != .agent or outcome == .close) self.agent_page.accounts.forget();
         self.rebaselineSaved(outcome);
         return outcome;
     }
@@ -533,10 +486,10 @@ pub const SettingsSheet = struct {
         return self.drawPage(host, height);
     }
 
-    /// **Esc** leaves the search over the settings, then the page's own, then
-    /// closes the sheet, as it closes every sheet — taken before any widget draws,
-    /// because a focused field would eat it. Not while Input is listening for a
-    /// key: Escape is how a rebind is cancelled. True when the sheet should close.
+    /// **Esc** leaves the search, then closes the sheet, as it closes every
+    /// sheet — taken before any widget draws, because a focused field would
+    /// eat it. Not while Input is listening for a key: Escape is how a rebind
+    /// is cancelled. True when the sheet should close.
     fn escaped(self: *SettingsSheet, host: Host) bool {
         if (host.input) |input| if (input.listening != null) return false;
         for (dvui.events()) |*event| {
@@ -544,15 +497,7 @@ pub const SettingsSheet = struct {
             const key = event.evt.key;
             if (key.action != .down or key.code != .escape) continue;
             event.handled = true;
-            if (self.nav.clear()) return false;
-            return switch (self.page) {
-                .agent => !self.agent_page.accounts.search.clear(),
-                .permissions => !self.permissions_page.search.clear(),
-                .privacy => !self.privacy_page.search.clear(),
-                .physics => !self.physics_page.search.clear(),
-                .input => if (host.input) |input| !input.clearFilter() else true,
-                else => true,
-            };
+            return !self.nav.clear();
         }
         return false;
     }
@@ -564,8 +509,6 @@ pub const SettingsSheet = struct {
             .agent => switch (self.agent_page.draw(current, host.session != null, height)) {
                 .none => {},
                 .sign_in_again => return .sign_in_again,
-                .accounts => |words| return .{ .mixed = words },
-                .set_up => |provider| return .{ .set_up_agent = provider },
                 .compact => |index| {
                     _ = saved(host);
                     return .{ .mixed = if (settings.agent_compact_choices[index] == null)
@@ -620,14 +563,8 @@ pub const SettingsSheet = struct {
                 .turned => |caption| return .{ .behaviour_turned = caption },
             },
             .rendering => if (self.rendering_page.draw(session, allocator, height)) return .rendering_saved,
-            .performance => switch (self.performance_page.draw(session, allocator, height)) {
-                .none => {},
-                .saved => return .performance_saved,
-                .why_slow => return .why_slow,
-            },
             .physics => if (self.physics_page.draw(session, allocator, height)) return .physics_saved,
             .snap => if (self.snap_page.draw(session, height) == .saved) return .snap_saved,
-            .network => if (self.network_page.draw(session, allocator, height)) return .network_saved,
             .audio => switch (self.audio_page.draw(&self.mix, session, allocator, height)) {
                 .none => {},
                 .saved => {
@@ -656,16 +593,14 @@ pub const SettingsSheet = struct {
 
 /// **Every file the sheet is drawn from**, by base name (`isOwnSource`).
 pub const source_files = [_][]const u8{
-    "settings_sheet.zig",            "settings_nav.zig",              "settings_rows.zig",
-    "settings_mix.zig",              "appearance_settings_page.zig",  "agent_settings_page.zig",
-    "privacy_settings_page.zig",     "permissions_settings_page.zig", "permissions_turbo.zig",
-    "lanes_settings_page.zig",       "art_settings_page.zig",         "tripo_settings_page.zig",
-    "signing_settings_page.zig",     "window_settings_page.zig",      "metadata_settings_page.zig",
-    "rendering_settings_page.zig",   "physics_settings_page.zig",     "audio_settings_page.zig",
-    "snap_settings_page.zig",        "input_sheet.zig",               "update_notice.zig",
-    "kept_settings_group.zig",       "accounts_settings.zig",         "account_form.zig",
-    "sign_in_panel.zig",             "sign_in_ways.zig",              "settings_keys.zig",
-    "performance_settings_page.zig", "network_settings_page.zig",     "search_field.zig",
+    "settings_sheet.zig",          "settings_nav.zig",              "settings_rows.zig",
+    "settings_mix.zig",            "appearance_settings_page.zig",  "agent_settings_page.zig",
+    "privacy_settings_page.zig",   "permissions_settings_page.zig", "permissions_turbo.zig",
+    "lanes_settings_page.zig",     "art_settings_page.zig",         "tripo_settings_page.zig",
+    "signing_settings_page.zig",   "window_settings_page.zig",      "metadata_settings_page.zig",
+    "rendering_settings_page.zig", "physics_settings_page.zig",     "audio_settings_page.zig",
+    "snap_settings_page.zig",      "input_sheet.zig",               "update_notice.zig",
+    "kept_settings_group.zig",
 };
 
 /// Whether a ui-dump `src_file` (a base name, or a path) is one of the
@@ -696,11 +631,9 @@ test {
     _ = @import("sheet_fit_tests.zig");
     _ = @import("sheet_blur_scan_tests.zig");
     _ = snap_page_mod;
+    _ = @import("rendering_settings_page.zig");
     // Project details: what a game keeps from an older zigame.
     _ = kept_group;
-    // Rendering and Performance: the rows that are one key of project.json.
-    _ = @import("settings_keys.zig");
-    _ = @import("performance_settings_page.zig");
     _ = @import("signing_settings_page.zig");
     _ = @import("permissions_settings_page.zig");
     _ = @import("tripo_settings_page.zig");

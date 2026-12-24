@@ -9,22 +9,18 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const chrome = @import("theme_dvui.zig");
-const list_find = @import("list_find.zig");
-const search_field = @import("search_field.zig");
 const rows = @import("settings_rows.zig");
 const catalog = @import("settings_catalog.zig");
 const settings = @import("settings.zig");
 const trusted_projects = @import("trusted_projects.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const log = @import("../util/log.zig").scoped(.settings);
 
 const Allocator = std.mem.Allocator;
 
 /// The crash-report switch's cell.
 pub const crash_reports_tag = "settings-crash-reports";
-/// The search over the trusted projects, and its clear button.
-pub const search_tag = "settings-trusted-search";
-pub const search_clear_tag = "settings-trusted-search-clear";
-/// Most trusted rows drawn; the rest are counted, and the search finds them.
+/// Most trusted rows drawn (the rest are counted).
 pub const max_trusted_rows: usize = 8;
 /// Each trusted row's Remove button, by row.
 pub const trusted_remove_tags = blk: {
@@ -52,12 +48,9 @@ pub const Page = struct {
     /// a list of its own (`trusted_projects.filePath` is null in a test build).
     file_override: ?[]const u8 = null,
     removed_name: [160]u8 = @splat(0),
-    /// It does not ask for the keyboard: the arrow keys go through Settings' pages.
-    search: search_field.Search = .{ .opening = false },
 
     pub fn show(self: *Page, allocator: Allocator) void {
         self.deinit(allocator);
-        self.search = .{ .opening = false };
         self.file = if (self.file_override) |file| allocator.dupe(u8, file) catch null else trusted_projects.filePath(allocator);
         const file = self.file orelse return;
         self.trusted = trusted_projects.loadFile(allocator, blocking_io.io(), file);
@@ -99,49 +92,31 @@ pub const Page = struct {
             return null;
         }
         card.note(@src(), 2, info.help, chrome.onGlass(.weak), null);
-        if (list_find.needed(list.items().len)) {
-            const group = card.open(@src(), 0x5000);
-            defer group.deinit();
-            self.search.draw(@src(), list.items().len, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search trusted projects" });
-        } else _ = self.search.clear();
-        const query = self.search.text();
-        var left = list_find.order(query, trusted_projects.Entry, list.items(), entryOf);
-        const count = left.count();
-        if (count == 0) search_field.nothing(@src(), "trusted project", query);
         var removed: ?usize = null;
-        for (trusted_remove_tags) |remove_tag| {
-            const index = left.next() orelse break;
-            const entry = list.items()[index];
+        for (list.items()[0..@min(list.items().len, max_trusted_rows)], 0..) |entry, index| {
             var buffer: [600]u8 = undefined;
             // A folder's path gives way to its button, cut with "…"; its name
             // comes first, so a long one keeps it.
             var line = card.rowAt(@src(), index, null, .{ .name = trustedRowText(&buffer, entry.path), .name_is_path = true });
             defer line.end();
-            if (ds.button(@src(), "Remove").size(.sm).variant(.outlined).tag(remove_tag).draw()) removed = index;
+            if (ds.button(@src(), "Remove").size(.sm).variant(.outlined).tag(trusted_remove_tags[index]).draw()) removed = index;
         }
-        if (count > max_trusted_rows) {
-            var buffer: [80]u8 = undefined;
-            const unseen = count - max_trusted_rows;
-            const words = if (list_find.needed(list.items().len)) std.fmt.bufPrint(&buffer, "and {d} more: type a name above to find one", .{unseen}) else std.fmt.bufPrint(&buffer, "and {d} more", .{unseen});
-            card.note(@src(), 3, words catch "and more", chrome.onGlass(.weak), null);
+        if (list.items().len > max_trusted_rows) {
+            var buffer: [48]u8 = undefined;
+            card.note(@src(), 3, std.fmt.bufPrint(&buffer, "and {d} more", .{list.items().len - max_trusted_rows}) catch "and more", chrome.onGlass(.weak), null);
         }
         const index = removed orelse return null;
         const path = list.items()[index].path;
         const name = std.fs.path.basename(path);
         const kept = self.removed_name[0..@min(name.len, self.removed_name.len)];
         @memcpy(kept, name[0..kept.len]);
-        // Out of the file as it is now: another window may have trusted a
-        // folder since this page was opened.
-        if (self.file) |file| _ = trusted_projects.forget(allocator, blocking_io.io(), file, path);
         _ = list.remove(path);
+        if (self.file) |file| trusted_projects.saveFile(list, allocator, blocking_io.io(), file) catch |err| {
+            log.warn("trusted list not written ({s})", .{@errorName(err)});
+        };
         return kept;
     }
 };
-
-/// What the search reads of a trusted project.
-fn entryOf(entry: *const trusted_projects.Entry) list_find.Entry {
-    return .{ .name = std.fs.path.basename(entry.path), .place = entry.path };
-}
 
 /// A trusted row's words: the folder's name, then the folder it is in, so a
 /// long path cut at the row's end keeps the name (`D:\games\Fox Game` reads

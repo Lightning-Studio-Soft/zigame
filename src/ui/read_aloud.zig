@@ -69,23 +69,9 @@ const Focused = struct {
     asks: bool = false,
 };
 
-/// The widget with the focus, and which of its own things has it: a row of a list, a tab, a
-/// line of a list that is open.
-const Spot = struct {
-    entity: Entity = null_entity,
-    row: u32 = 0,
-    piece: u32 = 0,
-
-    fn of(screen: *const Screen) Spot {
-        const index = litOf(screen) orelse return .{ .entity = screen.focus };
-        const node = &screen.nodes[index];
-        return .{ .entity = if (node.over) node.entity else screen.focus, .row = node.row, .piece = node.piece };
-    }
-};
-
 pub const Reader = struct {
     screen: u64 = 0,
-    focus: Spot = .{},
+    focus: Entity = null_entity,
     /// Something is another since the last frame. What it says is there from
     /// the next one: the page follows the focus.
     fresh: enum { no, focus, screen } = .no,
@@ -109,13 +95,12 @@ pub const Reader = struct {
     /// **What to say this frame**, or null. Called once a frame with the
     /// screen that has the input.
     pub fn look(self: *Reader, screen: *const Screen) ?Said {
-        const focus = Spot.of(screen);
         if (screen.id != self.screen) {
-            self.* = .{ .screen = screen.id, .focus = focus, .fresh = .screen };
+            self.* = .{ .screen = screen.id, .focus = screen.focus, .fresh = .screen };
             return null;
         }
-        if (!std.meta.eql(focus, self.focus)) {
-            self.focus = focus;
+        if (screen.focus != self.focus) {
+            self.focus = screen.focus;
             if (self.fresh == .no) self.fresh = .focus;
             return null;
         }
@@ -261,23 +246,19 @@ fn isBefore(first: layout.Rect, second: layout.Rect) bool {
     return first.y < second.y;
 }
 
-/// Whether it is a line of the screen itself: not a button's, a setting's, a
-/// row's of a list or a tooltip's, which are said when the focus is there.
+/// Whether it is a line of the screen itself: not a button's, a setting's or
+/// a list's, which are said when the focus is there.
 fn isOwnText(nodes: []const Node, index: usize) bool {
     const node = &nodes[index];
     if (node.kind != .text or node.text.len == 0) return false;
     var above = node.parent;
     for (0..nodes.len) |_| {
-        const at = above orelse break;
-        if (at >= nodes.len) break;
+        const at = above orelse return true;
+        if (at >= nodes.len) return true;
         switch (nodes[at].kind) {
-            .button, .setting, .settings_page, .credits, .save_slots, .level_select, .list, .tabs, .part => return false,
+            .button, .setting, .settings_page, .credits, .save_slots, .level_select => return false,
             else => above = nodes[at].parent,
         }
-    }
-    // What stands before a slider is said with it.
-    for (nodes, 0..) |*other, at| {
-        if (other.parent == node.parent and labelOf(nodes, at) == index) return false;
     }
     return true;
 }
@@ -293,107 +274,24 @@ fn textAt(screen: *const Screen, entity: Entity) []const u8 {
     return if (indexOf(screen.nodes, entity)) |index| screen.nodes[index].text else "";
 }
 
-/// What has the focus: the widget, or the one of its own things that has it. What is open
-/// over the screen comes last, and then the focus is there.
-fn litOf(screen: *const Screen) ?usize {
-    var found: ?usize = null;
-    for (screen.nodes, 0..) |*node, index| {
-        if (!node.focused or node.part == .row_ring) continue;
-        if (found == null or node.over) found = index;
-    }
-    return found orelse indexOf(screen.nodes, screen.focus);
-}
-
 /// The widget in focus. What it shows goes into `value`.
 fn focusedOf(screen: *const Screen, value: *Line) Focused {
-    const nodes = screen.nodes;
-    const at = litOf(screen) orelse return .{};
+    const at = indexOf(screen.nodes, screen.focus) orelse return .{};
     if (settings_page.find(screen.world)) |entity| {
         const widget = screen.world.getComponent(entity, SettingsPage).?;
         if (onPage(screen, widget, value)) |found| return found;
     }
-    const lit = &nodes[at];
-    if (holds(screen, lit, value)) return .{ .name = if (labelOf(nodes, at)) |label| nodes[label].text else "" };
-    addText(value, lit.text, screen.words);
-    // A button made of a picture and words of its own, and a row of a list.
-    for (nodes, 0..) |*node, index| {
-        if ((node.kind == .text or node.part == .cell) and isUnder(nodes, index, at)) addText(value, node.text, screen.words);
+    addText(value, screen.nodes[at].text, screen.words);
+    // A button made of a picture and words of its own.
+    for (screen.nodes, 0..) |*node, index| {
+        if (node.kind == .text and isUnder(screen.nodes, index, at)) addText(value, node.text, screen.words);
     }
-    if (value.len == 0) value.add(signOf(lit.mark, screen.words));
     // One with a picture alone goes by the name its maker gave it.
-    if (value.len == 0) value.add(screen.world.getName(lit.entity) orelse "");
-    // A button in a row of a list is that row's.
-    if (lit.isInRow() and lit.part != .row and !lit.over) return .{ .name = rowName(nodes, at) };
-    const parent = lit.parent orelse return .{};
-    if (parent >= nodes.len or nodes[parent].kind != .setting) return .{};
-    for (nodes) |*node| if (node.kind == .text and node.parent == parent) return .{ .name = node.text };
+    if (value.len == 0) value.add(screen.world.getName(screen.focus) orelse "");
+    const parent = screen.nodes[at].parent orelse return .{};
+    if (parent >= screen.nodes.len or screen.nodes[parent].kind != .setting) return .{};
+    for (screen.nodes) |*node| if (node.kind == .text and node.parent == parent) return .{ .name = node.text };
     return .{};
-}
-
-/// What a widget that holds a value holds, its own words first. False for any other.
-fn holds(screen: *const Screen, node: *const Node, value: *Line) bool {
-    var buffer: [48]u8 = undefined;
-    switch (node.kind) {
-        .toggle => {
-            addText(value, node.text, screen.words);
-            value.add(if (node.value != 0) screen.words.say("options.on", "On") else screen.words.say("options.off", "Off"));
-        },
-        .slider => {
-            const slider = screen.world.getComponent(node.entity, components.Slider) orelse return false;
-            const is_share = slider.min == 0 and slider.max == 1;
-            value.add(if (is_share)
-                std.fmt.bufPrint(&buffer, "{d:.0}%", .{node.value * 100}) catch ""
-            else
-                std.fmt.bufPrint(&buffer, "{d}", .{@round(node.value * 100) / 100}) catch "");
-        },
-        .dropdown => addText(value, node.text, screen.words),
-        .field => {
-            const field = screen.world.getComponent(node.entity, components.TextField) orelse return false;
-            // Never what a password is, nor how long.
-            if (!field.password) addText(value, node.text, screen.words);
-            if (value.len == 0) addText(value, field.getPlaceholder(), screen.words);
-        },
-        else => return false,
-    }
-    return true;
-}
-
-/// What a widget that holds a value is for, where it does not say so itself: the words at
-/// its left on the same line of the screen.
-fn labelOf(nodes: []const Node, at: usize) ?usize {
-    const widget = &nodes[at];
-    switch (widget.kind) {
-        .slider, .dropdown, .field => {},
-        .toggle => if (widget.text.len != 0) return null,
-        else => return null,
-    }
-    var found: ?usize = null;
-    for (nodes, 0..) |*node, index| {
-        if (node.kind != .text or node.text.len == 0 or node.parent != widget.parent) continue;
-        const shared = @min(node.rect.bottom(), widget.rect.bottom()) - @max(node.rect.y, widget.rect.y);
-        if (shared <= 0.5 * @min(node.rect.h, widget.rect.h) or node.rect.x >= widget.rect.x) continue;
-        if (found == null or node.rect.x > nodes[found.?].rect.x) found = index;
-    }
-    return found;
-}
-
-/// What a row of a list is called: its first words, but for those of the widget at `at`.
-fn rowName(nodes: []const Node, at: usize) []const u8 {
-    const lit = &nodes[at];
-    for (nodes, 0..) |*node, index| {
-        if (node.list != lit.list or node.row != lit.row or node.text.len == 0) continue;
-        if ((node.kind == .text or node.part == .cell) and !isUnder(nodes, index, at)) return node.text;
-    }
-    return "";
-}
-
-/// The button of a window that has a mark and no words.
-fn signOf(mark: layout.Mark, words: player_options.Words) []const u8 {
-    return switch (mark) {
-        .cross => words.say("window.close", "Close"),
-        .lock, .unlock => words.say("window.lock", "Lock"),
-        else => "",
-    };
 }
 
 fn isUnder(nodes: []const Node, index: usize, ancestor: usize) bool {

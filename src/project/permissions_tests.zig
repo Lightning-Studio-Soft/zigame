@@ -8,7 +8,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const permissions = @import("permissions.zig");
 const tool_table = @import("../ops/api/tool_table.zig");
-const whole_file_testing = @import("../util/whole_file_testing.zig");
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -111,44 +110,6 @@ test "the answers survive a reload, newest first, and Remove and Ask again for e
     try expectEqual(@as(usize, 0), try permissions.forgetAll(allocator, io, scratch.file, game));
     try expect(!permissions.allowsIn(allocator, io, scratch.file, game, .of("destroy")));
     try expect(permissions.allowsIn(allocator, io, scratch.file, other_game, .of("build_native")));
-}
-
-test "an answer keeps what the person answers in another zigame at that moment" {
-    var scratch = try Scratch.init();
-    defer scratch.deinit();
-    const Answer = struct {
-        file: []const u8,
-        kind: enum { allow, deny, skip, forget },
-
-        pub fn run(self: @This(), own: std.Io) !void {
-            const memory = std.heap.page_allocator;
-            const done = switch (self.kind) {
-                .allow => permissions.remember(memory, own, self.file, game, .of("mcp__zigame__run_lua")),
-                .deny => try permissions.denyIn(memory, own, self.file, game, "mcp__zigame__build_native", .project),
-                .skip => blk: {
-                    try permissions.setBypassIn(memory, own, self.file, game, true);
-                    break :blk true;
-                },
-                .forget => try permissions.forget(memory, own, self.file, game, "destroy"),
-            };
-            if (!done) return error.NotWritten;
-        }
-    };
-    var other = permissions.Store.init(allocator);
-    defer other.deinit();
-    try other.allow(game, .of("mcp__zigame__destroy"), 7);
-    try other.allow(other_game, .of("mcp__zigame__destroy"), 8);
-    const theirs = try other.encode(allocator);
-    defer allocator.free(theirs);
-    for ([_]@FieldType(Answer, "kind"){ .allow, .deny, .skip, .forget }) |kind| {
-        try whole_file_testing.whileAnotherWrites(io, scratch.file, theirs, Answer{ .file = scratch.file, .kind = kind });
-        // Theirs is there, and so is this one.
-        try expect(permissions.allowsIn(allocator, io, scratch.file, other_game, .of("destroy")));
-        try expectEqual(kind == .allow, permissions.allowsIn(allocator, io, scratch.file, game, .of("run_lua")));
-        try expectEqual(kind == .deny, permissions.deniesIn(allocator, io, scratch.file, game, "build_native"));
-        try expectEqual(kind == .skip, permissions.bypassIn(allocator, io, scratch.file, game));
-        try expectEqual(kind != .forget, permissions.allowsIn(allocator, io, scratch.file, game, .of("destroy")));
-    }
 }
 
 test "a Windows project is the same project in either case and either separator" {

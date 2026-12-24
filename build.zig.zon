@@ -10,8 +10,8 @@
         },
         // The design system wires SDL3 + dvui + wgpu and re-exports them; see build.zig.
         .dvui_ds = .{
-            .url = "git+https://github.com/Lightning-Studio-Soft/dvui-ds.git#ab531dc790f8c5ae6ee4f9f44bba2bb75541a7a2",
-            .hash = "dvui_ds-0.1.0-6o_vTTn_IgBQ9m6PSoGSdh6d-Vn3CD-EsDBTx3GtYmR7",
+            .url = "git+https://github.com/Lightning-Studio-Soft/dvui-ds.git#39174d136e91253f49a4e182804ecaee0dcd18a5",
+            .hash = "dvui_ds-0.1.0-6o_vTYD3IgBaqzbAa-D9v-zvojgcUIdUN6ZjWRui_qhq",
             .lazy = true,
         },
         .zlua = .{

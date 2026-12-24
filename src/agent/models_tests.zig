@@ -11,7 +11,7 @@ const models = @import("models.zig");
 const allocator = std.testing.allocator;
 
 test "before any Claude session, the picker offers the CLI's family aliases with the levels --effort takes" {
-    var claude = try models.list(allocator, std.testing.io, .claude, null, null);
+    var claude = try models.list(allocator, std.testing.io, .claude, null);
     defer claude.deinit();
     try std.testing.expectEqual(@as(usize, 4), claude.models.len);
     try std.testing.expectEqualStrings("fable", claude.models[0].value);
@@ -176,19 +176,19 @@ test "an unreadable catalog, a missing CLI, and Gemini and Antigravity before a 
     defer wrong_shape.deinit();
     try std.testing.expectEqual(@as(usize, 0), wrong_shape.models.len);
 
-    var missing = try models.list(allocator, std.testing.io, .codex, null, null);
+    var missing = try models.list(allocator, std.testing.io, .codex, null);
     defer missing.deinit();
     try std.testing.expectEqual(@as(usize, 0), missing.models.len);
 
-    var nowhere = try models.list(allocator, std.testing.io, .codex, "Z:/no/such/codex.exe", null);
+    var nowhere = try models.list(allocator, std.testing.io, .codex, "Z:/no/such/codex.exe");
     defer nowhere.deinit();
     try std.testing.expectEqual(@as(usize, 0), nowhere.models.len);
 
-    var gemini = try models.list(allocator, std.testing.io, .gemini, "gemini", null);
+    var gemini = try models.list(allocator, std.testing.io, .gemini, "gemini");
     defer gemini.deinit();
     try std.testing.expectEqual(@as(usize, 0), gemini.models.len);
 
-    var antigravity = try models.list(allocator, std.testing.io, .antigravity, "agy", null);
+    var antigravity = try models.list(allocator, std.testing.io, .antigravity, "agy");
     defer antigravity.deinit();
     try std.testing.expectEqual(@as(usize, 0), antigravity.models.len);
 }

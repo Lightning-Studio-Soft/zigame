@@ -5,8 +5,6 @@
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const agent_api = @import("../agent/api.zig");
-const setup_report = @import("../agent/setup_report.zig");
-const agent_setup_words = @import("agent_setup_words.zig");
 const runtimes = @import("../package/runtimes.zig");
 const engine_list_publish = @import("../package/engine_list_publish.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
@@ -52,9 +50,6 @@ pub const Command = enum {
     replay,
     /// `zigame history [dir]` — the checkpoint list (docs/HISTORY.md).
     history,
-    /// `zigame start-history [dir]` — the first checkpoint of a project that
-    /// has no history.
-    start_history,
     /// `zigame checkpoint <dir> <summary>` — save the project's work as one.
     checkpoint,
     /// `zigame trail <dir>` — what the person changed in this copy, the agent's
@@ -108,9 +103,8 @@ pub const Command = enum {
     /// `zigame remove-file <dir> <path>` — one file nothing uses, out of the
     /// project (the `remove_file` op, docs/PROJECT_FORMAT.md → "Removing a file").
     remove_file,
-    /// `zigame screen <dir> ls|layout|check` — the game's screens: what it has,
-    /// one of them measured for a window size, and what is wrong with any of them
-    /// (docs/UI.md).
+    /// `zigame screen <dir> ls|layout` — the game's screens: what it has, and
+    /// one of them measured for a window size (docs/UI.md).
     screen,
     /// `zigame planet <dir> stats|regenerate|dig|fill|smooth` — the
     /// procedural worlds (docs/PROCGEN.md): what a Planet or TerrainVolume
@@ -149,10 +143,6 @@ pub const Command = enum {
     /// `zigame limbs <dir> [--seconds N] [--json]` — every `LimbIk` limb with
     /// its reach, contact drift and palm angle (`limb_stats` op).
     limbs,
-    /// `zigame nav <dir> report | route <from> <to>` — what of the level can be
-    /// walked on and how its agents do, and the way between two places
-    /// (`nav_report` and `nav_route` ops, docs/NAVIGATION.md → "Seeing it").
-    nav,
     /// `zigame progress <dir> ls [--json] | reset` — the game's levels with
     /// what the player earned in each and the options they chose
     /// (`progress.json` beside the saves; docs/PROJECT_FORMAT.md -> "Levels
@@ -199,11 +189,6 @@ pub const Command = enum {
     /// `zigame features [words]` — what zigame can do, or where one thing is and
     /// what it needs: the chat's `/help <words>`, in a terminal.
     features,
-    /// `zigame agent-setup [agent] [install | sign-in]` — the setup card's steps in
-    /// a terminal: which coding agents are here, what each costs, and getting one.
-    agent_setup,
-    /// `zigame doctor` — what this computer has of what zigame needs.
-    doctor,
     /// `zigame ui dump|lint|shots <dir>` — measure the editor's own layout
     /// headless (docs/TESTING.md → "The UI dump and lint"): the widget tree
     /// with rects and source lines, the rules over it, or a PNG per pane.
@@ -375,7 +360,7 @@ pub const VarsAction = enum { ls, set, add };
 pub const InputAction = enum { ls, set, rm, context, haptics, rumble, lights, lost_controller, drop_in, players, controllers, join, hands, join_actions, controls };
 
 /// `zigame screen <dir> <action>`.
-pub const ScreenAction = enum { ls, layout, check };
+pub const ScreenAction = enum { ls, layout };
 
 /// `zigame theme <dir> <action>`; `fonts` lists the faces a theme can name,
 /// `fonts add <name>...` copies bundled ones in (docs/ASSETS.md -> "Bundled fonts").
@@ -401,38 +386,6 @@ pub const CrowdAction = enum { stats };
 pub const ClothAction = enum { stats };
 /// `zigame animation <dir> <action>`: a character's animation state machine.
 pub const AnimationAction = enum { states, graph };
-/// `zigame nav <dir> <action>`: the walkable ground, or a way over it.
-pub const NavAction = enum { report, route };
-/// What only `zigame nav` is told: metres.
-pub const NavOptions = struct {
-    /// How tall the walker is, and what it can do beside walking.
-    height: ?f32 = null,
-    jump_far: ?f32 = null,
-    jump_up: ?f32 = null,
-    drop: ?f32 = null,
-    /// The floor of the storey a map shows.
-    floor: ?f32 = null,
-
-    /// Read one of them. Answers false for a key that is none of these.
-    fn take(self: *NavOptions, key: []const u8, value: []const u8) ParseError!bool {
-        const own = if (std.mem.eql(u8, key, "height"))
-            &self.height
-        else if (std.mem.eql(u8, key, "jump-far"))
-            &self.jump_far
-        else if (std.mem.eql(u8, key, "jump-up"))
-            &self.jump_up
-        else if (std.mem.eql(u8, key, "drop"))
-            &self.drop
-        else if (std.mem.eql(u8, key, "floor"))
-            &self.floor
-        else
-            return false;
-        const metres = std.fmt.parseFloat(f32, value) catch return error.InvalidOptionValue;
-        if (!std.math.isFinite(metres) or (metres < 0 and own != &self.floor)) return error.InvalidOptionValue;
-        own.* = metres;
-        return true;
-    }
-};
 /// `zigame progress <dir> <action>`: read the player's progress, or forget it.
 pub const ProgressAction = enum { ls, reset };
 /// `zigame player <dir> <action>`: a player's own controls and options.
@@ -513,9 +466,6 @@ pub const PackagesAction = enum { ls, add, update, rm };
 /// (`project/features_page.zig`).
 pub const DocsWhat = enum { components, features };
 
-/// What `zigame agent-setup <agent>` may do.
-pub const SetupAction = agent_setup_words.Action;
-
 /// How `zigame ui dump` prints.
 pub const UiFormat = enum { tree, json };
 
@@ -580,11 +530,6 @@ pub const Invocation = struct {
     saves_action: ?SavesAction = null,
     /// `upgrade --try`: compare, and stop before taking it.
     try_only: bool = false,
-    /// `zigame agent-setup <agent> [action]`.
-    setup_agent: ?agent_api.Provider = null,
-    setup_action: ?SetupAction = null,
-    /// The words after it (`agent_setup_words.zig`).
-    setup_words: []const []const u8 = &.{},
     /// `zigame turbo <action>`.
     turbo_action: ?TurboAction = null,
     /// `zigame lanes <dir> <action>`.
@@ -629,8 +574,6 @@ pub const Invocation = struct {
     crowd_action: ?CrowdAction = null,
     cloth_action: ?ClothAction = null,
     animation_action: ?AnimationAction = null,
-    nav_action: ?NavAction = null,
-    nav: NavOptions = .{},
     progress_action: ?ProgressAction = null,
     player_action: ?PlayerAction = null,
     metadata_action: ?MetadataAction = null,
@@ -667,15 +610,8 @@ pub const Invocation = struct {
     /// port and token to.
     drive_file: ?[]const u8 = null,
     /// `drive <file> transcript --detail`: each entry's whole text;
-    /// `how-to --detail`: more hits, each whole;
-    /// `screen layout --detail`: every row of a list that is in sight.
+    /// `how-to --detail`: more hits, each whole.
     detail: bool = false,
-    /// A language of the game by its tag: whose table `strings` reads and writes, what
-    /// `screen layout` and `screen check` measure in and what `run` starts with.
-    language: ?[]const u8 = null,
-    /// Every `--size` there was, in their order; `width` and `height` are the last.
-    sizes: [max_sizes][2]u32 = @splat(.{ 0, 0 }),
-    size_count: u8 = 0,
     /// `editor --driver <file>`: open the editor's driver and write its
     /// port and token there.
     driver: ?[]const u8 = null,
@@ -1143,7 +1079,6 @@ pub const ParseError = error{
     UnknownCrowdAction,
     UnknownClothAction,
     UnknownAnimationAction,
-    UnknownNavAction,
     UnknownProgressAction,
     UnknownPlayerAction,
     UnknownMetadataAction,
@@ -1168,8 +1103,6 @@ pub const ParseError = error{
     UnknownBehaviourAction,
     UnknownSavesAction,
     UnknownTurboAction,
-    UnknownSetupAgent,
-    UnknownSetupAction,
     UnknownLanesAction,
     UnknownVarsAction,
     UnknownInputAction,
@@ -1182,8 +1115,6 @@ pub const ParseError = error{
 
 /// Enough for `zigame asset <dir> add` with a shell glob of a few dozen files.
 const max_positionals = 40;
-/// So many windows `screen check` looks at in one go.
-const max_sizes = 16;
 
 /// `editor --say` caps the hosted agent at this many steps a turn unless the
 /// run names its own with `--max-turns` (a dev run costs money).
@@ -1200,27 +1131,10 @@ pub fn agentMaxTurns(invocation: Invocation) ?u32 {
 
 /// Parse `args` (without the program name).
 pub fn parse(args: []const []const u8) ParseError!Invocation {
-    if (setupWordsAt(args)) |at| {
-        const words = try parseWordsOf(args[0], args[0..at]);
-        var invocation = try dispatch(words);
-        invocation.setup_words = args[at..];
-        return invocation;
-    }
     // A bare `zigame --port 0` is the editor.
     const words = try parseWordsOf(if (args.len == 0 or std.mem.startsWith(u8, args[0], "-")) "editor" else args[0], args);
     if (words.command == .help or words.command == .version) return words;
     return dispatch(words);
-}
-
-/// Where the words of `zigame agent-setup <agent> <action>` begin that are its own to read;
-/// null for every other line, and for one that asks for help.
-fn setupWordsAt(args: []const []const u8) ?usize {
-    if (args.len < 2 or !std.mem.eql(u8, args[0], "agent-setup")) return null;
-    for (args) |arg| if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) return null;
-    if (std.mem.eql(u8, args[1], "accounts")) return 2;
-    if (args.len < 3) return null;
-    const action = std.meta.stringToEnum(SetupAction, args[2]) orelse return null;
-    return if (action.takesWords()) 3 else null;
 }
 
 /// **The words half of `parse`, with no command**: every `--flag` and
@@ -1588,9 +1502,9 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = 2;
         },
         // ─── Checkpoint history ──────────────────────────────────────────
-        .history, .start_history => {
-            // The folder is optional: the project you are standing in is the
-            // common case.
+        .history => {
+            // The one history command whose directory is optional: reading the
+            // checkpoints of the project you are standing in is the common case.
             if (found.len > 2) return error.TooManyArguments;
             if (found.len == 2) invocation.dir = found[1];
         },
@@ -1737,8 +1651,6 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .ls => .{ .min = 0, .max = 0 },
                 // The screen's name is optional: with none, the one that is up.
                 .layout => .{ .min = 0, .max = 1 },
-                // With none, every screen the game has.
-                .check => .{ .min = 0, .max = 1 },
             });
         },
         // `zigame planet <dir> stats | regenerate <id> | dig|fill|smooth <id>`.
@@ -1849,17 +1761,6 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.dir = found[1];
             invocation.rest_start = 2;
             try checkArity(found.len - 2, .{ .min = 0, .max = 0 });
-        },
-        .nav => {
-            if (found.len < 3) return error.MissingArgument;
-            invocation.dir = found[1];
-            const action = std.meta.stringToEnum(NavAction, found[2]) orelse return error.UnknownNavAction;
-            invocation.nav_action = action;
-            invocation.rest_start = 3;
-            try checkArity(found.len - 3, switch (action) {
-                .report => .{ .min = 0, .max = 0 },
-                .route => .{ .min = 2, .max = 2 },
-            });
         },
         .progress => {
             if (found.len < 3) return error.MissingArgument;
@@ -2304,18 +2205,6 @@ fn dispatch(words: Invocation) ParseError!Invocation {
         },
         // The words are the question, quoted or not; none asks for everything.
         .features => invocation.rest_start = @min(found.len, 1),
-        .agent_setup => {
-            invocation.rest_start = @min(found.len, 3);
-            if (found.len > 3) return error.TooManyArguments;
-            if (found.len > 1 and std.mem.eql(u8, found[1], "accounts")) {
-                invocation.setup_action = .accounts;
-            } else if (found.len > 1) invocation.setup_agent = setup_report.providerOf(found[1]) orelse return error.UnknownSetupAgent;
-            if (found.len > 2) invocation.setup_action = std.meta.stringToEnum(SetupAction, found[2]) orelse return error.UnknownSetupAction;
-        },
-        .doctor => {
-            invocation.rest_start = @min(found.len, 1);
-            if (found.len > 1) return error.TooManyArguments;
-        },
         // `zigame ui <action> <dir>`: the action comes FIRST here, unlike
         // `asset`/`scene`, because "dump this project's chat pane" reads as a
         // verb on a project and there is no third form to confuse it with.
@@ -2406,15 +2295,11 @@ pub fn commandFromName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "publish-workflow")) return .publish_workflow;
     if (std.mem.eql(u8, name, "publish_workflow")) return null;
     if (std.mem.eql(u8, name, "agent-files")) return .agent_files;
-    if (std.mem.eql(u8, name, "agent-setup")) return .agent_setup;
-    if (std.mem.eql(u8, name, "agent_setup")) return null;
     if (std.mem.eql(u8, name, "play-look")) return .play_look;
     if (std.mem.eql(u8, name, "agent-model")) return .agent_model;
     if (std.mem.eql(u8, name, "agent_model")) return null;
     if (std.mem.eql(u8, name, "how-to")) return .how_to;
     if (std.mem.eql(u8, name, "how_to")) return null;
-    if (std.mem.eql(u8, name, "start-history")) return .start_history;
-    if (std.mem.eql(u8, name, "start_history")) return null;
     if (std.mem.eql(u8, name, "remove-file")) return .remove_file;
     if (std.mem.eql(u8, name, "remove_file")) return null;
     if (std.mem.eql(u8, name, "agent_files")) return null;
@@ -2431,17 +2316,11 @@ pub fn commandFromName(name: []const u8) ?Command {
 fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) ParseError!void {
     if (std.mem.eql(u8, key, "out")) {
         invocation.out = value;
-    } else if (std.mem.eql(u8, key, "language")) {
-        if (value.len == 0) return error.InvalidOptionValue;
-        invocation.language = value;
     } else if (std.mem.eql(u8, key, "size")) {
         const sep = std.mem.indexOfScalar(u8, value, 'x') orelse return error.InvalidOptionValue;
         invocation.width = std.fmt.parseInt(u32, value[0..sep], 10) catch return error.InvalidOptionValue;
         invocation.height = std.fmt.parseInt(u32, value[sep + 1 ..], 10) catch return error.InvalidOptionValue;
         if (invocation.width.? == 0 or invocation.height.? == 0) return error.InvalidOptionValue;
-        if (invocation.size_count == max_sizes) return error.InvalidOptionValue;
-        invocation.sizes[invocation.size_count] = .{ invocation.width.?, invocation.height.? };
-        invocation.size_count += 1;
     } else if (std.mem.eql(u8, key, "render")) {
         const sep = std.mem.indexOfScalar(u8, value, 'x') orelse return error.InvalidOptionValue;
         const width = std.fmt.parseInt(u32, value[0..sep], 10) catch return error.InvalidOptionValue;
@@ -2790,13 +2669,13 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         const seconds = std.fmt.parseFloat(f64, value) catch return error.InvalidOptionValue;
         if (!(seconds >= 0 and seconds <= 3600)) return error.InvalidOptionValue;
         invocation.in_seconds = seconds;
-    } else if (!try invocation.nav.take(key, value)) {
+    } else {
         return error.UnknownOption;
     }
 }
 
 /// `x,y,z` as three finite numbers.
-pub fn vec3Value(value: []const u8) ParseError![3]f32 {
+fn vec3Value(value: []const u8) ParseError![3]f32 {
     var out: [3]f32 = undefined;
     var parts = std.mem.splitScalar(u8, value, ',');
     for (&out) |*lane| {
@@ -2870,7 +2749,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame [editor] [dir] [--port N] [--agent " ++ agent_names ++ "] [--demo] [--say TEXT] [--max-turns N] [--driver FILE] [--dangerously-skip-permissions] [--turbo POLICY]", .text = "Open the editor on a project (default: the current directory) hosting an agent CLI (Claude Code, Codex, Gemini CLI or Antigravity CLI; --agent picks one, else the last used here, else the project's choice, else the first of them installed, Google's two last); a folder that is not a project opens the welcome sheet (recent projects, new project, open folder). --demo plays the scripted conversation, --say submits one turn at startup (dev; each turn of the run is capped at 40 agent steps), --max-turns N sets that cap for this run (Claude Code). --driver FILE opens the editor's driver (D45): a second MCP server on 127.0.0.1, for your own tools rather than the agent, that answers only a fresh token; its port, token and pid go to FILE (created 0600, outside the project, removed when the editor closes). Nothing listens without it. --dangerously-skip-permissions skips every permission prompt for this run, in a trusted project only (D49): the chat says so in red the whole time. --turbo POLICY turns Turbo mode on from the start: no one at the keyboard, the policy turbo/POLICY.json in your own config folder (safe is built in) answers every prompt, the agent decides its own questions, and the first message (--say's too) starts a run held to the policy's limits; a policy that does not load leaves it off and sends nothing." },
     .{ .syntax = "zigame drive <file> status | transcript [--since N] [--detail] | send <text> | answer <json> | decide approve|deny [note] | stop | capture <png> | dismiss", .text = "Drive a running editor that was started with --driver <file>: one driver tool per call, its answer printed. status: the agent, its turn and any open card; transcript: the chat from entry N on (whole texts with --detail); send: the words as typed into the composer and sent (slash commands too; refused while a turn runs); answer: the open question card, one answer per question (a label, its number, a list, or {\"pick\":…,\"words\":…}); decide: the open approval or plan card; stop: interrupt the turn; capture: a PNG of the editor window; dismiss: close the first-run tour over the chat, as Esc does. It clicks what you would click; it is not an ops command and the agent has no such tool." },
     .{ .syntax = "zigame new <dir> [--template empty|sandbox3d|platformer|top_down_2d|platformer_game | --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout] [--name X]", .text = "Create a project from a template, git init and make the first commit. --example makes a copy of one of the finished example games instead (docs/TEMPLATES.md)." },
-    .{ .syntax = "zigame run <dir> [--headless] [--seconds N] [--size WxH] [--language <tag>] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]", .text = "Play the default scene in its own window using project.json window settings. --size overrides the saved dimensions for this run. --language plays it in one of its languages whatever the player chose (long: its own lines, longer). WASD and arrow keys reach scripts; Esc opens a configured pause menu, otherwise it quits. The close button quits. --headless ticks with no window until Ctrl+C; --seconds N stops after N simulated seconds. --record writes input to a .replay file, --replay plays one back (headless, in a second session), --replay with --watch plays it in the window in real time and prints the same final digest, --until N stops at frame N, --digest prints each frame's state digest, --trace writes every game event as a JSON line, and --chrome-trace writes every frame split by system as a Chrome trace (open it in ui.perfetto.dev). Every 5 s a window logs its pacing line: frame intervals (p50/p95/p99/max), the steps each frame ran, and how far the motion strayed. An output path is absolute, or relative to the project." },
+    .{ .syntax = "zigame run <dir> [--headless] [--seconds N] [--size WxH] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]", .text = "Play the default scene in its own window using project.json window settings. --size overrides the saved dimensions for this run. WASD and arrow keys reach scripts; Esc opens a configured pause menu, otherwise it quits. The close button quits. --headless ticks with no window until Ctrl+C; --seconds N stops after N simulated seconds. --record writes input to a .replay file, --replay plays one back (headless, in a second session), --replay with --watch plays it in the window in real time and prints the same final digest, --until N stops at frame N, --digest prints each frame's state digest, --trace writes every game event as a JSON line, and --chrome-trace writes every frame split by system as a Chrome trace (open it in ui.perfetto.dev). Every 5 s a window logs its pacing line: frame intervals (p50/p95/p99/max), the steps each frame ran, and how far the motion strayed. An output path is absolute, or relative to the project." },
     .{ .syntax = "zigame build <dir> [--out <path>] [--name X] [--target windows-x86_64|linux-x86_64|macos-aarch64] [--single-file] [--mac-app] [--targz] [--installer] [--deb] [--update <base-url>] [--new-update-key] [--web [--wasm <path>]]", .text = "Package the project into a folder someone can double-click: <out>/<Name>/ (default <dir>/dist/<Name>) holds a copy of this executable, the game/ folder and zigame-launch.json. --target packages for another platform instead: its pinned zigame runtime is downloaded once into the per-user cache, verified by size and sha256, and the bundle goes to <out>/<target>/<Name>/ (`zigame runtimes`). --single-file also writes <out>/<Name>-single/<Name>.exe: the same bundle inside one executable, unpacked next to the user's other games the first time it runs. --mac-app writes <Name>.app + make_dmg.sh, --targz the Linux tarball + AppImage recipe, --installer the Inno Setup script + build-installer.cmd, each from a bundle for ITS platform (another platform's goes to <out>/<target>/ around its pinned runtime) and finished by hdiutil, appimagetool or ISCC when that tool is installed (ZIGAME_ISCC/ZIGAME_HDIUTIL/ZIGAME_APPIMAGETOOL, PATH, its install folder); a missing tool is named with where to get it. --deb writes a Debian package installing under /opt/<package> with a menu entry, from a bundle with a Linux launcher (built on Linux, or with --target linux-x86_64). --update <base-url> also writes <out>/<Name>-update/latest.json (Ed25519-signed; it needs .zigame/update-key.secret and an https:// base URL, and refuses the build without either) naming the single-file exe or, without --single-file, a fresh .tar.gz of the bundle; the launch file gains \"version\" and \"update\" so the built game checks <base-url>/latest.json on its own (docs/PACKAGING.md -> \"Updates\"). --new-update-key writes that secret and prints its public key, without building anything. --web builds for the browser instead (on its own, no other target): <out>/<Name>-web/ holds index.html, the page's scripts, zigame.wasm (the web game module: --wasm <path>, else ZIGAME_WEB_WASM, else web/zigame.wasm beside this zigame's folder, which `zig build web` makes) and game.tar (the project), and <out>/<Name>-web.zip is that folder with index.html at its root, for itch.io's HTML5 upload. A project with native code (src/root.zig) is built only once the folder is trusted (--trust, or the question at the terminal): its library goes into game/.native/ for the bundle's platform, and --web links it into zigame.wasm with the pinned Zig and the engine archive libzigame-web.a beside the module (`zig build web` makes both), else the one this engine pins (downloaded once, size and sha256 checked). Refuses a project that fails `zigame check` (docs/PACKAGING.md, docs/WEB.md -> \"Native code\")." },
     .{ .syntax = "zigame check <dir>", .tool = "check" },
     .{ .syntax = "zigame agent-files <dir> [--json]", .tool = "write_agent_files" },
@@ -2938,8 +2817,6 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame animation <dir> states <entity> [--frames N] [--json]", .tool = "animation_states" },
     .{ .syntax = "zigame animation <dir> graph <entity|file> [--out g.png] [--frames N] [--scale S] [--json]", .tool = "animation_graph" },
     .{ .syntax = "zigame limbs <dir> [--seconds N] [--json]", .tool = "limb_stats" },
-    .{ .syntax = "zigame nav <dir> report [--entity <id>] [--at x,y,z] [--radius M] [--frames N] [--out map.png] [--floor Y] [--json]", .tool = "nav_report" },
-    .{ .syntax = "zigame nav <dir> route <id|x,y,z> <id|x,y,z> [--entity <id>] [--radius M] [--height M] [--jump-far M] [--jump-up M] [--drop M] [--out map.png] [--floor Y] [--json]", .tool = "nav_route" },
     .{ .syntax = "zigame progress <dir> ls [--json]", .tool = "get_progress" },
     .{ .syntax = "zigame progress <dir> reset", .tool = "reset_progress" },
     .{ .syntax = "zigame player <dir> ls [player=N] [--json]", .tool = "player_settings" },
@@ -2986,7 +2863,6 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame tool <dir> ls [--json]", .tool = "list_project_tools" },
     .{ .syntax = "zigame tool <dir> <name> [json] [--json]", .tool = "call_project_tool" },
     .{ .syntax = "zigame history [dir] [--limit N] [--json]", .tool = "history" },
-    .{ .syntax = "zigame start-history [dir] [--json]", .tool = "start_history" },
     .{ .syntax = "zigame trail <dir> [--since N] [--json]", .tool = "edit_trail" },
     .{ .syntax = "zigame rollback <dir> <id> (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Restore an older checkpoint's tree as a NEW commit (nothing is rewritten, and the later checkpoints stay). It prints the plan and REFUSES unless you say what happens to the files it would delete (--delete or --keep-aside, which copies them to .zigame/aside/ first) and to any uncommitted work (--save-first, which commits it as its own checkpoint, or --discard). Each is only needed when the plan says so." },
     .{ .syntax = "zigame rollback <dir> --latest (--delete|--keep-aside) (--save-first|--discard) [--json]", .text = "Return to latest: roll forward to the checkpoint the line was at before the rollbacks. Same required flags, same plan." },
@@ -3013,8 +2889,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame input <dir> drop_in on|off", .text = "Whether a controller nobody holds takes a free seat while the game plays, by the press that takes one on the join screen (project.json input.drop_in; off by default)." },
     .{ .syntax = "zigame input <dir> haptics on|off", .text = "The project's rumble switch (project.json input.haptics). Off turns every rumble into a recorded no-op: reaction rows, zigame.input.rumble and the rumble tool still write their trace rows, and no controller moves." },
     .{ .syntax = "zigame screen <dir> ls [--json]", .text = "Every screen this game has: its name, its file, whether it comes up when the game starts, and whether it pauses the world and captures input while it is up (docs/UI.md)." },
-    .{ .syntax = "zigame screen <dir> layout [name] [--size WxH] [--language <tag>|long] [--detail] [--json]", .text = "Measure a screen for a window: every widget with the rectangle it lands on and the text it shows (of a list, its first row in sight; --detail for them all), a line for each list (its rows, how many are in sight, what it is sorted by), then the layout findings over it (a widget outside its panel, two overlapping, a line that does not fit, a button under the hit target). This is how a screen is checked at 800x600 without looking at a picture. --language says it in one of the game's languages; long is its own lines, longer, for before there is a translation." },
-    .{ .syntax = "zigame screen <dir> check [name] [--size WxH]... [--language <tag>|long] [--json]", .text = "Look at every screen (or one) as a player meets it, at 800x600, 1920x1080, 3440x1440 and 3840x2160 and in every language of the game, and name what is wrong with what to write instead: words cut off or on top of each other, a widget outside its panel, words that do not stand out, a target too small for a finger, letters the font lacks, a widget a pad never comes to, a screen with no way out. The game runs in a copy of its own from its start: nothing is saved. --size, as often as you like, looks at those windows instead. Exit 1 when there is an error." },
+    .{ .syntax = "zigame screen <dir> layout [name] [--size WxH] [--json]", .text = "Measure a screen for a window: every widget with the rectangle it lands on and the text it shows, then the layout findings over it (a widget outside its panel, two overlapping, a line that does not fit, a button under the hit target). This is how a screen is checked at 800x600 without looking at a picture." },
     .{ .syntax = "zigame window <dir> ls | set <json-object>", .text = "Read or save game window title, width, height, fullscreen and vsync. Set overlays only the named fields; null resets a field. Changes apply on the next run and in packaged games." },
     .{ .syntax = "zigame audio <dir> ls | set <json-object>", .text = "Read or save bus names and starting gains. Partial buses maps preserve other values; null resets a built-in or removes a custom bus. Apply requires stopped play. Runtime set_bus_volume remains temporary." },
     .{ .syntax = "zigame rendering <dir> ls | set <json-object>", .text = "Read or save rendering defaults. Partial post_process fields preserve other values; null resets a field or removes the global fallback. Camera PostProcess components keep priority, including explicit disable. {\"resolution\":{\"scale\":0.67}} draws the scene smaller than the screen (0.33 to 2), with the HUD at full size, and rebuilds the picture from the frames before it; \"upscaler\":\"spatial\" uses one frame alone. \"frame_rate\":60 has the game's window choose the scale that holds it. {\"textures\":{\"budget_mb\":1536}} is the graphics memory textures may take, {\"textures\":{\"streaming\":false}} holds each one whole. Applies during play and pause too." },
@@ -3051,8 +2926,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame theme <dir> set <clean|pixel|rounded>", .text = "Restyle the whole UI from one preset, written into project.json's theme. Widgets that left a colour empty or a radius at -1 follow it at once." },
     .{ .syntax = "zigame theme <dir> fonts [--json]", .tool = "list_fonts" },
     .{ .syntax = "zigame theme <dir> fonts add <name>...", .text = "Copy fonts zigame bundles into the project (assets/fonts/<folder>/ with its OFL.txt, a fonts entry and a credit) for a Text or Label that names one itself; a theme or style naming one brings it in on its own." },
-    .{ .syntax = "zigame strings <dir> ls [--language <tag>] [--json]", .text = "Every line of strings.json: the keys a Text, a Label or a Button names with @key. The table is optional; an empty list means the project has none. --language reads the table of another language (strings.de.json)." },
-    .{ .syntax = "zigame strings <dir> set <key> <value> | rm <key> [--language <tag>]", .text = "Write or delete one line. The file is written back sorted, so two edits of the same table are the same bytes. --language writes it in another language's table, which begins with its first line." },
+    .{ .syntax = "zigame strings <dir> ls [--json]", .text = "Every line of strings.json: the keys a Text, a Label or a Button names with @key. The table is optional; an empty list means the project has none." },
+    .{ .syntax = "zigame strings <dir> set <key> <value> | rm <key>", .text = "Write or delete one line. The file is written back sorted, so two edits of the same table are the same bytes." },
     .{ .syntax = "zigame subtitles <dir> ls [--json]", .tool = "subtitles" },
     .{ .syntax = "zigame subtitles <dir> set <sound> <words> [speaker=<who>] [at=<seconds>] [seconds=<seconds>] | rm <sound> [at=<seconds>]", .text = "What a sound says, or that it says nothing. at= is one line of a longer recording, that many seconds after it starts; seconds= how long the words stay (0: as long as they take to read)" },
     .{ .syntax = "zigame subtitles <dir> speaker <who> [#rrggbb] [name=<what the player reads>] | rm speaker=<who>", .text = "Somebody who speaks: the colour of their name, and the name as it is read (@key looks it up in strings.json)" },
@@ -3061,13 +2936,6 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame docs components [--out <file>]", .text = "Print the built-in component table: every component with its description and every field with its type, default and range, generated from the component metadata itself. --out <file> writes it back into that file between the generated markers (docs/PROJECT_FORMAT.md carries one, and a test fails when it has drifted)." },
     .{ .syntax = "zigame docs features [--out <file>]", .text = "Print what zigame can do as one page, docs/FEATURES.md: every feature with where to click and what it needs, and what people ask first. --out <file> writes the whole file. From the same list the agent answers from (src/project/features.zig)." },
     .{ .syntax = "zigame features [words]", .text = "What zigame can do. With words (`zigame features trailer`, quoted or not): where that is, what it needs and whether this computer has it, the same answer as /help in the chat. No project, no agent." },
-    .{ .syntax = "zigame agent-setup [claude|codex|antigravity|gemini] [--json]", .text = "Which coding agents are on this computer, and what comes next: the setup card in the chat, in a terminal. With an agent's name: whose it is, what it costs (with the day that was looked up), and what installing it would run. It only looks. No project." },
-    .{ .syntax = "zigame agent-setup <agent> install | sign-in", .text = "install runs the maker's own installer (claude.ai, chatgpt.com, antigravity.google), says how far it is, and finds the program without a new terminal; sign-in runs the agent's own sign-in, which opens the browser. Yours to run: no agent tool does either." },
-    .{ .syntax = "zigame agent-setup accounts [--json]", .text = "Every account of every agent that zigame knows on this computer, and how it stands: ready, not signed in, not installed, too old. A variable is named, never shown." },
-    .{ .syntax = "zigame agent-setup <agent> sign-in [--account <name>] [--way <way>] | sign-out [--account <name>]", .text = "Sign in to one of your accounts, or out of it, with the agent's own program. --way takes another way in than the usual one: a code on another device, an API key (asked for, never on the command line), a gateway. A wrong --way lists them." },
-    .{ .syntax = "zigame agent-setup <agent> add --name <name> | change --account <name> [--program <path>] [--folder <path>] [--arguments <line>] [--variable NAME=value] [--secret NAME] [--model <name>] [--without NAME]", .text = "Another account of an agent, or changes to one: your own program, its config folder (~ is your home), what it is started with, its variables and more models for the picker. --secret asks for the value, which nobody can read back. Several --variable, --secret, --model and --without may stand in one line. Yours alone, at a terminal." },
-    .{ .syntax = "zigame agent-setup <agent> remove --account <name> | use --account <name> [--project <dir>]", .text = "remove forgets the account and its secrets, never its folder. use picks the account a project works with; each keeps its own conversation." },
-    .{ .syntax = "zigame doctor [--json]", .text = "What this computer has of what zigame needs: a coding agent, Git, and what some features can use (Blender, ffmpeg), with what comes next. It changes nothing." },
     .{ .syntax = "zigame runtimes pin <tag|runtimes.json-url> [--out <file>]", .text = "Maintainers: read a release's runtimes.json (the release workflow attaches it; a tag means the engine's own GitHub release), download every runtime it names, check each one's size, sha256 and executable format, and print the pin -- or write it to --out, which is src/package/runtimes/<engine version>.json in the engine's tree (docs/PACKAGING.md)." },
     .{ .syntax = "zigame runtimes bundle [--out <dir>]", .text = "Maintainers: wrap this zigame in the download a person installs on this platform, into --out (default downloads): zigame.app on macOS (tools/mac/make_dmg.sh puts it in the .dmg), zigame-windows-x86_64.zip on Windows, zigame-linux-x86_64.tar.gz and zigame.AppDir (appimagetool makes the AppImage) on Linux -- each with LICENSE and THIRD_PARTY_NOTICES.md, each opening the editor (docs/RELEASING.md step 7)." },
     .{ .syntax = "zigame runtimes [ls [--json] | fetch <windows-x86_64|linux-x86_64|macos-aarch64|all>]", .text = "The zigame runtimes this engine pins for packaging to another platform (docs/PACKAGING.md -> \"Cross-packaging\"): each target's size, whether it is this machine, cached or not downloaded, and the release it comes from. fetch downloads one (or all) into the per-user cache and verifies its size and sha256; a build does the same on demand." },
@@ -3200,7 +3068,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownScenesAction => "scenes action must be ls, new, duplicate, rename, start or rm (`zigame scenes . ls`)",
         error.UnknownUiAction => "ui action must be dump, lint or shots (`zigame ui dump .`)",
         error.UnknownRuntimesAction => "runtimes action must be ls, fetch, pin or bundle (`zigame runtimes fetch linux-x86_64`)",
-        error.UnknownScreenAction => "screen action must be ls, layout or check (`zigame screen . check`)",
+        error.UnknownScreenAction => "screen action must be ls or layout (`zigame screen . ls`)",
         error.UnknownThemeAction => "theme action must be ls, set or fonts (`zigame theme . set pixel`, `zigame theme . fonts`)",
         error.UnknownPlanetAction => "planet action must be stats, regenerate, dig, fill or smooth (`zigame planet . stats`)",
         error.UnknownWindowAction => "window action must be ls or set (`zigame window . ls`)",
@@ -3223,7 +3091,6 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownCrowdAction => "crowd action must be stats (`zigame crowd . stats`)",
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",
         error.UnknownAnimationAction => "animation action must be states or graph (`zigame animation . states 3`, `zigame animation . graph 3`)",
-        error.UnknownNavAction => "nav action must be report or route (`zigame nav . report`, `zigame nav . route 3 10,0,4`)",
         error.UnknownProgressAction => "progress action must be ls or reset (`zigame progress . ls`)",
         error.UnknownPlayerAction => "player action must be ls, set, bind, clear, once or reset (`zigame player . ls`)",
         error.UnknownStringsAction => "strings action must be ls, set or rm (`zigame strings . set play Play`)",
@@ -3237,8 +3104,6 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownBehaviourAction => "behaviour takes ls, on or off after the folder (`zigame behaviour .`, then `zigame behaviour . on <name>`)",
         error.UnknownSavesAction => "saves takes ls, keep <slot> or check after the folder (`zigame saves .`, then `zigame saves . keep slot1 --name v1`)",
         error.UnknownEngineAction => "engine takes ls [dir], fetch <version> or keep <dir> (`zigame engine fetch 1.0.0`)",
-        error.UnknownSetupAgent => "agent-setup knows claude, codex, antigravity and gemini (`zigame agent-setup codex`)",
-        error.UnknownSetupAction => "agent-setup does install, sign-in, sign-out, add, change, remove or use with an agent (`zigame agent-setup codex install`)",
         error.UnknownTurboAction => "turbo action must be ls, check <policy>, log [run-id] or new <policy> (`zigame turbo check night`)",
         error.UnknownLanesAction => "lanes action must be ls, new [name], stop <name>, rm <name>, merge <name> or keep (`zigame lanes . new sky --label \"a red sky\"`)",
         error.UnknownSigningAction => "signing action must be ls, set or test (`zigame signing set '{\"windows\":{\"thumbprint\":\"<40 hex digits>\"}}'`)",

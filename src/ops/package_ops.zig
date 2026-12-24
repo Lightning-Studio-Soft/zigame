@@ -14,8 +14,6 @@
 const std = @import("std");
 const api = @import("api.zig");
 const packages = @import("../packages/packages.zig");
-const left_out = @import("../history/left_out.zig");
-const private_files = @import("../project/private_files.zig");
 const Session = @import("ops.zig").Session;
 
 const Allocator = std.mem.Allocator;
@@ -300,30 +298,6 @@ fn alreadyAdded(name: []const u8, failure: ?*api.PackageFailure) api.PackageErro
     return refuse(failure, error.PackageExists, "the project already has the package {s}; update_package (zigame packages update {s}) fetches a newer revision", .{ name, name });
 }
 
-/// **A `.env` that somebody put into a package's folder** goes with the folder, and
-/// no checkpoint has it (`history/left_out.zig`): it is moved away first. Any other
-/// edit there is in the history, once a checkpoint was made. Forced or not:
-/// `force` is about the files that still name the package.
-fn requireNoEnvIn(session: *Session, folder: []const u8, failure: ?*api.PackageFailure) api.PackageError!void {
-    var arena_state: std.heap.ArenaAllocator = .init(session.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const root = session.project.root;
-    const inside = try std.mem.concat(arena, u8, &.{ folder, "/" });
-    var there: std.ArrayList([]const u8) = .empty;
-    for (try private_files.envFiles(arena, session.io, root)) |file| {
-        if (std.mem.startsWith(u8, file, inside)) try there.append(arena, file);
-    }
-    if (there.items.len == 0) return;
-    const lost = left_out.onlyHere(arena, session.io, root, there.items) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // Without a history no checkpoint has any.
-        error.GitFailed, error.IoFailed => there.items,
-    };
-    if (lost.len == 0) return;
-    return refuse(failure, error.EnvInTheWay, "{s} is in no checkpoint and would be gone with {s}: move it out of there first", .{ lost[0], inside });
-}
-
 /// Fetch a newer revision of an added package (`update_package`).
 pub fn update(session: *Session, allocator: Allocator, request: api.UpdatePackageRequest) api.PackageError!api.PackageChange {
     try refuseWhilePlaying(session, request.failure);
@@ -333,18 +307,11 @@ pub fn update(session: *Session, allocator: Allocator, request: api.UpdatePackag
         return refuse(request.failure, error.NotFound, "the project has no package called \"{s}\" (list_packages lists them; add_package adds one)", .{request.name});
     // Was it edited by hand? Said in the answer, since this replaces the edits.
     var was_modified = false;
-    var as_pinned = false;
     const folder = try install.absoluteFolder(session.allocator, session.project.root, entry.name);
     defer session.allocator.free(folder);
     if (packages.content_hash.ofDir(session.allocator, session.io, folder)) |hash| {
-        as_pinned = std.mem.eql(u8, &hash, entry.hash);
-        was_modified = !as_pinned;
+        was_modified = !std.mem.eql(u8, &hash, entry.hash);
     } else |_| {}
-    if (!as_pinned) {
-        const folder_rel = try install.relativeFolder(session.allocator, entry.name);
-        defer session.allocator.free(folder_rel);
-        try requireNoEnvIn(session, folder_rel, request.failure);
-    }
 
     const carried = packages.builtin.fromUrl(entry.url);
     const reference: Reference = if (carried != null)
@@ -462,14 +429,11 @@ pub fn remove(session: *Session, allocator: Allocator, request: api.RemovePackag
         });
     }
     var was_modified = false;
-    var as_pinned = false;
     const folder = try install.absoluteFolder(session.allocator, session.project.root, entry.name);
     defer session.allocator.free(folder);
     if (packages.content_hash.ofDir(session.allocator, session.io, folder)) |hash| {
-        as_pinned = std.mem.eql(u8, &hash, entry.hash);
-        was_modified = !as_pinned;
+        was_modified = !std.mem.eql(u8, &hash, entry.hash);
     } else |_| {}
-    if (!as_pinned) try requireNoEnvIn(session, folder_rel, request.failure);
 
     install.remove(session.allocator, session.io, session.project.root, entry.name) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

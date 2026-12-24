@@ -2,7 +2,6 @@ const std = @import("std");
 const expect = std.testing.expect;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const log_buffer = @import("log_buffer.zig");
-const secret_words = @import("../util/secret_words.zig");
 
 test "log buffer keeps lines oldest first" {
     log_buffer.clear();
@@ -40,17 +39,6 @@ test "log buffer cuts long lines and counts errors" {
     const snap = log_buffer.lock();
     defer snap.unlock();
     try expect(snap.get(0).slice().len == log_buffer.max_line_len);
-}
-
-test "a line that is cut in the middle of a secret keeps nothing of it" {
-    log_buffer.clear();
-    try secret_words.hold("made-up-token");
-    defer secret_words.letGo("made-up-token");
-    const before: [log_buffer.max_line_len - 9]u8 = @splat('x');
-    log_buffer.record(.info, .agent, "{s}{s}", .{ &before, "made-up-token" });
-    const snap = log_buffer.lock();
-    defer snap.unlock();
-    try expect(std.mem.endsWith(u8, snap.get(0).slice(), "x*********"));
 }
 
 test "record keeps the scope apart from the text" {

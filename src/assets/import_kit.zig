@@ -49,7 +49,6 @@ const asset_path = @import("asset_path.zig");
 const project_mod = @import("../project/project.zig");
 const picture = @import("../image/picture.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -439,7 +438,7 @@ pub const Importer = struct {
         const trimmed = std.mem.trimEnd(u8, path, "/\\");
         var group = Group{ .name = try self.scratch.dupe(u8, std.fs.path.basename(trimmed)), .loose = false, .label = try self.out.dupe(u8, path) };
         var walker = dir.walk(self.scratch) catch return error.OutOfMemory;
-        defer folder_walk.end(&walker, io);
+        defer walker.deinit();
         while (walker.next(io) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {

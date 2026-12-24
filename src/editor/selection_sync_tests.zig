@@ -34,7 +34,7 @@ const Fixture = struct {
     root: []u8,
     session: *Session,
     harness: Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
 
     fn open(scale: f32) !*Fixture {
         const self = try allocator.create(Fixture);
@@ -62,13 +62,13 @@ const Fixture = struct {
         errdefer self.harness.deinit();
         self.harness.scale = scale;
         self.harness.fixed_clock = true;
-        self.scene = try ui_dump.Scene.create(allocator, &self.harness, session);
+        self.scene = try ui_dump.Scene.init(allocator, &self.harness, session);
         try self.settle(ui_dump.Run.settle_frames);
         return self;
     }
 
     fn close(self: *Fixture) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);

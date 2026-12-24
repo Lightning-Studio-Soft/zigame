@@ -19,7 +19,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const log = @import("../util/log.zig").scoped(.agent);
-const open_files = @import("open_files.zig");
 const StdinWriter = @import("stdin_writer.zig").StdinWriter;
 
 const is_windows = builtin.os.tag == .windows;
@@ -78,14 +77,6 @@ pub const ProcessTree = struct {
         return adoptWith(child, label, job_object.limit_breakaway_ok, "a kill ends only its first process");
     }
 
-    /// `adopt` for a child whose pipes are waited for after the kill: on
-    /// Windows nothing it starts may leave the job. The shell that comes with
-    /// Git for Windows leaves every job it may leave, so a filter that a killed
-    /// git had started would run on and keep git's pipes open.
-    pub fn adoptWhole(child: *const std.process.Child, label: []const u8) ProcessTree {
-        return adoptWith(child, label, 0, "a kill ends only its first process");
-    }
-
     /// `adopt` for the child alone: what it starts is never in the job, and
     /// lives on after both. For a program that stands in the place of this one
     /// (`package/engine_store_start.zig`).
@@ -112,15 +103,8 @@ pub const ProcessTree = struct {
     }
 
     /// Kills every process of the tree — or, `whole` false, only the first
-    /// — and waits for none: the pipes closing says they are gone. (On macOS
-    /// it takes the few milliseconds of `killRest`.)
+    /// — and waits for none: the pipes closing says they are gone.
     pub fn kill(self: *const ProcessTree, child: *const std.process.Child, whole: bool) void {
-        self.killOnce(child, whole);
-        if (whole) killRest(child);
-    }
-
-    /// `kill` for many trees at once: each is struck, then each gets its `killRest`.
-    pub fn killOnce(self: *const ProcessTree, child: *const std.process.Child, whole: bool) void {
         const id = child.id orelse return;
         if (is_windows) {
             if (whole) if (self.job) |job| {
@@ -144,13 +128,6 @@ pub const ProcessTree = struct {
         std.posix.kill(id, .TERM) catch |err| log.debug("a process was gone: {s}", .{@errorName(err)});
     }
 
-    /// Whether a process of the tree has the file at `path`, a real path, open.
-    pub fn hasOpen(self: *const ProcessTree, io: std.Io, child: *const std.process.Child, path: []const u8) bool {
-        const id = child.id orelse return false;
-        if (is_windows) return open_files.inJob(self.job orelse return false, path);
-        return open_files.inGroup(io, id, path);
-    }
-
     /// Closes the job object (Windows) once the child is reaped, or given up
     /// on. It ends nothing: a kill has already ended the tree, or what the
     /// child left running keeps running, as on POSIX.
@@ -162,28 +139,6 @@ pub const ProcessTree = struct {
         self.* = .{};
     }
 };
-
-/// **Ends what one kill of a whole tree misses on macOS**: a program that the group is
-/// starting at that very moment. It is in no list yet, and would run on alone. (Linux lets no
-/// start through a kill of the group, and a job object misses nobody.) So the group is killed
-/// again until nobody in it lives: a few milliseconds, about a tenth of a second at most where
-/// one cannot end. Only before `child` is reaped: until then its number is nobody else's.
-pub fn killRest(child: *const std.process.Child) void {
-    if (comptime builtin.os.tag != .macos) return;
-    const id = child.id orelse return;
-    for (0..100) |_| {
-        // Refused is what macOS says once all of them are dead and only wait to be reaped.
-        std.posix.kill(-id, .KILL) catch return;
-        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = std.time.ns_per_ms }, null);
-    }
-}
-
-/// The number the system knows `child` by, which it may write into a name of its own
-/// (`$$`, `$PID`); null once it is gone.
-pub fn pidOf(child: *const std.process.Child) ?u32 {
-    const id = child.id orelse return null;
-    return if (is_windows) job_object.GetProcessId(id) else @intCast(id);
-}
 
 /// The Win32 job-object calls `ProcessTree` needs, which std does not declare.
 const job_object = struct {
@@ -230,7 +185,6 @@ const job_object = struct {
     extern "kernel32" fn CreateJobObjectW(attributes: ?*anyopaque, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
     extern "kernel32" fn SetInformationJobObject(job: HANDLE, class: c_int, info: *const anyopaque, length: u32) callconv(.winapi) c_int;
     extern "kernel32" fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) callconv(.winapi) c_int;
-    extern "kernel32" fn GetProcessId(process: HANDLE) callconv(.winapi) u32;
     extern "kernel32" fn TerminateJobObject(job: HANDLE, exit_code: c_uint) callconv(.winapi) c_int;
 };
 

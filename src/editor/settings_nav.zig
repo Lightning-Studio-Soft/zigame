@@ -8,7 +8,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
-const search_field = @import("search_field.zig");
+const drawer = @import("inspect_drawer.zig");
 const catalog = @import("settings_catalog.zig");
 const rows = @import("settings_rows.zig");
 
@@ -20,7 +20,6 @@ pub const width: f32 = 196;
 pub const rail_width: f32 = 32;
 /// The search field's cell, and the button that opens it in a narrow sheet.
 pub const search_tag = "settings.search";
-pub const search_clear_tag = "settings.search.clear";
 /// The list of pages, which scrolls in a small window.
 pub const list_tag = "settings.pages";
 pub const search_open_tag = "settings.search.open";
@@ -35,16 +34,11 @@ pub const result_tags = blk: {
 const item_height: f32 = 28;
 
 pub const Nav = struct {
-    query: [search_field.capacity]u8 = @splat(0),
-    /// The answer the keys are on.
-    at: usize = 0,
-    /// They came to it this frame: it is brought into view.
-    arrived: bool = false,
-    steps: i32 = 0,
+    query: [64]u8 = @splat(0),
     /// A narrow sheet's search button was pressed: the field is up.
     field_open: bool = false,
     focus_field: bool = false,
-    /// Enter was pressed in the field this frame: the answer the keys are on opens.
+    /// Enter was pressed in the field this frame: the first answer opens.
     entered: bool = false,
     scroll: dvui.ScrollInfo = .{},
     found_scroll: dvui.ScrollInfo = .{},
@@ -145,19 +139,24 @@ pub const Nav = struct {
 
     /// The search field, for the list or for a narrow sheet's page.
     pub fn drawField(self: *Nav) void {
-        const answer = search_field.draw(@src(), &self.query, .{
+        const tall = fieldHeight();
+        const cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .expand = .horizontal,
+            .min_size_content = .{ .h = tall },
+            .max_size_content = .{ .w = dvui.max_float_safe, .h = tall },
             .tag = search_tag,
-            .clear_tag = search_clear_tag,
+        });
+        defer cell.deinit();
+        const before = self.query;
+        const result = drawer.textFieldEx(@src(), 0x6f00, &self.query, .{
+            .fill_cell = true,
+            .flush_cell = true,
             .placeholder = "Search settings",
             .focus_now = self.focus_field,
-            .walks = self.text().len > 0,
         });
-        if (answer.focused) self.focus_field = false;
-        if (answer.entered) self.entered = true;
-        self.steps = answer.steps;
-        if (!answer.changed) return;
-        self.found_scroll = .{};
-        self.at = 0;
+        if (result.focused) self.focus_field = false;
+        if (result.enter_pressed) self.entered = true;
+        if (!std.mem.eql(u8, &before, &self.query)) self.found_scroll = .{};
     }
 
     /// What the search found, in the page's place, `height` tall. Answers the
@@ -174,17 +173,14 @@ pub const Nav = struct {
         }
         if (found.count == 0) {
             var buffer: [128]u8 = undefined;
-            rows.paragraph(@src(), 2, std.fmt.bufPrint(&buffer, "No setting matches \"{s}\". Press Esc for the pages.", .{self.text()}) catch "No setting matches. Press Esc for the pages.", chrome.onGlass(.primary), null);
+            rows.paragraph(@src(), 2, std.fmt.bufPrint(&buffer, "No setting matches \"{s}\".", .{self.text()}) catch "No setting matches.", chrome.onGlass(.primary), null);
             return null;
         }
-        self.arrived = self.steps != 0;
-        self.at = search_field.step(self.at, self.steps, found.count) orelse 0;
-        self.steps = 0;
-        var picked: ?Setting = if (entered) found.settings[self.at] else null;
+        var picked: ?Setting = if (entered) found.settings[0] else null;
         var card = rows.card(@src(), 0, null);
         defer card.end();
         for (found.slice(), 0..) |setting, index| {
-            if (card.link(@src(), index, setting, result_tags[index], if (index == self.at) self.arrived else null)) picked = setting;
+            if (card.link(@src(), index, setting, result_tags[index])) picked = setting;
         }
         return picked;
     }
@@ -249,9 +245,9 @@ pub const Nav = struct {
     }
 };
 
-/// The field's cell.
+/// The field's cell: the control and the margin `textFieldEx` keeps.
 pub fn fieldHeight() f32 {
-    return search_field.height();
+    return layout.snap(layout.control_height) + 2 * layout.snap(4);
 }
 
 /// A group's name over its pages; a hairline in the rail.

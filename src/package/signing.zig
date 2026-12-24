@@ -47,7 +47,6 @@ const Dir = std.Io.Dir;
 const Environ = std.process.Environ;
 const log = @import("../util/log.zig").scoped(.build);
 const runtimes = @import("runtimes.zig");
-const whole_file = @import("../util/whole_file.zig");
 const child_run = @import("../util/child_run.zig");
 
 const is_windows = builtin.os.tag == .windows;
@@ -439,10 +438,10 @@ pub fn saveAt(allocator: Allocator, io: std.Io, path: []const u8, patch: []const
 
 /// `saveAt`, also refusing a `.pfx` inside `project_root` (when a project is open).
 pub fn saveAtForProject(allocator: Allocator, io: std.Io, path: []const u8, patch: []const u8, project_root: ?[]const u8, problem: ?*Problem) !void {
-    // Two changes at once each keep what the other one set.
-    var turn: whole_file.Turn = .take(io, path);
-    defer turn.end(io);
-    const current = try whole_file.read(allocator, io, path, max_file_bytes);
+    const current: ?[]u8 = Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_file_bytes)) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => null,
+        else => |other| return other,
+    };
     defer if (current) |text| allocator.free(text);
     const next = try applyPatch(allocator, current, patch, problem);
     defer allocator.free(next);
@@ -460,7 +459,7 @@ pub fn saveAtForProject(allocator: Allocator, io: std.Io, path: []const u8, patc
         }
     }
     if (std.fs.path.dirname(path)) |parent| try Dir.cwd().createDirPath(io, parent);
-    try whole_file.replace(io, path, next, .{ .in_place = true });
+    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = next });
 }
 
 // ─── The tools ───────────────────────────────────────────────────────────────

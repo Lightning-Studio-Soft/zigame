@@ -1,4 +1,4 @@
-//! **Settings → Coding agents**:
+//! **Settings → Agent**:
 //! the window the agent's CLI compacts at — 200k, 300k (the
 //! default), 400k or Auto — is the person's, written to `editor.json` (a file
 //! of the test's own, never the person's) the moment it is clicked, and the
@@ -21,7 +21,7 @@ const io = std.testing.io;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
-pub const Fixture = struct {
+const Fixture = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     store_file: []u8,
@@ -31,7 +31,7 @@ pub const Fixture = struct {
     ctx: context_mod.Context,
     harness: *harness_mod.Harness,
 
-    pub fn init(harness: *harness_mod.Harness) !Fixture {
+    fn init(harness: *harness_mod.Harness) !Fixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -57,7 +57,7 @@ pub const Fixture = struct {
         };
     }
 
-    pub fn deinit(self: *Fixture) void {
+    fn deinit(self: *Fixture) void {
         self.store.deinit();
         self.preview.deinit();
         self.session.deinit();
@@ -74,7 +74,7 @@ pub const Fixture = struct {
         self.ctx.now += ops_mod.Session.fixed_dt;
     }
 
-    pub fn settle(self: *Fixture, count: usize) !void {
+    fn settle(self: *Fixture, count: usize) !void {
         for (0..count) |_| {
             try self.harness.open();
             self.draw();
@@ -83,7 +83,7 @@ pub const Fixture = struct {
     }
 
     /// Wheel the sheet down until `tag` is on screen.
-    pub fn reveal(self: *Fixture, tag: []const u8) !void {
+    fn reveal(self: *Fixture, tag: []const u8) !void {
         for (0..60) |_| {
             if (self.harness.window().tags.get(tag)) |found| {
                 if (found.visible) return;
@@ -99,7 +99,7 @@ pub const Fixture = struct {
         return error.TagNotVisible;
     }
 
-    pub fn click(self: *Fixture, tag: []const u8) !void {
+    fn click(self: *Fixture, tag: []const u8) !void {
         try self.reveal(tag);
         try self.settle(4);
         const found = self.harness.window().tags.get(tag) orelse return error.TagNotFound;
@@ -121,7 +121,7 @@ pub const Fixture = struct {
     }
 };
 
-test "Settings → Coding agents: the compaction window is the person's, written to editor.json at once, and lints clean" {
+test "Settings → Agent: the compaction window is the person's, written to editor.json at once, and lints clean" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 1100, 900);
         defer harness.deinit();
@@ -160,7 +160,7 @@ test "Settings → Coding agents: the compaction window is the person's, written
     }
 }
 
-test "Settings → Coding agents: Sign in again… is there without an error first, lints clean, and hands the sign-in to the chat" {
+test "Settings → Agent: Sign in again… is there without an error first, lints clean, and hands the sign-in to the chat" {
     // — a person signed out, or on another account, finds it here.
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 1100, 900);

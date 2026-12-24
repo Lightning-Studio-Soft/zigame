@@ -23,7 +23,6 @@
 //! ```
 const std = @import("std");
 const blocking_io = @import("util/blocking_io.zig");
-const open_file_limit = @import("util/open_file_limit.zig");
 
 /// Validates that a type satisfies the Game interface at comptime.
 pub fn assertGameInterface(comptime T: type) void {
@@ -44,7 +43,6 @@ pub fn assertGameInterface(comptime T: type) void {
 /// runs headless (servers, tools).
 pub fn run(comptime GameType: type) !void {
     assertGameInterface(GameType);
-    open_file_limit.raise();
 
     const allocator = std.heap.smp_allocator;
 
@@ -148,7 +146,6 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
     const driver_capture = @import("editor/driver_capture.zig");
     const Shell = @import("editor/shell.zig").Shell;
     const Welcome = @import("editor/welcome.zig").Welcome;
-    const child_run = @import("util/child_run.zig");
     const title_bar = @import("editor/title_bar.zig");
     const window_corners = @import("gpu/window_corners.zig");
     const theme = @import("editor/theme_dvui.zig").tokens;
@@ -264,10 +261,7 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
     // inherits a partial step.
     defer if (project) |live| live.destroy();
     var sheet: ?Welcome = null;
-    defer if (sheet) |*live| {
-        live.settings.endQuestions();
-        live.deinit();
-    };
+    defer if (sheet) |*live| live.deinit();
 
     // An older project's version may have to be asked about first.
     const first: @import("editor/engine_card.zig").Versions.Answer = if (options.project_dir) |dir| try askVersion(options.versions, dir) else .open;
@@ -281,8 +275,6 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
         };
     };
     if (project == null) {
-        // Its Settings ask the agents' programs too (`endQuestions`).
-        child_run.open();
         sheet = Welcome.init(allocator, options.io, .{
             .notice = options.welcome_notice,
             .open_path = options.welcome_path,
@@ -578,7 +570,6 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
                 .open => {
                     var attempt = runtime_options;
                     attempt.project_dir = chosen;
-                    live.settings.endQuestions();
                     if (ProjectRuntime.start(attempt)) |started| {
                         live.deinit();
                         sheet = null;

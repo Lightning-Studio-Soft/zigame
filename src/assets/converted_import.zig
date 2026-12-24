@@ -17,7 +17,6 @@ const blocking_io = @import("../util/blocking_io.zig");
 
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.assets);
-const folder_walk = @import("../util/folder_walk.zig");
 
 pub const Request = struct {
     /// The original, where it was read from.
@@ -93,7 +92,7 @@ pub fn findMade(allocator: Allocator, project: *const project_mod.Project, id: u
     var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return null;
     defer dir.close(io);
     var walker = dir.walk(allocator) catch return error.OutOfMemory;
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (walker.next(io) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,

@@ -162,7 +162,7 @@ pub const Shell = struct {
         // pointer each frame (the way the chat gets the direct-edit ring).
         self.preview.settings_store = &self.settings;
         // The chat hands the agent the person's compaction window from it each
-        // frame: a change in Settings → Coding agents needs no restart.
+        // frame: a change in Settings → Agent needs no restart.
         self.chat.settings_store = &self.settings;
         // **The version check** (`update_notice.zig`): a finished check kept
         // in the person's `editor.json`, the daily one started when it is on
@@ -308,10 +308,8 @@ pub const Shell = struct {
         // …and the one request that goes the OTHER way: Settings → Art tools →
         // Blender opens the chat's Set up Blender card.
         if (preview.takeBlenderCardRequest()) chat.openBlenderCard();
-        // …and Settings → Coding agents → "Sign in again…" its sign-in.
+        // …and Settings → Agent → "Sign in again…" its sign-in.
         if (preview.takeSignInRequest()) chat.signInAgain();
-        // …and "Set up" beside an agent there the card for that one.
-        if (preview.takeSetUpRequest()) |provider| chat.setUpAgent(provider);
         // …and "Try it" on the sheet "What zigame can do" a sentence for the
         // chat box, never sent.
         if (preview.takeWordsRequest()) |words| chat.offerWords(words);
@@ -332,7 +330,6 @@ pub const Shell = struct {
             .input => preview.openInput(request.filterText()),
             .settings => preview.openSettings(),
             .permissions => preview.openPermissions(),
-            .accounts => preview.openSettingsAt(.agent),
             .theme => preview.openTheme(),
             .style => preview.openStyle(),
             .screens => preview.openScreens(),
@@ -382,16 +379,15 @@ pub const Shell = struct {
     /// the one picked, never the model a restart left behind.
     pub fn agentCaption(self: *const Shell, buffer: []u8) []const u8 {
         const agent = self.agent orelse return "Agent: none";
-        var title_buffer: [256]u8 = undefined;
-        const name = agent.accounts.titleOf(agent.provider, agent.capabilities().display_name, &title_buffer);
+        const name = agent.capabilities().display_name;
         // A folder opened without trusting says so where the agent is named.
         const trust_suffix: []const u8 = if (agent.trust == .untrusted) " · untrusted" else "";
         var name_buffer: [model_names.max_len]u8 = undefined;
         return switch (agent.status) {
             .starting, .ready => if (agent.modelName(&name_buffer)) |model|
-                std.fmt.bufPrint(buffer, "Agent: {s} · {s}{s}", .{ name, model, trust_suffix }) catch agent.capabilities().display_name
+                std.fmt.bufPrint(buffer, "Agent: {s} · {s}{s}", .{ name, model, trust_suffix }) catch name
             else
-                std.fmt.bufPrint(buffer, "Agent: {s}{s}", .{ name, trust_suffix }) catch agent.capabilities().display_name,
+                std.fmt.bufPrint(buffer, "Agent: {s}{s}", .{ name, trust_suffix }) catch name,
             .no_cli, .stopped, .exited => "Agent: none",
         };
     }

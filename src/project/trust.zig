@@ -52,7 +52,6 @@ const builtin = @import("builtin");
 const loose_json = @import("loose_json.zig");
 const below = @import("permissions.zig").below;
 const program_path = @import("../util/program_path.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -411,7 +410,7 @@ const Builder = struct {
         var sub = self.dir.openDir(self.io, folder, .{ .iterate = true }) catch return;
         defer sub.close(self.io);
         var walker = sub.walk(self.arena) catch return;
-        defer folder_walk.end(&walker, self.io);
+        defer walker.deinit();
         var seen: usize = 0;
         while (walker.next(self.io) catch null) |entry| {
             seen += 1;
@@ -697,7 +696,7 @@ const Builder = struct {
             defer sub.close(self.io);
             if (sub.walk(self.arena)) |walked| {
                 var walker = walked;
-                defer folder_walk.end(&walker, self.io);
+                defer walker.deinit();
                 var seen: usize = 0;
                 while (walker.next(self.io) catch null) |entry| {
                     seen += 1;

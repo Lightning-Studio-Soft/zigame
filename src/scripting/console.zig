@@ -218,7 +218,7 @@ const prelude =
     \\      cell_to_world = tilemap_api.cell_to_world,
     \\    }, "tilemap")
     \\    env.ui = readonly({
-    \\      shown = ui_api.shown, focus = ui_api.focus, get_text = ui_api.get_text, value = ui_api.value,
+    \\      shown = ui_api.shown, focus = ui_api.focus, get_text = ui_api.get_text,
     \\    }, "ui")
     \\    env.audio = readonly({
     \\      get_bus_volume = audio_api.get_bus_volume, is_bus_paused = audio_api.is_bus_paused,
@@ -236,9 +236,7 @@ const prelude =
     \\      elapsed = time_api.elapsed, tick = time_api.tick, scale = time_api.scale,
     \\    }, "time")
     \\    env.nav = readonly({
-    \\      find_path = nav_api.find_path, state = nav_api.state, nearest = nav_api.nearest,
-    \\      route = nav_api.route, distance = nav_api.distance, can_reach = nav_api.can_reach,
-    \\      best_spot = nav_api.best_spot,
+    \\      find_path = nav_api.find_path,
     \\    }, "nav")
     \\    env.planet = readonly({
     \\      density = planet_api.density, ground = planet_api.ground, up = planet_api.up,

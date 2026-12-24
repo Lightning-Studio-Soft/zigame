@@ -49,7 +49,7 @@ test "a stand-in that prints the real hooks/list answer gives the override that 
     // `/bin/sh` is the one POSIX path every system has (NixOS's `/bin` holds
     // nothing else); the shell finds `cat` on the inherited `PATH`.
     const argv: []const []const u8 = if (is_windows) &.{ "cmd.exe", "/c", "type", "answer.json" } else &.{ "/bin/sh", "-c", "exec cat answer.json" };
-    const result = codex_trust.lookup(testing.allocator, testing.io, argv, sandbox.path(), null, patience_ms);
+    const result = codex_trust.lookup(testing.allocator, testing.io, argv, sandbox.path(), patience_ms);
     const arg = switch (result) {
         .trust_arg => |text| text,
         .problem => |problem| {
@@ -70,7 +70,7 @@ test "a stand-in that never answers is given up on in time, and the session goes
     // Prints lines that are not JSON for ten minutes.
     const argv: []const []const u8 = if (is_windows) &.{ "ping", "-n", "600", "127.0.0.1" } else &.{ "/bin/sh", "-c", "exec sleep 600" };
     const started = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
-    const result = codex_trust.lookup(testing.allocator, testing.io, argv, sandbox.path(), null, 300);
+    const result = codex_trust.lookup(testing.allocator, testing.io, argv, sandbox.path(), 300);
     const elapsed = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds() - started;
     try expect(result == .problem);
     try expect(std.mem.indexOf(u8, result.problem, "in time") != null);
@@ -86,6 +86,6 @@ test "a stand-in that never answers is given up on in time, and the session goes
 test "a missing executable is a problem for the log, not an error" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    const result = codex_trust.lookup(testing.allocator, testing.io, &.{"C:/definitely/not/codex-app-server.exe"}, sandbox.path(), null, 1_000);
+    const result = codex_trust.lookup(testing.allocator, testing.io, &.{"C:/definitely/not/codex-app-server.exe"}, sandbox.path(), 1_000);
     try expect(result == .problem);
 }

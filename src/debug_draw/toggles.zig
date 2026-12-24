@@ -1,10 +1,10 @@
 //! **Which debug-draw layers are on**:
-//! seventeen switches over the picture — colliders, triggers,
+//! sixteen switches over the picture — colliders, triggers,
 //! character probes, the camera frustum, light and audio ranges, waypoints,
 //! the physics contact points, the procedural worlds' chunks, a fight's boxes,
 //! the physics kit's ragdoll motors and ropes, a crowd's flow field, cloth
-//! garments + anatomical colliders, who a network game tells of what, where
-//! its host judged a shot, and the ground agents walk on.
+//! garments + anatomical colliders, who a network game tells of what, and where
+//! its host judged a shot.
 //!
 //! One value, spelled three ways, so every door says it the same:
 //!
@@ -36,7 +36,6 @@ pub const Layer = enum {
     cloth,
     told,
     shots,
-    nav_mesh,
 
     /// What the menu row says.
     pub fn label(self: Layer) []const u8 {
@@ -57,7 +56,6 @@ pub const Layer = enum {
             .cloth => "Cloth",
             .told => "Who is told",
             .shots => "Judged shots",
-            .nav_mesh => "Walkable ground",
         };
     }
 
@@ -81,7 +79,6 @@ pub const Layer = enum {
             .cloth => "each Cloth garment's structural wireframe (soft violet), pinned anchors (gold), and anatomical ClothCollider tapered capsules / spheres / boxes (cyan)",
             .told => "a network game: each Replicated thing boxed green when the player the camera follows (else the lowest slot) is told of it, dashed when not: grey too far, blue another room, red out of sight, violet for others; the Rooms, net.relevance's reach and the lines of sight (docs/NETWORKING.md)",
             .shots => "a host with net.fair_hits: each blow of the last three seconds as a line, green when it counted, orange when cover saved the target, red when that player did not see it there, grey when it met nobody; the target solid where they saw it, dashed white where the host had it",
-            .nav_mesh => "the ground agents walk on, its edges and links, and each agent's way (amber waits, red is stuck)",
         };
     }
 };
@@ -113,7 +110,6 @@ pub const Toggles = struct {
     cloth: bool = false,
     told: bool = false,
     shots: bool = false,
-    nav_mesh: bool = false,
 
     /// Every layer on.
     pub const all: Toggles = .{
@@ -133,7 +129,6 @@ pub const Toggles = struct {
         .cloth = true,
         .told = true,
         .shots = true,
-        .nav_mesh = true,
     };
 
     /// Nothing on — the default everywhere, so a host that never heard of

@@ -19,7 +19,6 @@ const single_file = @import("single_file.zig");
 const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const png = @import("../image/png.zig");
-const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
 const io = std.testing.io;
@@ -283,7 +282,7 @@ test "a newer version is downloaded, verified and left staged with a marker" {
     defer allocator.free(bytes);
     try expectEqualStrings(new_executable, bytes);
 
-    var pending = (try update.readPending(allocator, io, world.home())).?;
+    var pending = (try update.readPending(allocator, io, world.exeDir())).?;
     defer pending.deinit();
     try expectEqualStrings("1.2.0", pending.value.version);
     try expectEqualStrings("single-file", pending.value.kind);
@@ -374,7 +373,7 @@ test "a launch file with no update block never touches the fetcher" {
 
     var config = world.config();
     config.update = null;
-    const outcome = update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.home(), &config);
+    const outcome = update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.exeDir(), &config);
     try expectEqual(update.Outcome.disabled, outcome);
     try expectEqual(@as(usize, 0), world.fetcher.calls);
     try expect(!world.has(&.{update.dir_name}));
@@ -386,7 +385,7 @@ test "an update block with an empty url is the same as none" {
 
     var config = world.config();
     config.update = .{ .url = "", .public_key = "" };
-    try expectEqual(update.Outcome.disabled, update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.home(), &config));
+    try expectEqual(update.Outcome.disabled, update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.exeDir(), &config));
     try expectEqual(@as(usize, 0), world.fetcher.calls);
 }
 
@@ -399,7 +398,7 @@ test "an update block with no public key is no updater, not an unchecked one" {
 
     var config = world.config();
     config.update = .{ .url = World.manifest_url, .public_key = "" };
-    try expectEqual(update.Outcome.no_public_key, update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.home(), &config));
+    try expectEqual(update.Outcome.no_public_key, update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.exeDir(), &config));
     try expectEqual(@as(usize, 0), world.fetcher.calls);
     try expect(!world.has(&.{update.dir_name}));
 }
@@ -442,11 +441,11 @@ test "a launched game's background check with no public key starts nothing and f
     defer world.deinit();
     var config = world.config();
     config.update = .{ .url = World.manifest_url, .public_key = "" };
-    try expect((try update.LaunchCheck.init(allocator, world.home(), &config)) == null);
+    try expect((try update.LaunchCheck.init(allocator, world.exeDir(), &config)) == null);
     config.update = null;
-    try expect((try update.LaunchCheck.init(allocator, world.home(), &config)) == null);
+    try expect((try update.LaunchCheck.init(allocator, world.exeDir(), &config)) == null);
     config.update = .{ .url = "", .public_key = &world.public };
-    try expect((try update.LaunchCheck.init(allocator, world.home(), &config)) == null);
+    try expect((try update.LaunchCheck.init(allocator, world.exeDir(), &config)) == null);
     try expectEqual(@as(usize, 0), world.fetcher.calls);
 }
 
@@ -474,7 +473,7 @@ test "a launched game's background check verifies: signed stages, tampered and u
 
     // The copies outlive the launch file they were made from.
     var config = world.config();
-    var check = (try update.LaunchCheck.init(allocator, world.home(), &config)).?;
+    var check = (try update.LaunchCheck.init(allocator, world.exeDir(), &config)).?;
     defer check.deinit(allocator);
     config.update = null;
     try expectEqualStrings(World.manifest_url, check.url);
@@ -485,7 +484,7 @@ test "a plain-http manifest or artefact URL is refused before anything is fetche
     defer insecure_manifest.deinit();
     var config = insecure_manifest.config();
     config.update = .{ .url = "http://example.test/mygame/latest.json", .public_key = &insecure_manifest.public };
-    try expectEqual(update.Outcome.insecure_url, update.runForLaunch(allocator, io, insecure_manifest.fetcher.fetcher(), insecure_manifest.home(), &config));
+    try expectEqual(update.Outcome.insecure_url, update.runForLaunch(allocator, io, insecure_manifest.fetcher.fetcher(), insecure_manifest.exeDir(), &config));
     try expectEqual(@as(usize, 0), insecure_manifest.fetcher.calls);
 
     // The manifest can arrive over TLS and still NAME an http artefact.
@@ -510,56 +509,23 @@ test "a second copy staging at the same time is refused, not raced" {
     // the game started together would delete each other's half-download.
     var world = try World.init("1.0.0", "1.2.0");
     defer world.deinit();
-    var beside: Beside = .{ .world = &world };
-    world.fetcher.during = .{ .context = &beside, .call = Beside.look };
-    try expectEqual(update.Outcome.available, world.run());
-    try expectEqual(@as(?update.Outcome, .busy), beside.second_copy);
-    try expect(world.has(&.{ update.dir_name, update.pending_name }));
-    // And the lock is gone after a run.
-    try expect(!world.has(&.{ update.dir_name, update.stage_lock_name }));
-}
-
-test "a game that was closed while it downloaded an update fetches it at its next start" {
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
     const lock_path = try world.join(&.{ update.dir_name, update.stage_lock_name });
     defer allocator.free(lock_path);
-    // What it leaves behind, from a moment ago: its file, which nobody holds,
-    // and a part of the download.
-    try writeUnder(world.dir, &.{ update.dir_name, update.stage_lock_name }, "held\n");
-    try writeUnder(world.dir, &.{ update.dir_name, "1.2.0", "artefact" ++ update.single_file_extension }, "half of it");
-    {
-        // As long as that copy still runs, it is left alone.
-        var held = try std.Io.Dir.cwd().openFile(io, lock_path, .{ .mode = .read_write, .lock = .exclusive });
-        defer held.close(io);
-        try expectEqual(update.Outcome.busy, world.run());
-        try expect(world.has(&.{ update.dir_name, "1.2.0", "artefact" ++ update.single_file_extension }));
-    }
-    try expectEqual(update.Outcome.available, world.run());
-    try expect(!world.has(&.{ update.dir_name, update.stage_lock_name }));
-}
+    try writeUnder(world.dir, &.{ update.dir_name, update.stage_lock_name }, "held by another copy");
 
-test "a copy made with an older zigame and this one leave each other's download alone" {
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    const lock_path = try world.join(&.{ update.dir_name, update.stage_lock_name });
-    defer allocator.free(lock_path);
-    // An older one makes an empty file, and only its age says that nobody
-    // downloads any more.
-    try writeUnder(world.dir, &.{ update.dir_name, update.stage_lock_name }, "");
     try expectEqual(update.Outcome.busy, world.run());
     try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+
+    // A stale lock (older than `stage_lock_stale_ms`) is taken over, so one
+    // crashed run cannot stop the game updating for good.
     const now_ns = std.Io.Timestamp.now(io, .real).toNanoseconds();
     const stale: std.Io.Timestamp = .fromNanoseconds(now_ns - @as(i96, update.stage_lock_stale_ms + 60_000) * std.time.ns_per_ms);
     var file = try std.Io.Dir.cwd().openFile(io, lock_path, .{ .mode = .read_write });
     try file.setTimestamps(io, .{ .access_timestamp = .{ .new = stale }, .modify_timestamp = .{ .new = stale } });
     file.close(io);
-
-    // It goes by the age of this one's file too, hours into the download.
-    var beside: Beside = .{ .world = &world, .older_copy_after_ms = 5 * 60 * 60 * 1000 };
-    world.fetcher.during = .{ .context = &beside, .call = Beside.look };
     try expectEqual(update.Outcome.available, world.run());
-    try expectEqual(@as(?bool, false), beside.older_copy_takes);
+    // And the lock is released after a successful run.
+    try expect(!world.has(&.{ update.dir_name, update.stage_lock_name }));
 }
 
 test "a deeply nested manifest is refused instead of exhausting the stack" {
@@ -646,62 +612,6 @@ test "the swap moves an executable that is really running" {
     try expect(!world.has(&.{exe_name ++ update.old_suffix}));
 }
 
-test "a new version whose program does not start goes back where it waited, and the next start tries it again" {
-    const Copy = enum { one_file, folder, one_file_becomes_folder };
-    for (std.enums.values(Copy)) |copy| {
-        errdefer std.debug.print("a copy that is {s}\n", .{@tagName(copy)});
-        var world = switch (copy) {
-            .one_file => blk: {
-                var world = try World.init("1.0.0", "1.2.0");
-                errdefer world.deinit();
-                try world.packOneFile(exe_name, "old");
-                world.one_file = exe_name;
-                try expectEqual(update.Outcome.available, world.run());
-                break :blk world;
-            },
-            .folder => try stagedFolder(),
-            .one_file_becomes_folder => try stagedFolderForOneFile(),
-        };
-        defer world.deinit();
-        const installed = try world.read(&.{exe_name});
-        // At the second start the scanner still has the new program, or it is for another machine.
-        for (0..2) |_| {
-            const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-            try expect(swap.swapped);
-            // Of a start that only waited for this one, and may be the first to find that it does not start.
-            update.takeBack(allocator, io, world.exeDir(), exe_name, .{ .swapped = true, .settled = true });
-            try expectEqualStrings(new_executable, try world.read(&.{exe_name}));
-            update.takeBack(allocator, io, world.exeDir(), exe_name, swap);
-            try expectEqualStrings(installed, try world.read(&.{exe_name}));
-            try expect(!world.has(&.{exe_name ++ update.old_suffix}));
-            // It waits there whole: the check asks for the manifest, and downloads nothing.
-            try expectEqual(update.Outcome.available, world.run());
-            try expectEqual(@as(usize, 1), world.fetcher.calls);
-        }
-        try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-        if (copy == .one_file) try expectEqualStrings(new_executable, try world.read(&.{exe_name})) else try expectWhole(&world, .new);
-        try expect(!world.has(&.{ update.dir_name, update.pending_name }));
-    }
-}
-
-test "a new version's program that a virus scanner took away is fetched again, and the old one plays meanwhile" {
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    try expectEqual(update.Outcome.available, world.run());
-    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-    try expect(swap.swapped);
-    const live = try world.join(&.{exe_name});
-    defer allocator.free(live);
-    try std.Io.Dir.cwd().deleteFile(io, live);
-
-    update.takeBack(allocator, io, world.exeDir(), exe_name, swap);
-    try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
-    try expect(!world.has(&.{ update.dir_name, update.pending_name }));
-    try expect(!world.has(&.{ update.dir_name, "1.2.0" }));
-    try expectEqual(update.Outcome.available, world.run());
-    try expectEqual(@as(usize, 2), world.fetcher.calls);
-}
-
 test "a staged build edited after staging is refused at the swap, not run" {
     // `.update/` sits on disk between the stage and the next start. Anything
     // that can write there could otherwise put its own executable in the way of
@@ -729,7 +639,7 @@ test "a marker with no size is not verifiable, so it is refused" {
 
     // A marker from a build before `size` existed: the swap cannot check what
     // it is about to run, so it does not run it.
-    var pending = (try update.readPending(allocator, io, world.home())).?;
+    var pending = (try update.readPending(allocator, io, world.exeDir())).?;
     const rewritten = try std.fmt.allocPrint(allocator,
         \\{{"zigame_update_pending":{d},"version":"{s}","kind":"{s}","path":"{s}","sha256":"{s}"}}
     , .{ update.format_version, pending.value.version, pending.value.kind, pending.value.path, pending.value.sha256 });
@@ -782,7 +692,7 @@ test "a folder bundle is unpacked, staged and swapped in whole" {
     try world.makeBundleArtefact();
 
     try expectEqual(update.Outcome.available, world.run());
-    var pending = (try update.readPending(allocator, io, world.home())).?;
+    var pending = (try update.readPending(allocator, io, world.exeDir())).?;
     defer pending.deinit();
     try expectEqualStrings("bundle", pending.value.kind);
 
@@ -880,138 +790,6 @@ const Start = struct {
     }
 };
 
-test "nothing of a version is left in .update/ once it is in place" {
-    var world = try stagedFolder();
-    defer world.deinit();
-    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-    // Its archive has the bundle in a folder of its own: that one went, and the version's stayed, empty.
-    try expect(!world.has(&.{ update.dir_name, "1.2.0" }));
-}
-
-test "of the versions that wait only the newest keeps its folder, and a download that was cut goes with them" {
-    const other_name = "Other Game" ++ update.single_file_extension;
-    const artefact = update.Kind.single_file.stagedName();
-    // A version that is never put in place: somebody always plays the game.
-    var world = try stagedFolder();
-    defer world.deinit();
-    try world.write(&.{ update.dir_name, "1.1.0", artefact }, "half of it");
-    // What the swap of an older zigame leaves of its version's folder.
-    const empty = try world.join(&.{ update.dir_name, "1.0.0" });
-    defer allocator.free(empty);
-    try std.Io.Dir.cwd().createDirPath(io, empty);
-    // A game of one file lies in the same folder, and its next version waits too.
-    try world.write(&.{other_name}, "MZ another game");
-    try world.write(&.{ update.dir_name, other_name, "1.1.0", artefact }, "MZ its next version");
-
-    world.published_version = "1.3.0";
-    try expectEqual(update.Outcome.available, world.run());
-    try expect(world.has(&.{ update.dir_name, "1.3.0" }));
-    for ([_][]const u8{ "1.0.0", "1.1.0", "1.2.0" }) |older| {
-        errdefer std.debug.print("with {s}\n", .{older});
-        try expect(!world.has(&.{ update.dir_name, older }));
-    }
-    try expect(world.has(&.{ update.dir_name, other_name, "1.1.0", artefact }));
-    // The newest is the one that is put in place.
-    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-    try expect(swap.swapped);
-    try expectEqualStrings("1.3.0", swap.version());
-}
-
-/// The check of a game that plays, on its own thread.
-const Check = struct {
-    world: *World,
-    outcome: update.Outcome = .disabled,
-
-    fn run(self: *Check) void {
-        self.outcome = self.world.run();
-    }
-};
-
-const marker_parts = [_][]const u8{ update.dir_name, update.pending_name };
-
-/// 1.3.0 is downloaded, and 1.2.0 still lies there with its marker.
-fn expectStillTheOlder(world: *World) !void {
-    var patience: Patience = .start(io, "the download of 1.3.0");
-    while (!world.has(&.{ update.dir_name, "1.3.0", update.Kind.single_file.stagedName() })) {
-        _ = patience.due();
-        try std.Io.sleep(io, .fromMilliseconds(2), .awake);
-    }
-    try std.Io.sleep(io, .fromMilliseconds(50), .awake);
-    try expect(std.mem.indexOf(u8, try world.read(&marker_parts), "1.2.0") != null);
-    try expect(world.has(&.{ update.dir_name, "1.2.0", update.Kind.single_file.stagedName() }));
-}
-
-test "a version that comes while a start puts the one before it in place leaves that start its folder" {
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    try expectEqual(update.Outcome.available, world.run());
-    const path = try world.join(&.{ update.dir_name, update.swap_lock_name });
-    defer allocator.free(path);
-    // The start has read the marker of 1.2.0, and deletes the marker at its end.
-    const lock = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive });
-    world.published_version = "1.3.0";
-    var check: Check = .{ .world = &world };
-    const thread = std.Thread.spawn(.{}, Check.run, .{&check}) catch |err| {
-        lock.close(io);
-        return err;
-    };
-    const meanwhile = expectStillTheOlder(&world);
-    lock.close(io);
-    thread.join();
-    try meanwhile;
-    try expectEqual(update.Outcome.available, check.outcome);
-    try expect(std.mem.indexOf(u8, try world.read(&marker_parts), "1.3.0") != null);
-    try expect(!world.has(&.{ update.dir_name, "1.2.0" }));
-}
-
-test "a marker cannot name another folder of the game as its version's" {
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    try world.write(&.{ "saves", "one.json" }, "the player's");
-    for ([_][]const u8{ ".", "..", "../saves", "" }) |version| {
-        errdefer std.debug.print("for {s}\n", .{version});
-        const marker = try std.fmt.allocPrint(allocator,
-            \\{{"zigame_update_pending":1,"version":"{s}","kind":"single-file","path":"saves/one.json","sha256":"{s}","size":12}}
-        , .{ version, &hexDigestOf("something else") });
-        defer allocator.free(marker);
-        try world.write(&.{ update.dir_name, update.pending_name }, marker);
-        try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-        try expect(!world.has(&.{ update.dir_name, update.pending_name }));
-        try expectEqualStrings("the player's", try world.read(&.{ "saves", "one.json" }));
-        try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
-    }
-}
-
-test "what zigame 1.0.1 left beside a game whose update was cut goes when the next start ends it" {
-    // It put the launcher in place first, and the old files beside the new ones.
-    var world = try stagedFolder();
-    defer world.deinit();
-    try Step.launcher.do(&world);
-    try world.move(&.{launch.file_name}, &.{launch.file_name ++ update.old_suffix});
-    try Step.launch_file.do(&world);
-    try world.move(&.{"game"}, &.{"game" ++ update.old_suffix});
-    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-    try expectWhole(&world, .new);
-    for ([_][]const u8{ "game", launch.file_name }) |name| {
-        const old = try std.mem.concat(allocator, u8, &.{ name, update.old_suffix });
-        defer allocator.free(old);
-        try expect(!world.has(&.{old}));
-    }
-}
-
-test "a folder called game.old that this zigame did not make stays" {
-    // The last two: zigame 1.0.1 began, and had not come to `game/`.
-    for ([_][]const Step{ &.{}, &.{ .game_aside, .game_in, .launcher }, &.{.launcher}, &.{ .launcher, .launch_file } }) |steps| {
-        var world = try stagedFolder();
-        defer world.deinit();
-        try world.write(&.{ "game" ++ update.old_suffix, "notes.txt" }, "the player's");
-        for (steps) |step| try step.do(&world);
-        try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-        try expectWhole(&world, .new);
-        try expectEqualStrings("the player's", try world.read(&.{ "game" ++ update.old_suffix, "notes.txt" }));
-    }
-}
-
 test "starts at the same moment take the next version once, and whole" {
     for (0..40) |round| {
         errdefer std.debug.print("in round {d}\n", .{round});
@@ -1060,10 +838,8 @@ test "a swap whose marker cannot be deleted says so" {
     // Elsewhere a folder that may not be written in still lets go of its files.
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
-    // One file: a folder is not swapped where its marker cannot be written.
-    var world = try World.init("1.0.0", "1.2.0");
+    var world = try stagedFolder();
     defer world.deinit();
-    try expectEqual(update.Outcome.available, world.run());
     const path = try world.join(&.{update.dir_name});
     defer allocator.free(path);
     var staging = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
@@ -1125,46 +901,27 @@ test "a staged folder that is dropped in the middle of its swap gives the old ga
 fn stagedFolderForOneFile() !World {
     var world = try World.init("1.0.0", "1.2.0");
     errdefer world.deinit();
-    try world.packOneFile(exe_name, "old");
-    world.one_file = exe_name;
+    const source = try world.sandbox.sub("one file");
+    defer allocator.free(source);
+    try writeUnder(source, &.{launch.file_name}, "{\"zigame_launch\":1}");
+    try writeUnder(source, &.{ "game", "project.json" }, "{\"name\":\"old\"}");
+    try writeUnder(source, &.{"launcher"}, old_executable);
+    const host = try std.fs.path.join(allocator, &.{ source, "launcher" });
+    defer allocator.free(host);
+    const out_path = try world.join(&.{exe_name});
+    defer allocator.free(out_path);
+    _ = try single_file.pack(.{
+        .allocator = allocator,
+        .io = io,
+        .host = host,
+        .bundle_root = source,
+        .launch_file = launch.file_name,
+        .game_dir = "game",
+        .out_path = out_path,
+    });
     try world.makeBundleArtefact();
     try expectEqual(update.Outcome.available, world.run());
     return world;
-}
-
-test "two games of one file in the same folder take only their own next version" {
-    const other_name = "Other Game" ++ update.single_file_extension;
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    try world.packOneFile(exe_name, "old");
-    try world.packOneFile(other_name, "other");
-    const other_installed = try world.read(&.{other_name});
-
-    // Staged by an older zigame, which does not say for which of them.
-    try expectEqual(update.Outcome.available, world.run());
-    for ([_][]const u8{ other_name, exe_name }) |name| {
-        try expect(!update.applyPendingIn(allocator, io, world.exeDir(), name).swapped);
-    }
-
-    // Staged by this one, and the other game is the next one to start.
-    world.one_file = exe_name;
-    try expectEqual(update.Outcome.available, world.run());
-    try expect(!update.applyPendingIn(allocator, io, world.exeDir(), other_name).swapped);
-    try expectEqualStrings(other_installed, try world.read(&.{other_name}));
-
-    // The other one's next version has the same number, and does not push the first one's out.
-    var other = try World.init("1.0.0", "1.2.0");
-    defer other.deinit();
-    allocator.free(other.dir);
-    other.dir = try allocator.dupe(u8, world.dir);
-    other.one_file = other_name;
-    other.artefact = "MZ the other game's next version";
-    try expectEqual(update.Outcome.available, other.run());
-    for ([_][]const u8{ other_name, exe_name }) |name| {
-        try expect(update.applyPendingIn(allocator, io, world.exeDir(), name).swapped);
-    }
-    try expectEqualStrings(new_executable, try world.read(&.{exe_name}));
-    try expectEqualStrings(other.artefact, try world.read(&.{other_name}));
 }
 
 test "a game of one file replaces nothing beside it when its next version is a folder" {
@@ -1188,83 +945,6 @@ test "a game of one file replaces nothing beside it when its next version is a f
     try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
     try expectWhole(&world, .new);
     try expectEqualStrings("the game's own", try world.read(&.{"icon.png"}));
-}
-
-/// The folder a copy was before its publisher made it one file: `game/` and the
-/// launch file, which that version left beside it.
-const FolderBefore = struct {
-    /// Null for the key of this game.
-    public_key: ?[]const u8 = null,
-    url: []const u8 = World.manifest_url,
-    title: []const u8 = "My Game",
-
-    fn put(self: FolderBefore, world: *const World) !void {
-        const launch_json = try launch.render(allocator, .{
-            .title = self.title,
-            .version = "0.9.0",
-            .update = .{ .url = self.url, .public_key = self.public_key orelse &world.public },
-        });
-        defer allocator.free(launch_json);
-        try world.write(&.{launch.file_name}, launch_json);
-        try world.write(&.{ "game", "project.json" }, "{\"name\":\"older\"}");
-        try world.write(&.{"icon.png"}, "the older icon");
-    }
-};
-
-test "a copy that was a folder, then one file, takes a version that is a folder again" {
-    const moved: FolderBefore = .{ .url = "https://old.example.test/latest.json" };
-    const renamed: FolderBefore = .{ .title = "My Game, the beta" };
-    for ([_]FolderBefore{ .{}, moved, renamed }) |before| {
-        errdefer std.debug.print("from {s}, called {s}\n", .{ before.url, before.title });
-        var world = try stagedFolderForOneFile();
-        defer world.deinit();
-        try world.write(&(staged_parts ++ .{ update.beside_dir, "icon.png" }), "the new icon");
-        try before.put(&world);
-        const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-        try expect(swap.swapped);
-        try expect(swap.in_the_way == null);
-        try expectWhole(&world, .new);
-        try expectEqualStrings("the new icon", try world.read(&.{"icon.png"}));
-    }
-}
-
-test "a folder that is not this copy's own is told to the player once a version, and stays" {
-    const other_key = sign.publicText(sign.generate(io));
-    const another_game: FolderBefore = .{ .url = "https://example.test/another/latest.json", .title = "Another Game" };
-    for ([_]FolderBefore{ .{ .public_key = &other_key }, .{ .public_key = "" }, another_game }) |before| {
-        errdefer std.debug.print("from {s}, called {s}\n", .{ before.url, before.title });
-        var world = try stagedFolderForOneFile();
-        defer world.deinit();
-        try before.put(&world);
-        for ([_][]const u8{ "1.2.0", "1.3.0" }) |version| {
-            world.published_version = version;
-            try expectEqual(update.Outcome.available, world.run());
-            const first = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-            try expect(!first.swapped);
-            try expectEqualStrings("game", first.in_the_way orelse return error.NotTold);
-            try expectEqualStrings(version, first.version());
-            const second = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-            try expect(!second.swapped and second.in_the_way == null);
-        }
-        try expectEqualStrings("{\"name\":\"older\"}", try world.read(&.{ "game", "project.json" }));
-    }
-}
-
-test "a copy that was downloaded beside its game's folder leaves that folder alone" {
-    // The folder's own launcher is there, and plays what lies beside it.
-    const copy_name = "My Game (1)" ++ update.single_file_extension;
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    try (FolderBefore{}).put(&world);
-    try world.packOneFile(copy_name, "old");
-    world.one_file = copy_name;
-    try world.makeBundleArtefact();
-    try expectEqual(update.Outcome.available, world.run());
-    const swap = update.applyPendingIn(allocator, io, world.exeDir(), copy_name);
-    try expect(!swap.swapped);
-    try expectEqualStrings("game", swap.in_the_way orelse return error.NotTold);
-    try expectEqualStrings("{\"name\":\"older\"}", try world.read(&.{ "game", "project.json" }));
-    try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
 }
 
 test "a game of one file with its licences beside it, as `zigame build` puts them there, takes a folder too" {
@@ -1528,11 +1208,11 @@ fn takesNextVersion(game: []const u8, engine: []const u8) !void {
     };
     var launched = (try launch.findIn(allocator, io, installed.root)).?;
     defer launched.deinit(allocator);
-    try expectEqual(update.Outcome.available, update.runForLaunch(allocator, io, network.fetcher(), .{ .exe_dir = installed.root }, launched.config()));
+    try expectEqual(update.Outcome.available, update.runForLaunch(allocator, io, network.fetcher(), installed.root, launched.config()));
 
     // A game built with zigame 1.0 takes the one file beside the launch file for its launcher.
     {
-        var pending = (try update.readPending(allocator, io, .{ .exe_dir = installed.root })).?;
+        var pending = (try update.readPending(allocator, io, installed.root)).?;
         defer pending.deinit();
         const staged = try std.fs.path.join(allocator, &.{ installed.root, pending.value.path });
         defer allocator.free(staged);
@@ -1944,480 +1624,7 @@ fn hexDigestOf(bytes: []const u8) [64]u8 {
     return hex;
 }
 
-// ─── What is the player's, and what no start may give up ─────────────────────
-
-test "a version an older zigame fetched twice is dropped by the game that has it, and no other game there takes it" {
-    const other_name = "Other Game" ++ update.single_file_extension;
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    // 1.0.1 put this version in place, went on playing the old one, and fetched it once more, into the old place.
-    try world.packOneFile(exe_name, "old");
-    try world.packOneFile(other_name, "other");
-    const other_installed = try world.read(&.{other_name});
-    world.artefact = try world.read(&.{exe_name});
-    try expectEqual(update.Outcome.available, world.run());
-    // The other one starts first, and leaves it alone.
-    for ([_][]const u8{ other_name, exe_name }) |name| {
-        try expect(world.has(&marker_parts));
-        try expect(!update.applyPendingIn(allocator, io, world.exeDir(), name).swapped);
-    }
-    try expect(!world.has(&marker_parts));
-    try expect(!world.has(&.{ update.dir_name, "1.2.0" }));
-    try expectEqualStrings(other_installed, try world.read(&.{other_name}));
-}
-
-test "a game.old of the player's stays, wherever an update is stopped" {
-    const Update = enum { one_file_to_folder, folder_taken_back };
-    var gone: usize = 0;
-    for (std.enums.values(Update)) |begun| for (std.enums.values(Stop.How)) |how| {
-        var after: usize = 0;
-        while (true) : (after += 1) {
-            var world = switch (begun) {
-                .one_file_to_folder => try stagedFolderForOneFile(),
-                .folder_taken_back => try stagedFolder(),
-            };
-            defer world.deinit();
-            try world.write(&.{ "game" ++ update.old_suffix, "notes.txt" }, "the player's");
-            if (begun == .folder_taken_back) {
-                const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-                try expect(swap.swapped);
-                update.takeBack(allocator, io, world.exeDir(), exe_name, swap);
-            }
-            var stop: Stop = undefined;
-            _ = update.applyPendingIn(allocator, stop.set(how, after), world.exeDir(), exe_name);
-            const whole = !Stop.stopped;
-            if (world.has(&.{exe_name})) _ = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-            if (!world.has(&.{ "game" ++ update.old_suffix, "notes.txt" })) {
-                std.debug.print("{t}, {t} after {d} changes: the player's folder is gone\n", .{ begun, how, after });
-                gone += 1;
-            }
-            if (whole) break;
-        }
-    };
-    try expectEqual(@as(usize, 0), gone);
-}
-
-/// The check at a start of a folder: it goes by the launch file that lies there.
-fn checkAsInstalled(world: *World) !update.Outcome {
-    var found = (try launch.findIn(allocator, io, world.exeDir())) orelse return error.NoLaunchFile;
-    defer found.deinit(allocator);
-    world.serve();
-    return update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.home(), found.config());
-}
-
-test "a folder's new program that a virus scanner took away is fetched again, with the folder" {
-    var world = try stagedFolder();
-    defer world.deinit();
-    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-    try expect(swap.swapped);
-    const live = try world.join(&.{exe_name});
-    defer allocator.free(live);
-    try std.Io.Dir.cwd().deleteFile(io, live);
-    update.takeBack(allocator, io, world.exeDir(), exe_name, swap);
-    // Until then the old program plays.
-    try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
-    try expect(!world.has(&marker_parts));
-
-    try expectEqual(update.Outcome.available, try checkAsInstalled(&world));
-    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-    try expectWhole(&world, .new);
-    try expectEqual(update.Outcome.up_to_date, try checkAsInstalled(&world));
-}
-
-/// Three starts without a stop, each with its sweep and its check, as a player makes them.
-fn startThrice(world: *World, folder: bool) !void {
-    for (0..3) |_| {
-        _ = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-        update.sweepIn(allocator, io, world.exeDir(), exe_name);
-        if (std.mem.eql(u8, new_executable, try world.read(&.{exe_name}))) continue;
-        _ = if (folder) try checkAsInstalled(world) else world.run();
-    }
-}
-
-test "a folder's new program that a virus scanner takes while it waits, after the old one went back, is fetched again" {
-    const Taken = enum { gone, cut_short, its_folder_gone };
-    for (std.enums.values(Taken)) |taken| {
-        errdefer std.debug.print("taken: {t}\n", .{taken});
-        var world = try stagedFolder();
-        defer world.deinit();
-        const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-        try expect(swap.swapped);
-        update.takeBack(allocator, io, world.exeDir(), exe_name, swap);
-        const waits = [_][]const u8{ update.dir_name, "1.2.0", "bundle", exe_name };
-        try expect(world.has(&waits));
-        const path = try world.join(waits[0..if (taken == .its_folder_gone) 2 else waits.len]);
-        defer allocator.free(path);
-        switch (taken) {
-            .gone => try std.Io.Dir.cwd().deleteFile(io, path),
-            .cut_short => try world.write(&waits, ""),
-            .its_folder_gone => try std.Io.Dir.cwd().deleteTree(io, path),
-        }
-        try startThrice(&world, true);
-        try expectWhole(&world, .new);
-        try expectEqual(update.Outcome.up_to_date, try checkAsInstalled(&world));
-    }
-}
-
-test "a game.old of the player's stays, wherever the old program's way back is stopped" {
-    for ([_]bool{ true, false }) |folder| for (std.enums.values(Stop.How)) |how| {
-        var after: usize = 0;
-        while (true) : (after += 1) {
-            errdefer std.debug.print("folder {}, {t} after {d} changes\n", .{ folder, how, after });
-            var world = if (folder) try stagedFolder() else try stagedFolderForOneFile();
-            defer world.deinit();
-            try world.write(&.{ "game" ++ update.old_suffix, "notes.txt" }, "the player's");
-            const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-            try expect(swap.swapped);
-            var stop: Stop = undefined;
-            update.takeBack(allocator, FullDisk.set(&stop, how, after), world.exeDir(), exe_name, swap);
-            const whole = !Stop.stopped;
-            if (world.has(&.{exe_name})) try startThrice(&world, folder);
-            try expect(world.has(&.{ "game" ++ update.old_suffix, "notes.txt" }));
-            if (whole) break;
-        }
-    };
-}
-
-/// A disk with no room for the marker, and with `Stop` in it for all else.
-const FullDisk = struct {
-    fn set(stop: *Stop, how: Stop.How, after: usize) std.Io {
-        const disk = stop.set(how, after);
-        stop.vtable.dirCreateFile = createFile;
-        stop.vtable.dirCreateFileAtomic = createAtomic;
-        return disk;
-    }
-
-    fn createFile(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.CreateFileOptions) std.Io.File.OpenError!std.Io.File {
-        if (std.mem.endsWith(u8, path, update.pending_name) and !Stop.lands()) return error.NoSpaceLeft;
-        return io.vtable.dirCreateFile(ctx, dir, path, options);
-    }
-
-    fn createAtomic(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.CreateFileAtomicOptions) std.Io.Dir.CreateFileAtomicError!std.Io.File.Atomic {
-        if (std.mem.endsWith(u8, path, update.pending_name) and !Stop.lands()) return error.NoSpaceLeft;
-        return io.vtable.dirCreateFileAtomic(ctx, dir, path, options);
-    }
-};
-
-test "a folder's update whose marker cannot be written moves nothing, nor does taking it back" {
-    var world = try stagedFolder();
-    defer world.deinit();
-    var stop: Stop = undefined;
-    try expect(!update.applyPendingIn(allocator, FullDisk.set(&stop, .refused, 0), world.exeDir(), exe_name).swapped);
-    try expectWhole(&world, .old);
-
-    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-    try expect(swap.swapped);
-    update.takeBack(allocator, FullDisk.set(&stop, .refused, 0), world.exeDir(), exe_name, swap);
-    try expectWhole(&world, .new);
-
-    // There is room again.
-    update.takeBack(allocator, io, world.exeDir(), exe_name, swap);
-    try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
-    try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-    try expectWhole(&world, .new);
-}
-
-test "a program that is taken back, and stopped in that, is one whole version some starts later" {
-    const Copy = enum { one_file, folder };
-    var wrong: usize = 0;
-    for (std.enums.values(Copy)) |copy| for (std.enums.values(Stop.How)) |how| {
-        var after: usize = 0;
-        while (true) : (after += 1) {
-            var world = switch (copy) {
-                .folder => try stagedFolder(),
-                .one_file => one: {
-                    var one = try World.init("1.0.0", "1.2.0");
-                    errdefer one.deinit();
-                    try one.packOneFile(exe_name, "old");
-                    one.one_file = exe_name;
-                    try expectEqual(update.Outcome.available, one.run());
-                    break :one one;
-                },
-            };
-            defer world.deinit();
-            const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-            try expect(swap.swapped);
-            var stop: Stop = undefined;
-            update.takeBack(allocator, FullDisk.set(&stop, how, after), world.exeDir(), exe_name, swap);
-            if (!Stop.stopped) break;
-            // Between its two renames there is no launcher, and so nothing that could mend it.
-            if (how == .power_gone and !world.has(&.{exe_name})) continue;
-            for (0..3) |_| {
-                _ = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-                update.sweepIn(allocator, io, world.exeDir(), exe_name);
-                const has_new = std.mem.eql(u8, new_executable, try world.read(&.{exe_name}));
-                _ = if (copy == .folder) try checkAsInstalled(&world) else if (has_new) update.Outcome.up_to_date else world.run();
-            }
-            if (std.mem.eql(u8, new_executable, try world.read(&.{exe_name}))) continue;
-            std.debug.print("{t}, {t} after {d} changes: still the old program after three starts\n", .{ copy, how, after });
-            wrong += 1;
-        }
-    };
-    try expectEqual(@as(usize, 0), wrong);
-}
-
-/// A file nobody may read, as while a virus scanner has it.
-const Unreadable = struct {
-    file: std.Io.File,
-
-    fn set(world: *World, name: []const u8) !Unreadable {
-        const path = try world.join(&.{name});
-        defer allocator.free(path);
-        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-        errdefer file.close(io);
-        try file.setPermissions(io, .fromMode(0o000));
-        return .{ .file = file };
-    }
-
-    fn end(self: *Unreadable) !void {
-        defer self.file.close(io);
-        try self.file.setPermissions(io, .fromMode(0o755));
-    }
-};
-
-test "a game of one file that cannot be read for a moment takes no other game's version, and replaces no folder" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest; // No such mode there.
-    if (builtin.os.tag == .linux and std.os.linux.geteuid() == 0) return error.SkipZigTest;
-    const other_name = "Other Game" ++ update.single_file_extension;
-    {
-        var world = try World.init("1.0.0", "1.2.0");
-        defer world.deinit();
-        try world.packOneFile(exe_name, "old");
-        try world.packOneFile(other_name, "other");
-        const other_installed = try world.read(&.{other_name});
-        // Staged by an older zigame, for the first of them.
-        try expectEqual(update.Outcome.available, world.run());
-        var unreadable: Unreadable = try .set(&world, other_name);
-        const swap = update.applyPendingIn(allocator, io, world.exeDir(), other_name);
-        try unreadable.end();
-        try expect(!swap.swapped);
-        try expectEqualStrings(other_installed, try world.read(&.{other_name}));
-    }
-    var world = try stagedFolderForOneFile();
-    defer world.deinit();
-    try world.write(&.{ "game", "notes.txt" }, "the player's");
-    var unreadable: Unreadable = try .set(&world, exe_name);
-    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-    try unreadable.end();
-    try expect(!swap.swapped);
-    try expectEqualStrings("the player's", try world.read(&.{ "game", "notes.txt" }));
-    // Nothing is given up: the next start looks again, and says what is in the way.
-    try expectEqualStrings("game", update.applyPendingIn(allocator, io, world.exeDir(), exe_name).in_the_way.?);
-}
-
-/// A disk whose files cannot be locked, as a share of another computer may be.
-const NoLocks = struct {
-    var vtable: std.Io.VTable = undefined;
-
-    fn set() std.Io {
-        vtable = io.vtable.*;
-        vtable.fileLock = lock;
-        vtable.fileTryLock = tryLock;
-        vtable.dirCreateFile = create;
-        return .{ .userdata = io.userdata, .vtable = &vtable };
-    }
-
-    fn lock(_: ?*anyopaque, _: std.Io.File, _: std.Io.File.Lock) std.Io.File.LockError!void {
-        return error.FileLocksUnsupported;
-    }
-
-    fn tryLock(_: ?*anyopaque, _: std.Io.File, _: std.Io.File.Lock) std.Io.File.LockError!bool {
-        return error.FileLocksUnsupported;
-    }
-
-    fn create(ctx: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.CreateFileOptions) std.Io.File.OpenError!std.Io.File {
-        if (options.lock != .none) return error.FileLocksUnsupported;
-        return io.vtable.dirCreateFile(ctx, dir, path, options);
-    }
-};
-
-test "a game on a disk that keeps no locks takes its next version, and one copy at a time fetches it" {
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    const no_locks = NoLocks.set();
-    const launch_config = world.config();
-    // Another copy has just begun: its file is all that says so.
-    try world.write(&.{ update.dir_name, update.stage_lock_name }, "");
-    world.serve();
-    try expectEqual(update.Outcome.busy, update.runForLaunch(allocator, no_locks, world.fetcher.fetcher(), world.home(), &launch_config));
-    const path = try world.join(&.{ update.dir_name, update.stage_lock_name });
-    defer allocator.free(path);
-    try std.Io.Dir.cwd().deleteFile(io, path);
-
-    world.serve();
-    try expectEqual(update.Outcome.available, update.runForLaunch(allocator, no_locks, world.fetcher.fetcher(), world.home(), &launch_config));
-    try expect(!world.has(&.{ update.dir_name, update.stage_lock_name }));
-    try expect(update.applyPendingIn(allocator, no_locks, world.exeDir(), exe_name).swapped);
-}
-
-test "a game in the root of a drive takes its next version" {
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    // The path of `E:\` ends with its separator, and that of no other folder.
-    const root = try std.mem.concat(allocator, u8, &.{ world.dir, std.fs.path.sep_str });
-    defer allocator.free(root);
-    world.serve();
-    const launch_config = world.config();
-    try expectEqual(update.Outcome.available, update.runForLaunch(allocator, io, world.fetcher.fetcher(), .{ .exe_dir = root }, &launch_config));
-    try expect(std.mem.indexOf(u8, try world.read(&marker_parts), "\"" ++ update.dir_name ++ "/") != null);
-    try expect(update.applyPendingIn(allocator, io, root, exe_name).swapped);
-    try expectEqualStrings(new_executable, try world.read(&.{exe_name}));
-}
-
-test "another game that the player put there under the same name does not take the version that waits" {
-    const Next = enum { one_file, folder };
-    for (std.enums.values(Next)) |next| {
-        errdefer std.debug.print("the next version is {t}\n", .{next});
-        var world = switch (next) {
-            .folder => try stagedFolderForOneFile(),
-            .one_file => one: {
-                var one = try World.init("1.0.0", "1.2.0");
-                errdefer one.deinit();
-                try one.packOneFile(exe_name, "old");
-                one.one_file = exe_name;
-                try expectEqual(update.Outcome.available, one.run());
-                break :one one;
-            },
-        };
-        defer world.deinit();
-        const before = try world.read(&.{exe_name});
-        // Or a newer copy of the same game, downloaded by hand.
-        try world.packOneFile(exe_name, "another game");
-        const theirs = try world.read(&.{exe_name});
-        try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-        try expectEqualStrings(theirs, try world.read(&.{exe_name}));
-        try expect(!world.has(&marker_parts));
-        try expect(!world.has(&.{ update.dir_name, "1.2.0" }));
-
-        // The one it was for would have taken it.
-        try world.write(&.{exe_name}, before);
-        try expectEqual(update.Outcome.available, world.run());
-        try expect(update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-    }
-}
-
-test "one file whose next version is a folder, and whose launcher was refused once, takes the version after it" {
-    var world = try stagedFolderForOneFile();
-    defer world.deinit();
-    // In the way of the old launcher, which goes there while it runs.
-    try world.write(&.{ exe_name ++ update.old_suffix, "in the way" }, "x");
-    try expect(!update.applyPendingIn(allocator, io, world.exeDir(), exe_name).swapped);
-    // Its own new `game/` lies beside no old launcher.
-    try expect(!world.has(&.{"game"}));
-    const aside = try world.join(&.{exe_name ++ update.old_suffix});
-    defer allocator.free(aside);
-    try std.Io.Dir.cwd().deleteTree(io, aside);
-    world.published_version = "1.3.0";
-    try expectEqual(update.Outcome.available, world.run());
-    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-    try expectEqual(@as(?[]const u8, null), swap.in_the_way);
-    try expect(swap.swapped);
-}
-
-/// A disk that does something of its own when a file is moved or locked.
-const Meddling = struct {
-    var vtable: std.Io.VTable = undefined;
-    /// `stage.lock`, for `lockReplaced`.
-    var lock_path: []const u8 = "";
-
-    /// The old launcher cannot go back in its place.
-    fn keepingOld() std.Io {
-        vtable = io.vtable.*;
-        vtable.dirRename = renameButOld;
-        return .{ .userdata = io.userdata, .vtable = &vtable };
-    }
-
-    fn renameButOld(ctx: ?*anyopaque, old_dir: std.Io.Dir, old: []const u8, new_dir: std.Io.Dir, new: []const u8) std.Io.Dir.RenameError!void {
-        if (std.mem.endsWith(u8, old, update.old_suffix)) return error.AccessDenied;
-        return io.vtable.dirRename(ctx, old_dir, old, new_dir, new);
-    }
-
-    /// The copy that had the lock lets go of it just now, and a third one makes its own.
-    fn lockReplaced(path: []const u8) std.Io {
-        lock_path = path;
-        vtable = io.vtable.*;
-        vtable.fileTryLock = replaceAndLock;
-        return .{ .userdata = io.userdata, .vtable = &vtable };
-    }
-
-    fn replaceAndLock(ctx: ?*anyopaque, file: std.Io.File, kind: std.Io.File.Lock) std.Io.File.LockError!bool {
-        if (lock_path.len > 0) {
-            std.Io.Dir.cwd().deleteFile(io, lock_path) catch return error.Unexpected;
-            std.Io.Dir.cwd().writeFile(io, .{ .sub_path = lock_path, .data = "" }) catch return error.Unexpected;
-            lock_path = "";
-        }
-        return io.vtable.fileTryLock(ctx, file, kind);
-    }
-};
-
-test "when the old program cannot go back, the new one stays in its place" {
-    // There a running program is moved past the library (`rename_running.zig`).
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
-    var world = try stagedFolder();
-    defer world.deinit();
-    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
-    try expect(swap.swapped);
-    update.takeBack(allocator, Meddling.keepingOld(), world.exeDir(), exe_name, swap);
-    try expectWhole(&world, .new);
-}
-
-test "a lock file that is another one's by the time it is locked is no lock" {
-    // There a file that is open is not gone until it is closed.
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    try world.write(&.{ update.dir_name, update.stage_lock_name }, "held\n");
-    const path = try world.join(&.{ update.dir_name, update.stage_lock_name });
-    defer allocator.free(path);
-    world.serve();
-    const launch_config = world.config();
-    const outcome = update.runForLaunch(allocator, Meddling.lockReplaced(path), world.fetcher.fetcher(), world.home(), &launch_config);
-    try expectEqual(update.Outcome.busy, outcome);
-    try expect(!world.has(&marker_parts));
-}
-
-test "a folder's download leaves the place of a game of one file that is being swapped beside it" {
-    const other_name = "Other Game" ++ update.single_file_extension;
-    const artefact = update.Kind.single_file.stagedName();
-    var world = try World.init("1.0.0", "1.2.0");
-    defer world.deinit();
-    // Between the two renames of its launcher.
-    try world.write(&.{other_name ++ update.old_suffix}, "MZ another game");
-    try world.write(&.{ update.dir_name, other_name, "1.1.0", artefact }, "MZ its next version");
-    try expectEqual(update.Outcome.available, world.run());
-    try expect(world.has(&.{ update.dir_name, other_name, "1.1.0", artefact }));
-}
-
 /// A fetcher that answers from memory and counts what it was asked for.
-/// Another copy of the game that wants to update while the first one downloads.
-const Beside = struct {
-    world: *World,
-    /// What it was told, once the first one's artefact was asked for.
-    second_copy: ?update.Outcome = null,
-    /// When a copy made with an older zigame comes by, after the start.
-    older_copy_after_ms: i64 = 0,
-    /// Whether that one takes the first one's folder.
-    older_copy_takes: ?bool = null,
-
-    fn look(context: *anyopaque) void {
-        const self: *Beside = @ptrCast(@alignCast(context));
-        var own: FakeFetcher = self.world.fetcher;
-        own.during = null;
-        const launch_config = self.world.config();
-        self.second_copy = update.runForLaunch(allocator, io, own.fetcher(), self.world.home(), &launch_config);
-        self.older_copy_takes = self.olderTakes() catch null;
-    }
-
-    /// What zigame 1.0 asks before it deletes `stage.lock` and the folder.
-    fn olderTakes(self: *const Beside) !bool {
-        const path = try self.world.join(&.{ update.dir_name, update.stage_lock_name });
-        defer allocator.free(path);
-        const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch |err| return if (err == error.FileNotFound) true else err;
-        const now_ms = std.Io.Clock.now(.real, io).toMilliseconds() + self.older_copy_after_ms;
-        return now_ms - stat.mtime.toMilliseconds() >= update.stage_lock_stale_ms;
-    }
-};
-
 const FakeFetcher = struct {
     manifest_url: []const u8,
     manifest_body: []const u8,
@@ -2426,8 +1633,6 @@ const FakeFetcher = struct {
     calls: usize = 0,
     /// Every request fails, the way a machine with no network answers.
     offline: bool = false,
-    /// Called once the artefact is asked for, before its bytes come.
-    during: ?struct { context: *anyopaque, call: *const fn (context: *anyopaque) void } = null,
 
     fn fetcher(self: *FakeFetcher) update.Fetcher {
         return .{ .context = self, .vtable = &.{ .fetch = fetchImpl } };
@@ -2439,10 +1644,10 @@ const FakeFetcher = struct {
         if (self.offline) return update.FetchError.FetchFailed;
         const body = if (std.mem.eql(u8, url, self.manifest_url))
             self.manifest_body
-        else if (std.mem.eql(u8, url, self.artefact_url)) blk: {
-            if (self.during) |during| during.call(during.context);
-            break :blk self.artefact_body;
-        } else return update.FetchError.FetchFailed;
+        else if (std.mem.eql(u8, url, self.artefact_url))
+            self.artefact_body
+        else
+            return update.FetchError.FetchFailed;
         sink.writeAll(body) catch return update.FetchError.WriteFailed;
     }
 };
@@ -2488,9 +1693,6 @@ const World = struct {
     manifest_body: ?[]u8 = null,
     artefact_url: []u8 = &.{},
     bundle_artefact: ?[]u8 = null,
-    /// The launcher's name when the game is one file. A path of a test that
-    /// begins with `.update/` is then one in the game's own place in there.
-    one_file: []const u8 = "",
     /// Names of files `makeBundleArtefact` puts at the top of the folder too, beside the launcher.
     beside_launcher: []const []const u8 = &.{},
 
@@ -2521,34 +1723,6 @@ const World = struct {
         return self.dir;
     }
 
-    fn home(self: *const World) update.Home {
-        return .{ .exe_dir = self.dir, .one_file = self.one_file };
-    }
-
-    /// Put a game of one file there, whose project is called `project`.
-    fn packOneFile(self: *const World, name: []const u8, project: []const u8) !void {
-        const source = try self.sandbox.sub(project);
-        defer allocator.free(source);
-        try writeUnder(source, &.{launch.file_name}, "{\"zigame_launch\":1}");
-        const project_json = try std.fmt.allocPrint(allocator, "{{\"name\":\"{s}\"}}", .{project});
-        defer allocator.free(project_json);
-        try writeUnder(source, &.{ "game", "project.json" }, project_json);
-        try writeUnder(source, &.{"launcher"}, old_executable);
-        const host = try std.fs.path.join(allocator, &.{ source, "launcher" });
-        defer allocator.free(host);
-        const out_path = try self.join(&.{name});
-        defer allocator.free(out_path);
-        _ = try single_file.pack(.{
-            .allocator = allocator,
-            .io = io,
-            .host = host,
-            .bundle_root = source,
-            .launch_file = launch.file_name,
-            .game_dir = "game",
-            .out_path = out_path,
-        });
-    }
-
     /// The launch file a bundle built with `--update` would carry.
     fn config(self: *const World) launch.Config {
         return .{
@@ -2570,10 +1744,9 @@ const World = struct {
             .artefact_url = self.artefact_url,
             .artefact_body = self.served orelse self.artefact,
             .offline = self.fetcher.offline,
-            .during = self.fetcher.during,
         };
         var launch_config = self.config();
-        return update.runForLaunch(allocator, io, self.fetcher.fetcher(), self.home(), &launch_config);
+        return update.runForLaunch(allocator, io, self.fetcher.fetcher(), self.dir, &launch_config);
     }
 
     /// Serve the manifest and the artefact on the fake network.
@@ -2596,7 +1769,7 @@ const World = struct {
             .allocator = allocator,
             .io = io,
             .fetcher = self.fetcher.fetcher(),
-            .home = self.home(),
+            .exe_dir = self.dir,
             .url = manifest_url,
             .public_key = public_key,
             .current_version = self.installed_version,
@@ -2607,7 +1780,7 @@ const World = struct {
     fn runBackground(self: *World) !update.Outcome {
         self.serve();
         const launch_config = self.config();
-        var check = (try update.LaunchCheck.init(allocator, self.home(), &launch_config)) orelse return error.NothingToCheck;
+        var check = (try update.LaunchCheck.init(allocator, self.dir, &launch_config)) orelse return error.NothingToCheck;
         defer check.deinit(allocator);
         return check.run(allocator, io, self.fetcher.fetcher());
     }
@@ -2642,7 +1815,6 @@ const World = struct {
         const launch_json = try launch.render(allocator, .{
             .title = "My Game",
             .version = self.published_version,
-            .update = self.config().update,
         });
         defer allocator.free(launch_json);
         try writeUnder(source, &.{launch.file_name}, launch_json);
@@ -2667,10 +1839,7 @@ const World = struct {
         var joined: std.ArrayList([]const u8) = .empty;
         defer joined.deinit(allocator);
         try joined.append(allocator, self.dir);
-        for (parts, 0..) |part, index| {
-            try joined.append(allocator, part);
-            if (index == 0 and std.mem.eql(u8, part, update.dir_name)) try joined.append(allocator, self.one_file);
-        }
+        try joined.appendSlice(allocator, parts);
         return std.fs.path.join(allocator, joined.items);
     }
 
@@ -2700,9 +1869,7 @@ const World = struct {
     }
 
     fn write(self: *const World, parts: []const []const u8, contents: []const u8) !void {
-        const path = try self.join(parts);
-        defer allocator.free(path);
-        try writeUnder(path, &.{}, contents);
+        try writeUnder(self.dir, parts, contents);
     }
 
     fn deinit(self: *World) void {

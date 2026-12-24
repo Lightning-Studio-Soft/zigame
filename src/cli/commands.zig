@@ -24,7 +24,6 @@ const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const agent_files = @import("../project/agent_files.zig");
 const play_look_command = @import("play_look_command.zig");
-const agent_setup_command = @import("agent_setup_command.zig");
 const features_command = @import("features_command.zig");
 const game = @import("../game.zig");
 const headless = @import("../gpu/headless.zig");
@@ -36,7 +35,6 @@ const mcp = @import("../mcp/server.zig");
 const components = @import("../components/mod.zig");
 const component_docs = @import("../components/docs.zig");
 const engine_version = @import("../version.zig");
-const shell_word = @import("../util/shell_word.zig");
 const package_commands = @import("package_commands.zig");
 const lua_command = @import("lua_command.zig");
 const blender_command = @import("blender_command.zig");
@@ -58,7 +56,6 @@ const color_commands = @import("color_commands.zig");
 const perf_commands = @import("perf_commands.zig");
 const game_commands = @import("game_commands.zig");
 const animation_commands = @import("animation_commands.zig");
-const nav_commands = @import("nav_commands.zig");
 const play_commands = @import("play_commands.zig");
 const launched_game = @import("launched_game.zig");
 const build_commands = @import("build_commands.zig");
@@ -262,7 +259,6 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .snapshot => return test_commands.runSnapshot(init, invocation, out),
         .replay => return play_commands.runReplayList(init, invocation, out),
         .history => return history_commands.runHistory(init, invocation, out),
-        .start_history => return history_commands.runStartHistory(init, invocation, out),
         .trail => return history_commands.runTrail(init, invocation, out),
         .rollback => return history_commands.runRollback(init, invocation, out),
         .version_history => return history_commands.runVersion(init, invocation, out),
@@ -286,7 +282,6 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .cloth => return game_commands.runCloth(init, invocation, out),
         .animation => return animation_commands.runAnimation(init, invocation, out),
         .limbs => return game_commands.runLimbs(init, invocation, out),
-        .nav => return nav_commands.runNav(init, invocation, out),
         .progress => return game_commands.runProgress(init, invocation, out),
         .player => return player_commands.runPlayer(init, invocation, out),
         .signing => return settings_commands.runSigning(init, invocation, out),
@@ -308,8 +303,6 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .colorblind => return color_commands.runColorblind(init, invocation, out),
         .docs => return runDocs(init, invocation, out),
         .features => return features_command.run(init, invocation, out),
-        .agent_setup => return agent_setup_command.run(init, invocation, out),
-        .doctor => return agent_setup_command.doctor(init, invocation, out),
         .ui => return ui_command.runUi(init, invocation, out),
         .update_check => return launched_game.runUpdateCheck(init, invocation, out),
         .update => return runUpdate(init, invocation, out),
@@ -596,12 +589,12 @@ fn runNew(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     // The person just made it, so the editor will not ask its trust card
     // (docs/PRIVACY.md -> "Trusting a project").
     trusted_projects.trustNewProject(init.gpa, init.io, project.root);
-    try out.print("created {s}\n  {s} {s}\n  scene:    {s}\n  next:     zigame editor {f}   (or `claude` in that folder, .mcp.json is written)\n", .{
+    try out.print("created {s}\n  {s} {s}\n  scene:    {s}\n  next:     zigame editor {s}   (or `claude` in that folder, .mcp.json is written)\n", .{
         project.root,
         if (invocation.example != null) "example: " else "template:",
         source,
         project.defaultScenePath(),
-        shell_word.of(dir),
+        dir,
     });
     return exit_ok;
 }
@@ -975,7 +968,7 @@ fn runPermissions(init: std.process.Init, invocation: Invocation, out: *Writer) 
         .bypass => blk: {
             if (std.mem.eql(u8, target.tool, "on")) break :blk .{ .bypass = true };
             if (std.mem.eql(u8, target.tool, "off")) break :blk .{ .bypass = false };
-            try out.print("zigame: bypass takes on or off (`zigame permissions {f} bypass off`)\n", .{shell_word.of(invocation.dir.?)});
+            try out.print("zigame: bypass takes on or off (`zigame permissions {s} bypass off`)\n", .{invocation.dir.?});
             return exit_failure;
         },
     };

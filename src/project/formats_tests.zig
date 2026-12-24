@@ -7,7 +7,6 @@ const museum = @import("museum");
 const museum_paths = @import("museum_paths");
 const formats = @import("formats.zig");
 const json_rewrite = @import("../util/json_rewrite.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const testing = std.testing;
 const expect = testing.expect;
@@ -204,9 +203,6 @@ test "formats: what a project keeps where" {
         .{ "play.replay", .replay },
         .{ "bench/baseline.json", .baseline },
         .{ "strings.json", .strings },
-        .{ "strings.de.json", .strings },
-        .{ "strings.zh-Hans.json", .strings },
-        .{ "packages/coins/strings.de.json", .strings },
         .{ "assets/hero.states.json", .machine },
         .{ "assets/models/tree.glb.import.json", .import_settings },
         .{ "assets/blip.wav.recipe.json", .recipe },
@@ -223,8 +219,6 @@ test "formats: what a project keeps where" {
         .{ "art/hero.json", null },
         .{ "assets/tree.glb", null },
         .{ "scenes/.json", null },
-        .{ "strings..json", null },
-        .{ "strings.old/notes.json", null },
         .{ "packages/coins", null },
         .{ "", null },
     }) |case| {
@@ -245,7 +239,7 @@ test "formats: every file of 1.0.0's games is known, and says the first number" 
         var dir = try std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true });
         defer dir.close(io);
         var walker = try dir.walk(testing.allocator);
-        defer folder_walk.end(&walker, io);
+        defer walker.deinit();
         while (try walker.next(io)) |entry| {
             if (entry.kind != .file) continue;
             _ = arena_state.reset(.retain_capacity);

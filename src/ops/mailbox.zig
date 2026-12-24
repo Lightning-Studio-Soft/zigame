@@ -98,7 +98,6 @@ pub const Mailbox = struct {
         hide_screen: struct { request: api.HideScreenRequest, result: api.Error!void = undefined },
         get_screens: struct { allocator: Allocator, result: api.Error![]api.ScreenInfo = undefined },
         screen_layout: struct { allocator: Allocator, request: api.ScreenLayoutRequest, result: api.Error!api.ScreenLayout = undefined },
-        screen_check: struct { allocator: Allocator, request: api.ScreenCheckRequest, result: api.Error!api.ScreenCheck = undefined },
         get_theme: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         list_fonts: struct { allocator: Allocator, result: api.Error![]api.FontEntry = undefined },
         get_window_settings: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
@@ -124,7 +123,7 @@ pub const Mailbox = struct {
         set_tag_color: struct { request: api.TagColorRequest, result: api.Error!void = undefined },
         set_metadata_settings: struct { json: []const u8, result: api.Error!void = undefined },
         set_theme: struct { request: api.SetThemeRequest, result: api.Error!void = undefined },
-        get_strings: struct { allocator: Allocator, language: []const u8, result: api.Error![]api.StringEntry = undefined },
+        get_strings: struct { allocator: Allocator, result: api.Error![]api.StringEntry = undefined },
         set_string: struct { request: api.SetStringRequest, result: api.Error!void = undefined },
         get_input_map: struct { allocator: Allocator, result: api.Error![]api.InputAction = undefined },
         get_input_contexts: struct { allocator: Allocator, result: api.Error![]api.InputContextInfo = undefined },
@@ -249,8 +248,6 @@ pub const Mailbox = struct {
         animation_states: struct { allocator: Allocator, request: api.AnimationStatesRequest, result: api.Error!api.AnimationStatesReport = undefined },
         animation_graph: struct { allocator: Allocator, request: api.AnimationGraphRequest, result: api.Error!api.AnimationGraphResult = undefined },
         limb_stats: struct { allocator: Allocator, result: api.Error!api.LimbStats = undefined },
-        nav_report: struct { allocator: Allocator, request: api.NavReportRequest, result: api.Error!api.NavReport = undefined },
-        nav_route: struct { allocator: Allocator, request: api.NavRouteRequest, result: api.Error!api.NavRoute = undefined },
         crowd_spawn: struct { request: api.CrowdSpawnRequest, result: api.Error!api.CrowdSpawnResult = undefined },
         crowd_damage: struct { request: api.CrowdDamageRequest, result: api.Error!api.CrowdDamageResult = undefined },
         crowd_query: struct { allocator: Allocator, request: api.CrowdQueryRequest, result: api.Error!api.CrowdQueryResult = undefined },
@@ -265,7 +262,6 @@ pub const Mailbox = struct {
         // Checkpoint history (docs/HISTORY.md). Each result owns an arena made
         // with the caller's allocator, so it survives the hop like every other.
         history: struct { allocator: Allocator, options: api.HistoryOptions, result: api.HistoryError!api.HistoryLog = undefined },
-        start_history: struct { allocator: Allocator, result: api.HistoryError!api.CheckpointResult = undefined },
         plan_rollback: struct { allocator: Allocator, id: []const u8, result: api.HistoryError!api.RollbackPlan = undefined },
         rollback: struct { allocator: Allocator, request: api.RollbackRequest, result: api.HistoryError!api.RollbackResult = undefined },
         return_to_latest: struct { allocator: Allocator, choices: api.RollbackChoices, result: api.HistoryError!api.RollbackResult = undefined },
@@ -518,7 +514,6 @@ pub const Mailbox = struct {
             .hide_screen => |*call| call.result = self.direct.hideScreen(call.request),
             .get_screens => |*call| call.result = self.direct.getScreens(call.allocator),
             .screen_layout => |*call| call.result = self.direct.screenLayout(call.allocator, call.request),
-            .screen_check => |*call| call.result = self.direct.screenCheck(call.allocator, call.request),
             .get_theme => |*call| call.result = self.direct.getTheme(call.allocator),
             .list_fonts => |*call| call.result = self.direct.listFonts(call.allocator),
             .get_window_settings => |*call| call.result = self.direct.getWindowSettings(call.allocator),
@@ -544,7 +539,7 @@ pub const Mailbox = struct {
             .set_tag_color => |*call| call.result = self.direct.setTagColor(call.request),
             .set_metadata_settings => |*call| call.result = self.direct.setMetadataSettings(call.json),
             .set_theme => |*call| call.result = self.direct.setTheme(call.request),
-            .get_strings => |*call| call.result = self.direct.getStrings(call.allocator, call.language),
+            .get_strings => |*call| call.result = self.direct.getStrings(call.allocator),
             .set_string => |*call| call.result = self.direct.setString(call.request),
             .get_input_map => |*call| call.result = self.direct.getInputMap(call.allocator),
             .get_input_contexts => |*call| call.result = self.direct.getInputContexts(call.allocator),
@@ -666,8 +661,6 @@ pub const Mailbox = struct {
             .animation_states => |*call| call.result = self.direct.animationStates(call.allocator, call.request),
             .animation_graph => |*call| call.result = self.direct.animationGraph(call.allocator, call.request),
             .limb_stats => |*call| call.result = self.direct.limbStats(call.allocator),
-            .nav_report => |*call| call.result = self.direct.navReport(call.allocator, call.request),
-            .nav_route => |*call| call.result = self.direct.navRoute(call.allocator, call.request),
             .crowd_spawn => |*call| call.result = self.direct.crowdSpawn(call.request),
             .crowd_damage => |*call| call.result = self.direct.crowdDamage(call.request),
             .crowd_query => |*call| call.result = self.direct.crowdQuery(call.allocator, call.request),
@@ -680,7 +673,6 @@ pub const Mailbox = struct {
             .set_debug_draw => |*call| call.result = self.direct.setDebugDraw(call.request),
             .debug_view => |*call| call.result = self.direct.debugView(call.change),
             .history => |*call| call.result = self.direct.history(call.allocator, call.options),
-            .start_history => |*call| call.result = self.direct.startHistory(call.allocator),
             .plan_rollback => |*call| call.result = self.direct.planRollback(call.allocator, call.id),
             .rollback => |*call| call.result = self.direct.rollback(call.allocator, call.request),
             .return_to_latest => |*call| call.result = self.direct.returnToLatest(call.allocator, call.choices),
@@ -747,7 +739,6 @@ pub const Mailbox = struct {
         .hideScreen = proxyHideScreen,
         .getScreens = proxyGetScreens,
         .screenLayout = proxyScreenLayout,
-        .screenCheck = proxyScreenCheck,
         .getTheme = proxyGetTheme,
         .listFonts = proxyListFonts,
         .getWindowSettings = proxyGetWindowSettings,
@@ -896,8 +887,6 @@ pub const Mailbox = struct {
         .animationStates = proxyAnimationStates,
         .animationGraph = proxyAnimationGraph,
         .limbStats = proxyLimbStats,
-        .navReport = proxyNavReport,
-        .navRoute = proxyNavRoute,
         .crowdSpawn = proxyCrowdSpawn,
         .crowdDamage = proxyCrowdDamage,
         .crowdQuery = proxyCrowdQuery,
@@ -910,7 +899,6 @@ pub const Mailbox = struct {
         .setDebugDraw = proxySetDebugDraw,
         .debugView = proxyDebugView,
         .history = proxyHistory,
-        .startHistory = proxyStartHistory,
         .planRollback = proxyPlanRollback,
         .rollback = proxyRollback,
         .returnToLatest = proxyReturnToLatest,
@@ -1133,12 +1121,6 @@ pub const Mailbox = struct {
         return request.call.screen_layout.result;
     }
 
-    fn proxyScreenCheck(ctx: *anyopaque, allocator: Allocator, check: api.ScreenCheckRequest) api.Error!api.ScreenCheck {
-        var request = Request{ .call = .{ .screen_check = .{ .allocator = allocator, .request = check } } };
-        from(ctx).submit(&request);
-        return request.call.screen_check.result;
-    }
-
     fn proxyGetTheme(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
         var request = Request{ .call = .{ .get_theme = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
@@ -1289,8 +1271,8 @@ pub const Mailbox = struct {
         return request.call.set_theme.result;
     }
 
-    fn proxyGetStrings(ctx: *anyopaque, allocator: Allocator, language: []const u8) api.Error![]api.StringEntry {
-        var request = Request{ .call = .{ .get_strings = .{ .allocator = allocator, .language = language } } };
+    fn proxyGetStrings(ctx: *anyopaque, allocator: Allocator) api.Error![]api.StringEntry {
+        var request = Request{ .call = .{ .get_strings = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
         return request.call.get_strings.result;
     }
@@ -2027,18 +2009,6 @@ pub const Mailbox = struct {
         return request.call.limb_stats.result;
     }
 
-    fn proxyNavReport(ctx: *anyopaque, allocator: Allocator, asked: api.NavReportRequest) api.Error!api.NavReport {
-        var request = Request{ .call = .{ .nav_report = .{ .allocator = allocator, .request = asked } } };
-        from(ctx).submit(&request);
-        return request.call.nav_report.result;
-    }
-
-    fn proxyNavRoute(ctx: *anyopaque, allocator: Allocator, asked: api.NavRouteRequest) api.Error!api.NavRoute {
-        var request = Request{ .call = .{ .nav_route = .{ .allocator = allocator, .request = asked } } };
-        from(ctx).submit(&request);
-        return request.call.nav_route.result;
-    }
-
     fn proxyCrowdSpawn(ctx: *anyopaque, spawn: api.CrowdSpawnRequest) api.Error!api.CrowdSpawnResult {
         var request = Request{ .call = .{ .crowd_spawn = .{ .request = spawn } } };
         from(ctx).submit(&request);
@@ -2117,12 +2087,6 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .history = .{ .allocator = allocator, .options = options } } };
         from(ctx).submit(&request);
         return request.call.history.result;
-    }
-
-    fn proxyStartHistory(ctx: *anyopaque, allocator: Allocator) api.HistoryError!api.CheckpointResult {
-        var request = Request{ .call = .{ .start_history = .{ .allocator = allocator } } };
-        from(ctx).submit(&request);
-        return request.call.start_history.result;
     }
 
     fn proxyPlanRollback(ctx: *anyopaque, allocator: Allocator, id: []const u8) api.HistoryError!api.RollbackPlan {

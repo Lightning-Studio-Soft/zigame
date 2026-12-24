@@ -174,25 +174,6 @@ zig-out/bin/zigame docs features [--out docs/FEATURES.md]    # what zigame can d
 zig-out/bin/zigame features [words]                          # what zigame can do; with words (`zigame features photo to 3d`, no quotes needed)
                                                # where that is, what it needs and whether this computer has it: the chat's `/help <words>`,
                                                # with no project and no agent. Both read one list, src/project/features.zig
-zig-out/bin/zigame agent-setup [claude|codex|antigravity|gemini] [--json]   # which coding agents are here and what comes next: the setup
-                                               # card's own look, in a terminal. With a name: whose it is, what it costs and the day that was
-                                               # looked up, what installing it would run. Only looks; nothing goes to the network
-zig-out/bin/zigame agent-setup <agent> install | sign-in     # install: the maker's own installer, how far it is, and the program found without a
-                                               # new terminal (exit 1 with the reason and the next step); Ctrl+C is the
-                                               # card's Cancel. sign-in: the agent's own sign-in,
-                                               # which opens the browser. A person's alone: no agent tool does either
-zig-out/bin/zigame agent-setup accounts [--json]             # every account of every agent and how it stands: ready, not signed in, not installed,
-                                               # too old. A variable is named, its value never shown (docs/EDITOR.md → "Your accounts")
-zig-out/bin/zigame agent-setup <agent> sign-in --way <way> | sign-out [--account <name>]   # another way in than the usual one: a code on
-                                               # another device, a key (asked for, never on the command line), a gateway; a wrong --way lists
-                                               # them. --account names one of yours
-zig-out/bin/zigame agent-setup <agent> add --name Work [--program <path>] [--folder <path>] [--arguments <line>] [--variable NAME=value]
-                                               # [--secret NAME] [--model <name>]: another account of an agent. change --account Work takes the
-                                               # same, and --without NAME takes a variable away. --secret asks for the value. At a terminal alone
-zig-out/bin/zigame agent-setup <agent> remove --account Work | use --account Work [--project <dir>]   # remove: the account and its secrets,
-                                               # never its folder. use: the account this project works with, which has its own conversation
-zig-out/bin/zigame doctor [--json]                           # what this computer has of what zigame needs (an agent, Git; Blender and ffmpeg for
-                                               # some features) and what comes next, in the same words. Changes nothing
 zig-out/bin/zigame --version                                 # `zigame <engine version>` (src/version.zig; `zigame version` is the NAMED versions)
 zig-out/bin/zigame update check [--json]                     # is a newer zigame out? asks GitHub once, now (the editor's Check for updates):
                                                # this version, the newest and its release page; installs nothing; exit 1 when
@@ -245,7 +226,7 @@ zig-out/bin/zigame lanes <dir> [ls] | new [name] [--agent-id ID] [--label TEXT] 
                                                # (a name or agent id that has one reuses it); stop stops its worker where one runs
                                                # (the editor, `zigame mcp`; a terminal runs none and says so); rm takes it away and
                                                # keeps its branch as fork/<name> (--discard deletes it; --force with
-                                               # files not in a checkpoint, or a .env), uploads it with your Upload setting, and past your
+                                               # files not in a checkpoint), uploads it with your Upload setting, and past your
                                                # limit of kept lane copies deletes the oldest and names them; your own forks are
                                                # never deleted. rm is yours alone: no agent
                                                # tool does it. --json
@@ -460,23 +441,11 @@ zig-out/bin/zigame ui dump|lint|shots <dir> [--pane shell|chat|preview|drawer|we
                                                # render) instead of "preparing preview…": for a screenshot of
                                                # anything over the picture
 zig-out/bin/zigame screen <dir> ls [--json]    # every screen this game has: its file, whether it comes up on start, whether it pauses and captures
-zig-out/bin/zigame screen <dir> layout [name] [--size WxH] [--language <tag>|long] [--detail] [--json]
-                                               # a screen measured for a window (`on_screen_keyboard` is the engine's own
-                                               # keyboard for a pad): every widget's rectangle and what it
-                                               # shows, a line for each list (its rows, how many are in sight, its sort;
-                                               # --detail prints every row in sight, not only the first), then the
-                                               # layout findings over it (contained/overlap/clipped/
+zig-out/bin/zigame screen <dir> layout [name] [--size WxH] [--json]
+                                               # a screen measured for a window: every widget's rectangle and what it
+                                               # shows, then the layout findings over it (contained/overlap/clipped/
                                                # hit_target). How a screen is checked at 800x600 without a picture
                                                # (docs/UI.md -> "Measuring a screen"); exit 1 when anything is found
-                                               # --language says it in one of its languages (strings.<tag>.json), or in
-                                               # `long`: its own lines, longer, as a translation is
-zig-out/bin/zigame screen <dir> check [name] [--size WxH]... [--language <tag>|long] [--json]
-                                               # every screen (or one) at 800x600, 1920x1080, 3440x1440 and 3840x2160
-                                               # (or each --size) and in every language: what is wrong, and what to write
-                                               # instead (contained/overlap/clipped/letters/pad/dead_end/broken, and
-                                               # as warnings hit_target/contrast). The game runs in a copy of its own and
-                                               # saves nothing; exit 1 when there is an error
-                                               # (docs/UI.md -> "Checking every screen")
 zig-out/bin/zigame theme <dir> ls|set <clean|pixel|rounded|{json}>   # the one sheet a game's UI is styled from (project.json -> theme); an object changes only the keys it names, e.g. '{"styles": {"title": {"glow": 20}}}' (docs/UI.md -> "Styles and glow")
 zig-out/bin/zigame theme <dir> fonts [--json] | fonts add <name>...   # every face a theme, style, Text or Label can name (list_fonts): sans, mono, the project's own and the ten zigame bundles; `add` copies bundled ones into assets/fonts/<folder>/ with OFL.txt and a credit (set_theme's fonts; docs/ASSETS.md -> "Bundled fonts")
 zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/size/fullscreen/vsync; partial patches, null resets a field
@@ -509,7 +478,7 @@ zig-out/bin/zigame progress <dir> ls [--json] | reset   # the start scene's Leve
                                                # best time, best score) and their options (volumes, full screen) — saves/progress.json;
                                                # reset forgets it (a first launch). The get_progress / reset_progress tools; start_level
                                                # is a tool too (live state, no CLI) — docs/PROJECT_FORMAT.md -> "Levels and progression"
-zig-out/bin/zigame strings <dir> ls|set <key> <value>|rm <key> [--language <tag>]  # strings.json: the table a game is translated by (@key); with --language, another language's (strings.<tag>.json)
+zig-out/bin/zigame strings <dir> ls|set <key> <value>|rm <key>  # strings.json: the table a game is translated by (@key)
 zig-out/bin/zigame input <dir> ls [--json]     # the project's input map: every named action and what presses it
 zig-out/bin/zigame input <dir> set <action> [--keys A,B] [--negative-keys A,B] [--mouse left] [--buttons south,dpright] [--negative-buttons dpleft] [--axes leftx,-lefty] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F] ['<row-json>'] | rm <action>
                                                # rebind one action in project.json (a game binds an ACTION, never a key —
@@ -594,7 +563,7 @@ zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor
                                                # --view draws what the picture costs in its place, and says what that shows
                                                # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
-                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots, nav_mesh —):
+                                               # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots —):
                                                # how you SEE a collider that is missing, thin, grey (no
                                                # body), on the wrong layer or beside its mesh. The live layers have no CLI
                                                # door; the editor's bug chip and the MCP `set_debug_draw` / `get_debug_draw`
@@ -623,18 +592,6 @@ zig-out/bin/zigame limbs <dir> [--seconds N] [--json]  # every LimbIk limb in th
                                                # sole angle to the surface and the contact's distance from it — the limb_stats op /
                                                # `/limb_stats` (docs/RENDERING.md → "Limb IK"). --seconds N plays that long headless
                                                # first; without it the limbs are listed as the scene has them, nothing measured
-zig-out/bin/zigame nav <dir> report [--entity <id>] [--at x,y,z] [--radius M] [--frames N] [--out map.png] [--floor Y] [--json]
-                                               # the ground agents can walk on: for each size of NavAgent its square metres, in how many
-                                               # pieces it is, the jumps, drops, ladders and doors between them, and every agent that can't
-                                               # get where it is sent, with the reason and what would make a way. The scene opens stopped,
-                                               # so every way of every agent is tried; --frames N plays it first and tells how they do.
-                                               # --at and --radius name a part of a big level, --out draws the ground from above, --floor
-                                               # one storey of it. Where many can't get there the first are told why, and --entity asks
-                                               # about one of the others — the nav_report op / `/nav_report` (docs/NAVIGATION.md → "Seeing it")
-zig-out/bin/zigame nav <dir> route <id|x,y,z> <id|x,y,z> [--entity <id>] [--radius M] [--height M] [--jump-far M] [--jump-up M] [--drop M] [--out map.png] [--floor Y] [--json]
-                                               # the way from one place or entity to another, corner by corner with how each is reached,
-                                               # or why there is none: for the entity it begins at; from a place for --entity, or for a
-                                               # body of the size and the jumps named — the nav_route op / `/nav_route`
 zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--shots N] [--json]
                                                # N sessions of the project in THIS process through a simulated network (one seed: the same run
                                                # everywhere), random inputs per player, in lockstep or rollback: in sync, or the first desync
@@ -694,7 +651,7 @@ zig-out/bin/zigame bench <dir> [--scene S] [--frames N] [--render WxH] [--runs N
                                                # is passed and what to do, and leaves the exit code alone
 zig-out/bin/zigame snapshot <dir> <name>|ls    # save the live world to snapshots/<name>.json, or list what is there
 zig-out/bin/zigame replay <dir> ls             # the recordings in replays/ (frames, seed, scene); run one with `run --replay`
-zig-out/bin/zigame run <dir> [--headless] [--seconds N] [--language <tag>] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]
+zig-out/bin/zigame run <dir> [--headless] [--seconds N] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]
                                                # the project standalone: a window, the game camera, keys to scripts; Esc opens the game's pause
                                                # menu, or quits a game with none, and does nothing on a title screen (its Quit button quits);
                                                # --record writes a .replay of the session, --replay re-runs one headless and --digest
@@ -719,9 +676,6 @@ zig-out/bin/zigame checkpoint <dir> <summary> [--picture <p.png>|game|editor|<sa
 zig-out/bin/zigame undo <dir>                  # git revert of the last `agent:`/`edit:`/`merge:`/`upgrade:` checkpoint + scene reload
 zig-out/bin/zigame redo <dir>                  # revert that revert: put back what undo took away (Ctrl+Y)
 zig-out/bin/zigame history [dir] [--limit N] [--json]                                    # the checkpoint list (docs/HISTORY.md)
-zig-out/bin/zigame start-history [dir] [--json]                                          # a project without a history (made while Git was not installed) gets one: what is in
-                                               # its folder now is the first checkpoint, but for what can hold keys, which it names
-                                               # (docs/HISTORY.md → "A project without a history")
 zig-out/bin/zigame trail <dir> [--since N] [--json]                                       # what the person changed in this copy, the agent's `edit_trail` (docs/HISTORY.md → "The edit trail")
 zig-out/bin/zigame rollback <dir> <id>|--latest (--delete|--keep-aside) (--save-first|--discard) [--json]
                                                # restore an older checkpoint's tree as a NEW commit; prints the plan and
@@ -749,7 +703,7 @@ zig-out/bin/zigame tool <dir> ls [--json] | <name> [json]   # the project's own 
 ```bash
 zig-out/bin/zigame build <dir> [--out <path>] [--name X] [--single-file] [--mac-app] [--targz] [--installer] [--deb] [--target <os-arch>]   # package: dist/<Name>/{<Name>.exe, game/, zigame-launch.json}; the flags add a self-unpacking exe, a .app, a Linux tarball, an Inno script — docs/PACKAGING.md
                                                # native code (src/root.zig) is built into game/.native/ only for a trusted folder (--trust or the question; else refused)
-zig-out/bin/zigame build <dir> --web [--wasm <path>]   # the browser build: dist/<Name>-web/{index.html, zigame.js, zigame-ui.js, zigame-typing.js, zigame-touch.js, zigame-audio.js, zigame-net.js, zigame-webgpu.js, wgpu-layout.js, fonts/, zigame.wasm, game.tar}
+zig-out/bin/zigame build <dir> --web [--wasm <path>]   # the browser build: dist/<Name>-web/{index.html, zigame.js, zigame-ui.js, zigame-touch.js, zigame-audio.js, zigame-net.js, zigame-webgpu.js, wgpu-layout.js, fonts/, zigame.wasm, game.tar}
                                                # + dist/<Name>-web.zip (index.html at its root: itch.io's HTML5 upload); the module is --wasm, ZIGAME_WEB_WASM, or
                                                # web/zigame.wasm beside zigame's folder (`zig build web`), else the browser module this engine pins (downloaded once; size, sha256 and WebAssembly checked); /publish's "Web" target zips it into a release (html5) — docs/PACKAGING.md -> "Web"
                                                # a project with native code (src/root.zig) has it LINKED into zigame.wasm: the pinned Zig, the engine archive web/libzigame-web.a beside the module (else the one the engine pins, downloaded once and checked), a trusted folder (--trust or the question) — docs/WEB.md -> "Native code"
@@ -781,8 +735,7 @@ zig-out/bin/zigame upgrade <dir> [--to <version>] [--try] [--json]
 zig-out/bin/zigame upgrade <dir> again|report|take|leave [--json]
                                                # the try's next step: again plays the copy again after a fix made in it, report
                                                # prints what it found, take writes it into the project (refused while the game plays
-                                               # or when a file it changes was changed in the project since), leave deletes the copy.
-                                               # again and take exit 1 when no upgrade is being tried
+                                               # or when a file it changes was changed in the project since), leave deletes the copy
 zig-out/bin/zigame behaviour <dir> [ls] [--json]
                                                # what this zigame does otherwise than an older one with the same game: each change by
                                                # name, whether the project has it, and what both ways do. An upgraded project keeps the

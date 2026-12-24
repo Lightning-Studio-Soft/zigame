@@ -130,20 +130,6 @@ pub fn button(src: std.builtin.SourceLocation, label: []const u8, style: ds.toke
         .variant(style);
 }
 
-/// **A button without a frame that begins a line.** Nothing shows where such a button
-/// starts, so its words stand on the edge of the text above it. One that follows another
-/// button in its row is a plain `.ghost`: there the inset is the space between the two.
-pub fn lineButton(src: std.builtin.SourceLocation, label: []const u8) Button {
-    return button(src, label, .ghost).padding(ds.paddingXY(0, snap(ds.tokens.current.space_2xs)));
-}
-
-/// `lineButton` for what folds open under it, with the chevron the chat's own folds have.
-pub fn foldButton(src: std.builtin.SourceLocation, label: []const u8, open: bool) Button {
-    const line = lineButton(src, label);
-    // Two names: the name is the picture's key in dvui's icon cache.
-    return if (open) line.icon("fold_open", ds.icons.chevron_down) else line.icon("fold_shut", ds.icons.chevron_right);
-}
-
 /// **A logical length rounded UP to the next whole physical pixel.** For a box
 /// that has to contain something of its natural height while still ending on
 /// the grid: rounding down would clip it.

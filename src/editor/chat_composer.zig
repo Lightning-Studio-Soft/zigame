@@ -5,7 +5,6 @@
 //! Methods of `ChatPane`, re-declared on it (`chat_pane.zig`), so `pane.name()` works as before.
 
 const std = @import("std");
-const agent_card = @import("agent_card.zig");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
@@ -160,9 +159,6 @@ pub fn sayOnce(self: *ChatPane, text: []const u8) void {
     self.convo.appendSystem(text) catch |err| log.err("could not show a note: {s}", .{@errorName(err)});
 }
 
-/// "Restart agent", in the place of the chat box.
-pub const restart_tag = "chat.restart-agent";
-
 /// The composer, or the "Restart agent" row when the agent is gone.
 pub fn drawFooter(self: *ChatPane) void {
     const theme = ds.tokens.current;
@@ -188,17 +184,23 @@ pub fn drawFooter(self: *ChatPane) void {
 
     if (self.mode == .live) {
         const agent = self.mode.live;
-        if (self.agentIsDown() and !self.setupNeeded()) {
+        if (self.agentIsDown()) {
             var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal, .tag = chat_pane.agent_row_tag });
             defer row.deinit();
             var status_buffer: [64]u8 = undefined;
             // Held back by the trust card: nothing to restart yet.
             const waiting = agent.trust == .pending;
-            const starting = self.agent_card.isStartingAgain();
+            // Or by the setup card: its Sign in (or Check again) is the way
+            // on, and a Restart agent here would only fail again beside it
+            // (the first-hour walk, 2026-12-05, F6).
+            const setting_up = !waiting and self.setupCardShown();
             const status: []const u8 = if (waiting)
                 "The agent starts once the trust card is answered"
-            else if (starting)
-                "The agent is starting…"
+            else if (setting_up)
+                (if (self.sign_in_status[@backingInt(agent.provider)] == .signed_in)
+                    "Check again on the card above starts the agent"
+                else
+                    "Sign in on the card above to start the agent")
             else if (agent.status == .exited)
                 std.fmt.bufPrint(&status_buffer, "Agent exited (code {d})", .{agent.exit_code orelse -1}) catch "Agent exited"
             else
@@ -212,7 +214,7 @@ pub fn drawFooter(self: *ChatPane) void {
                 .gravity_y = 0.5,
             });
             ds.spacer(@src());
-            if (!waiting and !starting and ds.button(@src(), "Restart agent").tag(restart_tag).size(.sm).draw()) self.queue(.restart);
+            if (!waiting and !setting_up and ds.button(@src(), "Restart agent").size(.sm).draw()) self.queue(.restart);
             // No composer, so nothing to complete.
             self.mention = null;
             return;
@@ -237,21 +239,15 @@ pub fn drawFooter(self: *ChatPane) void {
     // Both outlive the `if` below: the composer reads them in `draw`.
     var pill_buffer: [pill_max_len]u8 = undefined;
     var tooltip_buffer: [512]u8 = undefined;
-    // Without an agent the box stays, for its commands: it says what is missing, and
-    // its pill is the way there.
-    const missing = missingAgent(self);
-    const invitation: []const u8 = if (self.planFirstOn()) "Plan it first… (@ files, / commands)" else "Ask anything… (@ files, / commands)";
     var composer = ds.chat.composer(@src(), &self.composer_buffer)
         .tag(composer_tag)
         // No longer than the usual invitation: a placeholder that wraps
         // grows the entry to two lines at the compact width.
-        .placeholder(if (missing) |now| now.words orelse invitation else invitation)
+        .placeholder(if (self.planFirstOn()) "Plan it first… (@ files, / commands)" else "Ask anything… (@ files, / commands)")
         .busy(self.isBusy())
         .attachTag(chat_pane.attach_tag)
         .sendTag(chat_pane.send_tag);
-    if (missing) |now| {
-        if (now.button.len > 0) composer = composer.modelLabel(now.button).modelTag(chat_pane.model_pill_tag);
-    } else if (self.modelPillLabel(&pill_buffer)) |label| {
+    if (self.modelPillLabel(&pill_buffer)) |label| {
         const skipped = permissions_skipped.shown(self);
         composer = composer.modelLabel(label)
             .modelTag(chat_pane.model_pill_tag)
@@ -270,21 +266,7 @@ pub fn drawFooter(self: *ChatPane) void {
     if (result.interrupted) self.interrupt();
     // The picker opens from `draw`, which has the window.
     if (result.attach_clicked) self.attach_clicked = true;
-    if (result.model_clicked) {
-        if (missing) |now| self.queue(.{ .agent_setup = now.click }) else self.toggleAgentPicker(if (result.model_anchor) |anchor| .cast(anchor) else null);
-    }
-}
-
-/// What the chat box says while there is no agent to talk to, or null. The trust card
-/// comes first: until it is answered nothing is missing but the answer.
-fn missingAgent(self: *ChatPane) ?agent_card.InTheBox {
-    const agent = switch (self.mode) {
-        .live => |agent| agent,
-        .demo => return null,
-    };
-    if (self.trust_prompt != null) return null;
-    if (agent.looking) return .{ .words = "Looking for your coding agent…" };
-    return if (self.setupNeeded()) self.agent_card.inTheBox(agent, self.mayAnswer()) else null;
+    if (result.model_clicked) self.toggleAgentPicker(if (result.model_anchor) |anchor| .cast(anchor) else null);
 }
 
 /// Room for the pill's text: a model's name, its effort and "Plan first".
@@ -325,8 +307,7 @@ pub fn modelPillTooltip(self: *ChatPane, buffer: []u8) []const u8 {
     var writer: std.Io.Writer = .fixed(buffer);
     if (permissions_skipped.shown(self)) writer.writeAll(permissions_skipped.pill_text ++ "\n") catch {};
     if (self.planFirstOn()) writer.writeAll("Plan first is on: nothing changes until you approve the agent's plan.\n") catch {};
-    var title_buffer: [256]u8 = undefined;
-    writer.writeAll(agent.accounts.titleOf(agent.provider, agent.capabilities().display_name, &title_buffer)) catch {};
+    writer.print("{s}", .{agent.capabilities().display_name}) catch {};
     if (agent.titleModel()) |slug| writer.print(" · {s}", .{slug}) catch {};
     if (agent.effort_choice) |level| writer.print(" · {s} reasoning", .{chat_model_picker.effortLabel(level)}) catch {};
     var key_buffer: [32]u8 = undefined;
@@ -443,12 +424,6 @@ pub fn sendTurnAs(self: *ChatPane, shown: []const u8, text: []const u8, kind: Tu
 /// Said to somebody who writes with no agent on the computer: where to get one,
 /// and that their words are still in the box.
 pub const no_agent_yet = "Not sent: there is no agent yet. Set one up on the card above.";
-/// …with one that is here and not signed in…
-pub const not_signed_in = "Not sent: sign in to your agent first, on the card above.";
-/// …with an account that can't be used…
-pub const no_account = "Not sent: choose which account to use first, on the card above.";
-/// …while zigame is still looking which one is here…
-pub const still_looking = "Not sent yet: zigame is still looking for your coding agent. Press Enter again in a moment.";
 /// …and with one that was there and ended.
 pub const agent_stopped = "Not sent: the agent stopped.";
 
@@ -465,10 +440,7 @@ fn trySend(self: *ChatPane, shown: []const u8, text: []const u8, kind: TurnKind)
         return false;
     }
     if (!agent.isRunning()) {
-        const missing = self.setupNeeded();
-        sayOnce(self, if (agent.looking) still_looking else if (agent.accountStopped() != null) no_account else if (!agent.available()) no_agent_yet else if (missing) not_signed_in else agent_stopped);
-        // Folded away or scrolled past, the card is what they need now.
-        if (missing) self.queue(.{ .agent_setup = .show });
+        sayOnce(self, if (agent.available()) agent_stopped else no_agent_yet);
         return false;
     }
     // Turbo mode (`chat_turbo.zig`): its run begins with this message, and
@@ -559,14 +531,13 @@ pub fn applyScript(self: *ChatPane, followup: Followup) !void {
     }
 }
 
-/// **Stop**: the turn ends, and with it what Blender was still making and the
-/// calls that wait for a history to begin.
+/// **Stop**: the turn ends, and what Blender was still making for it.
 pub fn interrupt(self: *ChatPane) void {
     const agent = switch (self.mode) {
         .live => |agent| agent,
         .demo => return,
     };
-    self.session.stopAgentsWork();
+    _ = self.session.blender_jobs.stop(self.session);
     // The agent had ended its turn already: Blender was all there was to stop.
     if (self.turn_end.waits()) return;
     agent.interrupt() catch |err| log.warn("interrupt failed: {s}", .{@errorName(err)});

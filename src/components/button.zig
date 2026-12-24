@@ -21,14 +21,6 @@ pub const RowsDescriptor = component_meta.RowsDescriptor;
 pub const Anchor = ui_common.Anchor;
 pub const SizeMode = ui_common.SizeMode;
 
-/// Where a button's picture is to its words.
-pub const IconSide = enum(u8) {
-    left = 0,
-    right = 1,
-    above = 2,
-    below = 3,
-};
-
 pub const Button = struct {
     /// The words on it. `@key` looks the line up in `strings.json` and
     /// `{variable}` shows a game variable, exactly like `Text` and `Label`.
@@ -61,13 +53,6 @@ pub const Button = struct {
     glow_color_len: u8 = 0,
     /// 1 is the default brightness; 0 takes the style's.
     glow_strength: f32 = 0,
-    /// A picture beside its words, or alone: a project-relative path.
-    icon: ui_common.SourceText = @splat(0),
-    icon_len: u8 = 0,
-    icon_side: IconSide = .left,
-    /// How big, pixels at 1080p; 0 goes by the words, or by the button when there are
-    /// none.
-    icon_size: f32 = 0,
     /// What happens on `click` and on `focus`.
     reactions: [reactions.capacity]reactions.Row = @splat(.{}),
     reaction_count: u8 = 0,
@@ -132,14 +117,6 @@ pub const Button = struct {
     pub fn getGlowColor(self: *const Button) []const u8 {
         return self.glow_color[0..self.glow_color_len];
     }
-
-    pub fn getIcon(self: *const Button) []const u8 {
-        return self.icon[0..self.icon_len];
-    }
-
-    pub fn setIcon(self: *Button, path: []const u8) void {
-        ui_common.setString(&self.icon, &self.icon_len, path);
-    }
 };
 
 const own_fields = [_]FieldDescriptor{
@@ -152,19 +129,12 @@ const own_fields = [_]FieldDescriptor{
     .{ .name = "focusable", .display_name = "Focusable", .field_type = .bool, .tooltip = "Off keeps it out of the keyboard and gamepad walk (a mouse-only control)." },
 };
 
-const icon_fields = [_]FieldDescriptor{
-    .{ .name = "icon", .display_name = "Icon", .field_type = .string, .len_field = "icon_len", .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "A picture beside its words, or alone when it has none: a project-relative path. In a list's row a {item.icon} may be in it." },
-    .{ .name = "icon_side", .display_name = "Icon side", .field_type = .enum_field, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "Where the picture is to the words: left, right, above or below." },
-    .{ .name = "icon_size", .display_name = "Icon size", .field_type = .float, .min = 0, .max = 1024, .speed = 0.5, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "How big the picture is, in pixels at 1080p; 0 goes by the words, or fills the button when there are none." },
-};
-
-pub const fields = ui_common.withCommon(&(own_fields ++ ui_common.text_look_fields ++ icon_fields));
+pub const fields = ui_common.withCommon(&(own_fields ++ ui_common.text_look_fields));
 
 pub const rows = [_]RowsDescriptor{reactions.rows_descriptor};
 
 pub const meta = component_meta.describeWithRows(Button, .{
     .name = "Button",
     .category = "UI",
-    .description = "A button on a screen: pressed, it runs its click rows, and a script hears it with no row at all: zigame.on(\"ui_click\", function(event) if event.widget == \"Play\" then ... end end). It emits focus when the focus lands on it. Reachable by mouse, keyboard and gamepad.",
-    .also = "click menu press",
+    .description = "A button on a screen: it emits click when it is pressed and focus when the focus lands on it, so a reaction row does the rest. Reachable by mouse, keyboard and gamepad.",
 }, &fields, &rows);

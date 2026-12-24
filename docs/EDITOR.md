@@ -131,9 +131,8 @@ zigame's tools.
   On Linux it needs the desktop portal (`xdg-desktop-portal`) or `zenity`.
 - **Every turn is a checkpoint.** `Ctrl+Z` takes the last one back. The row over the chat has Undo,
   Redo and the history button, whose list shows the latest checkpoints with their pictures: click an
-  older one to go back to it. `/history` shows the newest 50, with named versions and a comparison, and
-  `zigame history --limit 500` prints more ([history](HISTORY.md)). A project made while Git was not
-  installed has no history: once Git is there, the same list has a button that starts one.
+  older one to go back to it. `/history` shows them all, with named versions and a comparison
+  ([history](HISTORY.md)).
 - **Close the project and open it again**, and the chat is where you left it: the messages, the tool
   calls, the pictures and the checkpoints, with the agent going on with the same conversation. `/clear`
   empties the chat.
@@ -168,8 +167,8 @@ The button under the message box names the model the next turn uses (*Opus 5.6 �
 the agent in the title bar, or press `Ctrl+Shift+M`. Typing searches the models, and
 `Tab` moves to everything else in it:
 
-- **The agent**: Claude Code, Codex, Gemini CLI or Antigravity CLI. Pick one you haven't installed and
-  [a card in the chat](#setting-up-an-agent) sets it up, while the one you have goes on working.
+- **The agent**: Claude Code, Codex, Gemini CLI or Antigravity CLI. One you haven't installed shows how
+  to install it and which account it needs.
 - **The model**: the ones your CLI offers. Type to search; *Show more* lists the ones it hides. Rest
   the pointer on one for its exact name, as `zigame agent-model` and the CLI's own `--model` take it.
 - **Reasoning**: how hard the model thinks, for the models that let you choose.
@@ -194,123 +193,12 @@ Each agent works on an account of your own with its maker, who sets the price:
 | Gemini CLI | A paid Gemini API key, or your company's Gemini Code Assist licence. Google closed it to personal accounts in June 2026. |
 | Antigravity CLI | A personal Google account, a free one too, with a quota refilled every week; a paid Google AI plan has more. |
 
+Claude Code, Codex and Antigravity CLI sign in from the card the chat shows, or with `/login`. Gemini
+CLI signs in outside the editor: run `gemini` once in a terminal, or put `GEMINI_API_KEY=<your key>`
+in the file `.gemini/.env` in your home folder. Then click *Check again*.
+
 Any other agent that speaks MCP is not in the chat; it can work on a project through
 `zigame mcp <project>`.
-
-### Setting up an agent
-
-An agent that is on your computer and works is simply used: the chat says *Claude Code is ready*. Where
-two work, zigame begins with the one you used last, and a button beside that line changes to the other.
-
-With none, a card in the chat asks which account you have: Claude, ChatGPT, Google or none of these. It
-then recommends one agent, with what its maker charges and the day that was looked up. From there it is
-one button a step:
-
-1. **Install** runs the maker's own installer. The line above the button says from which address and how
-   large the download is, and whether it joins your `PATH`. It goes into your home folder and needs no
-   administrator. A bar shows how far it is, **Cancel** takes away what this install wrote by
-   half. A whole program stays, and so does what another program puts there at that moment, such as an
-   install in a terminal; the card names it. **Details** shows the installer's own words.
-2. **Sign in** opens the maker's page in your browser. The card notices by itself when you are done. It
-   has the page's address to open or copy, and a field for a code where the page gives you one. The
-   same command for a terminal stands under it.
-
-Under the button, **Other ways to sign in** lists what the version you have can do besides, and
-**I have my own set-up** takes the path of your own program or folder ([your accounts](#your-accounts)).
-
-You can go on talking to the agent you have while another one is set up. If it is at work when the new
-one is ready, it finishes first, and **Use Codex** changes over when you want.
-
-Codex can say that you are not signed in and still work, on a provider of your own in its `config.toml`.
-zigame starts it all the same: the card says so, and the chat box is as always. Just write. Once Codex has
-answered, the card goes and does not come back, unless a turn really fails to sign in. That counts for
-this account alone: another account of Codex still gets its card.
-
-When a step fails, the card says why in a sentence and what to press next. An agent that is too old has
-**Update it**; one that came with npm, Homebrew or another package manager shows that one's command.
-Whatever you put right outside zigame, **Look again** finds it without a restart. **Restart agent** looks
-first too: where the agent was signed out meanwhile, it brings the card. A proxy that your
-system's settings name is used by itself, and so are the addresses they let past it; where a script names
-it, enter its address in those settings. Short names (`https://gateway`, without a dot) that you want to go
-past it have to stand in `NO_PROXY`, unless one of your environment variables, or the account you work
-with, holds that address. What you set yourself in `HTTPS_PROXY`, `ALL_PROXY` or `NO_PROXY` always counts
-first, in an account's variables too.
-
-**Later** folds the card away. The chat box then says what is missing, and its button brings the card
-back. Everything but the chat works without an agent: play and change the example games, place things,
-run scripts. `/setup_agent` opens the card at any time, `/login` signs in again, and `zigame agent-setup`
-does the same in a terminal; `zigame doctor` says what is missing ([commands](COMMANDS.md)).
-
-### Your accounts
-
-**Settings → Coding agents** shows every agent on your computer and how it stands: signed in, signed
-out, not installed or too old. `/accounts` opens it, and so does `/logout`. Each has **Sign in** or
-**Sign out**; one that is not installed, too old or does not start has **Set up**, which brings the card
-above into the chat. **Add account** makes another: your work's beside your own, say.
-
-An account has a name and at least one of the first four of these, or it would be the same one again:
-
-- **Config folder**: where the agent keeps this account's sign-in and conversations, such as
-  `~/.claude-work`. Fill it in when your Claude or Codex folder is somewhere else, too. Two accounts of
-  one agent need two folders, or they are one sign-in: the second has no **Sign in** and **Sign out**
-  then, and says whose folder it has. Antigravity CLI and Gemini CLI have no folder to choose. A Claude
-  or Codex account that has its own folder, key, gateway or cloud is paid for by that alone: what your
-  computer's own variables say about paying (`ANTHROPIC_API_KEY`, say) does not reach it. A folder in a
-  game's project is refused: its history would keep the sign-in.
-- **Variables**: what the agent finds in its environment, on top of your computer's: a key, a
-  gateway's address. **Secret** is ticked by itself where the name ends in key, token, secret or
-  password: zigame then never shows the value again and puts stars in its place wherever the agent
-  prints it. A secret shorter than six letters is not hidden.
-- **Program**: the whole path of your own, when it is not the one zigame finds.
-- **Launch arguments**: given to the agent when a conversation starts, not when it signs in or is asked
-  for its models. The ones zigame sets itself are refused, with the reason.
-- **More models**: names the model list shows besides the agent's own.
-
-What is wrong is said under its field, before anything starts. **Remove** takes an account out of
-zigame with its secrets, and leaves its folder and conversations as they are.
-
-**Which account a project uses** is the button under the message box: where an agent has more than one
-account, each has a button in the picker. With more than ten, the last button is **All accounts**: type
-a name to find one, there as in Settings. A project remembers its own, and a new project begins with the
-one you used last. Each account keeps its own conversations, so zigame asks before it changes to one
-with another folder; two accounts with one folder go on with the same conversation. An account that was
-removed is never replaced by another silently: the chat asks which one to use, and sends nothing before.
-
-**The ways in**, each offered when the version you have knows it:
-
-| The agent | Signing in | An account of its own |
-| --- | --- | --- |
-| Claude Code | Claude plan, pay by use (Anthropic Console), company sign-in | API key, gateway or router, Amazon Bedrock, Google Cloud |
-| Codex | ChatGPT account, a code on another device, API key, access token | Gateway or router, Amazon Bedrock |
-| Antigravity CLI | Google account, a browser on another device | Gemini API key, Google Cloud |
-| Gemini CLI | In a terminal | Gemini API key |
-
-Pick one on the right and the form opens with its variables. What you fill in:
-
-- **Claude Code through a gateway or router**: `ANTHROPIC_BASE_URL` is its address, and
-  `ANTHROPIC_AUTH_TOKEN` its token, a secret. With an Anthropic key alone, `ANTHROPIC_API_KEY`.
-- **Claude Code on Amazon Bedrock**: `CLAUDE_CODE_USE_BEDROCK` is `1` and `AWS_REGION` your region.
-  Sign in to AWS on this computer, or add `AWS_BEARER_TOKEN_BEDROCK` as a secret.
-- **Claude Code on Google Cloud**: `CLAUDE_CODE_USE_VERTEX` is `1`, `CLOUD_ML_REGION` the region and
-  `ANTHROPIC_VERTEX_PROJECT_ID` your project. Sign in with `gcloud auth application-default login`.
-- **Codex through a gateway or router**: the launch arguments name it. Put its address in place of
-  `https://gateway.example.com/v1`, and its key in the secret `GATEWAY_KEY`.
-- **Codex on Amazon Bedrock**: the launch arguments are filled in; `AWS_REGION` is your region.
-- **Antigravity CLI with a key**: the secret `GEMINI_API_KEY`. It also wants
-  `"modelProvider": "gemini"` in its own `.gemini/antigravity-cli/settings.json` in your home folder,
-  which zigame leaves to you.
-
-An agent can see which account runs and how it stands, never a secret's value, and it can change none
-of it: accounts are yours, in Settings and at a terminal
-([`zigame agent-setup`](COMMANDS.md#projects-the-editor-and-the-agent)). Nothing in a project chooses
-one for you, and nothing about them is written into a project but the id zigame gives each (`claude-2`).
-
-### Gemini CLI
-
-Gemini CLI has no installer of its own: it comes with npm, a part of Node.js. It can't be asked whether
-it is signed in, so zigame begins with another agent where there is one. It signs in outside the
-editor: run `gemini` once in a terminal, or put `GEMINI_API_KEY=<your key>` in the file `.gemini/.env`
-in your home folder. Then press **Look again**.
 
 ## The preview
 
@@ -469,8 +357,7 @@ for a moment without it:
   next time.
 - **The agent, the lanes' workers and their agents are all asked to end at once**, and get a second and
   a half together. One that is still there is ended, with what it started. Nothing zigame started for
-  the project stays behind, except what you opened yourself: a browser, a game's window. So it is on
-  the first screen: an agent that its Settings still ask is ended with it, or as you pick a project.
+  the project stays behind, except what you opened yourself: a browser, a game's window.
 - **A merge being written and a model order just being sent to Tripo finish.** A play-test run and
   every Blender step are ended, and so is another zigame that plays a recording or an upgrade's copy.
   The export of a `.blend` you had saved is made the next time the project opens.
@@ -588,33 +475,9 @@ A sheet sits on a scrim over the picture: what it covers is blurred under a dim 
 whole lane grid), fading in and out with the sheet. A click there still reaches the picture behind.
 One sheet is up at a time: opening another, `F1` too, closes it. A sheet is as tall as what is in it,
 and when that changes it grows or shrinks under its title; in a low window its list scrolls and its
-buttons stay. A list without a row for everything says how many it leaves out, and `/scenes` then has a
-search that finds them by name. The settings, input, assets, theme, publish and shortcuts sheets keep one
-size, so nothing jumps while you filter or change the page.
-
-## Finding an entry in a list
-
-Every list, menu and dropdown with more than ten entries has a search at its top: the sheets,
-*Add component* and the drawer's other long dropdowns, the add palette, the tree, the keys behind `F1`,
-the snapshots, the debug layers, the checkpoints (the newest 50) and the files a rollback kept, the
-versions and forks, the copies *Play* offers, a merge's changes.
-A list that goes by what you have, such as a project's prefabs or your accounts, gets one with its
-eleventh entry.
-
-Type what you call the thing. Every word is looked for in the name, the group and the description, and
-at the start of the other words people use for it: in *Add component*, "hit points" finds Health and
-"collision" finds Collider. Capital and small letters are alike for A to Z only: "épée" does not find
-"Épée". A name that starts with what you typed comes first, and what only mentions it in its
-description comes last.
-
-A list opens with the keyboard in its search (the tree, the pages of Settings and a card in the chat
-wait for a click). `Up` and `Down` go through what is left, `Enter` takes the entry they are on, and
-`Esc` clears the words, then closes the list. `Tab` goes on to the entries. When nothing is found one
-line says so. The words are forgotten when the list closes.
-
-`Enter` changes nothing where an entry has only a button that removes, reverts or restores it: the
-remembered permissions, the trusted projects, the physics layers, a prefab's overrides and the files a
-rollback kept.
+buttons stay. A list without a row for everything says how many it leaves out. The settings, input,
+assets, theme, publish and shortcuts sheets keep one size, so nothing jumps while you filter or change
+the page.
 
 ## Settings
 
@@ -623,10 +486,9 @@ The gear at the right end of the title bar opens Settings, and so do `Ctrl+,` (`
 it, and so does `Esc`.
 
 The list on the left has two groups. **This computer** is yours, for every project (`editor.json`):
-Appearance, Coding agents, Permissions, Privacy, Updates, Lanes, Art tools and Code signing. **This project**
+Appearance, Agent, Permissions, Privacy, Updates, Lanes, Art tools and Code signing. **This project**
 is in the project's own files, so it travels with the game: Game window, Project details, Rendering,
-Performance, Physics, Audio, Network, Input and Snapping. The welcome screen shows only the pages that need no
-project.
+Physics, Audio, Input and Snapping. The welcome screen shows only the pages that need no project.
 
 **Search** at the top of the list finds a setting on any page by its name, by what its line says or by
 a word you might call it ("zoom" finds the interface size). A result opens its page with the setting
@@ -634,25 +496,8 @@ outlined. `Esc` clears the search first, then closes the sheet. `Tab` walks the 
 keys walk the list.
 
 A change applies at once. Where several values are written together (Game window, Project details,
-Rendering, Performance, Physics, the volumes a game starts with, Network, Snapping and Code signing), **Apply**
-writes them, and the page says when they count.
-
-**Rendering** begins with how large the scene is drawn against the window, how a smaller one fills it,
-and a frame rate that the game's own window holds by changing the size (docs/RENDERING.md → "Render
-scale"). The preview shows an applied size on its next picture. Under **More** are the sizes a player
-may choose between and the sharpness. A value from the file that the page has no button for gets one of
-its own. These are the project's values: what a player chose in the game's options is not among them.
-At its end is how much of the graphics card's memory textures may take (docs/ASSETS.md → "Streamed
-textures").
-
-**Performance** says how long a picture may take, how much memory the game may hold and what its
-download may weigh. A game that is over one of them is warned about. Memory and download may be left
-empty, which is no limit. **Why is it slow?** opens the panel of `F3` on what costs the most.
-
-**Network** says how an online match behaves: how often input is sent, how much one player is sent and
-told of, and whether hits count where a player saw them (docs/PROJECT_FORMAT.md → "Network").
-Everybody in a match plays by the file they started with, so while one is live Apply says so and writes
-nothing.
+Rendering, Physics, the volumes a game starts with, Snapping and Code signing), **Apply** writes them,
+and the page says when they count.
 
 **A game made with an older zigame** has one more group on Project details: "Kept from an older
 zigame". Where zigame does something else since then, the game goes on as it was, and each of these

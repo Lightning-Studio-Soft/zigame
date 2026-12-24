@@ -25,7 +25,6 @@ const blocking_io = @import("../util/blocking_io.zig");
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
 const Harness = harness_mod.Harness;
-const SettingsSheet = @import("settings_sheet.zig").SettingsSheet;
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -142,14 +141,8 @@ const Fixture = struct {
         try parsed.object.put(scratch, key, try std.json.parseFromSliceLeaky(std.json.Value, scratch, value_json, .{}));
         var out: std.Io.Writer.Allocating = .init(scratch);
         try std.json.Stringify.value(parsed, .{ .whitespace = .indent_2 }, &out.writer);
-        try self.save(out.written());
-    }
-
-    /// The same with all of `project.json`.
-    fn save(self: *Fixture, bytes: []const u8) !void {
-        const path = try std.fs.path.join(allocator, &.{ self.root, "project.json" });
-        defer allocator.free(path);
-        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
+        const path = try std.fs.path.join(scratch, &.{ self.root, "project.json" });
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = out.written() });
         const watcher = self.session.watcher.?;
         watcher.scanOnce();
         watcher.scanOnce();
@@ -200,57 +193,6 @@ test "an open /settings follows a hand edit of project.json, and keeps the draft
     try fixture.settle(2);
     try expectEqualStrings("-5", fixture.gravityY());
     try expectEqualStrings("Second edit", fixture.windowTitle());
-}
-
-/// What `page` says is wrong, or its rows do.
-fn problemOf(page: anytype) []const u8 {
-    const Draft = @TypeOf(page.*);
-    if (@hasField(Draft, "keys")) if (page.keys.problem.len > 0) return page.keys.problem;
-    return if (@hasField(Draft, "problem")) page.problem else "";
-}
-
-test "a page opened while project.json is broken has its settings once the file is mended, as it was or changed" {
-    var harness = try openHarness();
-    defer harness.deinit();
-    var fixture = try Fixture.init(&harness);
-    defer fixture.deinit();
-    try fixture.settle(6);
-    const good = try fixture.session.project.readFile(allocator, "project.json", 1 << 20);
-    defer allocator.free(good);
-    const renamed = try std.mem.replaceOwned(u8, allocator, good, "\"Follow\"", "\"Mended\"");
-    defer allocator.free(renamed);
-    try expect(!std.mem.eql(u8, good, renamed));
-    const sheet = &fixture.preview.settings_sheet;
-    const pages = comptime std.meta.fieldNames(SettingsSheet.Baselines);
-    var wrong: usize = 0;
-    for ([_][]const u8{ good, renamed }) |mended| {
-        try fixture.save(good[0 .. good.len / 2]);
-        fixture.preview.openSettings();
-        try fixture.settle(4);
-        var unread: usize = 0;
-        inline for (pages) |name| {
-            if (problemOf(&@field(sheet, name)).len > 0) unread += 1;
-        }
-        // Not every page asks the file itself.
-        try expect(unread > 3);
-        try expect(!sheet.rendering_page.read_ok and !sheet.metadata_page.read_ok);
-        // What somebody does there meanwhile is no draft: the page has no values yet.
-        sheet.rendering_page.keys.set(.scene_size, "50");
-
-        try fixture.save(mended);
-        try fixture.settle(2);
-        inline for (pages) |name| {
-            const said = problemOf(&@field(sheet, name));
-            if (said.len > 0) {
-                std.debug.print("{s} still says \"{s}\"\n", .{ name, said });
-                wrong += 1;
-            }
-        }
-        try expect(sheet.rendering_page.read_ok and sheet.metadata_page.read_ok);
-        try expectEqualStrings("100", sheet.rendering_page.keys.text(.scene_size));
-        try expectEqual(@as(usize, 0), sheet.changedPages().count());
-    }
-    try expectEqual(@as(usize, 0), wrong);
 }
 
 test "an open /input re-reads the map when project.json's input changes on disk" {

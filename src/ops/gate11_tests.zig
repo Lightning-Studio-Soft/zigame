@@ -599,7 +599,7 @@ test "gate 11 step 13: an @key in a Button resolves through strings.json" {
     defer gate.deinit();
 
     try gate.ops().setString(.{ .key = "play", .value = "Start" });
-    const list = try gate.ops().getStrings(allocator, "");
+    const list = try gate.ops().getStrings(allocator);
     defer Session.freeStrings(allocator, list);
     try expect(list.len >= 1);
 

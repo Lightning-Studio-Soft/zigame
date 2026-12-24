@@ -260,7 +260,7 @@ pub const Action = enum {
     /// failed to sign in) — free: it runs nothing until the card's own
     /// confirming click.
     sign_in,
-    /// Look for the agent again, signed in elsewhere meanwhile — free.
+    /// The setup card's **Check again** — free.
     check_again,
     /// Puts "carry on" in the composer after a turn that stopped at its step
     /// limit (`--max-turns`) — a budget ran out, nothing failed. Never sent by
@@ -277,7 +277,7 @@ pub const Action = enum {
             .check => "Check the project",
             .fix_error => "Fix the error",
             .sign_in => "Sign in",
-            .check_again => "Look again",
+            .check_again => "Check again",
             .carry_on => "Carry on",
         };
     }
@@ -382,7 +382,7 @@ pub const Suggestions = struct {
 /// 4. Fewer than two so far: the free looks, in that order, fill the row.
 ///
 /// Before all of that: **a turn that failed to sign in** offers the setup
-/// card's two doors, **Sign in** and **Look again**, and nothing else — "Fix
+/// card's two doors, **Sign in** and **Check again**, and nothing else — "Fix
 /// the error" would be a paid turn failing the same way, and a screenshot is
 /// not what a signed-out person needs (the clean-account live gate,
 /// 2026-09-27, `24-after-send.png`).

@@ -18,8 +18,7 @@
 //! - **A missing or corrupt file trusts nothing**: every folder asks.
 //! - Paths compare the way `recent.zig` compares them (case-insensitively on
 //!   Windows, either separator).
-//! - Writes are whole, and two zigames that write at the same moment both keep
-//!   what they added (`util/whole_file.zig`).
+//! - Writes are atomic (`trusted.json.tmp`, then a rename).
 //! - **A test build never touches the person's own file**: `filePath` answers
 //!   null in one, unless `override_variable` names a file.
 //!
@@ -30,7 +29,6 @@ const builtin = @import("builtin");
 const user_paths = @import("user_paths.zig");
 const recent = @import("recent.zig");
 const trust = @import("../project/trust.zig");
-const whole_file = @import("../util/whole_file.zig");
 
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.trust);
@@ -166,31 +164,26 @@ pub fn decode(allocator: Allocator, bytes: []const u8) List {
 
 /// Read the list at `path`. Missing or corrupt reads as empty.
 pub fn loadFile(allocator: Allocator, io: std.Io, path: []const u8) List {
-    return loadToChange(allocator, io, path) catch |err| {
-        log.warn("{s} not read ({s})", .{ path, @errorName(err) });
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_file_bytes)) catch |err| {
+        if (err != error.FileNotFound) log.warn("{s} not read ({s})", .{ path, @errorName(err) });
         return List.init(allocator);
     };
-}
-
-/// `loadFile` for one that is written back: a list that is there and cannot be
-/// read now is an error, so an empty one never takes its place.
-fn loadToChange(allocator: Allocator, io: std.Io, path: []const u8) !List {
-    const read = whole_file.read(allocator, io, path, max_file_bytes) catch |err| switch (err) {
-        error.StreamTooLong => null, // No list of ours.
-        else => return err,
-    };
-    const bytes = read orelse return List.init(allocator);
     defer allocator.free(bytes);
     return decode(allocator, bytes);
 }
 
-/// Write the list to `path` whole, creating its folder. Whoever read it from
-/// there took its turn first (`remember`).
+/// Write the list to `path` atomically, creating its folder.
 pub fn saveFile(list: *const List, allocator: Allocator, io: std.Io, path: []const u8) !void {
     const json = try list.encode(allocator);
     defer allocator.free(json);
     if (std.fs.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
-    try whole_file.replace(io, path, json, .{});
+    const temp = try std.mem.concat(allocator, u8, &.{ path, ".tmp" });
+    defer allocator.free(temp);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = temp, .data = json });
+    std.Io.Dir.cwd().rename(temp, std.Io.Dir.cwd(), path, io) catch |err| {
+        std.Io.Dir.cwd().deleteFile(io, temp) catch {};
+        return err;
+    };
 }
 
 /// This user's list file: `override_variable` when set, else the per-user
@@ -226,12 +219,7 @@ pub fn remember(allocator: Allocator, io: std.Io, file: ?[]const u8, root: []con
         log.info("no per-user config directory; trusting {s} for this session only", .{root});
         return false;
     };
-    var turn: whole_file.Turn = .take(io, path);
-    defer turn.end(io);
-    var list = loadToChange(allocator, io, path) catch |err| {
-        log.warn("{s} not read ({s}); {s} will ask again", .{ path, @errorName(err), root });
-        return false;
-    };
+    var list = loadFile(allocator, io, path);
     defer list.deinit();
     list.trustFolder(root, digest, recent.nowSeconds(io)) catch |err| {
         log.warn("trust for {s} not recorded ({s})", .{ root, @errorName(err) });
@@ -246,12 +234,7 @@ pub fn remember(allocator: Allocator, io: std.Io, file: ?[]const u8, root: []con
 
 /// Forget `root` in the list at `file`; whether it was there.
 pub fn forget(allocator: Allocator, io: std.Io, file: []const u8, root: []const u8) bool {
-    var turn: whole_file.Turn = .take(io, file);
-    defer turn.end(io);
-    var list = loadToChange(allocator, io, file) catch |err| {
-        log.warn("{s} not read ({s}); {s} is still trusted", .{ file, @errorName(err), root });
-        return false;
-    };
+    var list = loadFile(allocator, io, file);
     defer list.deinit();
     if (!list.remove(root)) return false;
     saveFile(&list, allocator, io, file) catch |err| {

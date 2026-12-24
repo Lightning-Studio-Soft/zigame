@@ -51,7 +51,7 @@ pub fn logFn(
     args: anytype,
 ) void {
     if (consoleShows(level, scope)) {
-        log_buffer.toConsole(level, scope, format, args);
+        std.log.defaultLog(level, scope, format, args);
     }
     log_buffer.record(level, scope, format, args);
 }

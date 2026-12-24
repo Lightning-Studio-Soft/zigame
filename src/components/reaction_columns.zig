@@ -55,8 +55,7 @@ pub const TargetKind = enum {
 /// ```
 pub fn targetKind(action: Action) TargetKind {
     return switch (action) {
-        // (Of a field on the screen: `targetLabel` says so.)
-        .destroy, .show_text, .type_text, .type_key => .entity,
+        .destroy, .show_text => .entity,
         .set_field => .component_field,
         .add_to_variable, .set_variable => .variable,
         .play_sound => .sound,
@@ -67,23 +66,16 @@ pub fn targetKind(action: Action) TargetKind {
         .show_screen, .hide_screen, .toggle_screen, .quit_game => .screen,
         .rumble, .pad_light, .complete_level, .leave_level, .leave_game => .none,
         .start_level => .level,
-        .host_game, .join_game, .ask => .event_name,
+        .host_game, .join_game => .event_name,
         .enter_context, .leave_context => .context,
         // A name of the project's own, typed like an event's.
         .cue => .event_name,
     };
 }
 
-/// Whether an action types into a `TextField` of the screen its row is on.
-pub fn typesInField(action: Action) bool {
-    return action == .type_text or action == .type_key;
-}
-
 /// The label the target row shows, in the words of the action above it.
 pub fn targetLabel(action: Action) []const u8 {
     if (action == .cue) return "Cue";
-    if (typesInField(action)) return "Field";
-    if (action == .ask) return "Name";
     return switch (targetKind(action)) {
         .entity => "Entity",
         .variable => "Variable",
@@ -116,7 +108,7 @@ pub fn valueKind(action: Action) ValueKind {
         .start_level, .complete_level, .leave_level, .leave_game => .none,
         .add_to_variable, .play_sound, .emit_event => .number,
         // `low, high, seconds` is up to three numbers, so it is typed as text.
-        .set_variable, .set_field, .show_text, .rumble, .pad_light, .host_game, .join_game, .type_text, .type_key, .ask => .text,
+        .set_variable, .set_field, .show_text, .rumble, .pad_light, .host_game, .join_game => .text,
         // The player, 1 when empty.
         .enter_context, .leave_context => .number,
         // The mode: empty or replace, additive, unload, swap.
@@ -132,14 +124,12 @@ pub fn valueLabel(action: Action) []const u8 {
         .add_to_variable => "Amount",
         .play_sound => "Volume",
         .emit_event => "Number",
-        .show_text, .type_text => "Text",
+        .show_text => "Text",
         .rumble => "Strength",
         .pad_light => "Colour",
         .load_scene => "Mode",
         .enter_context, .leave_context => "Player",
         .cue => "About",
-        .type_key => "Key",
-        .ask => "Question",
         else => "Value",
     };
 }
@@ -152,7 +142,6 @@ pub fn valuePlaceholder(action: Action) []const u8 {
         .pad_light => "#ff3300, 0.3 (empty: its own)",
         .enter_context, .leave_context => "(whose event it is)",
         .cue => "this entity (or other)",
-        .type_key => "Backspace, Return, Clear, Done",
         else => "",
     };
 }
@@ -192,9 +181,6 @@ pub fn actionLabel(action: Action) []const u8 {
         .enter_context => "enter context",
         .leave_context => "leave context",
         .cue => "play cue",
-        .type_text => "type text",
-        .type_key => "type key",
-        .ask => "ask",
     };
 }
 
@@ -228,7 +214,6 @@ pub fn wantsEventName(on: Kind) bool {
 /// What the drawer says under an empty target the action needs — an invitation,
 /// not an error, because a row being built is not a row that is wrong.
 pub fn targetPlaceholder(action: Action) []const u8 {
-    if (typesInField(action)) return "(the one typed in)";
     return switch (targetKind(action)) {
         .entity => "(this entity)",
         .variable => "coins",

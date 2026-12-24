@@ -36,16 +36,12 @@ const world_renderer = @import("../gpu/world_renderer.zig");
 const frame_costs = @import("../gpu/frame_costs.zig");
 const surface_format = @import("../gpu/surface_format.zig");
 const surface_present = @import("../gpu/surface_present.zig");
-const pipeline_share = @import("../gpu/pipeline_share.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
 const ops_mod = @import("../ops/ops.zig");
 const World = @import("../ecs/world.zig").World;
 const gameflow_ops = @import("../ops/gameflow_ops.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const player_ops = @import("../ops/player_ops.zig");
-const screen_files = @import("../project/screen_files.zig");
-const window_ops = @import("../ops/window_ops.zig");
-const language_ops = @import("../ops/language_ops.zig");
 const input_map = @import("input_map.zig");
 const local_players = @import("local_players.zig");
 const harness = @import("../harness/harness.zig");
@@ -53,7 +49,6 @@ const sdl_keys = @import("sdl_keys.zig");
 const launch_mod = @import("../package/launch.zig");
 const frame_pacer = @import("frame_pacer.zig");
 const startup_mod = @import("startup.zig");
-const typing_host = @import("typing_host.zig");
 const pacing_mod = @import("../harness/pacing.zig");
 const frame_clock_mod = @import("frame_clock.zig");
 const frame_steps_mod = @import("frame_steps.zig");
@@ -376,11 +371,6 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     }) catch return error.DeviceCreate;
     defer gpu.deinit();
     timeline.mark(.gpu, std.Io.Timestamp.now(options.io, .awake).nanoseconds);
-    // The 3D models on a screen have a renderer of their own (`gpu/model_views.zig`): with
-    // the pipelines shared, none is compiled again on the frame the first is shown.
-    const has_models = screen_files.doesAnySay(options.allocator, &session.project, "\"ModelView\"");
-    if (has_models) pipeline_share.enable(gpu.device, gpu.instance) catch {};
-    defer if (has_models) pipeline_share.disable(gpu.device);
     var graphics = Graphics.init(options.allocator, gpu.device, gpu.queue, gpu.plan, session.project.root, &session.world, session.project.manifest().rendering orelse .{});
     defer graphics.deinit();
     graphics.renderer.setAssetLoading(window_asset_loading);
@@ -416,7 +406,6 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     if (options.watch) |recording| {
         try startWatching(session, recording);
     } else {
-        tellLanguages(session);
         try session.startGame();
         try recordStartUi(session);
     }
@@ -461,9 +450,6 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     var watched_all = false;
     var last_cursor_locked = false;
     var last_cursor_visible = true;
-    var typing: typing_host.TypingHost = .init(session.host_allocator, window.handle);
-    typing.connect(session);
-    defer typing.deinit(session);
 
     while (true) {
         var parts: [FramePacing.part_count]u64 = @splat(0);
@@ -479,9 +465,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             .key_down => |key| {
                 if (key.key == .escape and escapeQuits(session)) quit = true;
                 sdl_keys.noteDown(&quick.down, key.scancode);
-                if (options.watch == null) typing.take(session, event);
             },
-            .text_input, .text_editing => if (options.watch == null) typing.take(session, event),
             .mouse_button_down => |mouse| switch (mouse.button) {
                 .left => quick.down.add("Mouse1"),
                 .right => quick.down.add("Mouse2"),
@@ -499,16 +483,17 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         }
 
         // Apply cursor lock/visibility requested by scripts (`zigame.input.set_cursor_*`),
-        // given back while a menu or a window over the game is up.
-        const cursor = Cursor.of(session);
-        if (cursor.is_locked != last_cursor_locked) {
-            window.setRelativeMouse(cursor.is_locked);
+        // unlocking automatically while a capturing menu screen is shown.
+        const want_locked = session.cursor_locked and !session.screens.capturesInput();
+        if (want_locked != last_cursor_locked) {
+            window.setRelativeMouse(want_locked);
             _ = sdl3.mouse.getRelativeState();
-            last_cursor_locked = cursor.is_locked;
+            last_cursor_locked = want_locked;
         }
-        if (cursor.is_visible != last_cursor_visible) {
-            if (cursor.is_visible) sdl3.mouse.show() catch {} else sdl3.mouse.hide() catch {};
-            last_cursor_visible = cursor.is_visible;
+        const want_visible = session.cursor_visible or session.screens.capturesInput();
+        if (want_visible != last_cursor_visible) {
+            if (want_visible) sdl3.mouse.show() catch {} else sdl3.mouse.hide() catch {};
+            last_cursor_visible = want_visible;
         }
 
         // 2. Input → scripts (the whole window owns the keyboard, the
@@ -521,7 +506,6 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             .match = session.matchPlayer() != null,
         }) else held.clear();
         quick.into(&held);
-        if (options.watch == null and session.isTyping()) typing_host.spell(&held, typing_host.written);
         const mouse = sdl3.mouse.getState();
         const logical = window.handle.getSize() catch .{ 1, 1 };
         const physical = window.framebufferSize();
@@ -530,10 +514,6 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         }
         session.ui_width = physical.width;
         session.ui_height = physical.height;
-        if (options.watch == null) {
-            session.setEdges(coveredEdges(window.handle, logical, .{ physical.width, physical.height }));
-            typing.follow(session, logical);
-        }
         // The real time this frame simulates, known before its steps: they share the look.
         const now = window.getTime();
         const interval = now - last_time;
@@ -741,7 +721,6 @@ pub fn startWatching(session: *Session, recording: *const harness.Replay) !void 
     }
     session.players.watched = true;
     try session.ops().setPlayState(.playing);
-    window_ops.playAgain(session, recording);
     for (recording.header.screens) |name| if (name.len != 0) try session.showScreenNamed(name, false);
     player_ops.playAsRecorded(session, &recording.header);
 }
@@ -880,7 +859,7 @@ pub fn drawFrameAt(session: *Session, graphics: *Graphics, surface: world_render
     if (graphics.overlay) |live| {
         session.ui_width = frame.width;
         session.ui_height = frame.height;
-        @import("../gpu/screen_overlay.zig").draw(session, live, &graphics.renderer, frame.view, frame.width, frame.height);
+        @import("../gpu/screen_overlay.zig").draw(session, live, frame.view, frame.width, frame.height);
     }
     graphics.presenter.submit(surface.view);
     return true;
@@ -922,57 +901,8 @@ fn switchFullscreen(ctx: *anyopaque, fullscreen: bool) void {
     handle.setFullscreen(fullscreen) catch |err| log.warn("full screen not switched ({s})", .{@errorName(err)});
 }
 
-/// How the host's cursor is to be: as the game's scripts asked, and free and
-/// seen while something a player points at is up (`Stack.wantsCursor`).
-pub const Cursor = struct {
-    is_locked: bool,
-    is_visible: bool,
-
-    pub fn of(session: *const Session) Cursor {
-        const is_wanted = session.screens.wantsCursor();
-        return .{ .is_locked = session.cursor_locked and !is_wanted, .is_visible = session.cursor_visible or is_wanted };
-    }
-};
-
-/// What of the window its machine says is not to be used, in its pixels: under a notch,
-/// past what a television shows (docs/UI.md -> "Every window").
-fn coveredEdges(window: sdl3.video.Window, logical: [2]usize, physical: [2]u32) [4]f32 {
-    const safe = window.getSafeArea() catch return @splat(0);
-    return edgesAround(.{ safe.x, safe.y, safe.w, safe.h }, logical, physical);
-}
-
-/// Which languages the person reads, as their machine is set: what a game that speaks
-/// several begins in for a player who has not chosen one (docs/UI.md).
-fn tellLanguages(session: *Session) void {
-    const wished = sdl3.Locale.getPreferred() catch return;
-    defer sdl3.free(wished);
-    var buffer: [256]u8 = undefined;
-    var out: std.Io.Writer = .fixed(&buffer);
-    for (wished) |one| {
-        out.print("{s}{s}{s},", .{ one.language, if (one.country == null) "" else "-", one.country orelse "" }) catch break;
-    }
-    language_ops.setWished(session, out.buffered());
-}
-
-/// The same as numbers: `safe` is a rectangle in the window's own units.
-fn edgesAround(safe: [4]c_int, logical: [2]usize, physical: [2]u32) [4]f32 {
-    if (safe[2] <= 0 or safe[3] <= 0 or logical[0] == 0 or logical[1] == 0) return @splat(0);
-    var out: [4]f32 = undefined;
-    for (0..2) |axis| {
-        const long: f32 = @floatFromInt(logical[axis]);
-        const pixels = @as(f32, @floatFromInt(physical[axis])) / long;
-        const from: f32 = @floatFromInt(safe[axis]);
-        const size: f32 = @floatFromInt(safe[axis + 2]);
-        out[axis] = @max(from, 0) * pixels;
-        out[axis + 2] = @max(long - from - size, 0) * pixels;
-    }
-    return out;
-}
-
-/// Whether Escape closes the game: only when it has nothing else to do, no menu,
-/// no window over the game to close, no field to leave and no pause screen to show.
 pub fn escapeQuits(session: *const Session) bool {
-    if (session.screens.capturesInput() or session.screens.window() != null or session.isTyping()) return false;
+    if (session.screens.capturesInput()) return false;
     const screens = @import("../components/mod.zig").screens_mod.find(&session.world) orelse return true;
     return screens.getPauseScreen().len == 0;
 }
@@ -985,7 +915,6 @@ pub fn escapeQuits(session: *const Session) bool {
 fn recordInput(session: *Session, recorded: *local_players.Recorded, held: *const input_map.HostInput, others: *const local_players.OtherPlayers) void {
     const recording = session.recorder orelse return;
     recording.recordViewport(session.frame, .{ session.ui_width, session.ui_height }) catch return;
-    recording.recordEdges(session.frame, session.screen_state.edges) catch return;
     recorded.note(recording, session.frame, held, others, &session.controllers) catch return;
 }
 
@@ -995,19 +924,6 @@ fn recordStartUi(session: *Session) !void {
     for (session.screens.shown(), 0..) |screen, index| names[index] = screen.name();
     try recording.setInitialScreens(names);
     recording.header.viewport = .{ session.ui_width, session.ui_height };
-    window_ops.record(session, recording);
-}
-
-test "what a machine leaves of its window is told as what it covers, in pixels" {
-    const whole = [2]usize{ 800, 400 };
-    // A window at twice the pixels, a notch 40 of its units wide on its left and a bar of 20
-    // under it.
-    try std.testing.expectEqual([4]f32{ 80, 0, 0, 40 }, edgesAround(.{ 40, 0, 760, 380 }, whole, .{ 1600, 800 }));
-    // Most machines leave all of it, and one that says nonsense takes nothing.
-    try std.testing.expectEqual([4]f32{ 0, 0, 0, 0 }, edgesAround(.{ 0, 0, 800, 400 }, whole, .{ 1600, 800 }));
-    try std.testing.expectEqual([4]f32{ 0, 0, 0, 0 }, edgesAround(.{ 0, 0, 0, 0 }, whole, .{ 1600, 800 }));
-    try std.testing.expectEqual([4]f32{ 0, 0, 0, 0 }, edgesAround(.{ -5, -5, 900, 500 }, whole, .{ 800, 400 }));
-    try std.testing.expectEqual([4]f32{ 0, 0, 0, 0 }, edgesAround(.{ 0, 0, 800, 400 }, .{ 0, 0 }, .{ 0, 0 }));
 }
 
 test "a recording gets one row when an input goes down and one when it comes up" {

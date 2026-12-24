@@ -94,7 +94,7 @@ fn rows(comptime keys: features.Keys) []const Fact {
             // Outside: https://help.openai.com/en/articles/11369540, checked 2026-12-22
             // Outside: https://antigravity.google/docs/plans.md, checked 2026-12-23
             .answer = "Nothing. zigame is free and open source under the MIT licence, made by Lightning Studio LLC: no price, no subscription, no share of what your game earns. You can try it without paying anybody: Codex works with a free ChatGPT account, with small limits, and Antigravity CLI with a free Google one. What can cost money is what you connect, and its maker says how much: a coding agent (a plan, or an API key), Tripo's credits if you let it make models, and a certificate if you sign your downloads.",
-            .also = "free price prices priced pay paid paying buy bought cost costs much cheap expensive subscription subscribe trial open source mit licence license licensed licences under tokens credits card ads who made makes maker creator company behind",
+            .also = "free price prices priced pay paid paying buy bought cost costs much cheap expensive subscription subscribe trial open source mit licence tokens credits card ads who made makes maker creator company behind",
         },
         .{
             .key = "sell",
@@ -127,11 +127,11 @@ fn rows(comptime keys: features.Keys) []const Fact {
         .{
             .key = "agents",
             .name = "Which coding agents (AI) work in zigame",
-            // What each needs, as the setup card says it (`agent/setup_offers.zig`).
+            // What each needs, as the setup card says it (`chat_setup.accountSentence`).
             // Outside: https://code.claude.com/docs/en/setup, checked 2026-12-22
             // Outside: https://help.openai.com/en/articles/11369540, checked 2026-12-22
             // Outside: https://antigravity.google/docs/plans.md, checked 2026-12-23
-            .answer = "You need to install one coding agent: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), Antigravity CLI from Google (a Google account, a free one too, with weekly limits) or Gemini CLI, its older one (a paid API key or a company's licence). It runs on your computer and your own account; zigame has no AI itself. If you have none, the chat asks which account you have, installs its agent and signs you in. In a terminal: zigame agent-setup. Any agent that speaks MCP can work on a project through zigame mcp <project>.",
+            .answer = "The coding agent you have: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), Antigravity CLI from Google (a Google account, a free one too, with a weekly quota) or Gemini CLI, its older one (a paid API key or a company's licence). It runs on your computer and on your own account; zigame has no AI and no accounts of its own. If you have none, open or create a project: the chat offers to install one. Any other agent that speaks MCP can work on a project through zigame mcp <project>.",
             .also = "api key keys ai ais chatgpt gpt claude codex gemini openai anthropic google copilot grok deepseek llm local ollama model works supported supports support coding agent agents pay paying free without cheapest plan account accounts need install installing",
             .doc = .{ .file = "EDITOR.md", .heading = "Choosing the agent and model" },
         },
@@ -277,6 +277,13 @@ fn rows(comptime keys: features.Keys) []const Fact {
             .answer = "Not in one editor at the same time. A project is plain files kept by git, a free program, so two people work the way programmers do: each has a copy, and a place like GitHub joins their changes. On one computer, several agents can work on a game at once.",
             .also = "together friend friends team teammate teammates collaborate collaboration collaborator partner work share sharing same project two people person multiuser merge changes",
             .doc = .{ .file = "HISTORY.md", .heading = "Checkpoint history" },
+        },
+        .{
+            .key = "translate",
+            .name = "A game in another language",
+            .answer = "The words of a game can stand in one file, strings.json, that its menus and labels read, so a translation is the same file in other words: ask the agent to move the texts there and to translate them. A game shows one language: there is no switch between languages. The editor and /help are in English; to the agent you can write in your own language.",
+            .also = "translate translated translation translations language languages localize localise localization localisation spanish french german italian portuguese japanese chinese russian polish korean english",
+            .doc = .{ .file = "UI.md", .heading = "The strings table" },
         },
     };
 }

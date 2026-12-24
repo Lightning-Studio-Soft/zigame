@@ -12,7 +12,6 @@ const new_commands = @import("new_commands.zig");
 const engine_store = @import("../package/engine_store.zig");
 const engine_start = @import("../package/engine_store_start.zig");
 const engine_versions_ops = @import("../ops/engine_versions_ops.zig");
-const shell_word = @import("../util/shell_word.zig");
 const version = @import("../version.zig");
 
 const Invocation = args_mod.Invocation;
@@ -34,8 +33,6 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .new,
         .docs,
         .features,
-        .agent_setup,
-        .doctor,
         .update,
         .update_check,
         .runtimes,
@@ -46,9 +43,6 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .behaviour,
         // Whether this one opens what players of an older one saved.
         .saves,
-        // Git's, whatever the project runs on. An older version can't begin
-        // one, and without one no upgrade is taken.
-        .start_history,
         .trust,
         .signing,
         .turbo,
@@ -90,7 +84,6 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .vat,
         .animation,
         .limbs,
-        .nav,
         .sfx,
         .music,
         .texture,
@@ -212,7 +205,7 @@ fn sayNew(hand: HandOver, dir: []const u8, decision: engine_start.Decision, type
     const named = try engine_store.engineNamed(hand.arena, hand.store.io, dir) orelse runs_on;
     try say.print("zigame: `{f}` came with zigame {s}, and this project runs on {s}\n", .{ new, new.since, runs_on });
     if (try engine_start.standInNote(hand.arena, named, runs_on)) |text| try say.print("  {s}\n", .{text});
-    try say.print("  move the project to this zigame:  zigame upgrade {f}\n", .{shell_word.of(dir)});
+    try say.print("  move the project to this zigame:  zigame upgrade {s}\n", .{try engine_start.typed(hand.arena, dir)});
     try say.print("  use this zigame this time:        add {s}\n", .{engine_start.this_engine_flag});
     return true;
 }

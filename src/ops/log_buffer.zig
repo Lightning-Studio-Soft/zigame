@@ -11,7 +11,6 @@
 //! Fixed storage, no allocation, safe to call from any thread (the MCP listener and
 //! the agent reader log from workers).
 const std = @import("std");
-const secret_words = @import("../util/secret_words.zig");
 
 /// How many lines are kept (the drawer lists them all).
 pub const capacity = 200;
@@ -74,23 +73,8 @@ pub fn logFn(
     comptime format: []const u8,
     args: anytype,
 ) void {
-    toConsole(level, scope, format, args);
+    std.log.defaultLog(level, scope, format, args);
     record(level, scope, format, args);
-}
-
-/// The default stderr logger, with the person's secrets hidden while an account that has
-/// some is in use.
-pub fn toConsole(
-    comptime level: std.log.Level,
-    comptime scope: @EnumLiteral(),
-    comptime format: []const u8,
-    args: anytype,
-) void {
-    if (secret_words.count() == 0) return std.log.defaultLog(level, scope, format, args);
-    var buf: [4 * max_line_len]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&buf);
-    printHidden(&writer, format, args);
-    std.log.defaultLog(level, scope, "{s}", .{writer.buffered()});
 }
 
 /// Format one line and push it (without touching stderr).
@@ -102,14 +86,10 @@ pub fn record(
 ) void {
     var buf: [max_line_len]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buf);
-    printHidden(&writer, format, args);
+    // A line longer than the buffer is simply cut.
+    writer.print(format, args) catch {};
     const scope_name = if (scope == .default) "" else @tagName(scope);
     pushScoped(level, scope_name, writer.buffered());
-}
-
-/// One line without the person's secrets. One longer than `writer`'s buffer is simply cut.
-fn printHidden(writer: *std.Io.Writer, comptime format: []const u8, args: anytype) void {
-    if (writer.print(format, args)) secret_words.hide(writer.buffered()) else |_| _ = secret_words.hideCut(writer.buffered());
 }
 
 /// Append an already-formatted line in the default scope.

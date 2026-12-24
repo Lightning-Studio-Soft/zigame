@@ -4,23 +4,19 @@
 //! sign-in check may take 20 s, a Blender run minutes) or leaving it running
 //! behind.
 //!
-//! `run` answers as `std.process.run` does, with a time limit for the whole run,
-//! and starts the child as that does everywhere but in the editor (`open`): a
-//! command's child stays in the terminal's process group, where Ctrl+C reaches
-//! it. Once `open` was called, a child leads a tree of its own
-//! (`agent/process_tree.zig`) and is held in a table until it is reaped;
-//! `endAll` kills what the table holds, and nothing starts after it.
+//! `run` is `std.process.run` with a time limit for the whole run, and no more
+//! than that everywhere but in the editor (`open`): a command's child stays in
+//! the terminal's process group, where Ctrl+C reaches it. Once `open` was
+//! called, a child leads a tree of its own (`agent/process_tree.zig`) and is
+//! held in a table until it is reaped; `endAll` kills what the table holds,
+//! and nothing starts after it.
 //!
 //! What the person opened is never in the table: a browser, a game's window,
-//! a file manager live on. Git is not either (`runUnheld`): killed half way it
-//! leaves its lock file behind.
+//! a file manager live on. Git is not either: killed half way it leaves its
+//! lock file behind.
 //!
 //! **Every program zigame starts is started here**, one at a time (`start`):
-//! two started at the same moment would hold each other's output open. **Nobody
-//! calls `std.process.run` itself**: on Windows it waits for ever for a program
-//! that says more than its limit, or that hangs past its time (`collect` says
-//! why). **Nor `std.process.spawn`**, which leaves files open when the program
-//! does not start. `child_run_tests.zig` reads `src/` for both.
+//! two started at the same moment would hold each other's output open.
 const std = @import("std");
 const builtin = @import("builtin");
 const process_tree = @import("../agent/process_tree.zig");
@@ -46,9 +42,8 @@ pub const Handle = struct {
         while (!self.guard.tryLock()) std.atomic.spinLoopHint();
     }
 
-    /// Any thread, any time, once or more. It does not wait for the run, which
-    /// then answers as for any child a signal ended, or with `error.Canceled`; on
-    /// a Mac the kill itself takes a few milliseconds (`process_tree.killRest`).
+    /// Any thread, any time, once or more. Waits for nothing: the run then
+    /// answers as for any child a signal ended, or with `error.Canceled`.
     pub fn end(self: *Handle) void {
         if (comptime !possible) return;
         self.acquireHandle();
@@ -98,9 +93,7 @@ const Held = struct {
     tree: process_tree.ProcessTree,
 };
 
-/// Held for a table lookup or a kill, never until a child has ended. A kill takes
-/// a few milliseconds on a Mac (`process_tree.killRest`), and whoever wants the
-/// lock spins as long.
+/// Held for a table lookup or a kill, never across a wait.
 var lock: std.atomic.Mutex = .unlocked;
 var state: State = .off;
 var held: [max_held]?Held = @splat(null);
@@ -109,7 +102,7 @@ fn acquire() void {
     while (!lock.tryLock()) std.atomic.spinLoopHint();
 }
 
-/// The editor's first screen or a project opens: from here on a child is held.
+/// The editor opened a project: from here on a child is held.
 pub fn open() void {
     setState(.open);
 }
@@ -138,14 +131,13 @@ fn setState(to: State) void {
 }
 
 /// **The editor is closing**: kill every held child with what it started,
-/// and start no more. Collects none: whoever ran it does.
+/// and start no more. Waits for none: whoever ran it collects it.
 pub fn endAll() void {
     if (comptime !possible) return;
     acquire();
     defer lock.unlock();
     state = .ended;
-    for (&held) |*slot| if (slot.*) |*one| one.tree.killOnce(&one.child, true);
-    for (&held) |*slot| if (slot.*) |*one| process_tree.killRest(&one.child);
+    for (&held) |*slot| if (slot.*) |*one| one.tree.kill(&one.child, true);
 }
 
 /// How many children are held now (a test's).
@@ -166,62 +158,12 @@ var starting: std.Io.Mutex = .init;
 /// that moment held them too, so the first one's output had no end until the
 /// second was gone. (On a Mac the same moment is there, only shorter. Zig's
 /// master has a lock for this; with such a Zig this one can go.)
-///
-/// **It keeps nothing open when the program does not start.** Outside Windows the
-/// standard library learns only after the fork that there is no such program, and
-/// leaves its ends of the pipes open for as long as this one runs: three for every
-/// try to start an agent that is not installed. So the pipes are made here, where
-/// an error closes them. A program that is not where its path says is told before
-/// the fork, which would leave an ended process behind as well. One that is there
-/// and cannot be run (a script without its interpreter) still leaves that.
 pub fn start(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Child {
     if (comptime !possible) return std.process.spawn(io, options);
     starting.lockUncancelable(io);
     defer starting.unlock(io);
-    return if (comptime builtin.os.tag == .windows) std.process.spawn(io, options) else startPiped(io, options);
+    return std.process.spawn(io, options);
 }
-
-fn startPiped(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!Child {
-    const program = options.argv[0];
-    if (std.fs.path.isAbsolute(program)) std.Io.Dir.accessAbsolute(io, program, .{}) catch |err| switch (err) {
-        error.FileNotFound, error.Canceled => |told| return told,
-        else => {},
-    };
-    var given = options;
-    var pipes: [3]?Pipe = @splat(null);
-    defer for (pipes) |made| if (made) |pipe| pipe.childs.close(io);
-    errdefer for (pipes) |made| if (made) |pipe| pipe.ours.close(io);
-    pipes[0] = try Pipe.inPlaceOf(&given.stdin, .child_reads);
-    pipes[1] = try Pipe.inPlaceOf(&given.stdout, .child_writes);
-    pipes[2] = try Pipe.inPlaceOf(&given.stderr, .child_writes);
-    var child = try std.process.spawn(io, given);
-    if (pipes[0]) |pipe| child.stdin = pipe.ours;
-    if (pipes[1]) |pipe| child.stdout = pipe.ours;
-    if (pipes[2]) |pipe| child.stderr = pipe.ours;
-    return child;
-}
-
-const Pipe = struct {
-    ours: std.Io.File,
-    childs: std.Io.File,
-
-    /// The pipe that `stream` asks for, whose child's end it is given instead;
-    /// null when it asks for none.
-    fn inPlaceOf(stream: *std.process.SpawnOptions.StdIo, use: enum { child_reads, child_writes }) std.process.SpawnError!?Pipe {
-        if (stream.* != .pipe) return null;
-        // Closed in every program this one starts, but for the copy that becomes
-        // the stream.
-        const ends = try std.Io.Threaded.pipe2(.{ .CLOEXEC = true });
-        const read_end: std.Io.File = .{ .handle = ends[0], .flags = .{ .nonblocking = false } };
-        const write_end: std.Io.File = .{ .handle = ends[1], .flags = .{ .nonblocking = false } };
-        const pipe: Pipe = switch (use) {
-            .child_reads => .{ .ours = write_end, .childs = read_end },
-            .child_writes => .{ .ours = read_end, .childs = write_end },
-        };
-        stream.* = .{ .file = pipe.childs };
-        return pipe;
-    }
-};
 
 /// A child `spawn` started. `wait` or `kill` ends it, one of them.
 pub const Started = struct {
@@ -287,9 +229,7 @@ fn spawnHeld(io: std.Io, options: std.process.SpawnOptions, handle: ?*Handle) st
     with_tree.pgid = process_tree.spawn_pgid;
     with_tree.start_suspended = process_tree.start_suspended;
     var started: Started = .{ .child = try start(io, with_tree), .leads = true };
-    const label = std.fs.path.basename(options.argv[0]);
-    // Whoever may end it waits for its pipes, and one that left the tree would hold them.
-    started.tree = if (handle == null) process_tree.ProcessTree.adopt(&started.child, label) else process_tree.ProcessTree.adoptWhole(&started.child, label);
+    started.tree = process_tree.ProcessTree.adopt(&started.child, std.fs.path.basename(options.argv[0]));
     if (handle) |held_by| {
         started.handle = held_by;
         held_by.hold(&started);
@@ -319,19 +259,10 @@ pub fn runHeld(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptio
     return collect(gpa, io, options, if (handle == null) try spawn(io, piped(options)) else try spawnHeld(io, piped(options), handle));
 }
 
-/// `run` of a program that the closing editor waits for (git, a compiler, a
-/// signing tool): never held, so only its own limits end it.
+/// `run` of a program that the closing editor waits for: never held, so only
+/// its own limits end it.
 pub fn runUnheld(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) std.process.RunError!std.process.RunResult {
     return collect(gpa, io, options, .{ .child = try start(io, piped(options)) });
-}
-
-/// `runHeld` of what may be a script that starts the program, as a Blender
-/// behind a `.cmd` is: past a limit the program ends with the script. Outside
-/// the editor that is so on Windows only: elsewhere a child in a tree of its
-/// own hears no Ctrl+C from the terminal.
-pub fn runScript(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions, handle: ?*Handle) std.process.RunError!std.process.RunResult {
-    if (comptime builtin.os.tag != .windows) return runHeld(gpa, io, options, handle);
-    return collect(gpa, io, options, try spawnHeld(io, piped(options), handle));
 }
 
 fn piped(options: std.process.RunOptions) std.process.SpawnOptions {

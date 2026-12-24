@@ -37,7 +37,6 @@ subtitles 5000
 tar 5000
 tilemap 5000
 update_manifest 5000
-ui_font 5000
 wfc 5000
 
 # slower: a scene, an archive, a model
@@ -54,20 +53,16 @@ prefab_scene 2000
 procgen_graph 2000
 save 2000
 scene 2000
-ui_data 2000
-ui_text 2000
 zip 2000
 
-# the slowest: a picture decoded, a garment stepped, a crowd restored, a level walked on, a script
-# played, a shader's names each looked up in the engine's
+# the slowest: a picture decoded, a garment stepped, a crowd restored, a script played, a shader's
+# names each looked up in the engine's
 crowd_state 1000
 engine_list 1000
 engine_release 1000
 garment 1000
-nav_level 1000
 net_packet 1000
 old_script_play 1000
 packed_model 1000
 shader 1000
-ui_screen 1000
 webp 1000

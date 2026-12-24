@@ -111,8 +111,6 @@ const Input = struct {
     pointer_x: f32 = -1,
     pointer_y: f32 = -1,
     pointer_buttons: u32 = 0,
-    /// Notches the wheel turned since the last step.
-    wheel: f32 = 0,
     /// Standard Gamepad button bits per pad, as reported this frame.
     pad_buttons: [4]u32 = @splat(0),
     /// Left stick x per pad (enough to prove the analogue values arrive).
@@ -158,14 +156,12 @@ fn foldValue(hash: u64, value: anytype) u64 {
 /// One simulation step: the input reported since the last one becomes this step's.
 fn step() void {
     applied = pending;
-    pending.wheel = 0;
     frame_count += 1;
     var hash = foldValue(digest_value, frame_count);
     hash = foldValue(hash, applied.held);
     hash = foldValue(hash, applied.pointer_x);
     hash = foldValue(hash, applied.pointer_y);
     hash = foldValue(hash, applied.pointer_buttons);
-    hash = foldValue(hash, applied.wheel);
     hash = foldValue(hash, applied.pad_buttons);
     hash = foldValue(hash, applied.pad_left_x);
     digest_value = hash;
@@ -432,10 +428,6 @@ export fn zigame_web_pointer(x: f32, y: f32, buttons: u32) void {
     pending.pointer_buttons = buttons;
 }
 
-export fn zigame_web_wheel(notches: f32) void {
-    pending.wheel += notches;
-}
-
 export fn zigame_web_gamepad(
     pad: u32,
     buttons: u32,
@@ -457,18 +449,6 @@ export fn zigame_web_resize(new_width: u32, new_height: u32) void {
     width = new_width;
     height = new_height;
     configure();
-}
-
-export fn zigame_web_edges(left: f32, top: f32, right: f32, bottom: f32) void {
-    _ = .{ left, top, right, bottom };
-}
-
-export fn zigame_web_languages(len: u32) void {
-    _ = len;
-}
-
-export fn zigame_web_less_motion(is_less: u32) void {
-    _ = is_less;
 }
 
 export fn zigame_web_digest() u64 {

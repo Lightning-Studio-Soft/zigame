@@ -367,7 +367,6 @@ fn addPhysics(list: *std.ArrayList(Held), arena: Allocator, session: *Session, o
     }
     const ground = height_terrain_ops.groundBytes(session);
     try addOwn(list, arena, .physics, "the ground to stand on", ground);
-    try addOwn(list, arena, .physics, "the ground agents find their way on", session.nav.sharedMemory());
     const bodies = "bodies, their simple shapes and their contacts";
     if (held_shapes.heapBytes()) |held| {
         // A match that can go back a few ticks has its bodies in memory of its own.

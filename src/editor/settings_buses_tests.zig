@@ -472,7 +472,7 @@ test "project rendering settings editor reaches the last controls at compact 175
     fixture.preview.openSettings();
     try fixture.settle(6);
     try clickSettings(&harness, &fixture, "settings.rendering-tab");
-    for (0..20) |_| {
+    for (0..7) |_| {
         const clip = fixture.tagged("rendering.viewport").?.rect;
         try harness.open();
         errdefer if (harness.encoder != null) harness.close() catch {};
@@ -552,14 +552,12 @@ test "the rendering page says what textures may take, and writes it only when it
     try expect(fixture.tagged("rendering.problem").?.visible);
     try expectEqual(@as(u32, 1024), manifest.rendering.?.textures.?.budget_mb);
 
-    // Reset drafts the defaults; Apply takes what is saved away, which is them.
+    // Reset drafts the defaults; Apply writes them over what is saved.
     try clickSettings(&harness, &fixture, "rendering.reset");
     try expect(!manifest.rendering.?.textures.?.streaming);
     try clickSettings(&harness, &fixture, "rendering.apply");
-    try expectEqual(null, manifest.rendering.?.textures);
-    const defaults = manifest.rendering.?.resolved().textures.?;
-    try expectEqual(@as(u32, 2048), defaults.budget_mb);
-    try expect(defaults.streaming);
+    try expectEqual(@as(u32, 2048), manifest.rendering.?.textures.?.budget_mb);
+    try expect(manifest.rendering.?.textures.?.streaming);
 }
 
 test "applying an effect leaves the textures to who changed them meanwhile" {
@@ -580,30 +578,7 @@ test "applying an effect leaves the textures to who changed them meanwhile" {
     try expectEqual(@as(f32, 2), saved.post_process.?.exposure);
     try expectEqual(@as(u32, 512), saved.textures.?.budget_mb);
     // The page says so from then on.
-    try expectEqualStrings("512", fixture.preview.settings_sheet.rendering_page.keys.text(.texture_budget));
-}
-
-test "project rendering settings editor leaves the size of the scene and its air alone when an effect is applied" {
-    // Apply wrote the page's whole draft, in which the two keys it had no row
-    // for were null, and null takes a key out of project.json.
-    var harness = try harness_mod.openShared(allocator, 1920, 1440);
-    defer harness.deinit();
-    harness.fixed_clock = true;
-    var fixture = try Fixture.init(&harness);
-    defer fixture.deinit();
-    try fixture.session.ops().setRenderingSettings("{\"resolution\":{\"scale\":0.67,\"frame_rate\":60},\"air_quality\":\"high\"}");
-    try fixture.settle(6);
-    fixture.preview.openSettings();
-    try fixture.settle(6);
-    try clickSettings(&harness, &fixture, "settings.rendering-tab");
-    try typeSetting(&harness, &fixture, "rendering.exposure", "2");
-    try clickSettings(&harness, &fixture, "rendering.apply");
-    const saved = fixture.session.project.manifest().rendering.?;
-    try expectEqual(@as(f32, 2), saved.post_process.?.exposure);
-    const resolution = saved.resolution orelse return error.ResolutionErased;
-    try expectEqual(@as(f32, 0.67), resolution.scale);
-    try expectEqual(@as(f32, 60), resolution.frame_rate);
-    try expectEqualStrings("high", @tagName(saved.air_quality orelse return error.AirQualityErased));
+    try expectEqualStrings("512", std.mem.sliceTo(&fixture.preview.settings_sheet.rendering_page.texture_budget, 0));
 }
 
 test "project audio settings can be authored without changing runtime volumes until Apply" {
@@ -892,11 +867,9 @@ test "window settings can be edited by pointer and keyboard without saving inval
 /// Wheels the open page to `tag`, from its top, as a person looks for a control
 /// that is not on screen.
 fn reveal(harness: *Harness, fixture: *Fixture, tag: []const u8) !void {
-    for ([_][]const u8{ "window.viewport", "metadata.viewport", "rendering.viewport", "performance.viewport", "physics.viewport", "audio.viewport", "network.viewport" }) |viewport| {
+    for ([_][]const u8{ "window.viewport", "metadata.viewport", "rendering.viewport", "physics.viewport", "audio.viewport" }) |viewport| {
         const outer = fixture.tagged(viewport) orelse continue;
         const found = fixture.tagged(tag) orelse return;
-        // Beside the page: an entry of the list, which may end lower than it.
-        if (found.rect.x + found.rect.w <= outer.rect.x) return;
         const middle = found.rect.center().y;
         // Under the page: its footer.
         if (found.rect.y >= outer.rect.y + outer.rect.h and found.visible) return;
@@ -909,21 +882,7 @@ fn reveal(harness: *Harness, fixture: *Fixture, tag: []const u8) !void {
             fixture.draw();
             try harness.close();
         }
-        try harness.wheelIntoView(fixture, viewport, tag, 0);
-        // The last notches may move a page further than a compact window shows of
-        // it: then back, a little at a time.
-        for (0..16) |_| {
-            const now = fixture.tagged(tag) orelse return;
-            if (now.visible and now.rect.center().y > outer.rect.y) return;
-            try harness.open();
-            errdefer if (harness.encoder != null) harness.close() catch {};
-            try harness.moveTo(outer.rect.center().x, outer.rect.center().y);
-            try harness.wheel(20);
-            fixture.draw();
-            try harness.close();
-            try fixture.settle(2);
-        }
-        return error.TagNotVisible;
+        return harness.wheelIntoView(fixture, viewport, tag, 0);
     }
 }
 

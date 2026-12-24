@@ -94,7 +94,6 @@ async function webDigests() {
     feeder = rowFeeder(replay, {
       key: (name, down) => game.key(name, down),
       pointer: (x, y, buttons) => game.pointer(x, y, buttons),
-      text: (typed) => game.text(typed),
       resize: (w, h) => game.resize(w, h),
     });
   } catch (error) {

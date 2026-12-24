@@ -12,18 +12,15 @@
 //! the edit trail is a list to read, not a way back.
 //!
 //! Beside the world, whatever else a script call can reach: the bodies, the
-//! crowds' units, the digs in a planet, the shown screens and the tables of
-//! their lists, events, scene and level changes still waiting for the frame's
-//! end, the fade, the time scale, the cursor, the controllers' seats and
-//! `math.random`.
+//! crowds' units, the digs in a planet, the shown screens, events, scene and
+//! level changes still waiting for the frame's end, the fade, the time scale,
+//! the cursor, the controllers' seats and `math.random`.
 //!
 //! **What keeps something by entity must not notice.** A body, a sound, a
 //! chunk of the ground belongs to an entity that was destroyed and is back:
 //! each id has its old birth again (`EntityTable.putBirthsBack`), and while
 //! the chunk runs no body, no crowd and no ground is destroyed
 //! (`PhysicsWorld.beginTrial`, `Crowds.beginTrial`, `Registry.beginTrial`).
-//! No screen is either (`ui.Stack.beginTrial`): what the player has typed,
-//! scrolled, chosen and moved on it is in none of its widgets.
 //!
 //! **What left the game stays**, and the answer names the calls (`isLasting`):
 //! a save is a file, a sound was heard, a message was sent. A cloth keeps the
@@ -96,16 +93,10 @@ const held_calls = [_][]const u8{
     "zigame.ui.set_bar",
     "zigame.ui.set_visible",
     "zigame.ui.set_focus",
-    "zigame.ui.set_items",
-    "zigame.ui.add_item",
-    "zigame.ui.update_item",
-    "zigame.ui.remove_item",
-    "zigame.ui.clear_items",
     // A script's own: a chunk that calls one is refused.
     "zigame.after",
     "zigame.every",
     "zigame.on",
-    "zigame.ui.ask",
 };
 
 /// Whether what `call` did in `session` outlives a take-back, as far as this
@@ -135,9 +126,8 @@ pub const Before = struct {
     gravity: math.Vec = .{ 0, 0, 0, 0 },
     /// The planets and the volumes, with what was dug in them.
     grounds: ?procgen_ops.WorldsBefore = null,
-    screens: std.ArrayList(Screen) = .empty,
-    /// The rows of every list on them.
-    tables: ?ui.data.Store = null,
+    screens: [ui.stack.max_shown]Screen = undefined,
+    screen_count: usize = 0,
     events: Events = .{},
     /// How many events the scripts' own queue held.
     script_events: usize = 0,
@@ -188,56 +178,56 @@ pub const Before = struct {
         }
     };
 
-    /// What a chunk can write on one shown screen. The screen itself is the
-    /// one it was: the stack gives it back (`ui.Stack.undoTrial`).
+    /// One shown screen: its own small world and bus, and what the stack
+    /// keeps beside them.
     const Screen = struct {
-        instance: *ui.Instance,
         world: WorldSnapshot,
-        /// The world's own then: one nobody wrote to is left alone.
-        revision: u64,
         events: Events,
-        written: ui.view.View.Written,
+        name: [ui.stack.max_name_len]u8,
+        name_len: usize,
+        path: [ui.stack.max_path_len]u8,
+        path_len: usize,
         focus: Entity,
+        order: i32,
+        pauses_world: bool,
+        captures_input: bool,
         focus_seeded: bool,
-        own: bool,
 
-        fn of(allocator: Allocator, instance: *ui.Instance) error{OutOfMemory}!Screen {
+        fn of(allocator: Allocator, instance: *const ui.Instance) error{OutOfMemory}!Screen {
             var world = try WorldSnapshot.capture(allocator, &instance.world);
             errdefer world.deinit(allocator);
-            var events = try Events.of(allocator, &instance.bus);
-            errdefer events.deinit(allocator);
-            return .{
-                .instance = instance,
+            var self: Screen = .{
                 .world = world,
-                .revision = instance.world.write_revision,
-                .events = events,
-                .written = try .of(&instance.view),
+                .events = try .of(allocator, &instance.bus),
+                .name = undefined,
+                .name_len = instance.name().len,
+                .path = undefined,
+                .path_len = instance.path().len,
                 .focus = instance.focus,
+                .order = instance.order,
+                .pauses_world = instance.pauses_world,
+                .captures_input = instance.captures_input,
                 .focus_seeded = instance.focus_seeded,
-                .own = instance.own,
             };
+            @memcpy(self.name[0..self.name_len], instance.name());
+            @memcpy(self.path[0..self.path_len], instance.path());
+            return self;
         }
 
-        /// Room for `putBack`, which then cannot fail.
-        fn makeRoom(self: *const Screen) world_snapshot.RestoreError!void {
-            if (self.instance.world.write_revision != self.revision) try self.world.makeRoom(&self.instance.world);
-            try self.events.makeRoom(&self.instance.bus);
-        }
-
-        fn putBack(self: *Screen) world_snapshot.RestoreError!void {
-            const instance = self.instance;
-            if (instance.world.write_revision != self.revision) try self.world.restore(&instance.world);
+        fn show(self: *const Screen, stack: *ui.Stack) !void {
+            const instance = try stack.push(self.name[0..self.name_len], self.path[0..self.path_len]);
+            try self.world.restore(&instance.world);
             try self.events.putBack(&instance.bus);
             instance.focus = self.focus;
+            instance.order = self.order;
+            instance.pauses_world = self.pauses_world;
+            instance.captures_input = self.captures_input;
             instance.focus_seeded = self.focus_seeded;
-            instance.own = self.own;
-            instance.view.putBack(&self.written);
         }
 
         fn deinit(self: *Screen, allocator: Allocator) void {
             self.world.deinit(allocator);
             self.events.deinit(allocator);
-            self.written.deinit(allocator);
         }
     };
 
@@ -265,9 +255,10 @@ pub const Before = struct {
         self.grounds = try .take(session);
         try session.crowds.beginTrial();
         errdefer session.crowds.keepTrial();
-        try self.screens.ensureTotalCapacityPrecise(allocator, session.screens.shown().len);
-        for (session.screens.shown()) |instance| self.screens.appendAssumeCapacity(try .of(allocator, instance));
-        self.tables = try session.screen_state.tables.copy();
+        for (session.screens.shown()) |instance| {
+            self.screens[self.screen_count] = try .of(allocator, instance);
+            self.screen_count += 1;
+        }
         self.events = try .of(allocator, &session.bus);
         if (session.scripts) |scripts| {
             self.script_events = scripts.pending.items.len;
@@ -276,19 +267,15 @@ pub const Before = struct {
         if (session.physics) |bodies| {
             self.gravity = bodies.getGravity();
             self.bodies = try bodies.saveState(allocator);
+            bodies.beginTrial();
         }
-        // Nothing fails from here on, so no trial is left open.
-        try session.screens.beginTrial();
-        if (session.physics) |bodies| bodies.beginTrial();
         return self;
     }
 
-    /// The chunk did what it was asked to: what it broke is gone for good, and
-    /// a screen it took down goes.
+    /// The chunk did what it was asked to: what it broke is gone for good.
     pub fn keep(_: *const Before, session: *Session) void {
         session.crowds.keepTrial();
         if (session.physics) |bodies| bodies.keepTrial();
-        session.screens.keepTrial();
     }
 
     /// Free what was remembered.
@@ -297,9 +284,7 @@ pub const Before = struct {
         self.allocator.free(self.births);
         if (self.grounds) |*grounds| grounds.deinit();
         if (self.bodies) |bytes| self.allocator.free(bytes);
-        for (self.screens.items) |*screen| screen.deinit(self.allocator);
-        self.screens.deinit(self.allocator);
-        if (self.tables) |*tables| tables.deinit();
+        for (self.screens[0..self.screen_count]) |*screen| screen.deinit(self.allocator);
         self.events.deinit(self.allocator);
         self.* = undefined;
     }
@@ -313,10 +298,8 @@ pub const Before = struct {
             errdefer self.keep(session);
             try self.world.makeRoom(&session.world);
             try self.events.makeRoom(&session.bus);
-            if (calls.anyStartsWith("zigame.ui.")) for (self.screens.items) |*screen| try screen.makeRoom();
         }
         const bodies_are_back = if (session.physics) |bodies| bodies.undoTrial() else true;
-        session.screens.undoTrial();
         if (session.scripts) |scripts| {
             if (self.random) |saved| {
                 if (scripting.snapshot.randomState(scripts)) |state| state.* = saved;
@@ -384,13 +367,11 @@ pub const Before = struct {
         if (was_synced) crowd_ops.layAgain(session);
     }
 
-    /// What the chunk wrote on the screens there were. They themselves are back
-    /// (`undoTrial`), as the player had them.
     fn restoreScreens(self: *Before, session: *Session) void {
-        for (self.screens.items) |*screen| {
-            screen.putBack() catch |err| self.lose("the screens", err);
+        session.screens.clear();
+        for (self.screens[0..self.screen_count]) |*screen| {
+            screen.show(&session.screens) catch |err| self.lose("the screens", err);
         }
-        if (self.tables) |*tables| session.screen_state.tables.putBack(tables);
     }
 };
 
@@ -398,5 +379,4 @@ test {
     _ = @import("lua_take_back_tests.zig");
     _ = @import("lua_take_back_twin_tests.zig");
     _ = @import("lua_take_back_net_tests.zig");
-    _ = @import("lua_take_back_screen_tests.zig");
 }

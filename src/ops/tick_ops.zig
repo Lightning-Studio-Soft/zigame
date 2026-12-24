@@ -12,7 +12,6 @@ const action_ops = @import("action_ops.zig");
 const scene_ops = @import("scene_ops.zig");
 const native_ops = @import("native_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
-const nav_ops = @import("nav_ops.zig");
 const environment_atmosphere = @import("../environment/atmosphere.zig");
 const environment_weather = @import("../environment/weather.zig");
 const environment_daylight = @import("../environment/daylight.zig");
@@ -46,7 +45,6 @@ const lost_pad_ops = @import("lost_pad_ops.zig");
 const subtitle_ops = @import("subtitle_ops.zig");
 const save_ops = @import("save_ops.zig");
 const screen_ops = @import("screen_ops.zig");
-const typing_ops = @import("typing_ops.zig");
 const transform_ops = @import("transform_ops.zig");
 const script_ops = @import("script_ops.zig");
 const input_map = @import("../runtime/input_map.zig");
@@ -95,7 +93,6 @@ pub fn tick(self: *Session, dt: f32) void {
 /// scene load — the steps still owed are dropped, so the game stops on
 /// the frame that stopped it. Answers the steps it ran.
 pub fn advance(self: *Session, real_seconds: f64) u32 {
-    typing_ops.typeLater(self);
     // A networked game runs at the peers' pace, never this clock's alone.
     if (self.net_live) |live| {
         const ran = live.advance(self, real_seconds);
@@ -302,13 +299,6 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         const began = timing.begin(procgen_ops.hasGround(self));
         procgen_ops.tick(self);
         timing.end(.ground, "", began);
-    }
-    // The ground as it is now, and the step each agent takes on it, before
-    // the bodies move (docs/NAVIGATION.md).
-    if (!world_frozen) {
-        const began = timing.begin(self.nav.isNeeded(&self.world));
-        nav_ops.tick(self, &behaviour_ctx, dt);
-        timing.end(.navigation, "", began);
     }
     if (self.physics) |simulation| {
         if (!world_frozen) {

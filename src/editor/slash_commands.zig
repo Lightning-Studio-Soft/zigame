@@ -436,8 +436,6 @@ pub const Person = enum {
     set_permission_bypass,
     /// Set up Blender: the setup card in the chat.
     setup_blender,
-    /// Set up a coding agent: its card in the chat (`agent_card.zig`).
-    setup_agent,
     /// `/turbo <policy>|off`: Turbo mode, the policy answering every prompt
     /// while no one is at the keyboard (`chat_turbo.zig`).
     turbo,
@@ -584,7 +582,6 @@ pub const commands = [_]Command{
     .{ .name = "show_screen", .tool = "show_screen", .usage = "/show_screen <name> [true to toggle]", .positionals = &.{ "name", "toggle" }, .required = 1, .checkpoint = .never },
     .{ .name = "hide_screen", .tool = "hide_screen", .usage = "/hide_screen [name]", .positionals = &.{"name"}, .checkpoint = .never },
     .{ .name = "screen_layout", .tool = "screen_layout", .usage = "/screen_layout [screen] [--size WxH]", .positionals = &.{"screen"}, .options = &.{opt(.size, "size")} },
-    .{ .name = "screen_check", .tool = "screen_check", .usage = "/screen_check [screen] [language]", .positionals = &.{ "screen", "language" } },
     // Reached only WITH a preset: a bare `/theme` is the built-in sheet.
     .{ .name = "theme", .tool = "set_theme", .usage = "/theme <clean|pixel|rounded>", .help = "Restyle every screen from one preset (set_theme).", .positionals = &.{ "preset", "theme" }, .required = 1 },
     .{ .name = "get_theme", .tool = "get_theme", .usage = "/get_theme" },
@@ -655,14 +652,11 @@ pub const commands = [_]Command{
     .{ .name = "animation_states", .tool = "animation_states", .usage = "/animation_states <entity> [--frames N]", .positionals = &.{"entity"}, .required = 1, .options = &.{opt(.frames, "frames")} },
     .{ .name = "animation_graph", .tool = "animation_graph", .usage = "/animation_graph [entity] [--file assets/x.states.json] [--out x.png] [--scale S]", .positionals = &.{"entity"}, .options = &.{ opt(.file, "file"), opt(.out, "out"), opt(.scale, "scale") }, .checkpoint = .never },
     .{ .name = "limb_stats", .tool = "limb_stats", .usage = "/limb_stats [filter]", .positionals = &.{"filter"} },
-    .{ .name = "nav_report", .tool = "nav_report", .usage = "/nav_report [entity] [--at x,y,z] [--radius M] [--out map.png] [{\"detail\":true}]", .positionals = &.{"entity"}, .options = &.{ opt(.at_position, "near"), opt(.radius, "reach"), opt(.out, "out") }, .checkpoint = .never },
-    .{ .name = "nav_route", .tool = "nav_route", .usage = "/nav_route <entity> [target] [--at x,y,z] [--out map.png] [{\"jump_far\":M}]", .positionals = &.{ "entity", "target" }, .options = &.{ opt(.at_position, "to"), opt(.out, "out") }, .checkpoint = .never },
     .{ .name = "get_debug_draw", .tool = "get_debug_draw", .usage = "/get_debug_draw" },
     .{ .name = "set_debug_draw", .tool = "set_debug_draw", .usage = "/set_debug_draw show|hide|only <colliders,triggers,…|all>, or view <overdraw|lights|…|none>", .builder = .debug_draw },
 
     // ─── History ───────────────────────────────────────────────────────────
     .{ .name = "checkpoint", .tool = "checkpoint", .usage = "/checkpoint <caption>", .help = "Commit what is on disk now as a checkpoint of your own.", .positionals = &.{"summary"}, .required = 1, .raw = true, .builder = .checkpoint },
-    .{ .name = "start_history", .tool = "start_history", .usage = "/start_history", .help = "Begin the history of a project that has none: what is in its folder now is the first checkpoint (start_history).", .checkpoint = .never },
     .{ .name = "plan_rollback", .tool = "plan_rollback", .usage = "/plan_rollback <checkpoint id>", .positionals = &.{"id"}, .required = 1 },
     .{ .name = "save_version", .tool = "save_version", .usage = "/save_version <name> [--at <checkpoint id>]", .positionals = &.{"name"}, .required = 1, .rest = true, .options = &.{opt(.at, "at")}, .checkpoint = .never },
     .{ .name = "list_versions", .tool = "list_versions", .usage = "/list_versions" },
@@ -779,8 +773,6 @@ pub const commands = [_]Command{
     // Setting up Blender is the person's: the card, never a tool.
     .{ .name = "blender", .person = .setup_blender, .usage = "/blender", .help = "Set up Blender: find it, or install it for you from blender.org, and enable zigame's add-on (the setup card)." },
     .{ .name = "setup_blender", .person = .setup_blender, .usage = "/setup_blender", .help = "Open the Set up Blender card." },
-    // So is an agent: `zigame agent-setup` in a terminal.
-    .{ .name = "setup_agent", .person = .setup_agent, .usage = "/setup_agent", .help = "Set up a coding agent: install Claude Code, Codex or Antigravity CLI, and sign in, on a card in the chat." },
 
     // ─── The person's own (never agent tools) ──────────────────────────────
     .{ .name = "rollback", .person = .rollback, .usage = "/rollback <checkpoint id>", .help = "Restore an older checkpoint, through the confirmation card.", .positionals = &.{"id"}, .required = 1 },
@@ -1662,8 +1654,6 @@ pub const Route = union(enum) {
     permissions_page,
     /// Show the Set up Blender card in the chat.
     blender_card,
-    /// Show the card that sets up a coding agent, with every agent on it.
-    agent_card,
     /// `/replay` of a recording another zigame made and plays: off the frame,
     /// with its card (`ops/replay_background.zig`).
     replay_elsewhere: struct { request: api.ReplayRequest, frames: u64 },
@@ -1884,7 +1874,6 @@ fn runPerson(arena: Allocator, session: *Session, command: *const Command, perso
         .upload_release, .connect_itch => return .{ .route = .publish_sheet },
         .list_permissions => return .{ .route = .permissions_page },
         .setup_blender => return .{ .route = .blender_card },
-        .setup_agent => return .{ .route = .agent_card },
         .turbo => return .{ .route = .{ .turbo = first } },
         .remove_permission => {
             const all_projects = scopeAll(positionals) orelse return badScope(arena, shown, command);

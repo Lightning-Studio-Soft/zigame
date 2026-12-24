@@ -6,7 +6,6 @@ const Project = @import("../project/project.zig").Project;
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
-const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
 const Fixture = struct {
@@ -79,81 +78,4 @@ test "a value that could be a flag is refused, and one already on disk is droppe
     defer choice.deinit();
     try expect(choice.model == null);
     try expect(choice.effort == null);
-}
-
-test "whose conversation a project has is read from its own files, a file from before accounts too" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    try expectEqual(.none, state_file.conversationIn(arena, &fixture.project, .claude));
-
-    // What 1.0.2 left: no word of an account.
-    try fixture.project.writeFile(state_file.state_file,
-        \\{"session_id":"old-one","provider":"claude","model":"some-model"}
-    );
-    try expectEqual(.usual, state_file.conversationIn(arena, &fixture.project, .claude));
-    try expectEqual(.none, state_file.conversationIn(arena, &fixture.project, .codex));
-    // Codex took over since; Claude Code's is in its own file.
-    try fixture.project.writeFile(state_file.state_file,
-        \\{"session_id":"a-thread","provider":"codex"}
-    );
-    try fixture.project.writeFile(".zigame/agent-claude.json",
-        \\{"session_id":"old-one","provider":"claude"}
-    );
-    try expectEqual(.usual, state_file.conversationIn(arena, &fixture.project, .claude));
-    try expectEqual(.usual, state_file.conversationIn(arena, &fixture.project, .codex));
-    try fixture.project.writeFile(state_file.state_file,
-        \\{"session_id":null,"provider":"claude","account":"claude-2"}
-    );
-    try expectEqualStrings("claude-2", state_file.conversationIn(arena, &fixture.project, .claude).of);
-}
-
-test "an account's model is its own, and the usual one's stays beside it" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    try state_file.writeChoiceOf(allocator, &fixture.project, .claude, null, "opus", null);
-    try state_file.writeChoiceOf(allocator, &fixture.project, .claude, "claude-2", "a-gateway-model", "high");
-    {
-        var usual = state_file.readChoiceOf(allocator, &fixture.project, .claude, null);
-        defer usual.deinit();
-        try expectEqualStrings("opus", usual.model.?);
-        var work = state_file.readChoiceOf(allocator, &fixture.project, .claude, "claude-2");
-        defer work.deinit();
-        try expectEqualStrings("a-gateway-model", work.model.?);
-        try expectEqualStrings("high", work.effort.?);
-    }
-    // A door without the editor's session goes by the account the project is on.
-    try fixture.project.writeFile(state_file.state_file,
-        \\{"session_id":null,"provider":"claude","account":"claude-2"}
-    );
-    try state_file.writeChoice(allocator, &fixture.project, .claude, "another-model", null);
-    {
-        var active = state_file.readChoice(allocator, &fixture.project, .claude);
-        defer active.deinit();
-        try expectEqualStrings("another-model", active.model.?);
-    }
-    // Nothing of the account's is in the file an older zigame reads.
-    const text = try fixture.project.readFile(allocator, state_file.state_file, 4096);
-    defer allocator.free(text);
-    try expect(std.mem.indexOf(u8, text, "another-model") == null);
-    const usual_text = try fixture.project.readFile(allocator, ".zigame/agent-claude.json", 4096);
-    defer allocator.free(usual_text);
-    try expect(std.mem.indexOf(u8, usual_text, "another-model") == null);
-}
-
-test "an account's name in a project's file is never a path" {
-    var buffer: [state_file.path_len]u8 = undefined;
-    try expectEqualStrings(".zigame/agent-claude-2.json", state_file.statePath(&buffer, .claude, "claude-2"));
-    try expectEqualStrings(".zigame/agent-claude.json", state_file.statePath(&buffer, .claude, null));
-    try expectEqualStrings(".zigame/agent-claude.json", state_file.statePath(&buffer, .claude, "../../../etc/passwd"));
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    try fixture.project.writeFile(state_file.state_file,
-        \\{"provider":"claude","account":"../../elsewhere"}
-    );
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    try expect(state_file.activeAccount(arena_state.allocator(), &fixture.project, .claude) == null);
 }

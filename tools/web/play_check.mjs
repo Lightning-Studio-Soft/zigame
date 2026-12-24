@@ -234,7 +234,6 @@ async function main() {
         await page.send("Input.dispatchKeyEvent", { type: down ? "keyDown" : "keyUp", ...event });
       },
       pointer: (x, y, buttons) => evaluate(`zigameCheck.game.abi.zigame_web_pointer(${x}, ${y}, ${buttons})`),
-      text: (typed) => evaluate(`zigameCheck.game.type(${JSON.stringify(typed)})`),
       resize: () => {},
     });
     const digests = [];

@@ -10,14 +10,7 @@
 //! process bumps `generation`, which the editor follows every frame
 //! (`AgentSession.followChoice`): an idle CLI is restarted on its own
 //! conversation with the new choice.
-//!
-//! **Each of the person's accounts (`accounts.zig`) keeps its own conversation** and its own
-//! choice, in `.zigame/agent-<id>.json`. While one of them is in use, `agent.json` names it
-//! and holds nothing else of its: a zigame that knows no accounts goes on with the usual
-//! agent's conversation, never with one that agent does not have.
 const std = @import("std");
-const account_mod = @import("account.zig");
-const accounts = @import("accounts.zig");
 const api = @import("api.zig");
 const models = @import("models.zig");
 const project_mod = @import("../project/project.zig");
@@ -49,44 +42,7 @@ pub const State = struct {
     /// `session_id` carried — what a resume measures the next turn's cost
     /// from (`turn_usage.Meter`). Null when never seen.
     cost_usd: ?f64 = null,
-    /// **Whose conversation it is** (`accounts.zig`), by id; null is the agent as it is
-    /// found, like every file from before there were accounts.
-    account: ?[]const u8 = null,
 };
-
-/// **Whose conversation `project` has with `provider`**, as its own files say
-/// (`accounts.Book.choiceFor`). In `arena`.
-pub fn conversationIn(arena: Allocator, project: *const Project, provider: api.Provider) accounts.Conversation {
-    if (stateAt(arena, project, state_file, provider)) |active| {
-        if (accountOf(active, provider)) |id| return .{ .of = id };
-        if (active.session_id != null) return .usual;
-    }
-    var buffer: [path_len]u8 = undefined;
-    const own = stateAt(arena, project, statePath(&buffer, provider, null), provider) orelse return .none;
-    return if (own.session_id != null) .usual else .none;
-}
-
-/// What `path` holds of `provider`'s, in `arena`.
-fn stateAt(arena: Allocator, project: *const Project, path: []const u8, provider: api.Provider) ?State {
-    const bytes = project.readFile(arena, path, max_state_bytes) catch return null;
-    const state = std.json.parseFromSliceLeaky(State, arena, bytes, .{ .ignore_unknown_fields = true }) catch return null;
-    return if (std.mem.eql(u8, state.provider, providerName(provider))) state else null;
-}
-
-/// The account `state` is of, by id; null is the usual one. An id that is none of zigame's
-/// own is nobody's.
-pub fn accountOf(state: State, provider: api.Provider) ?[]const u8 {
-    const id = state.account orelse return null;
-    return if (account_mod.isUsualId(provider, id)) null else id;
-}
-
-/// The id of the account `project`'s files say is in use with `provider`, in `arena`; null
-/// is the usual one. What a door without an editor's session goes by.
-pub fn activeAccount(arena: Allocator, project: *const Project, provider: api.Provider) ?[]const u8 {
-    const active = stateAt(arena, project, state_file, provider) orelse return null;
-    const id = accountOf(active, provider) orelse return null;
-    return if (account_mod.isIdSafe(id)) id else null;
-}
 
 /// The `provider` spelling used in `agent.json` and `project.json`.
 pub fn providerName(provider: api.Provider) []const u8 {
@@ -103,14 +59,9 @@ pub fn parseState(allocator: Allocator, bytes: []const u8) !std.json.Parsed(Stat
     return std.json.parseFromSlice(State, allocator, bytes, .{ .ignore_unknown_fields = true });
 }
 
-/// Room for `statePath`: an id is 32 letters at most (`account.isIdSafe`).
-pub const path_len = 64;
-
-/// `.zigame/agent-<provider>.json`, or `.zigame/agent-<id>.json` for an account (null: the
-/// usual one).
-pub fn statePath(buffer: *[path_len]u8, provider: api.Provider, account: ?[]const u8) []const u8 {
-    const name = if (account) |id| (if (account_mod.isIdSafe(id)) id else providerName(provider)) else providerName(provider);
-    return std.fmt.bufPrint(buffer, ".zigame/agent-{s}.json", .{name}) catch unreachable;
+/// `.zigame/agent-<provider>.json`.
+pub fn providerPath(buffer: []u8, provider: api.Provider) []const u8 {
+    return std.fmt.bufPrint(buffer, ".zigame/agent-{s}.json", .{providerName(provider)}) catch unreachable;
 }
 
 /// **The provider the project's agent runs**, as a door that has no editor
@@ -158,26 +109,16 @@ pub const Choice = struct {
     }
 };
 
-/// **The person's choice for `provider`** in `project`, with the account its files say is in
-/// use (`readChoiceOf`).
+/// **The person's choice for `provider`** in `project`: the active file when
+/// it is that provider's and says anything, else the provider's own. A value
+/// that could not go on a command line is dropped (a hand-edited file is
+/// not trusted to put a flag in an argv).
 pub fn readChoice(allocator: Allocator, project: *const Project, provider: api.Provider) Choice {
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    return readChoiceOf(allocator, project, provider, activeAccount(arena_state.allocator(), project, provider));
-}
-
-/// **The person's choice for `provider` with `account`** (null: the usual one): an account's
-/// is in its own file; the usual one's is in the active file when it is that provider's and
-/// says anything, else the provider's own. A value that could not go on a command line is
-/// dropped (a hand-edited file is not trusted to put a flag in an argv).
-pub fn readChoiceOf(allocator: Allocator, project: *const Project, provider: api.Provider, account: ?[]const u8) Choice {
-    var buffer: [path_len]u8 = undefined;
-    const own_path = statePath(&buffer, provider, account);
-    if (account != null) return readChoiceAt(allocator, project, own_path, provider);
+    var buffer: [64]u8 = undefined;
     var choice = readChoiceAt(allocator, project, state_file, provider);
     if (choice.model != null or choice.effort != null) return choice;
     choice.deinit();
-    return readChoiceAt(allocator, project, own_path, provider);
+    return readChoiceAt(allocator, project, providerPath(&buffer, provider), provider);
 }
 
 fn readChoiceAt(allocator: Allocator, project: *const Project, path: []const u8, provider: api.Provider) Choice {
@@ -203,26 +144,20 @@ fn readChoiceAt(allocator: Allocator, project: *const Project, path: []const u8,
 pub const WriteError = error{ InvalidModel, InvalidEffort } || Allocator.Error || project_mod.WriteError;
 
 /// **Choose `provider`'s model and effort in `project`** (null: the CLI's
-/// own), for the account its files say is in use (`writeChoiceOf`).
-pub fn writeChoice(allocator: Allocator, project: *const Project, provider: api.Provider, model: ?[]const u8, effort: ?[]const u8) WriteError!void {
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    return writeChoiceOf(allocator, project, provider, activeAccount(arena_state.allocator(), project, provider), model, effort);
-}
-
-/// **The same for `account`** (null: the usual one). Written into its own file, and for the
-/// usual one into `agent.json` when that is its (the active one); everything else in them is
-/// kept. The model the CLI reported is forgotten when the model changes, because it
+/// own). Written into the provider's own file, and into `agent.json` when
+/// that is the provider's (the active one); everything else in them is kept.
+/// The model the CLI reported is forgotten when the model changes, because it
 /// was the old choice's. Bumps `generation`. Refuses a value that could not
 /// go on a command line.
-pub fn writeChoiceOf(allocator: Allocator, project: *const Project, provider: api.Provider, account: ?[]const u8, model: ?[]const u8, effort: ?[]const u8) WriteError!void {
+pub fn writeChoice(allocator: Allocator, project: *const Project, provider: api.Provider, model: ?[]const u8, effort: ?[]const u8) WriteError!void {
     if (model) |name| if (!models.isFlagSafe(name)) return error.InvalidModel;
     if (effort) |level| if (!models.isEffortSafe(level)) return error.InvalidEffort;
-    var buffer: [path_len]u8 = undefined;
-    try writeChoiceAt(allocator, project, statePath(&buffer, provider, account), provider, account, model, effort, true);
-    if (account == null) try writeChoiceAt(allocator, project, state_file, provider, null, model, effort, false);
+    var buffer: [64]u8 = undefined;
+    const own_path = providerPath(&buffer, provider);
+    try writeChoiceAt(allocator, project, own_path, provider, model, effort, true);
+    try writeChoiceAt(allocator, project, state_file, provider, model, effort, false);
     _ = generation_counter.fetchAdd(1, .acq_rel);
-    log.info("{s} model: {s}, effort: {s}", .{ account orelse providerName(provider), model orelse "the CLI's default", effort orelse "the CLI's own" });
+    log.info("{s} model: {s}, effort: {s}", .{ providerName(provider), model orelse "the CLI's default", effort orelse "the CLI's own" });
 }
 
 fn writeChoiceAt(
@@ -230,7 +165,6 @@ fn writeChoiceAt(
     project: *const Project,
     path: []const u8,
     provider: api.Provider,
-    account: ?[]const u8,
     model: ?[]const u8,
     effort: ?[]const u8,
     create: bool,
@@ -238,15 +172,13 @@ fn writeChoiceAt(
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    var state: State = .{ .provider = providerName(provider), .account = account };
+    var state: State = .{ .provider = providerName(provider) };
     const existing: ?[]u8 = project.readFile(arena, path, max_state_bytes) catch null;
     if (existing) |bytes| {
         if (parseState(arena, bytes)) |parsed| {
-            // Another provider's active file is left alone, and one that names an account.
+            // Another provider's active file is left alone.
             if (!std.mem.eql(u8, parsed.value.provider, providerName(provider))) return;
-            if (account == null and accountOf(parsed.value, provider) != null) return;
             state = parsed.value;
-            state.account = account;
         } else |_| {}
     } else if (!create) return;
     const same_model = sameOptional(state.model_choice, model);

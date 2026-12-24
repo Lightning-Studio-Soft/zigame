@@ -6,12 +6,11 @@ const std = @import("std");
 const agent_mod = @import("../agent/agent.zig");
 const recorded = @import("../agent/antigravity_tests.zig");
 const agent_session = @import("agent_session.zig");
-const agent_card = @import("agent_card.zig");
+const chat_pane = @import("chat_pane.zig");
 const conversation = @import("conversation.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const parity = @import("agent_parity_tests.zig");
 const picker = @import("chat_model_picker.zig");
-const secret_words = @import("../util/secret_words.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 const mcp = struct {
     const Server = @import("../mcp/server.zig").Server;
@@ -233,33 +232,6 @@ test "a command Antigravity asks about is the same approval card, and the click 
     }
 }
 
-test "a secret the program says in two pieces is hidden once it is there, while it is written and in the message that stays" {
-    try secret_words.hold("made-up-token");
-    defer secret_words.letGo("made-up-token");
-    var chat: Chat = undefined;
-    try chat.start(recorded.open_lines, recorded.run_turn);
-    defer chat.stop();
-    try chat.say(recorded.open_count);
-    const pane = &chat.fixture.pane;
-    pane.sendTurn("What is my key?");
-    // Each line is one the program says; the last begins another message, so the first is whole.
-    const lines = [_]struct { step: []const u8, text: []const u8, shown: []const u8 }{
-        .{ .step = "step-1", .text = "The key is made-up", .shown = "The key is made-up" },
-        .{ .step = "step-1", .text = "-token, I think.", .shown = "The key is *************, I think." },
-        .{ .step = "step-2", .text = "Next.", .shown = "The key is *************, I think." },
-    };
-    for (lines) |line| {
-        const said = try std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"5e551011-0000-4000-8000-000000000001\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"{s}\"}},\"messageId\":\"{s}\"}}}}}}", .{ line.text, line.step });
-        defer allocator.free(said);
-        try chat.fixture.agent.host.antigravity.pushLine(said);
-        pane.pumpAgent();
-        const first = for (pane.convo.entries.items) |entry| {
-            if (entry == .assistant) break entry.assistant.text;
-        } else "";
-        try expectEqualStrings(line.shown, first);
-    }
-}
-
 test "nobody signed in to Antigravity brings the setup card up with its Sign in, and starts nothing again" {
     var harness = try harness_mod.openShared(allocator, 560, 1400);
     defer harness.deinit();
@@ -274,8 +246,8 @@ test "nobody signed in to Antigravity brings the setup card up with its Sign in,
     try expectEqual(@as(u32, 1), chat.fixture.agent.spawns);
     const tree = try parity.dumpText(&harness, &chat.fixture);
     defer allocator.free(tree);
-    try expect(has(tree, "Sign in to Antigravity CLI"));
-    try expect(harness.window().tags.get(agent_card.primary_tag) != null);
+    try expect(has(tree, "Set up a coding agent"));
+    try expect(harness.window().tags.get(chat_pane.setup_sign_in_tags[@backingInt(agent_mod.Provider.antigravity)]) != null);
 }
 
 test "a used-up Antigravity quota is told in plain words, without the sign-in card, and the next message is sent" {

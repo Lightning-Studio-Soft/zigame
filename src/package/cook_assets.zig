@@ -19,7 +19,6 @@ const cooker = @import("../assets/cooker.zig");
 const decode = @import("../assets/decode.zig");
 const picture = @import("../image/picture.zig");
 const texture_cook = @import("../assets/texture_cook.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -121,7 +120,7 @@ fn itemsIn(arena: Allocator, io: std.Io, root: []const u8) ![]const Item {
     var bare: std.ArrayList([]const u8) = .empty;
     var worn = false;
     var walker = try dir.walk(arena);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
         const key = try arena.dupe(u8, entry.path);

@@ -5,7 +5,6 @@
 //! Methods of `ChatPane`, re-declared on it (`chat_pane.zig`), so `pane.name()` works as before.
 
 const std = @import("std");
-const agent_card = @import("agent_card.zig");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
@@ -104,10 +103,9 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         // catches up: a 23-pixel chip under the hit target
         // (`provider_picker_tests.zig`, 2026-09-26).
         // (Not under the trust card: nothing can be sent until it is answered.
-        // Nor while an agent is still to be set up: there is nobody to send them to.)
-        if (self.trust_prompt == null and !self.setupNeeded() and prompt_chips.shouldShow(self.hasUserMessage(), self.composerIsEmpty())) {
-            // (Under the setup card the card alone says who is ready, and has the button.)
-            if (self.mode == .live and !self.setupCardShown()) if (agent_card.drawReady(&self.agent_card, self.mode.live)) |other| self.queue(.{ .switch_provider = other });
+        // Nor under the setup card: no CLI to send them to yet, and there
+        // they sat between the card and the notes it writes.)
+        if (self.trust_prompt == null and !self.setupCardShown() and prompt_chips.shouldShow(self.hasUserMessage(), self.composerIsEmpty())) {
             switch (prompt_chips.draw(&self.example_prompts)) {
                 .none => {},
                 .prompt => |index| self.fillComposer(self.example_prompts.get(index)),
@@ -124,8 +122,12 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         // The newest console and sign-in cards carry the tags (unique in a
         // frame).
         self.newest_console = null;
+        self.newest_sign_in = null;
         for (self.convo.entries.items, 0..) |entry, index| switch (entry) {
-            .console => self.newest_console = index,
+            .console => |console| {
+                self.newest_console = index;
+                if (console.purpose == .sign_in) self.newest_sign_in = index;
+            },
             else => {},
         };
         self.drawEntries(area);

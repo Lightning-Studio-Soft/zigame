@@ -59,22 +59,8 @@ Pickups, doors and switches, timers, moving platforms, damage, checkpoints and s
 
 Title screens, pause menus, health bars, options and credits, in one theme of colours and fonts for the whole game. [Read more](UI.md#screens)
 
-- **Where:** `/screens` opens one to edit: click a part of it and drag it. `/theme` changes the colours and the font of all of them, `/screen_check` names what is cut off or overlaps. A conversation with choices has no tool of its own: it is a screen and a small script.
+- **Where:** `/screens` opens one to edit: click a part of it and drag it. `/theme` changes the colours and the font of all of them. A conversation with choices has no tool of its own: it is a screen and a small script.
 - **Say:** “Give the game a title screen, a pause menu and a health bar.”
-
-### Bags, shops and long lists
-
-Lists and grids of thousands of things that scroll, sort and filter, things to drag from slot to slot, a field to type in, tabs, sliders, tips and questions. A bag or a map goes where the player puts it, and stays there. *New in 1.1.* [Read more](UI.md#lists)
-
-- **Where:** Ask for one. It is made of ready parts in the game's own look, and works with a mouse, a finger, the keyboard and a controller. Its rows come from a script's table or from a data file. `/screens` opens it to edit.
-- **Say:** “Make a bag with twenty slots, and let me drag the sword into my hand.”
-
-### A game in several languages
-
-The words of a game stand in one file, and each more language in a file beside it. The game begins in the language of the player's computer, if it speaks that one, and its options can have a choice. *New in 1.1.* [Read more](UI.md#in-more-than-one-language)
-
-- **Where:** Ask for a translation: the agent writes strings.json, and strings.de.json for German. zigame check names the lines one lacks. The editor and `/help` are in English; to the agent you can write in your own language.
-- **Say:** “Translate the game into Spanish, and let the player choose the language.”
 
 ### Add, move and change objects by hand
 
@@ -134,9 +120,9 @@ Characters that go limp, hands that grab, ropes, clothes that move with the body
 
 ### Enemies that find you, and crowds of thousands
 
-Enemies, guards and animals that find their own way to the player or along a patrol: around walls, up ladders, through doors and over gaps. And crowds of thousands that march on a target in waves. [Read more](NAVIGATION.md#agents)
+Enemies that walk around the walls to reach the player, and crowds of thousands that march on a target in waves. [Read more](SCALE.md#the-crowd-srccrowd)
 
-- **Where:** Ask for them. By hand: Add component, Behaviour, NavAgent. `/nav_report` says why one stands still. The example game swarmfall shows a crowd of thousands.
+- **Where:** Ask for them. The example game swarmfall shows a crowd of thousands.
 - **Say:** “Add wolves that chase me around the trees.”
 
 ### Fighting games
@@ -262,7 +248,7 @@ A sky of one colour, of several, from a real photo, or one that goes from dawn t
 
 Fog that light shines through: sunbeams in a church window, a cone under a street lamp, haze that the wind carries, mist that lies over one pond. *New in 1.1.* [Read more](RENDERING.md#air-that-light-shines-through)
 
-- **Where:** Turn on Air in the scene's Environment, or ask for it. An object with a FogVolume is mist in one place. How fine all of it is drawn: Settings → Rendering, Air quality.
+- **Where:** Ask for it. By hand: turn on Air in the scene's Environment. An object with a FogVolume is mist in one place.
 - **Say:** “Let the sun fall through the church windows in shafts.”
 
 ### Clouds, rain, snow and storms
@@ -386,14 +372,14 @@ zigame reads the whole project and names the file and the line of what is wrong;
 
 zigame finds what costs the most, down to the line of a script, and says what helps. It also shows how long each frame takes, every slow moment of the last ten minutes, what fills the memory, and where on the picture the cost is. *New in 1.1.* [Read more](TESTING.md#why-is-it-slow)
 
-- **Where:** Press F3, then Why. Beside it: Frames, 10 min, Memory and Views. What the game may take of time, memory and download, with a warning when it takes more: Settings → Performance.
+- **Where:** Press F3, then Why. Beside it: Frames, 10 min, Memory and Views.
 - **Say:** “The game stutters in the forest. Find out why, and make it faster.”
 
 ### More frames from fewer pixels
 
 The scene is drawn with fewer pixels and rebuilt from the pictures before it to the screen's full size; text and buttons stay sharp. It can hold a frame rate you name by itself. *New in 1.1.* [Read more](RENDERING.md#render-scale)
 
-- **Where:** Settings → Rendering: a smaller size, and a frame rate to hold. A Setting on the game's options screen lets each player choose for themselves.
+- **Where:** Ask for it, or write rendering.resolution into project.json. A Setting on the options screen lets each player choose.
 - **Say:** “It runs at 40 frames a second. Draw it smaller, keep it sharp and hold 60.”
 
 ### Room for large textures
@@ -432,7 +418,7 @@ Up to 8 players in a match, or 16 if you ask the agent for it. One of you hosts 
 
 Each player's computer is told only what that player may know: their team, their room, what they can see. A shot counts where the player saw its target, and a skill starts at once while the host checks it. *New in 1.1.* [Read more](NETWORKING.md#who-is-told)
 
-- **Where:** Settings → Network: only what a player could see, how far they hear of things, and Fair hits. While the game runs, `/who_is_told` says which player knows of what, and `/judged_shots` how the last shots came out. In a terminal, `zigame net told <project>` says the first of the two.
+- **Where:** Ask for it. While the game runs, `/who_is_told` says which player knows of what, and `/judged_shots` how the last shots came out. In a terminal, `zigame net told <project>` says the first of the two.
 - **Say:** “Make the match fair: nobody may know what is behind a wall.”
 
 ### Controls a player can change
@@ -468,13 +454,6 @@ Claude Code, Codex or Antigravity CLI on your own account, or Gemini CLI with a 
 
 - **Where:** The button under the message box names the model: click it, or press Ctrl+Shift+M. `/login` signs you in again. The Stop button in the message box, or Esc there, ends a turn. Rules for every turn go into the project's AGENTS.md and .claude/CLAUDE.md, below zigame's part.
 - **Say:** “Which model are you, and when would a bigger one do better?”
-
-### Sign in your way, with more than one account
-
-Sign in with your plan, your company, a code on another device, a key, a gateway, Amazon Bedrock or Google Cloud. An agent can have several accounts, yours and your work's, each with its own folder and settings, and a project remembers its own. *New in 1.1.* [Read more](EDITOR.md#your-accounts)
-
-- **Where:** `/accounts` opens Settings → Coding agents: Sign in, Sign out, Set up, Add account, Change, Remove. The button under the message box (Ctrl+Shift+M) changes this project's account. In a terminal it is zigame agent-setup accounts.
-- **Say:** “Which of my accounts are you working on in this project?”
 
 ### Ask anything about zigame
 
@@ -687,7 +666,7 @@ An AI that does the work. You write in the chat what you want, as you would to a
 
 ### Which coding agents (AI) work in zigame
 
-You need to install one coding agent: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), Antigravity CLI from Google (a Google account, a free one too, with weekly limits) or Gemini CLI, its older one (a paid API key or a company's licence). It runs on your computer and your own account; zigame has no AI itself. If you have none, the chat asks which account you have, installs its agent and signs you in. In a terminal: zigame agent-setup. Any agent that speaks MCP can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
+The coding agent you have: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), Antigravity CLI from Google (a Google account, a free one too, with a weekly quota) or Gemini CLI, its older one (a paid API key or a company's licence). It runs on your computer and on your own account; zigame has no AI and no accounts of its own. If you have none, open or create a project: the chat offers to install one. Any other agent that speaks MCP can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
 
 ### Gemini CLI and Antigravity, from Google
 
@@ -759,8 +738,12 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; A game in several languages; Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; and 13 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; An effect, a sound and a move in one cue; and 11 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 
 Not in one editor at the same time. A project is plain files kept by git, a free program, so two people work the way programmers do: each has a copy, and a place like GitHub joins their changes. On one computer, several agents can work on a game at once. [Read more](HISTORY.md#checkpoint-history)
+
+### A game in another language
+
+The words of a game can stand in one file, strings.json, that its menus and labels read, so a translation is the same file in other words: ask the agent to move the texts there and to translate them. A game shows one language: there is no switch between languages. The editor and `/help` are in English; to the agent you can write in your own language. [Read more](UI.md#the-strings-table)

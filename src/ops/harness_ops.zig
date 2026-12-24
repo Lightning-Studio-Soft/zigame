@@ -11,7 +11,6 @@ const World = world_mod.World;
 const serialization = @import("../scene/serialization.zig");
 const native_ops = @import("native_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
-const window_ops = @import("window_ops.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const audio_ops = @import("audio_ops.zig");
@@ -123,14 +122,13 @@ pub fn freeReplaySummaries(allocator: Allocator, list: []const api.ReplaySummary
 }
 
 /// The world's state digest right now (docs/TESTING.md → "Determinism"),
-/// with every crowd's rows and what the agents are about to do folded in — a
-/// scene with neither digests exactly as it always did.
+/// with every crowd's rows folded in — a scene with no crowd digests
+/// exactly as it always did.
 pub fn stateDigest(self: *const Session) u64 {
     const world_digest = digest_mod.worldDigest(&self.world, &self.registry);
     const has_crowds = self.crowds.count() > 0;
     const has_cloths = self.cloths.instances.count() > 0 and !self.cloths.for_show;
-    const agents = self.nav.digest();
-    if (!has_crowds and !has_cloths and agents == null) return world_digest;
+    if (!has_crowds and !has_cloths) return world_digest;
     var hasher: std.hash.Wyhash = .init(digest_mod.seed);
     hasher.update(std.mem.asBytes(&world_digest));
     if (has_crowds) {
@@ -141,7 +139,6 @@ pub fn stateDigest(self: *const Session) u64 {
         const cloth_hash = self.cloths.digest();
         hasher.update(std.mem.asBytes(&cloth_hash));
     }
-    if (agents) |own| hasher.update(std.mem.asBytes(&own));
     return hasher.final();
 }
 
@@ -203,7 +200,6 @@ fn mapInjection(request: api.InjectInputRequest) inject_mod.Request {
             .mouse_button => .mouse_button,
             .gamepad_axis => .gamepad_axis,
             .gamepad_button => .gamepad_button,
-            .text => .text,
             .action_state => .action_state,
             .action_axis => .action_axis,
         },

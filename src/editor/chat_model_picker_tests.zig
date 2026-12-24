@@ -25,7 +25,7 @@ fn listOf(entries: []const models.Model) models.ModelList {
 test "the list is the CLI's default first, then its models, the choice checked" {
     var storage: [picker.max_rows]picker.Row = undefined;
     var names: picker.Names = undefined;
-    const rows = picker.rows(&storage, &names, listOf(&.{ opus, haiku, old }), &.{}, "haiku");
+    const rows = picker.rows(&storage, &names, listOf(&.{ opus, haiku, old }), "haiku");
     try expectEqual(@as(usize, 4), rows.len);
     try expectEqualStrings("Default", rows[0].label);
     try expect(rows[0].value == null and !rows[0].checked);
@@ -37,7 +37,7 @@ test "the list is the CLI's default first, then its models, the choice checked" 
     try expect(rows[3].hidden);
 
     // No choice: the default is checked.
-    const plain = picker.rows(&storage, &names, listOf(&.{ opus, haiku }), &.{}, null);
+    const plain = picker.rows(&storage, &names, listOf(&.{ opus, haiku }), null);
     try expect(plain[0].checked);
     try expect(!plain[1].checked and !plain[2].checked);
 }
@@ -45,7 +45,7 @@ test "the list is the CLI's default first, then its models, the choice checked" 
 test "a saved choice the CLI no longer lists is shown and checked, never swapped" {
     var storage: [picker.max_rows]picker.Row = undefined;
     var names: picker.Names = undefined;
-    const rows = picker.rows(&storage, &names, listOf(&.{ opus, haiku }), &.{}, "claude-legacy-1");
+    const rows = picker.rows(&storage, &names, listOf(&.{ opus, haiku }), "claude-legacy-1");
     try expectEqual(@as(usize, 4), rows.len);
     try expectEqualStrings("claude-legacy-1", rows[3].label);
     try expect(rows[3].checked);
@@ -163,11 +163,11 @@ test "the Default row says what it chooses, not Default twice" {
     var storage: [picker.max_rows]picker.Row = undefined;
     var names: picker.Names = undefined;
     // Claude Code before a session: its default has a name and no words.
-    const before = picker.rows(&storage, &names, models.claude_static, &.{}, null);
+    const before = picker.rows(&storage, &names, models.claude_static, null);
     try expectEqualStrings("Default", before[0].label);
     try expectEqualStrings("The CLI's own choice", before[0].detail);
     // A default the CLI describes keeps its own words.
     var described = listOf(&.{opus});
     described.default = .{ .value = "default", .display_name = "Default (recommended)", .description = "Opus for most of the plan" };
-    try expectEqualStrings("Opus for most of the plan", picker.rows(&storage, &names, described, &.{}, null)[0].detail);
+    try expectEqualStrings("Opus for most of the plan", picker.rows(&storage, &names, described, null)[0].detail);
 }

@@ -1,3 +1,0 @@
-{"zigame_replay":1,"scene":"scenes/main.json","viewport":[844,390],"screens":["hud"],"edges":[47,0,0,21],"language":"pt-BR","step":0.016666668}
-{"frame":0,"kind":"mouse_button","name":"left","phase":"press","frames":2,"x":90,"y":340}
-{"frame":30,"viewport":[844,390],"edges":[0,0,47,21.5]}

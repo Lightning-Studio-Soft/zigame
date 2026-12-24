@@ -22,7 +22,6 @@
 import { acquireGpu, createWebGpuBridge } from "./zigame-webgpu.js";
 import { loadFaces, paintUi, imageLoader } from "./zigame-ui.js";
 import { connectTouch, readTouchLayout } from "./zigame-touch.js";
-import { connectTyping } from "./zigame-typing.js";
 import { connectNet, joinTarget } from "./zigame-net.js";
 
 /** The ABI version this page speaks (`zigame_web_version()`, src/web/web.zig). */
@@ -1088,10 +1087,6 @@ export function colorFilter({ page, canvas, pieces }) {
 
 const modifierCodes = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"]);
 
-/** How long a finger is held on a thing that has a menu before the menu opens, and how far it may stray. */
-const holdMs = 500;
-const holdSlack = 10;
-
 /**
  * What is printed on this person's keys, for the game's prompts: a key's place is the same
  * everywhere, but where a US keyboard has W a French one has Z. The browser's own list tells it
@@ -1120,31 +1115,21 @@ export function keyPrints({ exports, keys, keyboard = null }) {
 
 /**
  * Feed the keyboard, the pointer and the page's focus to the module. `target` receives keyboard,
- * blur and visibility events (the window), `canvas` the pointer; `typing` (zigame-typing.js) says
- * when the keys are a text field's. Returns `{ held, releaseAll, pollGamepads(getGamepads), follow,
- * afterFrame, detach }`.
- *
- * A finger has no right button. On a thing that has a menu (`menus` of the document `follow` takes)
- * its press waits: lifted it is a tap, moved it is a drag, and held still for `holdMs` it is the
- * right button. Anywhere else a touch presses at once.
+ * blur and visibility events (the window), `canvas` the pointer. Returns `{ held, releaseAll,
+ * pollGamepads(getGamepads), detach }`.
  */
-export function connectInput({ exports, keys, target, canvas, document: page = null, typing = null, keyboard = null, warn = (text) => console.warn(text), now = () => performance.now() }) {
+export function connectInput({ exports, keys, target, canvas, document: page = null, keyboard = null, warn = (text) => console.warn(text) }) {
   const held = new Set();
-  /** Which key was sent for one that is down in a field: Ctrl+A is a letter, not a place. */
-  const sentFor = new Map();
   const tellPrint = keyPrints({ exports, keys, keyboard });
   // A finger on the picture, not a mouse: the game's prompts then show what is on the glass. A
   // page that is never touched never says a word about it.
-  let isTouched = false;
+  let finger = false;
   const tellFinger = (down) => {
-    if (down === isTouched || typeof exports.zigame_web_finger !== "function") return;
-    isTouched = down;
+    if (down === finger || typeof exports.zigame_web_finger !== "function") return;
+    finger = down;
     exports.zigame_web_finger(0, down ? 1 : 0);
   };
   let pointerButtons = 0;
-  let menus = [];
-  /** The finger whose press waits, or that is the right button. */
-  let finger = null;
   let warnedNonStandard = false;
   let gamepadsRefused = false;
   // What the game was told each controller is, by its index.
@@ -1175,7 +1160,6 @@ export function connectInput({ exports, keys, target, canvas, document: page = n
   };
   const releaseAll = () => {
     for (const code of [...held]) key(code, false);
-    finger = null;
     if (pointerButtons !== 0) {
       pointerButtons = 0;
       exports.zigame_web_pointer(-1, -1, 0);
@@ -1188,49 +1172,14 @@ export function connectInput({ exports, keys, target, canvas, document: page = n
     const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
     return [(event.clientX - rect.left) * scaleX, (event.clientY - rect.top) * scaleY];
   };
-  const report = (x, y, buttons) => {
-    pointerButtons = buttons;
-    exports.zigame_web_pointer(x, y, buttons);
-  };
   const pointer = (event) => {
-    const buttons = event.buttons >>> 0;
+    pointerButtons = event.buttons >>> 0;
     const [x, y] = canvasPoint(event);
-    if (event.pointerType === "touch") tellFinger(buttons !== 0);
-    if (!finger || event.pointerId !== finger.id) return report(x, y, buttons);
-    const waits = !finger.isMenu;
-    if (buttons === 0) {
-      finger = null;
-      // Down and up before the next frame: the game keeps a press for the step that is to see it.
-      if (waits) report(x, y, 1);
-      return report(x, y, 0);
-    }
-    if (!waits) return report(x, y, 2);
-    if (Math.hypot(event.clientX - finger.clientX, event.clientY - finger.clientY) <= holdSlack) return;
-    finger = null;
-    report(x, y, buttons);
-  };
-  const waitsAt = (event) => {
-    if (event.pointerType !== "touch") return false;
-    tellFinger(true);
-    if (finger) {
-      // Two fingers hold no menu open.
-      finger = null;
-      return false;
-    }
-    const [x, y] = canvasPoint(event);
-    if (!menus.some(([left, top, wide, tall]) => x >= left && y >= top && x < left + wide && y < top + tall)) return false;
-    finger = { id: event.pointerId, x, y, clientX: event.clientX, clientY: event.clientY, since: now(), isMenu: false };
-    report(x, y, 0);
-    return true;
+    exports.zigame_web_pointer(x, y, pointerButtons);
+    if (event.pointerType === "touch") tellFinger(pointerButtons !== 0);
   };
 
   listen(target, "keydown", (event) => {
-    if (typing?.isOn()) {
-      const code = typing.codeOf(event);
-      if (typing.isOurs(event, code)) event.preventDefault();
-      if (code && !event.repeat && key(code, true)) sentFor.set(event.code, code);
-      return;
-    }
     // A browser shortcut (Ctrl+R, Cmd+W) stays the browser's; a game key never scrolls the page.
     const shortcut = (event.ctrlKey || event.metaKey) && !modifierCodes.has(event.code);
     if (event.repeat) {
@@ -1241,9 +1190,7 @@ export function connectInput({ exports, keys, target, canvas, document: page = n
     if (key(event.code, true) && !shortcut) event.preventDefault();
   });
   listen(target, "keyup", (event) => {
-    const code = sentFor.get(event.code) ?? event.code;
-    sentFor.delete(event.code);
-    if (key(code, false)) event.preventDefault();
+    if (key(event.code, false)) event.preventDefault();
   });
   // Focus loss: nothing stays held that the player can no longer release.
   listen(target, "blur", releaseAll);
@@ -1255,33 +1202,19 @@ export function connectInput({ exports, keys, target, canvas, document: page = n
   if (canvas) {
     listen(canvas, "pointermove", pointer);
     listen(canvas, "pointerdown", (event) => {
-      // (While a field is typed in the page's own element has the keyboard, and keeps it.)
-      if (typing?.isOn()) event.preventDefault();
-      else if (typeof canvas.focus === "function") canvas.focus();
-      if (!waitsAt(event)) pointer(event);
+      if (typeof canvas.focus === "function") canvas.focus();
+      pointer(event);
     });
     listen(canvas, "pointerup", pointer);
-    // The browser took the finger for itself: that is no tap.
-    listen(canvas, "pointercancel", () => {
-      finger = null;
-      report(-1, -1, 0);
-    });
     listen(canvas, "pointerleave", (event) => {
       // A lifted finger is not a pointer leaving the game: a touch's pointerleave follows its
       // pointerup before the frame that would see the tap, which then pressed nothing. It stays
       // where it was lifted, as a phone browser leaves its hover (docs/WEB.md -> "Touch controls").
       if (event.pointerType === "touch") return;
-      report(-1, -1, 0);
+      pointerButtons = 0;
+      exports.zigame_web_pointer(-1, -1, 0);
     });
     listen(canvas, "contextmenu", (event) => event.preventDefault());
-    // The wheel turns the game's lists and cameras, never the page around it; with Ctrl it is the
-    // browser's zoom. A notch is 100 pixels, 3 lines or a page, whichever the browser counts in.
-    listen(canvas, "wheel", (event) => {
-      if (event.ctrlKey) return;
-      const notch = [100, 3, 1][event.deltaMode] ?? 100;
-      exports.zigame_web_wheel?.(-event.deltaY / notch);
-      event.preventDefault();
-    }, { passive: false });
   }
 
   return {
@@ -1289,16 +1222,6 @@ export function connectInput({ exports, keys, target, canvas, document: page = n
     releaseAll,
     /** A key by `KeyboardEvent.code`, as if the keyboard sent it; false for a key not in the table. */
     key,
-    /** Each document that is painted: where the things with a menu are. */
-    follow(frame) {
-      menus = frame.menus ?? [];
-    },
-    /** Once a frame: a finger that was held long enough. */
-    afterFrame() {
-      if (!finger || finger.isMenu || now() - finger.since < holdMs) return;
-      finger.isMenu = true;
-      report(finger.x, finger.y, 2);
-    },
     /** Report every connected Standard-mapping pad (call once per frame, before the frame); answers the pads it read (none when refused). */
     pollGamepads(getGamepads) {
       let pads = [];
@@ -1603,131 +1526,12 @@ export function connectAudio({
 
 // ---- the canvas size ---------------------------------------------------------------------------
 
-/**
- * Whether the person's system asks for less movement, to the module now and whenever they change it
- * (docs/UI.md -> "Movement"); a module from before that plays as it did. Returns `{ detach }`.
- */
-export function followLessMotion({ exports, window: view }) {
-  const wish = view.matchMedia?.("(prefers-reduced-motion: reduce)");
-  if (!wish || typeof exports.zigame_web_less_motion !== "function") return { detach() {} };
-  const tell = () => exports.zigame_web_less_motion(wish.matches ? 1 : 0);
-  tell();
-  wish.addEventListener?.("change", tell);
-  return { detach: () => wish.removeEventListener?.("change", tell) };
-}
-
-/**
- * Which languages the person reads, the first one first, to a module that asks (docs/UI.md -> "In
- * more than one language"): a game that speaks several begins in one of them.
- */
-export function tellLanguages({ exports, navigator: machine }) {
-  if (typeof exports.zigame_web_languages !== "function" || typeof exports.zigame_web_text_block !== "function") return;
-  const wished = machine?.languages?.length ? [...machine.languages].join(",") : `${machine?.language ?? ""}`;
-  const room = new Uint8Array(exports.memory.buffer, exports.zigame_web_text_block() >>> 0, exports.zigame_web_text_room() >>> 0);
-  exports.zigame_web_languages(new TextEncoder().encodeInto(wished, room).written);
-}
-
-/**
- * What a phone's notch, its rounded corners and its home bar cover of the canvas, told to the module
- * in the canvas's own pixels (docs/UI.md -> "Every window"): at once, when it is another, and when
- * `tell()` says that the canvas is another size. Returns `{ tell, detach }`.
- *
- * A page knows it from `env(safe-area-inset-*)`, which only a style can read: an element nobody sees
- * has them as its padding. It is as big as they are, so its size says when they change; twice the
- * left and the top one in it make a phone that is turned half round another size too.
- */
-export function followEdges({ exports, canvas, document: page, window: view }) {
-  if (typeof exports.zigame_web_edges !== "function" || !page?.body || typeof view.getComputedStyle !== "function") return { tell() {}, detach() {} };
-  const inset = (side) => `env(safe-area-inset-${side},0px)`;
-  const probe = page.createElement("div");
-  probe.style.cssText = `position:fixed;visibility:hidden;pointer-events:none;box-sizing:content-box;width:calc(2*${inset("left")});height:calc(2*${inset("top")});`
-    + ["left", "top", "right", "bottom"].map((side) => `padding-${side}:${inset(side)}`).join(";");
-  page.body.appendChild(probe);
-  let told = "0,0,0,0";
-  const tell = () => {
-    const style = view.getComputedStyle(probe);
-    const box = canvas.getBoundingClientRect();
-    if (!(box.width > 0)) return;
-    const covers = (covered, clear) => Math.max(0, (Number.parseFloat(covered) || 0) - clear) * (canvas.width / box.width);
-    const edges = [
-      covers(style.paddingLeft, box.left), covers(style.paddingTop, box.top),
-      covers(style.paddingRight, view.innerWidth - box.right), covers(style.paddingBottom, view.innerHeight - box.bottom),
-    ];
-    if (edges.join() === told) return;
-    told = edges.join();
-    exports.zigame_web_edges(...edges);
-  };
-  tell();
-  const watcher = typeof view.ResizeObserver === "function" ? new view.ResizeObserver(tell) : null;
-  watcher?.observe(probe, { box: "border-box" });
-  return { tell, detach: () => (watcher?.disconnect(), probe.remove()) };
-}
-
 /** The canvas's size in device pixels: its CSS box times devicePixelRatio, at least 1x1. */
 export function canvasPixels(canvas, ratio = globalThis.devicePixelRatio || 1) {
   const rect = canvas.getBoundingClientRect();
   return [Math.max(1, Math.round(rect.width * ratio)), Math.max(1, Math.round(rect.height * ratio))];
 }
 
-/**
- * Whether a frame's screens and HUD are another picture than the last one painted, so that one
- * that stands still is not read and painted sixty times a second. `around` is what else the
- * picture hangs on (the canvas's size, how many pictures have loaded); null always paints, and so
- * does the frame after it.
- */
-export function newsOf() {
-  let last = null;
-  return (text, around) => {
-    const now = around === null ? null : `${around} ${text}`;
-    if (now !== null && now === last) return false;
-    last = now;
-    return true;
-  };
-}
-
-/**
- * The pictures of the 3D models on the screens (docs/WEB.md -> "3D models on the screens"). A
- * widget's `model` says which picture is its own and which drawing of it: when that is a new one,
- * the module puts it into the canvas `from()`, and it is copied from there at once, because the
- * next one goes into the same. `make(width, height)` makes a canvas to keep it in.
- */
-export function modelPictures({ exports, from, make = (width, height) => new OffscreenCanvas(width, height) }) {
-  const kept = new Map();
-  const isPlain = typeof exports.zigame_web_model !== "function";
-  let turn = 0;
-  const copy = (picture, held) => {
-    if (exports.zigame_web_model(picture) !== 1) return null;
-    const canvas = from();
-    if (!canvas) return null;
-    const own = held?.canvas ?? make(canvas.width, canvas.height);
-    if (own.width !== canvas.width) own.width = canvas.width;
-    if (own.height !== canvas.height) own.height = canvas.height;
-    const context = own.getContext("2d");
-    // In the place of what was there, holes and all.
-    context.globalCompositeOperation = "copy";
-    context.drawImage(canvas, 0, 0);
-    return own;
-  };
-  /** Give each of `widgets` that shows a model its `picture`, and forget those nobody shows. */
-  return (widgets) => {
-    if (isPlain) return;
-    turn += 1;
-    for (const widget of widgets) {
-      if (!widget.model) continue;
-      const [picture, drawing] = widget.model;
-      let held = kept.get(picture);
-      if (held?.drawing !== drawing) {
-        const canvas = copy(picture, held);
-        if (!canvas) continue;
-        held = { canvas, drawing };
-        kept.set(picture, held);
-      }
-      held.turn = turn;
-      widget.picture = held.canvas;
-    }
-    for (const [picture, held] of kept) if (held.turn !== turn) kept.delete(picture);
-  };
-}
 
 // ---- the frame loop ----------------------------------------------------------------------------
 
@@ -2001,11 +1805,7 @@ export async function startGame(options = {}) {
   controller.net = net;
 
   const keys = readKeyTable(exports);
-  // What is typed into a text field of the game goes through an element of the page
-  // (web/zigame-typing.js, docs/WEB.md -> "Typing").
-  const typing = connectTyping({ exports, canvas, document: page, key: (code, down) => input.key(code, down) });
-  controller.typing = typing;
-  const input = connectInput({ exports, keys, target: keyboardTarget, canvas, document: page, typing, keyboard: globalThis.navigator?.keyboard });
+  const input = connectInput({ exports, keys, target: keyboardTarget, canvas, document: page, keyboard: globalThis.navigator?.keyboard });
   controller.input = input;
   if (typeof canvas.focus === "function") canvas.focus();
   // Embedded, the page around the game may hold the keyboard: say so over the game (focusHint).
@@ -2027,19 +1827,15 @@ export async function startGame(options = {}) {
 
   // Resizes: the canvas follows its CSS box at the device's pixel ratio.
   let size = canvasPixels(canvas);
-  const edges = followEdges({ exports, canvas, document: page, window: globalThis });
   const resize = () => {
     const next = canvasPixels(canvas);
     if (next[0] === size[0] && next[1] === size[1]) return;
     size = next;
     exports.zigame_web_resize(size[0], size[1]);
-    edges.tell();
   };
   const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
   observer?.observe(canvas);
   globalThis.addEventListener("resize", resize);
-  const wish = followLessMotion({ exports, window: globalThis });
-  tellLanguages({ exports, navigator: globalThis.navigator });
 
   // The screens and the HUD (web/zigame-ui.js): a 2D canvas laid exactly over the game's, which
   // the pointer passes through, painted from `zigame_web_ui()` after every frame.
@@ -2055,8 +1851,6 @@ export async function startGame(options = {}) {
     colors = colorFilter({ page, canvas, pieces: () => [canvas, uiCanvas, touch?.element()] });
     const images = new Map();
     const requestImage = imageLoader(byPath, images);
-    const takePictures = modelPictures({ exports, from: () => controller.bridge.modelCanvas() });
-    const isNews = newsOf();
     paint = (layers) => {
       uiCanvas.style.left = `${canvas.offsetLeft}px`;
       uiCanvas.style.top = `${canvas.offsetTop}px`;
@@ -2068,16 +1862,10 @@ export async function startGame(options = {}) {
       }
       const pointer = exports.zigame_web_ui() >>> 0;
       if (pointer === 0) return;
-      const text = decoder.decode(new Uint8Array(exports.memory.buffer, pointer, exports.zigame_web_ui_len() >>> 0));
-      // What is on the glass already is not painted again.
-      if (!isNews(text, layers ? null : `${uiCanvas.width} ${uiCanvas.height} ${images.size}`)) return;
-      const frameUi = JSON.parse(text);
+      const frameUi = JSON.parse(decoder.decode(new Uint8Array(exports.memory.buffer, pointer, exports.zigame_web_ui_len() >>> 0)));
       // An `Image`'s picture, and a `Panel`'s (docs/UI.md -> "Styles and glow").
       for (const widget of frameUi.widgets) if (widget.texture) requestImage(widget.texture);
-      takePictures(frameUi.widgets);
       paintUi(uiContext, frameUi, images, layers);
-      typing?.follow(frameUi);
-      input.follow(frameUi);
       colors.show(frameUi.colors);
     };
   }
@@ -2091,9 +1879,7 @@ export async function startGame(options = {}) {
   // frame left it.
   const afterFrame = (steps) => {
     touch?.afterFrame(steps);
-    input.afterFrame();
     paint();
-    typing?.tick();
     voice.frame();
     audio?.pump();
     net?.pump();
@@ -2104,8 +1890,6 @@ export async function startGame(options = {}) {
   controller.frameCount = () => Number(BigInt.asUintN(64, exports.zigame_web_frame_count()));
   /** A key by its `KeyboardEvent.code`, as the keyboard would report it. */
   controller.key = (code, down) => input.key(code, down);
-  /** A text into the field that is typed in, as the keyboard or a paste would give it. */
-  controller.type = (text) => typing?.type(text);
   /** One pad's report: `{ buttons, leftx, lefty, rightx, righty, lefttrigger, righttrigger }`. */
   controller.gamepad = (pad, report) => exports.zigame_web_gamepad(pad, report.buttons ?? 0, report.leftx ?? 0, report.lefty ?? 0, report.rightx ?? 0, report.righty ?? 0, report.lefttrigger ?? 0, report.righttrigger ?? 0);
   /** Repaint the screens' layer: `{ labels, widgets }` picks what (both by default). */
@@ -2114,15 +1898,12 @@ export async function startGame(options = {}) {
   controller.saves = () => Object.fromEntries([...saves.walk()].filter(([, node]) => node.type === "file").map(([path, node]) => [`${savesMount}/${path}`, node.data.subarray(0, node.size)]));
   const detach = () => {
     input.detach();
-    typing?.detach();
     touch?.detach();
     hint?.detach();
     voice.stop();
     colors?.remove();
     audio?.close();
     observer?.disconnect();
-    wish.detach();
-    edges.detach();
     globalThis.removeEventListener("resize", resize);
   };
 

@@ -5,9 +5,7 @@
 //! `preview`: the sound goes through the preview's own mixer and nothing is
 //! written under `assets/`; Save writes the file, its recipe and its credit
 //! as the op's one `edit:` checkpoint. The sheet holds no sound logic of its
-//! own: what it knows is which slider is which parameter. The presets are
-//! searched by typing, by name and by what they sound like; Enter takes the one
-//! the keys are on.
+//! own: what it knows is which slider is which parameter.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
@@ -16,8 +14,6 @@ const Session = @import("../ops/ops.zig").Session;
 const sound_design = @import("../sound_design/sound_design.zig");
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
-const list_find = @import("list_find.zig");
-const search_field = @import("search_field.zig");
 
 const sfx = sound_design.sfx;
 const music = sound_design.music;
@@ -33,9 +29,6 @@ pub const list_tag = "sounds.list";
 pub const play_tag = "sounds.play";
 pub const save_tag = "sounds.save";
 pub const status_tag = "sounds.status";
-/// The presets' search and its clear button.
-pub const search_tag = "sounds.search";
-pub const search_clear_tag = "sounds.search.clear";
 
 /// Which generator the sheet is on.
 pub const Mode = enum { sound, music };
@@ -120,13 +113,10 @@ pub const SoundSheet = struct {
     refused: bool = false,
     /// It was not drawn yet, and has to be seen.
     unread: bool = false,
-    /// The presets' search.
-    search: search_field.Search = .{},
 
     /// Open it (where it was left, or a jump the first time).
     pub fn show(self: *SoundSheet) void {
         self.open = true;
-        self.search.reset();
         if (std.mem.sliceTo(&self.key_text, 0).len == 0) self.syncKey();
     }
 
@@ -238,12 +228,10 @@ pub const SoundSheet = struct {
     pub fn draw(self: *SoundSheet, session: *Session, allocator: Allocator, scene: ds.GlassSceneHandle, rect: dvui.Rect) Outcome {
         const theme = ds.tokens.current;
         // Out of sight, where it is measured first (`fittedSheetRect`), it has all the room it wants.
-        const low = rect.h < low_sheet and rect.y >= 0;
-        const small = low or rect.w < narrow_sheet;
+        const small = (rect.h < low_sheet and rect.y >= 0) or rect.w < narrow_sheet;
         var sheet = ds.glass(@src()).rect(rect).scene(scene).tag(sheet_tag).padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
         defer sheet.deinit();
         chrome.focusGlassOnPress(sheet);
-        if (self.search.escaped()) return .close;
         // ⚠ **Every section in a box of its own**: `ui_lint.column` measures
         // stacked sibling rows of one container as a form, and the header, the
         // mode switch and the footer are not one.
@@ -256,8 +244,7 @@ pub const SoundSheet = struct {
             ds.spacer(@src());
             if (ds.iconButton(@src(), "close_sounds", ds.icons.x).variant(.ghost).draw()) return .close;
         }
-        const narrow = rect.w < narrow_modes;
-        if (!small) self.drawModes(narrow);
+        if (!small) self.drawModes();
         {
             var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.list_viewport } });
             defer viewport.deinit();
@@ -268,10 +255,8 @@ pub const SoundSheet = struct {
             var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{ .tag = list_tag, .expand = .horizontal });
             defer list.deinit();
             if (small) {
-                // Two lines from the start where there is room for them: an
-                // answer moves neither the list nor the buttons under it.
-                if (!low) self.drawWords(0, 2) else if (self.status_len > 0) self.drawWords(0, 1);
-                self.drawModes(narrow);
+                if (self.status_len > 0) self.drawWords(self.statusText(), 0);
+                self.drawModes();
             }
             switch (self.mode) {
                 .sound => self.drawSound(),
@@ -287,71 +272,48 @@ pub const SoundSheet = struct {
             if (ds.button(@src(), "Play").tag(play_tag).variant(.outlined).size(.sm).draw()) self.run(session, allocator, true);
             if (ds.button(@src(), "Save").tag(save_tag).variant(.filled).size(.sm).draw()) self.run(session, allocator, false);
             // Beside them, not in a row of its own: that room is a slider's.
-            if (!small) self.drawWords(0.5, 1);
+            if (!small) self.drawWords(if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.", 0.5);
+        }
+        for (dvui.events()) |*event| {
+            if (event.handled or event.evt != .key) continue;
+            if (event.evt.key.action == .down and event.evt.key.code == .escape) {
+                event.handled = true;
+                return .close;
+            }
         }
         return .none;
     }
 
-    /// The two sides of the sheet, and the search over the presets beside them, or
-    /// under them in a narrow one: a line of its own would push the last slider out
-    /// of a window of 720.
-    fn drawModes(self: *SoundSheet, narrow: bool) void {
+    fn drawModes(self: *SoundSheet) void {
         var section = sectionBox(@src(), 1, layout.text_inset);
         defer section.deinit();
-        {
-            var row = rowBox(@src(), 1);
-            defer row.deinit();
-            inline for (.{ Mode.sound, Mode.music }, 0..) |mode, index| {
-                const mode_name = if (mode == .sound) "Sound effect" else "Music loop";
-                if (chip(index, mode_name, "sounds.mode." ++ @tagName(mode), self.mode == mode, 132, null)) {
-                    self.mode = mode;
-                    self.search.reset();
-                }
-            }
-            if (!narrow) self.drawSearch(true);
+        var row = rowBox(@src(), 1);
+        defer row.deinit();
+        inline for (.{ Mode.sound, Mode.music }, 0..) |mode, index| {
+            const mode_name = if (mode == .sound) "Sound effect" else "Music loop";
+            if (chip(index, mode_name, "sounds.mode." ++ @tagName(mode), self.mode == mode, 132)) self.mode = mode;
         }
-        if (narrow) self.drawSearch(false);
     }
 
-    fn drawSearch(self: *SoundSheet, in_row: bool) void {
-        if (self.mode != .sound) return;
-        const presets = std.enums.values(sfx.Preset).len;
-        self.search.draw(@src(), presets, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search presets", .in_row = in_row });
-    }
-
-    /// What Play or Save answered, or what they do, with the room of at least
-    /// `lines` lines. In the list `gravity_y` is 0: anything between 0 and 1 lays
-    /// the words over the middle of it.
-    fn drawWords(self: *const SoundSheet, gravity_y: f32, lines: f32) void {
+    /// What Play or Save answered, or what they do. In the list `gravity_y` is 0: anything
+    /// between 0 and 1 lays the words over the middle of it.
+    fn drawWords(self: *const SoundSheet, text: []const u8, gravity_y: f32) void {
         const theme = ds.tokens.current;
-        const font = ds.font(theme.font_size_md);
-        const text = if (self.status_len > 0) self.statusText() else "Play to hear it here; Save writes it into assets/ with its recipe.";
         chrome.words(@src(), text, .{
             .tag = status_tag,
             .padding = .{ .x = layout.snap(layout.text_inset), .w = layout.snap(layout.text_inset) },
             .gravity_y = gravity_y,
-            // As tall as the letters of its lines, or one line stands above the buttons' middle.
-            .min_size_content = .{ .w = 0, .h = (lines - 1) * font.lineHeight() + font.textHeight() },
-            .font = font,
+            .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = if (self.refused) theme.destructive else chrome.onGlass(.weak) },
         });
     }
 
     fn drawSound(self: *SoundSheet) void {
-        const presets = std.enums.values(sfx.Preset);
-
-        var left = list_find.order(self.search.text(), sfx.Preset, presets, entryOf);
-        const shown = left.count();
-        const taken = self.search.settle(shown);
-        if (shown == 0) search_field.nothing(@src(), "preset", self.search.text());
         {
             var flow = ChipFlow.begin(@src(), 10, "Preset", chipWidth(comptime enumNames(sfx.Preset), 72));
             defer flow.end();
-            var position: usize = 0;
-            while (left.next()) |index| : (position += 1) {
-                const which = presets[index];
-                const pressed = flow.addFound(index, @tagName(which), preset_tags[index], self.preset == which, .{ .search = &self.search, .position = position });
-                if (pressed or taken == position) self.choosePreset(which);
+            for (std.enums.values(sfx.Preset), 0..) |which, index| {
+                if (flow.add(index, @tagName(which), preset_tags[index], self.preset == which)) self.choosePreset(which);
             }
         }
         {
@@ -430,8 +392,6 @@ pub const SoundSheet = struct {
 /// what Play or Save answered, which stands first there, and the two sides of the sheet.
 const low_sheet: f32 = 300;
 const narrow_sheet: f32 = 420;
-/// The room the two modes and the search need beside each other.
-const narrow_modes: f32 = 480;
 
 /// A section: one child box per non-table part of the sheet.
 /// `inset` is `layout.text_inset` for a section that starts with a button.
@@ -489,11 +449,6 @@ const ChipFlow = struct {
 
     /// One chip, on a new row when this one is full. Answers a click.
     fn add(self: *ChipFlow, index: usize, text: []const u8, tag: []const u8, chosen: bool) bool {
-        return self.addFound(index, text, tag, chosen, null);
-    }
-
-    /// The same for a chip of a list that is searched.
-    fn addFound(self: *ChipFlow, index: usize, text: []const u8, tag: []const u8, chosen: bool, found: ?Found) bool {
         if (self.row != null and self.in_row == self.per_row) {
             self.row.?.deinit();
             self.row = null;
@@ -504,7 +459,7 @@ const ChipFlow = struct {
             self.in_row = 0;
         }
         self.in_row += 1;
-        return chip(index, text, tag, chosen, self.width, found);
+        return chip(index, text, tag, chosen, self.width);
     }
 
     fn end(self: *ChipFlow) void {
@@ -547,19 +502,10 @@ fn enumNames(comptime T: type) []const []const u8 {
     return &final;
 }
 
-/// Where a chip is among what a search leaves.
-const Found = struct { search: *const search_field.Search, position: usize };
-
-/// What the search reads of a preset: "zap" finds the laser.
-fn entryOf(which: *const sfx.Preset) list_find.Entry {
-    return .{ .name = @tagName(which.*), .about = which.description() };
-}
-
 /// A choice button: filled when chosen. Answers a click.
-fn chip(index: usize, text: []const u8, tag: []const u8, chosen: bool, width: f32, found: ?Found) bool {
+fn chip(index: usize, text: []const u8, tag: []const u8, chosen: bool, width: f32) bool {
     var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .min_size_content = .{ .w = layout.snap(width), .h = layout.snap(layout.control_height) }, .max_size_content = .{ .w = layout.snap(width), .h = layout.snap(layout.control_height) } });
     defer cell.deinit();
-    if (found) |place| place.search.mark(place.position, cell.data());
     return ds.button(@src(), text).idExtra(index).tag(tag).variant(if (chosen) .filled else .outlined).size(.sm).expand(.horizontal).draw();
 }
 

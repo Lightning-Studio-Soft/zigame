@@ -172,8 +172,6 @@ const CharacterRecord = struct {
     shape: box2d.b2ShapeId,
     signature: CharacterSignature,
     tuning: CharacterBody,
-    /// Whether a `NavAgent` steers it (docs/NAVIGATION.md).
-    finds_its_way: bool = false,
     depth: f32,
     /// Horizontal velocity the game asked for, m/s. Sticky, as in 3D.
     desired: math.Vec = math.vec3_zero,
@@ -453,7 +451,6 @@ pub const Box2dWorld = struct {
             if (world.getComponent(entity, Transform) == null) continue;
             const transform = self.placeOf(world, entity) orelse continue;
             self.syncCharacter(entity, character, transform, parentOrigin(world, entity));
-            if (self.characters.getPtr(entity)) |record| record.finds_its_way = components.nav_agent_mod.isWalking(world, entity);
         }
 
         var stale: std.ArrayList(Entity) = .empty;
@@ -1030,9 +1027,7 @@ pub const Box2dWorld = struct {
     /// along the line between them, half the overlap each.
     ///
     /// Both have to want it (`CharacterBody.collide_characters`), so a ghost
-    /// still walks through. Two that find their own way (`NavAgent`) go through
-    /// each other as well: in a side view there is no way round, and they would
-    /// stand face to face for good. The pass is O(n²) over characters, which is the
+    /// still walks through. The pass is O(n²) over characters, which is the
     /// right shape for the tens of them a game of this size has, and it runs in
     /// entity order so two runs of the same game separate them identically.
     fn separateCharacters(self: *Box2dWorld) void {
@@ -1059,7 +1054,6 @@ pub const Box2dWorld = struct {
         const left = self.characters.getPtr(first) orelse return;
         const right = self.characters.getPtr(second) orelse return;
         if (!left.tuning.collide_characters or !right.tuning.collide_characters) return;
-        if (left.finds_its_way and right.finds_its_way) return;
         const here = box2d.b2Body_GetPosition(left.id);
         const there = box2d.b2Body_GetPosition(right.id);
         var dx: f32 = @floatCast(there.x - here.x);

@@ -32,10 +32,6 @@ const BarTier = preview_pane.BarTier;
 const planBar = preview_pane.planBar;
 const overflow_step_tag = preview_pane.overflow_step_tag;
 const overflow_load_tag = preview_pane.overflow_load_tag;
-const overflow_search_tag = preview_pane.overflow_search_tag;
-const overflow_search_clear_tag = preview_pane.overflow_search_clear_tag;
-const list_find = @import("list_find.zig");
-const search_field = @import("search_field.zig");
 const titleWidth = preview_pane.titleWidth;
 const pillWidth = preview_pane.pillWidth;
 
@@ -71,14 +67,8 @@ pub fn drawDebugMenu(self: *PreviewPane, free: ds.PreviewFrameHandle, scene: ds.
     // A key opened it (F1, a chip pressed with Enter): the keyboard goes
     // with it (`theme_dvui.focusGlassOnPress`).
     theme_dvui.focusGlassOnPress(sheet);
-    // The search has the keyboard, and a field's keys never reach the pane's
-    // own Esc (`preview_input.escapeStack`).
-    if (dvui.focusedSubwindowId() == dvui.subwindowCurrentId() and self.debug_search.escaped()) {
-        self.show_debug_menu = false;
-        return;
-    }
     const session = self.scene.session;
-    const drawn = debug_menu.drawRows(session.debug_draw, &self.debug_search);
+    const drawn = debug_menu.drawRows(session.debug_draw);
     self.debug_menu_column = drawn.column;
     if (drawn.changed) |changed| {
         _ = session.ops().setDebugDraw(.{ .only = changed }) catch |err| log.err("debug draw: {s}", .{@errorName(err)});
@@ -351,7 +341,6 @@ pub fn drawTool(self: *PreviewPane, ctx: *Context, slot: Tool, state: api.PlaySt
             const tip = debug_menu.tooltip(&tip_buffer, self.scene.session.debug_draw);
             if (self.chip(@src(), "debug_draw", ds.icons.bug, on or self.show_debug_menu, index, tip, slot.tagName())) {
                 self.show_debug_menu = !self.show_debug_menu;
-                if (self.show_debug_menu) self.debug_search.reset();
             }
         },
         .screenshot => if (self.chip(@src(), "screenshot", ds.icons.camera, false, index, "Screenshot to .zigame/screenshots", slot.tagName())) {
@@ -399,7 +388,6 @@ pub fn drawTool(self: *PreviewPane, ctx: *Context, slot: Tool, state: api.PlaySt
         },
         .overflow => if (self.chip(@src(), "bar_overflow", ds.icons.ellipsis, self.show_overflow, index, "More: step, recording, snapshots, performance, HUD, debug draw, screenshot", slot.tagName())) {
             self.show_overflow = !self.show_overflow;
-            if (self.show_overflow) self.overflow_search.reset();
         },
         .inspect => {
             const open = self.drawer.state.open;
@@ -508,24 +496,23 @@ pub fn drawOverflowSheet(
 ) void {
     const theme = ds.tokens.current;
     const scale = dvui.windowNaturalScale();
-    var offered: [menu_rows.len]MenuEntry = undefined;
-    var count: usize = 0;
-    for (menu_rows) |row| {
-        if (!row.offered(self, state)) continue;
-        offered[count] = .{ .row = row, .text = row.text(self, state) };
-        count += 1;
-    }
-    const rows = search_field.rowsShown(list_find.order(self.overflow_search.text(), MenuEntry, offered[0..count], menuWords).count());
+    // Step, Record, Load (Play from a snapshot, stopped), Performance, HUD,
+    // Debug draw and the screenshot always; Snapshot only while there is a
+    // live world to snapshot.
+    // ⚠ Each stream that adds a row must count it here: three streams each
+    // raised this from 3/5 to 4/6 for their own row and the merge kept 4/6
+    // for a menu of six rows (2026-09-25).
+    // Stopped: the Load snapshot row is there too (p16hist), so 7 rows, 8 while playing.
+    const base_rows: f32 = if (state == .stopped) 7 else 8;
+    // The compact bar folds three more chips in (`toolbarPlan`).
+    const rows: f32 = base_rows + if (self.bar_compact) @as(f32, 3) else 0;
     const padding = layout.snapAt(theme.space_2xs, scale);
     // On the 4 px grid (`ui_lint.grid`) like the time menu: at 2 px every
     // row sat 2.29 px after the one above it at 175 %.
     const gap = layout.snapAt(theme.space_2xs, scale);
     const margin = layout.snapAt(theme.space_2xs, scale);
     const width = @min(overflow_menu_width, free.bounds.w);
-    const over = if (list_find.needed(count)) search_field.height() + gap else 0;
-    const wanted = over + rows * layout.control_height + (rows - 1) * gap + 2 * padding + glassEdges(scale);
-    // No taller than the picture it hangs over: the rows scroll.
-    const height = @min(wanted, @max(0, layout.snapDown(free.bounds.h - 2 * margin)));
+    const height = rows * layout.control_height + (rows - 1) * gap + 2 * padding + glassEdges(scale);
     var left = free.bounds.x + (free.bounds.w - width) / 2;
     if (Tool.overflow.tagName()) |named| {
         if (dvui.tagGet(named)) |tagged| {
@@ -547,134 +534,77 @@ pub fn drawOverflowSheet(
     // with it (`theme_dvui.focusGlassOnPress`).
     theme_dvui.focusGlassOnPress(sheet);
 
-    // A field's keys never reach the pane's own Esc (`preview_input.escapeStack`).
-    if (dvui.focusedSubwindowId() == dvui.subwindowCurrentId() and self.overflow_search.escaped()) {
-        self.show_overflow = false;
-        return;
-    }
-
-    self.overflow_search.draw(@src(), count, .{ .tag = overflow_search_tag, .clear_tag = overflow_search_clear_tag, .placeholder = "Search the menu" });
-    var found = list_find.order(self.overflow_search.text(), MenuEntry, offered[0..count], menuWords);
-    const taken = self.overflow_search.settle(found.count());
-    var scroll = ds.scrollArea(@src()).expand(.both).draw();
-    defer scroll.deinit();
-    const column = dvui.box(@src(), .{ .dir = .vertical, .gap = gap }, .{ .expand = .horizontal });
-    defer column.deinit();
-    var position: usize = 0;
-    while (found.next()) |index| : (position += 1) {
-        const strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = @backingInt(offered[index].row), .expand = .horizontal });
-        defer strip.deinit();
-        self.overflow_search.mark(position, strip.data());
-        if (!offered[index].draw(self) and taken != position) continue;
-        self.show_overflow = false;
-        offered[index].row.run(self);
-        return;
-    }
-    if (position == 0) search_field.nothing(@src(), "entry", self.overflow_search.text());
-}
-
-/// **The rows of the `⋯` menu**, in its order.
-const MenuRow = enum {
-    speed,
-    space,
-    camera,
-    step,
-    record,
-    snapshot,
-    load,
-    perf,
-    hud,
-    debug,
-    screenshot,
-
-    /// Whether the menu has it now: the compact bar folds three more chips in
-    /// (`toolbarPlan`), and a stopped game is no live world to snapshot.
-    fn offered(self: MenuRow, pane: *const PreviewPane, state: api.PlayState) bool {
-        return switch (self) {
-            .speed, .space, .camera => pane.bar_compact,
-            .snapshot => state != .stopped,
-            else => true,
-        };
-    }
-
-    fn text(self: MenuRow, pane: *const PreviewPane, state: api.PlayState) []const u8 {
-        return switch (self) {
-            .speed => "Speed, play from here, restart…",
-            .space => if (pane.gizmo.space == .local) "Handles on the world axes" else "Handles on the object's axes",
-            .camera => if (pane.scene.active_camera == .game) "The editor's camera" else "The game's camera",
-            .step => "Step one frame",
-            .record => if (pane.recorder.isRecording()) "Stop recording" else "Record a video of play",
-            .snapshot => "Snapshot the live world",
-            .load => if (state == .stopped) "Play from a snapshot…" else "Load a snapshot",
-            .perf => if (pane.perf_overlay.open) "Hide performance" else "Show performance",
-            .hud => if (pane.scene.show_hud) "Hide HUD text" else "Show HUD text",
-            .debug => "Debug draw…",
-            .screenshot => "Screenshot",
-        };
-    }
-
-    fn icon(self: MenuRow, pane: *const PreviewPane) []const u8 {
-        return switch (self) {
-            .speed => ds.icons.gauge,
-            .space => if (pane.gizmo.space == .local) ds.icons.globe else ds.icons.box,
-            .camera => if (pane.scene.active_camera == .game) ds.icons.orbit else ds.icons.video,
-            .step => ds.icons.step_forward,
-            .record => if (pane.recorder.isRecording()) ds.icons.circle_dot else ds.icons.circle,
-            .snapshot => ds.icons.save,
-            .load => ds.icons.folder_open,
-            .perf => ds.icons.chart_column_stacked,
-            .hud => if (pane.scene.show_hud) ds.icons.captions else ds.icons.captions_off,
-            .debug => ds.icons.bug,
-            .screenshot => ds.icons.camera,
-        };
-    }
-
-    fn run(self: MenuRow, pane: *PreviewPane) void {
-        switch (self) {
-            .speed => pane.show_time_menu = true,
-            .space => pane.gizmo.toggleSpace(),
-            .camera => pane.scene.toggleCamera(),
-            .step => pane.stepFrame(),
-            .record => pane.toggleRecord(),
-            .snapshot => pane.openSnapshotField(),
-            .load => if (!pane.show_snapshots) pane.toggleSnapshots(),
-            .perf => pane.perf_overlay.toggle(),
-            .hud => pane.scene.toggleHud(),
-            .debug => {
-                pane.show_debug_menu = true;
-                pane.debug_search.reset();
-            },
-            .screenshot => pane.takeScreenshot(),
+    if (self.bar_compact) {
+        if (self.overflowRow(@src(), "Speed, play from here, restart…", "overflow_speed", ds.icons.gauge)) {
+            self.show_overflow = false;
+            self.show_time_menu = true;
+            return;
+        }
+        const local = self.gizmo.space == .local;
+        if (self.overflowRow(@src(), if (local) "Handles on the world axes" else "Handles on the object's axes", "overflow_space", if (local) ds.icons.globe else ds.icons.box)) {
+            self.show_overflow = false;
+            self.gizmo.toggleSpace();
+            return;
+        }
+        const game_camera = self.scene.active_camera == .game;
+        if (self.overflowRow(@src(), if (game_camera) "The editor's camera" else "The game's camera", "overflow_camera", if (game_camera) ds.icons.orbit else ds.icons.video)) {
+            self.show_overflow = false;
+            self.scene.toggleCamera();
+            return;
         }
     }
-};
-const menu_rows = std.enums.values(MenuRow);
-
-/// Every row the `⋯` menu can have: the compact bar while the game plays.
-pub const most_menu_rows = menu_rows.len;
-
-/// One row as it reads now.
-const MenuEntry = struct {
-    row: MenuRow,
-    text: []const u8,
-
-    /// True when it was pressed.
-    fn draw(self: MenuEntry, pane: *const PreviewPane) bool {
-        var button = switch (self.row) {
-            inline else => |row| layout.button(@src(), self.text, .ghost).icon("overflow_" ++ @tagName(row), row.icon(pane)),
-        };
-        button = button.iconFirst().expand(.horizontal).gravityX(0);
-        return switch (self.row) {
-            .step => button.tag(overflow_step_tag),
-            .load => button.tag(overflow_load_tag),
-            else => button,
-        }.draw();
+    if (self.timeRow(@src(), "Step one frame", "overflow_step", ds.icons.step_forward, overflow_step_tag)) {
+        self.show_overflow = false;
+        self.stepFrame();
+        return;
     }
-};
+    const recording = self.recorder.isRecording();
+    if (self.overflowRow(@src(), if (recording) "Stop recording" else "Record a video of play", "overflow_record", if (recording) ds.icons.circle_dot else ds.icons.circle)) {
+        self.show_overflow = false;
+        self.toggleRecord();
+        return;
+    }
+    if (state != .stopped) {
+        if (self.overflowRow(@src(), "Snapshot the live world", "overflow_snapshot", ds.icons.save)) {
+            self.show_overflow = false;
+            self.openSnapshotField();
+            return;
+        }
+    }
+    if (self.timeRow(@src(), if (state == .stopped) "Play from a snapshot…" else "Load a snapshot", "overflow_load", ds.icons.folder_open, overflow_load_tag)) {
+        self.show_overflow = false;
+        if (!self.show_snapshots) self.toggleSnapshots();
+        return;
+    }
+    if (self.overflowRow(@src(), if (self.perf_overlay.open) "Hide performance" else "Show performance", "overflow_perf", ds.icons.chart_column_stacked)) {
+        self.show_overflow = false;
+        self.perf_overlay.toggle();
+        return;
+    }
+    if (self.overflowRow(@src(), if (self.scene.show_hud) "Hide HUD text" else "Show HUD text", "overflow_hud", if (self.scene.show_hud) ds.icons.captions else ds.icons.captions_off)) {
+        self.show_overflow = false;
+        self.scene.toggleHud();
+        return;
+    }
+    if (self.overflowRow(@src(), "Debug draw…", "overflow_debug", ds.icons.bug)) {
+        self.show_overflow = false;
+        self.show_debug_menu = true;
+        return;
+    }
+    if (self.overflowRow(@src(), "Screenshot", "overflow_screenshot", ds.icons.camera)) {
+        self.show_overflow = false;
+        self.takeScreenshot();
+    }
+}
 
-/// What the search reads of a row.
-fn menuWords(entry: *const MenuEntry) list_find.Entry {
-    return .{ .name = entry.text, .also = @tagName(entry.row) };
+pub fn overflowRow(self: *PreviewPane, src: std.builtin.SourceLocation, text: []const u8, comptime name: [:0]const u8, icon: []const u8) bool {
+    _ = self;
+    return layout.button(src, text, .ghost)
+        .icon(name, icon)
+        .iconFirst()
+        .expand(.horizontal)
+        .gravityX(0)
+        .draw();
 }
 
 /// **Which slots the tool bar holds this frame.** One list, measured by

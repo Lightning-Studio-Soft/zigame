@@ -73,7 +73,7 @@ export function nativeDigests({ zigame = defaultZigame, project, replayPath, fro
 
 /**
  * A replay's rows as the ABI calls a page makes, frame by frame. `input` gets
- * `key(name, down)`, `gamepad(report)`, `pointer(x, y, buttons)` and `text(typed)`; call
+ * `key(name, down)`, `gamepad(report)` and `pointer(x, y, buttons)`; call
  * `apply(frame)` before each frame is stepped and `padReport()` for the pad
  * state to report that frame (null when the recording has no pad rows).
  * `action` rows are refused: a browser has no such input.
@@ -121,10 +121,6 @@ export function rowFeeder(replay, input) {
         if (phase === "press") later(until, () => { pad[axis] = 0; });
         break;
       }
-      case "text":
-        if (!input.text) throw new Error(`frame ${frame}: "${row.name}" was typed, and this page takes no text`);
-        await input.text(row.name);
-        break;
       case "mouse_move":
         pointer = [row.x ?? 0, row.y ?? 0];
         await input.pointer(pointer[0], pointer[1], pointerButtons);

@@ -205,9 +205,6 @@ pub const forbidden_tool_names = [_][]const u8{
     // click, like connecting itch.io. The agent's door is `blender_status`,
     // which says when it is missing and who can fix that.
     "setup_blender",
-    // Setting up a coding agent downloads a program onto the person's machine and signs
-    // it in to their account: the person's click, and an agent asking for it has one.
-    "setup_agent",
     // Turbo mode answers every prompt for the person while no one is at the
     // keyboard: turning it on grants
     // what a policy names, so it is the person's, like the switch above.

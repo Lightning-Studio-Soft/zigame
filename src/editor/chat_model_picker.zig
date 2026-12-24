@@ -24,14 +24,11 @@ const models_mod = @import("../agent/models.zig");
 const discover = @import("../agent/discover.zig");
 const agent_session = @import("agent_session.zig");
 const title_bar = @import("title_bar.zig");
-const setup_offers = @import("../agent/setup_offers.zig");
+const chat_setup = @import("chat_setup.zig");
 const chat_commands = @import("chat_commands.zig");
 const chat_composer = @import("chat_composer.zig");
 const model_names = @import("../agent/model_names.zig");
 const permissions_skipped = @import("permissions_skipped.zig");
-const account_choice = @import("account_choice.zig");
-const account_mod = @import("../agent/account.zig");
-const picker_accounts = @import("picker_accounts.zig");
 const chat_pane = @import("chat_pane.zig");
 const ChatPane = chat_pane.ChatPane;
 const AgentSession = agent_session.AgentSession;
@@ -45,8 +42,7 @@ pub const caption_tag = "chrome.agent";
 pub const tag = "agent-picker";
 
 /// The picker's parts, by the tags `ds.chat.agentPicker` gives them: the
-/// rail's CLIs in `agent_api.offered_providers` order (each account of one that has several,
-/// `picker_accounts.Rail`), the list's rows in the
+/// rail's CLIs in `agent_api.offered_providers` order, the list's rows in the
 /// order `rows` returns them, "Show more", the efforts ("Default" first), the
 /// permission modes and the search field.
 pub const provider_tags = ds.chat.agentPickerProviderTags[0..agent_api.offered_providers.len].*;
@@ -69,9 +65,9 @@ pub const plan_first_text = "Nothing changes until you approve the agent's plan"
 /// The same while Turbo mode runs: nobody is there to approve one.
 pub const plan_first_turbo_text = "Waits while Turbo mode is on: nobody is there to approve a plan";
 
-/// How many rows the list holds: the CLI's default, its models, the ones the person named
-/// for their account, and a saved choice it no longer lists.
-pub const max_rows = 2 + models_mod.max_models + account_mod.max_models;
+/// How many rows the list holds: the CLI's default, its models, and a saved
+/// choice it no longer lists.
+pub const max_rows = 2 + models_mod.max_models;
 
 /// The picker's own state, on the pane.
 pub const State = struct {
@@ -81,10 +77,6 @@ pub const State = struct {
     /// The provider the rail shows: the running one, or one not installed
     /// whose install words are up.
     shown: ?agent_api.Provider = null,
-    /// An account that keeps its own conversations was picked: the list asks first.
-    asked: ?account_choice.Pick = null,
-    /// "All accounts" was picked: the list has them, and the search finds one.
-    all_accounts: bool = false,
     search: [64]u8 = @splat(0),
     show_more: bool = false,
 };
@@ -141,9 +133,9 @@ pub const Row = struct {
 pub const Names = [max_rows][model_names.max_len]u8;
 
 /// **The list's rows**: the CLI's default first, then every model it
-/// offers by its name ("Opus 5.6", `ModelList.nameOf`), then those the person named for
-/// their account (`own`), then a saved choice it no longer lists (shown, never swapped).
-pub fn rows(out: *[max_rows]Row, names: *Names, list: models_mod.ModelList, own: []const []const u8, choice: ?[]const u8) []Row {
+/// offers by its name ("Opus 5.6", `ModelList.nameOf`), then a saved choice it
+/// no longer lists (shown, never swapped).
+pub fn rows(out: *[max_rows]Row, names: *Names, list: models_mod.ModelList, choice: ?[]const u8) []Row {
     var count: usize = 0;
     // What "Default" chooses: the CLI's words for it, else its model's name;
     // a default called just "Default" (Claude Code's before a session) says
@@ -173,17 +165,6 @@ pub fn rows(out: *[max_rows]Row, names: *Names, list: models_mod.ModelList, own:
             .checked = checked,
             .hidden = model.hidden,
         };
-        count += 1;
-    }
-    for (own) |slug| {
-        if (count == out.len) break;
-        const listed = for (list.models) |model| {
-            if (std.mem.eql(u8, model.value, slug)) break true;
-        } else false;
-        if (listed) continue;
-        const checked = if (choice) |picked| std.mem.eql(u8, picked, slug) else false;
-        found = found or checked;
-        out[count] = .{ .label = slug, .detail = "One you named for this account", .value = slug, .checked = checked };
         count += 1;
     }
     if (!found and count < out.len) {
@@ -221,17 +202,20 @@ pub fn drawAgentPicker(self: *ChatPane) void {
     const shown = self.picker.shown orelse agent.provider;
     const busy = self.isBusy();
 
-    // The rail: every CLI the editor offers, and the person's accounts with each.
-    var rail: picker_accounts.Rail = .{};
-    const asked: ?*const account_choice.Pick = if (self.picker.asked) |*one| one else null;
-    const frame_arena = dvui.currentWindow().arena();
-    const everyone: ?picker_accounts.Everyone = if (asked == null and self.picker.all_accounts)
-        picker_accounts.Everyone.find(agent, frame_arena, std.mem.sliceTo(&self.picker.search, 0)) catch null
-    else
-        null;
-    rail.fill(agent, if (asked) |one| .{ .question = one } else if (everyone != null) .accounts else .{ .models = shown }, providerIcon);
+    // The rail: every CLI the editor offers.
+    var providers: [agent_api.offered_providers.len]ds.chat.AgentPicker.Provider = undefined;
+    var selected: usize = 0;
+    for (agent_api.offered_providers, 0..) |provider, index| {
+        const found = agent.allDiscoveries()[@backingInt(provider)];
+        providers[index] = .{
+            .name = agent_mod.capabilitiesOf(provider).display_name,
+            .icon = providerIcon(provider),
+            .installed = found.executable != null,
+        };
+        if (provider == shown) selected = index;
+    }
     const found = agent.allDiscoveries()[@backingInt(shown)];
-    const active = asked == null and everyone == null and shown == agent.provider and found.executable != null;
+    const active = shown == agent.provider and found.executable != null;
 
     // The header: its name, its version and where the list came from.
     var subtitle_buffer: [128]u8 = undefined;
@@ -244,18 +228,14 @@ pub fn drawAgentPicker(self: *ChatPane) void {
             version)
     else
         source;
-    var notice_buffer: [600]u8 = undefined;
+    var notice_buffer: [400]u8 = undefined;
     const other = discover.otherProgramText(found, &.{});
-    const notice: []const u8 = if (asked) |one|
-        (if (busy) "The account can change once this turn ends." else picker_accounts.question(agent, one, &notice_buffer))
-    else if (everyone != null)
-        ""
-    else if (found.executable == null)
-        std.fmt.bufPrint(&notice_buffer, "Not installed. {s}{s}{s} Once this turn ends, pick it here and a card sets it up.", .{ other, if (other.len > 0) " " else "", setup_offers.of(shown).price }) catch "Not installed."
+    const notice: []const u8 = if (found.executable == null)
+        std.fmt.bufPrint(&notice_buffer, "Not installed. {s}{s}{s} Install it with: {s}", .{ other, if (other.len > 0) " " else "", chat_setup.accountSentence(shown), discover.installHint(shown) }) catch discover.installHint(shown)
     else if (!active)
         "Pick it to switch: the chat goes on with it from the next turn."
     else if (shown == .codex and list.source != .live)
-        "This is the list your Codex version ships with; the models your account has show once a Codex turn has run. Update Codex for newer models."
+        "This is the list your Codex version ships with; the models your account has show once a Codex turn has run. Update Codex (npm install -g @openai/codex) for newer models."
     else if (busy)
         "A change applies once this turn ends."
     else
@@ -264,13 +244,9 @@ pub fn drawAgentPicker(self: *ChatPane) void {
     // The models.
     var row_storage: [max_rows]Row = undefined;
     var name_storage: Names = undefined;
-    var listed = if (active) rows(&row_storage, &name_storage, list, agent.accounts.modelsOf(shown), agent.model_choice) else row_storage[0..0];
-    var yes_buffer: [256]u8 = undefined;
-    if (asked) |one| if (!busy) {
-        row_storage[0] = .{ .label = std.fmt.bufPrint(&yes_buffer, "Go on with {s}", .{picker_accounts.nameOfPick(agent, one)}) catch "Go on with it", .detail = "In its own conversation of this project, or a new one", .value = null };
-        listed = row_storage[0..1];
-    };
+    const listed = if (active) rows(&row_storage, &name_storage, list, agent.model_choice) else row_storage[0..0];
     var models: [max_rows]ds.chat.AgentPicker.Model = undefined;
+    const frame_arena = dvui.currentWindow().arena();
     for (listed, 0..) |row, index| models[index] = .{
         .label = row.label,
         .detail = row.detail,
@@ -303,18 +279,16 @@ pub fn drawAgentPicker(self: *ChatPane) void {
         .{ .label = "Skip prompts", .checked = bypass, .danger = true },
     };
 
-    var title_buffer: [256]u8 = undefined;
     const action = ds.chat.agentPicker(@src())
         .anchor(.cast(self.picker.anchor))
         .width(width)
         .maxHeight(max_height)
-        .providers(rail.list(), rail.selected)
-        .title(if (asked) |one| picker_accounts.nameOfPick(agent, one) else if (everyone != null) picker_accounts.all_accounts else agent.accounts.titleOf(shown, agent_mod.capabilitiesOf(shown).display_name, &title_buffer))
-        .subtitle(if (asked == null and everyone == null) subtitle else "")
+        .providers(&providers, selected)
+        .title(agent_mod.capabilitiesOf(shown).display_name)
+        .subtitle(subtitle)
         .notice(notice)
         .search(&self.picker.search)
-        .models(if (everyone) |list_of| list_of.rows else models[0..listed.len], &self.picker.show_more)
-        .listOf(if (everyone != null) .{ .search = "Search accounts…", .nothing = "No account matches", .searched = true } else .{})
+        .models(models[0..listed.len], &self.picker.show_more)
         .efforts(efforts[0..effort_count], effort_caption)
         .modes(&modes, "Applies from the next turn")
         .alert(if (bypass) permissions_skipped.picker_text else "")
@@ -328,12 +302,8 @@ pub fn drawAgentPicker(self: *ChatPane) void {
     switch (action) {
         .none => {},
         .close => self.picker.open = false,
-        .provider => |index| if (rail.all_at == index) showAllAccounts(self) else pickEntry(self, agent, rail.entries[index], busy),
-        .model => |index| if (asked) |one|
-            takeAccount(self, one.*)
-        else if (everyone) |list_of|
-            pickEntry(self, agent, list_of.entries[index], busy)
-        else if (index < listed.len) pickModelRow(self, agent, list, listed[index]),
+        .provider => |index| pickProvider(self, agent, agent_api.offered_providers[index], busy),
+        .model => |index| if (index < listed.len) pickModelRow(self, agent, list, listed[index]),
         .effort => |index| if (index < effort_count) pickEffort(self, agent, if (index == 0) null else levels[index - 1]),
         .mode => |index| {
             if (index == 0) {
@@ -349,47 +319,13 @@ pub fn drawAgentPicker(self: *ChatPane) void {
     }
 }
 
-/// A button of the rail. The account in use of its agent goes the way of the agent; another
-/// is taken up, after a question where the conversation would not go with it.
-fn pickEntry(self: *ChatPane, agent: *AgentSession, entry: picker_accounts.Entry, busy: bool) void {
-    self.picker.asked = null;
-    self.picker.all_accounts = false;
-    if (entry.in_use) return pickProvider(self, agent, entry.provider, busy);
-    self.picker.shown = entry.provider;
-    self.picker.show_more = false;
-    @memset(&self.picker.search, 0);
-    const pick: account_choice.Pick = .init(entry.provider, entry.id);
-    if (busy or picker_accounts.asksFirst(agent, dvui.currentWindow().arena(), &pick)) {
-        self.picker.asked = pick;
-        return;
-    }
-    takeAccount(self, pick);
-}
-
-fn showAllAccounts(self: *ChatPane) void {
-    self.picker.asked = null;
-    self.picker.all_accounts = true;
-    @memset(&self.picker.search, 0);
-}
-
-fn takeAccount(self: *ChatPane, pick: account_choice.Pick) void {
-    self.picker.asked = null;
-    self.picker.open = false;
-    self.queue(.{ .agent_setup = .{ .use_account = pick } });
-}
-
 fn pickProvider(self: *ChatPane, agent: *AgentSession, provider: agent_api.Provider, busy: bool) void {
     self.picker.shown = provider;
     self.picker.show_more = false;
     @memset(&self.picker.search, 0);
     const installed = agent.allDiscoveries()[@backingInt(provider)].executable != null;
-    if (busy) return;
-    // The card in the chat gets it: what it costs, Install, Sign in.
-    if (!installed) {
-        self.picker.open = false;
-        return self.queue(.{ .agent_setup = .{ .pick = provider } });
-    }
-    if (provider != agent.provider) self.queue(.{ .switch_provider = provider });
+    if (!installed or provider == agent.provider or busy) return;
+    self.queue(.{ .switch_provider = provider });
 }
 
 fn pickModelRow(self: *ChatPane, agent: *AgentSession, list: models_mod.ModelList, row: Row) void {
@@ -444,7 +380,6 @@ pub const Choice = struct {
 pub fn apply(self: *ChatPane, agent: *AgentSession, choice: Choice) !void {
     var arena_state = std.heap.ArenaAllocator.init(self.allocator);
     defer arena_state.deinit();
-    agent.nameAccount();
     _ = self.session.ops().setAgentModel(arena_state.allocator(), .{
         .provider = @tagName(agent.provider),
         .model = choice.model.get(),

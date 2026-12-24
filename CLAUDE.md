@@ -31,8 +31,8 @@ tools/graph def <name> | refs Type.field | cap set_theme | tests <file> | doc <p
 - Read in ranges. Never read a file over 1,000 lines whole.
 - Send build and test logs to a file, then grep them: `"error:\|' failed\|Build Summary"`.
 - While iterating, `tools/watch.sh start test:core <name>...` in the background, then `tools/watch.sh wait` after each save:
-  results in seconds (`test:engine` for GPU tests). Or run `-Dtest-filter=<name>` (about 30 s). A filter with a space matches nothing. At the end
-  run the tests near the change once more; the whole `test:all` runs before a release only.
+  results in seconds (`test:engine` for GPU tests). Or run `-Dtest-filter=<name>` (about 30 s). A filter with a space matches nothing. Run
+  one full `test:all` at the end.
 - Run long commands in the background and wait for the notification.
 
 ## Checking visual work

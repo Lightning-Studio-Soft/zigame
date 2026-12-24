@@ -162,7 +162,7 @@ fn basicSteps(comptime mod: []const u8) [6]Step {
             .feature = "describe",
             .title = "Say what you want",
             .text = "Type it here, like \"make the ball bounce\", and press Enter. The agent changes the game while you watch.",
-            .no_agent = "You say it here, like \"make the ball bounce\". First it needs an agent: the card in the chat gets you one.",
+            .no_agent = "You say it here, like \"make the ball bounce\". First it needs an agent: install one on the card in the chat.",
             .signed_out = "You say it here, like \"make the ball bounce\". First sign in to your agent, on the card in the chat.",
             .stopped = "You say it here, like \"make the ball bounce\". First start your agent again: press Restart agent.",
             .at = .chat_box,
@@ -374,6 +374,7 @@ const controls = [_]struct { feature: []const u8, at: Target, door: ?features.Do
     .{ .feature = "particles", .at = .{ .tool = .inspect } },
     .{ .feature = "pictures", .at = .{ .tool = .screenshot } },
     .{ .feature = "faults", .at = .{ .tool = .debug } },
+    .{ .feature = "performance", .at = .{ .tool = .perf } },
     // The button under the message box, which only an agent that is there has.
     .{ .feature = "plan_first", .at = .{ .control = &.{ chat_pane.model_pill_tag, chat_model_picker.caption_tag } } },
 };

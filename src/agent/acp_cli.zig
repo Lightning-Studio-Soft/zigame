@@ -7,7 +7,6 @@ const std = @import("std");
 const acp = @import("gemini_acp.zig");
 const antigravity_acp = @import("antigravity_acp.zig");
 const api = @import("api.zig");
-const launch = @import("launch.zig");
 const models = @import("models.zig");
 const turn_usage = @import("turn_usage.zig");
 const GeminiHost = @import("gemini.zig").GeminiHost;
@@ -109,7 +108,7 @@ pub const ReadOnly = enum {
 
 /// What `Cli.prepare` makes of a session the editor wants.
 pub const Start = union(enum) {
-    run: struct { argv: []const []const u8, environ: launch.Environ },
+    run: struct { argv: []const []const u8, environ: std.process.Environ.Map },
     /// It would not be safe, or could not work: the words for the chat.
     refused: []const u8,
 };

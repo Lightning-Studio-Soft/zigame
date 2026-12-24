@@ -36,12 +36,12 @@
 //! is cmd.exe running node, and a kill of cmd.exe alone left node holding
 //! the pipes, and the editor waiting).
 const std = @import("std");
+const child_run = @import("../util/child_run.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const program_path = @import("../util/program_path.zig");
 const api = @import("api.zig");
-const launch = @import("launch.zig");
 const StdinWriter = @import("stdin_writer.zig").StdinWriter;
 const process_tree = @import("process_tree.zig");
-const secret_words = @import("../util/secret_words.zig");
 const claude = @import("claude.zig");
 const acp = @import("gemini_acp.zig");
 const policy = @import("gemini_policy.zig");
@@ -98,7 +98,7 @@ pub const quiet_after_work_ms: i64 = 180_000;
 /// CLI from the person's environment (`childEnviron`) or from its own `.env`.
 // Outside: https://developers.google.com/gemini-code-assist/resources/faqs, checked 2026-12-22
 // Outside: https://geminicli.com/docs/get-started/authentication, checked 2026-12-22
-pub const sign_in_text = "Gemini CLI is not signed in. Google closed it to personal accounts in June 2026: it needs a paid Gemini API key, or your company's Gemini Code Assist licence. To sign in with one, run `gemini` once in a terminal, or put GEMINI_API_KEY=<your key> in the file .gemini/.env in your home folder. Then press Look again here.";
+pub const sign_in_text = "Gemini CLI is not signed in. Google closed it to personal accounts in June 2026: it needs a paid Gemini API key, or your company's Gemini Code Assist licence. To sign in with one, run `gemini` once in a terminal, or put GEMINI_API_KEY=<your key> in the file .gemini/.env in your home folder. Then click Check again here.";
 pub const untrusted_text = "Gemini CLI starts only in a project you trust: it has no way to leave the folder's own .gemini settings out. Reopen the project and choose Trust, or use another agent.";
 pub const system_policy_text = "Gemini CLI has policy files set by this machine's administrator, and it ignores the editor's while they are there, so nothing would ask you first. The editor does not start it.";
 pub const policy_rejected_text = "This Gemini CLI did not accept the editor's permission rules, so nothing would ask you first. The editor stopped it. The editor was checked with Gemini CLI " ++ acp.verified_version ++ ".";
@@ -537,9 +537,7 @@ pub const GeminiHost = struct {
 
     /// Lets go of one of the host's `holds`; the last frees it (`process_tree.Orphan`).
     pub fn letGo(self: *GeminiHost) void {
-        if (self.holds.fetchSub(1, .acq_rel) != 1) return;
-        self.threaded.deinit();
-        self.allocator.destroy(self);
+        if (self.holds.fetchSub(1, .acq_rel) == 1) self.allocator.destroy(self);
     }
 
     /// Whether every child given up on has ended, waiting at most `limit_ms`
@@ -665,9 +663,14 @@ pub const GeminiHost = struct {
         return argv.toOwnedSlice(arena);
     }
 
-    /// The environment every CLI gets: `set_up`'s, in `arena`.
-    pub fn childEnviron(self: *GeminiHost, arena: Allocator, set_up: ?*const launch.SetUp) Allocator.Error!launch.Environ {
-        return launch.environ(arena, self.options.environ, set_up);
+    /// The environment every CLI gets: the person's own, in `arena`.
+    pub fn childEnviron(self: *GeminiHost, arena: Allocator) Allocator.Error!std.process.Environ.Map {
+        var environ = if (self.options.environ) |given|
+            try given.clone(arena)
+        else
+            program_path.readEnviron(arena) catch return error.OutOfMemory;
+        if (is_windows) try environ.put(program_path.no_cwd_variable, "1");
+        return environ;
     }
 
     /// Starts the CLI and its handshake. What cannot be started safely (a
@@ -690,11 +693,10 @@ pub const GeminiHost = struct {
 
         var arena_state = std.heap.ArenaAllocator.init(self.allocator);
         defer arena_state.deinit();
-        var ready = switch (try cli.prepare(self, arena_state.allocator(), config)) {
+        const ready = switch (try cli.prepare(self, arena_state.allocator(), config)) {
             .refused => |why| return self.neverStarted(why),
             .run => |run| run,
         };
-        defer ready.environ.deinit();
 
         self.open_rpc_id = self.takeRpcId();
         const line = try acp.initializeLine(self.allocator, self.open_rpc_id);
@@ -729,9 +731,10 @@ pub const GeminiHost = struct {
         self.writeStdin(line) catch |err| log.warn("{s} did not take its first line: {s}", .{ self.program(), @errorName(err) });
     }
 
-    fn startChild(self: *GeminiHost, argv: []const []const u8, environ: *const launch.Environ, folder: []const u8) api.Error!void {
-        var child = launch.start(self.io, environ, .{
+    fn startChild(self: *GeminiHost, argv: []const []const u8, environ: *const std.process.Environ.Map, folder: []const u8) api.Error!void {
+        var child = child_run.start(self.io, .{
             .argv = argv,
+            .environ_map = environ,
             .cwd = .{ .path = folder },
             .stdin = .pipe,
             .stdout = .pipe,
@@ -1682,8 +1685,6 @@ pub const GeminiHost = struct {
         const shown = if (self.options.cli.numbered_messages and turn.text.items.len == 0) std.mem.trimStart(u8, text, "\r\n") else text;
         if (shown.len == 0) return;
         try turn.text.appendSlice(self.allocator, shown);
-        // Each piece came through `readLines` alone, and a secret may stand in two.
-        secret_words.hideAdded(turn.text.items, shown.len);
         return events.add(.{ .text_delta = shown });
     }
 
@@ -1715,7 +1716,6 @@ pub const GeminiHost = struct {
             turn.thought_card = self.takeCard();
         }
         try turn.thought.appendSlice(self.allocator, text);
-        secret_words.hideAdded(turn.thought.items, text.len);
         return events.add(.{ .thinking = .{ .id = try self.cardId(arena, "thought", turn.thought_card), .text = turn.thought.items } });
     }
 
@@ -2212,8 +2212,6 @@ pub const GeminiHost = struct {
             const at_delimiter = reader.interface.bufferedLen() > 0;
             if (at_delimiter) reader.interface.toss(1);
             if (!at_delimiter and streamed == 0) break;
-            // What the program was given to keep, it may print.
-            secret_words.hide(line.written());
             const text = std.mem.trimEnd(u8, line.written(), "\r");
             if (kind == .stdout and self.isCurrent(generation)) if (self.options.capture) |capture| {
                 capture.writeStreamingAll(self.io, text) catch {};
@@ -2364,10 +2362,10 @@ fn prepareGemini(host: *GeminiHost, arena: Allocator, config: api.SpawnConfig) a
             return error.SpawnFailed;
         },
     };
-    var environ = try host.childEnviron(arena, config.set_up);
+    var environ = try host.childEnviron(arena);
     try environ.put("GEMINI_CLI_NO_RELAUNCH", "true");
     try environ.put("NO_BROWSER", "true");
-    const argv = try GeminiHost.buildArgv(arena, config, policy_path, try launch.sessionArguments(arena, config.set_up, host.options.extra_args));
+    const argv = try GeminiHost.buildArgv(arena, config, policy_path, host.options.extra_args);
     return .{ .run = .{ .argv = argv, .environ = environ } };
 }
 

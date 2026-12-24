@@ -530,19 +530,17 @@ pub fn runTheme(init: std.process.Init, invocation: Invocation, out: *Writer) !u
     return exit_ok;
 }
 
-/// `zigame strings <dir> ls|set|rm [--language <tag>]` — the table a game is translated by.
+/// `zigame strings <dir> ls|set|rm` — the table a game is translated by.
 pub fn runStrings(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const session = (try openLoaded(init, invocation.dir.?, out)) orelse return exit_failure;
     defer session.deinit();
     const arena = init.arena.allocator();
     const ops = session.ops();
     const rest = invocation.rest();
-    const language = invocation.language orelse "";
-    const file = if (language.len == 0) "strings.json" else try std.fmt.allocPrint(arena, "strings.{s}.json", .{language});
 
     switch (invocation.strings_action.?) {
         .ls => {
-            const rows = ops.getStrings(arena, language) catch |err| return describeOpsError(err, out);
+            const rows = ops.getStrings(arena) catch |err| return describeOpsError(err, out);
             if (invocation.json) {
                 try out.writeAll("{");
                 for (rows, 0..) |row, index| {
@@ -552,22 +550,16 @@ pub fn runStrings(init: std.process.Init, invocation: Invocation, out: *Writer) 
                 try out.writeAll("}\n");
                 return exit_ok;
             }
-            var missing: usize = 0;
-            for (rows) |row| {
-                if (row.value.len == 0 and language.len != 0) missing += 1;
-                try out.print("{s:<24}{s}\n", .{ row.key, if (row.value.len == 0 and language.len != 0) "(not yet: said in the game's own)" else row.value });
-            }
-            try out.print("{d} line(s) in {s}", .{ rows.len - missing, file });
-            if (missing != 0) try out.print(", {d} missing", .{missing});
-            try out.writeAll("\n");
+            for (rows) |row| try out.print("{s:<24}{s}\n", .{ row.key, row.value });
+            try out.print("{d} line(s) in strings.json\n", .{rows.len});
         },
         .set => {
-            ops.setString(.{ .key = rest[0], .value = rest[1], .language = language }) catch |err| return describeOpsError(err, out);
-            try out.print("{s} = {s} (saved {s})\n", .{ rest[0], rest[1], file });
+            ops.setString(.{ .key = rest[0], .value = rest[1] }) catch |err| return describeOpsError(err, out);
+            try out.print("{s} = {s} (saved strings.json)\n", .{ rest[0], rest[1] });
         },
         .rm => {
-            ops.setString(.{ .key = rest[0], .remove = true, .language = language }) catch |err| return describeOpsError(err, out);
-            try out.print("{s} removed (saved {s})\n", .{ rest[0], file });
+            ops.setString(.{ .key = rest[0], .remove = true }) catch |err| return describeOpsError(err, out);
+            try out.print("{s} removed (saved strings.json)\n", .{rest[0]});
         },
     }
     return exit_ok;

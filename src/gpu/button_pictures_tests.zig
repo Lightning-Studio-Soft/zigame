@@ -161,35 +161,3 @@ test "button_pictures: an outline goes round the button in a line, and a shadow 
         }
     }
 }
-
-fn differing(left: []const u8, right: []const u8) usize {
-    var count: usize = 0;
-    for (left, right) |one, other| {
-        if (one != other) count += 1;
-    }
-    return count;
-}
-
-test "button_pictures: a key's word in a language written from the right stands as it is read" {
-    const device = try headless.sharedDevice();
-    const overlay = try makeOverlay(device);
-    defer overlay.destroy();
-    // No face here has the letters of either word, and draws the same box for each: where
-    // the number stands is what tells them apart.
-    var pictures: [3][]u8 = undefined;
-    var taken: usize = 0;
-    defer for (pictures[0..taken]) |pixels| allocator.free(pixels);
-    for ([_][]const u8{ "\u{5D0}\u{5D1} 17", "17 \u{4E2D}\u{4E2D}", "\u{4E2D}\u{4E2D} 17" }) |word| {
-        var world = World.init(allocator);
-        defer world.deinit();
-        var line: [components.label_mod.max_text_len]u8 = undefined;
-        var writer: std.Io.Writer = .fixed(&line);
-        try button_run.write(&writer, .{ .legend = word });
-        _ = try addLabel(&world, writer.buffered(), 100, 200, 160);
-        pictures[taken] = try render(device, overlay, &world, 480, 270);
-        taken += 1;
-    }
-    const apart = differing(pictures[1], pictures[2]);
-    try expect(apart > 200);
-    try expect(differing(pictures[0], pictures[1]) * 20 < apart);
-}

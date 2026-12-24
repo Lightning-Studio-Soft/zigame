@@ -7,8 +7,7 @@
 // of text and a picture look, and it follows hud_dvui.zig rule for rule (fill,
 // focus ring, label centred in a button, outline stroked with round joins,
 // shadow under it, greedy word wrap, a dimmer that covers what is under it, a
-// glow under words or a panel, a panel's picture, a list's rows cut off at its
-// edges).
+// glow under words or a panel, a panel's picture).
 
 /// The design system's faces (dvui_ds `tokens.zig`: Geist), served next to the page.
 export const builtinFaces = [
@@ -204,18 +203,16 @@ function paintPicture(context, picture, left, top, style, { solid = null, grow =
 /** `paintLine` for a line with pictures: all of its shadows, then all of its outlines, then the line. */
 function paintPieces(context, pieces, x, y, style) {
   const { height, baseline } = metrics(context);
-  const plain = { color: style.color, face: style.face, size: style.size, stands: style.stands };
+  const plain = { color: style.color, face: style.face, size: style.size };
   const passes = [
     style.shadow > 0 && visible(style.shadowColor) && { dx: style.shadow, words: { ...plain, color: style.shadowColor }, solid: style.shadowColor },
     style.outline > 0 && visible(style.outlineColor) && { dx: 0, words: { ...plain, outline: style.outline, outlineColor: style.outlineColor }, solid: style.outlineColor, grow: style.outline },
     { dx: 0, words: plain, solid: style.filled ? style.color : null },
   ];
-  // A line that begins at the right has its first piece there.
-  const standing = style.leftward ? [...pieces].reverse() : pieces;
   for (const pass of passes) {
     if (!pass) continue;
     let pen = x;
-    for (const { words, picture } of standing) {
+    for (const { words, picture } of pieces) {
       if (!picture) {
         paintLine(context, words, pen + pass.dx, y + pass.dx, pass.words);
         pen += context.measureText(words).width;
@@ -237,7 +234,6 @@ function paintLine(context, text, x, y, style) {
     paintPieces(context, pieces, x, y, style);
     return;
   }
-  if (style.stands) text = asItStands(text);
   if (style.shadow > 0 && visible(style.shadowColor)) {
     context.fillStyle = css(style.shadowColor);
     context.fillText(text, x + style.shadow, y + style.shadow);
@@ -278,12 +274,10 @@ export function labelCorner(label, width, height, picture) {
 function withGlow(context, widget, paint) {
   if (!(widget.glow > 0) || !(widget.glow_strength > 0) || !visible(widget.glow_color)) return;
   context.save();
-  const seen = context.globalAlpha;
   context.shadowColor = css(widget.glow_color);
-  // A canvas blurs by its own pixels, whatever is drawn bigger on it.
-  context.shadowBlur = widget.glow * (widget.drawn ? widget.drawn[0] : 1);
+  context.shadowBlur = widget.glow;
   for (let left = Math.min(widget.glow_strength, 4); left > 0; left -= 1) {
-    context.globalAlpha = seen * Math.min(1, left);
+    context.globalAlpha = Math.min(1, left);
     paint();
   }
   context.restore();
@@ -317,19 +311,7 @@ function wrapLines(context, text, width, size, pictures) {
   return out;
 }
 
-/** Letters written from right to left, and the ones the engine drew in their joined form. */
-const leftward = /[\u0590-\u08FF\u200F\uFB1D-\uFDFF\uFE70-\uFEFC]|[\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
-
-/**
- * A line the engine has put in the order it stands (`ui/bidi.zig`): the canvas would turn its
- * right-to-left letters a second time, unless told that all of it goes to the right.
- */
-const asItStands = (text) => (leftward.test(text) ? `\u202D${text}\u202C` : text);
-
-/**
- * A widget's text in its box, clipped to it: the lines the engine's layout already put in their
- * places (`runs`), else wrapped here, centred vertically and aligned by `align_x`.
- */
+/** A widget's text in its box: wrapped, centred vertically, aligned by `align_x`, clipped. */
 function drawLabel(context, widget, alignX, pictures) {
   const [x, y, w, h] = widget.rect;
   if (!widget.text || w <= 0 || h <= 0) return;
@@ -337,11 +319,15 @@ function drawLabel(context, widget, alignX, pictures) {
   context.font = fontFor(widget.font, widget.text_size, widget.bold);
   context.textBaseline = "alphabetic";
   const size = Math.max(1, Math.round(widget.text_size));
+  const lines = wrapLines(context, widget.text, widget.wrap ? w : Infinity, size, pictures);
   const { height, baseline } = metrics(context);
-  if (widget.runs) context.direction = "ltr";
-  const placed = widget.runs?.map((run) => [run.text, x + run.x, y + run.y]) ?? placeLines(context, widget, alignX, height, size, pictures);
-  const asDrawn = { pictures, size, face: widget.font, stands: Boolean(widget.runs) };
-  const paintLines = (style) => placed.forEach(([line, left, top]) => paintLine(context, line, left, top + baseline, { ...style, ...asDrawn }));
+  const top = y + Math.max(0, (h - height * lines.length) / 2);
+  const paintLines = (style) => lines.forEach((line, number) => {
+    const measured = measureLine(context, line, size, pictures);
+    const lineTop = top + number * height;
+    if (lineTop >= y + h) return;
+    paintLine(context, line, x + alignX * Math.max(0, w - measured), lineTop + baseline, { ...style, pictures, size, face: widget.font });
+  });
   // The glow first, outside the box's clip so it can spread past it.
   withGlow(context, widget, () => paintLines({ color: widget.glow_color, outline: widget.outline, outlineColor: widget.glow_color, filled: true }));
   context.beginPath();
@@ -351,116 +337,7 @@ function drawLabel(context, widget, alignX, pictures) {
   context.restore();
 }
 
-/** The lines of `widget.text` that fit its box as `[line, left, top]` (hud_dvui's `placeLine`). */
-function placeLines(context, widget, alignX, height, size, pictures) {
-  const [x, y, w, h] = widget.rect;
-  const lines = wrapLines(context, widget.text, widget.wrap ? w : Infinity, size, pictures);
-  const top = y + Math.max(0, (h - height * lines.length) / 2);
-  return lines.map((line, number) => [line, x + alignX * Math.max(0, w - measureLine(context, line, size, pictures)), top + number * height])
-    .filter(([, , lineTop]) => lineTop < y + h);
-}
-
-/**
- * A round bar, or the filled part of one: what of its circle (a cooldown's shade: of its
- * box) lies between two turns from the top, as `ui/arc.zig` cuts it natively.
- */
-function drawRound(context, widget) {
-  if (!visible(widget.color)) return;
-  const { shape, box, from, to, thickness, rounded } = widget.round;
-  const [x, y, w, h] = box;
-  if (!(w > 0) || !(h > 0) || !(to > from)) return;
-  const begin = (from - 0.25) * 2 * Math.PI;
-  const end = (Math.min(to, from + 1) - 0.25) * 2 * Math.PI;
-  context.save();
-  if (thickness > 0) {
-    context.strokeStyle = css(widget.color);
-    context.lineWidth = thickness;
-    context.lineCap = rounded && to - from < 1 ? "round" : "butt";
-    context.beginPath();
-    context.arc(x + w / 2, y + h / 2, Math.max(w / 2 - thickness / 2, 0), begin, end);
-    context.stroke();
-  } else {
-    if (shape === "sweep") {
-      roundedRect(context, box, widget.radius);
-      context.clip();
-    }
-    context.fillStyle = css(widget.color);
-    context.beginPath();
-    context.moveTo(x + w / 2, y + h / 2);
-    context.arc(x + w / 2, y + h / 2, shape === "sweep" ? Math.hypot(w, h) : w / 2, begin, end);
-    context.closePath();
-    context.fill();
-  }
-  context.restore();
-}
-
-/** hud_dvui's `drawFrame`: a panel's, a list's or a row's glow, fill, picture and border. */
-function drawFrame(context, widget, images) {
-  if (widget.round) {
-    drawRound(context, widget);
-    return;
-  }
-  withGlow(context, widget, () => (widget.border > 0
-    ? strokeBox(context, widget.rect, widget.glow_color, widget.border, widget.radius)
-    : fillBox(context, widget.rect, widget.glow_color, widget.radius)));
-  fillBox(context, widget.rect, widget.color, widget.radius);
-  drawPanelImage(context, widget, images);
-  if (widget.border > 0) strokeBox(context, widget.rect, widget.border_color, widget.border, widget.radius);
-}
-
-/** How thick a tick's line is, of its box's width (`gpu/paint.zig`'s `tick_thickness`). */
-const tickThickness = 0.16;
-
-const bow = [[0.27, 0.56], [0.27, 0.3], [0.34, 0.14], [0.5, 0.07], [0.66, 0.14]];
-const lockBody = [0.5, [[0.12, 0.74], [0.88, 0.74]]];
-
-/** A window's marks as lines in a box of 1 by 1, how thick each is first (`ui/marks.zig`). */
-export const markLines = {
-  cross: [[0.13, [[0.1, 0.1], [0.9, 0.9]]], [0.13, [[0.9, 0.1], [0.1, 0.9]]]],
-  lock: [lockBody, [0.12, [...bow, [0.73, 0.3], [0.73, 0.56]]]],
-  unlock: [lockBody, [0.12, [...bow, [0.73, 0.28]]]],
-  grip: [[0.08, [[0.86, 0.2], [0.2, 0.86]]], [0.08, [[0.86, 0.5], [0.5, 0.86]]], [0.08, [[0.86, 0.78], [0.78, 0.86]]]],
-};
-
-/** hud_dvui's `drawMark`: a triangle in the words' colour, pointing `widget.mark`, a tick, or a window's. */
-function drawMark(context, widget) {
-  if (!widget.mark || !widget.mark_rect) return;
-  const [x, y, w, h] = widget.mark_rect;
-  if (widget.mark === "tick") {
-    context.strokeStyle = css(widget.text_color);
-    context.lineWidth = Math.max(w * tickThickness, 1.5);
-    context.beginPath();
-    context.moveTo(x + w * 0.08, y + h * 0.54);
-    context.lineTo(x + w * 0.38, y + h * 0.84);
-    context.lineTo(x + w * 0.92, y + h * 0.2);
-    context.stroke();
-    return;
-  }
-  for (const [thick, points] of markLines[widget.mark] ?? []) {
-    context.strokeStyle = css(widget.text_color);
-    context.lineWidth = Math.max(w * thick, 1);
-    context.beginPath();
-    points.forEach(([left, top], index) => (index === 0 ? context.moveTo(x + left * w, y + top * h) : context.lineTo(x + left * w, y + top * h)));
-    context.stroke();
-  }
-  const corners = {
-    up: [[x + w / 2, y], [x, y + h], [x + w, y + h]],
-    down: [[x, y], [x + w / 2, y + h], [x + w, y]],
-    left: [[x + w, y], [x, y + h / 2], [x + w, y + h]],
-    right: [[x, y], [x, y + h], [x + w, y + h / 2]],
-  }[widget.mark];
-  if (!corners) return;
-  context.fillStyle = css(widget.text_color);
-  context.beginPath();
-  corners.forEach(([left, top], index) => (index === 0 ? context.moveTo(left, top) : context.lineTo(left, top)));
-  context.closePath();
-  context.fill();
-}
-
-/**
- * An `Image`: the project file, fitted and cut at its round corners (but in a game made with
- * 1.0, `cut` false); its tint while it loads or when it is missing.
- */
+/** An `Image`: the project file, fitted; its tint while it loads or when it is missing. */
 function drawImage(context, widget, images) {
   const picture = widget.texture ? images.get(widget.texture) : null;
   if (!picture) {
@@ -475,23 +352,12 @@ function drawImage(context, widget, images) {
     drawW = picture.width * scale;
     drawH = picture.height * scale;
   }
-  const shown = [x + (w - drawW) / 2, y + (h - drawH) / 2, drawW, drawH];
   context.save();
-  const isCut = widget.cut !== false;
-  roundedRect(context, widget.fit === "contain" && isCut ? shown : widget.rect, isCut ? widget.radius : 0);
+  context.beginPath();
+  context.rect(x, y, w, h);
   context.clip();
-  context.drawImage(picture, ...shown);
+  context.drawImage(picture, x + (w - drawW) / 2, y + (h - drawH) / 2, drawW, drawH);
   context.restore();
-}
-
-/**
- * hud_dvui's `drawModel`: a 3D model's picture over its whole box (`modelPictures` in
- * `web/zigame.js` gave it to the widget; none while its model loads), and the ring of the focus.
- */
-function drawModel(context, widget) {
-  const [x, y, w, h] = widget.rect;
-  if (widget.picture && w > 0 && h > 0) context.drawImage(widget.picture, x, y, w, h);
-  if (widget.border > 0) strokeBox(context, widget.rect, widget.border_color, widget.border, widget.radius);
 }
 
 /**
@@ -542,110 +408,51 @@ function drawPanelImage(context, widget, images) {
 export function paintUi(context, frame, images = new Map(), { labels = true, widgets = true } = {}) {
   context.clearRect(0, 0, context.canvas.width, context.canvas.height);
   context.textBaseline = "alphabetic";
-  context.textAlign = "left";
   for (const label of labels ? frame.labels : []) {
     context.font = fontFor(label.font, label.size, label.bold);
-    // Hebrew and Arabic: the canvas turns them, once it knows at which side the line begins.
-    context.direction = label.leftward ? "rtl" : "ltr";
     const width = measureLine(context, label.text, label.size, frame.pictures);
     const { height, baseline } = metrics(context);
     const [x, y] = labelCorner(label, width, height, context.canvas);
     paintLine(context, label.text, x, y + baseline, {
       color: label.color, outline: label.outline, outlineColor: label.outline_color, shadow: label.shadow, shadowColor: label.shadow_color,
-      pictures: frame.pictures, size: label.size, face: label.font, leftward: label.leftward,
+      pictures: frame.pictures, size: label.size, face: label.font,
     });
   }
-  context.direction = "ltr";
-  // What is in something that scrolls is cut off at its edges. Neighbours share the same edges,
-  // so the clip is set once for a run of them.
-  let clipped = "";
   for (const widget of widgets ? frame.widgets : []) {
-    const wanted = widget.clip ? widget.clip.join() : "";
-    if (wanted !== clipped) {
-      if (clipped) context.restore();
-      if (wanted) {
-        context.save();
-        context.beginPath();
-        context.rect(...widget.clip);
-        context.clip();
-      }
-      clipped = wanted;
-    }
-    if (widget.drawn) drawMoved(context, widget, images, frame.pictures);
-    else drawWidget(context, widget, images, frame.pictures);
-  }
-  if (clipped) context.restore();
-}
-
-/** A widget on its way: painted as it stands at rest, bigger, somewhere else and fainter. */
-function drawMoved(context, widget, images, pictures) {
-  const [zoom, x, y, seen] = widget.drawn;
-  context.save();
-  context.transform(zoom, 0, 0, zoom, x, y);
-  context.globalAlpha *= seen;
-  drawWidget(context, widget, images, pictures);
-  context.restore();
-}
-
-/** One widget, or one piece of a list (`part`), as hud_dvui's `drawNodes` draws it. */
-function drawWidget(context, widget, images, pictures) {
-  switch (widget.kind) {
-    case "screen":
-      if (widget.dim > 0) fillBox(context, widget.rect, widget.color, 0);
-      break;
-    case "panel":
-    case "list":
-    case "field":
-    case "slider":
-    case "tabs":
-      drawFrame(context, widget, images);
-      break;
-    case "toggle":
-    case "dropdown":
-      drawFrame(context, widget, images);
-      drawLabel(context, widget, widget.align_x, pictures);
-      drawMark(context, widget);
-      break;
-    case "bar":
-      drawFrame(context, widget, images);
-      if (widget.fill_rect[2] > 0 && widget.fill_rect[3] > 0) fillBox(context, widget.fill_rect, widget.border_color, widget.radius);
-      break;
-    case "image":
-      drawImage(context, widget, images);
-      break;
-    case "model":
-      drawModel(context, widget);
-      break;
-    case "button":
-      fillBox(context, widget.rect, widget.color, widget.radius);
-      drawPanelImage(context, widget, images);
-      if (widget.border > 0) strokeBox(context, widget.rect, widget.border_color, widget.border, widget.radius);
-      drawLabel(context, widget, 0.5, pictures);
-      break;
-    case "text":
-      drawLabel(context, widget, widget.align_x, pictures);
-      break;
-    case "save_slots":
-      if (widget.border > 0) strokeBox(context, widget.rect, widget.border_color, widget.border, widget.radius);
-      drawLabel(context, widget, widget.align_x, pictures);
-      break;
-    case "part":
-      if (widget.part === "cell" || widget.part === "header_cell" || widget.part === "empty") {
+    switch (widget.kind) {
+      case "screen":
+        if (widget.dim > 0) fillBox(context, widget.rect, widget.color, 0);
+        break;
+      case "panel":
+        withGlow(context, widget, () => (widget.border > 0
+          ? strokeBox(context, widget.rect, widget.glow_color, widget.border, widget.radius)
+          : fillBox(context, widget.rect, widget.glow_color, widget.radius)));
+        fillBox(context, widget.rect, widget.color, widget.radius);
+        drawPanelImage(context, widget, images);
         if (widget.border > 0) strokeBox(context, widget.rect, widget.border_color, widget.border, widget.radius);
-        drawLabel(context, widget, widget.align_x, pictures);
-        drawMark(context, widget);
-      } else if (widget.part === "words" || widget.part === "link") {
-        drawLabel(context, widget, widget.align_x, pictures);
-      } else if (widget.part === "picture") {
+        break;
+      case "bar":
+        fillBox(context, widget.rect, widget.color, widget.radius);
+        if (widget.fill_rect[2] > 0 && widget.fill_rect[3] > 0) fillBox(context, widget.fill_rect, widget.border_color, widget.radius);
+        break;
+      case "image":
         drawImage(context, widget, images);
-      } else {
-        drawFrame(context, widget, images);
-        if (widget.part === "tab" || widget.part === "option" || widget.part === "title_bar") drawLabel(context, widget, widget.align_x, pictures);
-        if (widget.mark) drawMark(context, widget);
-      }
-      break;
-    default:
-      break;
+        break;
+      case "button":
+        fillBox(context, widget.rect, widget.color, widget.radius);
+        if (widget.focused && widget.border > 0) strokeBox(context, widget.rect, widget.border_color, widget.border, widget.radius);
+        drawLabel(context, widget, 0.5, frame.pictures);
+        break;
+      case "text":
+        drawLabel(context, widget, widget.align_x, frame.pictures);
+        break;
+      case "save_slots":
+        if (widget.border > 0) strokeBox(context, widget.rect, widget.border_color, widget.border, widget.radius);
+        drawLabel(context, widget, widget.align_x, frame.pictures);
+        break;
+      default:
+        break;
+    }
   }
 }
 

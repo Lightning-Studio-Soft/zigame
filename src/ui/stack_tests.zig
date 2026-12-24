@@ -137,51 +137,6 @@ test "screens draw in order, and the front one is the one that takes input" {
     try expectEqualStrings("over", stack.front().?.name());
 }
 
-test "a dozen screens are up at once, and their layers decide what is over what" {
-    var stack = stack_mod.Stack.init(allocator);
-    defer stack.deinit();
-    // Pushed front to back, so only the layers can put them right.
-    const layers = [_]components.screen_mod.Layer{ .overlay, .dialog, .screen, .window, .hud };
-    for (layers) |layer| {
-        const instance = try stack.push(@tagName(layer), "");
-        const root = try instance.world.createEntity();
-        // An order only sorts within a layer, so a HUD's 1000 stays under a window.
-        var screen = components.Screen{ .layer = layer, .order = if (layer == .hud) 1000 else 0 };
-        screen.setName(@tagName(layer));
-        try instance.world.setComponent(root, components.Screen, screen);
-        instance.adopt();
-    }
-    for (0..7) |index| {
-        var buffer: [16]u8 = undefined;
-        const instance = try stack.push(try std.fmt.bufPrint(&buffer, "bag{d}", .{index}), "");
-        instance.layer = .window;
-    }
-    stack.sort();
-    try expectEqual(@as(usize, 12), stack.shown().len);
-    try expectEqualStrings("hud", stack.shown()[0].name());
-    try expectEqualStrings("window", stack.shown()[1].name());
-    try expectEqualStrings("bag6", stack.shown()[8].name());
-    try expectEqualStrings("screen", stack.shown()[9].name());
-    try expectEqualStrings("dialog", stack.shown()[10].name());
-    try expectEqualStrings("overlay", stack.shown()[11].name());
-
-    // A window that is clicked comes over the others of its layer, never over the next one.
-    stack.raise(stack.find("bag2").?);
-    try expectEqualStrings("bag2", stack.shown()[8].name());
-    try expectEqualStrings("screen", stack.shown()[9].name());
-    try expectEqual(@as(usize, 12), stack.shown().len);
-}
-
-test "a script that opens screens for ever meets a named limit, not the end of memory" {
-    var stack = stack_mod.Stack.init(allocator);
-    defer stack.deinit();
-    var buffer: [16]u8 = undefined;
-    for (0..stack_mod.max_shown) |index| _ = try stack.push(try std.fmt.bufPrint(&buffer, "s{d}", .{index}), "");
-    try std.testing.expectError(error.TooManyScreens, stack.push("one_more", ""));
-    try expect(stack.remove("s0"));
-    _ = try stack.push("one_more", "");
-}
-
 test "a click runs the button's row against the GAME's variables" {
     var behind = try Behind.init();
     defer behind.deinit();
@@ -325,38 +280,4 @@ test "a hide_screen row with no target means the screen it is on" {
     try expectEqual(@as(usize, 1), outcome.requestedScreens().len);
     try expectEqualStrings("pause", outcome.requestedScreens()[0].getName());
     try expectEqual(@import("../components/reactions.zig").ScreenRequest.Verb.hide, outcome.requestedScreens()[0].kind);
-}
-
-test "a screen a trial took down is the same one when it is undone, and goes when it is kept" {
-    var stack = stack_mod.Stack.init(allocator);
-    defer stack.deinit();
-    const bag = try stack.push("bag", "ui/bag.json");
-    const map = try stack.push("map", "ui/map.json");
-    stack.raise(bag);
-    try stack.beginTrial();
-    try expect(stack.remove("map") and stack.remove("bag"));
-    try expectEqual(@as(usize, 0), stack.shown().len);
-    const again = try stack.push("bag", "ui/bag.json");
-    stack.comeBack(again);
-    try expect(again != bag and stack.worked == null);
-    stack.undoTrial();
-    try std.testing.expectEqualSlices(*stack_mod.Instance, &.{ map, bag }, stack.shown());
-    try expectEqual(@as(?*stack_mod.Instance, bag), stack.worked);
-    // Without a trial there is nothing to undo or to keep.
-    stack.undoTrial();
-    stack.keepTrial();
-    try expectEqual(@as(usize, 2), stack.shown().len);
-
-    try stack.beginTrial();
-    try expect(stack.remove("map"));
-    stack.keepTrial();
-    try std.testing.expectEqualSlices(*stack_mod.Instance, &.{bag}, stack.shown());
-
-    // Stop in the middle of one: everything goes, and nothing goes twice.
-    try stack.beginTrial();
-    try expect(stack.remove("bag"));
-    _ = try stack.push("chest", "ui/chest.json");
-    stack.clear();
-    stack.undoTrial();
-    try expectEqual(@as(usize, 0), stack.shown().len);
 }

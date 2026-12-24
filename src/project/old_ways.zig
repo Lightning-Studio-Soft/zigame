@@ -23,7 +23,6 @@ const lua_old_names = @import("../scripting/lua_old_names.zig");
 const ComponentRegistry = @import("../ecs/component_registry.zig").ComponentRegistry;
 const Project = @import("project.zig").Project;
 const blocking_io = @import("../util/blocking_io.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -237,7 +236,7 @@ pub fn paths(arena: Allocator, root: []const u8, comptime wanted: fn (path: []co
     var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return &.{};
     defer dir.close(io);
     var walker = try dir.walkSelectively(arena);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (walker.next(io) catch null) |entry| {
         const path = try arena.dupe(u8, entry.path);
         if (std.fs.path.sep != '/') std.mem.replaceScalar(u8, path, std.fs.path.sep, '/');

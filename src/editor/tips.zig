@@ -95,17 +95,6 @@ pub const Seen = struct {
         self.count += 1;
     }
 
-    /// Take `name` out again.
-    pub fn remove(self: *Seen, name: []const u8) void {
-        for (self.names[0..self.count], 0..) |*seen, index| {
-            if (!std.mem.eql(u8, seen.slice(), name)) continue;
-            std.mem.copyForwards(Name, self.names[index .. self.count - 1], self.names[index + 1 .. self.count]);
-            self.count -= 1;
-            self.names[self.count] = .{};
-            return;
-        }
-    }
-
     /// Keep everything `other` holds.
     pub fn addAll(self: *Seen, other: *const Seen) void {
         for (other.names[0..other.count]) |*name| self.add(name.slice());

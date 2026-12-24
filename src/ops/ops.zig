@@ -51,7 +51,6 @@ const run_lua_ops = @import("run_lua_ops.zig");
 const blender_ops = @import("blender_ops.zig");
 const blender_background = @import("blender_background.zig");
 const lane_background = @import("lane_background.zig");
-const history_background = @import("history_background.zig");
 const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const replay_watch = @import("replay_watch.zig");
 const tests_background = @import("tests_background.zig");
@@ -101,16 +100,8 @@ const harness_ops = @import("harness_ops.zig");
 const save_ops = @import("save_ops.zig");
 const settings_ops = @import("settings_ops.zig");
 const bundled_font_ops = @import("bundled_font_ops.zig");
-const screen_check = @import("screen_check.zig");
 const screen_ops = @import("screen_ops.zig");
-const ui_ops = @import("ui_ops.zig");
-const question_ops = @import("question_ops.zig");
-const carry_ops = @import("carry_ops.zig");
-const window_ops = @import("window_ops.zig");
-const motion_ops = @import("motion_ops.zig");
-const language_ops = @import("language_ops.zig");
 const input_ops = @import("input_ops.zig");
-const typing_ops = @import("typing_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const physics_ops = @import("physics_ops.zig");
 const prefab_ops = @import("prefab_ops.zig");
@@ -143,13 +134,10 @@ const fighting = @import("../fighting/fighting.zig");
 const crowd_mod = @import("../crowd/crowd.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_mod = @import("../cloth/cloth.zig");
-const navmesh_mod = @import("../nav/navmesh.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const animation_states_ops = @import("animation_states_ops.zig");
 const animation_graph_ops = @import("animation_graph_ops.zig");
 const limb_ik_ops = @import("limb_ik_ops.zig");
-const nav_ops = @import("nav_ops.zig");
-const nav_report_ops = @import("nav_report_ops.zig");
 const schema_mod = @import("../schema/schema.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const footprint = @import("../scene/footprint.zig");
@@ -194,7 +182,6 @@ const local_players = @import("../runtime/local_players.zig");
 const controller_ops = @import("controller_ops.zig");
 const ui = @import("../ui/mod.zig");
 const ui_validate = @import("../project/ui_validate.zig");
-const behaviour = @import("../project/behaviour.zig");
 const save_mod = @import("../save/save.zig");
 const save_paths = @import("../save/paths.zig");
 const manifest_engine_version = @import("../project/manifest.zig").engine_version;
@@ -596,8 +583,6 @@ pub const Session = struct {
     /// (`blender_background.Jobs`): the agent's calls and the exports of the
     /// `.blend` files saved under `art/`. Closing ends them all.
     blender_jobs: blender_background.Jobs = .{},
-    /// The history that is begun off the frame (`history_background.Jobs`).
-    history_start: history_background.Jobs = .{},
     /// Why the last `publish` could not sign, in the signing tool's own words:
     /// what the `/publish` sheet shows beside `error.SigningFailed`.
     publish_failure: publish_ops.Failure = .{},
@@ -663,12 +648,6 @@ pub const Session = struct {
     /// and constraints in a side table keyed by entity, reset with physics and
     /// folded into `stateDigest` when any cloth exists.
     cloths: cloth_mod.Cloths,
-    /// The walkable ground of the level and the agents on it
-    /// (docs/NAVIGATION.md), reset with physics; empty until a scene has a
-    /// `NavAgent` or something asks about the ground.
-    nav: navmesh_mod.system.Navigation,
-    /// The same ground for whoever only asks about it (`nav_ops.ask`).
-    nav_asking: nav_ops.Asking = .{},
     /// Bumped by every `play_from_here` that played, whichever door called
     /// it: the editor's preview follows it to the game's camera
     /// (`PreviewPane.followPlayFromHere`), so the agent's call shows what
@@ -746,14 +725,11 @@ pub const Session = struct {
     /// The project's UI theme (`project.json` -> `theme`), re-read by
     /// `set_theme`. Every widget's empty colour and -1 radius follows it.
     theme: ui.Theme = .{},
-    /// The project's `strings.json`, or an empty table when it has none; the lines of the
-    /// language in force go before it.
+    /// The project's `strings.json`, or an empty table when it has none.
     strings: ui.Table,
-    /// The languages the game speaks (`ops/language_ops.zig`).
-    language: language_ops.State,
-    /// What the screens show and keep: the lists' tables, the fonts they are
-    /// measured with (`ops/ui_ops.zig`).
-    screen_state: ui_ops.State,
+    /// Scratch for one screen's layout, reused so a frame of UI costs no
+    /// allocation once warm.
+    ui_nodes: std.ArrayList(ui.layout.Node) = .empty,
     /// A `quit_game` reaction row ran. `zigame run` closes its window; the
     /// editor stops play. Nothing here decides what closing means.
     quit_requested: bool = false,
@@ -1177,16 +1153,13 @@ pub const Session = struct {
             .bus = undefined,
             .mailbox = undefined,
             .crowds = undefined,
-            .nav = undefined,
             .cloths = undefined,
             .event_log = event_log,
             .seed = project.manifest().seed orelse default_seed,
             .input_map = readInputMap(allocator, &project),
             .screens = ui.Stack.init(allocator),
-            .screen_state = .init(allocator),
             .theme = readTheme(allocator, &project),
             .strings = readStrings(allocator, &project),
-            .language = .init(allocator),
             // The host's allocator: what a step records for the picture is
             // not the systems' allocation (docs/TESTING.md -> "What is counted").
             .motion = smooth_motion.Motion.init(allocator),
@@ -1213,9 +1186,9 @@ pub const Session = struct {
         self.mailbox = Mailbox.init(io, self.agentOps());
         // Its replay (of another version's recording), merge_lane, run_tests, lane_new and Blender
         // calls run off the frame once a host steps them (replay_background.zig hands on to
-        // merge_background.zig, it to tests_background.zig, then lane_background.zig,
-        // history_background.zig and blender_background.zig, which also stands first: a call waits
-        // there for the file Blender is writing).
+        // merge_background.zig, it to tests_background.zig, then lane_background.zig and
+        // blender_background.zig, which also stands first: a call waits there for the file
+        // Blender is writing).
         self.mailbox.deferrer = blender_background.waitingDeferrer(self);
         log.info("project opened: {s} ({s})", .{ self.project.manifest().name, self.project.root });
         var engine_note: [192]u8 = undefined;
@@ -1244,8 +1217,6 @@ pub const Session = struct {
         self.crowds = crowd_mod.Crowds.init(self.allocator, io);
         // Real-time XPBD cloth garments side table.
         self.cloths = cloth_mod.Cloths.init(self.allocator, io);
-        // The pool's threads make tiles and ways in memory of their own.
-        self.nav = .init(self.allocator, self.host_allocator);
         // Audio is optional the same way. A device only when the host is one
         // a person listens to (`audioModeFor`), and a device that will not
         // open leaves the session silent rather than without a mixer.
@@ -1313,8 +1284,6 @@ pub const Session = struct {
             // …and `zigame.terrain.*` the height map a terrain stands on.
             scripts.height_map_hook = .{ .ctx = self, .map = height_terrain_ops.scriptMap, .ground = procgen_ops.scriptWindowGround };
             scripts.break_now_hook = .{ .ctx = self, .call = script_ops.scriptBreakNow };
-            // …and `zigame.nav.*` the level's walkable ground.
-            scripts.nav_hook = .{ .ctx = self, .ask = nav_ops.scriptAsk, .eyes = nav_ops.scriptEyes, .walker = nav_ops.scriptWalker, .sent = nav_ops.scriptSent, .lay = nav_ops.scriptLay };
             scripts.fight_library = &self.fight_library;
             scripts.animation_library = &self.animation_library;
             scripts.viewport_hook = .{
@@ -1336,8 +1305,6 @@ pub const Session = struct {
             scripts.cue_hook = .{ .ctx = self, .play = cue_ops.scriptPlay };
             // …and `zigame.ui.*` reaches the same screens the ops, the
             // reaction rows and the pause key do (docs/UI.md).
-            scripts.ui_tables = &self.screen_state.tables;
-            scripts.ui_lists_hook = .{ .ctx = self, .selected = ui_ops.scriptSelected, .act = ui_ops.scriptAct, .value = ui_ops.scriptValue, .setValue = ui_ops.scriptSetValue, .ask = question_ops.scriptAsk, .carried = carry_ops.forScript, .window = window_ops.forScript, .setWindow = window_ops.fromScript, .play = motion_ops.fromScript, .language = language_ops.forScript, .setLanguage = language_ops.fromScript, .words = language_ops.wordsForScript };
             scripts.screen_hook = .{
                 .ctx = self,
                 .show = scriptScreenShow,
@@ -1409,7 +1376,6 @@ pub const Session = struct {
         _ = package_ops.verifyOnOpen(self);
         // The person's edit trail in this copy, as the last session left it.
         edit_trail_ops.load(self);
-        language_ops.open(self);
         return self;
     }
 
@@ -1443,8 +1409,6 @@ pub const Session = struct {
         self.replays.deinit(self);
         self.play_tests.jobs.deinit(self);
         self.lanes.jobs.deinit(self);
-        // A history that is begun is stopped, and the project left without one.
-        self.history_start.deinit(self);
         self.pictures.deinit(allocator);
         replay_watch.end(self);
         // Every Blender is ended, a call still waiting for one fails (a host
@@ -1472,8 +1436,6 @@ pub const Session = struct {
         self.procgen.deinit();
         if (self.kit) |*kit| kit.deinit();
         if (self.physics) |simulation| simulation.destroy();
-        self.nav.deinit();
-        self.nav_asking.deinit(self.allocator);
         self.crowds.deinit();
         self.cloths.deinit();
         if (self.audio) |sound| sound.destroy();
@@ -1487,8 +1449,7 @@ pub const Session = struct {
         self.screens.deinit();
         subtitle_ops.deinit(self);
         self.strings.deinit();
-        self.language.deinit();
-        self.screen_state.deinit();
+        self.ui_nodes.deinit(allocator);
         self.event_log.deinit(allocator);
         self.motion.deinit();
         if (self.frame_history) |history| history.destroy(self.host_allocator);
@@ -1546,14 +1507,6 @@ pub const Session = struct {
         return .{ .ctx = self, .vtable = &agent_vtable };
     }
 
-    /// Owner thread: the agent's turn was stopped, or the agent is gone. What
-    /// Blender makes for it ends, and so do its calls that wait for a history to
-    /// begin: a file it asked to remove would be gone minutes after Stop.
-    pub fn stopAgentsWork(self: *Session) void {
-        _ = self.blender_jobs.stop(self);
-        self.history_start.stop(self);
-    }
-
     /// Owner thread, once per frame: run the queued thread-safe calls, then
     /// apply what changed on disk (hot reload).
     pub fn pump(self: *Session) usize {
@@ -1562,7 +1515,6 @@ pub const Session = struct {
         merge_background.step(self, true);
         tests_background.step(self, true);
         lane_background.step(self, true);
-        history_background.step(self, true);
         blender_background.step(self, true);
         // The watcher's changes from earlier frames first: by now the agent's
         // lines of the frame each was seen in are folded (docs/HISTORY.md →
@@ -1575,7 +1527,6 @@ pub const Session = struct {
         procgen_ops.update(self);
         // A picture for a checkpoint made above, or one another process made.
         checkpoint_pictures.step(self);
-        nav_ops.keepShown(self);
         return ran;
     }
 
@@ -1587,14 +1538,12 @@ pub const Session = struct {
         merge_background.step(self, false);
         tests_background.step(self, false);
         lane_background.step(self, false);
-        history_background.step(self, false);
         blender_background.step(self, false);
         edit_trail_ops.settle(self);
         self.applyFileChanges();
         edit_trail_ops.saveIfDue(self);
         procgen_ops.update(self);
         checkpoint_pictures.step(self);
-        nav_ops.keepShown(self);
         return ran;
     }
 
@@ -1617,8 +1566,6 @@ pub const Session = struct {
     /// freeing it.
     pub fn setRecorder(self: *Session, recording: ?*harness.Replay) void {
         self.recorder = recording;
-        if (recording) |begun| window_ops.record(self, begun);
-        if (recording) |begun| language_ops.record(self, begun);
     }
 
     // ─── Result helpers ─────────────────────────────────────────────────
@@ -1724,16 +1671,6 @@ pub const Session = struct {
     pub const shownNanoseconds = tick_ops.shownNanoseconds;
     pub const sceneFade = tick_ops.sceneFade;
 
-    // The keyboard and a screen's text field: `typing_ops.zig`.
-    pub const isTyping = typing_ops.isTyping;
-    pub const isPadTyping = typing_ops.isPadTyping;
-    pub const typeText = typing_ops.typeText;
-    pub const keyTyped = typing_ops.keyTyped;
-    pub const composeText = typing_ops.composeText;
-    pub const caretRect = typing_ops.caretRect;
-    pub const chosenText = typing_ops.chosenText;
-    pub const useClipboard = typing_ops.useClipboard;
-
     // The players' input, the input map and rumble: `input_ops.zig`.
     pub const scriptInput = input_ops.scriptInput;
     pub const playerInput = input_ops.playerInput;
@@ -1751,7 +1688,6 @@ pub const Session = struct {
     pub const requestRumble = input_ops.requestRumble;
     pub const setHaptics = input_ops.setHaptics;
     pub const setVoice = read_aloud_ops.setVoice;
-    pub const setEdges = ui_ops.setEdges;
     pub const freeInputMap = input_ops.freeInputMap;
     pub const freeInputContexts = input_ops.freeInputContexts;
 
@@ -1776,7 +1712,6 @@ pub const Session = struct {
     pub const presentationNodes = screen_ops.presentationNodes;
     pub const freeScreens = screen_ops.freeScreens;
     pub const freeScreenLayout = screen_ops.freeScreenLayout;
-    pub const freeScreenCheck = screen_check.free;
 
     // The scripts' and behaviours' hooks: `script_ops.zig`.
     pub const scriptErrors = script_ops.scriptErrors;
@@ -1946,7 +1881,6 @@ pub const Session = struct {
         .hideScreen = screen_ops.opHideScreen,
         .getScreens = screen_ops.opGetScreens,
         .screenLayout = screen_ops.opScreenLayout,
-        .screenCheck = screen_check.opScreenCheck,
         .getTheme = settings_ops.opGetTheme,
         .listFonts = bundled_font_ops.opListFonts,
         .getWindowSettings = settings_ops.opGetWindowSettings,
@@ -2097,8 +2031,6 @@ pub const Session = struct {
         .animationStates = animation_states_ops.opAnimationStates,
         .animationGraph = animation_graph_ops.opAnimationGraph,
         .limbStats = limb_ik_ops.opLimbStats,
-        .navReport = nav_report_ops.opNavReport,
-        .navRoute = nav_report_ops.opNavRoute,
         .getProgress = gameflow_ops.opGetProgress,
         .resetProgress = gameflow_ops.opResetProgress,
         .startLevel = gameflow_ops.opStartLevel,
@@ -2114,7 +2046,6 @@ pub const Session = struct {
         .setDebugDraw = transform_ops.opSetDebugDraw,
         .debugView = transform_ops.opDebugView,
         .history = history_ops.opHistory,
-        .startHistory = history_ops.opStartHistory,
         .planRollback = history_ops.opPlanRollback,
         .rollback = history_ops.opRollback,
         .returnToLatest = history_ops.opReturnToLatest,
@@ -2266,8 +2197,7 @@ pub const Session = struct {
         // The screens are judged separately, because they need what the generic
         // validator has no reason to know: the open world and the project's
         // strings table (`project/ui_validate.zig`).
-        const own_strings = self.strings.own();
-        parts[count] = try ui_validate.diagnose(allocator, &self.project, &self.registry, &self.world, &own_strings);
+        parts[count] = try ui_validate.diagnose(allocator, &self.project, &self.registry, &self.world, &self.strings);
         count += 1;
         // Native code: the last build's `path:line` errors, a system
         // failure, a stale build — reported, never built from here.
@@ -2489,17 +2419,14 @@ pub const Session = struct {
 /// The project's theme (`project.json` -> `theme`); the `clean` preset when
 /// the file does not say, which is what every project written before Phase 11
 /// gets (docs/UI.md).
-pub fn readTheme(allocator: Allocator, project: *const Project) ui.Theme {
-    const draws_as_written = behaviour.of(project.manifest()).screens_draw_as_written;
-    var theme = ui.theme.default();
-    theme.draws_as_written = draws_as_written;
-    if (project.readFile(allocator, "project.json", 1 << 20)) |bytes| {
-        defer allocator.free(bytes);
-        if (ui.theme.fromManifestJsonAs(allocator, bytes, draws_as_written)) |read| theme = read else |err| {
-            log.warn("project.json: theme not read ({s}); the default theme is in use", .{@errorName(err)});
-        }
-    } else |_| {}
-    return theme;
+fn readTheme(allocator: Allocator, project: *const Project) ui.Theme {
+    const bytes = project.readFile(allocator, "project.json", 1 << 20) catch
+        return ui.theme.default();
+    defer allocator.free(bytes);
+    return ui.theme.fromManifestJson(allocator, bytes) catch |err| {
+        log.warn("project.json: theme not read ({s}); the default theme is in use", .{@errorName(err)});
+        return ui.theme.default();
+    };
 }
 
 /// The project's `strings.json`, or an empty table. A project without one is
@@ -2760,8 +2687,6 @@ test {
     _ = @import("newer_files_tests.zig");
     // …and the screens under presses of a person's length, not one frame.
     _ = @import("screen_input_tests.zig");
-    // …and as many screens as a game needs, in layers (docs/UI.md -> "Layers").
-    _ = @import("screen_layers_tests.zig");
     // …and a scene load in a running game: which screens come back, and the
     // press that asked for the load spent (G1, G2).
     _ = @import("game_host_tests.zig");
@@ -2780,12 +2705,6 @@ test {
     _ = @import("time_controls_ops_tests.zig");
     // The crowds (Phase 25, docs/SCALE.md): the ops, the Lua table and Stop.
     _ = @import("crowd_ops_tests.zig");
-    // Navigation (docs/NAVIGATION.md): agents on physics bodies.
-    _ = @import("nav_ops_tests.zig");
-    _ = @import("nav_limits_ops_tests.zig");
-    _ = @import("nav_report_ops_tests.zig");
-    _ = @import("nav_physics_tests.zig");
-    _ = @import("nav_wood_tests.zig");
     // `run_tests` gives back the world it found (it is on the agent's allowlist).
     _ = @import("run_tests_world_tests.zig");
     _ = @import("gameflow_ops.zig");
@@ -2811,7 +2730,6 @@ test {
     _ = @import("merge_lane_ops.zig");
     // lane_new off the frame: the editor's frames run while git makes the copy.
     _ = @import("lane_background.zig");
-    _ = @import("history_background.zig");
     _ = @import("tests_background.zig");
     _ = @import("test_children.zig");
     _ = @import("merge_background.zig");

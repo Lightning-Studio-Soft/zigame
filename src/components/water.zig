@@ -110,5 +110,4 @@ pub const meta = component_meta.describe(Water, .{
     .name = "Water",
     .category = "Rendering",
     .description = "A rectangle of moving water, lit and see-through, its waves driven by the scene clock.",
-    .also = "sea ocean lake river waves",
 }, &fields);

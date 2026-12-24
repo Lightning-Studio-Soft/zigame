@@ -14,9 +14,6 @@ Linux and macOS. The bar for a game made with it: `docs/GAME_QUALITY.md`. How to
    every phase gate is a headless scenario test before any live drive. Say what you ran. Judge
    visual work by rendering and reading the PNG (`zigame screenshot`), or by numbers (`zigame ui
    dump` / `ui lint`, `zigame screen <p> layout <name>`), never by reading code.
-   **A change is checked with the tests near it** (`-Dtest-filter`, `tools/graph tests <file>`), also
-   before its pull request. The whole suite (`test:all` without a filter, `tools/verify.sh`) runs
-   before a release only, and every night on `main`.
 2. **Never commit or push without the go-ahead of the person you work for**; commit by explicit path.
    **Every change reaches `main` through a pull request**: branch from `main`, push the branch, open
    the pull request (CONTRIBUTING.md → "Send a pull request"); never push to `main` directly, and never
@@ -66,7 +63,7 @@ tools/zig build test                                             # core tier, no
 tools/zig build test:all [-Dtest-filter="name"]                  # everything, needs a GPU; filter ~30 s
 tools/zig build web-check | web-test | test:tools | perf-check | fuzz
 tools/zig fmt --check build.zig src/ game/ tools/                # the formatting gate
-tools/verify.sh [--core]                                         # the whole local verification, before a release
+tools/verify.sh [--core]                                         # the whole local verification
 ```
 
 Layout: `src/` the engine (`core.zig` no C deps, `scene_mod.zig`, `engine.zig` the public API),
@@ -97,7 +94,6 @@ measuring). `.claude/rules/zig-conventions.md` loads for any `.zig` file. Skills
 - the player's own controls, prompts, controllers, accessibility: docs/CONTROLS.md
 - assets, import, kits, the Blender pipeline: docs/ASSETS.md
 - networking: docs/NETWORKING.md; crowds, jobs: docs/SCALE.md; procedural worlds: docs/PROCGEN.md
-- agents that find their way (`NavAgent`), the walkable ground, links: docs/NAVIGATION.md
 - templates and example games: docs/TEMPLATES.md
 - packaging, publishing, signing, the updater: docs/PACKAGING.md; the browser build: docs/WEB.md
 - what reaches the network, trusting a project, crash reports: docs/PRIVACY.md

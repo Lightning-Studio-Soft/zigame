@@ -32,7 +32,6 @@ const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const reactions = @import("reactions.zig");
 const event_bus = @import("event_bus.zig");
-const nav_agent = @import("nav_agent.zig");
 const Transform = @import("../math/transform.zig").Transform;
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
@@ -156,7 +155,6 @@ pub const meta = component_meta.describeWithRows(Mover, .{
     .name = "Mover",
     .category = "Behaviour",
     .description = "Moves the entity with no script: along waypoints, back and forth, turning, or facing a target. With a kinematic RigidBody and a Collider it is a moving platform a CharacterBody rides.",
-    .also = "platform elevator patrol path",
 }, &fields, &rows);
 
 /// Axes shorter than this have no direction and are ignored.
@@ -203,8 +201,7 @@ fn tickModes(ctx: *reactions.Context, dt: f32, which: Which) void {
         // Copy the settings, then write through a fresh pointer: emitting is
         // allocation-free but the transform lookup below borrows the world too.
         switch (mover.mode) {
-            // An agent walks the points itself, round what is in the way.
-            .waypoints => if (!nav_agent.isWalking(ctx.world, entity)) tickWaypoints(ctx, entity, dt),
+            .waypoints => tickWaypoints(ctx, entity, dt),
             .oscillate => tickOscillate(ctx, entity, dt),
             .rotate => tickRotate(ctx, entity, dt),
             .look_at => tickLookAt(ctx, entity, dt),
@@ -241,49 +238,46 @@ fn tickWaypoints(ctx: *reactions.Context, entity: Entity, dt: f32) void {
     if (advance(moved, points.len)) ctx.bus.emitAbout(.loop, entity, event_bus.null_entity, 0);
 }
 
-/// Where on its path something is: the point it goes to, and which way along.
-pub const Stop = struct {
-    index: u8 = 0,
-    reverse: bool = false,
-    /// A `once` path that is over.
-    finished: bool = false,
-};
-
-/// Go on from the point just reached. `turned` says the path turned round,
-/// wrapped or finished — the `loop` event.
-pub fn after(loop: Loop, count: usize, stop: Stop) struct { stop: Stop, turned: bool } {
-    var next = stop;
-    if (count <= 1) {
-        next.finished = loop == .once;
-        return .{ .stop = next, .turned = true };
-    }
-    const last = stop.index + 1 >= count;
-    switch (loop) {
-        .loop => next.index = if (last) 0 else stop.index + 1,
-        .ping_pong => {
-            if (stop.reverse) {
-                next.reverse = stop.index != 0;
-                next.index = if (stop.index == 0) 1 else stop.index - 1;
-                return .{ .stop = next, .turned = stop.index == 0 };
-            }
-            next.reverse = last;
-            next.index = if (last) @intCast(count - 2) else stop.index + 1;
-        },
-        .once => if (last) {
-            next.finished = true;
-        } else {
-            next.index += 1;
-        },
-    }
-    return .{ .stop = next, .turned = last };
-}
-
+/// Move `index` on. Returns whether the path turned round, wrapped or finished
+/// — the `loop` event.
 fn advance(mover: *Mover, count: usize) bool {
-    const next = after(mover.loop, count, .{ .index = mover.index, .reverse = mover.reverse, .finished = mover.finished });
-    mover.index = next.stop.index;
-    mover.reverse = next.stop.reverse;
-    mover.finished = next.stop.finished;
-    return next.turned;
+    if (count <= 1) {
+        mover.finished = mover.loop == .once;
+        return true;
+    }
+    switch (mover.loop) {
+        .loop => {
+            const next = @as(usize, mover.index) + 1;
+            mover.index = @intCast(next % count);
+            return next >= count;
+        },
+        .ping_pong => {
+            if (mover.reverse) {
+                if (mover.index == 0) {
+                    mover.reverse = false;
+                    mover.index = 1;
+                    return true;
+                }
+                mover.index -= 1;
+                return false;
+            }
+            if (mover.index + 1 >= count) {
+                mover.reverse = true;
+                mover.index = @intCast(count - 2);
+                return true;
+            }
+            mover.index += 1;
+            return false;
+        },
+        .once => {
+            if (mover.index + 1 >= count) {
+                mover.finished = true;
+                return true;
+            }
+            mover.index += 1;
+            return false;
+        },
+    }
 }
 
 fn tickOscillate(ctx: *reactions.Context, entity: Entity, dt: f32) void {

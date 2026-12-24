@@ -26,7 +26,8 @@
 //! - **Antigravity CLI**: the options its session reports, with the levels
 //!   each model takes; before one, only the default (`agy models` asks Google).
 const std = @import("std");
-const launch = @import("launch.zig");
+const program_path = @import("../util/program_path.zig");
+const child_run = @import("../util/child_run.zig");
 const api = @import("api.zig");
 
 const Allocator = std.mem.Allocator;
@@ -223,30 +224,33 @@ pub const claude_static: ModelList = .{
 /// command, no network, no turn); nothing for Gemini and Antigravity. A missing
 /// executable or a failed ask is an empty list — the picker then offers only
 /// the CLI's default. Never an error but allocation.
-pub fn list(allocator: Allocator, io: std.Io, provider: api.Provider, executable: ?[]const u8, set_up: ?*const launch.SetUp) Allocator.Error!ModelList {
+pub fn list(allocator: Allocator, io: std.Io, provider: api.Provider, executable: ?[]const u8) Allocator.Error!ModelList {
     return switch (provider) {
         .claude => claude_static,
         .gemini, .antigravity => .{},
         .codex => blk: {
             const path = executable orelse break :blk .{};
-            break :blk askCodex(allocator, io, path, set_up, false);
+            break :blk askCodex(allocator, io, path, false);
         },
     };
 }
 
 /// **Codex's catalog, asked of the CLI**: the bundled one (`live` false, no
-/// network), or the one its provider offers the account of `set_up` (`live`:
+/// network), or the one its provider offers the person's account (`live`:
 /// the CLI goes to the network — call it only off the frame loop, once a
 /// Codex session has started). Empty when the command fails.
-pub fn askCodex(allocator: Allocator, io: std.Io, executable: []const u8, set_up: ?*const launch.SetUp, live: bool) Allocator.Error!ModelList {
+pub fn askCodex(allocator: Allocator, io: std.Io, executable: []const u8, live: bool) Allocator.Error!ModelList {
     const args: []const []const u8 = if (live) &codex_live_catalog_args else &codex_catalog_args;
     var argv: [1 + codex_catalog_args.len][]const u8 = undefined;
     argv[0] = executable;
     for (args, 1..) |arg, index| argv[index] = arg;
-    var environ = try launch.environ(allocator, null, set_up);
-    defer environ.deinit();
-    const result = launch.run(allocator, io, &environ, .{
+    // A cmd.exe shim (npm's `claude.cmd`, `codex.cmd`) finds its bare `node` in the
+    // working directory first unless told not to (util/program_path.zig).
+    var child_environ = program_path.childEnviron(allocator) catch null;
+    defer if (child_environ) |*map| map.deinit();
+    const result = child_run.run(allocator, io, .{
         .argv = argv[0 .. 1 + args.len],
+        .environ_map = if (child_environ) |*map| map else null,
         .stdout_limit = .limited(max_catalog_bytes),
         .stderr_limit = .limited(16 * 1024),
         .timeout = .{ .duration = .{ .raw = .fromSeconds(if (live) 30 else 10), .clock = .awake } },

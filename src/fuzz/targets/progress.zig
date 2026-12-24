@@ -22,9 +22,7 @@ pub const target = Target{
         "zigame_progress", "levels",       "scene",      "completed",
         "best_time",       "best_score",   "settings",   "volume",
         "master",          "music",        "sfx",        "ui",
-        "fullscreen",      "render_scale", "frame_rate", "windows",
-        "screen",          "window",       "offset",     "size",
-        "locked",          "still",        "language",
+        "fullscreen",      "render_scale", "frame_rate",
     },
 };
 

@@ -33,9 +33,6 @@ const shortcut_sheet_tag = preview_pane.shortcut_sheet_tag;
 const shortcut_tour_tag = preview_pane.shortcut_tour_tag;
 const shortcut_features_tag = preview_pane.shortcut_features_tag;
 const shortcut_first_key_tag = preview_pane.shortcut_first_key_tag;
-const shortcut_search_tag = preview_pane.shortcut_search_tag;
-const shortcut_search_clear_tag = preview_pane.shortcut_search_clear_tag;
-const search_field = @import("search_field.zig");
 const version_caption_tag = preview_pane.version_caption_tag;
 const sheetRect = preview_pane.sheetRect;
 const fittedSheetRect = preview_pane.fittedSheetRect;
@@ -60,7 +57,6 @@ pub fn closeSheets(self: *PreviewPane) void {
     if (self.camera_sheet.open) self.camera_sheet.renaming = null;
     if (self.publish_sheet.open) self.publish_sheet.close();
     if (self.merge_sheet.isOpen()) self.merge_sheet.close();
-    self.settings_sheet.closed();
     for (std.enums.values(Sheet)) |sheet| sheet.flag(self).* = false;
     self.input.listening = null;
 }
@@ -104,7 +100,6 @@ pub fn toggleShortcuts(self: *PreviewPane) void {
     const opening = !self.show_shortcuts;
     self.closeSheets();
     self.show_shortcuts = opening;
-    if (opening) self.shortcut_search.reset();
 }
 
 /// **The snapshots sheet opened, or closed when it is up**: the tool bar's
@@ -113,9 +108,7 @@ pub fn toggleSnapshots(self: *PreviewPane) void {
     const opening = !self.show_snapshots;
     self.closeSheets();
     self.show_snapshots = opening;
-    if (!opening) return;
-    self.snapshot_search.reset();
-    self.refreshSnapshotList();
+    if (opening) self.refreshSnapshotList();
 }
 
 /// The tag of the frosted scrim under whichever sheet is up.
@@ -233,7 +226,6 @@ pub fn toggleSettings(self: *PreviewPane) void {
 }
 
 fn closeSettings(self: *PreviewPane) void {
-    self.settings_sheet.closed();
     self.settings_sheet.open = false;
     self.input.listening = null;
 }
@@ -481,7 +473,7 @@ pub fn drawPublishSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassScen
 }
 
 pub fn drawScenesSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    const rect = fittedSheetRect(free, .{ .tag = scenes_sheet_mod.sheet_tag, .list = scenes_sheet_mod.list_tag, .width = scenes_sheet_mod.sheet_width, .still = self.scenes_sheet.searching() });
+    const rect = fittedSheetRect(free, .{ .tag = scenes_sheet_mod.sheet_tag, .list = scenes_sheet_mod.list_tag, .width = scenes_sheet_mod.sheet_width });
     switch (self.scenes_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
         .none => {},
         .close => {
@@ -667,13 +659,6 @@ pub fn drawSettingsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
         .physics_saved => self.recordDirectEdit("Updated physics settings"),
         .audio_saved => self.recordDirectEdit("Updated audio settings"),
         .rendering_saved => self.recordDirectEdit("Updated rendering settings"),
-        .performance_saved => self.recordDirectEdit("Updated performance settings"),
-        .network_saved => self.recordDirectEdit("Updated network settings"),
-        .why_slow => {
-            closeSettings(self);
-            self.perf_overlay.open = true;
-            self.perf_overlay.page = .why;
-        },
         .metadata_saved => self.recordDirectEdit("Updated project details"),
         .behaviour_turned => |caption| self.recordDirectEdit(caption),
         // The gizmo re-reads the steps from the live manifest every frame
@@ -695,10 +680,6 @@ pub fn drawSettingsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
             self.sign_in_request = true;
             closeSettings(self);
         },
-        .set_up_agent => |provider| {
-            self.set_up_request = provider;
-            closeSettings(self);
-        },
     }
 }
 
@@ -715,14 +696,6 @@ pub fn takeBlenderCardRequest(self: *PreviewPane) bool {
 pub fn takeSignInRequest(self: *PreviewPane) bool {
     const asked = self.sign_in_request;
     self.sign_in_request = false;
-    return asked;
-}
-
-/// Settings asked for the chat's setup card, for this agent; answered once,
-/// then cleared.
-pub fn takeSetUpRequest(self: *PreviewPane) ?settings_sheet_mod.Provider {
-    const asked = self.set_up_request;
-    self.set_up_request = null;
     return asked;
 }
 
@@ -767,12 +740,6 @@ pub fn drawShortcutSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
     // A key opened it (F1, a chip pressed with Enter): the keyboard goes
     // with it (`theme_dvui.focusGlassOnPress`).
     theme_dvui.focusGlassOnPress(sheet);
-    // The search has the keyboard, and a field's keys never reach the pane's
-    // own Esc (`preview_input.escapeStack`).
-    if (dvui.focusedSubwindowId() == dvui.subwindowCurrentId() and self.shortcut_search.escaped()) {
-        self.show_shortcuts = false;
-        return;
-    }
 
     {
         var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
@@ -811,19 +778,6 @@ pub fn drawShortcutSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
         }
     }
 
-    self.shortcut_search.draw(@src(), shortcuts.table.len, .{ .tag = shortcut_search_tag, .clear_tag = shortcut_search_clear_tag, .placeholder = "Search keys and what they do" });
-    const query = self.shortcut_search.text();
-    // In the order of the list, so a group stays one: Up and Down go through
-    // the rows, and a row does nothing when Enter is pressed on it.
-    var found: [shortcuts.table.len]bool = undefined;
-    var left: usize = 0;
-    for (&shortcuts.table, &found) |*entry, *is_found| {
-        is_found.* = shortcuts.isFound(query, entry);
-        left += @intFromBool(is_found.*);
-    }
-    _ = self.shortcut_search.settle(left);
-    var position: usize = 0;
-
     var scroll = ds.scrollArea(@src()).expand(.both).draw();
     defer scroll.deinit();
     // ⚠ The scroll bar is drawn OVER the content, not beside it, so a row
@@ -835,30 +789,23 @@ pub fn drawShortcutSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
         .padding = .{ .w = shortcut_scrollbar_width },
     });
     defer list.deinit();
-    if (left == 0) search_field.nothing(@src(), "key", query);
 
     inline for (@typeInfo(shortcuts.Group).@"enum".field_names, 0..) |name, group_index| {
         const group = @field(shortcuts.Group, name);
-        const is_left = for (&shortcuts.table, &found) |*entry, is_found| {
-            if (is_found and entry.group == group) break true;
-        } else false;
-        if (is_left) dvui.labelNoFmt(@src(), group.title(), .{}, .{
+        dvui.labelNoFmt(@src(), group.title(), .{}, .{
             .id_extra = group_index,
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = theme.accent },
             .padding = ds.paddingXY(0, theme.space_xs),
         });
         for (shortcuts.table, 0..) |entry, row| {
-            if (entry.group != group or !found[row]) continue;
+            if (entry.group != group) continue;
             var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_md }, .{
                 .id_extra = group_index * 1000 + row,
                 .expand = .horizontal,
-                // The first of what is left.
-                .tag = if (position == 0) shortcut_first_key_tag else null,
+                .tag = if (row == 0) shortcut_first_key_tag else null,
             });
             defer line.deinit();
-            self.shortcut_search.mark(position, line.data());
-            position += 1;
             var key_buffer: [40]u8 = undefined;
             dvui.labelNoFmt(@src(), shortcuts.bindingText(&key_buffer, entry.binding), .{}, .{
                 .font = ds.fontMono(theme.font_size_sm),

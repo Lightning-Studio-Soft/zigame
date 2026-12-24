@@ -44,7 +44,7 @@ const Sheet = struct {
     sandbox: []u8,
     root: []u8,
     session: *Session,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     harness: *Harness,
     launcher: []u8,
     /// This machine's own target's stand-in, in a folder of its own: never
@@ -106,7 +106,7 @@ const Sheet = struct {
             .runtime_cache = sandbox,
         };
         try fixture.prepareGame(allocator, session, sign.generate(io));
-        self.scene = try ui_dump.Scene.create(allocator, harness, session);
+        self.scene = try ui_dump.Scene.init(allocator, harness, session);
         self.scene.preview.publish_sheet.recorder = &self.recorder;
         return self;
     }
@@ -148,7 +148,7 @@ const Sheet = struct {
     }
 
     fn deinit(self: *Sheet) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.session.deinit();
         allocator.free(self.bin);
         allocator.free(self.home);

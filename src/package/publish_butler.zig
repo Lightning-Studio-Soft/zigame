@@ -42,7 +42,7 @@
 //! the last lines of its output and what those lines said (the login link, the
 //! progress, the build number, butler's error), and its caller — the sheet's
 //! frame, or a blocking CLI loop — polls it. The pattern of
-//! `agent/console_process.zig`'s `ConsoleProcess`, whose rules it keeps: its own
+//! `editor/console_card.zig`'s `ConsoleProcess`, whose rules it keeps: its own
 //! `std.Io.Threaded`, the reap on the owning thread, and the pipes taken out of
 //! the `Child` before a kill.
 //!
@@ -416,7 +416,6 @@ pub const Running = struct {
     /// Stop it if it runs, join everything, free it.
     pub fn destroy(self: *Running) void {
         self.stop();
-        self.threaded.deinit();
         self.allocator.destroy(self);
     }
 

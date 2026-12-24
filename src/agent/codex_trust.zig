@@ -6,7 +6,7 @@
 //!
 //! Blocking, and bounded: it runs on the host's own thread (started by
 //! `CodexHost.spawn`, joined by the first `send`), with a reader thread for the
-//! app-server's stdout and a deadline. ⚠ The rules of `console_process.zig`
+//! app-server's stdout and a deadline. ⚠ The rules of `editor/console_card.zig`
 //! apply: the process is spawned, waited for and killed by the SAME thread
 //! (this one), and the read end is moved out of the `Child` before a kill, so
 //! the kill never closes a handle a blocked read is inside; the pipe is closed
@@ -15,11 +15,12 @@
 //! the app-server answers `initialize` and exits without `hooks/list`
 //! (captured on 0.155).
 const std = @import("std");
+const program_path = @import("../util/program_path.zig");
 const codex_hook = @import("codex_hook.zig");
-const launch = @import("launch.zig");
 const stdin_writer = @import("stdin_writer.zig");
 
 const Allocator = std.mem.Allocator;
+const child_run = @import("../util/child_run.zig");
 const log = @import("../util/log.zig").scoped(.agent);
 
 /// How long the lookup may take before the session goes on without the hook
@@ -37,15 +38,17 @@ pub const Result = union(enum) {
     problem: []const u8,
 };
 
-/// Runs `argv` (`<codex> app-server -c <codex_hook.config_arg>`) in `cwd` with
-/// `set_up`, whose own folder keeps its own trust, asks it `hooks/list` for `cwd`
-/// and returns the trust override for our hook. Never fails: every failure is a
-/// `.problem`.
-pub fn lookup(allocator: Allocator, io: std.Io, argv: []const []const u8, cwd: []const u8, set_up: ?*const launch.SetUp, timeout_ms: i64) Result {
-    var environ = launch.environ(allocator, null, set_up) catch return .{ .problem = "out of memory" };
-    defer environ.deinit();
-    var started = launch.spawn(io, &environ, .{
+/// Runs `argv` (`<codex> app-server -c <codex_hook.config_arg>`) in `cwd`,
+/// asks it `hooks/list` for `cwd` and returns the trust override for our hook.
+/// Never fails: every failure is a `.problem`.
+pub fn lookup(allocator: Allocator, io: std.Io, argv: []const []const u8, cwd: []const u8, timeout_ms: i64) Result {
+    // A cmd.exe shim (npm's `claude.cmd`, `codex.cmd`) finds its bare `node` in the
+    // working directory first unless told not to (util/program_path.zig).
+    var child_environ = program_path.childEnviron(allocator) catch null;
+    defer if (child_environ) |*map| map.deinit();
+    var started = child_run.spawn(io, .{
         .argv = argv,
+        .environ_map = if (child_environ) |*map| map else null,
         .cwd = .{ .path = cwd },
         .stdin = .pipe,
         .stdout = .pipe,

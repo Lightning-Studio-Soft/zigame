@@ -4,8 +4,7 @@
 //! per-project state in `.zigame/agent.json` (session id, provider, model — the
 //! next open resumes the same conversation — plus the person's model pick and
 //! the conversation's running cost total, per provider in
-//! `.zigame/agent-<provider>.json`), which of the person's accounts it runs with
-//! (`session_accounts.zig`), what each turn cost (`turn_usage.Meter`
+//! `.zigame/agent-<provider>.json`), what each turn cost (`turn_usage.Meter`
 //! over that running total), plan turns and their one card-worthy prompt,
 //! the standing instructions in
 //! `.zigame/agent-system.md`, and the `approve` bridge the MCP server calls on
@@ -47,14 +46,11 @@ const std = @import("std");
 const agent = @import("../agent/agent.zig");
 const api = agent.api;
 const discover = agent.discover;
-const setup = agent.setup;
 const mcp_tools = @import("../mcp/tools.zig");
 const lane_route = @import("../mcp/lane_route.zig");
 const permissions = @import("../project/permissions.zig");
 const agent_recipes = @import("../project/agent_recipes.zig");
 const ask_ops = @import("../ops/ask_ops.zig");
-const session_accounts = @import("session_accounts.zig");
-const SessionAccounts = session_accounts.SessionAccounts;
 const art_styles = @import("../project/art_styles.zig");
 const chosen_style = @import("chosen_style.zig");
 const Project = @import("../project/project.zig").Project;
@@ -89,11 +85,6 @@ pub const Options = struct {
     /// this editor run is skipped, as if the person had turned the switch on
     /// for this project — in a trusted project only, never remembered.
     skip_permissions: bool = false,
-    /// Look for the CLIs before `create` returns, not beside the window: what is sent
-    /// at startup (`--say`, `--turbo`) needs its agent there.
-    look_first: bool = false,
-    /// Where the person's accounts are; null is this computer's (a test names its own).
-    accounts_place: ?agent.accounts.Place = null,
 };
 
 /// Where the person stands on the folder's trust card (docs/PRIVACY.md →
@@ -145,15 +136,16 @@ pub const AgentSession = struct {
     host: agent.Host,
     /// The provider actually in use.
     provider: api.Provider,
-    /// Which of the person's accounts each provider runs with in this project.
-    accounts: SessionAccounts,
     /// Every provider's discovery, so the first-run card can list them all.
     /// Indexed by `@intFromEnum(provider)`.
     discoveries: [provider_count]api.Discovery,
+    /// **Where `rediscover` looks**, when not this process's environment: a
+    /// test's scratch PATH (the strings are borrowed and outlive the session),
+    /// so the CLI an Install "put there" is found there and nowhere else. Null
+    /// is the real environment (`discover.discoverAll`).
+    discovery_env: ?discover.Env = null,
     options: Options,
     status: Status = .no_cli,
-    /// Nobody has looked yet which CLIs are here (`create`).
-    looking: bool = false,
     /// **The folder's trust** (`Trust`): the project runtime sets it from the
     /// trust card before the first spawn; every spawn reads it.
     trust: Trust = .trusted,
@@ -224,7 +216,7 @@ pub const AgentSession = struct {
     /// (`ChatPane.checkSignInAtStart`).
     spawns: u32 = 0,
     /// **When the CLI compacts its conversation**, in tokens: the
-    /// person's Settings → Coding agents (`settings.agent_compact_tokens`),
+    /// person's Settings → Agent (`settings.agent_compact_tokens`),
     /// handed to the adapter at every spawn; null is Auto, the CLI's own.
     /// `create` reads it from `editor.json`; `followAutoCompact` keeps it in
     /// step with the sheet.
@@ -356,31 +348,16 @@ pub const AgentSession = struct {
         tool_use_id: []u8 = &.{},
     };
 
-    /// Resolve which provider to use and build the session (heap-allocated: the MCP
-    /// thread and the host keep its address). Nothing is spawned yet, and no CLI is
-    /// known: `looking` until the setup card's look beside the window brings what is
-    /// here (`takeLook`). A look starts each CLI, which takes seconds on a cold disk.
+    /// Discover every provider's CLI, resolve which to use, and build the
+    /// session (heap-allocated: the MCP thread and the host keep its address).
+    /// Nothing is spawned yet.
     pub fn create(allocator: Allocator, project: *const Project, options: Options) Allocator.Error!*AgentSession {
-        var accounts: SessionAccounts = .init(allocator, options.accounts_place);
-        errdefer accounts.deinit();
-        _ = try accounts.read(project);
-        var found = if (options.look_first) try discover.discoverAll(allocator, accounts.in_use) else notLooked();
-        errdefer for (&found) |*one| discover.deinitDiscovery(allocator, one);
-        const self = try createFrom(allocator, project, options, accounts, found);
-        self.looking = !options.look_first;
+        const discoveries = try discover.discoverAll(allocator);
+        const self = try createWithAll(allocator, project, options, discoveries);
         // The first spawn comes before the shell has its settings store.
         self.auto_compact_tokens = settings.readCurrent(allocator).agent_compact_tokens;
         self.live_models = true;
         return self;
-    }
-
-    /// Every provider as nobody has looked for it.
-    fn notLooked() [provider_count]api.Discovery {
-        var out: [provider_count]api.Discovery = undefined;
-        for (std.enums.values(api.Provider), &out) |provider, *found| {
-            found.* = .{ .provider = provider, .executable = null, .version = null, .install_hint = discover.installHint(provider) };
-        }
-        return out;
     }
 
     /// `create` with explicit discovery results (tests). Takes ownership of them.
@@ -388,20 +365,6 @@ pub const AgentSession = struct {
         allocator: Allocator,
         project: *const Project,
         options: Options,
-        discoveries: [provider_count]api.Discovery,
-    ) Allocator.Error!*AgentSession {
-        var accounts: SessionAccounts = .init(allocator, options.accounts_place);
-        errdefer accounts.deinit();
-        _ = try accounts.read(project);
-        return createFrom(allocator, project, options, accounts, discoveries);
-    }
-
-    /// Takes ownership of `accounts` and `discoveries`, unless it fails.
-    fn createFrom(
-        allocator: Allocator,
-        project: *const Project,
-        options: Options,
-        accounts: SessionAccounts,
         discoveries: [provider_count]api.Discovery,
     ) Allocator.Error!*AgentSession {
         const preferred = offeredChoice(options.provider, "--agent") orelse
@@ -417,7 +380,6 @@ pub const AgentSession = struct {
             .project = project,
             .host = undefined,
             .provider = provider,
-            .accounts = accounts,
             .discoveries = discoveries,
             .options = options,
             .threaded = .init(std.heap.page_allocator, .{}),
@@ -515,7 +477,6 @@ pub const AgentSession = struct {
         _ = self.stopTurbo();
         self.stop();
         self.host.destroy();
-        self.accounts.deinit();
         for (&self.discoveries) |*found| discover.deinitDiscovery(self.allocator, found);
         self.dropHeld();
         self.held_turns.deinit(self.allocator);
@@ -832,7 +793,7 @@ pub const AgentSession = struct {
     /// it changed.
     fn syncChoice(self: *AgentSession) bool {
         self.choice_generation = agent.state_file.generation();
-        const fresh = agent.state_file.readChoiceOf(self.allocator, self.project, self.provider, self.accounts.idOf(self.provider));
+        const fresh = agent.state_file.readChoice(self.allocator, self.project, self.provider);
         const changed = !sameOptional(self.model_choice, fresh.model) or !sameOptional(self.effort_choice, fresh.effort);
         if (self.model_choice) |old| self.allocator.free(old);
         if (self.effort_choice) |old| self.allocator.free(old);
@@ -844,7 +805,7 @@ pub const AgentSession = struct {
     /// Ask the active provider's CLI which models it takes (`agent.models`:
     /// a static list for Claude Code, one local command for Codex).
     fn refreshModels(self: *AgentSession) Allocator.Error!void {
-        const fresh = try agent.models.list(self.allocator, blocking_io.io(), self.provider, self.discovery().executable, self.accounts.of(self.provider));
+        const fresh = try agent.models.list(self.allocator, blocking_io.io(), self.provider, self.discovery().executable);
         self.models.deinit();
         self.models = fresh;
     }
@@ -879,7 +840,7 @@ pub const AgentSession = struct {
     pub fn setChoice(self: *AgentSession, model: ?[]const u8, effort: ?[]const u8) Allocator.Error!bool {
         if (sameOptional(self.model_choice, model) and sameOptional(self.effort_choice, effort)) return false;
         const model_changed = !sameOptional(self.model_choice, model);
-        agent.state_file.writeChoiceOf(self.allocator, self.project, self.provider, self.accounts.idOf(self.provider), model, effort) catch |err| switch (err) {
+        agent.state_file.writeChoice(self.allocator, self.project, self.provider, model, effort) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 log.warn("model choice not saved ({s}); the choice is unchanged", .{@errorName(err)});
@@ -940,27 +901,19 @@ pub const AgentSession = struct {
         if (!live.done.load(.acquire) or live.taken) return;
         live.taken = true;
         live.thread.join();
-        if (self.provider == .codex and live.list.models.len > 0 and agent.launch.startsTheSame(live.set_up, self.accounts.of(.codex))) {
+        if (self.provider == .codex and live.list.models.len > 0) {
             self.models.deinit();
             self.models = live.list;
             live.list = .{};
         }
     }
 
-    /// Start asking Codex for its live catalog, once per editor run and account, after
+    /// Start asking Codex for its live catalog, once per editor run, after
     /// its first session started (`live_models`).
     fn askLiveModels(self: *AgentSession) void {
-        if (!self.live_models or self.provider != .codex) return;
-        const set_up = self.accounts.of(.codex);
-        if (self.live) |live| {
-            if (agent.launch.startsTheSame(live.set_up, set_up)) return;
-            // Another account's list. One still being asked for is not waited for here.
-            if (!live.done.load(.acquire)) return;
-            live.destroy();
-            self.live = null;
-        }
+        if (!self.live_models or self.live != null or self.provider != .codex) return;
         const executable = self.discovery().executable orelse return;
-        self.live = LiveModels.start(self.allocator, executable, set_up) catch |err| blk: {
+        self.live = LiveModels.start(self.allocator, executable) catch |err| blk: {
             log.info("codex live model list not asked ({s}); the bundled one stays", .{@errorName(err)});
             break :blk null;
         };
@@ -971,25 +924,22 @@ pub const AgentSession = struct {
     pub const LiveModels = struct {
         allocator: Allocator,
         executable: []u8,
-        /// The account they are of, held as long as this is.
-        set_up: ?*agent.launch.SetUp,
         thread: std.Thread,
         done: std.atomic.Value(bool) = .init(false),
         taken: bool = false,
         list: agent.models.ModelList = .{},
 
-        fn start(allocator: Allocator, executable: []const u8, set_up: ?*agent.launch.SetUp) !*LiveModels {
+        fn start(allocator: Allocator, executable: []const u8) !*LiveModels {
             const self = try allocator.create(LiveModels);
             errdefer allocator.destroy(self);
-            self.* = .{ .allocator = allocator, .executable = try allocator.dupe(u8, executable), .set_up = set_up, .thread = undefined };
+            self.* = .{ .allocator = allocator, .executable = try allocator.dupe(u8, executable), .thread = undefined };
             errdefer allocator.free(self.executable);
             self.thread = try std.Thread.spawn(.{}, run, .{self});
-            if (set_up) |one| _ = one.retain();
             return self;
         }
 
         fn run(self: *LiveModels) void {
-            self.list = agent.models.askCodex(self.allocator, blocking_io.io(), self.executable, self.set_up, true) catch .{};
+            self.list = agent.models.askCodex(self.allocator, blocking_io.io(), self.executable, true) catch .{};
             self.done.store(true, .release);
         }
 
@@ -997,7 +947,6 @@ pub const AgentSession = struct {
             if (!self.taken) self.thread.join();
             self.list.deinit();
             self.allocator.free(self.executable);
-            if (self.set_up) |one| one.release();
             self.allocator.destroy(self);
         }
     };
@@ -1034,96 +983,24 @@ pub const AgentSession = struct {
         return false;
     }
 
-    /// **What a look at the computer found** (`agent/setup.zig`): its CLIs are the ones
-    /// to start from here on. With no choice made (by a flag, the project or a click)
-    /// and nothing started, the agent to begin with is the look's: one that works, the
-    /// one used last first.
-    pub fn takeLook(self: *AgentSession, computer: *const setup.Computer) Allocator.Error!void {
-        const fresh = try computer.discoveriesFor(self.allocator);
+    /// Run discovery again for every provider ("Check again" on the first-run
+    /// sheet). If the active provider is still missing but another CLI turned
+    /// up, switch to it — the human just installed something.
+    pub fn rediscover(self: *AgentSession) Allocator.Error!void {
+        const fresh = if (self.discovery_env) |env|
+            try discover.discoverAllWith(self.allocator, .{ .io = blocking_io.io(), .env = env, .run_version = false })
+        else
+            try discover.discoverAll(self.allocator);
         for (&self.discoveries) |*found| discover.deinitDiscovery(self.allocator, found);
         self.discoveries = fresh;
-        self.looking = false;
-        if (self.options.provider == null and !self.isRunning()) {
-            const wanted = switch (computer.step(null)) {
-                .use, .sign_in => |provider| provider,
-                .repair => |what| what.provider,
-                .instead, .choose => self.provider,
-            };
-            if (wanted != self.provider) try self.beginWith(wanted);
+        if (self.discovery().executable == null and self.options.provider == null) {
+            if (discover.pickInstalled(&self.discoveries, self.options.provider)) |installed| {
+                try self.switchProvider(installed);
+            }
         }
         if (self.status == .no_cli and self.available()) self.status = .stopped;
-        if (self.status == .stopped and !self.available()) self.status = .no_cli;
         try self.refreshModels();
         if (self.discovery().executable) |executable| log.info("agent CLI ({s}): {s}", .{ providerName(self.provider), executable });
-    }
-
-    /// **Why nothing is started**, a sentence for the person: the account they chose for the
-    /// active provider can't be used (`session_accounts.zig`). Null when it can.
-    pub fn accountStopped(self: *const AgentSession) ?[]const u8 {
-        return self.accounts.stopped(self.provider);
-    }
-
-    /// **Read the person's accounts again** before a look at the computer: a file mended by
-    /// hand, or changed in another window.
-    pub fn readAccounts(self: *AgentSession) void {
-        if (self.isRunning()) return;
-        const program = self.allocator.dupe(u8, self.accounts.programOf(self.provider)) catch return;
-        defer self.allocator.free(program);
-        const changed = self.accounts.read(self.project) catch |err| {
-            log.warn("the accounts are not read again: {s}", .{@errorName(err)});
-            return;
-        };
-        if (changed.contains(self.provider)) self.accountChanged(program);
-    }
-
-    /// **Follow the person's accounts**, every frame beside `followChoice`: one that was
-    /// changed or removed in this window (Settings) counts from the moment its agent is idle
-    /// (`busy`). A running agent whose start would be another now is ended, and looked for
-    /// and started again as when the project opened. Answers whether that is so.
-    pub fn followAccounts(self: *AgentSession, busy: bool) bool {
-        if (busy or agent.accounts.generation() == self.accounts.generation) return false;
-        const program = self.allocator.dupe(u8, self.accounts.programOf(self.provider)) catch return false;
-        defer self.allocator.free(program);
-        const changed = self.accounts.read(self.project) catch |err| {
-            log.warn("the accounts are not read again: {s}", .{@errorName(err)});
-            return false;
-        };
-        if (!changed.contains(self.provider)) return false;
-        log.info("the account of {s} changed; it starts anew", .{providerName(self.provider)});
-        self.stop();
-        self.dropStaleEvents();
-        self.accountChanged(program);
-        return true;
-    }
-
-    /// The active provider's account is another than before, or was changed: whose program
-    /// `program_before` was ("": the one that is found) may not be its. The setup card looks
-    /// at it and starts it (`looking`).
-    fn accountChanged(self: *AgentSession, program_before: []const u8) void {
-        const program = self.accounts.programOf(self.provider);
-        if (!std.mem.eql(u8, program, program_before)) {
-            const found = &self.discoveries[@backingInt(self.provider)];
-            discover.deinitDiscovery(self.allocator, found);
-            found.* = .{
-                .provider = self.provider,
-                .executable = if (program.len > 0) self.allocator.dupe(u8, program) catch null else null,
-                .version = null,
-                .install_hint = discover.installHint(self.provider),
-            };
-        }
-        self.looking = true;
-        self.status = if (self.available()) .stopped else .no_cli;
-    }
-
-    /// Another provider's adapter before anything ran: there is no conversation to keep,
-    /// and nobody chose it, so nothing is written to the project.
-    fn beginWith(self: *AgentSession, provider: api.Provider) Allocator.Error!void {
-        const replacement = try agent.Host.create(self.allocator, provider);
-        self.host.destroy();
-        self.provider = provider;
-        self.host = replacement;
-        self.configureHost();
-        try self.restoreChoice();
     }
 
     /// Replace the adapter with another provider's. The running session (if any)
@@ -1132,55 +1009,6 @@ pub const AgentSession = struct {
         if (provider == self.provider) return;
         // Allocate first so a failed allocation leaves the old host valid.
         const replacement = try agent.Host.create(self.allocator, provider);
-        self.keepConversation();
-        try self.takeOver(provider, replacement, false);
-    }
-
-    /// What `switchAccount` did with the conversation.
-    pub const Moved = enum {
-        /// The account was in use already.
-        nothing,
-        /// Both accounts work in one folder: the conversation goes on.
-        same_conversation,
-        /// The account has its own, and goes on with that or begins one.
-        its_own,
-    };
-
-    /// **Use the account `id` of `provider` in this project from here on** (the agent's bare
-    /// name: the usual one), because the person said so. The running agent is ended; the
-    /// setup card looks at the other and starts it (`looking`). A conversation is in its
-    /// account's folder: only one that shares it goes on with the same. On an error the one
-    /// before stays, and so does its agent.
-    pub fn switchAccount(self: *AgentSession, provider: api.Provider, id: []const u8) agent.accounts.WriteError!Moved {
-        const same_provider = provider == self.provider;
-        const now = self.accounts.idOf(provider) orelse providerName(provider);
-        if (same_provider and self.accountStopped() == null and std.mem.eql(u8, now, id)) return .nothing;
-        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const folder = try self.accounts.folderOf(arena, provider);
-        const program = try arena.dupe(u8, self.accounts.programOf(provider));
-        var replacement = try agent.Host.create(self.allocator, provider);
-        var taken = false;
-        errdefer if (!taken) replacement.destroy();
-        self.keepConversation();
-        try self.accounts.choose(self.project, provider, id);
-        const goes_on = same_provider and self.hasConversation() and
-            session_accounts.sameFolder(folder, try self.accounts.folderOf(arena, provider));
-        taken = true;
-        try self.takeOver(provider, replacement, goes_on);
-        self.accountChanged(program);
-        return if (goes_on) .same_conversation else .its_own;
-    }
-
-    /// Whether something was said in the conversation there is. An agent may name one from
-    /// its start, before anybody spoke.
-    pub fn hasConversation(self: *const AgentSession) bool {
-        return self.session_id != null and !self.awaiting_first_turn;
-    }
-
-    /// Write down the conversation of the account in use, before another takes over.
-    fn keepConversation(self: *AgentSession) void {
         if (self.session_id != null) {
             self.saveState() catch |err| log.warn("agent state not saved: {s}", .{@errorName(err)});
         } else {
@@ -1194,14 +1022,8 @@ pub const AgentSession = struct {
                 .model_choice = saved.model_choice,
                 .effort_choice = self.effort_choice,
                 .cost_usd = saved.cost_usd,
-                .account = self.accounts.idOf(self.provider),
             }) catch |err| log.warn("agent conversation not saved: {s}", .{@errorName(err)});
         }
-    }
-
-    /// End what runs, and put `replacement`, `provider`'s adapter, in its place with the
-    /// conversation of its account, or with the one there is (`goes_on`).
-    fn takeOver(self: *AgentSession, provider: api.Provider, replacement: agent.Host, goes_on: bool) Allocator.Error!void {
         self.stop();
         self.host.destroy();
         self.provider = provider;
@@ -1211,21 +1033,18 @@ pub const AgentSession = struct {
         // A policy decides on exact arguments, so it does not go with the
         // person to a CLI that gives none (`startTurbo`'s rule).
         if (!self.capabilities().exact_calls) _ = self.stopTurbo();
+        if (self.session_id) |old| self.allocator.free(old);
+        self.session_id = null;
         if (self.model) |old| self.allocator.free(old);
         self.model = null;
-        if (!goes_on) {
-            if (self.session_id) |old| self.allocator.free(old);
-            self.session_id = null;
-            var restored = self.loadProviderState();
-            self.session_id = restored.session_id;
-            self.model = restored.model;
-            self.cost_total = restored.cost_usd;
-            self.awaiting_first_turn = false;
-            restored.session_id = null;
-            restored.model = null;
-            restored.deinit();
-        }
+        var restored = self.loadProviderState();
+        self.session_id = restored.session_id;
+        self.model = restored.model;
         _ = self.syncChoice();
+        self.cost_total = restored.cost_usd;
+        restored.session_id = null;
+        restored.model = null;
+        restored.deinit();
         try self.refreshModels();
         self.status = if (self.available()) .stopped else .no_cli;
         self.saveState() catch |err| log.warn("agent state not saved: {s}", .{@errorName(err)});
@@ -1292,7 +1111,7 @@ pub const AgentSession = struct {
         try self.spawn();
     }
 
-    /// **Follow the person's compaction window** (Settings → Coding agents):
+    /// **Follow the person's compaction window** (Settings → Agent):
     /// the next spawn uses `tokens`, and a running CLI that is not in
     /// a turn (`busy`) is restarted on its own conversation at once, the way
     /// the model picker restarts it. The shell calls this every frame with
@@ -1323,8 +1142,6 @@ pub const AgentSession = struct {
         // Nothing of the folder's may start before the person answers its
         // trust card — the CLI reads the folder's own settings at spawn.
         if (self.trust == .pending) return error.TrustPending;
-        // Nor with another account than the one the person chose.
-        if (self.accountStopped() != null) return error.AccountStopped;
         const executable = self.discovery().executable orelse return error.NotInstalled;
         // The person's lists as they are now: the mode, the denied
         // tools and the standing instructions all follow them.
@@ -1366,7 +1183,6 @@ pub const AgentSession = struct {
             .effort = self.spawnEffort(),
             // A folder opened without trusting: the CLI's project settings off.
             .project_settings = self.trust == .trusted,
-            .set_up = self.accounts.of(self.provider),
         };
         // The person's compaction window: the adapter decides how its
         // CLI is told, and keeps a window the person set themselves.
@@ -1388,7 +1204,6 @@ pub const AgentSession = struct {
             .approvals_via_mcp = config.approvals_via_mcp,
             .project_settings = config.project_settings,
             .auto_compact_tokens = self.auto_compact_tokens,
-            .set_up = config.set_up,
         } else null);
         self.cli_asks_nothing.store(skip, .release);
         try self.agentHost().spawn(config);
@@ -2195,20 +2010,18 @@ pub const AgentSession = struct {
 
     /// Read `.zigame/agent.json`; a missing or unreadable file is an empty state.
     pub fn loadState(self: *AgentSession) LoadedState {
-        // An account's is in its own file, and there alone.
-        if (self.accounts.idOf(self.provider) != null) return self.loadProviderState();
         var active = self.readState(state_file);
         if (active.session_id != null or active.model != null or active.model_choice != null) return active;
         active.deinit();
         return self.loadProviderState();
     }
 
-    fn providerStatePath(self: *const AgentSession, buffer: *[agent.state_file.path_len]u8) []const u8 {
-        return agent.state_file.statePath(buffer, self.provider, self.accounts.idOf(self.provider));
+    fn providerStatePath(self: *const AgentSession, buffer: []u8) []const u8 {
+        return std.fmt.bufPrint(buffer, ".zigame/agent-{s}.json", .{providerName(self.provider)}) catch unreachable;
     }
 
     fn loadProviderState(self: *AgentSession) LoadedState {
-        var buffer: [agent.state_file.path_len]u8 = undefined;
+        var buffer: [64]u8 = undefined;
         return self.readState(self.providerStatePath(&buffer));
     }
 
@@ -2231,8 +2044,6 @@ pub const AgentSession = struct {
             });
             return loaded;
         }
-        // Nor is it another account's: that one has its own folder.
-        if (!sameOptional(agent.state_file.accountOf(parsed.value, self.provider), self.accounts.idOf(self.provider))) return loaded;
         // The id goes on the CLI's command line (`--resume <id>`): only a word
         // no CLI reads as a flag, the rule the model name already had.
         if (parsed.value.session_id) |id| {
@@ -2255,7 +2066,6 @@ pub const AgentSession = struct {
         // door wrote since (this process or `zigame agent-model`) is read back,
         // never written over.
         _ = self.syncChoice();
-        const account = self.accounts.idOf(self.provider);
         const state: State = .{
             .session_id = if (self.awaiting_first_turn) null else self.session_id,
             .provider = providerName(self.provider),
@@ -2263,29 +2073,17 @@ pub const AgentSession = struct {
             .model_choice = self.model_choice,
             .effort_choice = self.effort_choice,
             .cost_usd = self.cost_total,
-            .account = account,
         };
-        // The person's own file says whose it is first: the project's is not believed alone.
-        if (state.session_id != null) self.accounts.noteConversation(self.project, self.provider);
         try self.saveProviderState(state);
-        // An account's conversation is not one an older zigame could go on with.
-        const active: State = if (account != null) .{ .provider = state.provider, .account = account } else state;
-        const json = try encodeState(self.allocator, active);
+        const json = try encodeState(self.allocator, state);
         defer self.allocator.free(json);
         try self.project.writeFile(state_file, json);
-    }
-
-    /// The project's files name the account in use, for a door that goes by them
-    /// (`state_file.activeAccount`): nothing does before the first conversation.
-    pub fn nameAccount(self: *AgentSession) void {
-        if (self.accounts.idOf(self.provider) == null) return;
-        self.saveState() catch |err| log.warn("agent state not saved: {s}", .{@errorName(err)});
     }
 
     fn saveProviderState(self: *AgentSession, state: State) !void {
         const json = try encodeState(self.allocator, state);
         defer self.allocator.free(json);
-        var buffer: [agent.state_file.path_len]u8 = undefined;
+        var buffer: [64]u8 = undefined;
         try self.project.writeFile(self.providerStatePath(&buffer), json);
     }
 

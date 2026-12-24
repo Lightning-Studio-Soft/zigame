@@ -67,7 +67,7 @@ const Shell = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     session: *Session,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     harness: *Harness,
 
     fn init(harness: *Harness, script: []const u8) !*Shell {
@@ -85,7 +85,7 @@ const Shell = struct {
             .tmp = tmp,
             .root = root,
             .session = session,
-            .scene = try ui_dump.Scene.create(allocator, harness, session),
+            .scene = try ui_dump.Scene.init(allocator, harness, session),
             .harness = harness,
         };
         self.scene.preview.drawer.state.open = true;
@@ -94,7 +94,7 @@ const Shell = struct {
     }
 
     fn deinit(self: *Shell) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.session.deinit();
         allocator.free(self.root);
         self.tmp.cleanup();

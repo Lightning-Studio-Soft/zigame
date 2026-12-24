@@ -11,7 +11,6 @@ const fields_registry = @import("../scripting/fields_registry.zig");
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
-const expectEqualStrings = std.testing.expectEqualStrings;
 
 /// A throwaway top-down project, its default scene loaded — the same starting
 /// point `zigame check` has.
@@ -253,55 +252,14 @@ test "a settings page that names a page there is not is an error, and one with r
     try expectEqual(@as(usize, 0), errorCount(list));
 }
 
-test "a ui file nobody lists is a screen by its name, and what is wrong in it is a warning" {
+test "a ui file nobody lists is a warning, not an error" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
-    // Nothing wrong: nothing said. It is shown as `bag`.
-    try fixture.project.writeFile("ui/bag.json",
-        \\{"zigame_scene":1,"entities":[{"id":0,"name":"Root","components":{"Screen":{"name":"bag","layer":"window"}}}]}
-    );
-    const clean = try fixture.run();
-    defer fixture.free(clean);
-    for (clean) |diagnostic| std.debug.print("unexpected: {s}\n", .{diagnostic.message});
-    try expectEqual(@as(usize, 0), clean.len);
-
-    // Two that could not be shown: a project still builds with them in it.
     try fixture.project.writeFile("ui/orphan.json", "{ \"zigame_scene\": 1, \"entities\": [] }\n");
-    try fixture.project.writeFile("ui/half.json", "{ \"zigame_scene\": 1, \"entities\": [ }\n");
     const list = try fixture.run();
     defer fixture.free(list);
-    try expect(mentions(list, "carries a Screen"));
-    try expectEqual(@as(usize, 2), list.len);
-    try expectEqualStrings("ui/half.json", list[0].path.?);
-    try expectEqualStrings("ui/orphan.json", list[1].path.?);
+    try expect(mentions(list, "orphan.json"));
     try expectEqual(@as(usize, 0), errorCount(list));
-}
-
-test "a theme with more styles than it holds, or a name no widget can say, is a warning" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    try fixture.project.writeFile("project.json",
-        \\{"name":"Styles","theme":{"styles":{"a_name_that_is_far_too_long_to_keep":{"glow":1}}}}
-    );
-    const list = try fixture.run();
-    defer fixture.free(list);
-    try expect(mentions(list, "1 style(s) it cannot keep"));
-    try expectEqual(@as(usize, 0), errorCount(list));
-}
-
-test "a game made with 1.0 is told of its theme's tenth style, and one made today keeps it" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    try fixture.project.setManifestKey(std.testing.allocator, "theme",
-        \\{"styles":{"a":{"size":1},"b":{"size":2},"c":{"size":3},"d":{"size":4},"e":{"size":5},"f":{"size":6},"g":{"size":7},"h":{"size":8},"i":{"size":9},"j":{"size":10}}}
-    );
-    for ([_]bool{ false, true }) |is_old| {
-        if (is_old) try fixture.project.setManifestKey(std.testing.allocator, "engine", "\"1.0.0\"");
-        const list = try fixture.run();
-        defer fixture.free(list);
-        try expectEqual(is_old, mentions(list, "names 1 style(s) it cannot keep: a theme holds 12 with screens_draw_as_written off"));
-        try expectEqual(@as(usize, 0), errorCount(list));
-    }
 }
 
 test "a theme that is not an object is an error" {

@@ -9,7 +9,6 @@ const std = @import("std");
 const ds = @import("dvui_ds");
 const conversation = @import("conversation.zig");
 const agent_session = @import("agent_session.zig");
-const setup_trouble = @import("../agent/setup_trouble.zig");
 const agent_api = @import("../agent/api.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const ask_ops = @import("../ops/ask_ops.zig");
@@ -82,8 +81,7 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             if (info.model.len > 0 and (self.model == null or !std.mem.eql(u8, self.model.?, info.model)))
                 self.model = try self.convo.own(info.model);
             self.mcp_connected = info.mcp_connected;
-            // Not under the card that says what it still needs: it starts anew after that.
-            if (!self.announced and !self.setupNeeded()) {
+            if (!self.announced) {
                 self.announced = true;
                 // A provider that does not report MCP health (Codex, Google's
                 // two) must not be shown as if it had confirmed the connection.
@@ -220,9 +218,8 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             self.always_allowed_said_count = 0;
             const interrupted = isInterrupted(result.text);
             if (result.ok) {
-                // A turn that worked is signed in: no setup card, unless it is about another agent.
-                if (self.agent_card.noteWorks(agent.provider)) self.rememberAnswered(agent.provider, true);
-                if (!self.agent_card.isBeside(agent)) self.setup_open = false;
+                // A turn that worked is signed in: no setup card.
+                self.setup_open = false;
                 self.auth_error = false;
             }
             if (!result.ok) {
@@ -276,8 +273,6 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
         .stderr_line => |line| {
             log_buffer.pushScoped(.warn, agent_session.providerName(agent.provider), line);
             if (agent_session.isAuthError(line)) self.noteSignInFailed(agent.provider);
-            // Until its first answer: then it knew everything it was asked.
-            if (agent.status != .ready and setup_trouble.saysTooOld(line)) self.agent_too_old = true;
         },
         // A subagent's own news: folded above (`chat_subagents.zig`).
         .subagent => {},
@@ -285,8 +280,8 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             try self.closeStream();
             // A turn the fresh session was sent again is still running.
             const resent = agent.resume_fallback and agent.resent_turns;
-            // Nobody is left to use what Blender makes for it, or to hear an answer.
-            if (!resent) self.session.stopAgentsWork();
+            // Nobody is left to use what Blender makes for it.
+            if (!resent) _ = self.session.blender_jobs.stop(self.session);
             self.busy = self.busy and resent;
             self.plan_turn = self.plan_turn and resent;
             self.announced = false;
@@ -296,12 +291,9 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
                 // The adapter says what to do, which a number would not.
                 try self.convo.appendSystemOwned(exit.reason);
                 if (agent_session.isAuthError(exit.reason)) self.noteSignInFailed(agent.provider);
-            } else if (self.agent_too_old) {
-                self.agent_card.noteTooOld(self, agent, agent.provider);
             } else {
-                try self.convo.appendSystemFmt("{s} ended by itself (code {d}). Restart agent, in the chat box, starts it again.", .{ agent.capabilities().display_name, exit.code });
+                try self.convo.appendSystemFmt("agent exited (code {d})", .{exit.code});
             }
-            self.agent_too_old = false;
         },
     }
 }
@@ -338,11 +330,6 @@ pub fn checkpointTurn(self: *ChatPane, reply: []const u8, caption: []const u8) !
     self.turn_base = .{};
     const agent_files = self.turn_files_changed;
     self.turn_files_changed = 0;
-    if (self.session.history_start.busy()) {
-        try self.convo.appendSystemFmt("Turn {d} · no checkpoint: this project's history is still beginning. What the turn changed is in its first checkpoint or in the next one", .{self.turn});
-        if (caption.len > 0) try self.convo.appendSystemOwned(caption);
-        return agent_files;
-    }
     const first = agent_session.firstLine(reply, summary_max_len);
     var fallback_buffer: [24]u8 = undefined;
     const summary = if (first.len > 0) first else std.fmt.bufPrint(&fallback_buffer, "turn {d}", .{self.turn}) catch "turn";

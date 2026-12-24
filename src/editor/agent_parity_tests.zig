@@ -93,7 +93,6 @@ pub fn occurrences(haystack: []const u8, needle: []const u8) usize {
 
 /// The pane's frame as the UI dump's indented tree (labels included).
 pub fn dumpText(harness: *harness_mod.Harness, fixture: *Fixture) ![]u8 {
-    fixture.pane.pumpAgent();
     try harness.settle(fixture, 4);
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
@@ -101,50 +100,48 @@ pub fn dumpText(harness: *harness_mod.Harness, fixture: *Fixture) ![]u8 {
     return out.toOwnedSlice();
 }
 
-test "the setup card lists Claude Code, Codex, Gemini and Antigravity in that order, and calls none of them untested" {
+test "the setup card offers Claude Code, Codex, Gemini and Antigravity in that order, and calls none of them untested" {
     var harness = try harness_mod.openShared(allocator, 560, 900);
     defer harness.deinit();
     var fixture = try Fixture.init(&.{}, null);
     defer fixture.deinit();
-    // The card is up (no CLI on this machine): "Show every agent".
-    try fixture.pane.agent_card.apply(&fixture.pane, fixture.agent, .list);
     const tree = try dumpText(&harness, &fixture);
     defer allocator.free(tree);
-    var last: usize = 0;
-    for ([_][]const u8{ "Claude Code, by Anthropic: not installed", "Codex, by OpenAI: not installed", "Gemini CLI, by Google: not installed", "Antigravity CLI, by Google: not installed" }) |row| {
-        const at = std.mem.indexOf(u8, tree, row) orelse {
-            std.debug.print("the card does not list \"{s}\"\n", .{row});
-            return error.NoRow;
-        };
-        try std.testing.expect(at > last);
-        last = at;
-    }
+    // The card is up (no CLI on this machine) and lists the offered CLIs.
+    try std.testing.expect(std.mem.indexOf(u8, tree, "Set up a coding agent") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tree, "@openai/codex") != null);
+    // Google's two come last, with no line the other two do not have.
+    const row = std.mem.indexOf(u8, tree, "@google/gemini-cli") orelse return error.NoGeminiRow;
+    try std.testing.expect(row > std.mem.indexOf(u8, tree, "@openai/codex").?);
+    const last = std.mem.indexOf(u8, tree, "antigravity.google/cli/install") orelse return error.NoAntigravityRow;
+    try std.testing.expect(last > row);
     try std.testing.expectEqual(@as(usize, 0), occurrences(tree, "ntested"));
 }
 
-test "Gemini's card says where its key goes, and has no button that cannot" {
+test "an installed Gemini's row says where its key goes, and has no button that cannot" {
     var harness = try harness_mod.openShared(allocator, 560, 1000);
     defer harness.deinit();
     var fixture = try Fixture.init(&.{.gemini}, .gemini);
     defer fixture.deinit();
-    // What a sign-in error leaves, and what /login brings up: the same words.
-    fixture.pane.signInAgain();
+    fixture.pane.setup_open = true;
     const tree = try dumpText(&harness, &fixture);
     defer allocator.free(tree);
-    for ([_][]const u8{ "Sign in to Gemini CLI", "GEMINI_API_KEY=", "run `gemini` once in a terminal", "Look again" }) |words| {
+    for ([_][]const u8{ "Needs a paid Gemini API key", "GEMINI_API_KEY=", "run `gemini` once in a terminal" }) |words| {
         if (std.mem.indexOf(u8, tree, words) != null) continue;
-        std.debug.print("Gemini's card does not say \"{s}\"\n", .{words});
+        std.debug.print("Gemini's row does not say \"{s}\"\n", .{words});
         return error.KeyNotSaid;
     }
-    // No sign-in of its own that zigame could start. (The chat box's own button leads to
-    // this card.)
-    var lines = std.mem.splitScalar(u8, tree, '\n');
-    while (lines.next()) |line| {
-        if (std.mem.indexOf(u8, line, "agent_card.zig") == null) continue;
-        errdefer std.debug.print("{s}\n", .{line});
-        try std.testing.expect(std.mem.indexOf(u8, line, "\"Sign in\"") == null);
-    }
-    try std.testing.expect(fixture.pane.agent_card.sign_in == null);
+    // Claude Code and Codex are not installed here, so any Sign in is Gemini's.
+    try std.testing.expect(std.mem.indexOf(u8, tree, "\"Sign in\"") == null);
+    // The chip after a sign-in error brings the row up, and arms nothing.
+    fixture.pane.open_sign_in = true;
+    const opened = try dumpText(&harness, &fixture);
+    defer allocator.free(opened);
+    try std.testing.expect(std.mem.indexOf(u8, opened, "This runs") == null);
+    try std.testing.expect(std.mem.indexOf(u8, opened, "Confirm sign in") == null);
+    // /login says the same words.
+    fixture.pane.signInAgain();
+    try std.testing.expect(std.mem.startsWith(u8, lastNote(&fixture), "Gemini CLI signs in outside the editor"));
     var lint = try harness.lintUi(&fixture, allocator);
     defer lint.findings.deinit();
     defer lint.dump.deinit();
@@ -306,26 +303,21 @@ test "the setup card says, per CLI, how it asks for approval" {
         harness.scale = scale;
         var fixture = try Fixture.init(&.{}, null);
         defer fixture.deinit();
+        const tree = try dumpText(&harness, &fixture);
+        defer allocator.free(tree);
         // Every offered CLI asks on the same card (Claude through
         // --permission-prompt-tool, Codex through its PermissionRequest hook,
         // Google's two through their host).
-        for (agent_mod.api.offered_providers) |provider| {
-            fixture.pane.pumpAgent();
-            try fixture.pane.agent_card.apply(&fixture.pane, fixture.agent, .{ .pick = provider });
-            const tree = try dumpText(&harness, &fixture);
-            defer allocator.free(tree);
-            errdefer std.debug.print("{s} @{d}\n", .{ @tagName(provider), scale });
-            try std.testing.expectEqual(1, occurrences(tree, session_mod.approvals_via_card_sentence));
-            // Whoever reads this has no agent yet, so no line takes "CLI" for known: it stands in a name only.
-            try std.testing.expectEqual(occurrences(tree, "Gemini CLI") + occurrences(tree, "Antigravity CLI"), occurrences(tree, "CLI"));
-            var lint = try harness.lintUi(&fixture, allocator);
-            defer lint.findings.deinit();
-            defer lint.dump.deinit();
-            for (lint.findings.items) |finding| {
-                std.debug.print("setup card @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
-            }
-            try std.testing.expectEqual(0, lint.findings.items.len);
+        try std.testing.expectEqual(agent_mod.api.offered_providers.len, occurrences(tree, session_mod.approvals_via_card_sentence));
+        // Whoever reads this has no agent yet, so no line takes "CLI" for known: it stands in a name only.
+        try std.testing.expectEqual(occurrences(tree, "Gemini CLI") + occurrences(tree, "Antigravity CLI"), occurrences(tree, "CLI"));
+        var lint = try harness.lintUi(&fixture, allocator);
+        defer lint.findings.deinit();
+        defer lint.dump.deinit();
+        for (lint.findings.items) |finding| {
+            std.debug.print("setup card @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
         }
+        try std.testing.expectEqual(@as(usize, 0), lint.findings.items.len);
         try writeReview(&harness, if (scale == 1) "agent-setup-100.png" else "agent-setup-175.png");
     }
 }

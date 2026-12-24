@@ -1,5 +1,4 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const expect = std.testing.expect;
 const settings = @import("settings.zig");
 const engine_release = @import("../package/engine_release.zig");
@@ -33,15 +32,12 @@ test "the drawer's dragged width round-trips, and an old file or a nonsense one 
     try expect((try settings.parse(std.testing.allocator, "{\"drawer_width\": -3}")).drawer_width == null);
 }
 
-test "ZIGAME_EDITOR_SETTINGS names another file; empty or unset, a test has none, and never the person's own" {
-    const named = (try settings.filePath(std.testing.allocator, "C:/scratch/editor.json")).?;
+test "ZIGAME_EDITOR_SETTINGS names another file, and an empty or unset one names none" {
+    const named = (try settings.overridePath(std.testing.allocator, "C:/scratch/editor.json")).?;
     defer std.testing.allocator.free(named);
     try std.testing.expectEqualStrings("C:/scratch/editor.json", named);
-    for ([_]?[]const u8{ "", null }) |nothing| {
-        const own = (try settings.filePath(std.testing.allocator, nothing)) orelse continue;
-        defer std.testing.allocator.free(own);
-        return error.APersonsOwnFile;
-    }
+    try expect((try settings.overridePath(std.testing.allocator, "")) == null);
+    try expect((try settings.overridePath(std.testing.allocator, null)) == null);
 }
 
 test "the agent's compaction window round-trips, Auto (null) included, and an old file gets 300k" {
@@ -68,121 +64,6 @@ test "a hand-edited compaction window is clamped into the 100k-1M Claude Code ac
     // The choices the sheet offers, in its order: 200k, 300k, 400k, Auto.
     try std.testing.expectEqual(@as(usize, 4), settings.agent_compact_choices.len);
     try std.testing.expectEqual(@as(?u32, null), settings.agent_compact_choices[3]);
-}
-
-test "two editors that are open together each keep what the other one changed" {
-    const allocator = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const length = try tmp.dir.realPath(std.testing.io, &buffer);
-    const file = try std.fs.path.join(allocator, &.{ buffer[0..length], settings.file_name });
-    defer allocator.free(file);
-    {
-        var first = settings.Store.loadPath(allocator, file);
-        defer first.deinit();
-        var second = settings.Store.loadPath(allocator, file);
-        defer second.deinit();
-        first.current.ui_scale_percent = 150;
-        first.current.update_check.auto_install = true;
-        first.save();
-        // Read before that, and it changes something else.
-        second.current.drawer_width = 420;
-        try expect(engine_release.setChannel(&second.current.update_check, .pre_release));
-        second.save();
-        // Neither takes over the other's while it is open.
-        try std.testing.expectEqual(@as(u16, 100), second.current.ui_scale_percent);
-        // And a setting that is put back to what it was is a change too.
-        first.current.ui_scale_percent = 100;
-    }
-    const both = settings.Store.loadPath(allocator, file);
-    defer allocator.free(both.path.?);
-    try std.testing.expectEqual(@as(?f32, 420), both.current.drawer_width);
-    try std.testing.expectEqual(@as(u16, 100), both.current.ui_scale_percent);
-    try expect(both.current.update_check.auto_install);
-    try std.testing.expectEqual(engine_release.Channel.pre_release, both.current.update_check.channel);
-}
-
-test "the settings are replaced whole: who has the old file open still reads all of it" {
-    const allocator = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const length = try tmp.dir.realPath(io, &buffer);
-    const file = try std.fs.path.join(allocator, &.{ buffer[0..length], settings.file_name });
-    defer allocator.free(file);
-    var store = settings.Store.loadPath(allocator, file);
-    defer store.deinit();
-    store.current.ui_scale_percent = 150;
-    store.save();
-    var opened = try std.Io.Dir.cwd().openFile(io, file, .{});
-    defer opened.close(io);
-    store.current.ui_scale_percent = 175;
-    store.save();
-    var read_buffer: [4096]u8 = undefined;
-    var reader = opened.reader(io, &read_buffer);
-    const old = try reader.interface.allocRemaining(allocator, .limited(64 * 1024));
-    defer allocator.free(old);
-    try std.testing.expectEqual(@as(u16, 150), (try settings.parse(allocator, old)).ui_scale_percent);
-}
-
-test "settings that nobody may write are not asked for on every frame: again once something else changes, and at the end" {
-    const allocator = std.testing.allocator;
-    const io = std.testing.io;
-    // Such a mode stops everybody but root.
-    if (builtin.os.tag == .linux and std.os.linux.geteuid() == 0) return error.SkipZigTest;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const length = try tmp.dir.realPath(io, &buffer);
-    const path = try std.fs.path.join(allocator, &.{ buffer[0..length], settings.file_name });
-    defer allocator.free(path);
-    const File = struct {
-        fn makeReadOnly(folder: std.Io.Dir) !void {
-            const windows = builtin.os.tag == .windows;
-            const file = try folder.openFile(io, settings.file_name, .{ .mode = if (windows) .read_write else .read_only });
-            defer file.close(io);
-            try file.setPermissions(io, if (windows) @fromBackingInt(@bitCast(std.os.windows.FILE.ATTRIBUTE{ .READONLY = true })) else .fromMode(0o444));
-        }
-
-        /// The same words in a new file, which has no such mark.
-        fn makeWritable(folder: std.Io.Dir) !void {
-            const text = try folder.readFileAlloc(io, settings.file_name, allocator, .limited(64 * 1024));
-            defer allocator.free(text);
-            try folder.deleteFile(io, settings.file_name);
-            try folder.writeFile(io, .{ .sub_path = settings.file_name, .data = text });
-        }
-
-        fn scale(folder: std.Io.Dir) !u16 {
-            const text = try folder.readFileAlloc(io, settings.file_name, allocator, .limited(64 * 1024));
-            defer allocator.free(text);
-            return (try settings.parse(allocator, text)).ui_scale_percent;
-        }
-    };
-    try tmp.dir.writeFile(io, .{ .sub_path = settings.file_name, .data = "{\"ui_scale_percent\": 100}" });
-    try File.makeReadOnly(tmp.dir);
-    {
-        var store = settings.Store.loadPath(allocator, path);
-        defer store.deinit();
-        store.current.ui_scale_percent = 150;
-        store.save();
-        try std.testing.expectEqual(@as(u16, 100), try File.scale(tmp.dir));
-
-        // Whoever asks for the file again would get it now.
-        try File.makeWritable(tmp.dir);
-        for (0..3) |_| store.save();
-        try std.testing.expectEqual(@as(u16, 100), try File.scale(tmp.dir));
-        store.current.split_ratio = 0.4;
-        store.save();
-        try std.testing.expectEqual(@as(u16, 150), try File.scale(tmp.dir));
-
-        try File.makeReadOnly(tmp.dir);
-        store.current.ui_scale_percent = 175;
-        store.save();
-        try File.makeWritable(tmp.dir);
-    }
-    try std.testing.expectEqual(@as(u16, 175), try File.scale(tmp.dir));
 }
 
 test "the update channel survives a restart, and a word a later zigame writes reads as stable" {
@@ -259,7 +140,6 @@ test "what is said once to a person stays said, whatever another window saves" {
     windows.here.current.tips.seen.add("tripo");
     windows.here.current.news_seen = .of("1.1");
     windows.here.current.tour_done = true;
-    windows.here.current.accounts_that_answer.add("codex-2");
     windows.here.save();
     // The line between the panes, dragged in the other window.
     windows.there.current.split_ratio = 0.5;
@@ -270,7 +150,6 @@ test "what is said once to a person stays said, whatever another window saves" {
     try expect(after.tips.seen.has("tripo"));
     try std.testing.expectEqualStrings("1.1", after.news_seen.slice());
     try expect(after.tour_done);
-    try expect(after.accounts_that_answer.has("codex-2") and !after.accounts_that_answer.has("codex"));
     // And that window knows it now.
     try expect(!windows.there.current.tips.on and windows.there.current.tour_done);
 
@@ -313,7 +192,6 @@ test "a file an older zigame wrote, which knows nothing of the tips, changes not
     windows.here.current.tips.seen.add("tripo");
     windows.here.current.news_seen = .of("1.1");
     windows.here.current.tour_done = true;
-    windows.here.current.accounts_that_answer.add("codex-2");
     windows.here.save();
     try windows.tmp.dir.writeFile(std.testing.io, .{ .sub_path = settings.file_name, .data = "{\"split_ratio\": 0.4}" });
     windows.here.current.split_ratio = 0.5;
@@ -323,5 +201,4 @@ test "a file an older zigame wrote, which knows nothing of the tips, changes not
     try expect(after.tips.seen.has("tripo"));
     try std.testing.expectEqualStrings("1.1", after.news_seen.slice());
     try expect(after.tour_done);
-    try expect(after.accounts_that_answer.has("codex-2") and !after.accounts_that_answer.has("codex"));
 }

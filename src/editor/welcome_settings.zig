@@ -9,7 +9,6 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
-const child_run = @import("../util/child_run.zig");
 const motion = @import("motion.zig");
 const settings = @import("settings.zig");
 const shortcuts = @import("shortcuts.zig");
@@ -54,21 +53,12 @@ pub const Settings = struct {
         self.features.show("", null);
     }
 
-    /// **The first screen goes**, for a project or with the window: a program that is still
-    /// asked how an account stands is ended with what it started, and nobody waits for it.
-    /// Nothing else is asked until `child_run.open`, which a project does first.
-    pub fn endQuestions(self: *Settings) void {
-        child_run.endAll();
-        self.sheet.agent_page.accounts.deinit();
-    }
-
     /// Whether one of the two is up.
     pub fn isOpen(self: *const Settings) bool {
         return self.sheet.open or self.features.open;
     }
 
     fn close(self: *Settings) void {
-        self.sheet.closed();
         self.sheet.open = false;
         self.features.open = false;
     }

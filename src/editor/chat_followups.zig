@@ -63,8 +63,8 @@ pub fn applyFollowups(self: *ChatPane) void {
 }
 
 /// **The trust card's answer** (`trust_card.answer`): remembered or not,
-/// the Session trusted or not, the agent started either way if it can answer
-/// (`AgentCard.startSession`); the card goes and the chat says what was chosen.
+/// the Session trusted or not, the agent started either way; the card goes
+/// and the chat says what was chosen.
 pub fn answerTrust(self: *ChatPane, choice: trust_card.Choice) !void {
     const prompt = self.trust_prompt orelse return;
     const agent: ?*AgentSession = switch (self.mode) {
@@ -72,7 +72,6 @@ pub fn answerTrust(self: *ChatPane, choice: trust_card.Choice) !void {
         .demo => null,
     };
     const note = trust_card.answer(prompt, choice, self.session, agent);
-    if (agent) |live| self.agent_card.startSession(self, live, live.provider);
     // The project's own files count from here, its saved chat among them.
     if (choice == .trust) self.restoreChat();
     self.trust_prompt = null;
@@ -81,39 +80,28 @@ pub fn answerTrust(self: *ChatPane, choice: trust_card.Choice) !void {
     try self.convo.appendSystem(note);
 }
 
-/// Put `provider` in the place of the chat's agent, not started yet: what the chat
-/// counted and offered was the old one's.
-pub fn changeAgent(self: *ChatPane, agent: *AgentSession, provider: agent_api.Provider) !void {
-    const turbo_was_on = agent.turboMode() != null;
-    try agent.switchProvider(provider);
-    self.agentChanged(agent, turbo_was_on);
-}
-
-/// What the chat counted and offered was another agent's, or another account's.
-pub fn agentChanged(self: *ChatPane, agent: *AgentSession, turbo_was_on: bool) void {
-    self.announced = false;
-    self.model = null;
-    self.mcp_connected = false;
-    // The strip's running total is per agent: a new one starts at 0.
-    self.session_turns = 0;
-    self.session_cost_usd = 0;
-    self.session_tokens = 0;
-    self.suggestions = .{};
-    // Plan first is offered only where the new CLI has a plan step.
-    if (!agent.capabilities().plan_turns) self.plan_first = false;
-    if (turbo_was_on and agent.turboMode() == null) chat_turbo.sayLeftBehind(self, agent);
-}
-
 /// Card clicks routed to the agent host, the session and the first-run sheet.
 pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !void {
     switch (followup) {
         .switch_provider => |provider| {
             if (self.isBusy() or provider == agent.provider) return;
-            try self.changeAgent(agent, provider);
+            const turbo_was_on = agent.turboMode() != null;
+            try agent.switchProvider(provider);
+            self.announced = false;
             self.auth_error = false;
             self.setup_open = false;
+            self.model = null;
+            self.mcp_connected = false;
+            // The strip's running total is per agent: a new one starts at 0.
+            self.session_turns = 0;
+            self.session_cost_usd = 0;
+            self.session_tokens = 0;
+            self.suggestions = .{};
+            // Plan first is offered only where the new CLI has a plan step.
+            if (!agent.capabilities().plan_turns) self.plan_first = false;
+            if (turbo_was_on and agent.turboMode() == null) chat_turbo.sayLeftBehind(self, agent);
             try self.convo.appendSystemFmt("Using {s}. Each agent keeps its own conversation; both work on this project.", .{agent.capabilities().display_name});
-            self.agent_card.startChosen(self, agent) catch |err| {
+            if (agent.available() and agent.trust != .pending) agent.spawn() catch |err| {
                 try self.convo.appendSystemFmt("Could not start {s}: {s}. Use Restart agent to try again.", .{ agent.capabilities().display_name, @errorName(err) });
             };
         },
@@ -191,8 +179,25 @@ pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !voi
             self.latest_checkpoint = null;
         },
         .play_changes => |answer| try self.applyPlayChanges(answer.index, answer.keep),
-        .restart => self.agent_card.startAgain(self, agent),
-        .agent_setup => |click| try self.agent_card.apply(self, agent, click),
+        .restart => {
+            agent.restart() catch |err| {
+                try self.convo.appendSystemFmt("the agent could not be restarted: {s}", .{@errorName(err)});
+                return;
+            };
+            self.announced = false;
+            self.auth_error = false;
+            try self.convo.appendSystemFmt("restarting {s}…", .{agent.capabilities().display_name});
+        },
+        .copy_command => {
+            // Signed out: the command is the CLI itself. Missing: the
+            // install command for the provider we would use.
+            dvui.clipboardTextSet(if (agent.available())
+                (agent.discovery().executable orelse agent.discovery().install_hint)
+            else
+                agent.discovery().install_hint);
+            try self.convo.appendSystem("copied to the clipboard");
+        },
+        .check_again => try self.checkAgain(agent),
         .blender_install => try self.startBlenderSetup(),
         .blender_check_again => {
             self.blender_card.refresh(self.session, self.allocator);
@@ -227,7 +232,9 @@ pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !voi
             else
                 "Plan first is off: the next message is done straight away.");
         },
-        .console_exited => |index| try self.consoleExited(index),
+        .console_exited => |index| try self.consoleExited(agent, index),
+        .console_send => |index| try self.sendConsoleCode(index),
+        .console_open_link, .console_copy_link => try self.handOverLink(followup),
         // Answered before the mode is asked (`applyFollowups`).
         .trust => {},
         // The harness cards are Session operations, not agent ones; only
@@ -253,7 +260,6 @@ pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !voi
         .history_compare,
         .history_make_main,
         .history_keep_both,
-        .history_start,
         .history_undo,
         .history_redo,
         .history_open,
@@ -490,8 +496,14 @@ pub fn runSuggestion(self: *ChatPane, action: turn_summary.Action) !void {
             self.replaceComposer(turn_summary.fixPrompt(&buffer, &self.suggestion_facts));
         },
         .carry_on => self.replaceComposer(turn_summary.carry_on_prompt),
-        .sign_in => self.signInAgain(),
-        // A live pane looks again (`applyLive`).
+        .sign_in => {
+            // The setup card's row: scrolled into view and armed on the
+            // next frame (`drawProviderRow`), and the list stops following
+            // the stream so it stays there.
+            self.open_sign_in = true;
+            self.stick_to_bottom = false;
+        },
+        // A live pane runs it as the card's own Check again (`applyLive`).
         .check_again => {},
     }
 }
@@ -546,7 +558,6 @@ pub fn applyDemo(self: *ChatPane, followup: Followup) !void {
         .history_compare,
         .history_make_main,
         .history_keep_both,
-        .history_start,
         .history_undo,
         .history_redo,
         .history_open,
@@ -582,11 +593,15 @@ pub fn applyDemo(self: *ChatPane, followup: Followup) !void {
         .agent_choice,
         .toggle_plan_first,
         .restart,
-        .agent_setup,
+        .copy_command,
+        .check_again,
         .blender_install,
         .blender_check_again,
         .blender_close,
         .console_exited,
+        .console_send,
+        .console_open_link,
+        .console_copy_link,
         .play_changes,
         .test_select,
         .perf_select,
@@ -601,7 +616,6 @@ pub fn applyDemo(self: *ChatPane, followup: Followup) !void {
         .history_compare,
         .history_make_main,
         .history_keep_both,
-        .history_start,
         .history_undo,
         .history_redo,
         .history_open,

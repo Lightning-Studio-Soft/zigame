@@ -6,13 +6,11 @@
 //! `~/Library/Application Support/zigame/zigame/` on macOS. The file itself goes
 //! through `std.Io` (a single-threaded instance; these are two synchronous calls).
 //! A missing or unreadable file means defaults; a corrupt file is logged and
-//! replaced on the next save. Two editors, or an editor and a command, each
-//! write what they changed and leave the rest as the other one wrote it.
+//! replaced on the next save.
 const std = @import("std");
 const sdl3 = @import("sdl3");
 const appearance = @import("appearance.zig");
 const engine_release = @import("../package/engine_release.zig");
-const whole_file = @import("../util/whole_file.zig");
 const tips = @import("tips.zig");
 
 /// Blocking file access; nothing here needs the async machinery.
@@ -74,7 +72,7 @@ pub const Settings = struct {
     /// themselves (`crash_report.zig`). Nothing is ever uploaded.
     crash_reports: bool = false,
     /// **When the agent's CLI compacts its conversation**, in tokens:
-    /// Settings → Coding agents. Passed at every spawn — Claude Code's
+    /// Settings → Agent. Passed at every spawn — Claude Code's
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, Codex's
     /// `model_auto_compact_token_limit` — unless the person set their own;
     /// null is Auto, the CLI's own window. A file from before the setting has
@@ -99,11 +97,6 @@ pub const Settings = struct {
     /// 1.1" comes once after an update, and never on a first launch. A test
     /// build's editor had every one, so its chat holds only what a test puts there.
     news_seen: engine_release.Version = if (@import("builtin").is_test) .of("99") else .{},
-    /// **The accounts whose agent answered although its own status says "signed out"**: a
-    /// Codex on a provider of the person's own. The setup card does not ask those to sign in
-    /// again, until a turn fails for it (`agent_card.zig`). An account by its id, the usual
-    /// one by its agent's name: another account of the same agent is still asked.
-    accounts_that_answer: tips.Seen = .{},
 
     /// What `appearance.apply` needs out of this file.
     pub fn appearancePreferences(self: Settings) appearance.Preferences {
@@ -116,7 +109,7 @@ pub const Settings = struct {
 /// context; a model whose own window is smaller caps it there (Claude Code
 /// "capped to … by model", Codex clamps to the model's limit).
 pub const default_agent_compact_tokens: u32 = 300_000;
-/// The windows Settings → Coding agents offers, in its order; null is Auto.
+/// The windows Settings → Agent offers, in its order; null is Auto.
 pub const agent_compact_choices = [_]?u32{ 200_000, default_agent_compact_tokens, 400_000, null };
 /// The range a hand-edited window is clamped into: what Claude Code accepts
 /// ("100k–1M tokens", 2.1.301).
@@ -131,23 +124,19 @@ pub const Store = struct {
     path: ?[:0]u8,
     /// Live values the shell reads and writes.
     current: Settings,
-    /// What the file held when this window last read or wrote it, so `save`
-    /// can tell what changed since.
+    /// What the file held when this window last read or wrote it, so `save` can
+    /// skip when nothing changed.
     saved: Settings,
-    /// What could not be written: `save` runs on every frame, and on Windows a
-    /// file that nobody may write is asked for a quarter of a second. So it is
-    /// asked for again once something else changes, and at the end.
-    refused: ?Settings = null,
 
     /// Read the file (or fall back to defaults). Never fails. A test reads the
     /// file that `override_variable` names, never this person's own.
     pub fn load(allocator: std.mem.Allocator) Store {
-        const requested: ?[]const u8 = if (std.c.getenv(override_variable)) |value| std.mem.span(value) else null;
-        const path = filePath(allocator, requested) catch |err| none: {
+        if (@import("builtin").is_test and std.c.getenv(override_variable) == null) return .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} };
+        const path = resolvePath(allocator) catch |err| {
             log.warn("settings: no pref path ({s}); using defaults", .{@errorName(err)});
-            break :none null;
+            return .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} };
         };
-        return if (path) |owned| loadOwnedPath(allocator, owned) else .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} };
+        return loadOwnedPath(allocator, path);
     }
 
     /// `load` from a file the caller names (copied) — how a test reads and
@@ -160,12 +149,13 @@ pub const Store = struct {
     fn loadOwnedPath(allocator: std.mem.Allocator, owned: [:0]u8) Store {
         var store: Store = .{ .allocator = allocator, .path = owned, .current = .{}, .saved = .{} };
         const path = store.path orelse return store;
-        const read = whole_file.read(allocator, threaded_io.io(), path, max_file_bytes) catch |err| {
-            log.warn("settings: could not read {s} ({s}); using defaults", .{ path, @errorName(err) });
-            return store;
-        };
-        const bytes = read orelse {
-            log.info("settings: {s} not found; using defaults", .{path});
+        const io = threaded_io.io();
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_file_bytes)) catch |err| {
+            if (err == error.FileNotFound) {
+                log.info("settings: {s} not found; using defaults", .{path});
+            } else {
+                log.warn("settings: could not read {s} ({s}); using defaults", .{ path, @errorName(err) });
+            }
             return store;
         };
         defer allocator.free(bytes);
@@ -179,47 +169,29 @@ pub const Store = struct {
         return store;
     }
 
-    /// Write what `current` changed since it was last read or saved. What
-    /// another editor or a command wrote meanwhile stays in the file.
+    /// Write the file if `current` differs from what was last saved.
     pub fn save(self: *Store) void {
         if (std.meta.eql(self.current, self.saved)) return;
-        if (self.refused) |refused| if (std.meta.eql(self.current, refused)) return;
         const path = self.path orelse return;
-        const io = threaded_io.io();
-        var turn: whole_file.Turn = .take(io, path);
-        defer turn.end(io);
         self.hearOthers();
-        const json = encode(self.allocator, self.onTopOf(io, path)) catch |err| {
+        const json = encode(self.allocator, self.current) catch |err| {
             log.warn("settings: encode failed ({s})", .{@errorName(err)});
             return;
         };
         defer self.allocator.free(json);
-        whole_file.replace(io, path, json, .{ .in_place = true }) catch |err| {
+        const io = threaded_io.io();
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = json }) catch |err| {
             log.warn("settings: could not write {s} ({s})", .{ path, @errorName(err) });
-            self.refused = self.current;
             return;
         };
-        self.refused = null;
         self.saved = self.current;
         log.info("settings: saved {s}", .{path});
     }
 
-    /// The settings in the file as it is now, with what `current` changed.
-    fn onTopOf(self: *const Store, io: std.Io, path: []const u8) Settings {
-        const bytes = (whole_file.read(self.allocator, io, path, max_file_bytes) catch null) orelse return self.current;
-        defer self.allocator.free(bytes);
-        var theirs = parse(self.allocator, bytes) catch return self.current;
-        carryChanges(Settings, &theirs, &self.current, &self.saved);
-        // `hearOthers` has just put into `current` what the file says about these,
-        // and a file that an older zigame wrote says nothing about them.
-        inline for (comptime std.meta.fieldNames(SaidOnce)) |name| @field(theirs, name) = @field(self.current, name);
-        return theirs;
-    }
-
     /// Take over what another window wrote, since this one read the file, about
     /// what is said **once to a person** and not once in a window (`SaidOnce`).
-    /// Each window keeps its own copy of these: one that did not hear would switch
-    /// the tips on again and repeat what was had.
+    /// Each window keeps its own copy of the settings and writes all of it: the
+    /// one that saves last would switch the tips on again and repeat what was had.
     pub fn hearOthers(self: *Store) void {
         const path = self.path orelse return;
         const bytes = std.Io.Dir.cwd().readFileAlloc(threaded_io.io(), path, self.allocator, .limited(max_file_bytes)) catch return;
@@ -237,10 +209,6 @@ pub const Store = struct {
             if (std.meta.eql(self.current.news_seen, self.saved.news_seen)) self.current.news_seen = version;
             self.saved.news_seen = version;
         }
-        if (written.accounts_that_answer) |ids| {
-            if (std.meta.eql(self.current.accounts_that_answer, self.saved.accounts_that_answer)) self.current.accounts_that_answer = ids;
-            self.saved.accounts_that_answer = ids;
-        }
         if (written.tour_done) {
             self.current.tour_done = true;
             self.saved.tour_done = true;
@@ -249,7 +217,6 @@ pub const Store = struct {
 
     /// Save pending changes and release the path.
     pub fn deinit(self: *Store) void {
-        self.refused = null;
         self.save();
         if (self.path) |path| self.allocator.free(path);
         self.path = null;
@@ -257,25 +224,20 @@ pub const Store = struct {
 };
 
 /// What a person is told once: the tips and their switch, what a version brought,
-/// the first tour, and that an agent is signed out which answers all the same. A file without one of the keys (an older zigame wrote it) says
+/// the first tour. A file without one of the keys (an older zigame wrote it) says
 /// nothing about it.
 const SaidOnce = struct {
     tips: ?tips.State = null,
     news_seen: ?engine_release.Version = null,
-    accounts_that_answer: ?tips.Seen = null,
     tour_done: bool = false,
 };
 
-/// Put into `theirs` each setting that is not in `now` what it was `before`.
-fn carryChanges(comptime Group: type, theirs: *Group, now: *const Group, before: *const Group) void {
-    inline for (comptime std.meta.fieldNames(Group)) |name| {
-        const Setting = @FieldType(Group, name);
-        if (Setting == engine_release.State) {
-            carryChanges(Setting, &@field(theirs, name), &@field(now, name), &@field(before, name));
-        } else if (!std.meta.eql(@field(now, name), @field(before, name))) {
-            @field(theirs, name) = @field(now, name);
-        }
-    }
+fn resolvePath(allocator: std.mem.Allocator) ![:0]u8 {
+    const requested: ?[]const u8 = if (std.c.getenv(override_variable)) |value| std.mem.span(value) else null;
+    if (try overridePath(allocator, requested)) |path| return path;
+    const pref = try sdl3.filesystem.getPrefPath("zigame", "zigame");
+    defer sdl3.free(pref);
+    return std.mem.concatWithSentinel(allocator, u8, &.{ pref, file_name }, 0);
 }
 
 /// **`ZIGAME_EDITOR_SETTINGS=<file>`** points the editor at another settings
@@ -283,17 +245,12 @@ fn carryChanges(comptime Group: type, theirs: *Group, now: *const Group, before:
 /// theme without rewriting the person's own `editor.json`.
 pub const override_variable = "ZIGAME_EDITOR_SETTINGS";
 
-/// The settings file: `requested`, what `override_variable` says, or this
-/// person's own when it says nothing (unset or empty). **Null for that in a
-/// test build**, so no test ever reads or writes it. Caller frees.
-pub fn filePath(allocator: std.mem.Allocator, requested: ?[]const u8) !?[:0]u8 {
-    if (requested) |file| {
-        if (file.len > 0) return try allocator.dupeSentinel(u8, file, 0);
-    }
-    if (@import("builtin").is_test) return null;
-    const pref = try sdl3.filesystem.getPrefPath("zigame", "zigame");
-    defer sdl3.free(pref);
-    return try std.mem.concatWithSentinel(allocator, u8, &.{ pref, file_name }, 0);
+/// The file `override_variable` names, or null when it names none (unset or
+/// empty). Caller frees.
+pub fn overridePath(allocator: std.mem.Allocator, requested: ?[]const u8) !?[:0]u8 {
+    const text = requested orelse return null;
+    if (text.len == 0) return null;
+    return try allocator.dupeSentinel(u8, text, 0);
 }
 
 /// Decode JSON into `Settings`, clamping values into their valid ranges.

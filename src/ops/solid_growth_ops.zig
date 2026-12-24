@@ -263,7 +263,7 @@ const Squares = struct {
 };
 
 /// What a grove is made from, read afresh from the world every time.
-pub const Soil = struct {
+const Soil = struct {
     ground: scatter.Ground,
     rules: []const components.ScatterRule,
     kinds: [max_rules]?growth.Kind,
@@ -275,7 +275,7 @@ pub const Soil = struct {
     const no_masks: [ground_rules.max_materials]?*const ground_rules.Mask = @splat(null);
 
     /// Null where nothing that grows is solid.
-    pub fn of(session: *Session, entity: Entity) ?Soil {
+    fn of(session: *Session, entity: Entity) ?Soil {
         const world = &session.world;
         const set = world.getComponent(entity, components.TerrainScatter) orelse return null;
         var kinds: [max_rules]?growth.Kind = @splat(null);

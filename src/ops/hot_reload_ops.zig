@@ -38,6 +38,7 @@ const bundled_font_ops = @import("bundled_font_ops.zig");
 const perf_ops = @import("perf_ops.zig");
 const package_ops = @import("package_ops.zig");
 const ui = @import("../ui/mod.zig");
+const components = @import("../components/mod.zig");
 const action_map_mod = @import("../runtime/action_map.zig");
 const audio_buses = @import("../audio/buses.zig");
 const audio_mod = @import("../audio/audio.zig");
@@ -52,11 +53,8 @@ const Allocator = std.mem.Allocator;
 const scene_ops = @import("scene_ops.zig");
 const native_ops = @import("native_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
-const nav_ops = @import("nav_ops.zig");
 const art_ops = @import("art_ops.zig");
 const script_ops = @import("script_ops.zig");
-const ui_ops = @import("ui_ops.zig");
-const language_ops = @import("language_ops.zig");
 const edit_trail_ops = @import("edit_trail_ops.zig");
 const subtitle_ops = @import("subtitle_ops.zig");
 const art = @import("../blender/art.zig");
@@ -72,9 +70,6 @@ pub const strings_path = ui.strings.file_name;
 pub const subtitles_path = @import("../project/subtitles.zig").file_name;
 /// The folder every screen lives in (docs/UI.md).
 pub const screens_folder = "ui/";
-/// The folder a game keeps its tables in: what a `List` shows
-/// (docs/UI.md -> "Lists").
-pub const data_folder = "data/";
 
 /// Longest refusal line `State` keeps.
 pub const max_problem_len: usize = 512;
@@ -89,8 +84,6 @@ pub const State = struct {
     /// `project.json` changes applied, and refused.
     manifest_reloads: u32 = 0,
     manifest_failures: u32 = 0,
-    /// The one on disk cannot be read: broken, or gone.
-    manifest_broken: bool = false,
     /// `strings.json` changes applied, and refused.
     strings_reloads: u32 = 0,
     strings_failures: u32 = 0,
@@ -113,22 +106,12 @@ pub fn handles(path: []const u8) bool {
     return watcher_mod.samePath(path, manifest_path) or
         watcher_mod.samePath(path, strings_path) or
         watcher_mod.samePath(path, subtitles_path) or
-        ui.languages.tagOfFile(path) != null or
-        isScreenFile(path) or
-        isDataFile(path);
+        isScreenFile(path);
 }
 
 fn isScreenFile(path: []const u8) bool {
-    return isJsonIn(path, screens_folder);
-}
-
-fn isDataFile(path: []const u8) bool {
-    return isJsonIn(path, data_folder);
-}
-
-fn isJsonIn(path: []const u8, folder: []const u8) bool {
-    if (path.len <= folder.len) return false;
-    return std.ascii.startsWithIgnoreCase(path, folder) and std.ascii.endsWithIgnoreCase(path, ".json");
+    if (path.len <= screens_folder.len) return false;
+    return std.ascii.startsWithIgnoreCase(path, screens_folder) and std.ascii.endsWithIgnoreCase(path, ".json");
 }
 
 /// Apply one watcher change to a file `handles` claimed. Owner thread.
@@ -139,13 +122,8 @@ pub fn apply(session: *Session, change: watcher_mod.Change) void {
         onStringsChanged(session, change.kind);
     } else if (watcher_mod.samePath(change.path, subtitles_path)) {
         subtitle_ops.reload(session);
-    } else if (ui.languages.tagOfFile(change.path) != null) {
-        onLanguageChanged(session, change.path);
     } else if (isScreenFile(change.path)) {
         onScreenChanged(session, change.path, change.kind);
-    } else if (isDataFile(change.path)) {
-        ui_ops.onFileChanged(session);
-        log.info("{s} {s}: the lists that show it read it again", .{ change.path, @tagName(change.kind) });
     }
 }
 
@@ -190,7 +168,6 @@ fn partOf(key: []const u8) Part {
 
 fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
     if (kind == .deleted) {
-        session.hot_reload.manifest_broken = true;
         log.warn("project.json: deleted on disk; the loaded settings are kept", .{});
         return;
     }
@@ -203,12 +180,7 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
         return;
     };
     // Nothing new: the engine's own write read back, or a save of the same bytes.
-    // But a sheet that could not read the broken file reads the mended one.
-    if (std.mem.eql(u8, bytes, project.manifest_text)) {
-        if (session.hot_reload.manifest_broken) project.manifest_revision +%= 1;
-        session.hot_reload.manifest_broken = false;
-        return;
-    }
+    if (std.mem.eql(u8, bytes, project.manifest_text)) return;
 
     // ─── Everything is read and checked before anything is applied ───────
     const parsed = manifest_mod.parse(project.allocator, bytes) catch |err| switch (err) {
@@ -228,8 +200,7 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
     };
     var parsed_owned = true;
     defer if (parsed_owned) parsed.deinit();
-    const draws_as_written = @import("../project/behaviour.zig").of(&parsed.value).screens_draw_as_written;
-    const theme = ui.theme.fromManifestJsonAs(scratch, bytes, draws_as_written) catch |err| {
+    const theme = ui.theme.fromManifestJson(scratch, bytes) catch |err| {
         refuseKey(session, bytes, "theme", "the theme is an object of colours, sizes and a font", err);
         return;
     };
@@ -282,7 +253,7 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
     parsed_owned = false;
 
     // ─── Applied, each the way its op applies it ─────────────────────────
-    if (parts.contains(.theme) or session.theme.draws_as_written != draws_as_written) session.theme = theme;
+    if (parts.contains(.theme)) session.theme = theme;
     if (parts.contains(.fonts)) _ = project_fonts.refreshProject(scratch, project, session.fonts_held);
     if (parts.contains(.input)) {
         const players = session.input_map.local_players;
@@ -325,7 +296,6 @@ fn onManifestChanged(session: *Session, kind: watcher_mod.Kind) void {
     if (parts.contains(.theme)) bundled_font_ops.ensureTheme(session, &session.theme);
 
     session.hot_reload.manifest_reloads += 1;
-    session.hot_reload.manifest_broken = false;
     var names: std.Io.Writer.Allocating = .init(scratch);
     for (changed, 0..) |key, index| {
         if (index > 0) names.writer.writeAll(", ") catch break;
@@ -389,7 +359,6 @@ fn refuseKey(session: *Session, bytes: []const u8, key: []const u8, what: []cons
 
 fn refuseManifest(session: *Session, comptime format: []const u8, args: anytype) void {
     session.hot_reload.manifest_failures += 1;
-    session.hot_reload.manifest_broken = true;
     refuse(&session.hot_reload, format, args);
 }
 
@@ -464,23 +433,10 @@ fn onStringsChanged(session: *Session, kind: watcher_mod.Kind) void {
     }
     session.strings.deinit();
     session.strings = next;
-    language_ops.onOwnChanged(session);
     // Every `@key` NOW — on a shown screen, a HUD label — playing or not.
     session.resolveBindings();
     state.strings_reloads += 1;
     log.info("strings.json reloaded from disk: {d} line(s)", .{session.strings.rows().len});
-}
-
-/// `strings.<tag>.json`: the lines of another language, or another language.
-fn onLanguageChanged(session: *Session, path: []const u8) void {
-    const state = &session.hot_reload;
-    const wrong = language_ops.onFileChanged(session, path) orelse {
-        state.strings_reloads += 1;
-        return log.info("{s} reloaded from disk", .{path});
-    };
-    state.strings_failures += 1;
-    var words: [newer_file.max_words]u8 = undefined;
-    refuse(state, "{s}: error: {s}; the loaded lines stay", .{ path, language_ops.whyNot(session, path, wrong, &words) });
 }
 
 fn sameTable(left: *const ui.Table, right: *const ui.Table) bool {
@@ -541,7 +497,20 @@ fn rebuildScreen(session: *Session, instance: *ui.Instance, path: []const u8) vo
         refuse(state, "{s}: error: {s} (the shown screen keeps what it had)", .{ path, detail });
         return;
     };
-    instance.replaceWorld(fresh);
+    const focus = instance.focus;
+    instance.world.deinit();
+    instance.world = fresh;
+    // An event queued for the old widgets names entities that are gone.
+    instance.bus.clear();
+    // Its order, whether it pauses and whether it captures, as the file says now.
+    instance.adopt();
+    const keeps_focus = focus != ui.stack.null_entity and
+        instance.world.isAlive(focus) and
+        instance.world.hasComponent(focus, components.Button);
+    if (!keeps_focus) {
+        instance.focus = ui.stack.null_entity;
+        instance.focus_seeded = false;
+    }
     session.screens.sort();
     session.resolveBindings();
     state.screen_reloads += 1;
@@ -697,7 +666,6 @@ pub fn onAssetChanged(self: *Session, path: []const u8, kind: watcher_mod.Kind) 
     if (self.renderer) |renderer| renderer.invalidateAsset(path);
     if (self.physics) |simulation| simulation.invalidateAsset(path);
     if (self.kit) |*kit| kit.invalidateAsset(path);
-    nav_ops.onAssetChanged(self, path);
     procgen_ops.onAssetChanged(self, path);
     if (self.audio) |sound| sound.invalidateAsset(path);
     self.animation_library.invalidate(path);

@@ -39,5 +39,4 @@ pub const meta = component_meta.describe(Tag, .{
     .name = "Tag",
     .category = "General",
     .description = "String tag for grouping and filtering entities. The scene tree draws it as a chip in the tag's colour, which belongs to the word project-wide (project.json editor.tag_colors, set_tag_color); a click on the chip selects every entity with the tag.",
-    .also = "label group name",
 }, &fields);

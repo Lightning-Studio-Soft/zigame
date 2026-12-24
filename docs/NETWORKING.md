@@ -335,8 +335,8 @@ message it accepts to reading back the same once written again.
 ### The lockstep tick rate
 
 A project may run lockstep slower than the 60 Hz fixed step: `project.json` → `"net": {
-"tick_rate": 30 }` (Settings → Network; docs/PROJECT_FORMAT.md → "Network"; 60, 30, 20 or 15; read
-and checked by `project/net_settings.zig`). It is the game's,
+"tick_rate": 30 }` (docs/PROJECT_FORMAT.md → "Network"; 60, 30, 20 or 15; read and checked by
+`project/net_settings.zig`). It is the game's,
 so every peer agrees by construction — the game identity hashes the manifest. The shared
 `Driver` reads it at its first frame: a tick's first frame sends this slot's frame and takes
 everyone's, and its later frames step the game again on the same frames, so the game still
@@ -455,12 +455,9 @@ scene in which no body has stood yet copies nothing. Every template and example 
 match as it is: a simulated minute each at 60 ms ± 20 with 5 % loss, about 340 rollbacks and 1,370
 ticks run again a peer, in sync.
 
-**So do agents**: where each `NavAgent` is on its way, whose turn it is at a door or a ladder, and the
-ground they walk on (docs/NAVIGATION.md → "Over a network"). A scene without one copies nothing.
-
-Two things cannot be put back: a simulation larger than 64 MB, and agents and ground that change
-more than 64 MB. Each is refused with a sentence, in `net_simulate`'s answer or as an error in the
-log and in `net_status`'s `note` when a live match comes to it. State sync runs both.
+One thing cannot be put back: a simulation larger than 64 MB. It is refused with a sentence, in
+`net_simulate`'s answer or as an error in the log and in `net_status`'s `note` when a live match
+comes to it. State sync runs it.
 
 **A `Cloth` stays where its machine has it**: it is for the eye. No save has it, no digest counts
 it, and a tick that is run again does not move it. So a rule may push a garment about, and a rule
@@ -469,9 +466,9 @@ that asks where one is gets no answer: `zigame.cloth.stats` and `.particle` give
 
 Measured (debug build, the gate's two-player scene): a save is 3,548 bytes, taken in 0.2 ms
 typically and 2 ms at worst; a restore is the same; the ten-minute rollback gate re-simulated
-27,000 ticks in 66 s of wall time. The event trace and the perf timings are not in a save (the
-trace's re-simulated frames are the truth), nor is the audio mixer. Of the screens it has which
-ones the game shows: "A menu in a match" below.
+27,000 ticks in 66 s of wall time. The screens stack, the event trace and the perf timings are
+not in a save (the trace's re-simulated frames are the truth), nor is the audio mixer. What the
+screens ask of a game: "A menu in a match" below.
 
 ## State sync
 
@@ -585,8 +582,7 @@ snapshot only when it read all of it), or the layout's default record for a firs
 - **The authority rule** (`state_sync.stripForClient`). On a client, everything that is not
   its own player keeps only what draws it and what it collides with, in every scene ("The next
   level" below says what a game from 1.0.0 does): scripts are switched
-  off, the behaviour components (a `NavAgent` too: the host walks it) and the physics drivers
-  (`ActiveRagdoll`, `Grab`, `Vehicle`,
+  off, the behaviour components and the physics drivers (`ActiveRagdoll`, `Grab`, `Vehicle`,
   `Buoyancy`, `CharacterBody`) removed, a replicated dynamic body becomes a **kinematic
   trigger** (`state_sync.proxyBody`; `predictedBody` turns it back) — moved where the snapshots say and pushing nothing, because being shoved by where
   a crate WAS half a second ago is a worse error than the host's shove arriving as a
@@ -680,7 +676,7 @@ until something says otherwise:
 | **something solid hides it** | `Replicated.sight` | the enemies of a match where seeing them first counts |
 
 A project says it once for every `Replicated` thing: `project.json` → `"net": { "relevance": 60,
-"sight": true }` (Settings → Network; docs/PROJECT_FORMAT.md → "Network"); a thing's own `relevance` counts instead. **`always`
+"sight": true }` (docs/PROJECT_FORMAT.md → "Network"); a thing's own `relevance` counts instead. **`always`
 lifts the last three**: the score, the round timer, what the whole match must know. So does having no
 `Transform`. A client's own things are always told to it, and one with no player yet has all that is
 not for others.
@@ -785,7 +781,7 @@ self.id` as with any ray. A mesh, convex or plane collider is not a player shape
 ### Fair hits
 
 Lag compensation answers a script's ray at a player. With `fair_hits` on, the host judges **every
-blow of a player where that player saw the others** (Settings → Network has it, with the two times below):
+blow of a player where that player saw the others**:
 
 ```json
 "net": { "fair_hits": true }
@@ -1610,21 +1606,27 @@ out of sync.
 
 `zigame.ui.shown` and the `screen_shown` event speak of the machine they run on, and a button's rows
 act on that one alone. In lockstep and rollback nothing in the world may depend on them: a button whose
-row is `load_scene` puts the match out of sync. A row that would change a value of the game, such as
-`set_field`, does nothing there (docs/UI.md → "Values"); in a game made with 1.0 it does, on that machine
-alone, until `screens_leave_matches_alone` is turned on.
+row is `load_scene` or `set_field` puts the match out of sync.
 
-**In rollback the screens the game shows go back with the world.** One that came up in a tick that is
-taken back is not up and stops nothing; one that was taken down is up again. When the tick runs again and
-shows it again it is the same screen, with the player's place in it. Its own rows hear of it once: that it
-went, when it was shown on a wrong guess, and that it came, when it was taken down on one. The screens a
-level starts with are up from its first tick on every machine. A menu that a person opened or closed stays
-as they left it.
+⚠ **In a rollback match the screens do not go back with the world.** A screen the game showed in a tick
+that is taken back stays up, one it took down stays away, and a widget keeps the words a script gave it.
+When such a screen stops the world or takes the keys, it does that at other ticks on one machine than on
+the other, and the match is out of sync. So in rollback give a screen the game shows
+`"pauses_world": false` and `"captures_input": false`, keep in the script what it stands for, which does
+go back, and say in every tick whether it is up and what it reads (or bind its words to a variable):
 
-What a script writes on a widget does not go back (`zigame.ui.set_text`, `set_visible`, `set_image`,
-`set_bar`): bind the words to a variable, or write them in every tick. Nor do the tables behind lists: a
-row that `add_item` puts in on a wrong guess is there twice afterwards, and a level loaded on one leaves
-them empty. So give a list its whole table with `set_items`, in every tick.
+```lua
+function on_update(self, dt)
+  if self.state.over then          -- the round is over: nothing moves
+    zigame.ui.show("result")
+    return
+  end
+  zigame.ui.hide("result")
+  -- the round goes on
+end
+```
+
+A menu that a person opens needs none of this: it stops nobody else.
 
 ## Procedural worlds over the network
 

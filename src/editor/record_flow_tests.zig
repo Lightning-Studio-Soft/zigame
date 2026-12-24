@@ -19,8 +19,6 @@ const recordings = @import("recordings.zig");
 const recording_card = @import("recording_card.zig");
 const reveal = @import("reveal.zig");
 const theme_dvui = @import("theme_dvui.zig");
-const ui_lint = @import("ui_lint.zig");
-const Shell = @import("shell.zig").Shell;
 const FakeMaker = @import("recordings_tests.zig").FakeMaker;
 
 const Harness = harness_mod.Harness;
@@ -37,7 +35,7 @@ const Stage = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     session: *Session,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     harness: *Harness,
     held: input_map.HostInput = .{},
     maker: FakeMaker = .{},
@@ -61,7 +59,7 @@ const Stage = struct {
             .tmp = tmp,
             .root = root,
             .session = session,
-            .scene = try ui_dump.Scene.create(allocator, harness, session),
+            .scene = try ui_dump.Scene.init(allocator, harness, session),
             .harness = harness,
         };
         self.scene.live_preview = true;
@@ -76,7 +74,7 @@ const Stage = struct {
 
     fn deinit(self: *Stage) void {
         self.session.setRenderer(null);
-        self.scene.destroy();
+        self.scene.deinit();
         self.session.deinit();
         allocator.free(self.root);
         self.tmp.cleanup();
@@ -205,13 +203,9 @@ const Opened = struct {
     stage: *Stage,
 
     fn open(scale: f32) !Opened {
-        return openIn(1280, 720, scale);
-    }
-
-    fn openIn(width: f32, height: f32, scale: f32) !Opened {
         const harness = try allocator.create(Harness);
         errdefer allocator.destroy(harness);
-        harness.* = try harness_mod.openShared(allocator, @intFromFloat(@round(width * scale)), @intFromFloat(@round(height * scale)));
+        harness.* = try harness_mod.openShared(allocator, @intFromFloat(@round(1280 * scale)), @intFromFloat(@round(720 * scale)));
         errdefer harness.deinit();
         harness.scale = scale;
         harness.drawn = std.c.getenv("ZIGAME_RECORD_SHOTS") != null;
@@ -353,43 +347,6 @@ test "record_flow: a recording from another zigame says so on its card, while it
         try stage.clean("the notice of another zigame's");
         try stage.shot("notice-of-another-zigames");
     }
-}
-
-test "record_flow: the line of a watched recording is whole in the smallest window too" {
-    var failed: usize = 0;
-    for ([_]f32{ 1, 1.75 }) |scale| {
-        const opened = try Opened.openIn(Shell.min_window_width, Shell.min_window_height, scale);
-        defer opened.close();
-        const stage = opened.stage;
-        const preview = &stage.scene.preview;
-        try stage.record(100);
-        preview.stopPlay();
-        try stage.settle(4);
-        preview.recordings.watch = preview.recording_notice.item.?;
-        try stage.settle(20);
-        for ([_]struct { engine: []const u8, changed: bool, end: []const u8 }{
-            .{ .engine = "", .changed = false, .end = "Esc or Stop ends it" },
-            .{ .engine = "", .changed = true, .end = "it may differ" },
-            .{ .engine = "1.10.0-rc.12", .changed = false, .end = "it may differ" },
-        }) |one| {
-            const watch = &stage.session.watching.?;
-            watch.recorded_on = one.engine;
-            watch.project_changed = one.changed;
-            try stage.settle(2);
-            try stage.shot("watching-in-the-smallest-window");
-            var lint = try stage.harness.lintUi(stage, allocator);
-            defer lint.findings.deinit();
-            defer lint.dump.deinit();
-            const line = for (lint.dump.frame.widgets) |*widget| {
-                if (widget.visible and std.mem.endsWith(u8, widget.text, one.end)) break widget;
-            } else return error.NoLine;
-            const cut = ui_lint.labelCut(line);
-            if (cut <= 1) continue;
-            std.debug.print("@{d}: \"{s}\" is cut by {d:.0} px\n", .{ scale, line.text, cut });
-            failed += 1;
-        }
-    }
-    try expectEqual(@as(usize, 0), failed);
 }
 
 test "record_flow: a slip of the finger says so and leaves no file" {

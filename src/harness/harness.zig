@@ -22,7 +22,6 @@
 //! | `machine.zig` | which machine and build a baseline was recorded on (CPU, GPU, driver, OS, engine) |
 //! | `guards.zig` | the NaN/inf guard and the wall-clock watchdog |
 //! | `test_runner.zig` | the `zigame.test` Lua DSL and the runner behind `zigame test` |
-//! | `screen_tests.zig` | what such a test asks of the screens by name: `t.click("Buy")`, `t.drag(…)`, `t.widget(…)` |
 //! | `golden.zig` | golden-PNG comparison and pixel statistics over a frame |
 //! | `output_file.zig` | where a run's trace, recording and timeline are written |
 //! | `frame_spans.zig` | the per-frame, per-system span ring a timeline is kept in |
@@ -42,7 +41,6 @@
 //! | `air_scenes.zig` | the four generated scenes made of air and sky: night street, valley, church, cave |
 //! | `patience.zig` | how a test waits for another thread: no deadline, a line every minute naming the wait |
 //! | `stack_depth.zig` | how many bytes of the stack a call takes, for a test that holds it to a number |
-//! | `open_files.zig` | how many files this program has open, for a test that a piece of work closes its own |
 const std = @import("std");
 
 pub const digest = @import("digest.zig");
@@ -54,7 +52,6 @@ pub const machine = bench.machine;
 pub const guards = @import("guards.zig");
 pub const golden = @import("golden.zig");
 pub const test_runner = @import("test_runner.zig");
-pub const screen_tests = @import("screen_tests.zig");
 pub const output_file = @import("output_file.zig");
 pub const frame_spans = @import("frame_spans.zig");
 pub const chrome_trace = @import("chrome_trace.zig");
@@ -75,7 +72,6 @@ pub const land_scene = @import("land_scene.zig");
 pub const air_scenes = @import("air_scenes.zig");
 pub const patience = @import("patience.zig");
 pub const stack_depth = @import("stack_depth.zig");
-pub const open_files = @import("open_files.zig");
 
 pub const EventLog = events.EventLog;
 pub const EventKind = events.Kind;
@@ -98,12 +94,10 @@ test {
     _ = bench;
     _ = patience;
     _ = stack_depth;
-    _ = open_files;
     _ = machine;
     _ = guards;
     _ = golden;
     _ = test_runner;
-    _ = screen_tests;
     _ = output_file;
     _ = frame_spans;
     _ = chrome_trace;
