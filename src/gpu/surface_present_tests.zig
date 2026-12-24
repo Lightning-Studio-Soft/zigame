@@ -26,15 +26,10 @@ const height: u32 = 4;
 /// A texture of `format` that plays the swapchain: a render attachment the
 /// test can also copy out of.
 fn standIn(device: wgpu.WGPUDevice, format: wgpu.WGPUTextureFormat, side_x: u32, side_y: u32) !ColorTarget {
-    return standInFor(device, format, side_x, side_y, 0);
-}
-
-/// One that can be used in one more way.
-fn standInFor(device: wgpu.WGPUDevice, format: wgpu.WGPUTextureFormat, side_x: u32, side_y: u32, more: wgpu.WGPUTextureUsage) !ColorTarget {
     const texture = wgpu.wgpuDeviceCreateTexture(device, &wgpu.WGPUTextureDescriptor{
         .nextInChain = null,
         .label = .{ .data = "swapchain_stand_in", .length = 18 },
-        .usage = wgpu.WGPUTextureUsage_RenderAttachment | wgpu.WGPUTextureUsage_CopySrc | more,
+        .usage = wgpu.WGPUTextureUsage_RenderAttachment | wgpu.WGPUTextureUsage_CopySrc,
         .dimension = wgpu.WGPUTextureDimension_2D,
         .size = .{ .width = side_x, .height = side_y, .depthOrArrayLayers = 1 },
         .format = format,
@@ -165,32 +160,6 @@ test "the direct route draws into the swapchain itself and records nothing" {
     try std.testing.expectEqual(surface.texture, frame.texture);
     try std.testing.expect(presenter.frame == null);
     try std.testing.expectEqual(@as(wgpu.WGPUTextureFormat, wgpu.WGPUTextureFormat_RGBA8Unorm), presenter.renderFormat());
-}
-
-test "a picture with holes is put into a canvas of either kind as it is" {
-    const device = try headless.sharedDevice();
-    const source = ramp();
-    for ([_]surface_format.Format{ surface_format.bgra8_unorm, surface_format.rgba8_unorm }) |format| {
-        const is_swapped = format == surface_format.bgra8_unorm;
-        const plan = surface_format.choose(&.{format}, &surface_format.world_direct);
-        try std.testing.expectEqual(if (is_swapped) surface_format.Route.present_pass else .direct, plan.route);
-        var presenter = Presenter.init(device.device, device.queue, plan);
-        defer presenter.deinit();
-        var picture = try standInFor(device.device, surface_format.rgba8_unorm, width, height, wgpu.WGPUTextureUsage_CopyDst);
-        defer picture.deinit();
-        fill(device.queue, picture, &source);
-        var canvas = try standInFor(device.device, format, width, height, if (is_swapped) 0 else wgpu.WGPUTextureUsage_CopyDst);
-        defer canvas.deinit();
-        const scope = compute.ErrorScope.push(device.device, device.instance);
-        // Twice, as a page asks for one picture after another.
-        try presenter.show(&picture, canvas);
-        try presenter.show(&picture, canvas);
-        try std.testing.expectEqual(@as(usize, 0), scope.pop());
-        const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &canvas);
-        defer allocator.free(pixels);
-        // How much of it can be seen through is a channel like the others.
-        try std.testing.expectEqual(@as(u8, 0), worstDifference(pixels, is_swapped));
-    }
 }
 
 test "a pipeline built for RGBA8 in a BGRA8 pass is the validation error the Linux run died of" {

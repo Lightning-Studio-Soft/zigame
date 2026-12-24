@@ -115,8 +115,8 @@ test "a name that IS the query ranks first, ahead of a longer one it prefixes" {
     try expect(mentions.queryIsExact("screens", out[0]));
     // Case does not decide it, and a partial word keeps the table's order.
     try expectEqualStrings("screens", out[0..mentions.commandCandidates("SCREENS", &out)][0].name);
-    // `scr` also finds the `/screen_layout` and `/screen_check` ops doors, after the built-ins.
-    try expectEqual(@as(usize, 4), mentions.commandCandidates("scr", &out));
+    // `scr` also finds the `/screen_layout` ops door, after the built-ins.
+    try expectEqual(@as(usize, 3), mentions.commandCandidates("scr", &out));
     try expectEqualStrings("screenshot", out[0].name);
     try expectEqualStrings("screen_layout", out[2].name);
 

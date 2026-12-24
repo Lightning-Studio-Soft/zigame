@@ -917,13 +917,6 @@ pub const WorldRenderer = struct {
     /// it is going, never halfway, and the eased table is left as it was. A
     /// picture never depends on how long ago the camera moved.
     readback: bool = false,
-    /// **The assets are another renderer's**, lent for this picture (`model_views.zig`).
-    /// That one says how much memory their textures may take, takes what was loaded and
-    /// counts the frames by it. A picture over its window waits for none of their levels.
-    borrows: bool = false,
-    /// The scene's `Environment` lights it and is not drawn behind it: a picture with
-    /// nothing round what is in it (`model_views.zig`).
-    hide_sky: bool = false,
     /// With `readback`: whether this picture is the next of a film, and goes on
     /// from the one before it (`Session.picture`). Any other stands alone: with a
     /// `rendering.resolution` block it has no past at all, so two screenshots of
@@ -1345,7 +1338,7 @@ pub const WorldRenderer = struct {
         // among them (they also move `frame_index`).
         if (!self.capturing) self.view_frame +%= 1;
         self.frame_time = time;
-        if (!self.borrows) self.assets.setTextureRules(.of(settings.textures));
+        self.assets.setTextureRules(.of(settings.textures));
         self.viewer = world.viewer;
         // Whatever the background loader finished since the last frame is
         // uploaded now, on this thread, before anything is looked up. The
@@ -1353,9 +1346,9 @@ pub const WorldRenderer = struct {
         // here: `environment_maps.prepare` uploads them right before the bind
         // below, since the pipeline names the old ones until then.
         const bringing = self.work.begin(self.assets.isBringing());
-        // Once a frame, however many sides of a probe are drawn before it and
-        // 3D models of the screens after it: the stream counts frames by it.
-        if (!self.capturing and !self.borrows) self.assets.pump();
+        // Once a frame, however many sides of a probe are drawn before it: the
+        // stream counts frames by it.
+        if (!self.capturing) self.assets.pump();
         if (self.assets.loading == .synchronous) self.assets.finishPending();
         self.work.end(.loading, bringing);
         self.environment_maps.pump();
@@ -1740,7 +1733,7 @@ pub const WorldRenderer = struct {
         try self.layOutOnGpu();
         self.beginShadowMaps();
         world_downfall.ready(self, main_draws);
-        self.pipeline.renderWithSky(opaque_view, main_draws, &frame, hdr, environment != null and !self.hide_sky);
+        self.pipeline.renderWithSky(opaque_view, main_draws, &frame, hdr, environment != null);
         self.laidOut(self.pipeline.arrived);
         self.endShadowMaps(self.pipeline.arrived);
         if (!self.pipeline.arrived) world_downfall.lost(self);

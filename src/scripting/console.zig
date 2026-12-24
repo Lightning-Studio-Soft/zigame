@@ -218,7 +218,7 @@ const prelude =
     \\      cell_to_world = tilemap_api.cell_to_world,
     \\    }, "tilemap")
     \\    env.ui = readonly({
-    \\      shown = ui_api.shown, focus = ui_api.focus, get_text = ui_api.get_text, value = ui_api.value,
+    \\      shown = ui_api.shown, focus = ui_api.focus, get_text = ui_api.get_text,
     \\    }, "ui")
     \\    env.audio = readonly({
     \\      get_bus_volume = audio_api.get_bus_volume, is_bus_paused = audio_api.is_bus_paused,

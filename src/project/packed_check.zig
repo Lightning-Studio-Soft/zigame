@@ -5,7 +5,6 @@ const std = @import("std");
 const at_import = @import("../assets/compressed/at_import.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 const Project = @import("project.zig").Project;
 
 const Allocator = std.mem.Allocator;
@@ -21,7 +20,7 @@ pub fn checkProject(allocator: Allocator, project: *const Project, collector: an
     var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
     defer dir.close(io);
     var walker = dir.walk(allocator) catch return error.OutOfMemory;
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var found: std.ArrayList([]u8) = .empty;
     defer {
         for (found.items) |path| allocator.free(path);

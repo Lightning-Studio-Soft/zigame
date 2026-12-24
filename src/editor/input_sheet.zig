@@ -38,8 +38,6 @@ const ds = @import("dvui_ds");
 const api = @import("../ops/api.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
-const list_find = @import("list_find.zig");
-const search_field = @import("search_field.zig");
 const action_map = @import("../runtime/action_map.zig");
 const haptics = @import("../runtime/haptics.zig");
 const HostInput = @import("../runtime/input_map.zig").HostInput;
@@ -55,8 +53,6 @@ const Allocator = std.mem.Allocator;
 pub const sheet_tag = "input-sheet";
 /// The filter field's tag.
 pub const filter_tag = "input-filter";
-/// The button that clears it.
-pub const filter_clear_tag = "input-filter-clear";
 /// The FIRST binding chip drawn, which is the one a scenario clicks (a dvui tag
 /// has to be unique within a frame).
 pub const first_binding_tag = "input-binding";
@@ -252,24 +248,32 @@ pub const Row = struct {
     }
 };
 
-/// **Does this row survive the filter?** Every word of it, whatever the case, is
-/// in the action's name, its description or one of its bindings — so "pad" finds
-/// what a gamepad pushes and "space" finds what the space bar does.
+/// **Does this row survive the filter?** Case-insensitive over the action's
+/// name, its description and every binding — so "pad" finds what a gamepad
+/// pushes and "space" finds what the space bar does.
 pub fn matches(row: *const Row, filter: []const u8) bool {
-    var words = std.mem.tokenizeAny(u8, filter, " \t");
-    while (words.next()) |word| {
-        if (!holds(row, word)) return false;
-    }
-    return true;
-}
-
-fn holds(row: *const Row, word: []const u8) bool {
-    if (list_find.foundIn(word, &.{&.{ row.name(), row.description() }})) return true;
+    const query = std.mem.trim(u8, filter, " \t");
+    if (query.len == 0) return true;
+    if (containsIgnoreCase(row.name(), query)) return true;
+    if (containsIgnoreCase(row.description(), query)) return true;
     for (std.meta.tags(SourceList)) |which| {
         const names = row.listConst(which);
         for (0..names.count) |index| {
-            if (list_find.foundIn(word, &.{&.{names.get(index)}})) return true;
+            if (containsIgnoreCase(names.get(index), query)) return true;
         }
+    }
+    return false;
+}
+
+/// ⚠ `std.ascii.indexOfIgnoreCase` is gone on this Zig master, so a
+/// case-insensitive substring search is spelled out (the same four lines
+/// `assets_sheet.containsIgnoreCase` has, for the same reason).
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var start: usize = 0;
+    while (start + needle.len <= haystack.len) : (start += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[start..][0..needle.len], needle)) return true;
     }
     return false;
 }
@@ -415,9 +419,6 @@ pub const InputSheet = struct {
     row_count: usize = 0,
     rows_allocator: ?Allocator = null,
     filter: [filter_bytes]u8 = @splat(0),
-    /// The sheet has just opened: the search asks for the keyboard. Not as a page
-    /// of Settings, whose arrow keys go through the pages.
-    focus_filter: bool = false,
     filter_rect: ?dvui.Rect.Physical = null,
     header_rect: ?dvui.Rect.Physical = null,
     scroll: dvui.ScrollInfo = .{},
@@ -462,7 +463,6 @@ pub const InputSheet = struct {
         // a close.
         self.local_play = .{};
         theme_dvui.fillField(&self.filter, filter);
-        self.focus_filter = true;
         self.refresh(session, allocator);
     }
 
@@ -527,14 +527,6 @@ pub const InputSheet = struct {
 
     pub fn slice(self: *const InputSheet) []const Row {
         return self.rows[0..self.row_count];
-    }
-
-    /// Forget the words of the search. True when there were some: Esc does this
-    /// before it closes anything.
-    pub fn clearFilter(self: *InputSheet) bool {
-        const had = self.filter[0] != 0;
-        self.filter = @splat(0);
-        return had;
     }
 
     /// The first action the sheet lists, which is the one a scenario rebinds.
@@ -727,16 +719,16 @@ pub const InputSheet = struct {
         // A placed glass panel does not focus itself, so every key would go on
         // reaching whatever had the keyboard before the sheet opened.
         theme_dvui.focusGlassOnPress(sheet);
-        // **Esc forgets the words and then closes it** when nothing is being bound
-        // (`prepareInput` has already taken an Escape that cancels a rebind).
-        // Before any widget draws: the field would eat it.
+        // **Esc closes it** when nothing is being bound (`prepareInput` has
+        // already taken an Escape that cancels a rebind). Before any widget
+        // draws: the filter field would eat it.
         if (self.listening == null) {
             for (dvui.events()) |*event| {
                 if (event.handled or event.evt != .key) continue;
                 const key = event.evt.key;
                 if (key.action != .down or key.code != .escape) continue;
                 event.handled = true;
-                if (!self.clearFilter()) return .close;
+                return .close;
             }
         }
 
@@ -817,13 +809,9 @@ pub const InputSheet = struct {
             });
             defer field.deinit();
             self.filter_rect = field.data().rectScale().r;
-            const answer = search_field.draw(@src(), &self.filter, .{
-                .clear_tag = filter_clear_tag,
-                .placeholder = "Find an action or binding",
-                .focus_now = self.focus_filter and show_close,
-            });
-            if (answer.focused or !show_close) self.focus_filter = false;
-            if (answer.changed) {
+            const before = self.filter;
+            _ = drawer.textFieldEx(@src(), 0xc00, &self.filter, .{ .fill_cell = true, .flush_cell = hosted, .placeholder = "Find an action or binding" });
+            if (!std.mem.eql(u8, &before, &self.filter)) {
                 self.listening = null;
                 self.scroll.scrollToOffset(.vertical, 0);
             }
@@ -885,7 +873,6 @@ pub const InputSheet = struct {
         }
 
         const filter = std.mem.sliceTo(&self.filter, 0);
-        if (self.row_count > 0 and visibleCount(self.slice(), filter) == 0) search_field.nothing(@src(), "action", search_field.textOf(filter));
         var first_chip = true;
         for (self.rows[0..self.row_count], 0..) |*row, row_index| {
             if (!matches(row, filter)) continue;

@@ -26,8 +26,6 @@ const core = @import("../core.zig");
 const bindings = @import("bindings.zig");
 const action_calls = @import("action_calls.zig");
 const cue_calls = @import("cue_calls.zig");
-const ui_bindings = @import("ui_bindings.zig");
-const ui_data = @import("../ui/data.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const errors_mod = @import("errors.zig");
 const input_mod = @import("input.zig");
@@ -187,9 +185,6 @@ pub const Listener = struct {
     predicted: bool = false,
 };
 
-/// What the name of a function that waits for an answer begins with (`addAnswer`).
-const answer_prefix = "\x00answer";
-
 /// An emitted event waiting for the next frame.
 pub const QueuedEvent = struct {
     name: []u8,
@@ -267,10 +262,6 @@ pub const ScriptRuntime = struct {
     save_hook: ?SaveHook = null,
     /// `zigame.ui.*` (docs/UI.md); null in a runtime with no session.
     screen_hook: ?ScreenHook = null,
-    /// The tables the lists of the screens show (docs/UI.md -> "Lists"), and what is
-    /// chosen in them; null in a runtime with no session.
-    ui_tables: ?*ui_data.Store = null,
-    ui_lists_hook: ?ui_bindings.ListsHook = null,
     /// `zigame.scene.*` (docs/SCRIPTING.md -> "Scenes"); null in a
     /// runtime with no session, where the calls answer false and nothing.
     scene_hook: ?SceneHook = null,
@@ -1854,56 +1845,6 @@ pub const ScriptRuntime = struct {
         };
     }
 
-    /// Deliver what happened on a screen (`ui_click`, `ui_select`…: `{ screen,
-    /// widget, row, item }`) to Lua listeners.
-    pub fn queueUiEvent(self: *ScriptRuntime, happening: *const ui_bindings.Happening) void {
-        if (!self.hasListener(happening.event)) return;
-        const base = self.lua.getTop();
-        ui_bindings.pushHappening(self.lua, happening);
-        const payload_ref = self.takeRef();
-        self.queueEvent(happening.event, payload_ref) catch {
-            self.dropRef(payload_ref);
-            self.lua.setTop(base);
-        };
-    }
-
-    /// Keep the function a script gave with a question (`zigame.ui.ask`) until it is
-    /// answered: a listener that is told once, under a name no script can give, so a
-    /// rollback, a reload and `zigame.cancel` treat it like any other. Its handle's id.
-    pub fn addAnswer(self: *ScriptRuntime, owner: *Instance, fn_ref: i32) !u32 {
-        var buffer: [answer_prefix.len + 10]u8 = undefined;
-        return self.addListener(owner, std.fmt.bufPrint(&buffer, answer_prefix ++ "{d}", .{self.next_id}) catch unreachable, fn_ref);
-    }
-
-    /// Whether the script behind that function still waits for the answer.
-    pub fn waitsForAnswer(self: *const ScriptRuntime, id: u32) bool {
-        return self.listenerOf(id) != null;
-    }
-
-    /// Whether both functions are of one script on one entity.
-    pub fn haveOneOwner(self: *const ScriptRuntime, id: u32, other: u32) bool {
-        const first = self.listenerOf(id) orelse return false;
-        const second = self.listenerOf(other) orelse return false;
-        return first.owner == second.owner;
-    }
-
-    fn listenerOf(self: *const ScriptRuntime, id: u32) ?*const Listener {
-        for (self.listeners.items) |*listener| if (listener.id == id) return if (listener.cancelled) null else listener;
-        return null;
-    }
-
-    /// Call that function with the answer at the start of the next frame, and let it go.
-    pub fn queueAnswer(self: *ScriptRuntime, id: u32, is_yes: bool) void {
-        const listener = self.listenerOf(id) orelse return;
-        const name = self.allocator.dupe(u8, listener.name) catch return;
-        self.lua.pushBoolean(is_yes);
-        const payload_ref = self.takeRef();
-        self.pending.append(self.allocator, .{ .name = name, .payload_ref = payload_ref }) catch {
-            self.dropRef(payload_ref);
-            self.allocator.free(name);
-        };
-    }
-
     /// Deliver a `"crowd_death"` event (`{ crowd, unit, x, y, z, more }`) to Lua listeners.
     pub fn queueCrowdDeath(self: *ScriptRuntime, crowd_entity: Entity, unit_id: u32, pos_x: f32, pos_y: f32, pos_z: f32, more: u32) void {
         if (!self.hasListener("crowd_death")) return;
@@ -1964,7 +1905,6 @@ pub const ScriptRuntime = struct {
                 if (event.predicted and !listener.predicted) continue;
                 if (!std.mem.eql(u8, listener.name, event.name)) continue;
                 self.fireListener(listener, event);
-                if (std.mem.startsWith(u8, listener.name, answer_prefix)) _ = self.cancelHandle(listener.id);
             }
             self.dropRef(event.payload_ref);
             self.allocator.free(event.name);

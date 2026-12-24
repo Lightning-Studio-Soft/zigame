@@ -52,7 +52,6 @@ const player_bindings = @import("player_bindings.zig");
 const pad_bindings = @import("pad_bindings.zig");
 const subtitle_bindings = @import("subtitle_bindings.zig");
 const row_tables = @import("row_tables.zig");
-const ui_bindings = @import("ui_bindings.zig");
 
 /// Standard-library names copied into the shared base environment. Everything
 /// left out is out on purpose: `load`/`loadstring`/`dofile`/`loadfile` (a script
@@ -243,7 +242,6 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "set_bar", luaUiSetBar);
     setFn(lua, "set_focus", luaUiSetFocus);
     setFn(lua, "fade", luaUiFade);
-    ui_bindings.install(lua);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "ui");
 

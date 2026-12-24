@@ -71,10 +71,8 @@ description, and hands the same object out for the same description. Every creat
 release of those kinds under `src/gpu/` goes through it (`pipeline_share.renderPipeline`,
 `releaseRenderPipeline`, …); a caller owns one reference, as from wgpu.
 
-- **`headless.sharedDevice` opts in**, so tests share, and so does the window of a game that has a
-  3D model on a screen (docs/UI.md → "A 3D model on a screen"): the small renderer behind these needs
-  the window's own pipelines, which would else be compiled while the screen comes up. Any other window,
-  a page and `zigame screenshot` make plain objects, as before, and several threads can at once.
+- **Only `headless.sharedDevice` opts in**, so tests share; a window or `zigame screenshot`
+  makes plain objects, as before, and several threads can at once.
 - **Same means every field**, labels included, with each module or layout in it one the
   share made. A chained extension or a handle made elsewhere is made as asked, not kept.
 - **Errors are not kept:** a description wgpu refuses is made again outside the share's
@@ -3356,8 +3354,8 @@ probes, so neither changes anything in the window. A scene that turns `air` or i
 frame, of every view. After a cut (another world, a camera that jumps, a clock that runs back) and in a
 picture taken by itself, a cell takes several samples at once instead.
 
-**`rendering.air_quality`** in `project.json` (Settings → Rendering → Air quality, or `zigame rendering
-<dir> set '{"air_quality":"high"}'`): `low` 80 × 45 cells in 32 slices, `medium` 128 × 72 in 48, `high`
+**`rendering.air_quality`** in `project.json` (`zigame rendering <dir> set
+'{"air_quality":"high"}'`): `low` 80 × 45 cells in 32 slices, `medium` 128 × 72 in 48, `high`
 160 × 90 in 64, `auto` (the default) high on a graphics card of its own and low on one inside
 the processor and in the browser. When the card refuses a texture the air turns itself off with
 one line in the log, and the scene draws without it.
@@ -3446,8 +3444,7 @@ keeps its edge, a mountain behind them is hidden, and a camera flies into them a
   from 0.95 on; one with more gaps leaves the clear strip of the sky at the horizon.
 - A thing that stands partly in a cloud is cut at the cloud's middle, not veiled by degrees.
 
-**`rendering.cloud_quality`** in `project.json` (Settings → Rendering → Cloud quality, or `zigame rendering
-<dir> set '{"cloud_quality":"medium"}'`):
+**`rendering.cloud_quality`** in `project.json` (`zigame rendering <dir> set '{"cloud_quality":"medium"}'`):
 `high` is a picture half as wide and high as the scene's and 96 samples a ray, `medium` a third and 64,
 `low` a quarter and 32. `auto`, the default, is `high` on a graphics card of its own and `low` on one inside
 the processor and in the browser. All three are walked: there is no painted dome. Milliseconds a frame at
@@ -3562,8 +3559,7 @@ the weak, slow light of a player who takes no flashes, and weaker still.
 `gpu/world_downfall.zig` asks the weather, `gpu/downfall.zig` holds what is on the card. The passes are
 `rain_map`, `rain_drops` (compute) and `rain`, one draw over the finished scene and before its screen effects.
 
-**`rendering.weather_quality`** in `project.json` (Settings → Rendering → Rain and snow quality): `high` has
-27,000 drops in the hardest rain, `medium` half,
+**`rendering.weather_quality`** in `project.json`: `high` has 27,000 drops in the hardest rain, `medium` half,
 `low` a quarter and a coarser map. Only `high` has puddles, rings and patches of snow; the others make wet ground
 darker and smoother and snowed-on ground white. `auto`, the default, is `high` on a graphics card of its own, else `medium`.
 
@@ -4575,8 +4571,6 @@ effects only the reflections have been compared there ("Screen-space reflections
 it at the screen's own. Half the side is a quarter of the pixels for everything the scene shades,
 and the text stays as sharp as ever. Without the block, or at a `scale` of 1 with the `spatial`
 upscaler, a frame is drawn as it always was, byte for byte, and nothing is made for it.
-Settings → Rendering has a row for each field, under "The scene's size", and takes the block away
-again at 100 % with nothing else set.
 
 | Field | Default | What |
 | --- | --- | --- |
@@ -4790,10 +4784,10 @@ they were through the first, and 2 % rebuilt at 0.5.
 
 With a `frame_rate`, a window draws its scene as large as the GPU has time for: 60 on a screen of 60
 Hz keeps a heavy view smooth and an empty one sharp. The scale starts at `scale` and stays between
-`min_scale` and `max_scale`, or goes as far as `scale` where that lies outside them. A player can
-choose the rate themselves (a `Setting` named `frame_rate`: Off, 30, 60, 90, 120, 144); with a
-`render_scale` of their own, that is the most. While the window waits for its screen (`vsync`), the
-screen's own rate is the most that is held: 144 on a screen of 60 Hz is 60.
+`min_scale` and `max_scale`. A player can choose the rate themselves (a `Setting` named `frame_rate`:
+Off, 30, 60, 90, 120, 144); with a `render_scale` of their own, that is the most. While the window
+waits for its screen (`vsync`), the screen's own rate is the most that is held: 144 on a screen of 60
+Hz is 60.
 
 `gpu/scale_hold.zig` decides, from how long the GPU worked on each frame (its passes on its own
 clock; the vertices and pixels are not counted for this). It aims at 85 % of a frame's time, since

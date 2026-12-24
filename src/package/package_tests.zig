@@ -13,7 +13,6 @@ const runtimes = @import("runtimes.zig");
 const web_archive = @import("web_archive.zig");
 const project_mod = @import("../project/project.zig");
 const behaviour = @import("../project/behaviour.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const testing = std.testing;
 const io = std.testing.io;
@@ -332,9 +331,6 @@ test "an exported game behaves as its project does, on the desktop and in a brow
         .sky_follows_origin = false,
         .spin_follows_origin = false,
         .ground_made_anew = false,
-        .screens_draw_as_written = false,
-        .speak_translations = false,
-        .screens_leave_matches_alone = false,
     };
     try expectEqual(wanted, behaviour.of(project.manifest()));
 
@@ -359,12 +355,12 @@ test "an exported game behaves as its project does, on the desktop and in a brow
     try expect(std.mem.indexOf(u8, packed_bytes, said) != null);
 }
 
-test "a bundle leaves the art's .blend sources, any signing certificate and every .env behind" {
+test "a bundle leaves the art's .blend sources and any signing certificate behind" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
     const project_dir = try sandbox.project("Painted");
     defer allocator.free(project_dir);
-    for ([_][]const u8{ "hero.blend", "hero.blend1", "hero.BLEND", "studio.pfx", ".env", ".env.local", ".env.example", ".env.sample", "hero.png", "hero.blends" }) |name| {
+    for ([_][]const u8{ "hero.blend", "hero.blend1", "hero.BLEND", "studio.pfx", "hero.png", "hero.blends" }) |name| {
         try writeInto(project_dir, &.{ "art", name }, name);
     }
     const executable = try sandbox.fakeExecutable();
@@ -373,11 +369,9 @@ test "a bundle leaves the art's .blend sources, any signing certificate and ever
     defer report.deinit(allocator);
     var result = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, &report);
     defer result.deinit();
-    for ([_][]const u8{ "hero.blend", "hero.blend1", "hero.BLEND", "studio.pfx", ".env", ".env.local" }) |name| {
+    for ([_][]const u8{ "hero.blend", "hero.blend1", "hero.BLEND", "studio.pfx" }) |name| {
         try expect(!has(result.root, &.{ "game", "art", name }));
     }
-    try expect(has(result.root, &.{ "game", "art", ".env.example" }));
-    try expect(has(result.root, &.{ "game", "art", ".env.sample" }));
     try expect(has(result.root, &.{ "game", "art", "hero.png" }));
     try expect(has(result.root, &.{ "game", "art", "hero.blends" }));
 }
@@ -1099,22 +1093,16 @@ test "a half-written extraction is done again" {
     defer allocator.free(dir);
     first.deinit();
 
-    // No marker (the machine died mid-unpack), and a file that was only begun.
+    // No marker (the machine died mid-unpack) and a stale file left behind.
     const marker = try joinPath(&.{ dir, single_file.marker_name });
     defer allocator.free(marker);
     try std.Io.Dir.cwd().deleteFile(io, marker);
-    const scene = try joinPath(&.{ dir, "game", "scenes", "main.json" });
-    defer allocator.free(scene);
-    const whole = try std.Io.Dir.cwd().readFileAlloc(io, scene, allocator, .limited(1 << 20));
-    defer allocator.free(whole);
-    try writeInto(dir, &.{ "game", "scenes", "main.json" }, "{");
+    try writeInto(dir, &.{ "game", "scenes", "stale.json" }, "{}");
 
     var again = try single_file.prepareIn(allocator, io, &payload.reader, payload.trailer, single.path, games);
     defer again.deinit();
     try expect(again.extracted);
-    const mended = try std.Io.Dir.cwd().readFileAlloc(io, scene, allocator, .limited(1 << 20));
-    defer allocator.free(mended);
-    try expectEqualStrings(whole, mended);
+    try expect(!has(dir, &.{ "game", "scenes", "stale.json" }));
     try expect(has(dir, &.{single_file.marker_name}));
 }
 
@@ -1346,7 +1334,7 @@ fn treeDigest(root: []const u8) ![]u8 {
     var dir = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
 
     var lines: std.ArrayList([]u8) = .empty;
     defer {

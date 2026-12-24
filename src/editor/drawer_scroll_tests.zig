@@ -78,7 +78,7 @@ const Fixture = struct {
     root: []u8,
     session: *Session,
     harness: Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
 
     fn open() !Fixture {
         var tmp = std.testing.tmpDir(.{});
@@ -103,8 +103,8 @@ const Fixture = struct {
         // dvui's own fades run on the wall clock, and a settle that lands on a
         // different point of one on a busy machine is a different layout.
         harness.fixed_clock = true;
-        const scene = try ui_dump.Scene.create(allocator, &harness, session);
-        errdefer scene.destroy();
+        var scene = try ui_dump.Scene.init(allocator, &harness, session);
+        errdefer scene.deinit();
         var fixture: Fixture = .{
             .tmp = tmp,
             .root = root,
@@ -119,7 +119,7 @@ const Fixture = struct {
     }
 
     fn deinit(self: *Fixture) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);
@@ -219,7 +219,7 @@ const Fixture = struct {
         const measured = self.measure();
         const thumb = measured.thumb orelse return error.NoScrollBar;
         try self.harness.dragTo(
-            self.scene,
+            &self.scene,
             thumb.x + thumb.w / 2,
             thumb.y + thumb.h / 2,
             thumb.x + thumb.w / 2,

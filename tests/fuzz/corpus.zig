@@ -124,12 +124,10 @@ pub const folders = [_]Folder{
     } },
     .{ .target = "replay", .seeds = &.{
         seed("replay", "ci-platformer.replay"),
-        seed("replay", "edges.replay"),
         seed("replay", "every-kind.replay"),
         seed("replay", "repro-frames-1e300.replay"),
         seed("replay", "repro-nested-settings.replay"),
         seed("replay", "repro-step-9223372036854775807.replay"),
-        seed("replay", "windows.replay"),
         seed("replay", "two-players-settings.replay"),
     } },
     .{ .target = "project_json", .seeds = &.{
@@ -250,7 +248,6 @@ pub const folders = [_]Folder{
         seed("progress", "levels-and-settings.json"),
         seed("progress", "refused-future-version.json"),
         seed("progress", "repro-score-1e308.json"),
-        seed("progress", "windows.json"),
     } },
     .{ .target = "player_settings", .seeds = &.{
         seed("player_settings", "a-later-version.json"),
@@ -343,33 +340,6 @@ pub const folders = [_]Folder{
         seed("animation_states", "hero.states.json"),
         seed("animation_states", "refused-state-for-states.states.json"),
         seed("animation_states", "wrong-names.states.json"),
-    } },
-    .{ .target = "ui_data", .seeds = &.{
-        seed("ui_data", "by-key.json"),
-        seed("ui_data", "one-list.json"),
-        seed("ui_data", "several-lists.json"),
-        seed("ui_data", "two-rows-of-one-id.json"),
-    } },
-    .{ .target = "ui_font", .seeds = &.{
-        seed("ui_font", "collection-every-plane.ttc"),
-        seed("ui_font", "pairs.ttf"),
-    } },
-    .{ .target = "ui_screen", .seeds = &.{
-        seed("ui_screen", "bag.json"),
-        seed("ui_screen", "far-away.json"),
-        seed("ui_screen", "options.json"),
-        seed("ui_screen", "over-a-game.json"),
-        seed("ui_screen", "round-in-circles.json"),
-    } },
-    .{ .target = "ui_text", .seeds = &.{
-        seed("ui_text", "a-chat.txt"),
-        seed("ui_text", "a-letter.txt"),
-        seed("ui_text", "a-name.txt"),
-        seed("ui_text", "both-ways.txt"),
-        seed("ui_text", "digits.txt"),
-        seed("ui_text", "hostile.txt"),
-        seed("ui_text", "repro-joiner-into-an-empty-field.txt"),
-        seed("ui_text", "repro-joiner-after-a-chosen-word.txt"),
     } },
     .{ .target = "old_names", .seeds = &.{
         seed("old_names", "both-names.json"),

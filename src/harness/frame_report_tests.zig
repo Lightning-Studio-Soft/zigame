@@ -688,7 +688,7 @@ test "frame report: a screen's drawing is the screen's, and not the picture's" {
     try testing.expectEqualStrings("menu", first.name);
     try testing.expectApproxEqAbs(47.1, first.ms, 0.001);
     try testing.expectEqualStrings("The game's screens take 47.1 ms a frame, 45.6 ms of it to draw them: 580 things on the screens, the most of menu (577).", first.what);
-    try testing.expectEqualStrings("Show fewer things at once on menu: put long lists in a `List`, which has only the rows in sight, and close screens nobody sees.", first.next);
+    try testing.expectEqualStrings("Show fewer things at once on menu: put long lists on pages, and close screens nobody sees.", first.next);
     try expectSilent(&found, "Statue");
     // The table has the time once, in the screens' row.
     for (found.systems) |*row| {

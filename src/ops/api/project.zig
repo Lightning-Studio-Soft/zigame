@@ -4,7 +4,6 @@
 //! Part of the ops contract, split out of `api.zig`, which re-exports every public name here:
 //! callers say `api.<Name>`.
 const api = @import("../api.zig");
-const private_files = @import("../../project/private_files.zig");
 
 const Entity = api.Entity;
 const Error = api.Error;
@@ -79,8 +78,6 @@ pub const CheckpointResult = struct {
     commit: []const u8,
     files_changed: u32,
     picture: CheckpointPicture = .automatic,
-    /// Only where a history begins: what it leaves out because a key may be in it.
-    kept_out: private_files.KeptOut = .{},
 };
 
 // ─── Keep what you tuned while playing ─────────────────────

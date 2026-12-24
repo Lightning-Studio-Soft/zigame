@@ -131,84 +131,13 @@ pub fn hit(nodes: []const Node, x: f32, y: f32) ?Entity {
     var index = nodes.len;
     while (index > 0) {
         index -= 1;
-        const node = &nodes[index];
-        if (node.focusable and node.isUnder(x, y)) return node.entity;
+        const node = nodes[index];
+        if (!node.focusable) continue;
+        if (x < node.rect.x or x > node.rect.right()) continue;
+        if (y < node.rect.y or y > node.rect.bottom()) continue;
+        return node.entity;
     }
     return null;
-}
-
-/// `first`, of what is in sight: a table's column titles come after its rows, and
-/// what is in a row after the row.
-pub fn firstIndex(nodes: []const Node) ?usize {
-    return firstBesides(nodes, &.{});
-}
-
-/// The same, leaving out the pieces that are one of `parts`. What only says something of
-/// itself is come to when there is nothing else.
-pub fn firstBesides(nodes: []const Node, parts: []const layout.Part) ?usize {
-    return firstOf(nodes, parts, false) orelse firstOf(nodes, parts, true);
-}
-
-fn firstOf(nodes: []const Node, parts: []const layout.Part, tells: bool) ?usize {
-    var best: ?usize = null;
-    var row: ?*const Node = null;
-    for (nodes, 0..) |*node, index| {
-        if (!node.focusable or node.part == .header_cell or !node.isSeen()) continue;
-        if (node.over or node.tells != tells) continue;
-        if (std.mem.indexOfScalar(layout.Part, parts, node.part) != null) continue;
-        if (node.part == .row) {
-            row = node;
-        } else if (row) |around| {
-            if (node.list == around.list and node.row == around.row) continue;
-        }
-        if (best) |held| {
-            const x, const y = middle(node);
-            const best_x, const best_y = middle(&nodes[held]);
-            if (y > best_y + same_line or (@abs(y - best_y) <= same_line and x >= best_x)) continue;
-        }
-        best = index;
-    }
-    return best;
-}
-
-pub fn middle(node: *const Node) [2]f32 {
-    return .{ node.rect.x + node.rect.w / 2, node.rect.y + node.rect.h / 2 };
-}
-
-/// What a step from one widget to another costs, or null when it is not that way
-/// (`move` says how). A list's row is as wide as the list, so its middle says
-/// little: what counts across is how far apart the two are.
-pub fn costTo(from: *const Node, to: *const Node, direction: Direction) ?f32 {
-    const from_x, const from_y = middle(from);
-    const to_x, const to_y = middle(to);
-    const along: f32 = switch (direction) {
-        .up => from_y - to_y,
-        .down => to_y - from_y,
-        .left => from_x - to_x,
-        .right => to_x - from_x,
-    };
-    if (along <= same_line) return null;
-    const upright = direction == .up or direction == .down;
-    const across = if (from.part == .row or to.part == .row)
-        (if (upright) apart(from.rect.x, from.rect.right(), to.rect.x, to.rect.right()) else apart(from.rect.y, from.rect.bottom(), to.rect.y, to.rect.bottom()))
-    else if (upright) @abs(to_x - from_x) else @abs(to_y - from_y);
-    return along + across * cross_axis_weight;
-}
-
-/// The room between two stretches; 0 when they share any of it.
-fn apart(first_start: f32, first_end: f32, second_start: f32, second_end: f32) f32 {
-    return @max(second_start - first_end, first_start - second_end, 0);
-}
-
-/// Whether a widget is past another's edge that way, and not only its middle.
-pub fn isPast(from: *const Node, to: *const Node, direction: Direction) bool {
-    const x, const y = middle(to);
-    return switch (direction) {
-        .up => y < from.rect.y,
-        .down => y > from.rect.bottom(),
-        .left => x < from.rect.x,
-        .right => x > from.rect.right(),
-    };
 }
 
 /// Whether an entity is a focusable widget in this layout.

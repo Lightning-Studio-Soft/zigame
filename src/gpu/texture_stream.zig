@@ -178,17 +178,6 @@ pub const Streamed = struct {
     /// and fills `cover` of the screen.
     pub fn ask(self: *Streamed, level: f32, cover: f32) void {
         self.asked.add(level, cover);
-        if (self.isToCome(level)) self.stream.awaited +%= 1;
-    }
-
-    /// Whether a draw that needs levels from `level` on goes without some of
-    /// them for now: they are on their way, or no plan knows of it yet.
-    fn isToCome(self: *const Streamed, level: f32) bool {
-        const held = self.texture orelse return false;
-        if (level >= @as(f32, @floatFromInt(held.top)) or self.stuck) return false;
-        const item = &self.stream.items.items[self.index];
-        if (held.top <= item.finest) return false;
-        return self.raise != null or self.renewing or self.planned() < held.top or level < @as(f32, @floatFromInt(item.need));
     }
 
     /// The same for a kept draw, which says so once in a while and means it
@@ -369,10 +358,6 @@ pub const Stream = struct {
     asking: bool = false,
     /// Whether every draw of the frame being collected was asked.
     complete: bool = false,
-    /// How often a draw that is not kept asked for levels that are still to
-    /// come: what is drawn once, and not in every frame, is drawn again while
-    /// this is another number after it (`gpu/model_views.zig`).
-    awaited: u64 = 0,
     /// Whether a texture came that `settle` has not seen.
     fresh: bool = false,
     /// Whether the last `settle` gave up: what it uploaded was dropped, so a

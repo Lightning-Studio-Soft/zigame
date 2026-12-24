@@ -30,44 +30,14 @@ pub const roles = [_][]const u8{ "background", "surface", "text", "accent", "dan
 /// Longest font name a theme carries (`Label.max_font_len` is the matching cap).
 pub const max_font_len: usize = 48;
 
-/// How many named styles one theme holds, the built-in ones included: one per
-/// kind of thing on the screens of a large game, and a bound on what a
-/// stranger's file can ask for. A style's look in a state (`State`) is one more.
-pub const max_styles: usize = 192;
-/// How many a theme of a game made with 1.0 holds (`Theme.draws_as_written`).
-pub const old_max_styles: usize = 12;
+/// How many named styles one theme holds, the built-in ones included.
+pub const max_styles: usize = 12;
 /// Longest style name (`Text.style` is the matching cap).
 pub const max_style_name_len: usize = 23;
 /// Longest colour a style names: a role or `#rrggbbaa` (`ui_common.max_color_len`).
 pub const max_style_color_len: usize = 23;
 /// Longest picture path a style names (`ui_common.max_source_len`).
 pub const max_style_image_len: usize = 63;
-
-/// **What a widget is doing**, for a style that looks different then
-/// (docs/UI.md -> "A style's states"). In order of strength: a list's chosen
-/// row that is also under the pointer takes what `hover` says over what
-/// `selected` says, and a disabled one what `disabled` says over everything.
-pub const State = enum(u8) {
-    normal = 0,
-    /// Chosen in its list, ticked, or the open tab.
-    selected = 1,
-    /// The pointer is over it.
-    hover = 2,
-    /// It has the keyboard's or the pad's focus.
-    focus = 3,
-    /// What is typed in it is not what it asks for.
-    invalid = 4,
-    /// Held down.
-    pressed = 5,
-    /// It cannot be used now.
-    disabled = 6,
-    /// What is dragged can be put here, or cannot.
-    takes = 7,
-    refuses = 8,
-};
-
-/// The states a widget is in at once.
-pub const States = std.EnumSet(State);
 
 /// **A named look** (docs/UI.md -> "Styles and glow"): what a `Text`, a
 /// `Button` or a `Panel` that names it takes for every field it left unset.
@@ -76,8 +46,6 @@ pub const States = std.EnumSet(State);
 pub const Style = struct {
     name: [max_style_name_len + 1]u8 = @splat(0),
     name_len: u8 = 0,
-    /// `normal`, or the state these fields are laid over it in.
-    state: State = .normal,
     /// `sans`, `mono` or a project font; empty keeps the widget's or the theme's.
     font: [max_font_len + 1]u8 = @splat(0),
     font_len: u8 = 0,
@@ -105,17 +73,6 @@ pub const Style = struct {
     /// The picture's border kept unstretched (nine-slice), in its own pixels;
     /// 0 covers the panel with the whole picture, cropped to keep its shape.
     image_slice: f32 = 0,
-    /// The box behind the words, of a button as of a panel (where it comes
-    /// before `color`).
-    fill: [max_style_color_len + 1]u8 = @splat(0),
-    fill_len: u8 = 0,
-    /// The box's border, pixels at 1080p; 0 is unset.
-    border: f32 = 0,
-    border_color: [max_style_color_len + 1]u8 = @splat(0),
-    border_color_len: u8 = 0,
-    /// The box's corners and the room inside it, pixels at 1080p; -1 is unset.
-    radius: f32 = -1,
-    padding: f32 = -1,
 
     pub fn getName(self: *const Style) []const u8 {
         return self.name[0..self.name_len];
@@ -134,29 +91,6 @@ pub const Style = struct {
     }
     pub fn getImage(self: *const Style) []const u8 {
         return self.image[0..self.image_len];
-    }
-    pub fn getFill(self: *const Style) []const u8 {
-        return self.fill[0..self.fill_len];
-    }
-    pub fn getBorderColor(self: *const Style) []const u8 {
-        return self.border_color[0..self.border_color_len];
-    }
-
-    /// Take every field `over` sets, and keep the rest.
-    fn lay(self: *Style, over: *const Style) void {
-        if (over.font_len != 0) setField(&self.font, &self.font_len, over.getFont());
-        if (over.color_len != 0) setField(&self.color, &self.color_len, over.getColor());
-        if (over.outline_color_len != 0) setField(&self.outline_color, &self.outline_color_len, over.getOutlineColor());
-        if (over.glow_color_len != 0) setField(&self.glow_color, &self.glow_color_len, over.getGlowColor());
-        if (over.image_len != 0) setField(&self.image, &self.image_len, over.getImage());
-        if (over.fill_len != 0) setField(&self.fill, &self.fill_len, over.getFill());
-        if (over.border_color_len != 0) setField(&self.border_color, &self.border_color_len, over.getBorderColor());
-        if (over.bold) self.bold = true;
-        if (over.radius >= 0) self.radius = over.radius;
-        if (over.padding >= 0) self.padding = over.padding;
-        inline for (.{ "size", "outline", "shadow", "glow", "glow_strength", "image_slice", "border" }) |field| {
-            if (@field(over, field) > 0) @field(self, field) = @field(over, field);
-        }
     }
 
     fn named(name: []const u8) Style {
@@ -204,20 +138,6 @@ fn builtinStyle(name: []const u8) ?*const Style {
 /// What every widget reads. Sizes are pixels at 1080p, scaled by the window's
 /// height exactly like `Label` (docs/HUD.md → "Units").
 pub const Theme = struct {
-    /// Another number for every other look: what a screen laid out with this one
-    /// is remembered by. Reads only the styles there are.
-    pub fn stamp(self: *const Theme) u64 {
-        const bytes = std.mem.asBytes(self);
-        const first = @offsetOf(Theme, "styles");
-        const styles: usize = @min(self.style_count, max_styles);
-        const used = first + styles * @sizeOf(Style);
-        var hasher = std.hash.Wyhash.init(12);
-        hasher.update(bytes[0..first]);
-        hasher.update(bytes[first..used]);
-        hasher.update(bytes[first + max_styles * @sizeOf(Style) ..]);
-        return hasher.final();
-    }
-
     /// The face buttons and text use: `sans`, `mono`, or a project font.
     font: [max_font_len + 1]u8 = @splat(0),
     font_len: u8 = 0,
@@ -255,89 +175,40 @@ pub const Theme = struct {
     /// 1080p: x then y. A TV overscan or a phone notch never cuts it off.
     safe_area_x: f32 = 48,
     safe_area_y: f32 = 32,
-    /// The widest shape of a window those widgets make use of, its width over its height:
-    /// 1.78 is 16:9. In a wider one they stand in the middle, as in one of that shape. 0 is
-    /// any width.
-    max_aspect: f32 = 0,
-    /// Everything is drawn smaller in a window where this many pixels, at 1080p, would not
-    /// fit across: a phone held upright, a narrow window. 0 goes by the height alone.
-    min_width: f32 = 0,
-    /// Pictures and right-to-left words are drawn as they are written: a picture fills its
-    /// box as its `fit` says and is cut at its round corners, a style's `image` is on a
-    /// button too, the theme has room for `max_styles`, Hebrew and Arabic begin at the right.
-    /// No key of the file: a game made with 1.0 has it off (`project/behaviour.zig`).
-    draws_as_written: bool = true,
 
     /// The named looks widgets take (`Style`); the first `style_count` are live.
     styles: [max_styles]Style = default_styles,
     style_count: u8 = builtin_styles.len,
-    /// Styles the file named that are not in the table: past its room, or with a
-    /// name no widget can hold. `zigame check` says so.
-    styles_dropped: u16 = 0,
 
     pub fn getFont(self: *const Theme) []const u8 {
         return self.font[0..self.font_len];
     }
 
-    /// How many styles it holds at most, the built-in ones included.
-    pub fn styleRoom(self: *const Theme) usize {
-        return if (self.draws_as_written) max_styles else old_max_styles;
-    }
-
     /// The style called `name`, or null when the theme has none by that name.
     pub fn style(self: *const Theme, name: []const u8) ?*const Style {
-        return self.styleIn(name, .normal);
-    }
-
-    /// What a style says for one state alone; null when it says nothing.
-    pub fn styleIn(self: *const Theme, name: []const u8, state: State) ?*const Style {
         if (name.len == 0) return null;
         for (self.styles[0..self.style_count]) |*candidate| {
-            if (candidate.state == state and std.mem.eql(u8, candidate.getName(), name)) return candidate;
+            if (std.mem.eql(u8, candidate.getName(), name)) return candidate;
         }
         return null;
     }
 
-    /// **The style called `name` as a widget in `states` wears it.** `buffer`
-    /// holds the mix when there is one to make.
-    pub fn look(self: *const Theme, name: []const u8, states: States, buffer: *Style) ?*const Style {
-        const normal = self.style(name) orelse return null;
-        var mixed = false;
-        var iterator = states.iterator();
-        while (iterator.next()) |state| {
-            if (state == .normal) continue;
-            const over = self.styleIn(name, state) orelse continue;
-            if (!mixed) buffer.* = normal.*;
-            mixed = true;
-            buffer.lay(over);
-        }
-        return if (mixed) buffer else normal;
-    }
-
-    /// The place for a style's fields in one state, made when there is none;
-    /// null when the table is full.
-    fn styleFor(self: *Theme, name: []const u8, state: State) ?*Style {
+    fn styleMut(self: *Theme, name: []const u8) ?*Style {
         for (self.styles[0..self.style_count]) |*candidate| {
-            if (candidate.state == state and std.mem.eql(u8, candidate.getName(), name)) return candidate;
+            if (std.mem.eql(u8, candidate.getName(), name)) return candidate;
         }
-        if (self.style_count >= self.styleRoom()) return null;
-        const made = &self.styles[self.style_count];
-        made.* = Style.named(name);
-        made.state = state;
-        self.style_count += 1;
-        return made;
+        return null;
     }
 
-    /// Forget a style, and how it looked in every state.
     fn removeStyle(self: *Theme, name: []const u8) void {
-        var kept: u8 = 0;
-        for (0..self.style_count) |index| {
-            if (std.mem.eql(u8, self.styles[index].getName(), name)) continue;
-            if (kept != index) self.styles[kept] = self.styles[index];
-            kept += 1;
+        const count: usize = self.style_count;
+        for (0..count) |index| {
+            if (!std.mem.eql(u8, self.styles[index].getName(), name)) continue;
+            std.mem.copyForwards(Style, self.styles[index .. count - 1], self.styles[index + 1 .. count]);
+            self.styles[count - 1] = .{};
+            self.style_count -= 1;
+            return;
         }
-        for (self.styles[kept..self.style_count]) |*gone| gone.* = .{};
-        self.style_count = kept;
     }
 
     pub fn setFont(self: *Theme, name: []const u8) void {
@@ -390,15 +261,6 @@ pub const Theme = struct {
         return if (own <= 0) self.text_md else own;
     }
 };
-
-/// Whether a colour field says a colour: a role of the theme, `none` or a `#rrggbb`.
-pub fn isColor(text: []const u8) bool {
-    if (text.len != 0 and text[0] == '#') return parseHex(text) != null;
-    inline for (.{ "text", "background", "surface", "accent", "danger", "muted", "focus", "none" }) |name| {
-        if (std.mem.eql(u8, text, name)) return true;
-    }
-    return false;
-}
 
 /// `#rrggbb` or `#rrggbbaa` → 0…1 RGBA. Null when it is not one.
 pub fn parseHex(text: []const u8) ?Color {
@@ -490,8 +352,6 @@ pub const ThemeJson = struct {
     focus_ring: ?f32 = null,
     safe_area_x: ?f32 = null,
     safe_area_y: ?f32 = null,
-    max_aspect: ?f32 = null,
-    min_width: ?f32 = null,
     /// Name -> the keys of one style that change; `null` removes the style.
     styles: ?std.json.ArrayHashMap(?StyleJson) = null,
 };
@@ -511,42 +371,6 @@ pub const StyleJson = struct {
     glow_strength: ?f32 = null,
     image: ?[]const u8 = null,
     image_slice: ?f32 = null,
-    fill: ?[]const u8 = null,
-    border: ?f32 = null,
-    border_color: ?[]const u8 = null,
-    radius: ?f32 = null,
-    padding: ?f32 = null,
-    // What changes in each state (`State`).
-    selected: ?StateJson = null,
-    hover: ?StateJson = null,
-    focus: ?StateJson = null,
-    invalid: ?StateJson = null,
-    pressed: ?StateJson = null,
-    disabled: ?StateJson = null,
-    takes: ?StateJson = null,
-    refuses: ?StateJson = null,
-};
-
-/// What of a style changes in one state: the same keys, all but the states.
-pub const StateJson = struct {
-    font: ?[]const u8 = null,
-    size: ?f32 = null,
-    color: ?[]const u8 = null,
-    /// `regular` or `bold`.
-    weight: ?[]const u8 = null,
-    outline: ?f32 = null,
-    outline_color: ?[]const u8 = null,
-    shadow: ?f32 = null,
-    glow: ?f32 = null,
-    glow_color: ?[]const u8 = null,
-    glow_strength: ?f32 = null,
-    image: ?[]const u8 = null,
-    image_slice: ?f32 = null,
-    fill: ?[]const u8 = null,
-    border: ?f32 = null,
-    border_color: ?[]const u8 = null,
-    radius: ?f32 = null,
-    padding: ?f32 = null,
 };
 
 /// The largest each style number may be. A theme is a file a stranger may have
@@ -602,11 +426,6 @@ pub fn overlay(base: Theme, bytes: []const u8) ParseError!Theme {
 /// key gets the `clean` preset, which is what a project written before Phase 11
 /// gets too.
 pub fn fromManifestJson(allocator: std.mem.Allocator, bytes: []const u8) ParseError!Theme {
-    return fromManifestJsonAs(allocator, bytes, true);
-}
-
-/// `fromManifestJson` for a game that does or does not draw as written (`Theme.draws_as_written`).
-pub fn fromManifestJsonAs(allocator: std.mem.Allocator, bytes: []const u8, draws_as_written: bool) ParseError!Theme {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const parsed = std.json.parseFromSliceLeaky(ManifestTheme, arena.allocator(), bytes, .{
@@ -616,7 +435,6 @@ pub fn fromManifestJsonAs(allocator: std.mem.Allocator, bytes: []const u8, draws
         else => return error.NotJson,
     };
     var out = default();
-    out.draws_as_written = draws_as_written;
     if (parsed.theme) |row| apply(&out, row);
     return out;
 }
@@ -640,42 +458,29 @@ fn apply(out: *Theme, row: ThemeJson) void {
     if (row.focus_ring) |value| out.focus_ring = value;
     if (row.safe_area_x) |value| out.safe_area_x = value;
     if (row.safe_area_y) |value| out.safe_area_y = value;
-    if (row.max_aspect) |value| out.max_aspect = std.math.clamp(value, 0, 100);
-    if (row.min_width) |value| out.min_width = std.math.clamp(value, 0, 16384);
     if (row.styles) |table| {
         var entries = table.map.iterator();
         while (entries.next()) |entry| {
             const name = entry.key_ptr.*;
             // An unkeepable name is dropped rather than cut: two long names
             // cut to the same 23 bytes would be one style.
-            if (name.len == 0 or name.len > max_style_name_len) {
-                out.styles_dropped +|= 1;
-                continue;
-            }
+            if (name.len == 0 or name.len > max_style_name_len) continue;
             const keys = entry.value_ptr.* orelse {
                 out.removeStyle(name);
                 continue;
             };
-            const target = out.styleFor(name, .normal) orelse {
-                out.styles_dropped +|= 1;
-                continue;
-            };
+            const target = out.styleMut(name) orelse blk: {
+                if (out.style_count >= max_styles) break :blk null;
+                out.styles[out.style_count] = Style.named(name);
+                out.style_count += 1;
+                break :blk &out.styles[out.style_count - 1];
+            } orelse continue;
             applyStyle(target, keys);
-            inline for (@typeInfo(State).@"enum".field_names) |state_name| {
-                if (comptime !std.mem.eql(u8, state_name, "normal")) {
-                    if (@field(keys, state_name)) |changes| {
-                        if (out.styleFor(name, @field(State, state_name))) |worn| {
-                            applyStyle(worn, changes);
-                        } else out.styles_dropped +|= 1;
-                    }
-                }
-            }
         }
     }
 }
 
-/// `keys` is a `StyleJson` or a `StateJson`: the same keys, either way.
-fn applyStyle(out: *Style, keys: anytype) void {
+fn applyStyle(out: *Style, keys: StyleJson) void {
     if (keys.font) |text| setField(&out.font, &out.font_len, text);
     if (keys.size) |value| out.size = bounded(value, max_style_size);
     if (keys.color) |text| setField(&out.color, &out.color_len, text);
@@ -688,11 +493,6 @@ fn applyStyle(out: *Style, keys: anytype) void {
     if (keys.glow_strength) |value| out.glow_strength = bounded(value, max_style_glow_strength);
     if (keys.image) |text| setField(&out.image, &out.image_len, text);
     if (keys.image_slice) |value| out.image_slice = bounded(value, max_style_size);
-    if (keys.fill) |text| setField(&out.fill, &out.fill_len, text);
-    if (keys.border) |value| out.border = bounded(value, max_style_stroke);
-    if (keys.border_color) |text| setField(&out.border_color, &out.border_color_len, text);
-    if (keys.radius) |value| out.radius = if (value < 0) -1 else bounded(value, max_style_size);
-    if (keys.padding) |value| out.padding = if (value < 0) -1 else bounded(value, max_style_size);
 }
 
 /// A style number kept within 0…`limit`, and finite.
@@ -727,17 +527,12 @@ pub fn writeJson(theme: *const Theme, writer: *std.Io.Writer) std.Io.Writer.Erro
     try writer.print("  \"focus_ring\": {d},\n", .{theme.focus_ring});
     try writer.print("  \"safe_area_x\": {d},\n", .{theme.safe_area_x});
     try writer.print("  \"safe_area_y\": {d},\n", .{theme.safe_area_y});
-    if (theme.max_aspect != 0) try writer.print("  \"max_aspect\": {d},\n", .{theme.max_aspect});
-    if (theme.min_width != 0) try writer.print("  \"min_width\": {d},\n", .{theme.min_width});
     try writer.writeAll("  \"styles\": {");
-    var written: usize = 0;
-    for (theme.styles[0..theme.style_count]) |*entry| {
-        if (entry.state != .normal) continue;
-        try writer.writeAll(if (written == 0) "\n    " else ",\n    ");
-        written += 1;
+    for (theme.styles[0..theme.style_count], 0..) |*entry, index| {
+        try writer.writeAll(if (index == 0) "\n    " else ",\n    ");
         try writeString(writer, entry.getName());
         try writer.writeAll(": ");
-        try writeStyle(theme, entry, writer);
+        try writeStyle(entry, writer);
     }
     try writer.writeAll(if (theme.style_count == 0) "}\n}" else "\n  }\n}");
 }
@@ -745,9 +540,8 @@ pub fn writeJson(theme: *const Theme, writer: *std.Io.Writer) std.Io.Writer.Erro
 /// One style as an object of the keys that differ from where it starts (the
 /// built-in of that name, or nothing): short, and a cleared built-in key is
 /// written as cleared, so a written theme reads back the same.
-fn writeStyle(theme: *const Theme, entry: *const Style, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    const builtin_look = if (entry.state == .normal) builtinStyle(entry.getName()) else null;
-    const base: Style = if (builtin_look) |found| found.* else .{};
+fn writeStyle(entry: *const Style, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    const base: Style = if (builtinStyle(entry.getName())) |found| found.* else .{};
     var first = true;
     const Key = struct {
         fn open(out: *std.Io.Writer, is_first: *bool, name: []const u8) std.Io.Writer.Error!void {
@@ -804,34 +598,6 @@ fn writeStyle(theme: *const Theme, entry: *const Style, writer: *std.Io.Writer) 
     if (entry.image_slice != base.image_slice) {
         try Key.open(writer, &first, "image_slice");
         try writer.print("{d}", .{entry.image_slice});
-    }
-    if (!std.mem.eql(u8, entry.getFill(), base.getFill())) {
-        try Key.open(writer, &first, "fill");
-        try writeString(writer, entry.getFill());
-    }
-    if (entry.border != base.border) {
-        try Key.open(writer, &first, "border");
-        try writer.print("{d}", .{entry.border});
-    }
-    if (!std.mem.eql(u8, entry.getBorderColor(), base.getBorderColor())) {
-        try Key.open(writer, &first, "border_color");
-        try writeString(writer, entry.getBorderColor());
-    }
-    if (entry.radius != base.radius) {
-        try Key.open(writer, &first, "radius");
-        try writer.print("{d}", .{entry.radius});
-    }
-    if (entry.padding != base.padding) {
-        try Key.open(writer, &first, "padding");
-        try writer.print("{d}", .{entry.padding});
-    }
-    if (entry.state == .normal) {
-        for (std.enums.values(State)) |state| {
-            if (state == .normal) continue;
-            const worn = theme.styleIn(entry.getName(), state) orelse continue;
-            try Key.open(writer, &first, @tagName(state));
-            try writeStyle(theme, worn, writer);
-        }
     }
     try writer.writeAll("}");
 }

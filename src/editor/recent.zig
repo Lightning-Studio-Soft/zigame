@@ -18,17 +18,15 @@
 //!   `zigame editor <dir>`, from a template just created) with the canonical
 //!   project root, so the list is de-duplicated by path and re-ordered rather
 //!   than appended to. Paths compare case-insensitively on Windows.
-//! - Writes are **whole**, and two windows that write at the same moment both
-//!   keep what they added (`util/whole_file.zig`).
+//! - Writes are **atomic**: the JSON goes to `recent.json.tmp` next to the real
+//!   file and is renamed over it, so a crash mid-write cannot truncate the list.
 //! - Unknown keys are ignored on read, so a newer engine's file still opens.
 //!
 //! Zero C dependencies: file access goes through the caller's `std.Io` and the
 //! per-user directory through `user_paths.zig`.
 const std = @import("std");
 const builtin = @import("builtin");
-const list_find = @import("list_find.zig");
 const user_paths = @import("user_paths.zig");
-const whole_file = @import("../util/whole_file.zig");
 
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.recent);
@@ -204,51 +202,29 @@ pub fn decode(allocator: Allocator, bytes: []const u8) List {
 
 /// Read the list at `path` (absolute). Missing or corrupt reads as empty.
 pub fn loadFile(allocator: Allocator, io: std.Io, path: []const u8) List {
-    return loadToChange(allocator, io, path) catch |err| {
-        log.warn("{s} not read ({s}); starting an empty list", .{ path, @errorName(err) });
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_file_bytes)) catch |err| {
+        if (err != error.FileNotFound) {
+            log.warn("{s} not read ({s}); starting an empty list", .{ path, @errorName(err) });
+        }
         return List.init(allocator);
     };
-}
-
-/// `loadFile` for one that is written back: a list that is there and cannot be
-/// read now is an error, so an empty one never takes its place.
-fn loadToChange(allocator: Allocator, io: std.Io, path: []const u8) !List {
-    const read = whole_file.read(allocator, io, path, max_file_bytes) catch |err| switch (err) {
-        error.StreamTooLong => null, // No list of ours.
-        else => return err,
-    };
-    const bytes = read orelse return List.init(allocator);
     defer allocator.free(bytes);
     return decode(allocator, bytes);
 }
 
-/// What a person changed in the list on their screen: the project at `path` is
-/// forgotten, or listed at `to` from now on.
-pub const Change = struct {
-    path: []const u8,
-    to: ?[]const u8 = null,
-};
-
-/// Make `changes` in the list at `file` as it is now, not as the screen read
-/// it: what another window opened since then stays in it.
-pub fn change(allocator: Allocator, io: std.Io, file: []const u8, changes: []const Change) !void {
-    var turn: whole_file.Turn = .take(io, file);
-    defer turn.end(io);
-    var list = try loadToChange(allocator, io, file);
-    defer list.deinit();
-    for (changes) |one| {
-        if (one.to) |to| _ = try list.relocate(one.path, to) else _ = list.remove(one.path);
-    }
-    try saveFile(&list, allocator, io, file);
-}
-
-/// Write the list to `path` (absolute) whole, creating the directory. Whoever
-/// read it from there took its turn first (`note`).
+/// Write the list to `path` (absolute), creating the directory: encode, write
+/// `<path>.tmp`, rename over the real file.
 pub fn saveFile(list: *const List, allocator: Allocator, io: std.Io, path: []const u8) !void {
     const json = try list.encode(allocator);
     defer allocator.free(json);
     if (std.fs.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
-    try whole_file.replace(io, path, json, .{});
+    const temp = try std.mem.concat(allocator, u8, &.{ path, ".tmp" });
+    defer allocator.free(temp);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = temp, .data = json });
+    std.Io.Dir.cwd().rename(temp, std.Io.Dir.cwd(), path, io) catch |err| {
+        std.Io.Dir.cwd().deleteFile(io, temp) catch {};
+        return err;
+    };
 }
 
 /// The absolute path of this user's recent file (`override_variable` when
@@ -289,19 +265,15 @@ pub fn note(allocator: Allocator, io: std.Io, path: []const u8, name: []const u8
         return;
     };
     defer allocator.free(file);
-    noteIn(allocator, io, file, path, name) catch |err| {
+    var list = loadFile(allocator, io, file);
+    defer list.deinit();
+    list.touch(.{ .path = path, .name = name, .opened_at = nowSeconds(io) }) catch |err| {
+        log.warn("recent list not updated ({s})", .{@errorName(err)});
+        return;
+    };
+    saveFile(&list, allocator, io, file) catch |err| {
         log.warn("{s} not written ({s})", .{ file, @errorName(err) });
     };
-}
-
-/// `note` in the list at `file`.
-pub fn noteIn(allocator: Allocator, io: std.Io, file: []const u8, path: []const u8, name: []const u8) !void {
-    var turn: whole_file.Turn = .take(io, file);
-    defer turn.end(io);
-    var list = try loadToChange(allocator, io, file);
-    defer list.deinit();
-    try list.touch(.{ .path = path, .name = name, .opened_at = nowSeconds(io) });
-    try saveFile(&list, allocator, io, file);
 }
 
 fn newerFirst(_: void, left: Entry, right: Entry) bool {
@@ -327,7 +299,12 @@ pub fn shortPath(buffer: []u8, path: []const u8, home: []const u8) []const u8 {
 /// Whether `entry` answers a search: every word of `query` is in its name or
 /// its path, whatever the case. An empty query matches everything.
 pub fn matches(entry: Entry, query: []const u8) bool {
-    return list_find.foundIn(query, &.{&.{ entry.name, entry.path }});
+    var words = std.mem.tokenizeAny(u8, query, " \t");
+    while (words.next()) |word| {
+        if (std.ascii.findIgnoreCase(entry.name, word) == null and
+            std.ascii.findIgnoreCase(entry.path, word) == null) return false;
+    }
+    return true;
 }
 
 /// Wall-clock Unix seconds.

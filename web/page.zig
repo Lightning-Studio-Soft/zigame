@@ -17,8 +17,6 @@ pub const files = if (@import("builtin").cpu.arch.isWasm()) [_]File{} else [_]Fi
     .{ .name = "index.html", .bytes = @embedFile("index.html") },
     .{ .name = "zigame.js", .bytes = @embedFile("zigame.js") },
     .{ .name = "zigame-ui.js", .bytes = @embedFile("zigame-ui.js") },
-    // Typing into the game's text fields (docs/WEB.md -> "Typing").
-    .{ .name = "zigame-typing.js", .bytes = @embedFile("zigame-typing.js") },
     // The touch controls: a stick and the game's buttons on a phone (docs/WEB.md -> "Touch controls").
     .{ .name = "zigame-touch.js", .bytes = @embedFile("zigame-touch.js") },
     // The AudioWorklet processor zigame.js loads by this name, from beside itself.

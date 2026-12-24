@@ -11,7 +11,6 @@ const World = world_mod.World;
 const serialization = @import("../scene/serialization.zig");
 const native_ops = @import("native_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
-const window_ops = @import("window_ops.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const audio_ops = @import("audio_ops.zig");
@@ -201,7 +200,6 @@ fn mapInjection(request: api.InjectInputRequest) inject_mod.Request {
             .mouse_button => .mouse_button,
             .gamepad_axis => .gamepad_axis,
             .gamepad_button => .gamepad_button,
-            .text => .text,
             .action_state => .action_state,
             .action_axis => .action_axis,
         },

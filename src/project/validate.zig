@@ -175,10 +175,6 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     try @import("subtitle_check.zig").checkProject(allocator, project, &collector);
     // A compressed model put in by hand (docs/ASSETS.md -> "Compressed models").
     try @import("packed_check.zig").checkProject(allocator, project, &collector);
-    // What stays out of a build for the keys that may be in it (docs/PACKAGING.md -> "What is copied, and what is not").
-    try @import("private_files.zig").checkProject(allocator, project, &collector);
-    // Keys in the project's history: the one that signs updates, and a `.env`.
-    try @import("history_keys_check.zig").checkProject(allocator, project, &collector);
     // The game's own files against `perf.download_budget_mb`.
     try @import("download_check.zig").checkProject(allocator, project, &collector);
     try fight_check.movesets(allocator, &collector, project);
@@ -1218,10 +1214,6 @@ pub const RowProblem = struct {
         missing_cue,
         /// A `cue` value that is neither empty nor `other`.
         bad_cue_about,
-        /// Something only a widget on a screen can do.
-        only_on_screen,
-        /// An `ask` with no question.
-        asks_nothing,
     };
 
     pub fn write(self: RowProblem, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -1252,8 +1244,6 @@ pub const RowProblem = struct {
                 .sound, .prefab => try writer.print("plays \"{s}\", which does not exist", .{self.subject}),
             },
             .bad_cue_about => try writer.print("plays a cue about \"{s}\": empty is this entity, other whoever the event is about besides", .{self.subject}),
-            .only_on_screen => try writer.writeAll("types into a text field, which only a row on a screen can"),
-            .asks_nothing => try writer.writeAll("asks nothing: the question goes in its value (\"Destroy {item.name}?\")"),
         }
     }
 };
@@ -1468,20 +1458,6 @@ pub fn diagnoseReactionRow(
             }
             if (row.getValue().len > 0 and !std.mem.eql(u8, row.getValue(), "other")) {
                 out[count] = .{ .severity = .warn, .kind = .bad_cue_about, .action = row.do, .subject = row.getValue() };
-                count += 1;
-            }
-        },
-        // Judged with the fields of its screen (`ui_validate_rules.zig`).
-        .type_text, .type_key => {
-            if (ctx.world.entitiesWith(components.Screen).len == 0) {
-                out[count] = .{ .severity = .warn, .kind = .only_on_screen, .action = row.do };
-                count += 1;
-            }
-        },
-        // Who hears the answer is judged with the screen (`ui_validate_menus.zig`).
-        .ask => {
-            if (std.mem.trim(u8, row.getValue(), " \t").len == 0) {
-                out[count] = .{ .severity = .warn, .kind = .asks_nothing, .action = row.do };
                 count += 1;
             }
         },

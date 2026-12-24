@@ -498,11 +498,11 @@ pub fn systemNext(arena: Allocator, system: *const report.System) Text {
         .ui => if (isOneOfFew(system))
             "Hide a part of what is on the screens and ask again (`visible` off on a Panel, a Text or a Label): what makes it quicker is what to make simpler."
         else if (name.len == 0)
-            "Show fewer things at once: put long lists in a `List`, which has only the rows in sight, and close screens nobody sees."
+            "Show fewer things at once: put long lists on pages, and close screens nobody sees."
         else if (std.mem.eql(u8, name, scene_labels))
             "Show fewer Labels at once: turn `visible` off on those that are far away or say nothing."
         else
-            print(arena, "Show fewer things at once on {s}: put long lists in a `List`, which has only the rows in sight, and close screens nobody sees.", .{name}),
+            print(arena, "Show fewer things at once on {s}: put long lists on pages, and close screens nobody sees.", .{name}),
         .behaviours => "Remove the entities that are done or far away: each one with a behaviour is worked on every frame.",
         .scripts => "Do less in the scripts every frame; `zigame perf` names the file and the line.",
         .render => "Draw fewer things.",
@@ -914,7 +914,6 @@ pub fn passName(arena: Allocator, pass: []const u8) Text {
     }
     if (std.mem.eql(u8, pass, "hud")) return "the game's screens";
     if (std.mem.eql(u8, pass, under_decals)) return "what lies under the decals";
-    if (std.mem.eql(u8, pass, screen_models_pass)) return "the 3D models on the screens";
     if (sharedWork(pass)) |shared| return switch (shared) {
         .motion => "how each pixel moves (for `taa`, `motion_blur` and `resolution`)",
         .changes => "where glass and particles changed (for `taa` and `resolution`)",
@@ -963,9 +962,6 @@ pub fn isEffect(pass: []const u8) bool {
     for (&effects) |*effect| if (effect.owns(pass)) return true;
     return false;
 }
-
-/// All that draws the pictures of the `ModelView`s (`gpu/model_views.zig`).
-const screen_models_pass = "screen_models";
 
 /// An effect over the whole picture: the passes it draws and the setting that
 /// turns it on.
@@ -1085,7 +1081,7 @@ pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report
         .models => if (std.mem.eql(u8, pass.name, "main")) "Drawing the scene" else "Drawing the see-through things",
         .particles => "Drawing the particles",
         .decals => "Drawing the decals",
-        .other => if (std.mem.eql(u8, pass.name, "hud")) "Drawing the game's screens" else if (std.mem.eql(u8, pass.name, screen_models_pass)) "Drawing the 3D models on the game's screens" else if (std.mem.eql(u8, pass.name, under_decals)) "Finding out what lies under the decals" else if (sharedWork(pass.name)) |shared| switch (shared) {
+        .other => if (std.mem.eql(u8, pass.name, "hud")) "Drawing the game's screens" else if (std.mem.eql(u8, pass.name, under_decals)) "Finding out what lies under the decals" else if (sharedWork(pass.name)) |shared| switch (shared) {
             .motion => if (std.mem.eql(u8, pass.name, "velocity")) "Finding out how each pixel moves" else "Finding out how each unit of a crowd moves",
             .changes => "Finding out where glass and particles changed the picture",
         } else try print(arena, "The pass `{s}`", .{pass.name}),
@@ -1098,7 +1094,6 @@ pub fn passWhat(arena: Allocator, pass: *const report.Pass, facts: *const report
 
 pub fn passNext(arena: Allocator, pass: []const u8, passes: []const report.Pass) Text {
     if (std.mem.eql(u8, pass, "hud")) return "Show fewer things on the game's screens at once.";
-    if (std.mem.eql(u8, pass, screen_models_pass)) return "Show fewer ModelViews at once, or smaller ones: one that turns (`spin`) or plays a clip is drawn every frame, one that stands still is not.";
     if (std.mem.eql(u8, pass, lamp_shadows_pass)) return "Lower `shadow_lights` on the Environment, or let lamps and what moves in their light stand still.";
     if (std.mem.eql(u8, pass, "outlines")) return "Have fewer entities with an Outline.";
     if (sharedWork(pass)) |shared| return sharedNext(arena, shared, passes);

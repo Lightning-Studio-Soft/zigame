@@ -589,9 +589,7 @@ pub const CodexHost = struct {
 
     /// Lets go of one of the host's `holds`; the last frees it (`process_tree.Orphan`).
     pub fn letGo(self: *CodexHost) void {
-        if (self.holds.fetchSub(1, .acq_rel) != 1) return;
-        self.threaded.deinit();
-        self.allocator.destroy(self);
+        if (self.holds.fetchSub(1, .acq_rel) == 1) self.allocator.destroy(self);
     }
 
     // ─── The hook's trust (codex_trust) ─────────────────────────────────────

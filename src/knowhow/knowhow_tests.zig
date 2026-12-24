@@ -139,33 +139,6 @@ pub const plain = [_]Mined{
     .{ .ask = "aim by tilting the controller", .hits = &.{"Input map"} },
 };
 
-/// What a game with more than a menu asks of its screens (docs/UI.md), in the words of
-/// somebody who does not know what the parts are called.
-const on_screens = [_]Mined{
-    .{ .ask = "show the character on the inventory screen", .hits = &.{"ModelView"} },
-    .{ .ask = "3d model in the ui", .hits = &.{"ModelView"} },
-    .{ .ask = "a turning preview of the item in a shop", .hits = &.{"ModelView"} },
-    .{ .ask = "a list with thousands of rows", .hits = &.{ "List", "zigame.ui.set_items", "Lists" } },
-    .{ .ask = "show the buffs under each party member", .hits = &.{"A list in a row"} },
-    .{ .ask = "a quest with its goals under it", .hits = &.{"A list in a row"} },
-    .{ .ask = "a list inside a list", .hits = &.{ "A list in a row", "List" } },
-    .{ .ask = "scroll a panel that is too long", .hits = &.{ "Panel", "Scrolling", "zigame.ui.scroll_to" } },
-    .{ .ask = "let the player type a name", .hits = &.{ "TextField", "Typing" } },
-    .{ .ask = "a slider on a settings screen", .hits = &.{ "Slider", "Setting" } },
-    .{ .ask = "a tooltip over an item", .hits = &.{"Tooltip"} },
-    .{ .ask = "right click menu", .hits = &.{"ContextMenu"} },
-    .{ .ask = "a confirmation dialog", .hits = &.{"zigame.ui.ask"} },
-    .{ .ask = "ask are you sure before deleting", .hits = &.{"zigame.ui.ask"} },
-    .{ .ask = "a yes or no question", .hits = &.{"zigame.ui.ask"} },
-    .{ .ask = "drag an item to a slot", .hits = &.{ "Draggable", "DropSlot" } },
-    .{ .ask = "a window the player can move", .hits = &.{"Window"} },
-    .{ .ask = "let the player choose the language", .hits = &.{ "zigame.ui.set_language", "In more than one language" } },
-    .{ .ask = "slide a panel in when the screen opens", .hits = &.{ "Motion", "zigame.ui.play" } },
-    .{ .ask = "cooldown on an action button", .hits = &.{ "Bar", "Bars and cooldowns" } },
-    .{ .ask = "do my screens fit every window size", .hits = &.{ "screen_check", "Checking every screen" } },
-    .{ .ask = "click a button by its name in a play test", .hits = &.{"t.click"} },
-};
-
 /// The index of this test binary, once it has one.
 var kept: ?*knowhow.Engine = null;
 
@@ -213,7 +186,7 @@ test "how_to: a question agents took to the guides has its answer in the first t
     var found = try Found.init();
     defer found.deinit();
     var missed: usize = 0;
-    for (mined ++ plain ++ on_screens) |question| {
+    for (mined ++ plain) |question| {
         const hits = try found.top(question.ask);
         const hit = for (hits) |candidate| {
             if (isHit(candidate.entry, question.hits)) break true;
@@ -289,32 +262,6 @@ const absent = [_]struct { ask: []const u8, word: []const u8 }{
     .{ .ask = "hair grooming tool", .word = "grooming" },
     .{ .ask = "connect two phones over bluetooth", .word = "bluetooth" },
 };
-
-/// A button that tells a script something, as an agent asks for it: `ui_click` itself, before
-/// anything about it. An agent that found the row action `emit_event` first wired three screens
-/// with it, and no script heard one.
-const pressed = [_][]const u8{
-    "a button starts the game",
-    "button to a script",
-    "emit_event from a screen",
-    "call a function when a button is clicked",
-    "a menu button runs Lua",
-    "know in a script which button was pressed on a screen",
-};
-
-test "how_to: a button that tells a script something is ui_click, first" {
-    var found = try Found.init();
-    defer found.deinit();
-    var wrong: usize = 0;
-    for (pressed) |ask| {
-        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = ask });
-        const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
-        if (std.mem.indexOf(u8, first, "ui_click") != null) continue;
-        wrong += 1;
-        std.debug.print("\"{s}\" answers: {s}\n", .{ ask, first });
-    }
-    try testing.expectEqual(@as(usize, 0), wrong);
-}
 
 /// What it does not have and people ask for so often that a row or a fact says
 /// so (`project/features.zig`, `project/facts.zig`): the first answer, with the no

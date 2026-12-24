@@ -184,7 +184,7 @@ src/
 game/game.zig           starter game template (override with -Dgame=<path>)
 web/                    the browser build's JS: zigame-webgpu.js (the engine's wgpu* calls over WebGPU) + wgpu-layout.js (generated); src/web/wgpu.zig is the wasm32 `wgpu` module it implements — docs/WEB.md -> "The WebGPU bridge";
                         index.html + zigame.js (the page runtime `zigame build --web` ships: GPU, game.tar or a project's files into memory over its own WASI, saves in localStorage, input, one frame per animation frame),
-                        zigame-ui.js (paints the screens + HUD from zigame_web_ui()), zigame-typing.js (typing into a text field: input methods, a phone's keyboard, the clipboard), zigame-touch.js (the touch controls on a phone), zigame-net.js (joins a match over the page's WebSocket), zigame-audio.js (the AudioWorklet processor the game's sound plays through; zigame.js
+                        zigame-ui.js (paints the screens + HUD from zigame_web_ui()), zigame-touch.js (the touch controls on a phone), zigame-net.js (joins a match over the page's WebSocket), zigame-audio.js (the AudioWorklet processor the game's sound plays through; zigame.js
                         pulls the mix into it 80 ms ahead — docs/WEB.md -> "Sound"), page.zig (the `web_page` module: the page files embedded for
                         `zigame build --web`, src/package/web.zig; the faces come from dvui_ds via src/web/faces.zig) — docs/WEB.md -> "The page"
 vendor/zmath/           vendored zmath (path dependency)

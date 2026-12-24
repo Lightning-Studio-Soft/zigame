@@ -124,9 +124,7 @@ what the hosts draw, so nothing in the HUD path knows the difference.
 
 `@key` works here too: a line that starts with `@` is looked up in the project's
 `strings.json`, and the line it finds may itself hold `{name}` bindings (docs/UI.md → "The
-strings table"). In a game that speaks several languages the label follows the player's, and
-Hebrew and Arabic are drawn from right to left, about the same anchor (not in a game made with 1.0:
-docs/UI.md → "A game made with 1.0").
+strings table").
 
 `{action:jump}` is the button a player presses for that action, drawn in the line as it is on the
 device in their hands: `"{action:jump} jumps"` (docs/CONTROLS.md → "Button prompts"). The outline, the

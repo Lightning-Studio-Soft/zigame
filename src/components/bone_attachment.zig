@@ -57,7 +57,6 @@ pub const meta = component_meta.describe(BoneAttachment, .{
     .name = "BoneAttachment",
     .category = "Animation",
     .description = "Follows a named skeleton bone of a skinned character (weapons, hats, muzzle sockets).",
-    .also = "hold weapon socket hand",
 }, &fields);
 
 test "BoneAttachment sets and reads bone names cleanly" {

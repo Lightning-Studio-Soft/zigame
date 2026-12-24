@@ -6,8 +6,6 @@
 //! import: `history` is plumbing under `ops`, not beside it, and the ops layer
 //! must be free to change its own git helper without breaking history.
 const std = @import("std");
-const git_process = @import("../util/git_process.zig");
-const child_run = @import("../util/child_run.zig");
 
 const log = @import("../util/log.zig").scoped(.history);
 
@@ -120,13 +118,6 @@ pub const Runner = struct {
     /// Absolute project root; every command runs with this as its cwd.
     root: []const u8,
     identity: Identity = .unknown,
-    /// Where the repository is, from `root` (`git_process.RunOptions`).
-    repository: []const u8 = ".git",
-    /// More flags for every command, after `base_flags`.
-    flags: []const []const u8 = &.{},
-    /// Who may end the command that runs (`git_process.RunOptions`); it then
-    /// fails, and nothing is logged of it.
-    handle: ?*child_run.Handle = null,
 
     /// Run `git <args>` in the root, with the fallback identity when the
     /// repository has none and the command records one. The caller reads
@@ -138,7 +129,6 @@ pub const Runner = struct {
         defer argv.deinit(allocator);
         try argv.append(allocator, "git");
         try argv.appendSlice(allocator, &base_flags);
-        try argv.appendSlice(allocator, self.flags);
         if (signs and self.identity == .fallback) try argv.appendSlice(allocator, &fallback_identity);
         try argv.appendSlice(allocator, args);
         return self.spawn(allocator, argv.items);
@@ -204,19 +194,13 @@ pub const Runner = struct {
     }
 
     fn spawn(self: *Runner, allocator: std.mem.Allocator, argv: []const []const u8) Error!Output {
-        const options: git_process.RunOptions = .{ .repository = self.repository, .handle = self.handle };
-        const result = git_process.runWith(allocator, self.io, self.root, argv, options) catch |err| switch (err) {
+        const result = @import("../util/git_process.zig").run(allocator, self.io, self.root, argv) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            // Ended before it started.
-            error.Canceled => return error.GitFailed,
             // No git on PATH, no permission, a killed process: one message, one
             // error. Everything above treats it as "git could not answer".
             else => {
                 var command_buffer: [max_command_len]u8 = undefined;
-                if (git_process.gitExecutable(self.io)) |_|
-                    log.err("could not run {s}: {s}", .{ commandText(&command_buffer, argv), @errorName(err) })
-                else |_|
-                    log.err("Git is not on this computer, or not on PATH. Undo and the history need it, a free program (git-scm.com)", .{});
+                log.err("could not run {s}: {s}", .{ commandText(&command_buffer, argv), @errorName(err) });
                 return error.GitFailed;
             },
         };

@@ -515,8 +515,6 @@ test {
     _ = @import("project/texture_check.zig");
     _ = @import("image/picture_head.zig");
     _ = @import("project/carried_files.zig");
-    _ = @import("project/private_files.zig");
-    _ = @import("project/history_keys_check.zig");
     _ = @import("project/download_check.zig");
     _ = @import("assets/gltf_lights.zig");
     _ = @import("assets/converted_import.zig");
@@ -546,12 +544,6 @@ test {
     _ = @import("util/program_path.zig");
     _ = @import("util/child_run.zig");
     _ = @import("util/held_file.zig");
-    _ = @import("util/shell_word.zig");
-    _ = @import("util/exit_code.zig");
-    // A Mac's Finder starts a program with room for 256 open files.
-    _ = @import("util/open_file_limit.zig");
-    // A list or a setting that two zigames write at the same moment.
-    _ = @import("util/whole_file.zig");
     // An HTTP body that stops in the middle is an error, not the program's end.
     _ = @import("util/http_fetch.zig");
     // A child of the shared blocking Io inherits the process's environment.
@@ -562,12 +554,6 @@ test {
     _ = @import("util/repo_template_tests.zig");
     // A copy that cannot be written fails with why; std's copyFile panicked.
     _ = @import("util/copy_file_tests.zig");
-    // A walk through folders that stops early closes the ones it was in.
-    _ = @import("util/folder_walk.zig");
-    // A file that can't be made beside the one it replaces closes the folder.
-    _ = @import("util/staged_file.zig");
-    // A lock that two zigames make at the same moment is there for both.
-    _ = @import("util/shared_file.zig");
     // A test that makes allocations fail counts the same ones on every run.
     _ = @import("util/steady_memory_tests.zig");
     // libc's environ is detached before SDL can shrink the array std counted.
@@ -626,7 +612,7 @@ test {
     // `ask_person`: the agent's questions on the question card — the op and
     // the tool through the agent's handler.
     // Named so a filter finds them.
-    _ = @import("ops/question_ops.zig");
+    _ = @import("ops/ask_ops.zig");
     _ = @import("mcp/ask_person_tool_tests.zig");
     // A game's network request in the agent's run asks the person
     // (`allow_game_network`, docs/NETWORKING.md). Named so a filter finds them.
@@ -660,7 +646,6 @@ test {
     _ = @import("ui/subtitle_box.zig");
     _ = @import("ecs/entity_ref.zig");
     _ = @import("ecs/sparse_index.zig");
-    _ = @import("editor/list_find.zig");
     _ = @import("net/client_actions.zig");
     _ = @import("net/host_actions.zig");
     _ = @import("net/shelf.zig");
@@ -694,23 +679,15 @@ test {
     _ = @import("history/git.zig");
     _ = @import("history/instance_merge.zig");
     _ = @import("history/left_out.zig");
-    _ = @import("history/beginning.zig");
     _ = @import("history/picture_files.zig");
     _ = @import("image/jpeg_encode.zig");
     _ = @import("video/avi.zig");
     _ = @import("mcp/jsonrpc.zig");
     _ = @import("mcp/lane_session_tools.zig");
     _ = @import("mcp/play_look_tool.zig");
-    _ = @import("mcp/screen_tools_tests.zig");
     _ = @import("mcp/server.zig");
     _ = @import("mcp/tools.zig");
-    _ = @import("components/draggable.zig");
-    _ = @import("components/window.zig");
-    _ = @import("components/motion.zig");
-    _ = @import("components/model_view.zig");
-    _ = @import("assets/posed_bounds.zig");
     _ = @import("ops/agent_model_ops.zig");
-    _ = @import("ops/carry_ops.zig");
     _ = @import("ops/gpu_times.zig");
     _ = @import("ops/ground_chunks.zig");
     _ = @import("ops/budget_readings.zig");
@@ -725,38 +702,12 @@ test {
     _ = @import("procgen/chunk_thin.zig");
     _ = @import("procgen/edit_squares.zig");
     _ = @import("ops/stage_spawn.zig");
-    _ = @import("ops/hands_ops.zig");
-    _ = @import("ops/keyboard_ops.zig");
-    _ = @import("ops/ask_ops.zig");
-    _ = @import("ops/typing_ops.zig");
-    _ = @import("ops/ui_ops.zig");
-    _ = @import("ops/value_ops.zig");
-    _ = @import("ops/window_ops.zig");
-    _ = @import("ops/motion_ops.zig");
-    _ = @import("ops/language_ops.zig");
-    _ = @import("ops/screen_check.zig");
-    _ = @import("ops/named_hands.zig");
-    _ = @import("harness/screen_tests.zig");
-    _ = @import("cli/screen_check_text.zig");
     _ = @import("procgen/noise.zig");
     _ = @import("procgen/terrain.zig");
-    _ = @import("project/doc_examples_tests.zig");
     _ = @import("procgen/terrain_window.zig");
     _ = @import("procgen/window_ground.zig");
     _ = @import("project/procgen_check.zig");
-    _ = @import("project/screen_files.zig");
-    _ = @import("project/ui_validate_drags.zig");
-    _ = @import("project/ui_validate_rich.zig");
-    _ = @import("project/ui_validate_menus.zig");
-    _ = @import("project/ui_validate_models.zig");
-    _ = @import("project/ui_validate_motions.zig");
-    _ = @import("project/ui_validate_languages.zig");
-    _ = @import("project/ui_validate_lists.zig");
-    _ = @import("project/ui_validate_tips.zig");
-    _ = @import("project/ui_validate_windows.zig");
-    _ = @import("project/ui_validate_values.zig");
     _ = @import("scene/mesh/mesh.zig");
-    _ = @import("scripting/ui_bindings.zig");
     _ = @import("terrain/height_map.zig");
     _ = @import("terrain/height_files.zig");
     _ = @import("terrain/height_tiles.zig");

@@ -138,43 +138,24 @@ pub const Lights = struct {
 
 pub fn setLights(lights: Lights) void {
     if (comptime !native) return;
-    const timers = current orelse return;
-    if (timers.within == null) timers.lights = lights;
+    if (current) |timers| timers.lights = lights;
 }
 
 pub fn ofSun() void {
     if (comptime !native) return;
-    const timers = current orelse return;
-    if (timers.within == null) timers.owner = timers.lights.sun;
+    if (current) |timers| timers.owner = timers.lights.sun;
 }
 
 /// `index`: the light's place in the frame's list.
 pub fn ofLight(index: u32) void {
     if (comptime !native) return;
     const timers = current orelse return;
-    if (timers.within != null) return;
     timers.owner = if (index < timers.lights.entities.len) timers.lights.entities[index] else null;
 }
 
 pub fn ofNobody() void {
     if (comptime !native) return;
     if (current) |timers| timers.owner = null;
-}
-
-/// **A picture inside this one**: another renderer draws in the middle of the
-/// frame (the 3D models on a screen, `model_views.zig`). Until `endWithin` all
-/// its passes are told under `name`: under their own they would be taken for the
-/// scene's, and its lights for entities of the game. `name` outlives the frame.
-pub fn beginWithin(name: []const u8) void {
-    if (comptime !native) return;
-    const timers = current orelse return;
-    timers.within = name;
-    timers.owner = null;
-}
-
-pub fn endWithin() void {
-    if (comptime !native) return;
-    if (current) |timers| timers.within = null;
 }
 
 // ─── The features ────────────────────────────────────────────────────────────
@@ -268,8 +249,6 @@ pub const PassTimers = struct {
     /// The frame's lights, and the one the next passes are for (`ofLight`).
     lights: Lights = .{},
     owner: ?u32 = null,
-    /// What every pass is called for now (`beginWithin`).
-    within: ?[]const u8 = null,
     latest_frame: gpu_timings.Frame = .{},
     /// Whether `latest` has a frame nobody has taken.
     fresh: bool = false,
@@ -346,7 +325,6 @@ pub const PassTimers = struct {
         self.counting = null;
         self.lights = .{};
         self.owner = null;
-        self.within = null;
         current = null;
         for (self.readbacks) |*readback| {
             if (readback.state.load(.acquire) != .idle) continue;
@@ -479,7 +457,7 @@ pub const PassTimers = struct {
         if (frame.used == max_slots) return null;
         const slot = frame.used;
         frame.used += 1;
-        frame.names[slot] = .of(self.within orelse if (label.data == null or label.length == 0) "unnamed" else label.data[0..label.length]);
+        frame.names[slot] = .of(if (label.data == null or label.length == 0) "unnamed" else label.data[0..label.length]);
         frame.fragments[slot] = no_fragments;
         frame.owners[slot] = self.owner;
         return slot;

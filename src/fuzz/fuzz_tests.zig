@@ -18,7 +18,6 @@ const targets = @import("targets.zig");
 const corpus = @import("fuzz_corpus");
 const fuzz_paths = @import("fuzz_paths");
 const png = @import("../image/png.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const allocator = std.testing.allocator;
 
@@ -200,7 +199,7 @@ test "fuzz: every target has a corpus folder, and every file on disk is in corpu
     var dir = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var missing: usize = 0;
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
@@ -674,34 +673,6 @@ test "fuzz: script_words, corpus mode" {
 }
 test "fuzz: script_words, coverage-guided" {
     try coverageGuided("script_words");
-}
-
-test "fuzz: ui_data, corpus mode" {
-    try corpusMode("ui_data");
-}
-test "fuzz: ui_data, coverage-guided" {
-    try coverageGuided("ui_data");
-}
-
-test "fuzz: ui_font, corpus mode" {
-    try corpusMode("ui_font");
-}
-test "fuzz: ui_font, coverage-guided" {
-    try coverageGuided("ui_font");
-}
-
-test "fuzz: ui_screen, corpus mode" {
-    try corpusMode("ui_screen");
-}
-test "fuzz: ui_screen, coverage-guided" {
-    try coverageGuided("ui_screen");
-}
-
-test "fuzz: ui_text, corpus mode" {
-    try corpusMode("ui_text");
-}
-test "fuzz: ui_text, coverage-guided" {
-    try coverageGuided("ui_text");
 }
 
 test "fuzz: engine_list, corpus mode" {

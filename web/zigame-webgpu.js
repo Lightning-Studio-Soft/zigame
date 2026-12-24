@@ -205,13 +205,6 @@ const kinds = [
 ];
 
 /**
- * The canvas that the module puts the pictures of 3D models on the screens into, one after the
- * other (`src/web/model_canvas.zig`, docs/WEB.md -> "3D models on the screens"). It is in no
- * document: the bridge makes it when the module first asks for it.
- */
-export const modelCanvasName = "#zigame-models";
-
-/**
  * A bridge over one adapter and device. `canvas` overrides the canvas the surface selector would
  * find (an OffscreenCanvas, a test's own canvas). `surfaceFormats` is what
  * wgpuSurfaceGetCapabilities offers, in order (default: only the browser's preferred canvas
@@ -602,13 +595,7 @@ export function createWebGpuBridge({ adapter, device, canvas = null, surfaceForm
     });
   }
 
-  let modelCanvas = null;
-
   function surfaceCanvas(selector) {
-    if (selector === modelCanvasName) {
-      modelCanvas ??= typeof OffscreenCanvas === "function" ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
-      return modelCanvas;
-    }
     if (canvas) return canvas;
     if (typeof document === "undefined") throw new Error("wgpuInstanceCreateSurface: no document to find a canvas in (pass `canvas`)");
     const found = document.querySelector(selector);
@@ -1246,8 +1233,6 @@ export function createWebGpuBridge({ adapter, device, canvas = null, surfaceForm
   const implemented = new Set(Object.keys(wgpu));
 
   return {
-    /** The canvas `modelCanvasName` names; null until the module has asked for it. */
-    modelCanvas: () => modelCanvas,
     /** The functions this bridge implements, by name. */
     implemented,
     /** Every uncaptured WebGPU error and WGSL compilation error seen so far. */

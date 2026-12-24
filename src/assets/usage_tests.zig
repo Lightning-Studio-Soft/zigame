@@ -136,8 +136,6 @@ test "a screen, a theme, a state graph, a moveset, the game's own tables and nat
         .{ .file = "assets/hero/hero.states.json", .text = "{\"states\":[{\"clip\":\"assets/hero/run.glb\"}]}", .asset = "assets/hero/run.glb" },
         .{ .file = "assets/fight/ryu.moves.json", .text = "{\"moves\":[{\"sound\":\"assets/fight/hit.wav\"}]}", .asset = "assets/fight/hit.wav" },
         .{ .file = "data/cards.json", .text = "[{\"art\":\"assets/cards/ace.png\"}]", .asset = "assets/cards/ace.png" },
-        .{ .file = "strings.json", .text = "{\"price\":\"[b]{price}[/b] [icon=ui/coin.png]\"}", .asset = "assets/ui/coin.png" },
-        .{ .file = "strings.de.json", .text = "{\"price\":\"{price} [icon=assets/ui/taler.png]\"}", .asset = "assets/ui/taler.png" },
         .{ .file = "snapshots/late.json", .text = "{\"entities\":[{\"components\":{\"MeshRenderer\":{\"mesh\":\"assets/late.glb\"}}}]}", .asset = "assets/late.glb" },
         .{ .file = "packages/enemies/prefabs/slime.json", .text = "{\"mesh\":\"packages/enemies/assets/slime.glb\"}", .asset = "packages/enemies/assets/slime.glb" },
         .{ .file = "packages/enemies/scripts/slime.lua", .text = "zigame.audio.play('packages/enemies/assets/hop.wav')\n", .asset = "packages/enemies/assets/hop.wav" },
@@ -496,23 +494,6 @@ test "listFiles walks subdirectories and filters by extension" {
         try std.testing.expect(std.mem.startsWith(u8, name, "assets/textures/"));
         try std.testing.expect(std.mem.indexOfScalar(u8, name, '\\') == null);
     }
-}
-
-test "listFiles leaves out the .git of a repository inside assets/, and what else a dot hides" {
-    var host = try Sandbox.init();
-    defer host.deinit();
-    try host.project.writeFile("assets/kit/.git/objects/ab/cdef", "x");
-    try host.project.writeFile("assets/kit/.cache/wall.png", "x");
-    try host.project.writeFile("assets/kit/wall.png", "x");
-
-    var names: std.ArrayList([]u8) = .empty;
-    defer {
-        for (names.items) |name| allocator.free(name);
-        names.deinit(allocator);
-    }
-    try usage.listFiles(allocator, &host.project, "assets/kit", "", &names);
-    try std.testing.expectEqual(@as(usize, 1), names.items.len);
-    try std.testing.expectEqualStrings("assets/kit/wall.png", names.items[0]);
 }
 
 test "a model's own buffers and textures count as used by the model, so a kit's colour map is never unused" {

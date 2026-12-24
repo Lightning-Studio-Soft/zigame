@@ -259,9 +259,7 @@ fn sayTalk(self: *Session, arena: Allocator, rows: []const control_rows.Row) err
 /// A frame of the menu's input with a page listening: none of it but where the
 /// pointer is.
 pub fn swallow(self: *Session, input: ui.stack.Input) ui.stack.Input {
-    var out = input;
-    if (isListening(self)) out.dropAll();
-    return out;
+    return if (isListening(self)) .{ .pointer = input.pointer } else input;
 }
 
 /// **A frame of the front screen's input, before the focus walk.** What the
@@ -322,7 +320,7 @@ pub fn goBack(self: *Session, pressed: bool) bool {
     const length = front.name().len;
     @memcpy(name[0..length], front.name());
     self.settings_page.talk = .none;
-    return screen_ops.hideOwn(self, name[0..length]);
+    return screen_ops.hideScreenNamed(self, name[0..length]);
 }
 
 // ─── What a press asks for ─────────────────────────────────────────────────

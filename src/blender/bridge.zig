@@ -256,7 +256,7 @@ pub fn runBackground(arena: Allocator, io: std.Io, executable: []const u8, job: 
         .stderr_limit = .limited(max_output_bytes),
         .timeout = .{ .duration = .{ .raw = .fromMilliseconds(job.budget_ms), .clock = .awake } },
     };
-    const result = child_run.runScript(arena, io, options, start.handle) catch |err| switch (err) {
+    const result = child_run.runHeld(arena, io, options, start.handle) catch |err| switch (err) {
         // Ended before it began: the editor closes, or someone stopped it.
         error.Canceled => return .{ .exit_code = -1, .stderr = "stopped before it started" },
         // It ran, and was ended here.

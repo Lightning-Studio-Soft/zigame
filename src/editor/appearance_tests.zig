@@ -359,9 +359,9 @@ test "at 125 % on a 175 % display the window's minimum still shows every tool ba
     harness.scale = 1.75;
     harness.fixed_clock = true;
     harness.window().content_scale = appearance.factor(125);
-    const scene = try ui_dump.Scene.create(allocator, &harness, session);
-    defer scene.destroy();
-    try harness.settle(scene, ui_dump.Run.settle_frames);
+    var scene = try ui_dump.Scene.init(allocator, &harness, session);
+    defer scene.deinit();
+    try harness.settle(&scene, ui_dump.Run.settle_frames);
 
     const bar = scene.preview.bar_rect orelse return error.NoBar;
     for ([_]preview_mod.Tool{ .play, .pause, .stop, .move, .rotate, .scale, .overflow, .inspect }) |tool| {

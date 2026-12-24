@@ -25,9 +25,8 @@ const store_mod = @import("engine_store.zig");
 const version_mod = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
-const exit_code = @import("../util/exit_code.zig");
-const child_run = @import("../util/child_run.zig");
 const log = @import("../util/log.zig").scoped(.engine);
+const child_run = @import("../util/child_run.zig");
 
 /// Set for a program `startEngine` starts: the id of the process that must
 /// not start another.
@@ -37,6 +36,13 @@ pub const launch_env = "ZIGAME_ENGINE_LAUNCH";
 pub const this_engine_env = "ZIGAME_THIS_ENGINE";
 /// The flag for one command.
 pub const this_engine_flag = "--this-engine";
+
+/// `path` as it is typed in a command that a person is told: in quotes when
+/// there is a space in it. In `arena`, or `path` itself.
+pub fn typed(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.indexOfScalar(u8, path, ' ') == null) return path;
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{path});
+}
 
 /// Whether this program is a release: the release workflow builds with
 /// `-Drelease=true`. Any other build is a development build, which opens
@@ -245,13 +251,17 @@ pub fn startEngine(start: Start) StartError!u8 {
                 log.warn("{s} could not be started: {s}", .{ start.program, @errorName(err) });
                 return error.NotStarted;
             };
-            const waited = exit_code.wait(start.io, &tied.child);
-            // Before this process ends, or what the engine started ends with it.
-            tied.tree.release();
-            return exit_code.own(waited catch |err| {
+            defer tied.tree.release();
+            const term = tied.child.wait(start.io) catch |err| {
                 log.warn("{s}: {s}", .{ start.program, @errorName(err) });
                 return error.NotStarted;
-            });
+            };
+            return switch (term) {
+                .exited => |code| code,
+                // A shell's spelling of a program a signal ended.
+                .signal, .stopped => |signal| @truncate(128 +| @backingInt(signal)),
+                .unknown => 1,
+            };
         },
     }
 }

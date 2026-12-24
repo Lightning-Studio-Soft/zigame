@@ -109,8 +109,6 @@ pub const InputKind = enum {
     action_state,
     /// A named axis action held at `value`, the same way.
     action_axis,
-    /// What is typed into the text field that has the keyboard: `name` is the text.
-    text,
 };
 
 /// How long an injection lasts.

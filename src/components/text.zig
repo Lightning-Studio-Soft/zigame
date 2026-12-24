@@ -34,12 +34,6 @@ pub const Text = struct {
     text_align: TextAlign = .center,
     /// On wraps the words at the box's width; off keeps one line.
     wrap: bool = true,
-    /// The words have marks in them: `[b]`, `[color=danger]`, `[icon=art/coin.png]`,
-    /// `[link=quest:12]` (`ui/rich.zig`).
-    rich: bool = false,
-    /// What a line does that is wider than the box: goes on, or is cut and ends in
-    /// `…`.
-    overflow: ui_common.Overflow = .show,
     /// The face weight.
     weight: Weight = .regular,
     /// Outline thickness in pixels at 1080p (0 is none) — what makes white
@@ -139,8 +133,6 @@ const own_fields = [_]FieldDescriptor{
     .{ .name = "color", .display_name = "Colour", .field_type = .string, .len_field = "color_len", .tooltip = "A theme role (text, accent, danger, muted) or #rrggbb. Empty is the theme's text colour." },
     .{ .name = "text_align", .display_name = "Align", .field_type = .enum_field, .tooltip = "left, center or right inside the box." },
     .{ .name = "wrap", .display_name = "Wrap", .field_type = .bool, .tooltip = "On wraps the words at the box's width; off keeps one line." },
-    .{ .name = "overflow", .display_name = "Overflow", .field_type = .enum_field, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "What a line does that is wider than the box: show (it goes on past the edge) or dots (it is cut and ends in ...)." },
-    .{ .name = "rich", .display_name = "Rich", .field_type = .bool, .omit_default = true, .since = "1.1.0", .tooltip = "The words have marks in them: [b]bold[/b], [color=danger]red[/color], [size=40]big[/size], [style=epic]as the theme's style[/style], [icon=art/coin.png], [link=quest:12]a link[/link]. [[ writes one [." },
     .{ .name = "weight", .display_name = "Weight", .field_type = .enum_field, .tooltip = "regular or bold." },
     .{ .name = "outline", .display_name = "Outline", .field_type = .float, .min = 0, .max = 16, .speed = 0.25, .tooltip = "Outline thickness in pixels at 1080p: what makes text readable over a bright scene." },
     .{ .name = "outline_color", .display_name = "Outline colour", .field_type = .string, .len_field = "outline_color_len", .tooltip = "The outline's and the shadow's colour: a theme role or #rrggbb. Empty is the background colour." },
@@ -154,5 +146,4 @@ pub const meta = component_meta.describe(Text, .{
     .name = "Text",
     .category = "UI",
     .description = "Words on a screen, inside a box: wrapping, alignment, weight, outline and shadow. {name} shows a game variable and @key a line from strings.json.",
-    .also = "label caption title",
 }, &fields);

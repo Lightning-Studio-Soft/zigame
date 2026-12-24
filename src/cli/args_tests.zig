@@ -487,33 +487,6 @@ test "screenshot parses size and camera" {
     try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--camera", "" }));
 }
 
-test "a language goes with run, screen layout and strings, and is never empty" {
-    try expectEqualStrings("de", (try parse(&.{ "run", ".", "--language", "de" })).language.?);
-    try expectEqualStrings("long", (try parse(&.{ "screen", ".", "layout", "menu", "--language=long" })).language.?);
-    try expectEqualStrings("pt-BR", (try parse(&.{ "strings", ".", "set", "play", "Jogar", "--language", "pt-BR" })).language.?);
-    try expect((try parse(&.{ "strings", ".", "ls" })).language == null);
-    try expectError(error.InvalidOptionValue, parse(&.{ "strings", ".", "ls", "--language=" }));
-}
-
-test "screen check takes a screen or none, and as many windows as it is given" {
-    const every = try parse(&.{ "screen", ".", "check" });
-    try expectEqual(args.ScreenAction.check, every.screen_action.?);
-    try expectEqual(@as(usize, 0), every.rest().len);
-    try expectEqual(@as(u8, 0), every.size_count);
-    const one = try parse(&.{ "screen", ".", "check", "shop", "--size", "800x600", "--size=1280x720", "--language", "de", "--json" });
-    try expectEqualStrings("shop", one.rest()[0]);
-    try expectEqual(@as(u8, 2), one.size_count);
-    try expectEqual([2]u32{ 800, 600 }, one.sizes[0]);
-    try expectEqual([2]u32{ 1280, 720 }, one.sizes[1]);
-    try expect(one.json);
-    var many: [3 + 17][]const u8 = @splat("--size=800x600");
-    many[0..3].* = .{ "screen", ".", "check" };
-    try expectEqual(@as(u8, 16), (try parse(many[0..19])).size_count);
-    try expectError(error.InvalidOptionValue, parse(&many));
-    try expectError(error.InvalidOptionValue, parse(&.{ "screen", ".", "check", "--size", "800x600,1280x720" }));
-    try expectError(error.UnknownScreenAction, parse(&.{ "screen", ".", "lint" }));
-}
-
 test "play-look takes the project and a word for each moment, a size, a sheet and where the pictures go" {
     const plain = try parse(&.{ "play-look", ".", "90 up:hold", "25 jump" });
     try expectEqual(args.Command.play_look, plain.command);
@@ -983,17 +956,6 @@ test "history takes an optional directory and a limit" {
     try expectEqual(@as(usize, 5), named.limit.?);
 
     try expectError(error.TooManyArguments, parse(&.{ "history", "a", "b" }));
-}
-
-test "start-history takes an optional directory" {
-    const here = try parse(&.{"start-history"});
-    try expectEqual(args.Command.start_history, here.command);
-    try expect(here.dir == null);
-    const named = try parse(&.{ "start-history", "games/demo", "--json" });
-    try expectEqualStrings("games/demo", named.dir.?);
-    try expect(named.json);
-    try expectError(error.TooManyArguments, parse(&.{ "start-history", "a", "b" }));
-    try expectError(error.UnknownCommand, parse(&.{"start_history"}));
 }
 
 test "zigame trail takes a project and reads the edit trail after --since, as text or --json" {

@@ -39,7 +39,6 @@ pub const gpu = struct {
     pub const headless = @import("gpu/headless.zig");
     pub const hud = @import("gpu/hud.zig");
     pub const hud_dvui = @import("gpu/hud_dvui.zig");
-    pub const model_views = @import("gpu/model_views.zig");
     pub const surface_format = @import("gpu/surface_format.zig");
     pub const surface_present = @import("gpu/surface_present.zig");
     pub const submit = @import("gpu/submit.zig");
@@ -426,7 +425,6 @@ test {
     _ = @import("editor/chat_turbo.zig");
     _ = @import("editor/closing_question.zig");
     _ = @import("editor/console_card.zig");
-    _ = @import("editor/drawer_long_list.zig");
     _ = @import("editor/drawer_states.zig");
     _ = @import("editor/environment_card.zig");
     _ = @import("editor/feature_doors_tests.zig");
@@ -442,7 +440,6 @@ test {
     _ = @import("editor/prefabs_sheet.zig");
     _ = @import("editor/preview_pane.zig");
     _ = @import("editor/scene_tree.zig");
-    _ = @import("editor/search_field.zig");
     _ = @import("editor/shortcuts.zig");
     _ = @import("editor/slash_commands.zig");
     _ = @import("editor/sound_sheet.zig");
@@ -484,7 +481,6 @@ test {
     _ = @import("lanes/workers.zig");
     _ = @import("platform/gamepad.zig");
     _ = @import("runtime/sdl_keys.zig");
-    _ = @import("runtime/typing_host.zig");
     // render_asset's pictures (docs/ASSETS.md -> "The engine's own views"): the views on a
     // real device, named here for the same reason as the gate above.
     _ = @import("ops/asset_render_gpu_tests.zig");
@@ -498,15 +494,11 @@ test {
     // executable and this tier, never the core tier.
     _ = @import("assets/fbx.zig");
     _ = @import("ops/model_import_tests.zig");
-    // What `zigame build` says, beside a command that only this tier compiles.
-    _ = @import("cli/build_commands_tests.zig");
     _ = @import("ops/tripo_fbx_tests.zig");
     // Two lanes with real worker processes: it starts the zigame
     // executable this build makes, which only this tier builds.
     _ = @import("lanes/workers_e2e_tests.zig");
     _ = @import("ops/test_children_e2e_tests.zig");
-    _ = @import("util/open_file_limit_e2e_tests.zig");
-    _ = @import("cli/start_history_e2e_tests.zig");
     // The person's edits in a lane's view, through its worker's control door.
     _ = @import("lanes/person_door_e2e_tests.zig");
     _ = @import("editor/lane_views_edit_e2e_tests.zig");
@@ -529,8 +521,4 @@ test {
     // No Entypo pictogram in what a game ships (THIRD_PARTY_NOTICES.md -> "Lucide icons"):
     // it scans this binary for dvui's Entypo data, so it needs dvui, this tier's.
     _ = @import("package/notices_icons_tests.zig");
-    // The 3D models on a game's screens (docs/UI.md -> "A 3D model on a screen"), named here
-    // for a filtered build to find their tests.
-    _ = @import("gpu/model_stage.zig");
-    _ = @import("gpu/model_views.zig");
 }

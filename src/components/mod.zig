@@ -128,20 +128,6 @@ pub const settings_page_mod = @import("settings_page.zig");
 pub const team_mod = @import("team.zig");
 pub const room_mod = @import("room.zig");
 pub const surface_wear_mod = @import("surface_wear.zig");
-pub const ui_list_mod = @import("ui_list.zig");
-pub const show_when_mod = @import("show_when.zig");
-pub const text_field_mod = @import("text_field.zig");
-pub const slider_mod = @import("slider.zig");
-pub const toggle_mod = @import("toggle.zig");
-pub const tabs_mod = @import("tabs.zig");
-pub const dropdown_mod = @import("dropdown.zig");
-pub const tooltip_mod = @import("tooltip.zig");
-pub const context_menu_mod = @import("context_menu.zig");
-pub const draggable_mod = @import("draggable.zig");
-pub const drop_slot_mod = @import("drop_slot.zig");
-pub const window_mod = @import("window.zig");
-pub const motion_mod = @import("motion.zig");
-pub const model_view_mod = @import("model_view.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -322,26 +308,6 @@ pub const LevelSelect = level_select_mod.LevelSelect;
 pub const Setting = setting_mod.Setting;
 /// The credits widget: one line per record of credits.json.
 pub const Credits = credits_list_mod.Credits;
-/// Many things of one kind on a screen, drawn through a template row.
-pub const List = ui_list_mod.List;
-/// A widget that is there, can be used or looks chosen only while something is so.
-pub const ShowWhen = show_when_mod.ShowWhen;
-pub const TextField = text_field_mod.TextField;
-/// The four that hold a value (docs/UI.md -> "Values").
-pub const Slider = slider_mod.Slider;
-pub const Toggle = toggle_mod.Toggle;
-pub const Tabs = tabs_mod.Tabs;
-pub const Dropdown = dropdown_mod.Dropdown;
-/// What a widget says of itself (docs/UI.md -> "Tooltips").
-pub const Tooltip = tooltip_mod.Tooltip;
-/// What can be done with it (docs/UI.md -> "Menus and questions").
-pub const ContextMenu = context_menu_mod.ContextMenu;
-pub const Draggable = draggable_mod.Draggable;
-pub const DropSlot = drop_slot_mod.DropSlot;
-pub const Window = window_mod.Window;
-pub const Motion = motion_mod.Motion;
-/// A live 3D model on a screen (docs/UI.md -> "A 3D model on a screen").
-pub const ModelView = model_view_mod.ModelView;
 pub const BoneAttachment = bone_attachment_mod.BoneAttachment;
 pub const Cloth = cloth_mod.Cloth;
 pub const ClothPreset = cloth_mod.Preset;
@@ -504,20 +470,6 @@ pub const settings_page_meta = settings_page_mod.meta;
 pub const team_meta = team_mod.meta;
 pub const room_meta = room_mod.meta;
 pub const surface_wear_meta = surface_wear_mod.meta;
-pub const list_meta = ui_list_mod.meta;
-pub const show_when_meta = show_when_mod.meta;
-pub const text_field_meta = text_field_mod.meta;
-pub const slider_meta = slider_mod.meta;
-pub const toggle_meta = toggle_mod.meta;
-pub const tabs_meta = tabs_mod.meta;
-pub const dropdown_meta = dropdown_mod.meta;
-pub const tooltip_meta = tooltip_mod.meta;
-pub const context_menu_meta = context_menu_mod.meta;
-pub const draggable_meta = draggable_mod.meta;
-pub const drop_slot_meta = drop_slot_mod.meta;
-pub const window_meta = window_mod.meta;
-pub const motion_meta = motion_mod.meta;
-pub const model_view_meta = model_view_mod.meta;
 
 /// How many of `builtin_metas` zigame 1.0.0 had: the first ones. No project has
 /// a component of its own by one of those names, and one may have any that came
@@ -635,20 +587,6 @@ pub const builtin_metas = [_]ComponentMeta{
     team_meta,
     room_meta,
     surface_wear_meta,
-    list_meta,
-    show_when_meta,
-    text_field_meta,
-    slider_meta,
-    toggle_meta,
-    tabs_meta,
-    dropdown_meta,
-    tooltip_meta,
-    context_menu_meta,
-    draggable_meta,
-    drop_slot_meta,
-    window_meta,
-    motion_meta,
-    model_view_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -755,18 +693,4 @@ test {
     _ = @import("team.zig");
     _ = @import("room.zig");
     _ = @import("surface_wear.zig");
-    _ = @import("ui_list.zig");
-    _ = @import("show_when.zig");
-    _ = @import("text_field.zig");
-    _ = @import("slider.zig");
-    _ = @import("toggle.zig");
-    _ = @import("tabs.zig");
-    _ = @import("dropdown.zig");
-    _ = @import("tooltip.zig");
-    _ = @import("context_menu.zig");
-    _ = @import("draggable.zig");
-    _ = @import("drop_slot.zig");
-    _ = @import("window.zig");
-    _ = @import("motion.zig");
-    _ = @import("model_view.zig");
 }

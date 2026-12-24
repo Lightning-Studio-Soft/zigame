@@ -72,67 +72,10 @@ pub const Kind = enum(u8) {
     /// The focus landed on a `Button` (the keyboard walk, the gamepad walk, or
     /// the pointer moving over it).
     focus = 15,
-    /// A row of a `List` became a chosen one, or is one no more.
-    select = 16,
-    /// A chosen row was pressed again, or a row pressed twice: use it.
-    activate = 17,
-    /// What stands in a `TextField` is other than it was: a letter was typed,
-    /// something pasted or taken away. Not when a script sets it.
-    change = 18,
-    /// Enter in a `TextField` whose text is as its pattern says.
-    submit = 19,
-    /// A link in a rich `Text` was pressed (`event.name` is what it stands for).
-    link = 20,
-    /// A line of a `ContextMenu` was taken (`event.name` is its value).
-    menu = 21,
-    /// What an `ask` row asked was answered with yes, or with no (`event.name` is the
-    /// question's name). About whoever carries that row.
-    yes = 22,
-    no = 23,
-    /// Something was put into this `DropSlot` (`event.name` is what it is called).
-    drop = 24,
-    /// This `Draggable` was taken into the hand.
-    drag = 25,
-    /// The rule of this `DropSlot` said no to what was let go on it.
-    refuse = 26,
-    /// This `Draggable` was let go where nothing takes it.
-    discard = 27,
 
     /// The name used in reaction rows, in `zigame.on` and in the trace.
     pub fn eventName(self: Kind) []const u8 {
         return @tagName(self);
-    }
-
-    /// What a script listens for when this happens on a screen (`zigame.on("ui_click", …)`);
-    /// null for what only the rows of a screen hear.
-    pub fn screenEventName(self: Kind) ?[]const u8 {
-        return switch (self) {
-            .click => "ui_click",
-            .focus => "ui_focus",
-            .select => "ui_select",
-            .activate => "ui_activate",
-            .change => "ui_change",
-            .submit => "ui_submit",
-            .link => "ui_link",
-            .menu => "ui_menu",
-            .yes => "ui_yes",
-            .no => "ui_no",
-            .drop => "ui_drop",
-            .drag => "ui_drag",
-            .refuse => "ui_refuse",
-            .discard => "ui_discard",
-            else => null,
-        };
-    }
-
-    /// Whether what a widget stands in hears it too, from the nearest to the screen: the
-    /// words a link is in have no rows, and a menu or a question may have more answers
-    /// than one table has rows.
-    pub fn isHeardAround(self: Kind) bool {
-        return switch (self) {
-            .link, .menu, .yes, .no, .drop, .drag, .refuse, .discard => true,
-            else => false,
-        };
     }
 
     /// The kind a name spells, or null.
@@ -154,9 +97,6 @@ pub const Event = struct {
     other: Entity = null_entity,
     /// One number: the variable's new value, the collectible's amount.
     number: f64 = 0,
-    /// The row of a `List` it happened to or in, by its identity in the list's
-    /// table; 0 outside one.
-    row: u32 = 0,
     /// True when a script emitted it (`zigame.emit`), so the forwarder does not
     /// hand it back to Lua a second time.
     from_script: bool = false,

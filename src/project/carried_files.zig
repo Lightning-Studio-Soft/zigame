@@ -9,7 +9,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const frame_history = @import("../harness/frame_history.zig");
-const private_files = @import("private_files.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -18,18 +17,22 @@ const Dir = std.Io.Dir;
 pub const build_folder = "dist";
 
 /// Top-level project entries the bundle never carries: engine cache, version
-/// control, previous bundles, `.github/` (the "Publish from GitHub" workflow is
-/// the workshop's too), and the agent files a shipped game has no use for: an
-/// agent CLI's settings can hold a server's key. A `.env` can as well, at any
-/// depth (`private_files.isEnv`).
-pub const skipped_top_level: []const []const u8 = &[_][]const u8{
+/// control, previous bundles, the agent files a shipped game has no use for
+/// (an agent CLI's settings can hold a server's key), and `.github/` (the
+/// "Publish from GitHub" workflow is the workshop's too).
+pub const skipped_top_level = [_][]const u8{
     ".zigame",
     ".git",
     build_folder,
-    ".github",
+    ".claude",
+    ".codex",
+    ".gemini",
+    ".agents",
+    ".agent",
     "AGENTS.md",
     ".mcp.json",
-} ++ private_files.folders;
+    ".github",
+};
 
 /// Entries skipped at every depth (a nested cache or repository is never game data).
 pub const skipped_anywhere = [_][]const u8{ ".zigame", ".git" };
@@ -51,7 +54,7 @@ pub fn isSkipped(entry_name: []const u8, depth: usize) bool {
     }
     // What a recording's frames took names the machine they were played on.
     if (std.ascii.endsWithIgnoreCase(entry_name, frame_history.beside_extension)) return true;
-    if (isBlend(entry_name) or private_files.isEnv(entry_name)) return true;
+    if (isBlend(entry_name)) return true;
     for (skipped_anywhere) |skipped| {
         if (sameName(entry_name, skipped)) return true;
     }

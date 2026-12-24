@@ -25,12 +25,6 @@ pub fn checkpoint(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const summary = try args.requiredString("summary");
     const picture = (try args.optionalString("picture")) orelse "";
     const result = ctx.ops.checkpoint(ctx.arena, .{ .summary = summary, .picture = picture }) catch |err| return writeOpsError(out, err);
-    try writeCheckpoint(ctx, out, result, picture);
-}
-
-/// The checkpoint that was made, or that there was nothing to make. `picture`
-/// is what the caller named for it, or "".
-fn writeCheckpoint(ctx: Context, out: *Stringify, result: api.CheckpointResult, picture: []const u8) CallError!void {
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
     try json.beginObject();
@@ -43,10 +37,6 @@ fn writeCheckpoint(ctx: Context, out: *Stringify, result: api.CheckpointResult, 
         try json.objectField("picture");
         const why = result.picture.sentence();
         try json.write(if (why.len > 0) why else "used");
-    }
-    if (result.kept_out.any()) {
-        try json.objectField("kept_out");
-        try json.write(try std.fmt.allocPrint(ctx.arena, "{f}", .{result.kept_out}));
     }
     try json.endObject();
     try writeTextResult(out, document.written());
@@ -214,12 +204,6 @@ pub fn history(ctx: Context, args: Args, out: *Stringify) CallError!void {
     }
     try json.endObject();
     try writeTextResult(out, document.written());
-}
-
-/// The `start_history` tool.
-pub fn startHistory(ctx: Context, out: *Stringify) CallError!void {
-    const first = ctx.ops.startHistory(ctx.arena) catch |err| return writeHistoryError(out, err);
-    try writeCheckpoint(ctx, out, first, "");
 }
 
 /// The `plan_rollback` tool.

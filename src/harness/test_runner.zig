@@ -29,7 +29,6 @@ const input_mod = @import("input.zig");
 const golden_mod = @import("golden.zig");
 const bench_mod = @import("bench.zig");
 const guards = @import("guards.zig");
-const screen_tests = @import("screen_tests.zig");
 const haptics = @import("../runtime/haptics.zig");
 const limits = @import("../scripting/limits.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
@@ -105,11 +104,6 @@ pub const Host = struct {
         level: ?*const fn (ctx: *anyopaque) ?LevelState = null,
         /// The `get_progress` document (allocated with `allocator`).
         progressJson: ?*const fn (ctx: *anyopaque, allocator: Allocator) anyerror![]u8 = null,
-        /// What a game variable says, when it is one of words; null for any other.
-        words: ?*const fn (ctx: *anyopaque, name: []const u8) ?[]const u8 = null,
-        /// What is on a screen, read or worked by its name (`screen_tests.zig`). The
-        /// answer lives in `arena`.
-        byName: ?*const fn (ctx: *anyopaque, arena: Allocator, request: screen_tests.Ask) anyerror!screen_tests.Answer = null,
     };
 };
 
@@ -382,7 +376,7 @@ const Case = struct {
 
 /// The runner state one file is executed with. Its address lives in the Lua
 /// state's extra space, which is how the DSL functions find it.
-pub const FileRunner = struct {
+const FileRunner = struct {
     allocator: Allocator,
     io: std.Io,
     host: Host,
@@ -401,7 +395,7 @@ pub const FileRunner = struct {
     /// each case): the instruction hook stops Lua code that outlives it.
     watch: guards.Watchdog,
 
-    pub fn fromState(lua: *Lua) *FileRunner {
+    fn fromState(lua: *Lua) *FileRunner {
         const extra = lua.getExtraSpace();
         var address: usize = 0;
         @memcpy(std.mem.asBytes(&address), extra[0..@sizeOf(usize)]);
@@ -670,21 +664,17 @@ fn installDsl(runner: *FileRunner) void {
     setFn(lua, "screen", luaScreen);
     setFn(lua, "level", luaLevel);
     setFn(lua, "progress", luaProgress);
-    screen_tests.install(lua);
     lua.setGlobal("t");
 }
 
-pub fn setFn(lua: *Lua, name: [:0]const u8, comptime function: anytype) void {
+fn setFn(lua: *Lua, name: [:0]const u8, comptime function: anytype) void {
     lua.pushFunction(zlua.wrap(function));
     lua.setField(-2, name);
 }
 
-/// Longest failure a case shows.
-const max_message: usize = 1100;
-
 /// Raise a Lua error (unwinds to `protectedCall`; hold no Zig resources).
-pub fn raise(lua: *Lua, comptime format: []const u8, args: anytype) noreturn {
-    var buffer: [max_message]u8 = undefined;
+fn raise(lua: *Lua, comptime format: []const u8, args: anytype) noreturn {
+    var buffer: [256]u8 = undefined;
     const text: [:0]const u8 = std.mem.printSentinel(&buffer, format, args, 0) catch
         "assertion failed (message too long)";
     lua.raiseErrorStr("%s", .{text.ptr});
@@ -692,8 +682,8 @@ pub fn raise(lua: *Lua, comptime format: []const u8, args: anytype) noreturn {
 
 /// Record the failure on the runner (so the frame and the event tail are
 /// captured at the moment it happened) and then unwind Lua.
-pub fn fail(runner: *FileRunner, lua: *Lua, comptime format: []const u8, args: anytype) noreturn {
-    var buffer: [max_message]u8 = undefined;
+fn fail(runner: *FileRunner, lua: *Lua, comptime format: []const u8, args: anytype) noreturn {
+    var buffer: [256]u8 = undefined;
     const text = std.fmt.bufPrint(&buffer, format, args) catch "assertion failed";
     runner.setFailure(text);
     raise(lua, "{s}", .{text});
@@ -739,7 +729,7 @@ fn luaLoadSnapshot(lua: *Lua) i32 {
 }
 
 /// Frames for a duration in seconds (at least one).
-pub fn framesFromSeconds(seconds: ?f64) u32 {
+fn framesFromSeconds(seconds: ?f64) u32 {
     const value = seconds orelse fixed_dt;
     if (!(value > 0)) return 1;
     const frames = @round(value / fixed_dt);
@@ -1033,10 +1023,7 @@ fn luaComponent(lua: *Lua) i32 {
 fn luaVariable(lua: *Lua) i32 {
     const runner = FileRunner.fromState(lua);
     const name = lua.checkString(1);
-    const words = if (runner.host.vtable.words) |wordsOf| wordsOf(runner.host.ctx, name) else null;
-    if (words) |text| {
-        _ = lua.pushString(text);
-    } else if (runner.host.vtable.variable(runner.host.ctx, name)) |value| {
+    if (runner.host.vtable.variable(runner.host.ctx, name)) |value| {
         lua.pushNumber(value);
     } else {
         lua.pushNil();
@@ -1385,7 +1372,7 @@ fn luaProgress(lua: *Lua) i32 {
 }
 
 /// A JSON value as a Lua one (objects and arrays as tables, null as nil).
-pub fn pushJson(lua: *Lua, value: std.json.Value, depth: usize) void {
+fn pushJson(lua: *Lua, value: std.json.Value, depth: usize) void {
     if (depth > 8) {
         lua.pushNil();
         return;

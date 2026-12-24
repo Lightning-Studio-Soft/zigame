@@ -374,7 +374,7 @@ const Release = struct {
             .{ .url = published.manifest_url, .path = published.manifest_path },
             .{ .url = published.artefact_url, .path = published.artefact_path },
         } };
-        const outcome = update.runForLaunch(allocator, io, fetcher.fetcher(), .{ .exe_dir = self.install_dir, .one_file = exe_name }, found.config());
+        const outcome = update.runForLaunch(allocator, io, fetcher.fetcher(), self.install_dir, found.config());
         try expectEqual(update.Outcome.available, outcome);
     }
 

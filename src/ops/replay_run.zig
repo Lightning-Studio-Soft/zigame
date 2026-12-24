@@ -12,7 +12,6 @@ const ops_mod = @import("ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const player_ops = @import("player_ops.zig");
 const save_ops = @import("save_ops.zig");
-const window_ops = @import("window_ops.zig");
 const files_mod = @import("../project/upgrade_files.zig");
 const newer_file = @import("../project/newer_file.zig");
 const harness = @import("../harness/harness.zig");
@@ -109,7 +108,6 @@ pub fn begin(comptime what: []const u8, runner: *Session, recording: *const Repl
 
     runner.ui_width = recording.header.viewport[0];
     runner.ui_height = recording.header.viewport[1];
-    window_ops.playAgain(runner, recording);
     for (recording.header.screens) |name| if (name.len != 0) try runner.showScreenNamed(name, false);
     player_ops.playAsRecorded(runner, &recording.header);
 }
@@ -126,7 +124,6 @@ pub fn feed(comptime what: []const u8, runner: *Session, recording: *const Repla
             runner.ui_width = size[0];
             runner.ui_height = size[1];
         }
-        if (row.edges) |edges| runner.screen_state.edges = edges;
         if (!row.has_input) continue;
         runner.submitInjection(row.request()) catch |err| {
             skipped += 1;

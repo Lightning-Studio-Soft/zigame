@@ -65,10 +65,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const copy_file = @import("../util/copy_file.zig");
-const held_file = @import("../util/held_file.zig");
 const http_fetch = @import("../util/http_fetch.zig");
-const shared_file = @import("../util/shared_file.zig");
-const whole_file = @import("../util/whole_file.zig");
 const archive = @import("archive.zig");
 const launch_mod = @import("launch.zig");
 const notices = @import("notices.zig");
@@ -137,26 +134,17 @@ pub const bundle_extension = ".tar.gz";
 /// Base name of the download inside `.update/<version>/`.
 pub const staged_stem = "artefact";
 
-/// The file inside `dir_name` that a game holds while it stages: one at a time.
-/// It is held by the system's lock, which is gone when the game ends, however it
-/// ends, and `stage_lock_mark` is in it. A game built with an older zigame only
-/// makes the file, empty, and deletes it when it is done.
+/// The in-progress marker inside `dir_name`: one staging run at a time.
 pub const stage_lock_name = "stage.lock";
-const stage_lock_mark = "held\n";
 
 /// The file inside `dir_name` that a start keeps locked while it swaps. The
 /// file stays, the lock does not: the system lets go of it when a start is
 /// stopped.
 pub const swap_lock_name = "swap.lock";
 
-/// An empty `stage.lock` older than this was left by a copy that died
-/// mid-download; the next run takes it over rather than never updating again.
+/// A `stage.lock` older than this was left by a copy that died mid-download;
+/// the next run takes it over rather than never updating again.
 pub const stage_lock_stale_ms: i64 = 30 * 60 * 1000;
-
-/// A game built with an older zigame goes by that time alone, for every
-/// `stage.lock`. This one's is dated so far ahead, so that one does not take the
-/// folder away from a download that runs for hours.
-const stage_lock_ahead_ms: i64 = 6 * 60 * 60 * 1000;
 
 /// Deepest JSON nesting `writeCanonical` will walk. A manifest is four levels
 /// at most (`targets` → key → fields); anything deeper is a document built to
@@ -1102,79 +1090,12 @@ pub const Pending = struct {
     /// That same file's exact size in bytes. 0 in a marker written before this
     /// field existed, which `applyPendingIn` refuses rather than guesses.
     size: u64 = 0,
-    /// The player was told that something keeps it out (`Swap.in_the_way`).
-    told: bool = false,
-    /// This zigame has begun to put it in place, a folder's `game/` first. Not
-    /// so after zigame 1.0.1, which began with the launcher (`olderBegan`).
-    begun: bool = false,
-    /// The game of one file it was fetched for: its size and SHA-256. Another
-    /// one may lie there under that name by the next start. 0 and "" for a
-    /// folder, and in a marker of an older zigame.
-    for_size: u64 = 0,
-    for_sha256: []const u8 = "",
 };
-
-/// Where a copy's updates wait: in `.update/` beside its launcher. A folder has
-/// one game in it, but a game of one file may lie among others, as in the
-/// downloads. So it has a folder of its own in there, called as its file is:
-/// else the next of them to start would put another game's version in its place.
-pub const Home = struct {
-    /// Where the launcher is.
-    exe_dir: []const u8,
-    /// The launcher's file name for a game of one file, "" for a folder.
-    one_file: []const u8 = "",
-
-    /// `name` in there; the place itself for "". Caller frees.
-    fn path(self: Home, allocator: Allocator, name: []const u8) error{OutOfMemory}![]u8 {
-        return std.fs.path.join(allocator, &.{ self.exe_dir, dir_name, self.one_file, name });
-    }
-
-    /// The one that has a version for this launcher. Null when nothing waits for it.
-    fn waiting(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8) ?Home {
-        // First its own, whatever the launcher is: it may be on its way out
-        // while another start swaps.
-        const own: Home = .{ .exe_dir = exe_dir, .one_file = exe_name };
-        const waits: ?Home = if (hasMarker(allocator, io, own)) own else null;
-        const folder: Home = .{ .exe_dir = exe_dir };
-        if (!hasMarker(allocator, io, folder)) return waits;
-        // One of a folder's, or of a game of one file that an older zigame made.
-        var arena_state: std.heap.ArenaAllocator = .init(allocator);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const launcher = std.fs.path.join(arena, &.{ exe_dir, exe_name }) catch return waits;
-        switch (carries(arena, io, launcher)) {
-            .nothing => return waits orelse folder,
-            .game => dropAgain(arena, io, folder, launcher),
-            // It does not say which it is. The next start asks again.
-            .unreadable => {},
-        }
-        return waits;
-    }
-};
-
-/// A game of one file that was made with zigame 1.0.0 or 1.0.1 plays on after
-/// its swap, and on Linux fetches the same version once more. That one is in
-/// place, and would wait for the next older game that starts in this folder.
-fn dropAgain(arena: Allocator, io: std.Io, folder: Home, launcher: []const u8) void {
-    const parsed = (readPending(arena, io, folder) catch return) orelse return;
-    const pending = parsed.value;
-    if (!(isThatFile(arena, io, launcher, pending.size, pending.sha256) orelse false)) return;
-    log.info("update {s} is in place already, and was downloaded again; it is dropped", .{pending.version});
-    if (clearPending(arena, io, folder)) dropVersion(arena, io, folder, pending.version);
-}
-
-/// Whether the file at `path` has this size and digest. Null when it cannot be read.
-fn isThatFile(allocator: Allocator, io: std.Io, path: []const u8, size: u64, sha256: []const u8) ?bool {
-    const stat = Dir.cwd().statFile(io, path, .{}) catch return null;
-    if (stat.size != size) return false;
-    const digest = hashFile(allocator, io, path) catch return null;
-    return eqlHexDigest(&digest, sha256);
-}
 
 /// What `stage` wrote.
 pub const Staged = struct {
     allocator: Allocator,
-    /// Absolute path of the version's folder in its `Home`.
+    /// Absolute path of `<exe dir>/.update/<version>`.
     dir: []u8,
     /// Absolute path of the artefact (or the unpacked bundle folder).
     path: []u8,
@@ -1207,14 +1128,15 @@ pub const StageOptions = struct {
     allocator: Allocator,
     io: std.Io,
     fetcher: Fetcher,
-    home: Home,
+    /// The directory the running executable sits in.
+    exe_dir: []const u8,
     version: []const u8,
     target: Target,
 };
 
-/// Download the target into the version's folder in its `Home`, verify it,
-/// unpack a tarball, and write the marker. Anything that fails leaves the
-/// staging folder deleted and no marker — the installed game is never touched.
+/// Download the target into `<exe dir>/.update/<version>/`, verify it, unpack a
+/// tarball, and write the marker. Anything that fails leaves the staging folder
+/// deleted and no marker — the installed game is never touched.
 pub fn stage(options: StageOptions) !Staged {
     const allocator = options.allocator;
     const io = options.io;
@@ -1227,13 +1149,10 @@ pub fn stage(options: StageOptions) !Staged {
     // One staging run at a time: `deleteTree` below would otherwise delete the
     // half-downloaded artefact of a second copy of the game started beside this
     // one (two shortcuts, a relaunch, a second monitor's session...).
-    var lock = (try acquireStageLock(allocator, io, options.home)) orelse return StageError.Busy;
+    var lock = (try acquireStageLock(allocator, io, options.exe_dir)) orelse return StageError.Busy;
     defer lock.release(allocator, io);
 
-    // Before the download: what the player puts there meanwhile is another game.
-    const installed = try installedFor(allocator, io, options.home);
-
-    const version_dir = try stagingDir(allocator, options.home, options.version);
+    const version_dir = try stagingDir(allocator, options.exe_dir, options.version);
     errdefer allocator.free(version_dir);
     try Dir.cwd().deleteTree(io, version_dir);
     try Dir.cwd().createDirPath(io, version_dir);
@@ -1284,60 +1203,18 @@ pub fn stage(options: StageOptions) !Staged {
     const swap_stat = try Dir.cwd().statFile(io, swap_path, .{});
     const swap_digest = if (kind == .single_file) digest else try hashFile(allocator, io, swap_path);
 
-    const marker_path = try relativeSlashPath(allocator, options.home.exe_dir, staged.path);
+    const marker_path = try relativeSlashPath(allocator, options.exe_dir, staged.path);
     defer allocator.free(marker_path);
-    {
-        // Another start may be putting the version before this one in place, out
-        // of its folder, and deletes the marker at its end.
-        const swapping = lockSwap(allocator, io, options.home);
-        defer if (swapping) |file| {
-            file.unlock(io);
-            file.close(io);
-        };
-        try writePending(allocator, io, options.home, .{
-            .zigame_update_pending = format_version,
-            .version = options.version,
-            .kind = kind.text(),
-            .path = marker_path,
-            .sha256 = &swap_digest,
-            .size = swap_stat.size,
-            .for_size = installed.size,
-            .for_sha256 = installed.text(),
-        });
-        sweepVersions(allocator, io, options.home, std.fs.path.basename(version_dir)) catch |err| {
-            log.debug("older versions are left in {s} ({s})", .{ dir_name, @errorName(err) });
-        };
-    }
+    try writePending(allocator, io, options.exe_dir, .{
+        .zigame_update_pending = format_version,
+        .version = options.version,
+        .kind = kind.text(),
+        .path = marker_path,
+        .sha256 = &swap_digest,
+        .size = swap_stat.size,
+    });
     log.info("staged {s} ({d} bytes) in {s}", .{ options.version, staged.bytes, staged.dir });
     return staged;
-}
-
-/// The size and digest of a file, or of none.
-const Print = struct {
-    size: u64 = 0,
-    sha256: [Sha256.digest_length * 2]u8 = @splat('0'),
-
-    fn text(self: *const Print) []const u8 {
-        return if (self.size > 0) &self.sha256 else "";
-    }
-
-    /// From a marker; one whose digest is none is none.
-    fn from(size: u64, sha256: []const u8) Print {
-        var print: Print = .{ .size = size };
-        if (sha256.len != print.sha256.len) return .{};
-        @memcpy(&print.sha256, sha256);
-        return print;
-    }
-};
-
-/// The game of one file a version is fetched for. None for a folder: that one
-/// has a place of its own. None either while the file cannot be read.
-fn installedFor(allocator: Allocator, io: std.Io, home: Home) error{OutOfMemory}!Print {
-    if (home.one_file.len == 0) return .{};
-    const path = try std.fs.path.join(allocator, &.{ home.exe_dir, home.one_file });
-    defer allocator.free(path);
-    const stat = Dir.cwd().statFile(io, path, .{}) catch return .{};
-    return .{ .size = stat.size, .sha256 = hashFile(allocator, io, path) catch return .{} };
 }
 
 /// The staged file that gets renamed over the running executable: the artefact
@@ -1352,121 +1229,52 @@ fn swapSourceIn(allocator: Allocator, io: std.Io, staged_path: []const u8, kind:
 
 /// The `.update/stage.lock` file while this process holds it.
 const StageLock = struct {
-    file: std.Io.File,
     path: []u8,
 
     fn release(self: *StageLock, allocator: Allocator, io: std.Io) void {
-        // Gone before it is let go: whoever has it open looks again (`takeStageLock`).
         Dir.cwd().deleteFile(io, self.path) catch |err| {
-            log.debug("{s}: not removed ({s}); the next one takes it over", .{ self.path, @errorName(err) });
+            log.warn("{s}: not removed ({s}); the next start takes it over once it is stale", .{ self.path, @errorName(err) });
         };
-        self.file.close(io);
         allocator.free(self.path);
         self.* = undefined;
     }
 };
 
-/// Take `.update/stage.lock`, or null when another copy holds it. One that
-/// nobody holds any more was left by a game that was closed while it
-/// downloaded, and is taken over.
-fn acquireStageLock(allocator: Allocator, io: std.Io, home: Home) !?StageLock {
-    const dir = try home.path(allocator, "");
+/// Take `.update/stage.lock`, or null when another copy holds it. A lock older
+/// than `stage_lock_stale_ms` was left by a run that died and is taken over —
+/// otherwise one crash would stop the game updating for good.
+fn acquireStageLock(allocator: Allocator, io: std.Io, exe_dir: []const u8) !?StageLock {
+    const dir = try std.fs.path.join(allocator, &.{ exe_dir, dir_name });
     defer allocator.free(dir);
     try Dir.cwd().createDirPath(io, dir);
     const path = try std.fs.path.join(allocator, &.{ dir, stage_lock_name });
     errdefer allocator.free(path);
-    for (0..3) |_| switch (try takeStageLock(io, path)) {
-        .taken => |file| return .{ .file = file, .path = path },
-        .gone => {},
-        .held => break,
-    };
+
+    var attempts: usize = 0;
+    while (attempts < 2) : (attempts += 1) {
+        if (Dir.cwd().createFile(io, path, .{ .exclusive = true })) |file| {
+            var handle = file;
+            handle.close(io);
+            return .{ .path = path };
+        } else |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => |other| return other,
+        }
+        const stat = Dir.cwd().statFile(io, path, .{}) catch return null;
+        const age_ms = std.Io.Clock.now(.real, io).toMilliseconds() - stat.mtime.toMilliseconds();
+        if (age_ms < stage_lock_stale_ms) {
+            allocator.free(path);
+            return null;
+        }
+        log.warn("{s}: {d} minutes old; taking it over", .{ path, @divTrunc(age_ms, 60_000) });
+        Dir.cwd().deleteFile(io, path) catch {};
+    }
     allocator.free(path);
     return null;
 }
 
-fn takeStageLock(io: std.Io, path: []const u8) !union(enum) { taken: std.Io.File, held, gone } {
-    const cwd = Dir.cwd();
-    const made: ?std.Io.File = cwd.createFile(io, path, .{ .exclusive = true, .read = true }) catch |err| switch (err) {
-        error.PathAlreadyExists => null,
-        else => |other| return other,
-    };
-    const file = made orelse cwd.openFile(io, path, .{ .mode = .read_write }) catch |err| switch (err) {
-        error.FileNotFound => return .gone,
-        // On Windows, one that is being deleted.
-        error.AccessDenied, error.FileBusy => return .held,
-        else => |other| return other,
-    };
-    var ours = false;
-    defer if (!ours) file.close(io);
-    // A disk may keep no locks, as a share: there the file is all there is, and its age.
-    var locks = true;
-    // A new one is nobody's: another copy looks into it for a moment at most.
-    if (made != null) file.lock(io, .exclusive) catch |err| {
-        if (err == error.Canceled) return err;
-        locks = false;
-    } else {
-        const free = file.tryLock(io, .exclusive) catch |err| no_locks: {
-            if (err == error.Canceled) return err;
-            locks = false;
-            break :no_locks true;
-        };
-        if (!free) return .held;
-        // Whoever had it deleted it meanwhile, and another one may lie there now.
-        const held = try file.stat(io);
-        const there = cwd.statFile(io, path, .{}) catch |err| switch (err) {
-            error.FileNotFound => return .gone,
-            else => |other| return other,
-        };
-        if (held.inode != there.inode) return .gone;
-        if (held.size == 0 or !locks) {
-            const age_ms = std.Io.Clock.now(.real, io).toMilliseconds() - held.mtime.toMilliseconds();
-            if (age_ms < stage_lock_stale_ms) return .held;
-            log.warn("{s}: {d} minutes old; taking it over", .{ path, @divTrunc(age_ms, 60_000) });
-        }
-    }
-    if (locks) try file.writePositionalAll(io, stage_lock_mark, 0);
-    const ahead_ms: i96 = if (locks) stage_lock_ahead_ms else 0;
-    const ahead: std.Io.Timestamp = .fromNanoseconds(std.Io.Clock.now(.real, io).toNanoseconds() + ahead_ms * std.time.ns_per_ms);
-    file.setTimestamps(io, .{ .access_timestamp = .{ .new = ahead }, .modify_timestamp = .{ .new = ahead } }) catch |err| {
-        log.debug("{s}: not dated ahead ({s})", .{ path, @errorName(err) });
-    };
-    ours = true;
-    return .{ .taken = file };
-}
-
-/// Delete every version's folder but `kept`, the one the marker means: one that a
-/// newer version replaced before it was put in place, or whose download was cut.
-/// Each is as big as the game.
-fn sweepVersions(allocator: Allocator, io: std.Io, home: Home, kept: []const u8) !void {
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var dir = try Dir.cwd().openDir(io, try home.path(arena, ""), .{ .iterate = true });
-    defer dir.close(io);
-    var names: std.ArrayList([]const u8) = .empty;
-    var iterator = dir.iterate();
-    while (try iterator.next(io)) |entry| {
-        if (entry.kind != .directory or std.mem.eql(u8, entry.name, kept)) continue;
-        // In a folder's: the own place of a game of one file that lies beside it, or is being swapped there.
-        const beside = try std.fs.path.join(arena, &.{ home.exe_dir, entry.name });
-        if (home.one_file.len == 0 and (exists(io, beside) or exists(io, try std.mem.concat(arena, u8, &.{ beside, old_suffix })))) continue;
-        try names.append(arena, try arena.dupe(u8, entry.name));
-    }
-    for (names.items) |name| dir.deleteTree(io, name) catch |err| {
-        log.debug("{s}: left in {s} ({s})", .{ name, dir_name, @errorName(err) });
-    };
-}
-
-/// Delete what is left of a version that is in place, or is dropped. Where that
-/// fails it costs disk, not correctness, and only until the next version comes.
-fn dropVersion(allocator: Allocator, io: std.Io, home: Home, version: []const u8) void {
-    const version_dir = stagingDir(allocator, home, version) catch return;
-    defer allocator.free(version_dir);
-    Dir.cwd().deleteTree(io, version_dir) catch {};
-}
-
-/// The version's folder, whose name is the version made safe for one.
-fn stagingDir(allocator: Allocator, home: Home, version: []const u8) ![]u8 {
+/// `<exe dir>/.update/<version>`, with the version made safe for a folder name.
+fn stagingDir(allocator: Allocator, exe_dir: []const u8, version: []const u8) ![]u8 {
     var buffer: [64]u8 = undefined;
     var length: usize = 0;
     for (version) |byte| {
@@ -1477,9 +1285,8 @@ fn stagingDir(allocator: Allocator, home: Home, version: []const u8) ![]u8 {
         };
         length += 1;
     }
-    // Dots alone are another folder's name.
-    const usable = std.mem.trimStart(u8, buffer[0..length], ".").len > 0;
-    return home.path(allocator, if (usable) buffer[0..length] else "unknown");
+    const safe = if (length == 0) "unknown" else buffer[0..length];
+    return std.fs.path.join(allocator, &.{ exe_dir, dir_name, safe });
 }
 
 /// Stream the artefact to `path`, hashing as it goes, and stop one byte past
@@ -1626,9 +1433,8 @@ fn hasLaunchFile(allocator: Allocator, io: std.Io, dir: []const u8) bool {
 /// `full` relative to `base`, `/`-separated (what the marker stores, so it
 /// reads the same on every platform). Caller frees.
 fn relativeSlashPath(allocator: Allocator, base: []const u8, full: []const u8) ![]u8 {
-    // The root of a drive ends with its separator (`E:\`), any other folder does not.
     const relative = if (full.len > base.len and std.mem.startsWith(u8, full, base))
-        std.mem.trimStart(u8, full[base.len..], "/\\")
+        full[base.len + 1 ..]
     else
         full;
     const owned = try allocator.dupe(u8, relative);
@@ -1638,9 +1444,8 @@ fn relativeSlashPath(allocator: Allocator, base: []const u8, full: []const u8) !
     return owned;
 }
 
-/// Whole or not at all: on a full disk the one before stays.
-fn writePending(allocator: Allocator, io: std.Io, home: Home, pending: Pending) !void {
-    const dir = try home.path(allocator, "");
+fn writePending(allocator: Allocator, io: std.Io, exe_dir: []const u8, pending: Pending) !void {
+    const dir = try std.fs.path.join(allocator, &.{ exe_dir, dir_name });
     defer allocator.free(dir);
     try Dir.cwd().createDirPath(io, dir);
     const path = try std.fs.path.join(allocator, &.{ dir, pending_name });
@@ -1649,12 +1454,12 @@ fn writePending(allocator: Allocator, io: std.Io, home: Home, pending: Pending) 
     defer out.deinit();
     try std.json.Stringify.value(pending, .{ .whitespace = .indent_2 }, &out.writer);
     try out.writer.writeByte('\n');
-    try whole_file.replace(io, path, out.written(), .{});
+    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
 }
 
 /// Read the marker, or null when there is none (or it is not ours).
-pub fn readPending(allocator: Allocator, io: std.Io, home: Home) !?std.json.Parsed(Pending) {
-    const path = try home.path(allocator, pending_name);
+pub fn readPending(allocator: Allocator, io: std.Io, exe_dir: []const u8) !?std.json.Parsed(Pending) {
+    const path = try std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name });
     defer allocator.free(path);
     const bytes = Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_manifest_bytes)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -1686,25 +1491,15 @@ pub const Swap = struct {
     /// swap this version in again.
     settled: bool = false,
     kind: Kind = .single_file,
-    /// Whether it waited in the own place of a game of one file (`Home`).
-    one_file: bool = false,
     /// Files replaced beside the executable (the launch file, `game/`).
     replaced: usize = 0,
-    /// The new launcher, as its marker had it (`takeBack`).
-    size: u64 = 0,
-    sha256: [Sha256.digest_length * 2]u8 = @splat('0'),
-    /// The game of one file it was fetched for, as its marker had it.
-    installed: Print = .{},
-    /// The name of what lies beside a game of one file and keeps a version out
-    /// that is a folder. Once a version, for the player to be told; null after it.
-    in_the_way: ?[]const u8 = null,
     /// The version that was swapped in, copied out of the marker before it is
     /// freed — a borrowed slice cannot survive the `defer parsed.deinit()` that
     /// runs on the way out of `applyPendingIn`. Read through `version()`.
     version_buffer: [max_swap_version_len]u8 = undefined,
     version_len: usize = 0,
 
-    /// The version that was swapped in, or that is kept out ("" when neither).
+    /// The version that was swapped in ("" when nothing was).
     pub fn version(self: *const Swap) []const u8 {
         return self.version_buffer[0..self.version_len];
     }
@@ -1732,36 +1527,26 @@ pub const Swap = struct {
 /// the new one (`cli/launched_game.playSwapped`). So it is for a start that
 /// came while another one swapped: it waits, and finds the new version there.
 pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8) Swap {
-    const home = Home.waiting(allocator, io, exe_dir, exe_name) orelse return .{};
-    const lock = lockSwap(allocator, io, home);
+    if (!hasMarker(allocator, io, exe_dir)) return .{};
+    const lock = lockSwap(allocator, io, exe_dir);
     defer if (lock) |file| {
         file.unlock(io);
         file.close(io);
     };
-    if (!hasMarker(allocator, io, home)) return .{ .swapped = true, .settled = true };
-    var parsed = (readPending(allocator, io, home) catch return .{}) orelse return .{};
+    if (!hasMarker(allocator, io, exe_dir)) return .{ .swapped = true, .settled = true };
+    var parsed = (readPending(allocator, io, exe_dir) catch return .{}) orelse return .{};
     defer parsed.deinit();
-    var pending = parsed.value;
+    const pending = parsed.value;
 
     const staged = std.fs.path.join(allocator, &.{ exe_dir, pending.path }) catch return .{};
     defer allocator.free(staged);
     Dir.cwd().access(io, staged, .{}) catch {
         log.warn("update {s}: {s} is gone; the marker is dropped", .{ pending.version, staged });
-        askAgain(allocator, io, home, pending);
-        _ = clearPending(allocator, io, home);
-        dropVersion(allocator, io, home, pending.version);
+        _ = clearPending(allocator, io, exe_dir);
         return .{};
     };
 
     const kind: Kind = if (std.mem.eql(u8, pending.kind, Kind.bundle.text())) .bundle else .single_file;
-
-    if (!(isInstalled(allocator, io, exe_dir, exe_name, pending) orelse return .{})) {
-        log.warn("update {s}: {s} is another game now, or a newer copy; the version that waited for the one before is dropped", .{ pending.version, exe_name });
-        if (kind == .bundle) takeBackGame(allocator, io, exe_dir, staged);
-        _ = clearPending(allocator, io, home);
-        dropVersion(allocator, io, home, pending.version);
-        return .{};
-    }
 
     // The staging folder has been sitting on disk since the last run, so what
     // is about to be renamed over the running executable is checked again
@@ -1769,167 +1554,26 @@ pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe
     verifyStaged(allocator, io, exe_dir, exe_name, staged, kind, pending) catch |err| {
         log.warn("update {s}: the staged build no longer matches the manifest ({s}); it is dropped", .{ pending.version, @errorName(err) });
         if (kind == .bundle) takeBackGame(allocator, io, exe_dir, staged);
-        askAgain(allocator, io, home, pending);
-        _ = clearPending(allocator, io, home);
-        dropVersion(allocator, io, home, pending.version);
+        _ = clearPending(allocator, io, exe_dir);
+        if (std.fs.path.dirname(staged)) |folder| Dir.cwd().deleteTree(io, folder) catch {};
         return .{};
     };
 
-    // Before anything is moved, so that a start that is stopped halfway is ended
-    // by the next one. A disk that has no room for it has none for `takeBack`.
-    if (kind == .bundle and !pending.begun) {
-        pending.begun = !olderBegan(allocator, io, exe_dir, staged);
-        writePending(allocator, io, home, pending) catch |err| {
-            log.warn("update {s}: not swapped in, {s} cannot be written ({s}); the next start tries again", .{ pending.version, pending_name, @errorName(err) });
-            return .{};
-        };
-    }
-
-    var in_the_way: ?[]const u8 = null;
-    const result = swapIn(allocator, io, exe_dir, exe_name, staged, kind, pending.begun, &in_the_way) catch |err| {
+    const result = swapIn(allocator, io, exe_dir, exe_name, staged, kind) catch |err| {
         log.warn("update {s}: not swapped in ({s}); the next start tries again", .{ pending.version, @errorName(err) });
-        return if (in_the_way) |name| keptOut(allocator, io, home, pending, name) else .{};
+        return .{};
     };
 
-    const settled = clearPending(allocator, io, home);
-    // The staged copy has been moved into place; what is left of its folder is
-    // scaffolding.
-    dropVersion(allocator, io, home, pending.version);
+    const settled = clearPending(allocator, io, exe_dir);
+    // The staged copy has been moved into place; what is left of the folder is
+    // scaffolding. Failing to delete it costs disk, not correctness.
+    if (std.fs.path.dirname(staged)) |folder| Dir.cwd().deleteTree(io, folder) catch {};
     log.info("update {s} swapped in ({d} files replaced)", .{ pending.version, result });
     // Copied into `Swap`'s own memory now, while `pending.version` is still
     // valid — the `defer` above already ran `clearPending` but not
     // `parsed.deinit()`, which is still pending and would otherwise free the
     // bytes this slice points to before the caller ever saw them.
-    var swap: Swap = .{ .swapped = true, .settled = settled, .kind = kind, .one_file = home.one_file.len > 0, .replaced = result, .size = pending.size, .installed = .from(pending.for_size, pending.for_sha256) };
-    // `verifyStaged` compared it with a whole digest.
-    @memcpy(&swap.sha256, pending.sha256);
-    return Swap.withVersion(swap, pending.version);
-}
-
-/// Whether the launcher is still the one the version was fetched for, or that
-/// version's own: a start that was stopped put it in place. Null when it cannot
-/// be read now.
-fn isInstalled(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, pending: Pending) ?bool {
-    if (pending.for_size == 0) return true;
-    const live = std.fs.path.join(allocator, &.{ exe_dir, exe_name }) catch return null;
-    defer allocator.free(live);
-    if (isThatFile(allocator, io, live, pending.for_size, pending.for_sha256) orelse return null) return true;
-    return isThatFile(allocator, io, live, pending.size, pending.sha256);
-}
-
-/// A version that `name` beside the game keeps out. The marker remembers that the
-/// player is told: every start would say it again.
-fn keptOut(allocator: Allocator, io: std.Io, home: Home, pending: Pending, name: []const u8) Swap {
-    if (pending.told) return .{};
-    var marker = pending;
-    marker.told = true;
-    writePending(allocator, io, home, marker) catch |err| {
-        log.debug("{s}: not written ({s}), so nobody is told", .{ pending_name, @errorName(err) });
-        return .{};
-    };
-    return Swap.withVersion(.{ .in_the_way = name }, pending.version);
-}
-
-/// The new version's program does not start. So the one before it goes back in
-/// its place, or the player's next double click starts nothing, and the new one
-/// goes back to where it waited, with its marker: that is how a swap looks that
-/// was stopped before the launcher, and the next start ends it. The process that
-/// asks is still the old program, and plays.
-///
-/// The marker first. Where it cannot be written nothing is moved, and the new
-/// version stays whole: an old launcher in a folder that says the new version
-/// would never be given the new one.
-pub fn takeBack(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, swap: Swap) void {
-    takeBackLauncher(allocator, io, exe_dir, exe_name, swap) catch |err| {
-        log.warn("update {s}: the program before it is not back in its place ({s})", .{ swap.version(), @errorName(err) });
-    };
-}
-
-fn takeBackLauncher(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, swap: Swap) !void {
-    // Another start put it in place, and does this too.
-    if (swap.version().len == 0) return;
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const home: Home = .{ .exe_dir = exe_dir, .one_file = if (swap.one_file) exe_name else "" };
-    const lock = lockSwap(arena, io, home);
-    defer if (lock) |file| {
-        file.unlock(io);
-        file.close(io);
-    };
-    const live = try std.fs.path.join(arena, &.{ exe_dir, exe_name });
-    const aside = try std.fmt.allocPrint(arena, "{s}{s}", .{ live, old_suffix });
-    if (!exists(io, aside)) return;
-
-    const version_dir = try stagingDir(arena, home, swap.version());
-    const staged, const launcher = switch (swap.kind) {
-        .single_file => blk: {
-            const artefact = try std.fs.path.join(arena, &.{ version_dir, swap.kind.stagedName() });
-            break :blk .{ artefact, artefact };
-        },
-        .bundle => blk: {
-            const root = try std.fs.path.join(arena, &.{ version_dir, "bundle" });
-            break :blk .{ root, try std.fs.path.join(arena, &.{ root, exe_name }) };
-        },
-    };
-    // A virus scanner may have taken it away. Then it is fetched again.
-    var there = exists(io, live);
-    if (there) {
-        try writePending(arena, io, home, .{
-            .zigame_update_pending = format_version,
-            .version = swap.version(),
-            .kind = swap.kind.text(),
-            .path = try relativeSlashPath(arena, exe_dir, staged),
-            .sha256 = &swap.sha256,
-            .size = swap.size,
-            .begun = true,
-            .for_size = swap.installed.size,
-            .for_sha256 = swap.installed.text(),
-        });
-        try Dir.cwd().createDirPath(io, std.fs.path.dirname(launcher).?);
-        renameHeld(arena, io, live, launcher) catch |err| if (err == error.FileNotFound) {
-            there = false;
-        } else return err;
-    }
-    renameHeld(arena, io, aside, live) catch |err| {
-        if (there) rename_running.rename(arena, io, launcher, live) catch {};
-        return err;
-    };
-    if (!there) {
-        _ = clearPending(arena, io, home);
-        Dir.cwd().deleteTree(io, version_dir) catch {};
-        if (swap.kind == .bundle) sayOlder(arena, io, exe_dir) catch |err| {
-            log.warn("{s}: still says {s} ({s}), so that version is not fetched again", .{ launch_mod.file_name, swap.version(), @errorName(err) });
-        };
-    }
-    log.warn("update {s}: the program before it is back in its place, and the next start tries again", .{swap.version()});
-}
-
-/// A folder's version that was begun and is dropped: its launch file may say that version by now.
-fn askAgain(allocator: Allocator, io: std.Io, home: Home, pending: Pending) void {
-    if (!pending.begun or home.one_file.len > 0) return;
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    sayOlder(arena_state.allocator(), io, home.exe_dir) catch |err| {
-        log.warn("{s}: may still say {s} ({s})", .{ launch_mod.file_name, pending.version, @errorName(err) });
-    };
-}
-
-/// The launch file of a folder that has no launcher of its version any more says
-/// the oldest one: the next check goes by it, and fetches the whole folder.
-fn sayOlder(arena: Allocator, io: std.Io, exe_dir: []const u8) !void {
-    const path = try std.fs.path.join(arena, &.{ exe_dir, launch_mod.file_name });
-    const bytes = try Dir.cwd().readFileAlloc(io, path, arena, .limited(launch_mod.max_bytes));
-    var document = try std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{});
-    if (document != .object) return error.NotALaunchFile;
-    try document.object.put(arena, "version", .{ .string = unknown_version });
-    try whole_file.replace(io, path, try std.json.Stringify.valueAlloc(arena, document, .{ .whitespace = .indent_2 }), .{});
-}
-
-/// `rename_running`, asked again for a file that a virus scanner still has open.
-fn renameHeld(allocator: Allocator, io: std.Io, from: []const u8, to: []const u8) rename_running.Error!void {
-    var tries: held_file.Tries = .{};
-    while (true) return rename_running.rename(allocator, io, from, to) catch |err| if (tries.again(io, err)) continue else return err;
+    return Swap.withVersion(.{ .swapped = true, .settled = settled, .kind = kind, .replaced = result }, pending.version);
 }
 
 /// Re-check the staged file against the marker's `size` and `sha256` before it
@@ -1960,10 +1604,10 @@ fn verifyStaged(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name:
     }
 }
 
-fn swapIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged: []const u8, kind: Kind, begun: bool, in_the_way: *?[]const u8) !usize {
+fn swapIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged: []const u8, kind: Kind) !usize {
     return switch (kind) {
         .single_file => swapExecutable(allocator, io, exe_dir, exe_name, staged),
-        .bundle => swapBundle(allocator, io, exe_dir, exe_name, staged, begun, in_the_way),
+        .bundle => swapBundle(allocator, io, exe_dir, exe_name, staged),
     };
 }
 
@@ -1999,22 +1643,19 @@ fn swapExecutable(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_nam
 ///   4. the licences, credits and icons (`beside_dir`).
 ///
 /// A start that is stopped anywhere in it leaves the marker, and the next one
-/// does what is left. `begun` is the marker's: false when zigame 1.0.1 began it.
-/// `in_the_way` is what it would replace and may not.
-fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8, begun: bool, in_the_way: *?[]const u8) !usize {
+/// does what is left.
+fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8) !usize {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    in_the_way.* = try inTheWay(arena, io, exe_dir, exe_name, staged_root);
-    if (in_the_way.*) |name| {
-        log.warn("{s} in {s} is not this game's, and the update would replace it", .{ name, exe_dir });
+    if (try inTheWay(arena, io, exe_dir, exe_name, staged_root)) |path| {
+        log.warn("{s} is not this game's, and the update would replace it", .{path});
         return error.PathAlreadyExists;
     }
     // Null when it was put in place by a start that was stopped (`verifyStaged`).
     const staged_exe = try executableIn(arena, io, staged_root);
     const game: GameSwap = try .of(arena, exe_dir, staged_root);
-    const kept_by_older: []const []const u8 = if (begun) &.{} else try keptByOlder(arena, io, exe_dir, staged_root);
     try game.do(io);
     var replaced: usize = 1;
     if (staged_exe) |path| replaced += swapExecutable(arena, io, exe_dir, exe_name, path) catch |err| {
@@ -2030,83 +1671,24 @@ fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: [
             break :blk 0;
         };
     }
-    for (kept_by_older) |path| Dir.cwd().deleteTree(io, path) catch {};
     return replaced;
 }
 
-/// Whether zigame 1.0.1 began to put this folder in place, and was stopped: it
-/// put the launcher there first. A swap of this one has the old `game/` aside by
-/// then, and its marker says that it has begun.
-fn olderBegan(allocator: Allocator, io: std.Io, exe_dir: []const u8, staged_root: []const u8) bool {
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    if ((executableIn(arena, io, staged_root) catch return false) != null) return false;
-    const game = GameSwap.of(arena, exe_dir, staged_root) catch return false;
-    return !exists(io, game.aside);
-}
-
-/// The old files zigame 1.0.1 kept beside the new ones. Only of what it had begun
-/// to replace: any other `game.old` is the player's.
-fn keptByOlder(arena: Allocator, io: std.Io, exe_dir: []const u8, staged_root: []const u8) error{OutOfMemory}![]const []const u8 {
-    if (!olderBegan(arena, io, exe_dir, staged_root)) return &.{};
-    var kept: std.ArrayList([]const u8) = .empty;
-    for ([_][]const u8{ launch_mod.default_project_dir, launch_mod.file_name }) |name| {
-        const installed = try std.fs.path.join(arena, &.{ exe_dir, name });
-        const untouched = exists(io, installed) and exists(io, try std.fs.path.join(arena, &.{ staged_root, name }));
-        if (!untouched) try kept.append(arena, try std.mem.concat(arena, u8, &.{ installed, old_suffix }));
-    }
-    return kept.items;
-}
-
-/// The name of what a staged bundle would replace beside a game of one file. That
-/// game has nothing beside it but its licences, so it is somebody else's: the game
-/// may lie in a downloads folder. Null when nothing is there, or when it is the
-/// folder this copy once was (`isItsOwnFolder`). What a start that was stopped
+/// What a staged bundle would replace beside a game of one file. That game has
+/// nothing beside it but its licences, so it is somebody else's: the game may lie
+/// in a downloads folder. Null when nothing is there. What a start that was stopped
 /// has put in place already is not staged any more, and not looked at.
 fn inTheWay(arena: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8) !?[]const u8 {
-    switch (carries(arena, io, try std.fs.path.join(arena, &.{ exe_dir, exe_name }))) {
-        .nothing => return null,
-        .game => {},
-        // It may be one file, and what lies beside it the player's.
-        .unreadable => return error.FileBusy,
-    }
-    if (try isItsOwnFolder(arena, io, exe_dir, exe_name, staged_root)) return null;
+    if (!isOneFile(arena, io, try std.fs.path.join(arena, &.{ exe_dir, exe_name }))) return null;
     const beside = try std.fs.path.join(arena, &.{ staged_root, beside_dir });
-    const parts = [_][]const u8{ launch_mod.default_project_dir, launch_mod.file_name };
-    for (parts) |name| if (try taken(arena, io, staged_root, exe_dir, name) != null) return name;
+    for ([_][]const u8{ launch_mod.default_project_dir, launch_mod.file_name }) |name| {
+        if (try taken(arena, io, staged_root, exe_dir, name)) |path| return path;
+    }
     for (beside_files) |name| {
         const path = try taken(arena, io, beside, exe_dir, name) orelse continue;
-        if (!isLicence(io, path)) return name;
+        if (!isLicence(io, path)) return path;
     }
     return null;
-}
-
-/// Whether the game folder beside a game of one file is this copy's own, from
-/// before its next version came as one file: that one only took the launcher's
-/// place, and nothing uses the rest any more. The folder is of the same game (the
-/// key its versions are signed with, and where it looks for them or what it is
-/// called), and its launcher had the name this one has. One that has another name
-/// is a copy beside that folder, whose own launcher still plays it.
-fn isItsOwnFolder(arena: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8) error{OutOfMemory}!bool {
-    const launcher = (executableIn(arena, io, staged_root) catch return false) orelse return false;
-    if (!std.mem.eql(u8, std.fs.path.basename(launcher), exe_name)) return false;
-    const older = try launchFileIn(arena, io, exe_dir) orelse return false;
-    const next = try launchFileIn(arena, io, staged_root) orelse return false;
-    const from = older.update orelse return false;
-    const to = next.update orelse return false;
-    if (from.public_key.len == 0 or !std.mem.eql(u8, from.public_key, to.public_key)) return false;
-    return std.mem.eql(u8, from.url, to.url) or (older.title.len > 0 and std.mem.eql(u8, older.title, next.title));
-}
-
-fn launchFileIn(arena: Allocator, io: std.Io, dir: []const u8) error{OutOfMemory}!?*const launch_mod.Config {
-    const found = launch_mod.findIn(arena, io, dir) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
-    };
-    const there = try arena.create(launch_mod.Found);
-    there.* = found orelse return null;
-    return there.config();
 }
 
 /// Whether it is one of the two files `zigame build --single-file` puts beside a
@@ -2127,30 +1709,21 @@ fn taken(arena: Allocator, io: std.Io, from: []const u8, to: []const u8, name: [
     return if (exists(io, path)) path else null;
 }
 
-/// What an executable carries: its game, whole or damaged, or nothing, as the
-/// launcher of a folder. A virus scanner may let nobody read it for a moment.
-const Carries = enum { game, nothing, unreadable };
-
-fn carries(arena: Allocator, io: std.Io, path: []const u8) Carries {
-    var tries: held_file.Tries = .{};
-    var file = while (true) break Dir.cwd().openFile(io, path, .{}) catch |err| {
-        // On its way out while another start swaps.
-        if (err == error.FileNotFound) return .nothing;
-        if (tries.again(io, err)) continue;
-        return .unreadable;
-    };
+/// Whether an executable carries its game, whole or damaged. One that cannot be
+/// read does not: such a game reads itself to start.
+fn isOneFile(arena: Allocator, io: std.Io, path: []const u8) bool {
+    var file = Dir.cwd().openFile(io, path, .{}) catch return false;
     defer file.close(io);
-    var reader = file.reader(io, arena.alloc(u8, buffer_len) catch return .unreadable);
-    return switch (single_file.locate(&reader) catch return .unreadable) {
-        .none => .nothing,
-        .payload, .damaged => .game,
+    var reader = file.reader(io, arena.alloc(u8, buffer_len) catch return false);
+    return switch (single_file.locate(&reader) catch return false) {
+        .none => false,
+        .payload, .damaged => true,
     };
 }
 
 /// `game/` of a staged bundle and the installed one. The installed one is moved
 /// into the staging folder, not renamed beside the launcher: what lies there is
-/// surely this swap's, and goes with the folder at the end. An empty one there
-/// says that none was installed, as beside a game of one file.
+/// surely this swap's, and goes with the folder at the end.
 const GameSwap = struct {
     staged: []const u8,
     installed: []const u8,
@@ -2171,7 +1744,7 @@ const GameSwap = struct {
         if (exists(io, self.installed)) {
             Dir.cwd().deleteTree(io, self.aside) catch {};
             try Dir.cwd().rename(self.installed, Dir.cwd(), self.aside, io);
-        } else try Dir.cwd().createDirPath(io, self.aside);
+        }
         Dir.cwd().rename(self.staged, Dir.cwd(), self.installed, io) catch |err| {
             self.undo(io);
             return err;
@@ -2182,7 +1755,6 @@ const GameSwap = struct {
     fn undo(self: *const GameSwap, io: std.Io) void {
         if (!exists(io, self.aside)) return;
         if (exists(io, self.installed)) Dir.cwd().rename(self.installed, Dir.cwd(), self.staged, io) catch return;
-        if (isEmptyFolder(io, self.aside)) return Dir.cwd().deleteDir(io, self.aside) catch {};
         Dir.cwd().rename(self.aside, Dir.cwd(), self.installed, io) catch |err| {
             log.warn("{s}: not put back ({s})", .{ self.installed, @errorName(err) });
         };
@@ -2198,13 +1770,6 @@ fn takeBackGame(allocator: Allocator, io: std.Io, exe_dir: []const u8, staged_ro
     if (staged_exe == null) return;
     const game = GameSwap.of(arena_state.allocator(), exe_dir, staged_root) catch return;
     game.undo(io);
-}
-
-fn isEmptyFolder(io: std.Io, path: []const u8) bool {
-    var folder = Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return false;
-    defer folder.close(io);
-    var entries = folder.iterate();
-    return (entries.next(io) catch return false) == null;
 }
 
 fn exists(io: std.Io, path: []const u8) bool {
@@ -2253,23 +1818,23 @@ fn liesBeside(name: []const u8) bool {
     return false;
 }
 
-fn hasMarker(allocator: Allocator, io: std.Io, home: Home) bool {
-    const path = home.path(allocator, pending_name) catch return false;
+fn hasMarker(allocator: Allocator, io: std.Io, exe_dir: []const u8) bool {
+    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name }) catch return false;
     defer allocator.free(path);
     return exists(io, path);
 }
 
 /// Wait for a start that is swapping, then keep others out. Null where a file
 /// cannot be locked: a game updates there all the same.
-fn lockSwap(allocator: Allocator, io: std.Io, home: Home) ?std.Io.File {
-    const path = home.path(allocator, swap_lock_name) catch return null;
+fn lockSwap(allocator: Allocator, io: std.Io, exe_dir: []const u8) ?std.Io.File {
+    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, swap_lock_name }) catch return null;
     defer allocator.free(path);
-    return shared_file.create(.cwd(), io, path, .{ .lock = .exclusive }) catch null;
+    return Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive }) catch null;
 }
 
 /// Whether there is no marker any more.
-fn clearPending(allocator: Allocator, io: std.Io, home: Home) bool {
-    const path = home.path(allocator, pending_name) catch return false;
+fn clearPending(allocator: Allocator, io: std.Io, exe_dir: []const u8) bool {
+    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name }) catch return false;
     defer allocator.free(path);
     Dir.cwd().deleteFile(io, path) catch |err| return err == error.FileNotFound;
     return true;
@@ -2291,7 +1856,8 @@ pub const RunOptions = struct {
     allocator: Allocator,
     io: std.Io,
     fetcher: Fetcher,
-    home: Home,
+    /// Where the game is installed (and where `.update/` goes).
+    exe_dir: []const u8,
     url: []const u8,
     public_key: ?[]const u8 = null,
     current_version: []const u8 = unknown_version,
@@ -2313,7 +1879,7 @@ pub fn run(options: RunOptions) Outcome {
         if (result.outcome != .no_public_key) log.info("update check: {s}", .{result.outcome.describe()});
         return result.outcome;
     }
-    if (isStaged(options.allocator, options.io, options.home, result.version())) {
+    if (isStaged(options.allocator, options.io, options.exe_dir, result.version())) {
         log.info("update {s} was downloaded before; the next start tries to swap it in", .{result.version()});
         return .available;
     }
@@ -2322,7 +1888,7 @@ pub fn run(options: RunOptions) Outcome {
         .allocator = options.allocator,
         .io = options.io,
         .fetcher = options.fetcher,
-        .home = options.home,
+        .exe_dir = options.exe_dir,
         .version = result.version(),
         .target = result.target.?,
     }) catch |err| {
@@ -2341,8 +1907,8 @@ pub fn run(options: RunOptions) Outcome {
 /// Whether this version lies ready. A start that cannot swap it in leaves it,
 /// and the next one tries again (`applyPendingIn`, which also drops one that is
 /// not whole any more): without this each of them would download it again.
-fn isStaged(allocator: Allocator, io: std.Io, home: Home, version: []const u8) bool {
-    var pending = (readPending(allocator, io, home) catch return false) orelse return false;
+fn isStaged(allocator: Allocator, io: std.Io, exe_dir: []const u8, version: []const u8) bool {
+    var pending = (readPending(allocator, io, exe_dir) catch return false) orelse return false;
     defer pending.deinit();
     return std.mem.eql(u8, pending.value.version, version);
 }
@@ -2356,7 +1922,7 @@ pub fn runForLaunch(
     allocator: Allocator,
     io: std.Io,
     fetcher: Fetcher,
-    home: Home,
+    exe_dir: []const u8,
     config: *const launch_mod.Config,
 ) Outcome {
     const block = config.update orelse return .disabled;
@@ -2375,7 +1941,7 @@ pub fn runForLaunch(
         .allocator = allocator,
         .io = io,
         .fetcher = fetcher,
-        .home = home,
+        .exe_dir = exe_dir,
         .url = block.url,
         .public_key = block.public_key,
         .current_version = config.version,
@@ -2393,7 +1959,6 @@ pub fn runForLaunch(
 /// fetch, so no thread is even started for a game with no updater.
 pub const LaunchCheck = struct {
     exe_dir: []u8,
-    one_file: []u8,
     url: []u8,
     public_key: []u8,
     version: []u8,
@@ -2401,23 +1966,21 @@ pub const LaunchCheck = struct {
     /// The copies, or null when there is nothing to check: no `update` block
     /// or an empty URL (silently, the no-network default), or an empty public
     /// key (one log line saying why — `Outcome.no_public_key`).
-    pub fn init(allocator: Allocator, home: Home, config: *const launch_mod.Config) error{OutOfMemory}!?LaunchCheck {
+    pub fn init(allocator: Allocator, exe_dir: []const u8, config: *const launch_mod.Config) error{OutOfMemory}!?LaunchCheck {
         const block = config.update orelse return null;
         if (block.url.len == 0) return null;
         if (block.public_key.len == 0) {
             log.warn("update: {s}", .{Outcome.no_public_key.describe()});
             return null;
         }
-        const exe_dir_copy = try allocator.dupe(u8, home.exe_dir);
+        const exe_dir_copy = try allocator.dupe(u8, exe_dir);
         errdefer allocator.free(exe_dir_copy);
-        const one_file_copy = try allocator.dupe(u8, home.one_file);
-        errdefer allocator.free(one_file_copy);
         const url_copy = try allocator.dupe(u8, block.url);
         errdefer allocator.free(url_copy);
         const key_copy = try allocator.dupe(u8, block.public_key);
         errdefer allocator.free(key_copy);
         const version_copy = try allocator.dupe(u8, config.version);
-        return .{ .exe_dir = exe_dir_copy, .one_file = one_file_copy, .url = url_copy, .public_key = key_copy, .version = version_copy };
+        return .{ .exe_dir = exe_dir_copy, .url = url_copy, .public_key = key_copy, .version = version_copy };
     }
 
     /// Check and stage, through `runForLaunch` — the same verified path as
@@ -2429,12 +1992,11 @@ pub const LaunchCheck = struct {
             .version = self.version,
             .update = .{ .url = self.url, .public_key = self.public_key },
         };
-        return runForLaunch(allocator, io, fetcher, .{ .exe_dir = self.exe_dir, .one_file = self.one_file }, &config);
+        return runForLaunch(allocator, io, fetcher, self.exe_dir, &config);
     }
 
     pub fn deinit(self: *LaunchCheck, allocator: Allocator) void {
         allocator.free(self.exe_dir);
-        allocator.free(self.one_file);
         allocator.free(self.url);
         allocator.free(self.public_key);
         allocator.free(self.version);

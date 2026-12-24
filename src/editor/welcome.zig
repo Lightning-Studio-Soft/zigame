@@ -122,7 +122,6 @@ pub const tags = struct {
     pub const offer = "welcome-offer";
     pub const path_field = "welcome-path";
     pub const search = "welcome-search";
-    pub const search_clear = "welcome-search-clear";
     pub const recent_list = "welcome-recent-list";
     pub const gone_toggle = "welcome-gone-toggle";
     pub const gone_remove_all = "welcome-gone-remove-all";
@@ -366,10 +365,6 @@ pub const Welcome = struct {
     location_buffer: [path_capacity]u8 = @splat(0),
     open_buffer: [path_capacity]u8 = @splat(0),
     search_buffer: [search_capacity]u8 = @splat(0),
-    /// The project the keys are on, counted through what the search leaves, and
-    /// whether they came to it this frame.
-    search_at: ?usize = null,
-    search_follow: bool = false,
     /// Index into `templates.all`.
     template: usize = 0,
     /// The New project page creates exactly this folder (an empty one the
@@ -743,25 +738,10 @@ pub const Welcome = struct {
         }
     }
 
-    /// How many projects that can be opened the search leaves.
-    pub fn foundCount(self: *const Welcome) usize {
-        var count: usize = 0;
-        for (self.rows, 0..) |row, index| count += @intFromBool(row.found == .present and self.rowShown(index));
-        return count;
-    }
-
-    /// Where row `index` is among them; null when it is not one.
-    pub fn foundPlace(self: *const Welcome, index: usize) ?usize {
-        if (index >= self.rows.len or self.rows[index].found != .present or !self.rowShown(index)) return null;
-        var place: usize = 0;
-        for (self.rows[0..index], 0..) |row, before| place += @intFromBool(row.found == .present and self.rowShown(before));
-        return place;
-    }
-
-    /// Open the one at `place` (Enter in the search field).
-    pub fn openFound(self: *Welcome, place: usize) void {
-        for (0..self.rows.len) |index| {
-            if (self.foundPlace(index) == place) return self.openRecent(index);
+    /// Open the first row the search shows (Enter in the search field).
+    pub fn openFirstMatch(self: *Welcome) void {
+        for (self.rows, 0..) |row, index| {
+            if (row.found == .present and self.rowShown(index)) return self.openRecent(index);
         }
     }
 
@@ -770,22 +750,19 @@ pub const Welcome = struct {
     pub fn removeRecent(self: *Welcome, index: usize) void {
         if (index >= self.rows.len or self.rows[index].removed) return;
         self.rows[index].removed = true;
-        const path = self.rows[index].entry.path;
-        _ = self.recent.remove(path);
-        self.saveRecent(&.{.{ .path = path }});
+        _ = self.recent.remove(self.rows[index].entry.path);
+        self.saveRecent();
     }
 
     /// Forget every row that can't be found ("Remove all").
     pub fn removeGone(self: *Welcome) void {
-        var gone: std.ArrayList(recent.Change) = .empty;
         for (self.rows) |*row| {
             if (row.removed or row.found == .present) continue;
             row.removed = true;
             _ = self.recent.remove(row.entry.path);
-            gone.append(self.arena.allocator(), .{ .path = row.entry.path }) catch continue;
         }
         self.show_gone = false;
-        self.saveRecent(gone.items);
+        self.saveRecent();
     }
 
     /// Show or fold the rows that can't be found.
@@ -862,8 +839,7 @@ pub const Welcome = struct {
             self.failAt(.recent, "{s} has no {s}: pick the folder {s} moved to.", .{ path, manifest_mod.file_name, name });
             return;
         }
-        const moved_from = row.entry.path;
-        _ = self.recent.relocate(moved_from, path) catch |err| {
+        _ = self.recent.relocate(row.entry.path, path) catch |err| {
             self.failAt(.recent, "The recent list could not be changed: {s}", .{@errorName(err)});
             return;
         };
@@ -874,7 +850,7 @@ pub const Welcome = struct {
         row.found = .present;
         row.removed = false;
         row.appear = true;
-        self.saveRecent(&.{.{ .path = moved_from, .to = path }});
+        self.saveRecent();
         self.noteAt(.recent, "{s} is listed at {s} now.", .{ name, path });
     }
 
@@ -934,11 +910,11 @@ pub const Welcome = struct {
         return self.own(parsed.value.name);
     }
 
-    /// Make the changes just made to `recent` in its file too. A failure is said
-    /// under the list; the list on screen keeps the change either way.
-    fn saveRecent(self: *Welcome, changes: []const recent.Change) void {
+    /// Write `recent` back to its file. A failure is said under the list; the
+    /// list on screen keeps the change either way.
+    fn saveRecent(self: *Welcome) void {
         const path = self.recent_path orelse return;
-        recent.change(self.allocator, self.io, path, changes) catch |err| {
+        recent.saveFile(&self.recent, self.allocator, self.io, path) catch |err| {
             self.failAt(.recent, "The recent list could not be saved: {s}", .{@errorName(err)});
         };
     }
@@ -1151,10 +1127,8 @@ pub const Welcome = struct {
 
         // Esc goes back to the first page, taken before any widget draws
         // because a focused field would eat it. Tab is never taken.
-        // Settings has it first while it is up. On the first page it forgets the
-        // words of the search.
-        const searched = self.search_buffer[0] != 0;
-        if (!self.settings.isOpen() and (self.page != .home or self.engine != null or searched)) {
+        // Settings has it first while it is up.
+        if (!self.settings.isOpen() and (self.page != .home or self.engine != null)) {
             for (dvui.events()) |*event| {
                 if (event.handled or event.evt != .key) continue;
                 const key = event.evt.key;
@@ -1165,12 +1139,7 @@ pub const Welcome = struct {
                     card.deinit();
                     self.engine = null;
                     self.page_changed = true;
-                } else if (self.page != .home) {
-                    self.goTo(.home);
-                } else {
-                    self.search_buffer = @splat(0);
-                    self.search_at = null;
-                }
+                } else self.goTo(.home);
             }
         }
 

@@ -57,5 +57,4 @@ pub const meta = component_meta.describe(ScriptComponent, .{
     .name = "Script",
     .category = "Scripting",
     .description = "Lua script attached to this entity.",
-    .also = "code behaviour logic program",
 }, &fields);

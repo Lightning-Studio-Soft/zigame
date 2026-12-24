@@ -4,7 +4,6 @@
 const std = @import("std");
 const fbx = @import("fbx.zig");
 const vector = @import("fbx_vector.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const testing = std.testing;
 const c = fbx.c;
@@ -79,7 +78,7 @@ test "fbx_vector: no small ufbx vector goes through a call by value" {
     };
     defer dir.close(testing.io);
     var walker = try dir.walk(testing.allocator);
-    defer folder_walk.end(&walker, testing.io);
+    defer walker.deinit();
     var calls: usize = 0;
     while (try walker.next(testing.io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;

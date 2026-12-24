@@ -318,21 +318,15 @@ fn newestUnderProgramFiles(allocator: Allocator, io: std.Io, program_files: ?[]c
 /// `blender --version`'s first line, parsed; null when it does not run, does
 /// not answer in `version_budget_ms`, or prints something else.
 pub fn readVersion(allocator: Allocator, io: std.Io, executable: []const u8) ?Version {
-    return readVersionWithin(allocator, io, executable, version_budget_ms);
-}
-
-/// `readVersion` with another time limit.
-pub fn readVersionWithin(allocator: Allocator, io: std.Io, executable: []const u8, budget_ms: u32) ?Version {
     var environ = program_path.childEnviron(allocator) catch null;
     defer if (environ) |*map| map.deinit();
-    const result = child_run.runScript(allocator, io, .{
+    const result = child_run.run(allocator, io, .{
         .argv = &.{ executable, "--version" },
         .environ_map = if (environ) |*map| map else null,
         .create_no_window = true,
         .stdout_limit = .limited(64 * 1024),
         .stderr_limit = .limited(64 * 1024),
-        .timeout = .{ .duration = .{ .raw = .fromMilliseconds(budget_ms), .clock = .awake } },
-    }, null) catch |err| {
+    }) catch |err| {
         log.warn("{s} --version did not run ({s})", .{ executable, @errorName(err) });
         return null;
     };

@@ -29,7 +29,6 @@ const Dir = std.Io.Dir;
 const flate = std.compress.flate;
 const Crc32 = std.hash.Crc32;
 const log = @import("../util/log.zig").scoped(.build);
-const folder_walk = @import("../util/folder_walk.zig");
 
 /// How the entries' data is stored.
 pub const Level = enum {
@@ -264,7 +263,7 @@ fn plan(allocator: Allocator, io: std.Io, source_dir: []const u8, options: Optio
     var source = try Dir.cwd().openDir(io, source_dir, .{ .iterate = true });
     defer source.close(io);
     var walker = try source.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
         const stat = try entry.dir.statFile(io, entry.basename, .{});

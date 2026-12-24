@@ -778,7 +778,7 @@ fn whoKeepsBusy(arena: Allocator, session: *Session, system: bench.System) error
             if (store.len() != 0) try tally.addOne(null, meta.name, @intCast(store.len()));
         },
         .ui => {
-            for (session.screens.shown()) |screen| try tally.addOne(null, screen.name(), @intCast(screen.things()));
+            for (session.screens.shown()) |screen| try tally.addOne(null, screen.name(), @intCast(screen.world.entityCount()));
             const labels = world.entitiesWith(components.Label).len;
             if (labels != 0) try tally.addOne(null, words.scene_labels, @intCast(labels));
         },

@@ -194,7 +194,6 @@ pub fn opSaveGame(ctx: *anyopaque, request: api.SaveGameRequest) api.Error!void 
     const self = from(ctx);
     const path = try savePath(self, self.allocator, request.slot);
     defer self.allocator.free(path);
-    if (self.gameflow.only_looks) return;
     if (newer_file.leaves(self.allocator, self.io, "save", .save, path, request.slot)) {
         if (self.scripts) |scripts| scripts.state_refusal = .newer_save;
         return error.NewerFile;
@@ -541,7 +540,6 @@ pub fn opDeleteSave(ctx: *anyopaque, slot: []const u8) api.Error!void {
     const self = from(ctx);
     const path = try savePath(self, self.allocator, slot);
     defer self.allocator.free(path);
-    if (self.gameflow.only_looks) return;
     std.Io.Dir.cwd().deleteFile(self.io, path) catch |err| switch (err) {
         error.FileNotFound => return fail("delete_save: no such save", slot, error.NotFound),
         else => return fail("delete_save", @errorName(err), error.IoFailed),
