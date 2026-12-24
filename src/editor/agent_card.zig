@@ -182,7 +182,7 @@ pub const AgentCard = struct {
     details: bool = false,
     /// "Later": it waits in the chat box until it is asked for.
     folded: bool = false,
-    /// It has to come into view on the next frame it is drawn, from its title.
+    /// It has to come into view, from its title (`bringIntoView`).
     bring_into_view: bool = false,
     /// How tall it was when it was drawn last.
     height: f32 = 0,
@@ -231,7 +231,7 @@ pub const AgentCard = struct {
 
     /// Which step it is at, for `agent`.
     pub fn stage(self: *const AgentCard, agent: *const AgentSession) Stage {
-        if (self.install) |one| if (one.ended == null) return .{ .installing = one.provider };
+        if (self.install) |one| if (one.ended == null) return .{ .installing = one.what.agent };
         if (self.sign_in != null) return .{ .signing_in = self.signing_in_to };
         if (self.looker != null and self.after != .cancelled) return .looking;
         if (self.ready_beside) |provider| return .{ .ready = provider };
@@ -332,8 +332,8 @@ pub const AgentCard = struct {
             }
         }
         if (self.install) |one| if (one.ended == null) if (one.pump()) |ended| switch (ended) {
-            .done => self.look(pane, agent, .{ .install = one.provider }),
-            .failed => |trouble| self.trouble = .{ .provider = one.provider, .trouble = trouble },
+            .done => self.look(pane, agent, .{ .install = one.what.agent }),
+            .failed => |trouble| self.trouble = .{ .provider = one.what.agent, .trouble = trouble },
         };
         if (self.sign_in) |process| if (process.snapshotStatus().status != .running) {
             const said = process.snapshotStatus();
@@ -401,9 +401,11 @@ pub const AgentCard = struct {
                 const wanted = self.wantedOf(agent);
                 switch (now.of(wanted).condition) {
                     .ready => self.begin(pane, agent, wanted),
-                    // What was wrong may be another thing now, or gone.
+                    // What was wrong may be another thing now, or gone. The card stood there
+                    // because there was no agent; now it stays for the sign-in.
                     .signed_out => {
                         self.trouble = null;
+                        pane.setup_open = true;
                         self.startSession(pane, agent, wanted);
                     },
                     .missing => self.trouble = null,
@@ -602,8 +604,8 @@ pub const AgentCard = struct {
                     one.cancel();
                     // It may have been done in the moment of the click.
                     const done = one.ended.? == .done;
-                    if (!done) self.trouble = .{ .provider = one.provider, .trouble = .cancelled };
-                    self.look(pane, agent, if (done) .{ .install = one.provider } else .{ .cancelled = one.provider });
+                    if (!done) self.trouble = .{ .provider = one.what.agent, .trouble = .cancelled };
+                    self.look(pane, agent, if (done) .{ .install = one.what.agent } else .{ .cancelled = one.what.agent });
                 };
                 self.endSignIn();
             },
@@ -717,15 +719,7 @@ pub const AgentCard = struct {
         defer fade.restore();
         var frame = dvui.box(@src(), .{ .dir = .vertical }, .{ .tag = card_tag, .expand = .horizontal });
         defer frame.deinit();
-        self.height = frame.data().rect.h;
-        if (self.bring_into_view) {
-            self.bring_into_view = false;
-            var rect = frame.data().rectScale().r;
-            // One that hangs over both ends of the list is moved by nothing: no more of it
-            // is asked for than there is room, and that is its title and what follows.
-            if (dvui.tagGet(chat_pane.messages_tag)) |list| rect.h = @min(rect.h, list.rect.h);
-            dvui.scrollTo(.{ .screen_rect = rect });
-        }
+        bringIntoView(&self.bring_into_view, &self.height, frame.data());
         var card = ds.card(@src()).variant(.outlined).gap(theme.space_sm).padding(theme.space_md).expand(.horizontal).draw();
         defer card.deinit();
         return switch (now) {
@@ -762,7 +756,7 @@ pub const AgentCard = struct {
     fn drawChoose() ?Click {
         const theme = ds.tokens.current;
         var click: ?Click = null;
-        if (titleAndLater("Set up a coding agent")) click = .later;
+        if (titleAndLater("Set up a coding agent", later_tag)) click = .later;
         say(@src(), setup_offers.what_is_an_agent, .plain);
         say(@src(), setup_offers.question, .strong);
         {
@@ -788,7 +782,7 @@ pub const AgentCard = struct {
     fn drawList(self: *AgentCard) ?Click {
         const theme = ds.tokens.current;
         var click: ?Click = null;
-        if (titleAndLater("Pick an agent")) click = .later;
+        if (titleAndLater("Pick an agent", later_tag)) click = .later;
         for (agent_api.offered_providers, 0..) |provider, index| {
             const offer = setup_offers.of(provider);
             var item = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .id_extra = index, .expand = .horizontal });
@@ -809,7 +803,7 @@ pub const AgentCard = struct {
         const offer = setup_offers.of(provider);
         var click: ?Click = null;
         var buffer: [320]u8 = undefined;
-        if (titleAndLater(std.fmt.bufPrint(&buffer, "{s}, by {s}", .{ offer.name, offer.maker }) catch offer.name)) click = .later;
+        if (titleAndLater(std.fmt.bufPrint(&buffer, "{s}, by {s}", .{ offer.name, offer.maker }) catch offer.name, later_tag)) click = .later;
         if (self.account) |account| say(@src(), offer.why(account), .strong);
         say(@src(), offer.price, .plain);
         say(@src(), agent_session.approvalsSentence(agent_mod.capabilitiesOf(provider)), .plain);
@@ -859,7 +853,7 @@ pub const AgentCard = struct {
         const offer = setup_offers.of(provider);
         var click: ?Click = null;
         var buffer: [320]u8 = undefined;
-        if (titleAndLater(self.more.title(&buffer, provider))) click = .later;
+        if (titleAndLater(self.more.title(&buffer, provider), later_tag)) click = .later;
         const command = discover.signInCommand(provider);
         if (may_answer and self.computer.?.of(provider).condition == .signed_out) {
             say(@src(), std.fmt.bufPrint(&buffer, "{s} says you're not signed in. If it runs on a provider of your own, just write. Otherwise sign in with your {s} account in your browser; this card goes on by itself.", .{ offer.name, offer.account }) catch "", .plain);
@@ -958,7 +952,7 @@ pub const AgentCard = struct {
         var click: ?Click = null;
         var buffer: [320]u8 = undefined;
         const name = setup_offers.of(provider).name;
-        if (titleAndLater(std.fmt.bufPrint(&buffer, "{s} is ready", .{name}) catch name)) click = .later;
+        if (titleAndLater(std.fmt.bufPrint(&buffer, "{s} is ready", .{name}) catch name, later_tag)) click = .later;
         say(@src(), if (at_work)
             "Your agent is still at work and goes on. When it is done you can change over here; each agent keeps its own conversation."
         else
@@ -974,7 +968,7 @@ pub const AgentCard = struct {
         var buffer: [320]u8 = undefined;
         const there = setup_offers.of(provider).name;
         const missing = setup_offers.of(gone).name;
-        if (titleAndLater(std.fmt.bufPrint(&buffer, "{s} is not here", .{missing}) catch missing)) click = .later;
+        if (titleAndLater(std.fmt.bufPrint(&buffer, "{s} is not here", .{missing}) catch missing, later_tag)) click = .later;
         say(@src(), std.fmt.bufPrint(&buffer, "This project was worked on with {s}, which is not on this computer. {s} is, and it can go on with the same project.", .{ missing, there }) catch "", .plain);
         {
             var row = buttons(@src());
@@ -990,7 +984,7 @@ pub const AgentCard = struct {
 
     fn drawWhichAccount(question: account_choice.Question) ?Click {
         var click: ?Click = null;
-        if (titleAndLater("Which account?")) click = .later;
+        if (titleAndLater("Which account?", later_tag)) click = .later;
         say(@src(), question.why, .plain);
         if (account_choice.drawList(question)) |chosen| click = .{ .use_account = chosen };
         var row = buttons(@src());
@@ -1007,7 +1001,7 @@ pub const AgentCard = struct {
         const process = if (self.install) |one| one.process else null;
         if (self.install) |one| one.tell(&about);
         var buffer: [setup_trouble.max_sentence]u8 = undefined;
-        if (titleAndLater(std.fmt.bufPrint(&buffer, "{s} is not ready yet", .{offer.name}) catch offer.name)) click = .later;
+        if (titleAndLater(std.fmt.bufPrint(&buffer, "{s} is not ready yet", .{offer.name}) catch offer.name, later_tag)) click = .later;
         const its_own_words = trouble == .sign_in_ended and self.more.why.len > 0;
         say(@src(), if (its_own_words) self.more.why else setup_trouble.sentence(&buffer, trouble, about), .plain);
         const by_command = about.command.len > 0 and (trouble == .too_old or trouble == .does_not_start);
@@ -1041,14 +1035,36 @@ pub const AgentCard = struct {
     }
 };
 
-// ─── Small parts ─────────────────────────────────────────────────────────────
+// ─── Small parts, the Git card's too ─────────────────────────────────────────
 
-fn title(text: []const u8) void {
+/// **Bring a card into view, while `wanted`.** It is as tall as it was drawn last (`height`):
+/// a new one has no height on its first pass, and the talk under it, which stays where it is
+/// read, would push it out again as it grows. So it is brought there until it stands.
+pub fn bringIntoView(wanted: *bool, height: *f32, card: *const dvui.WidgetData) void {
+    const now = card.rect.h;
+    if (wanted.*) {
+        scrollToTop(card);
+        wanted.* = now < 1 or @abs(now - height.*) >= 1;
+    }
+    height.* = now;
+}
+
+/// Scroll the chat to a card, from its title. One that hangs over both ends of the list is moved
+/// by nothing: no more of it is asked for than there is room, and that is its title and what follows.
+fn scrollToTop(card: *const dvui.WidgetData) void {
+    var rect = card.rectScale().r;
+    if (dvui.tagGet(chat_pane.messages_tag)) |list| rect.h = @min(rect.h, list.rect.h);
+    dvui.scrollTo(.{ .screen_rect = rect });
+}
+
+/// The first line of a card.
+pub fn title(text: []const u8) void {
     // Not a label: a long name wraps in the narrow chat where a label would end in "…".
     theme_dvui.words(@src(), text, .{ .padding = dvui.Rect.all(0), .font = dvui.themeGet().font_title, .color_text = .{ .color = ds.tokens.current.text_primary } });
 }
 
-fn say(src: std.builtin.SourceLocation, text: []const u8, weight: enum { strong, plain, weak }) void {
+/// A sentence on a card.
+pub fn say(src: std.builtin.SourceLocation, text: []const u8, weight: enum { strong, plain, weak }) void {
     if (text.len == 0) return;
     const theme = ds.tokens.current;
     theme_dvui.words(src, text, .{
@@ -1063,23 +1079,23 @@ fn say(src: std.builtin.SourceLocation, text: []const u8, weight: enum { strong,
 }
 
 /// A row of buttons: two at most, or the narrowest chat cuts the last.
-fn buttons(src: std.builtin.SourceLocation) *dvui.BoxWidget {
+pub fn buttons(src: std.builtin.SourceLocation) *dvui.BoxWidget {
     return dvui.box(src, .{ .dir = .horizontal, .gap = ds.tokens.current.space_sm }, .{ .expand = .horizontal });
 }
 
 /// The title with **Later** at its end, in the same place on every step: the card then
 /// waits in the chat box, and never comes back by itself. Answers a click on it.
-fn titleAndLater(text: []const u8) bool {
+pub fn titleAndLater(text: []const u8, tag: []const u8) bool {
     var head = parts(@src());
     defer head.deinit();
     var row = buttons(@src());
     defer row.deinit();
     {
-        var cell = wordsBeside(@src(), later_tag);
+        var cell = wordsBeside(@src(), tag);
         defer cell.deinit();
         title(text);
     }
-    return layout.button(@src(), "Later", .ghost).gravityY(0.5).tag(later_tag).draw();
+    return layout.button(@src(), "Later", .ghost).gravityY(0.5).tag(tag).draw();
 }
 
 /// The words of a row with one button after them, tagged `tag`: as wide as that leaves
@@ -1095,7 +1111,7 @@ fn wordsBeside(src: std.builtin.SourceLocation, tag: []const u8) *dvui.BoxWidget
 
 /// A command that the person types in a terminal, whole, with **Copy** beside it, tagged
 /// `tag`. Answers a click on that.
-fn commandToCopy(command: []const u8, tag: []const u8) bool {
+pub fn commandToCopy(command: []const u8, tag: []const u8) bool {
     const theme = ds.tokens.current;
     var group = parts(@src());
     defer group.deinit();
@@ -1126,7 +1142,7 @@ fn detailsButton(open: bool, after: bool) bool {
 const shown_lines = 8;
 
 /// The last of what a program printed, for whoever can use it.
-fn drawOutput(process: ?*console_card.ConsoleProcess) void {
+pub fn drawOutput(process: ?*console_card.ConsoleProcess) void {
     const theme = ds.tokens.current;
     const one = process orelse return;
     var bytes: [4096]u8 = undefined;
@@ -1155,21 +1171,26 @@ pub fn goTo(pane: *ChatPane, text: []const u8, copy: bool) void {
 }
 
 /// **The quiet line over an empty chat**: the agent that is used, and the other one
-/// that works as well, a click away. Answers that click.
-pub fn drawReady(card: *const AgentCard, agent: *const AgentSession) ?Provider {
+/// that works as well, a click away. Answers that click. To a `newcomer` it also says
+/// what a request uses: true of a plan, a key that pays by use and a company's gateway.
+pub fn drawReady(card: *const AgentCard, agent: *const AgentSession, newcomer: bool) ?Provider {
     if (!agent.available()) return null;
     const theme = ds.tokens.current;
-    var buffer: [128]u8 = undefined;
+    const other = otherThatWorks(card, agent.provider);
+    var buffer: [192]u8 = undefined;
     var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal, .tag = ready_tag });
     defer row.deinit();
     {
-        var cell = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
+        var cell = if (other == null) dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 }) else wordsBeside(@src(), use_other_tag);
         defer cell.deinit();
-        say(@src(), setup.readyWords(&buffer, agent.provider), .weak);
+        say(@src(), if (newcomer and setup.tellsItsSignIn(agent.provider))
+            std.fmt.bufPrint(&buffer, "{s} is ready. Each request uses the account you have for it: a part of its plan, or money if you pay by use.", .{setup_offers.of(agent.provider).name}) catch ""
+        else
+            setup.readyWords(&buffer, agent.provider), .weak);
     }
-    const other = otherThatWorks(card, agent.provider) orelse return null;
+    const there = other orelse return null;
     var label: [96]u8 = undefined;
-    if (layout.button(@src(), std.fmt.bufPrint(&label, "Use {s}", .{setup_offers.of(other).name}) catch "", .ghost).gravityY(0.5).tag(use_other_tag).draw()) return other;
+    if (layout.button(@src(), std.fmt.bufPrint(&label, "Use {s}", .{setup_offers.of(there).name}) catch "", .ghost).gravityY(0.5).tag(use_other_tag).draw()) return there;
     return null;
 }
 

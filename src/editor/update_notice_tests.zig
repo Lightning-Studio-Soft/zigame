@@ -162,7 +162,7 @@ fn finish(state: *engine_release.State) !void {
 
 const start: i64 = 1_800_000_000;
 
-test "the version question shows on the first launch only, and is marked asked the moment it shows" {
+test "the version question shows on one launch only, and is marked asked the moment it shows" {
     defer update_notice.shared = .{};
     resetChecker(null, null, start);
     var harness = try harness_mod.openShared(allocator, 560, 720);
@@ -184,6 +184,14 @@ test "the version question shows on the first launch only, and is marked asked t
     try expect(!shown(&harness, update_notice.question_tag));
     try expect(!second.pane.update_question);
     try expectEqual(engine_release.Choice.off, second.state.choice);
+}
+
+test "nobody is asked about versions at their first launch: the next one asks, and an answer given before still counts" {
+    var asked_yet: engine_release.State = .{};
+    try expectEqual(null, update_notice.forChat(&asked_yet, true));
+    try expectEqual(&asked_yet, update_notice.forChat(&asked_yet, false).?);
+    var daily: engine_release.State = .{ .choice = .on };
+    try expectEqual(&daily, update_notice.forChat(&daily, true).?);
 }
 
 test "the version question waits for the trust card and is never shown over or before it" {

@@ -44,11 +44,16 @@
 //! the TOP of the frame (`claimKeys`), before any widget draws, for the reason
 //! `window_keys.zig` takes its own there.
 //!
+//! **At a first launch it waits.** Nothing else asks for attention while somebody sets
+//! up an agent and says their first sentence: the tour comes when the agent's first
+//! answer is there, or when they said "Later" to the card that sets one up (`wait`,
+//! `isTime`). It begins with the thing in their own picture (`tour_steps.firstLaunch`).
+//!
 //! **Remembered per user.** Finishing or closing it writes `tour_done` into the
 //! editor's own `editor.json` (`settings.zig`), so it greets a person once, not a
 //! project once. `/tour`, the help menu and the `F1` sheet start it again.
 //! `ZIGAME_TOUR=0` keeps it from starting by itself (a scripted live drive),
-//! `ZIGAME_TOUR=1` starts it every launch (a demo); the file is untouched either
+//! `ZIGAME_TOUR=1` starts it every launch, at once (a demo); the file is untouched either
 //! way.
 const std = @import("std");
 const dvui = @import("dvui");
@@ -143,6 +148,8 @@ pub const Tour = struct {
     showing: ?Request = null,
     /// The step on screen, from 0.
     index: usize = 0,
+    /// The first launch's walk is still to come (`wait`).
+    due: bool = false,
     /// How the last run ended, until the shell takes it and remembers it.
     ended: ?End = null,
     around: Around = .{},
@@ -193,6 +200,12 @@ pub const Tour = struct {
     /// Open the first tour on its first step (again, when it already ran).
     pub fn start(self: *Tour) void {
         self.show(.basics);
+    }
+
+    /// **Come by itself, when it is time** (`isTime`). Whatever is shown before that,
+    /// asked for by hand, takes its place.
+    pub fn wait(self: *Tour) void {
+        self.due = true;
     }
 
     /// Open the tour on what was asked for.
@@ -299,6 +312,7 @@ pub const Tour = struct {
         self.held = chat.trust_prompt != null;
         if (chat.takeTourRequest()) |request| self.showAsked(request, chat);
         if (preview.takeTourRequest()) |request| self.showAsked(request, chat);
+        if (self.due and !self.isOpen() and isTime(chat, preview)) self.show(.first_launch);
         self.blank = chat.composerIsEmpty();
         self.playing = preview.scene.session.play_state == .playing;
         self.no_history = chat.history_problem;
@@ -323,6 +337,14 @@ pub const Tour = struct {
             self.around.opened = door;
         }
         self.connected = feature_door.isConnected(door, preview);
+    }
+
+    /// Whether the first launch's walk may begin: the agent has answered once, or the
+    /// person put its card aside, and nothing is being done, asked, played or typed.
+    fn isTime(chat: *const ChatPane, preview: *const PreviewPane) bool {
+        const settled = chat.has_answered or (chat.agent_card.folded and chat.setupNeeded());
+        return settled and chat.trust_prompt == null and !chat.isBusy() and !chat_waiting.waits(chat) and
+            chat.composerIsEmpty() and !preview.sheetOpen() and preview.scene.session.play_state != .playing;
     }
 
     /// What somebody asked for by hand, and why it is not there yet.
@@ -747,6 +769,13 @@ pub fn shouldStart(done: bool, env_value: ?[]const u8) bool {
         if (std.mem.eql(u8, value, "1")) return true;
     }
     return !done;
+}
+
+/// …and when: at once for a scripted conversation (`--demo`) and for who asked for it
+/// with `ZIGAME_TOUR=1`, else after the person's own first minutes (`Tour.wait`).
+pub fn open(tour: *Tour, done: bool, env_value: ?[]const u8, scripted: bool) void {
+    if (!shouldStart(done, env_value)) return;
+    if (scripted or std.mem.eql(u8, env_value orelse "", "1")) tour.start() else tour.wait();
 }
 
 /// …and remembers it: a tour that ended (either way) sets `done`. Answers

@@ -52,18 +52,35 @@ scripts, assets) that you can read, diff and keep in git.
 | Platform | Download | Then |
 | --- | --- | --- |
 | macOS, Apple silicon | [`zigame-macos-aarch64.dmg`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-macos-aarch64.dmg) | Drag **zigame** onto **Applications**. |
-| Windows x86-64 | [`zigame-windows-x86_64.zip`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-windows-x86_64.zip) | Extract, run `zigame\zigame.exe` (unsigned: More info → Run anyway; a PC with Smart App Control on refuses it). |
+| Windows x86-64 | [`zigame-windows-x86_64.zip`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-windows-x86_64.zip) | Extract All, run `zigame\zigame.exe`, then **More info → Run anyway** ([each step](#on-windows)). |
 | Linux x86-64 | [`zigame-linux-x86_64.AppImage`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-linux-x86_64.AppImage) or [`.tar.gz`](https://github.com/Lightning-Studio-Soft/zigame/releases/latest/download/zigame-linux-x86_64.tar.gz) | `chmod +x` and run ([Linux](#on-linux)). |
 
-The chat needs a coding agent on your own account. If you have none, open or create a project: the
-chat offers to install one. Codex works with a ChatGPT account, a free one too, with small limits;
-Claude Code needs a paid Claude plan or an Anthropic API key. Google's two are offered too, but
-untested: no turn has run on a real Google account yet. Antigravity CLI works with a personal one, a
-free one too. Gemini CLI needs a paid Gemini API key or a company's licence: Google closed it to
-personal accounts in June 2026.
+The chat needs a coding agent: the AI that builds what you ask for, a program of another company, on
+an account you have there. If one is on your computer, zigame uses it. If none is, the chat asks which
+account you have, says what it costs, and installs the agent and signs in for you, all inside zigame.
+Codex works with a ChatGPT account, a free one too; Claude Code needs a paid Claude plan or an
+Anthropic API key. Google's two are offered too, but untested: no turn has run on a real Google account
+yet. Antigravity CLI works with a personal one, a free one too. Gemini CLI needs a paid Gemini API key
+or a company's licence: Google closed it to personal accounts in June 2026. Without an agent you can
+still play and change the example games.
 zigame sends nothing over the network unless you ask ([privacy](docs/PRIVACY.md)). More:
 [installing zigame](docs/PACKAGING.md#the-editors-downloads),
 [removing it](docs/PACKAGING.md#removing-zigame).
+
+### On Windows
+
+The Windows download is not signed, so Windows stops it the first time:
+
+1. If your browser says the zip "isn't commonly downloaded", choose **Keep** in its list of downloads.
+2. Right-click the zip and choose **Extract All**. (Opened from inside the zip, zigame is a copy that
+   Windows throws away again.)
+3. Open the new folder, then `zigame`, and double-click `zigame.exe`. Windows says **"Windows protected
+   your PC"**: press **More info**, then **Run anyway**. It asks this once.
+
+If there is no **Run anyway**, **Smart App Control** is on, as on some PCs with Windows 11. It refuses
+unsigned programs it does not know, and lets nobody make an exception for one. zigame runs there only with
+it off (Windows Security → App & browser control → Smart App Control settings), which is a choice for the
+whole computer.
 
 ### On Linux
 
@@ -90,9 +107,10 @@ tar -xzf zigame-linux-x86_64.tar.gz && ./zigame/zigame    # if your system can't
 
 **NixOS** runs the AppImage through `appimage-run`: `nix run nixpkgs#appimage-run --
 ./zigame-linux-x86_64.AppImage`, or directly once `programs.appimage = { enable = true; binfmt =
-true; };` is in your configuration. The editor offers to install Claude Code or Codex with `npm`;
-on NixOS take them from nixpkgs instead (`nixpkgs#claude-code`, `nixpkgs#codex`). To build from
-source there, `nix develop` gives a shell with everything the build needs.
+true; };` is in your configuration. The makers' own installers, which the chat offers, bring programs
+that don't start on NixOS: take the agent from nixpkgs instead (`nixpkgs#claude-code`,
+`nixpkgs#codex`), and zigame finds it. To build from source there, `nix develop` gives a shell with
+everything the build needs.
 
 ### From source
 

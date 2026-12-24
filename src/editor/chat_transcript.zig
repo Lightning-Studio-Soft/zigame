@@ -107,7 +107,8 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         // Nor while an agent is still to be set up: there is nobody to send them to.)
         if (self.trust_prompt == null and !self.setupNeeded() and prompt_chips.shouldShow(self.hasUserMessage(), self.composerIsEmpty())) {
             // (Under the setup card the card alone says who is ready, and has the button.)
-            if (self.mode == .live and !self.setupCardShown()) if (agent_card.drawReady(&self.agent_card, self.mode.live)) |other| self.queue(.{ .switch_provider = other });
+            const newcomer = if (self.settings_store) |store| !store.current.tour_done else false;
+            if (self.mode == .live and !self.setupCardShown()) if (agent_card.drawReady(&self.agent_card, self.mode.live, newcomer)) |other| self.queue(.{ .switch_provider = other });
             switch (prompt_chips.draw(&self.example_prompts)) {
                 .none => {},
                 .prompt => |index| self.fillComposer(self.example_prompts.get(index)),
@@ -186,6 +187,14 @@ fn drawStanding(self: *ChatPane, ctx: *Context, card: chat_waiting.Standing) voi
         .versions => update_notice.drawQuestion(self),
         .news => whats_new.draw(self),
         .setup => self.drawFirstRun(ctx),
+        .git => {
+            const comes = self.git_card.comes(self);
+            if (self.git_card.draw(self)) |click| self.queue(.{ .git_setup = click });
+            if (comes) {
+                self.stick_to_bottom = false;
+                self.unstuck_until = ctx.now + unstick_grace_seconds;
+            }
+        },
         .blender => switch (self.blender_card.draw(ctx.now)) {
             .none => {},
             .install => self.queue(.blender_install),
@@ -272,8 +281,9 @@ fn placeTranscript(self: *ChatPane, info: *dvui.ScrollInfo, container: *dvui.Scr
         .returning = chat_activity.leaving(self),
         // The trust card is read from its top: the bottom of a long one is its
         // buttons, and the list above them is what the person must see before
-        // choosing.
-        .may_follow = self.trust_prompt == null,
+        // choosing. And a chat in which nothing was said has no end to follow: it is
+        // read from who is ready and what to try first.
+        .may_follow = self.trust_prompt == null and self.convo.entries.items.len > 0,
         .reduced = chat_activity.reduced(self),
         .scale = scale,
     };

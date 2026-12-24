@@ -1091,6 +1091,8 @@ fn adoptUnpacked(allocator: Allocator, io: std.Io, install: *const Install, unpa
 
 /// Every name is checked as an archive's path must be (`archive.validatePath`:
 /// no drive, no `..`, no `:` reaching an NTFS stream) before it is written.
+/// `error.NotAProgram` is the archive's fault alone: a disk that is full, or a
+/// file that may not be written, says nothing about what was downloaded.
 fn unzip(allocator: Allocator, io: std.Io, zip_path: []const u8, destination: []const u8) !void {
     const buffer = try allocator.alloc(u8, 64 * 1024);
     defer allocator.free(buffer);
@@ -1104,7 +1106,10 @@ fn unzip(allocator: Allocator, io: std.Io, zip_path: []const u8, destination: []
     while (entries.next() catch return error.NotAProgram) |entry| {
         const name = entry.getFilename(&reader, &name_buffer, .{}) catch return error.NotAProgram;
         archive.validatePath(name) catch return error.NotAProgram;
-        entry.extract(&reader, .{}, &name_buffer, into) catch return error.NotAProgram;
+        entry.extract(&reader, .{}, &name_buffer, into) catch |err| return switch (err) {
+            error.WriteFailed, error.NoSpaceLeft, error.DiskQuota, error.AccessDenied, error.PermissionDenied => |e| e,
+            else => error.NotAProgram,
+        };
     }
 }
 

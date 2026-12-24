@@ -58,6 +58,8 @@ pub const Settings = struct {
     /// such key, which is exactly "never seen it". `/tour` and the F1 sheet
     /// start it again whatever this says.
     tour_done: bool = false,
+    /// The card about Git came once by itself (`git_card.zig`).
+    git_offered: bool = false,
     /// **The interface size**, per cent, on top of the display's own scale:
     /// 80 to 200, 100 by default. dvui's
     /// `Window.content_scale`, applied between frames by `appearance.apply`;
@@ -237,6 +239,10 @@ pub const Store = struct {
             if (std.meta.eql(self.current.news_seen, self.saved.news_seen)) self.current.news_seen = version;
             self.saved.news_seen = version;
         }
+        if (written.git_offered) {
+            self.current.git_offered = true;
+            self.saved.git_offered = true;
+        }
         if (written.accounts_that_answer) |ids| {
             if (std.meta.eql(self.current.accounts_that_answer, self.saved.accounts_that_answer)) self.current.accounts_that_answer = ids;
             self.saved.accounts_that_answer = ids;
@@ -257,13 +263,14 @@ pub const Store = struct {
 };
 
 /// What a person is told once: the tips and their switch, what a version brought,
-/// the first tour, and that an agent is signed out which answers all the same. A file without one of the keys (an older zigame wrote it) says
-/// nothing about it.
+/// the first tour, the card about Git, and that an agent is signed out which answers all the same.
+/// A file without one of the keys (an older zigame wrote it) says nothing about it.
 const SaidOnce = struct {
     tips: ?tips.State = null,
     news_seen: ?engine_release.Version = null,
     accounts_that_answer: ?tips.Seen = null,
     tour_done: bool = false,
+    git_offered: bool = false,
 };
 
 /// Put into `theirs` each setting that is not in `now` what it was `before`.

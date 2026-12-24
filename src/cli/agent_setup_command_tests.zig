@@ -5,10 +5,15 @@ const builtin = @import("builtin");
 const api = @import("../agent/api.zig");
 const args = @import("args.zig");
 const agent_setup_command = @import("agent_setup_command.zig");
+const git_process = @import("../util/git_process.zig");
+const maker_install = @import("../agent/maker_install.zig");
+const program_path = @import("../util/program_path.zig");
+const setup_git = @import("../agent/setup_git.zig");
 const ctrl_c = @import("../util/ctrl_c.zig");
 const ctrl_c_tests = @import("../util/ctrl_c_tests.zig");
 const ThisComputer = @import("../ops/this_computer.zig");
-const StandIn = @import("../agent/setup_stand_ins.zig").StandIn;
+const stand_ins = @import("../agent/setup_stand_ins.zig");
+const StandIn = stand_ins.StandIn;
 
 const testing = std.testing;
 const io = testing.io;
@@ -137,6 +142,82 @@ test "agent_setup: the command line takes an agent and what to do with it" {
     try testing.expectError(error.UnknownSetupAction, args.parse(&.{ "agent-setup", "codex", "delete" }));
     try testing.expectError(error.UnknownCommand, args.parse(&.{"agent_setup"}));
     try testing.expectEqual(args.Command.doctor, (try args.parse(&.{ "doctor", "--json" })).command);
+}
+
+test "agent_setup: git is looked for, brought by this system's way, and found" {
+    var computer = try StandIn.init();
+    defer computer.deinit();
+    try computer.tmp.dir.createDirPath(io, "temp");
+    try computer.tmp.dir.createDirPath(io, "here");
+    const where: git_process.Where = .{ .path = try computer.join("here"), .program_files = try computer.join("none"), .local_app_data = try computer.join("local") };
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    // Only looked for: what is lost, and the command that brings it. Nothing has run.
+    try testing.expectEqual(agent_setup_command.exit_ok, try agent_setup_command.git(testing.allocator, io, false, .{ .way = .install, .where = where }, &out.writer));
+    try expectSaid(out.written(), &.{ setup_git.lost, "MB from github.com", "zigame agent-setup git install" });
+    // A Linux's own command is the person's to type.
+    try testing.expectEqual(agent_setup_command.exit_failure, try agent_setup_command.git(testing.allocator, io, true, .{ .way = .command, .where = where }, &out.writer));
+    try expectSaid(out.written(), &.{setup_git.any_manager});
+    // Apple's window goes on by itself.
+    try testing.expectEqual(agent_setup_command.exit_ok, try agent_setup_command.git(testing.allocator, io, true, .{ .way = .apple, .where = where, .options = .{ .argv = try computer.installer("exit 0", "exit 0") } }, &out.writer));
+    try expectSaid(out.written(), &.{"press Install there"});
+    // Without a window no window is spoken of: what macOS says is passed on.
+    out.clearRetainingCapacity();
+    const refuses = try computer.installer("echo 'xcode-select: note: Command line tools are already installed.' >&2; exit 1", "[Console]::Error.WriteLine('xcode-select: note: Command line tools are already installed.'); exit 1");
+    try testing.expectEqual(agent_setup_command.exit_failure, try agent_setup_command.git(testing.allocator, io, true, .{ .way = .apple, .where = where, .options = .{ .argv = refuses } }, &out.writer));
+    try expectSaid(out.written(), &.{ setup_git.apple_refused, "\n  Command line tools are already installed.\n" });
+    try expect(std.mem.find(u8, out.written(), "press Install there") == null);
+
+    const options: maker_install.Options = .{
+        .homes = .{ .home = computer.path, .local_app_data = try computer.join("local") },
+        .argv = try computer.installer(
+            "printf '%s' \"$HTTPS_PROXY\" > \"$home_folder/seen\"; printf '#!/bin/sh\necho git version 2.50.1\n' > \"$home_folder/here/git\"; chmod +x \"$home_folder/here/git\"",
+            "[IO.File]::WriteAllText(\"$home_folder\\seen\", $env:HTTPS_PROXY); Set-Content \"$home_folder\\here\\git.cmd\" '@echo git version 2.50.1'",
+        ),
+        .needs_free_mb = 1,
+        .free_bytes = 1 << 40,
+        .temp_dir = try computer.join("temp"),
+    };
+    program_path.forget();
+    defer program_path.forget();
+    const around: agent_setup_command.AroundGit = .{ .way = .install, .where = where, .options = options, .proxy = .{ .address = "http://proxy.example:8080" } };
+    try testing.expectEqual(agent_setup_command.exit_ok, try agent_setup_command.git(testing.allocator, io, true, around, &out.writer));
+    try expectSaid(out.written(), &.{ "Git is installed: ", "zigame start-history" });
+    // It was loaded through the proxy that the system names.
+    var environ = try program_path.readEnviron(testing.allocator);
+    defer environ.deinit();
+    var buffer: [128]u8 = undefined;
+    try testing.expectEqualStrings(environ.get("HTTPS_PROXY") orelse return error.NoProxy, try computer.tmp.dir.readFile(io, "seen", &buffer));
+    try testing.expectEqual(agent_setup_command.exit_ok, try agent_setup_command.git(testing.allocator, io, true, around, &out.writer));
+    try expectSaid(out.written(), &.{"Git is here: "});
+
+    // One that is too old, or broken, is here and is not enough.
+    for ([_][]const u8{ stand_ins.gitOf("2.17.1"), stand_ins.git_broken }, [_][]const u8{ "is version 2.17. ", "does not start" }) |text, said| {
+        out.clearRetainingCapacity();
+        try computer.write("here/" ++ stand_ins.git_name, text);
+        try testing.expectEqual(agent_setup_command.exit_failure, try agent_setup_command.git(testing.allocator, io, true, around, &out.writer));
+        try expectSaid(out.written(), &.{ said, "git-scm.com", "run this again", "here" ++ std.fs.path.sep_str ++ "git" });
+        try expect(std.mem.find(u8, out.written(), "Git is here: ") == null);
+    }
+}
+
+test "agent_setup: git takes install, and has nothing to sign in to" {
+    const line = try args.parse(&.{ "agent-setup", "git", "install" });
+    try expect(line.setup_git and line.setup_agent == null);
+    try testing.expectEqual(args.SetupAction.install, line.setup_action.?);
+    // What an account takes is nothing for Git, and never installs it.
+    for (std.enums.values(args.SetupAction)) |action| {
+        errdefer std.debug.print("agent-setup git {s}\n", .{@tagName(action)});
+        if (action == .install) continue;
+        // By hand: `expectError` prints a line that is taken, and crashes over its empty fields.
+        if (args.parse(&.{ "agent-setup", "git", @tagName(action) })) |_| return error.Taken else |err| try testing.expectEqual(error.UnknownSetupAction, err);
+    }
+    // There is no agent in these words, so none of an agent's steps may take them.
+    try expect(agent_setup_command.isAboutGit(line));
+    try expect(agent_setup_command.isAboutGit(try args.parse(&.{ "agent-setup", "git", "install", "--json" })));
+    try expect(agent_setup_command.isAboutGit(try args.parse(&.{ "agent-setup", "git" })));
+    try expect(!agent_setup_command.isAboutGit(try args.parse(&.{ "agent-setup", "git", "--json" })));
+    try expect(!agent_setup_command.isAboutGit(try args.parse(&.{ "agent-setup", "codex", "install" })));
 }
 
 test "agent_setup: doctor names what is missing with the same words" {

@@ -1,6 +1,8 @@
 //! **The New project and Examples pages** of the welcome sheet (`welcome.zig`).
 //!
 //! Each is a card that takes the height the sheet leaves under its actions.
+//! With nothing opened yet the first page holds one button instead of an empty list
+//! (`drawFirst`): it makes a game, with no form before it.
 //! New project: Create on the page's heading, so it is on screen at every
 //! window size; Name and Location side by side when there is room, with where
 //! Create will put the project under them; then the template gallery in a box
@@ -64,6 +66,38 @@ fn pageTitle(sheet: *Welcome, key: usize, text: []const u8, row_height: f32) *dv
         .margin = .{ .y = layout.snapDown(@max(0, (row_height - font.textHeight()) / 2)) },
     });
     return row;
+}
+
+/// **The first page of somebody who has opened nothing yet**: one button that makes a
+/// game and opens it, with where it goes said before the press.
+pub fn drawFirst(sheet: *Welcome) void {
+    const theme = ds.tokens.current;
+    var card = ds.card(@src()).variant(.filled).gap(theme.space_sm).padding(theme.space_md).expand(.horizontal).draw();
+    defer card.deinit();
+    dvui.labelNoFmt(@src(), "Make your first game", .{}, .{
+        .font = ds.fontSemibold(theme.font_size_lg),
+        .color_text = .{ .color = theme.text_primary },
+        .padding = dvui.Rect.all(0),
+    });
+    wrapped(@src(), 0, "It opens an empty world, and you say what goes in it. Pick a name later.", ds.font(theme.font_size_md), theme.text_secondary);
+    {
+        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
+        defer row.deinit();
+        if (ds.button(@src(), "Make my first game").variant(.filled).size(.md).tag(tags.first_game).draw()) sheet.makeFirstGame();
+    }
+    if (sheet.focus_first) if (dvui.tagGet(tags.first_game)) |button| {
+        sheet.focus_first = false;
+        dvui.focusWidget(button.id, null, null);
+    };
+    sheet.drawStatusAt(.create);
+    if (sheet.firstGame()) |place| {
+        var short_buffer: [path_capacity]u8 = undefined;
+        var line_buffer: [path_capacity + 64]u8 = undefined;
+        const short = recent.shortPath(&short_buffer, place.path, sheet.home_dir);
+        const line = std.fmt.bufPrint(&line_buffer, "It is saved in {s}.", .{short}) catch short;
+        wrapped(@src(), 1, line, ds.font(theme.font_size_md), theme.text_muted);
+    }
+    wrapped(@src(), 2, "Or look around first: Examples has finished games to play and take apart.", ds.font(theme.font_size_md), theme.text_muted);
 }
 
 pub fn drawNewProject(sheet: *Welcome, column_width: f32) void {

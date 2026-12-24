@@ -42,6 +42,8 @@ pub const Trouble = enum {
     no_shell,
     /// Another window of zigame installs it already.
     under_way,
+    /// Another program has a file open where it goes.
+    in_use,
     /// It needs Node.js first.
     no_node,
     /// The installer said it was done, and the program is not where it goes.
@@ -63,7 +65,7 @@ pub const Trouble = enum {
     /// right by that one (`About.command`), never by a second copy beside it.
     pub fn next(self: Trouble, about: About) Next {
         return switch (self) {
-            .no_network, .proxy, .broke_off, .damaged, .no_space, .no_memory, .no_loader, .no_shell, .cancelled, .unknown, .refused, .not_trusted => .try_again,
+            .no_network, .proxy, .broke_off, .damaged, .in_use, .no_space, .no_memory, .no_loader, .no_shell, .cancelled, .unknown, .refused, .not_trusted => .try_again,
             .no_rights, .no_system, .no_node => .other_agent,
             .blocked, .not_found_after, .under_way, .no_answer => .look_again,
             .does_not_start => if (about.by == .maker) .reinstall else .look_again,
@@ -167,6 +169,7 @@ fn write(out: *std.Io.Writer, trouble: Trouble, about: About) std.Io.Writer.Erro
         .no_loader => try out.writeAll("This system has no curl, nor a wget that can load the installer. Install curl with your system's software manager, then try again."),
         .no_shell => try out.print("{s}'s installer needs bash, and this system has none. Install it with your system's software manager, then try again.", .{about.maker}),
         .under_way => try out.print("Another window of zigame is installing {s} already. When it is done there, {s}.", .{ about.name, about.again }),
+        .in_use => try out.print("Another program holds the files of {s}, a virus scanner most of all. Nothing was changed: wait a moment, then try again.", .{about.name}),
         .no_node => try out.print("{s} needs Node.js, a free program, and this computer has none. Another agent brings all it needs.", .{about.name}),
         .not_found_after => try out.print("{s}'s installer said it was done, but the program is not where it should be. Your virus protection may have taken it away.", .{about.maker}),
         .does_not_start => {
@@ -228,6 +231,15 @@ pub const Fetch = struct {
     pub const broke_off: u8 = 97;
     /// The shell the script is written for is not there.
     pub const no_shell: u8 = 98;
+    /// Of zigame's own text for Windows: the disk is full, whatever the system says in
+    /// its own language.
+    pub const no_space: u8 = 89;
+    /// The system does not let what was unpacked run (Git's, `setup_git.zig`).
+    pub const blocked: u8 = 88;
+    /// What was unpacked is no program, or not the one it should be.
+    pub const damaged: u8 = 87;
+    /// Its folder did not get its name: a program has a file in it open.
+    pub const in_use: u8 = 86;
 };
 
 /// The trouble an exit code of the wrapper names, or null for one of the script's own.
@@ -236,6 +248,10 @@ pub fn ofFetch(code: i32) ?Trouble {
         Fetch.no_loader => .no_loader,
         Fetch.no_shell => .no_shell,
         Fetch.broke_off => .broke_off,
+        Fetch.no_space => .no_space,
+        Fetch.blocked => .blocked,
+        Fetch.damaged => .damaged,
+        Fetch.in_use => .in_use,
         Fetch.wget, Fetch.no_answer => .no_network,
         Fetch.page, Fetch.refused => .refused,
         Fetch.proxy => .proxy,
@@ -257,11 +273,15 @@ pub const Facts = struct {
     /// Whether the maker's own script was running: its codes mean nothing here, and one of
     /// them may be a number the loader uses.
     script_began: bool = false,
+    /// No maker's script at all: it is zigame's own text to the end, and so is each code.
+    all_ours: bool = false,
     /// Free room where it goes, in bytes, now that it ended; null when nobody could look.
     free_bytes: ?u64 = null,
     /// The bytes of the download that arrived, and about how many it has.
     arrived: u64 = 0,
     expected: u64 = 0,
+    /// What arrived was moved on: it was whole.
+    placing: bool = false,
     /// The last lines it printed.
     said: []const u8 = "",
 };
@@ -272,6 +292,12 @@ const illegal_instruction: i32 = @bitCast(@as(u32, 0xC000001D));
 /// Less room than this left at the end is why it failed.
 const no_room_bytes = 20 * 1000 * 1000;
 
+/// Whether `arrived` may be all of a download of about `expected` bytes: a maker's next
+/// version is a little smaller or larger.
+pub fn nearlyAll(arrived: u64, expected: u64) bool {
+    return arrived >= expected - expected / 10;
+}
+
 /// **Why a maker's script failed**, from what can be measured first and from its own
 /// (English) words after that.
 pub fn ofFailure(facts: Facts) Trouble {
@@ -279,32 +305,34 @@ pub fn ofFailure(facts: Facts) Trouble {
     // code it would be 37, a file:// address, which is never asked for.
     if (facts.exit_code == 137) return .no_memory;
     // Nothing of the program can have come before the script that loads it.
-    if (!facts.script_began and facts.arrived == 0) if (ofFetch(facts.exit_code)) |trouble| return trouble;
+    if (facts.all_ours or (!facts.script_began and facts.arrived == 0)) if (ofFetch(facts.exit_code)) |trouble| return trouble;
     // 128 + SIGILL, and Windows' name for it: a program of a newer processor.
     if (facts.exit_code == 132 or facts.exit_code == illegal_instruction) return .no_system;
     if (facts.free_bytes) |free| if (free < no_room_bytes) return .no_space;
+    // It got some way and stopped. How far says nothing: the network goes at 90 % as at 10 %.
+    const on_the_way = facts.arrived > 0 and !facts.placing and !nearlyAll(facts.arrived, facts.expected);
     for (own_words) |row| {
         for (row.words) |words| {
-            if (std.ascii.findIgnoreCase(facts.said, words) != null) return row.trouble;
+            if (std.ascii.findIgnoreCase(facts.said, words) == null) continue;
+            // Claude Code's says the same of an address it never reached and of one that went silent.
+            return if (row.trouble == .no_network and on_the_way) .broke_off else row.trouble;
         }
     }
-    // It got some way and stopped.
-    if (facts.arrived > 0 and facts.arrived < facts.expected / 2) return .broke_off;
-    return .unknown;
+    return if (on_the_way) .broke_off else .unknown;
 }
 
 /// The words the three scripts write themselves, looked up in them on 2026-12-23, and
 /// the ones curl, tar and the shells say on every system.
 const own_words = [_]struct { trouble: Trouble, words: []const []const u8 }{
     .{ .trouble = .no_space, .words = &.{ "No space left on device", "not enough space", "ENOSPC", "disk is full" } },
-    .{ .trouble = .damaged, .words = &.{ "Checksum verification failed", "checksum did not match", "Security Halt" } },
+    .{ .trouble = .damaged, .words = &.{ "Checksum verification failed", "checksum did not match", "Security Halt", "decompression failed", "ZIP bad CRC", "Truncated ZIP" } },
     .{ .trouble = .no_system, .words = &.{ "does not support 32-bit", "64-bit version of Windows", "Unsupported architecture", "Unsupported CPU", "Unsupported operating system", "require glibc", "not found in manifest" } },
     .{ .trouble = .refused, .words = &.{ "not available in your region", "unexpected content" } },
     .{ .trouble = .blocked, .words = &.{ "ConstrainedLanguage", "language mode", "0x800711C7", "Operation not permitted" } },
     .{ .trouble = .no_memory, .words = &.{ "out of memory", "Killed: 9", "exit code 137" } },
     .{ .trouble = .no_rights, .words = &.{ "Permission denied", "UnauthorizedAccess", "Access to the path", "check directory permissions", "EACCES" } },
     .{ .trouble = .no_network, .words = &.{ "Could not resolve host", "Network or DNS issue", "Failed to get latest version", "Failed to connect", "Failed to download binary", "Could not fetch GitHub release metadata" } },
-    .{ .trouble = .broke_off, .words = &.{ "Download failed", "timed out", "transfer closed", "Connection reset" } },
+    .{ .trouble = .broke_off, .words = &.{ "Download failed", "timed out", "transfer closed", "Connection reset", "not closed cleanly", "unexpected eof" } },
 };
 
 /// Whether a CLI's last words say that it does not know what the editor asked of it:

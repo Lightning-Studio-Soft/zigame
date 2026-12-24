@@ -440,6 +440,51 @@ pub fn storedZip(entries: []const ZipEntry) ![]u8 {
     return out.toOwnedSlice();
 }
 
+/// **A disk that is full** from one write on, and stays so: files are still made, and
+/// nothing goes into them.
+pub const FullDisk = struct {
+    vtable: std.Io.VTable = undefined,
+
+    /// Writes that still fit.
+    var left: usize = 0;
+    /// Whether one did not.
+    pub var was_full = false;
+
+    pub fn set(self: *FullDisk, after: usize) std.Io {
+        left = after;
+        was_full = false;
+        self.vtable = io.vtable.*;
+        self.vtable.operate = operate;
+        self.vtable.fileWritePositional = writePositional;
+        self.vtable.fileWriteFileStreaming = writeFileStreaming;
+        self.vtable.fileWriteFilePositional = writeFilePositional;
+        return .{ .userdata = io.userdata, .vtable = &self.vtable };
+    }
+
+    fn fits() bool {
+        if (left == 0) was_full = true;
+        left -|= 1;
+        return !was_full;
+    }
+
+    fn operate(context: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+        if (operation == .file_write_streaming and !fits()) return .{ .file_write_streaming = error.NoSpaceLeft };
+        return io.vtable.operate(context, operation);
+    }
+
+    fn writePositional(context: ?*anyopaque, file: std.Io.File, header: []const u8, data: []const []const u8, splat: usize, offset: u64) std.Io.File.WritePositionalError!usize {
+        return if (fits()) io.vtable.fileWritePositional(context, file, header, data, splat, offset) else error.NoSpaceLeft;
+    }
+
+    fn writeFileStreaming(context: ?*anyopaque, file: std.Io.File, header: []const u8, from: *std.Io.File.Reader, limit: std.Io.Limit) std.Io.File.Writer.WriteFileError!usize {
+        return if (fits()) io.vtable.fileWriteFileStreaming(context, file, header, from, limit) else error.NoSpaceLeft;
+    }
+
+    fn writeFilePositional(context: ?*anyopaque, file: std.Io.File, header: []const u8, from: *std.Io.File.Reader, limit: std.Io.Limit, offset: u64) std.Io.File.WriteFilePositionalError!usize {
+        return if (fits()) io.vtable.fileWriteFilePositional(context, file, header, from, limit, offset) else error.NoSpaceLeft;
+    }
+};
+
 /// A fake `codesign` and Gatekeeper: accepts, or refuses with `refuse`.
 pub const FakeAppCheck = struct {
     refuse: ?engine.AppCheckError = null,

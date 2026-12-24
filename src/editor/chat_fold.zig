@@ -220,6 +220,7 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             self.always_allowed_said_count = 0;
             const interrupted = isInterrupted(result.text);
             if (result.ok) {
+                self.has_answered = true;
                 // A turn that worked is signed in: no setup card, unless it is about another agent.
                 if (self.agent_card.noteWorks(agent.provider)) self.rememberAnswered(agent.provider, true);
                 if (!self.agent_card.isBeside(agent)) self.setup_open = false;

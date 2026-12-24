@@ -51,6 +51,8 @@ pub const setup_trouble = @import("setup_trouble.zig");
 pub const setup_report = @import("setup_report.zig");
 /// Runs the makers' own installers.
 pub const maker_install = @import("maker_install.zig");
+/// Git, for a computer without it: undo and the history need it.
+pub const setup_git = @import("setup_git.zig");
 /// One command as a child process, its lines read as they come: an installer, a sign-in.
 pub const console_process = @import("console_process.zig");
 /// Who brought a program that is there: an update goes the same way.

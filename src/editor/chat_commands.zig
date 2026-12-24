@@ -29,6 +29,7 @@ const chat_pane = @import("chat_pane.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const tip_line = @import("tip_line.zig");
 const tour_steps = @import("tour_steps.zig");
+const GitCard = @import("git_card.zig").GitCard;
 const feature_find = @import("feature_find.zig");
 const ChatPane = chat_pane.ChatPane;
 const HistorySheet = chat_pane.HistorySheet;
@@ -49,6 +50,23 @@ pub fn pollUiDump(self: *ChatPane) void {
     // `appendSystemOwned`, not `appendSystem`: the plain one BORROWS the
     // slice, and this one is freed on the way out of this function.
     self.convo.appendSystemOwned(note) catch |err| log.err("could not show the ui dump: {s}", .{@errorName(err)});
+}
+
+/// Open the card about Git, and say why: a command needs the history, and there is no Git
+/// that works.
+fn bringGitUp(self: *ChatPane) []const u8 {
+    self.queue(.{ .git_setup = .show });
+    return if (self.git_card.fault == null)
+        "There is no history yet: it needs Git, a free program. The card about it is open."
+    else
+        "The history needs a Git that works. The card about it is open.";
+}
+
+/// `/undo` in a project without a history: what `/history` says there, and the way to one.
+fn nothingToUndo(self: *ChatPane) ![]const u8 {
+    if (self.session.history_start.busy()) return "Nothing to undo yet: this project's history is beginning.";
+    if (GitCard.isNeeded(self)) return bringGitUp(self);
+    return self.convo.ownFmt("Nothing to undo: {s}. /history has the button that starts one.", .{self.history_problem});
 }
 
 /// Run `command` and show its result as a system note. Two of them answer
@@ -137,6 +155,7 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
         },
         .undo => blk: {
             const result = self.session.undoLastCheckpoint(self.allocator) catch |err| {
+                if (self.history_missing) break :blk try nothingToUndo(self);
                 const reason: []const u8 = switch (err) {
                     error.NotAnAgentCheckpoint => "the last commit is not an agent checkpoint",
                     error.GitFailed => "git could not revert it (see the log drawer)",
@@ -250,6 +269,8 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
             break :blk "Upgrade: try this project on this zigame on a copy, see every difference, then take it or leave it.";
         },
         .history => |filter| blk: {
+            // An empty list helps nobody: the card that brings Git does.
+            if (GitCard.isNeeded(self)) break :blk bringGitUp(self);
             var sheet: HistorySheet = .{ .tab = .checkpoints };
             sheet.search.set(filter);
             self.sheet = sheet;

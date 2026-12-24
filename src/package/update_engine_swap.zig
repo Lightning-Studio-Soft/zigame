@@ -354,7 +354,7 @@ fn prepare(options: Options, pending: engine.Pending) ![]u8 {
     const scratch = try install.sidePath(allocator, "unpacked");
     defer allocator.free(scratch);
     engine.unpackChecked(allocator, io, install, download, scratch, source, options.app_check, options.progress) catch |err| switch (err) {
-        error.OutOfMemory, error.NoSpaceLeft, error.DiskQuota, error.AccessDenied, error.PermissionDenied => return err,
+        error.OutOfMemory, error.WriteFailed, error.NoSpaceLeft, error.DiskQuota, error.AccessDenied, error.PermissionDenied => return err,
         else => return error.Refused,
     };
     return source;

@@ -282,6 +282,18 @@ pub const StandIn = struct {
     }
 };
 
+/// What a stand-in for Git is called, and one that answers as a whole one does.
+pub const git_name = if (is_windows) "git.cmd" else "git";
+pub const git_text = gitOf("2.50.1");
+
+/// One of another version.
+pub fn gitOf(comptime version: []const u8) []const u8 {
+    return if (is_windows) "@echo git version " ++ version ++ "\r\n" else "#!/bin/sh\necho git version " ++ version ++ "\n";
+}
+
+/// One that ends without a word.
+pub const git_broken = if (is_windows) "@exit /b 1\r\n" else "#!/bin/sh\nexit 1\n";
+
 /// What `provider`'s program is called where a stand-in goes.
 pub fn nameOf(provider: api.Provider) []const u8 {
     return switch (provider) {

@@ -77,14 +77,20 @@ A new project gets its repository and its first commit from `Project.create`,
 when Git is installed. One made without Git, or whose `.git` was deleted, has no
 history: every call here answers `error.NotARepository`, and nothing can be undone
 or rolled back. **Nothing begins one by itself**, not even once Git is there: a
-repository in somebody's folder is their decision. They have three doors to one op
+repository in somebody's folder is their decision. They have four doors to one op
 (`startHistory`):
 
 - **Start one**, in the editor's history sheet and in the list under the history
-  button. Both say "This project has no history yet" there, in place of checkpoints;
+  button. Both say "This project has no history yet" there, in place of checkpoints.
+  On a computer without a Git that works they have **Set up Git** instead;
+- the card behind that button (`editor/git_card.zig`), which says before it brings Git
+  that a game without a history gets one then. That is the open game alone. If it
+  cannot begin, the card stays, says why and has **Try again**;
 - `zigame start-history [dir]`. It works on a project of an older zigame too,
   which needs a history before an upgrade can be taken;
 - `start_history`, for the agent. It asks the person first.
+
+In such a project `/undo` in the chat says so, and where a history begins.
 
 The project becomes a Git repository, and everything in its folder as it is now is
 the first checkpoint, `zigame: the project as it was when its history began`. The

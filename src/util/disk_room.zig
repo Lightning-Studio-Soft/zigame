@@ -37,6 +37,15 @@ pub fn free(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?u64 {
     }
 }
 
+/// `free` for a `path` that may not be there yet: its nearest folder that is.
+pub fn freeFor(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?u64 {
+    var at = path;
+    while (true) {
+        if (free(allocator, io, at)) |bytes| return bytes;
+        at = std.fs.path.dirname(at) orelse return null;
+    }
+}
+
 const windows = struct {
     extern "kernel32" fn GetDiskFreeSpaceExW(path: [*:0]const u16, available: ?*u64, total: ?*u64, total_free: ?*u64) callconv(.winapi) c_int;
 };
@@ -69,4 +78,9 @@ test "a folder that is there has some room, and one that is not has no answer" {
     // More than a page, less than a zebibyte's worth of blocks read from the wrong field.
     try std.testing.expect(room > 4096 and room < 1 << 60);
     try std.testing.expectEqual(null, free(std.testing.allocator, std.testing.io, "/no/such/folder/anywhere"));
+    // One that is to be made is on the disk of the folder it is made in.
+    const later = try std.fs.path.join(std.testing.allocator, &.{ buffer[0..length], "not", "yet" });
+    defer std.testing.allocator.free(later);
+    try std.testing.expectEqual(null, free(std.testing.allocator, std.testing.io, later));
+    try std.testing.expect(freeFor(std.testing.allocator, std.testing.io, later).? > 4096);
 }

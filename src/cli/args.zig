@@ -582,6 +582,8 @@ pub const Invocation = struct {
     try_only: bool = false,
     /// `zigame agent-setup <agent> [action]`.
     setup_agent: ?agent_api.Provider = null,
+    /// `zigame agent-setup git [install]`.
+    setup_git: bool = false,
     setup_action: ?SetupAction = null,
     /// The words after it (`agent_setup_words.zig`).
     setup_words: []const []const u8 = &.{},
@@ -2307,10 +2309,13 @@ fn dispatch(words: Invocation) ParseError!Invocation {
         .agent_setup => {
             invocation.rest_start = @min(found.len, 3);
             if (found.len > 3) return error.TooManyArguments;
+            invocation.setup_git = found.len > 1 and std.ascii.eqlIgnoreCase(found[1], "git");
             if (found.len > 1 and std.mem.eql(u8, found[1], "accounts")) {
                 invocation.setup_action = .accounts;
-            } else if (found.len > 1) invocation.setup_agent = setup_report.providerOf(found[1]) orelse return error.UnknownSetupAgent;
+            } else if (found.len > 1 and !invocation.setup_git) invocation.setup_agent = setup_report.providerOf(found[1]) orelse return error.UnknownSetupAgent;
             if (found.len > 2) invocation.setup_action = std.meta.stringToEnum(SetupAction, found[2]) orelse return error.UnknownSetupAction;
+            // Git has no account, so it takes `install` alone.
+            if (invocation.setup_git and invocation.setup_action != null and invocation.setup_action != .install) return error.UnknownSetupAction;
         },
         .doctor => {
             invocation.rest_start = @min(found.len, 1);
@@ -3067,6 +3072,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame agent-setup <agent> sign-in [--account <name>] [--way <way>] | sign-out [--account <name>]", .text = "Sign in to one of your accounts, or out of it, with the agent's own program. --way takes another way in than the usual one: a code on another device, an API key (asked for, never on the command line), a gateway. A wrong --way lists them." },
     .{ .syntax = "zigame agent-setup <agent> add --name <name> | change --account <name> [--program <path>] [--folder <path>] [--arguments <line>] [--variable NAME=value] [--secret NAME] [--model <name>] [--without NAME]", .text = "Another account of an agent, or changes to one: your own program, its config folder (~ is your home), what it is started with, its variables and more models for the picker. --secret asks for the value, which nobody can read back. Several --variable, --secret, --model and --without may stand in one line. Yours alone, at a terminal." },
     .{ .syntax = "zigame agent-setup <agent> remove --account <name> | use --account <name> [--project <dir>]", .text = "remove forgets the account and its secrets, never its folder. use picks the account a project works with; each keeps its own conversation." },
+    .{ .syntax = "zigame agent-setup git [install]", .text = "Whether Git is here, which undo and the history need, and how it comes to this system. install brings it: on Windows Git for Windows' own small build, checked, into zigame's folder; on a Mac Apple's window for its developer tools; on Linux the command is yours to type, for it asks for your password." },
     .{ .syntax = "zigame doctor [--json]", .text = "What this computer has of what zigame needs: a coding agent, Git, and what some features can use (Blender, ffmpeg), with what comes next. It changes nothing." },
     .{ .syntax = "zigame runtimes pin <tag|runtimes.json-url> [--out <file>]", .text = "Maintainers: read a release's runtimes.json (the release workflow attaches it; a tag means the engine's own GitHub release), download every runtime it names, check each one's size, sha256 and executable format, and print the pin -- or write it to --out, which is src/package/runtimes/<engine version>.json in the engine's tree (docs/PACKAGING.md)." },
     .{ .syntax = "zigame runtimes bundle [--out <dir>]", .text = "Maintainers: wrap this zigame in the download a person installs on this platform, into --out (default downloads): zigame.app on macOS (tools/mac/make_dmg.sh puts it in the .dmg), zigame-windows-x86_64.zip on Windows, zigame-linux-x86_64.tar.gz and zigame.AppDir (appimagetool makes the AppImage) on Linux -- each with LICENSE and THIRD_PARTY_NOTICES.md, each opening the editor (docs/RELEASING.md step 7)." },
@@ -3237,8 +3243,8 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownBehaviourAction => "behaviour takes ls, on or off after the folder (`zigame behaviour .`, then `zigame behaviour . on <name>`)",
         error.UnknownSavesAction => "saves takes ls, keep <slot> or check after the folder (`zigame saves .`, then `zigame saves . keep slot1 --name v1`)",
         error.UnknownEngineAction => "engine takes ls [dir], fetch <version> or keep <dir> (`zigame engine fetch 1.0.0`)",
-        error.UnknownSetupAgent => "agent-setup knows claude, codex, antigravity and gemini (`zigame agent-setup codex`)",
-        error.UnknownSetupAction => "agent-setup does install, sign-in, sign-out, add, change, remove or use with an agent (`zigame agent-setup codex install`)",
+        error.UnknownSetupAgent => "agent-setup knows claude, codex, antigravity, gemini and git (`zigame agent-setup codex`)",
+        error.UnknownSetupAction => "agent-setup does install, sign-in, sign-out, add, change, remove or use with an agent (`zigame agent-setup codex install`), and install with git",
         error.UnknownTurboAction => "turbo action must be ls, check <policy>, log [run-id] or new <policy> (`zigame turbo check night`)",
         error.UnknownLanesAction => "lanes action must be ls, new [name], stop <name>, rm <name>, merge <name> or keep (`zigame lanes . new sky --label \"a red sky\"`)",
         error.UnknownSigningAction => "signing action must be ls, set or test (`zigame signing set '{\"windows\":{\"thumbprint\":\"<40 hex digits>\"}}'`)",

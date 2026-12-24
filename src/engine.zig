@@ -425,6 +425,7 @@ test {
     _ = @import("editor/agent_card_more.zig");
     _ = @import("editor/agent_sign_in.zig");
     _ = @import("editor/asset_drop.zig");
+    _ = @import("editor/git_card.zig");
     _ = @import("editor/assets_sheet.zig");
     _ = @import("editor/asset_thumbs.zig");
     _ = @import("editor/blender_card.zig");

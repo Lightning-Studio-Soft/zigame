@@ -36,6 +36,14 @@ pub fn gitExecutable(io: std.Io) error{ FileNotFound, OutOfMemory }![]const u8 {
     return found;
 }
 
+/// Look for it anew at the next call: somebody brought another one meanwhile. The old path
+/// stays readable, for a git that is running.
+pub fn forget(io: std.Io) void {
+    git_path_mutex.lockUncancelable(io);
+    defer git_path_mutex.unlock(io);
+    git_path = null;
+}
+
 /// Where `locate` looks. Null fields are the process's own.
 pub const Where = struct {
     /// `PATH`.
@@ -49,7 +57,7 @@ pub const Where = struct {
 
 /// **The Git that can be used here**, owned by the caller: the one on `PATH`, or on
 /// Windows the one in its installer's folder (an editor that was open while Git was
-/// installed keeps the `PATH` it was started with). Null without one, and for a Mac's
+/// installed keeps the `PATH` it was started with), or the one zigame loaded itself. Null without one, and for a Mac's
 /// stand-in: running that opens a window of Apple's that nobody asked for.
 pub fn locate(allocator: std.mem.Allocator, io: std.Io, where: Where) error{OutOfMemory}!?[]u8 {
     const on_path = if (where.path) |path| try program_path.findIn(allocator, io, "git", path, null) else try program_path.find(allocator, io, "git");
@@ -61,7 +69,10 @@ pub fn locate(allocator: std.mem.Allocator, io: std.Io, where: Where) error{OutO
     if (builtin.os.tag != .windows) return null;
     var environ = program_path.readEnviron(allocator) catch return error.OutOfMemory;
     defer environ.deinit();
-    for ([_]?[]const u8{ where.program_files orelse environ.get("ProgramFiles"), where.local_app_data orelse environ.get("LOCALAPPDATA") }, [_][]const u8{ "Git\\cmd\\git.exe", "Programs\\Git\\cmd\\git.exe" }) |folder, below| {
+    const programs = where.program_files orelse environ.get("ProgramFiles");
+    const local = where.local_app_data orelse environ.get("LOCALAPPDATA");
+    // The person's own Git before the one zigame loaded (`agent/setup_git.zig`).
+    for ([_]?[]const u8{ programs, local, local }, [_][]const u8{ "Git\\cmd\\git.exe", "Programs\\Git\\cmd\\git.exe", "zigame\\tools\\git\\cmd\\git.exe" }) |folder, below| {
         const path = try std.fs.path.join(allocator, &.{ folder orelse continue, below });
         if (isFile(io, path)) return path;
         allocator.free(path);

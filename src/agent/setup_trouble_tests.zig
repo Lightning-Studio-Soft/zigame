@@ -89,6 +89,27 @@ test "setup_trouble: what was measured comes before what was said" {
     try expectEqual(.unknown, setup_trouble.ofFailure(.{ .exit_code = 1, .arrived = 330, .expected = 330 }));
 }
 
+test "setup_trouble: a download that stops late broke off, as one that stops early does" {
+    const mb = 1000 * 1000;
+    // Whatever language the words are in; the last tenth may be another version's size.
+    const unknown_words = "Une connexion existante a dû être fermée par l'hôte distant.";
+    for ([_]u64{ 1, 10, 27, 37, 47 }) |arrived| {
+        errdefer std.debug.print("{d} of 53 MB\n", .{arrived});
+        try expectEqual(.broke_off, setup_trouble.ofFailure(.{ .exit_code = 1, .script_began = true, .arrived = arrived * mb, .expected = 53 * mb, .said = unknown_words }));
+        // zigame's own text for Git says it by its code, to the last byte.
+        try expectEqual(.broke_off, setup_trouble.ofFailure(.{ .exit_code = Fetch.broke_off, .all_ours = true, .arrived = arrived * mb, .expected = 53 * mb }));
+    }
+    try expectEqual(.broke_off, setup_trouble.ofFailure(.{ .exit_code = Fetch.broke_off, .all_ours = true, .arrived = 52 * mb, .expected = 53 * mb }));
+    // A maker's script has its own codes, and one of them may be that number.
+    try expectEqual(.unknown, setup_trouble.ofFailure(.{ .exit_code = Fetch.broke_off, .script_began = true, .arrived = 52 * mb, .expected = 53 * mb }));
+    // What came was whole and is being put in its place: that is another trouble.
+    try expectEqual(.unknown, setup_trouble.ofFailure(.{ .exit_code = 1, .script_began = true, .arrived = 40 * mb, .expected = 53 * mb, .placing = true }));
+    // Claude Code's says one thing of an address nobody answers at and of one that went silent.
+    const claude = "Failed to download binary: The operation has timed out.";
+    try expectEqual(.no_network, setup_trouble.ofFailure(.{ .exit_code = 1, .script_began = true, .expected = 230 * mb, .said = claude }));
+    try expectEqual(.broke_off, setup_trouble.ofFailure(.{ .exit_code = 1, .script_began = true, .arrived = 160 * mb, .expected = 230 * mb, .said = claude }));
+}
+
 test "setup_trouble: the makers' own words are known" {
     const cases = [_]struct { said: []const u8, trouble: Trouble }{
         .{ .said = "Checksum verification failed", .trouble = .damaged },
@@ -96,6 +117,9 @@ test "setup_trouble: the makers' own words are known" {
         .{ .said = "Claude Code is not available in your region", .trouble = .refused },
         .{ .said = "tar: write error: No space left on device", .trouble = .no_space },
         .{ .said = "mkdir: cannot create directory: Permission denied", .trouble = .no_rights },
+        .{ .said = "curl: (92) HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)", .trouble = .broke_off },
+        .{ .said = "curl: (56) OpenSSL SSL_read: error:0A000126:SSL routines::unexpected eof while reading, errno 0", .trouble = .broke_off },
+        .{ .said = "mingw64/bin/git.exe: ZIP decompression failed (-3)", .trouble = .damaged },
         .{ .said = "Something nobody has seen", .trouble = .unknown },
     };
     for (cases) |case| {

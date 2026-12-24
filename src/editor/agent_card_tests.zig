@@ -767,6 +767,31 @@ test "agent card: Later folds it into the chat box, whose button brings it back 
     }
 }
 
+test "agent card: brought back over a talk, it is read from its title" {
+    var harness = try openWide(column_width, 400, 1);
+    defer harness.deinit();
+    const fixture = try Fixture.create(try .init(), null);
+    defer fixture.destroy();
+    for (0..12) |_| {
+        try fixture.pane.convo.appendUser("Make a red ball bounce on the ground");
+        try fixture.pane.convo.appendAssistant("It bounces.");
+    }
+    try fixture.waitFor(&harness, .{ .stage = .choose });
+    const card = &fixture.pane.agent_card;
+    try card.apply(&fixture.pane, fixture.agent, .later);
+    fixture.pane.stick_to_bottom = true;
+    try harness.settle(fixture, 60);
+    try expect(!try fixture.drawn(&harness, agent_card.card_tag));
+    try card.apply(&fixture.pane, fixture.agent, .show);
+    try harness.settle(fixture, 60);
+    try harness.open();
+    defer harness.close() catch {};
+    defer fixture.draw();
+    const at = dvui.tagGet(agent_card.card_tag) orelse return error.NotDrawn;
+    const list = dvui.tagGet(chat_pane.messages_tag) orelse return error.NoList;
+    try expect(at.visible and at.rect.y >= list.rect.y - 1);
+}
+
 test "agent card: /setup_agent sets up another agent beside the one that works, and the chat goes on meanwhile" {
     var harness = try openHarness(1);
     defer harness.deinit();
@@ -825,6 +850,39 @@ test "agent card: what is put right outside zigame is found by Look again" {
     try fixture.computer.put(.codex, .{ .version = "codex-cli 0.180.0" });
     try fixture.press(&harness, agent_card.primary_tag);
     try fixture.waitFor(&harness, .answers);
+}
+
+test "agent card: one installed by hand after an installer that left nothing is asked to sign in by Look again" {
+    for ([_]bool{ true, false }) |by_account| {
+        errdefer std.debug.print("chosen by the account: {}\n", .{by_account});
+        var harness = try openHarness(1);
+        defer harness.deinit();
+        const fixture = try Fixture.create(try .init(), null);
+        defer fixture.destroy();
+        // It says that it is done, and the program is not where it goes.
+        fixture.pane.agent_card.install_options.argv = try fixture.computer.installer("exit 0", "exit 0");
+        try fixture.waitFor(&harness, .{ .stage = .choose });
+        if (by_account) {
+            try fixture.press(&harness, agent_card.account_tags[@backingInt(setup_offers.Account.claude)]);
+        } else {
+            try fixture.press(&harness, agent_card.other_tag);
+            try fixture.press(&harness, agent_card.agent_tags[@backingInt(Provider.claude)]);
+        }
+        try fixture.press(&harness, agent_card.primary_tag);
+        try fixture.waitFor(&harness, .{ .stage = .trouble });
+        try expectEqual(.not_found_after, (fixture.pane.agent_card.trouble orelse return error.NoTrouble).trouble);
+        try fixture.expectSays(&harness, &.{"Look again"});
+
+        // As new as after any install: nobody has signed in yet.
+        try fixture.computer.put(.claude, .{ .version = "2.1.357 (Claude Code)", .signed_in = false });
+        try fixture.press(&harness, agent_card.primary_tag);
+        try untilQuiet(fixture, &harness);
+        try harness.settle(fixture, 6);
+        try expect(try fixture.drawn(&harness, agent_card.card_tag));
+        try expectEqual(.sign_in, fixture.stage());
+        try fixture.expectSays(&harness, &.{"Sign in to Claude Code"});
+        for ([_][]const u8{ "Agent not running", "Restart agent" }) |words| try expect(!try fixture.says(&harness, words));
+    }
 }
 
 test "agent card: a CLI that ends at once over an option it does not know is too old, whatever its version says" {
@@ -1247,7 +1305,7 @@ test "agent card: a sign-in that failed is not called ready over credentials tha
     try fixture.press(&harness, agent_card.primary_tag);
     try untilQuiet(fixture, &harness);
     try expectEqual(.trouble, fixture.stage());
-    try expectEqual(.sign_in_ended, fixture.pane.agent_card.trouble.?.trouble);
+    try expectEqual(.sign_in_ended, (fixture.pane.agent_card.trouble orelse return error.NoTrouble).trouble);
     try expect(fixture.pane.setupCardShown());
 }
 
@@ -1312,7 +1370,7 @@ test "agent card: Look again shows that it looks, and a program that never answe
     try fixture.expectSays(&harness, &.{"One moment"});
     try fixture.picture(&harness, "looking-again");
     try untilQuiet(fixture, &harness);
-    try expectEqual(.no_answer, fixture.pane.agent_card.trouble.?.trouble);
+    try expectEqual(.no_answer, (fixture.pane.agent_card.trouble orelse return error.NoTrouble).trouble);
     try fixture.expectSays(&harness, &.{ "it does not answer", "Look again" });
 }
 

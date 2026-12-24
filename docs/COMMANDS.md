@@ -191,6 +191,9 @@ zig-out/bin/zigame agent-setup <agent> add --name Work [--program <path>] [--fol
                                                # same, and --without NAME takes a variable away. --secret asks for the value. At a terminal alone
 zig-out/bin/zigame agent-setup <agent> remove --account Work | use --account Work [--project <dir>]   # remove: the account and its secrets,
                                                # never its folder. use: the account this project works with, which has its own conversation
+zig-out/bin/zigame agent-setup git [install]                 # is Git here (undo and the history need it), and how it comes to this system.
+                                               # install: on Windows Git for Windows' small build into zigame's folder, on a Mac Apple's window
+                                               # for its developer tools; on Linux the command to type
 zig-out/bin/zigame doctor [--json]                           # what this computer has of what zigame needs (an agent, Git; Blender and ffmpeg for
                                                # some features) and what comes next, in the same words. Changes nothing
 zig-out/bin/zigame --version                                 # `zigame <engine version>` (src/version.zig; `zigame version` is the NAMED versions)

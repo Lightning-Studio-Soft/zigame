@@ -251,6 +251,32 @@ test "a crash at any step of the swap leaves a version that starts, and the next
     }
 }
 
+test "a full disk at the swap keeps the download for the next start" {
+    for (swappable) |kind| {
+        var fits: usize = 0;
+        while (true) : (fits += 1) {
+            errdefer std.debug.print("{s}, full after {d} writes\n", .{ @tagName(kind), fits });
+            var world = try World.init(kind);
+            defer world.deinit();
+            var disk: testing_support.FullDisk = .{};
+            var options = world.options("1.1.0");
+            options.io = disk.set(fits);
+            const result = swap.applyPending(options);
+            if (!testing_support.FullDisk.was_full) {
+                try expectEqual(swap.Outcome.swapped, result.outcome);
+                break;
+            }
+            // Never "no longer what was signed", which deletes it.
+            try expect(result.outcome != .refused);
+            const again = swap.applyPending(world.options("1.1.0"));
+            try expect(again.outcome == .swapped or again.outcome == .nothing);
+            var buffer: [64]u8 = undefined;
+            try expectEqualStrings("1.2.0", try world.live(&buffer));
+        }
+        try expect(fits >= 1);
+    }
+}
+
 test "a swap cut short twice is not tried a third time" {
     var world = try World.init(.linux_folder);
     defer world.deinit();

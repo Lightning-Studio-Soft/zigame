@@ -259,6 +259,7 @@ test "what is said once to a person stays said, whatever another window saves" {
     windows.here.current.tips.seen.add("tripo");
     windows.here.current.news_seen = .of("1.1");
     windows.here.current.tour_done = true;
+    windows.here.current.git_offered = true;
     windows.here.current.accounts_that_answer.add("codex-2");
     windows.here.save();
     // The line between the panes, dragged in the other window.
@@ -269,10 +270,10 @@ test "what is said once to a person stays said, whatever another window saves" {
     try expect(!after.tips.on);
     try expect(after.tips.seen.has("tripo"));
     try std.testing.expectEqualStrings("1.1", after.news_seen.slice());
-    try expect(after.tour_done);
+    try expect(after.tour_done and after.git_offered);
     try expect(after.accounts_that_answer.has("codex-2") and !after.accounts_that_answer.has("codex"));
     // And that window knows it now.
-    try expect(!windows.there.current.tips.on and windows.there.current.tour_done);
+    try expect(!windows.there.current.tips.on and windows.there.current.tour_done and windows.there.current.git_offered);
 
     // Another tip there: both are had.
     windows.there.current.tips.seen.add("record");
@@ -313,6 +314,7 @@ test "a file an older zigame wrote, which knows nothing of the tips, changes not
     windows.here.current.tips.seen.add("tripo");
     windows.here.current.news_seen = .of("1.1");
     windows.here.current.tour_done = true;
+    windows.here.current.git_offered = true;
     windows.here.current.accounts_that_answer.add("codex-2");
     windows.here.save();
     try windows.tmp.dir.writeFile(std.testing.io, .{ .sub_path = settings.file_name, .data = "{\"split_ratio\": 0.4}" });
@@ -322,6 +324,6 @@ test "a file an older zigame wrote, which knows nothing of the tips, changes not
     try expect(!after.tips.on);
     try expect(after.tips.seen.has("tripo"));
     try std.testing.expectEqualStrings("1.1", after.news_seen.slice());
-    try expect(after.tour_done);
+    try expect(after.tour_done and after.git_offered);
     try expect(after.accounts_that_answer.has("codex-2") and !after.accounts_that_answer.has("codex"));
 }
