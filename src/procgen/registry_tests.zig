@@ -93,3 +93,74 @@ test "a biome the graph names no material for falls back to the component's" {
     instance.setEditsPath("assets/world.edits.json");
     try std.testing.expectEqualStrings("assets/world.edits.json", instance.editsPath());
 }
+
+test "ground that another goes on from is there as long as that is, and longer when a trial is undone" {
+    const camera = [3]f32{ 0, 31, 0 };
+    for ([_]bool{ false, true }) |is_kept| {
+        var registry = registry_mod.Registry.init(allocator);
+        defer registry.deinit();
+        const first = try make(&registry, 7, 1);
+        try first.world.updateNear(camera, 20);
+        try registry.beginTrial();
+        var latest = first;
+        for ([_]u64{ 2, 3 }) |signature| {
+            const before = registry_mod.Registry.hold(latest);
+            latest = try make(&registry, 7, signature);
+            try registry.goOnFrom(latest, before, camera, 20);
+            // However many come after it, they go on from the first.
+            try expect(latest.before == first);
+            try expect(latest.kept.len > 0);
+            for (latest.kept) |key| try expect(latest.groundAt(key) == first);
+        }
+        // Set aside for the trial, and the last one's; the one between them is gone.
+        try expectEqual(@as(u32, 2), first.holders);
+        if (is_kept) registry.keepTrial() else registry.undoTrial();
+        try expectEqual(@as(u32, 1), first.holders);
+        try expect(registry.get(7).? == if (is_kept) latest else first);
+        if (!is_kept) continue;
+
+        try expect(latest.isInSight());
+        try latest.world.updateNear(.{ 0, 2000, 0 }, 20);
+        try expect(!latest.isInSight());
+        const key = latest.kept[0];
+        registry.leaveBehind(latest);
+        try expect(latest.before == null and latest.groundAt(key) == latest);
+    }
+}
+
+test "a world that somebody holds comes back in the place of the one that is there, and leaves for them when its digs are to go" {
+    var registry = registry_mod.Registry.init(allocator);
+    defer registry.deinit();
+    const first = registry_mod.Registry.hold(try make(&registry, 7, 1));
+    defer registry.letGo(first);
+    // Set aside, and gone for everybody else.
+    try registry.beginTrial();
+    _ = try make(&registry, 7, 2);
+    registry.keepTrial();
+    try expectEqual(@as(u32, 1), first.holders);
+
+    const revision = registry.revision;
+    try registry.putBack(first);
+    try expect(registry.get(7).? == first and registry.revision != revision);
+    try expectEqual(@as(usize, 1), registry.count());
+    try registry.putBack(first);
+    try expectEqual(@as(u32, 2), first.holders);
+    // That trial is over: what takes its place now does so for good.
+    _ = try make(&registry, 7, 3);
+    try expectEqual(@as(u32, 1), first.holders);
+
+    registry.remove(7);
+    try registry.putBack(first);
+    registry.leaveDug();
+    try expect(registry.get(7).? == first);
+    first.edits_dirty = true;
+    const other = try make(&registry, 8, 4);
+    other.edits_dirty = true;
+    registry.leaveDug();
+    // Nobody but the table has the other.
+    try expect(registry.get(7) == null and registry.get(8).? == other);
+    try registry.putBack(first);
+    registry.leaveToHolders(8);
+    registry.leaveToHolders(7);
+    try expect(registry.get(7) == null and registry.get(8).? == other);
+}

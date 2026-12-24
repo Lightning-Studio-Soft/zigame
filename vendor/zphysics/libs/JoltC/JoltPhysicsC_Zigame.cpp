@@ -29,6 +29,7 @@
 #include <Jolt/Physics/StateRecorderImpl.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Body/Body.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Body/BodyLock.h>
@@ -37,11 +38,16 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionDispatch.h>
+#include <Jolt/Physics/Collision/InternalEdgeRemovingCollector.h>
+#include <Jolt/Physics/Collision/PhysicsMaterial.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
@@ -1250,6 +1256,25 @@ static float zgHalfExtent(float in_value)
     return std::clamp(in_value, 0.001f, zg_query_limit);
 }
 
+static JPH::Vec3 zgVec3(const float in_v[3])
+{
+    return JPH::Vec3(in_v[0], in_v[1], in_v[2]);
+}
+
+/// The box a body is in over the next `in_dt` seconds at the speed it has. One that
+/// turns goes no further than its furthest corner does on the way round.
+static JPH::AABox zgBoundsAhead(const JPH::Body &in_body, float in_dt)
+{
+    JPH::AABox bounds = in_body.GetWorldSpaceBounds();
+    const float turned = std::min(in_body.GetAngularVelocity().Length() * in_dt, 1.0f);
+    const float corner = bounds.GetExtent().Length() + (JPH::Vec3(in_body.GetCenterOfMassPosition()) - bounds.GetCenter()).Length();
+    bounds.ExpandBy(JPH::Vec3::sReplicate(turned * corner));
+    JPH::AABox after = bounds;
+    after.Translate(in_body.GetLinearVelocity() * in_dt);
+    bounds.Encapsulate(after);
+    return bounds;
+}
+
 /// Cast a ray collecting all hits along it, sorted closest first.
 JPC_API uint32_t JPC_ZG_Query_RaycastAll(
     const JPC_PhysicsSystem *in_system,
@@ -1302,7 +1327,9 @@ JPC_API uint32_t JPC_ZG_Query_RaycastAll(
     return written;
 }
 
-/// Sweep a sphere along a line and return the closest hit.
+/// Sweep a sphere along a line and return the closest hit. `out_left` is how near it is,
+/// by the order Jolt puts such hits in: its share of the way, or less than nothing when
+/// the sphere is in something from the start, the deeper the less.
 JPC_API bool JPC_ZG_Query_SphereCast(
     const JPC_PhysicsSystem *in_system,
     const float in_origin[3],
@@ -1311,7 +1338,8 @@ JPC_API bool JPC_ZG_Query_SphereCast(
     float in_max_distance,
     JPC_ZG_BodyAcceptFn in_accept,
     void *in_ctx,
-    JPC_ZG_QueryHit *out_hit)
+    JPC_ZG_QueryHit *out_hit,
+    float *out_left)
 {
     float radius;
     float max_distance;
@@ -1342,6 +1370,7 @@ JPC_API bool JPC_ZG_Query_SphereCast(
     out_hit->normal[1] = normal.GetY();
     out_hit->normal[2] = normal.GetZ();
     out_hit->distance = hit.mFraction * max_distance;
+    *out_left = hit.GetEarlyOutFraction();
     return true;
 }
 
@@ -1420,6 +1449,9 @@ JPC_API uint32_t JPC_ZG_Query_OverlapBox(
 /// -X; `in_square` (a power of two of `in_block_size` blocks) is the square Jolt
 /// is given, with no ground past the map. A sample's place is `in_offset` plus
 /// its column and row times `in_scale`, its height the sample times `in_scale[1]`.
+/// `in_openings` are squares with no ground, `in_opening_count` times the first
+/// column, the first row and the quads a side; along the inside of each edge one
+/// quad of ground stays, sinking to `in_sunk` samples under the map.
 /// Null when Jolt refuses it. The caller owns the one reference.
 JPC_API JPC_Shape *JPC_ZG_HeightField_Create(
     const uint16_t *in_samples,
@@ -1428,7 +1460,10 @@ JPC_API JPC_Shape *JPC_ZG_HeightField_Create(
     uint32_t in_block_size,
     uint32_t in_bits_per_sample,
     const float in_offset[3],
-    const float in_scale[3])
+    const float in_scale[3],
+    const uint32_t *in_openings,
+    uint32_t in_opening_count,
+    float in_sunk)
 {
     if (in_samples == nullptr || in_side < 2 || in_square < in_side) return nullptr;
     JPH::Ref<JPH::HeightFieldShapeSettings> settings = new JPH::HeightFieldShapeSettings();
@@ -1445,11 +1480,153 @@ JPC_API JPC_Shape *JPC_ZG_HeightField_Create(
         for (uint32_t column = 0; column < in_side; ++column)
             to[column] = float(from[column]);
     }
+    for (uint32_t opening = 0; opening < in_opening_count; ++opening)
+    {
+        const uint32_t *square = in_openings + size_t(opening) * 3;
+        const uint32_t quads = square[2];
+        if (quads < 2 || square[0] + quads >= in_side || square[1] + quads >= in_side) continue;
+        for (uint32_t down = 1; down < quads; ++down)
+        {
+            float *line = settings->mHeightSamples.data() + size_t(square[1] + down) * in_square + square[0];
+            for (uint32_t across = 1; across < quads; ++across)
+            {
+                const bool edge = down == 1 || across == 1 || down == quads - 1 || across == quads - 1;
+                line[across] = edge ? line[across] - in_sunk : JPH::HeightFieldShapeConstants::cNoCollisionValue;
+            }
+        }
+    }
     JPH::ShapeSettings::ShapeResult result = settings->Create();
     if (result.HasError()) return nullptr;
     JPH::Shape *shape = const_cast<JPH::Shape *>(result.Get().GetPtr());
     shape->AddRef();
     return reinterpret_cast<JPC_Shape *>(shape);
+}
+
+/// What a mesh `JPC_ZG_GroundMesh_Create` made with marks carries as its shape's
+/// own number.
+static constexpr JPH::uint64 ground_mark = 0x7A67'4772'6F75'6E64ull;
+
+/// Whether a hit on an edge or a corner that ground has on its border counts
+/// (`InternalEdgeRemovingCollector::sKeepsHit`). The other mesh's own triangles
+/// hold what is over them, so this one is left with the hits between the slant of
+/// its triangle and the ground's at the border. Those have to count: where the
+/// ground bends down there, no triangle of either mesh faces them.
+static bool groundKeepsHit(const JPH::Shape *in_shape, const JPH::CollideShapeResult &in_hit, JPH::uint in_from, JPH::uint in_to)
+{
+    if (in_shape->GetUserData() != ground_mark || in_hit.mShape2Face.size() != 3) return true;
+    const uint32_t mark = static_cast<const JPH::MeshShape *>(in_shape)->GetMaterialIndex(in_hit.mSubShapeID2);
+    const uint32_t corners = (1u << in_from) | (1u << in_to);
+    if ((mark & corners) != corners) return true;
+    // The cosine of the widest angle between the triangle and a hit that counts,
+    // by how far the ground bends (`physics/ground_border.zig`): none, 4 and 10.5
+    // degrees, any.
+    static constexpr float least[4] = { 1.0f, 0.99756405f, 0.98325491f, -2.0f };
+    const JPH::Vec3 slant = (in_hit.mShape2Face[1] - in_hit.mShape2Face[0]).Cross(in_hit.mShape2Face[2] - in_hit.mShape2Face[0]);
+    return -slant.Dot(in_hit.mPenetrationAxis) >= least[mark >> 3] * slant.Length() * in_hit.mPenetrationAxis.Length();
+}
+
+/// Have the marks of ground meshes read. Once Jolt is up, before anything moves.
+JPC_API void JPC_ZG_GroundMesh_Init(void)
+{
+    JPH::InternalEdgeRemovingCollector::sKeepsHit = groundKeepsHit;
+}
+
+/// A mesh of ground that other meshes may go on from. `in_marks` has a byte a
+/// triangle (`physics/ground_border.zig`): bits 0 to 2 for its corners on the
+/// border, bits 3 and 4 for how far the ground bends down there. A body that has
+/// `mEnhancedInternalEdgeRemoval` then feels no edge between the two. Null: the
+/// edges of the mesh are its own. One reference, the caller's.
+JPC_API JPC_Shape *JPC_ZG_GroundMesh_Create(
+    const void *in_vertices,
+    uint32_t in_vertex_count,
+    uint32_t in_vertex_size,
+    const uint32_t *in_indices,
+    uint32_t in_index_count,
+    const uint8_t *in_marks)
+{
+    if (in_vertices == nullptr || in_indices == nullptr || in_vertex_count < 3 || in_index_count < 3) return nullptr;
+    JPH::VertexList vertices;
+    vertices.reserve(in_vertex_count);
+    for (uint32_t index = 0; index < in_vertex_count; ++index)
+    {
+        const float *place = reinterpret_cast<const float *>(static_cast<const uint8_t *>(in_vertices) + size_t(index) * in_vertex_size);
+        vertices.push_back(JPH::Float3(place[0], place[1], place[2]));
+    }
+    const uint32_t count = in_index_count / 3;
+    JPH::IndexedTriangleList triangles;
+    triangles.reserve(count);
+    for (uint32_t index = 0; index < count; ++index)
+    {
+        const uint32_t *corners = in_indices + size_t(index) * 3;
+        triangles.push_back(JPH::IndexedTriangle(corners[0], corners[1], corners[2], in_marks != nullptr ? in_marks[index] & 31u : 0u));
+    }
+    // A mark is the number of a material, of which a mesh has at most 32. They are
+    // all the one every mesh has.
+    JPH::PhysicsMaterialList materials;
+    if (in_marks != nullptr) materials.resize(32, JPH::PhysicsMaterial::sDefault);
+    JPH::Ref<JPH::MeshShapeSettings> settings = new JPH::MeshShapeSettings(std::move(vertices), std::move(triangles), std::move(materials));
+    if (in_marks != nullptr) settings->mUserData = ground_mark;
+    // Slivers go by the size of the whole mesh, which is another one once some
+    // of them went.
+    for (size_t before = 0; before != settings->mIndexedTriangles.size();)
+    {
+        before = settings->mIndexedTriangles.size();
+        settings->Sanitize();
+    }
+    JPH::ShapeSettings::ShapeResult result = settings->Create();
+    if (result.HasError()) return nullptr;
+    JPH::Shape *shape = const_cast<JPH::Shape *>(result.Get().GetPtr());
+    shape->AddRef();
+    return reinterpret_cast<JPC_Shape *>(shape);
+}
+
+/// Whether a body of one broad phase layer touches a box within the next
+/// `in_dt` seconds: its bounds, carried along by the velocity it has, against
+/// the box grown by `in_margin` (`JoltWorld.movingNear`). The broad phase only
+/// says which bodies to look at, so its tree, which grows looser until the next
+/// rebuild, never changes the answer.
+JPC_API bool JPC_ZG_System_MovingInBox(
+    const JPC_PhysicsSystem *in_system,
+    uint8_t in_broad_phase_layer,
+    const float in_min[3],
+    const float in_max[3],
+    float in_dt,
+    float in_margin)
+{
+    class Collector final : public JPH::CollideShapeBodyCollector
+    {
+    public:
+        Collector(const JPH::BodyLockInterface &in_bodies, const JPH::AABox &in_box, float in_dt)
+            : mBodies(in_bodies), mBox(in_box), mDt(in_dt) {}
+
+        void AddHit(const JPH::BodyID &inBodyID) override
+        {
+            const JPH::Body *body = mBodies.TryGetBody(inBodyID);
+            if (body == nullptr || body->IsStatic()) return;
+            if (!zgBoundsAhead(*body, mDt).Overlaps(mBox)) return;
+            mFound = true;
+            ForceEarlyOut();
+        }
+
+        bool mFound = false;
+
+    private:
+        const JPH::BodyLockInterface &mBodies;
+        JPH::AABox mBox;
+        float mDt;
+    };
+
+    if (!zgFinite3(in_min) || !zgFinite3(in_max)) return false;
+    const JPH::PhysicsSystem *system = reinterpret_cast<const JPH::PhysicsSystem *>(in_system);
+    JPH::AABox box(JPH::Vec3(in_min[0], in_min[1], in_min[2]), JPH::Vec3(in_max[0], in_max[1], in_max[2]));
+    box.ExpandBy(JPH::Vec3::sReplicate(in_margin));
+    Collector collector(system->GetBodyLockInterfaceNoLock(), box, in_dt);
+    // As far as the fastest body Jolt allows goes in that time.
+    JPH::AABox around = box;
+    around.ExpandBy(JPH::Vec3::sReplicate(JPH::BodyCreationSettings().mMaxLinearVelocity * in_dt));
+    const JPH::SpecifiedBroadPhaseLayerFilter layer{ JPH::BroadPhaseLayer(in_broad_phase_layer) };
+    system->GetBroadPhaseQuery().CollideAABox(around, collector, layer, JPH::ObjectLayerFilter());
+    return collector.mFound;
 }
 
 /// The bytes a shape holds, by Jolt's own count (`Shape::GetStats`).
@@ -1471,6 +1648,423 @@ JPC_API void JPC_ZG_Shape_SetRefCount(const JPC_Shape *in_shape, uint32_t in_cou
 JPC_API void JPC_ZG_DefaultMaterial_SetRefCount(uint32_t in_count)
 {
     SetRefCount(JPH::PhysicsMaterial::sDefault.GetPtr(), in_count);
+}
+
+} // extern "C"
+
+// ─── What grows (src/physics/growth.zig) ────────────────────────────────────────
+
+/// One thing that grows, in the space of the body it is part of (48 bytes, flat
+/// ABI): a form a metre each way, scaled, turned and put there. `width` is how
+/// far across it is.
+typedef struct JPC_ZG_Grown
+{
+    float position[3];
+    float rotation[4];
+    float scale[3];
+    uint32_t form;
+    float width;
+} JPC_ZG_Grown;
+static_assert(sizeof(JPC_ZG_Grown) == 48, "flat ABI");
+
+/// The high half of the user data of a shape of grown things. The low half is the
+/// bits of how far across it is: a thing's `width`, and for all of them together
+/// more than anybody asks for.
+static constexpr uint32_t grown_mark = 0x7A67'6772u;
+
+static JPH::uint64 zgGrownData(float in_width)
+{
+    uint32_t bits;
+    std::memcpy(&bits, &in_width, sizeof(bits));
+    return (JPH::uint64(grown_mark) << 32) | bits;
+}
+
+static float zgGrownWidth(const JPH::Shape *in_shape)
+{
+    const uint32_t bits = uint32_t(in_shape->GetUserData());
+    float width;
+    std::memcpy(&width, &bits, sizeof(width));
+    return width;
+}
+
+/// Whether a shape is one of grown things: asked of a body's own.
+static bool zgIsGrown(const JPH::Shape *in_shape)
+{
+    return uint32_t(in_shape->GetUserData() >> 32) == grown_mark;
+}
+
+extern "C" {
+
+JPC_API uint32_t JPC_ZG_GrownSize(void)
+{
+    return uint32_t(sizeof(JPC_ZG_Grown));
+}
+
+/// Things that grow as one shape for one static body. `in_forms` are the shapes
+/// they are made from, shared by every such shape. Any thread. Null when Jolt
+/// refuses one of them; one reference, the caller's.
+JPC_API JPC_Shape *JPC_ZG_Growth_Create(
+    const JPC_Shape *const *in_forms,
+    uint32_t in_form_count,
+    const JPC_ZG_Grown *in_things,
+    uint32_t in_count)
+{
+    if (in_forms == nullptr || in_things == nullptr || in_count == 0) return nullptr;
+    JPH::Ref<JPH::StaticCompoundShapeSettings> settings = new JPH::StaticCompoundShapeSettings();
+    settings->mSubShapes.reserve(in_count);
+    for (uint32_t index = 0; index < in_count; ++index)
+    {
+        const JPC_ZG_Grown &thing = in_things[index];
+        if (thing.form >= in_form_count || in_forms[thing.form] == nullptr) return nullptr;
+        const JPH::Shape *form = reinterpret_cast<const JPH::Shape *>(in_forms[thing.form]);
+        const JPH::Vec3 scale(thing.scale[0], thing.scale[1], thing.scale[2]);
+        if (!form->IsValidScale(scale)) return nullptr;
+        // Wrapped even at a scale of 1: its width is its own.
+        JPH::Ref<JPH::Shape> scaled = new JPH::ScaledShape(form, scale);
+        scaled->SetUserData(zgGrownData(thing.width));
+        const JPH::Quat rotation(thing.rotation[0], thing.rotation[1], thing.rotation[2], thing.rotation[3]);
+        settings->AddShape(JPH::Vec3(thing.position[0], thing.position[1], thing.position[2]), rotation.Normalized(), scaled);
+    }
+    JPH::ShapeSettings::ShapeResult result = settings->Create();
+    if (result.HasError()) return nullptr;
+    JPH::Shape *shape = const_cast<JPH::Shape *>(result.Get().GetPtr());
+    // One thing alone, straight and in the middle, is the whole.
+    if (!zgIsGrown(shape)) shape->SetUserData(zgGrownData(FLT_MAX));
+    shape->AddRef();
+    return reinterpret_cast<JPC_Shape *>(shape);
+}
+
+/// The box every body that moves by itself is in over the next `in_dt` seconds at
+/// the speed it has, asleep or not, in the order of the bodies' numbers: how many
+/// there are, `in_most` of them written, low corner first.
+JPC_API uint32_t JPC_ZG_System_MovingBoxes(const JPC_PhysicsSystem *in_system, float in_dt, float (*out_boxes)[6], uint32_t in_most)
+{
+    const JPH::PhysicsSystem *system = reinterpret_cast<const JPH::PhysicsSystem *>(in_system);
+    const JPH::BodyLockInterface &bodies = system->GetBodyLockInterfaceNoLock();
+    JPH::BodyIDVector ids;
+    system->GetBodies(ids);
+    uint32_t count = 0;
+    for (const JPH::BodyID &id : ids)
+    {
+        const JPH::Body *body = bodies.TryGetBody(id);
+        if (body == nullptr || !body->IsDynamic() || !body->IsInBroadPhase()) continue;
+        if (count < in_most)
+        {
+            const JPH::AABox bounds = zgBoundsAhead(*body, in_dt);
+            float *out = out_boxes[count];
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                out[axis] = bounds.mMin[axis];
+                out[axis + 3] = bounds.mMax[axis];
+            }
+        }
+        ++count;
+    }
+    return count;
+}
+
+/// Wake what sleeps in a box: something it may have leant on went, and Jolt wakes
+/// nothing for a static body.
+JPC_API void JPC_ZG_System_WakeInBox(JPC_PhysicsSystem *in_system, uint8_t in_broad_phase_layer, const float in_min[3], const float in_max[3])
+{
+    if (!zgFinite3(in_min) || !zgFinite3(in_max)) return;
+    JPH::PhysicsSystem *system = reinterpret_cast<JPH::PhysicsSystem *>(in_system);
+    const JPH::AABox box(JPH::Vec3(in_min[0], in_min[1], in_min[2]), JPH::Vec3(in_max[0], in_max[1], in_max[2]));
+    const JPH::SpecifiedBroadPhaseLayerFilter layer{ JPH::BroadPhaseLayer(in_broad_phase_layer) };
+    system->GetBodyInterfaceNoLock().ActivateBodiesInAABox(box, layer, JPH::ObjectLayerFilter());
+}
+
+// ─── What moves, and what waits for its ground (src/physics/jolt_world.zig) ─────
+
+/// One thing that moves (`types.Mover`, 100 bytes, flat ABI): the box it is in during the
+/// next step at the speed it has, whose it is, how far it goes, where its middle is, and
+/// what it is like before the step.
+typedef struct JPC_ZG_Mover
+{
+    float min[3];
+    float max[3];
+    uint32_t who;
+    uint8_t character;
+    uint8_t held;
+    uint8_t driven;
+    uint8_t rests;
+    float way;
+    float middle[3];
+    float position[3];
+    float rotation[4];
+    float velocity[3];
+    float spin[3];
+} JPC_ZG_Mover;
+static_assert(sizeof(JPC_ZG_Mover) == 100, "flat ABI");
+
+JPC_API uint32_t JPC_ZG_MoverSize(void)
+{
+    return uint32_t(sizeof(JPC_ZG_Mover));
+}
+
+/// Whose the mover is, and where the body is now.
+static void zgPlace(const JPH::Body &in_body, JPC_ZG_Mover &out_mover)
+{
+    out_mover.who = in_body.GetID().GetIndexAndSequenceNumber();
+    out_mover.driven = !in_body.IsDynamic();
+    JPH::Vec3(in_body.GetCenterOfMassPosition()).StoreFloat3(reinterpret_cast<JPH::Float3 *>(out_mover.middle));
+    JPH::Vec3(in_body.GetPosition()).StoreFloat3(reinterpret_cast<JPH::Float3 *>(out_mover.position));
+    in_body.GetRotation().GetXYZW().StoreFloat4(reinterpret_cast<JPH::Float4 *>(out_mover.rotation));
+}
+
+/// One body that wakes, as it was while it slept: where it is and no speed, with no box and
+/// no way. Nobody may read speeds where a joint wakes what it ties. False when it is no
+/// dynamic one.
+JPC_API bool JPC_ZG_Body_Note(const JPC_PhysicsSystem *in_system, uint32_t in_who, JPC_ZG_Mover *out_mover)
+{
+    const JPH::BodyLockInterface &bodies = reinterpret_cast<const JPH::PhysicsSystem *>(in_system)->GetBodyLockInterfaceNoLock();
+    const JPH::Body *body = bodies.TryGetBody(JPH::BodyID(in_who));
+    if (body == nullptr || !body->IsDynamic()) return false;
+    *out_mover = JPC_ZG_Mover();
+    zgPlace(*body, *out_mover);
+    return true;
+}
+
+/// Every dynamic body that is awake and every one that is driven and pushes what it meets,
+/// in the order of the bodies' numbers, with the box it is in over the next `in_dt`
+/// seconds at the speed it has, how far that takes it or what it is tied to, and what it is
+/// like now: how many there are, `in_most` of them written.
+JPC_API uint32_t JPC_ZG_System_Movers(const JPC_PhysicsSystem *in_system, float in_dt, JPC_ZG_Mover *out_movers, uint32_t in_most)
+{
+    const JPH::PhysicsSystem *system = reinterpret_cast<const JPH::PhysicsSystem *>(in_system);
+    const JPH::BodyLockInterface &bodies = system->GetBodyLockInterfaceNoLock();
+    JPH::BodyIDVector ids;
+    system->GetActiveBodies(JPH::EBodyType::RigidBody, ids);
+    std::sort(ids.begin(), ids.end());
+    uint32_t count = 0;
+    for (const JPH::BodyID &id : ids)
+    {
+        const JPH::Body *body = bodies.TryGetBody(id);
+        if (body == nullptr || body->IsStatic() || !body->IsInBroadPhase()) continue;
+        if (!body->IsDynamic() && body->IsSensor()) continue;
+        if (count < in_most)
+        {
+            const JPH::AABox bounds = zgBoundsAhead(*body, in_dt);
+            JPC_ZG_Mover &out = out_movers[count];
+            out = JPC_ZG_Mover();
+            bounds.mMin.StoreFloat3(reinterpret_cast<JPH::Float3 *>(out.min));
+            bounds.mMax.StoreFloat3(reinterpret_cast<JPH::Float3 *>(out.max));
+            out.way = body->GetLinearVelocity().Length() * in_dt;
+            // It would sleep if what it touches let it. No time is added, only looked at.
+            out.rests = body->IsDynamic() && body->GetAllowSleeping() && const_cast<JPH::MotionProperties *>(body->GetMotionProperties())->AccumulateSleepTime(0.0f, system->GetPhysicsSettings().mTimeBeforeSleep) == JPH::ECanSleep::CanSleep;
+            zgPlace(*body, out);
+            body->GetLinearVelocity().StoreFloat3(reinterpret_cast<JPH::Float3 *>(out.velocity));
+            body->GetAngularVelocity().StoreFloat3(reinterpret_cast<JPH::Float3 *>(out.spin));
+        }
+        ++count;
+    }
+    // Something at rest is pulled along within the same step by something fast.
+    JPC_ZG_Mover *end = out_movers + std::min(count, in_most);
+    for (const JPH::Ref<JPH::Constraint> &constraint : system->GetConstraints())
+    {
+        if (!constraint->GetEnabled() || constraint->GetType() != JPH::EConstraintType::TwoBodyConstraint) continue;
+        const JPH::TwoBodyConstraint *tie = static_cast<const JPH::TwoBodyConstraint *>(constraint.GetPtr());
+        const JPH::Body *ends[2] = { tie->GetBody1(), tie->GetBody2() };
+        for (int index = 0; index < 2; ++index)
+        {
+            const uint32_t who = ends[index]->GetID().GetIndexAndSequenceNumber();
+            JPC_ZG_Mover *mover = std::lower_bound(out_movers, end, who, [](const JPC_ZG_Mover &one, uint32_t number) { return one.who < number; });
+            if (mover != end && mover->who == who) mover->way = std::max(mover->way, ends[1 - index]->GetLinearVelocity().Length() * in_dt);
+        }
+    }
+    return count;
+}
+
+/// Have a body stay where it is through the next step, however it is pushed: it has no
+/// speed until `JPC_ZG_Body_PutBack`.
+JPC_API void JPC_ZG_Body_Hold(JPC_PhysicsSystem *in_system, const JPC_ZG_Mover *in_mover)
+{
+    JPH::PhysicsSystem *system = reinterpret_cast<JPH::PhysicsSystem *>(in_system);
+    const JPH::BodyLockWrite lock(system->GetBodyLockInterfaceNoLock(), JPH::BodyID(in_mover->who));
+    if (!lock.Succeeded() || !lock.GetBody().IsDynamic()) return;
+    JPH::Body &body = lock.GetBody();
+    body.SetLinearVelocity(JPH::Vec3::sZero());
+    body.SetAngularVelocity(JPH::Vec3::sZero());
+    // It is about to go on: one that fell asleep here would hang in the air.
+    if (!in_mover->rests) body.ResetSleepTimer();
+}
+
+/// After a step: the body is what `in_mover` says it was before it, awake.
+JPC_API void JPC_ZG_Body_PutBack(JPC_PhysicsSystem *in_system, const JPC_ZG_Mover *in_mover)
+{
+    JPH::PhysicsSystem *system = reinterpret_cast<JPH::PhysicsSystem *>(in_system);
+    JPH::BodyInterface &bodies = system->GetBodyInterfaceNoLock();
+    const JPH::BodyID id(in_mover->who);
+    if (in_mover->driven || !bodies.IsAdded(id)) return;
+    const float *at = in_mover->position;
+    const float *turn = in_mover->rotation;
+    if (in_mover->rests && in_mover->held)
+    {
+        // It lies where it lay, and goes on being at rest unless something moved it: so all that touches it may sleep.
+        JPH::Body *body = system->GetBodyLockInterfaceNoLock().TryGetBody(id);
+        const float long_enough = system->GetPhysicsSettings().mTimeBeforeSleep;
+        const bool still = body->GetMotionProperties()->AccumulateSleepTime(0.0f, long_enough) == JPH::ECanSleep::CanSleep;
+        bodies.SetPositionAndRotation(id, JPH::RVec3(at[0], at[1], at[2]), JPH::Quat(turn[0], turn[1], turn[2], turn[3]), JPH::EActivation::DontActivate);
+        bodies.SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        if (still) body->GetMotionProperties()->AccumulateSleepTime(long_enough, long_enough);
+        return;
+    }
+    bodies.SetPositionAndRotation(id, JPH::RVec3(at[0], at[1], at[2]), JPH::Quat(turn[0], turn[1], turn[2], turn[3]), JPH::EActivation::Activate);
+    bodies.SetLinearAndAngularVelocity(id, zgVec3(in_mover->velocity), zgVec3(in_mover->spin));
+}
+
+// ─── A shape where nothing stands (src/physics/ground_question.zig) ─────────────
+
+/// A shape as the body it would be there has it: what is asked of it answers as that
+/// body does. `in_rotation` is as long as a body's has to be.
+static JPH::TransformedShape zgPlaced(const JPC_Shape *in_shape, const float in_position[3], const float in_rotation[4])
+{
+    const JPH::Shape *shape = reinterpret_cast<const JPH::Shape *>(in_shape);
+    const JPH::Quat rotation(in_rotation[0], in_rotation[1], in_rotation[2], in_rotation[3]);
+    return JPH::TransformedShape(JPH::RVec3(zgVec3(in_position)) + rotation * shape->GetCenterOfMass(), rotation, shape, JPH::BodyID());
+}
+
+/// Of what grows, only what is at least so far across.
+class ZgWideFilter final : public JPH::ShapeFilter
+{
+public:
+    explicit ZgWideFilter(float in_least) : mLeast(in_least) {}
+
+    bool ShouldCollide(const JPH::Shape *inShape, const JPH::SubShapeID &) const override
+    {
+        // A form itself has no mark: what is asked is the one around it.
+        return !zgIsGrown(inShape) || zgGrownWidth(inShape) >= mLeast;
+    }
+
+private:
+    float mLeast;
+};
+
+/// Whether a ray meets the shape nearer than `io_share` of its way: that share then,
+/// and which way the surface faces there. As `NarrowPhaseQuery::CastRay` for one hit.
+JPC_API bool JPC_ZG_Shape_CastRay(
+    const JPC_Shape *in_shape,
+    const float in_position[3],
+    const float in_rotation[4],
+    const float in_from[3],
+    const float in_along[3],
+    float in_min_width,
+    float *io_share,
+    float out_normal[3])
+{
+    const JPH::TransformedShape placed = zgPlaced(in_shape, in_position, in_rotation);
+    const JPH::RRayCast ray(JPH::RVec3(zgVec3(in_from)), zgVec3(in_along));
+    JPH::RayCastResult hit;
+    if (in_min_width > 0.0f && zgIsGrown(reinterpret_cast<const JPH::Shape *>(in_shape)))
+    {
+        JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> nearest;
+        placed.CastRay(ray, JPH::RayCastSettings(), nearest, ZgWideFilter(in_min_width));
+        if (!nearest.HadHit() || !(nearest.mHit.mFraction < *io_share)) return false;
+        hit = nearest.mHit;
+    }
+    else
+    {
+        hit.mFraction = *io_share;
+        if (!placed.CastRay(ray, hit)) return false;
+    }
+    *io_share = hit.mFraction;
+    placed.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, ray.GetPointOnRay(hit.mFraction)).StoreFloat3(reinterpret_cast<JPH::Float3 *>(out_normal));
+    return true;
+}
+
+/// Everything of the shape on a ray, as `JPC_ZG_Query_RaycastAll` finds it: how many,
+/// the nearest `in_most` of them written, nearest first, their `distance` the share of
+/// the way.
+JPC_API uint32_t JPC_ZG_Shape_CastRayAll(
+    const JPC_Shape *in_shape,
+    const float in_position[3],
+    const float in_rotation[4],
+    const float in_from[3],
+    const float in_along[3],
+    JPC_ZG_QueryHit *out_hits,
+    uint32_t in_most)
+{
+    const JPH::TransformedShape placed = zgPlaced(in_shape, in_position, in_rotation);
+    const JPH::RRayCast ray(JPH::RVec3(zgVec3(in_from)), zgVec3(in_along));
+    JPH::RayCastSettings settings;
+    settings.mTreatConvexAsSolid = true;
+    JPH::AllHitCollisionCollector<JPH::CastRayCollector> collector;
+    placed.CastRay(ray, settings, collector);
+    std::sort(collector.mHits.begin(), collector.mHits.end(), [](const JPH::RayCastResult &a, const JPH::RayCastResult &b) {
+        if (a.mFraction != b.mFraction) return a.mFraction < b.mFraction;
+        return a.mSubShapeID2.GetValue() < b.mSubShapeID2.GetValue();
+    });
+    const uint32_t count = std::min<uint32_t>(uint32_t(collector.mHits.size()), in_most);
+    for (uint32_t index = 0; index < count; ++index)
+    {
+        const JPH::RayCastResult &hit = collector.mHits[index];
+        const JPH::RVec3 point = ray.GetPointOnRay(hit.mFraction);
+        JPC_ZG_QueryHit &out = out_hits[index];
+        out.body_id = JPH::BodyID().GetIndexAndSequenceNumber();
+        JPH::Vec3(point).StoreFloat3(reinterpret_cast<JPH::Float3 *>(out.point));
+        placed.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point).StoreFloat3(reinterpret_cast<JPH::Float3 *>(out.normal));
+        out.distance = hit.mFraction;
+    }
+    return uint32_t(collector.mHits.size());
+}
+
+/// Whether a sphere carried along a line meets the shape nearer than `io_left`
+/// (`JPC_ZG_Query_SphereCast`'s `out_left`): that value then, and the hit, its
+/// `distance` the share of the way.
+JPC_API bool JPC_ZG_Shape_CastSphere(
+    const JPC_Shape *in_shape,
+    const float in_position[3],
+    const float in_rotation[4],
+    const float in_from[3],
+    float in_radius,
+    const float in_along[3],
+    float *io_left,
+    JPC_ZG_QueryHit *out_hit)
+{
+    const JPH::TransformedShape placed = zgPlaced(in_shape, in_position, in_rotation);
+    JPH::SphereShape sphere(in_radius);
+    sphere.SetEmbedded();
+    const JPH::RVec3 start(zgVec3(in_from));
+    const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(&sphere, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(start), zgVec3(in_along));
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+    placed.CastShape(cast, JPH::ShapeCastSettings(), start, collector);
+    if (!collector.HadHit() || !(collector.mHit.GetEarlyOutFraction() < *io_left)) return false;
+    const JPH::ShapeCastResult &hit = collector.mHit;
+    *io_left = hit.GetEarlyOutFraction();
+    out_hit->body_id = JPH::BodyID().GetIndexAndSequenceNumber();
+    JPH::Vec3(start + JPH::RVec3(hit.mContactPointOn2)).StoreFloat3(reinterpret_cast<JPH::Float3 *>(out_hit->point));
+    (-hit.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY()).StoreFloat3(reinterpret_cast<JPH::Float3 *>(out_hit->normal));
+    out_hit->distance = hit.mFraction;
+    return true;
+}
+
+/// Whether the shape is touched by the box of `in_half_extents` that `in_turn` (xyzw)
+/// turns about `in_center`, or by the ball of `in_radius` there when they are null.
+JPC_API bool JPC_ZG_Shape_Touches(
+    const JPC_Shape *in_shape,
+    const float in_position[3],
+    const float in_rotation[4],
+    const float in_center[3],
+    float in_radius,
+    const float *in_half_extents,
+    const float *in_turn)
+{
+    const JPH::TransformedShape placed = zgPlaced(in_shape, in_position, in_rotation);
+    const JPH::RVec3 center(zgVec3(in_center));
+    JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> any;
+    if (in_half_extents != nullptr && in_turn != nullptr)
+    {
+        JPH::BoxShape box(JPH::Vec3(zgHalfExtent(in_half_extents[0]), zgHalfExtent(in_half_extents[1]), zgHalfExtent(in_half_extents[2])), 0.0f);
+        box.SetEmbedded();
+        placed.CollideShape(&box, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sRotationTranslation(zgUnitQuat(in_turn), center), JPH::CollideShapeSettings(), center, any);
+    }
+    else
+    {
+        JPH::SphereShape ball(in_radius);
+        ball.SetEmbedded();
+        placed.CollideShape(&ball, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(center), JPH::CollideShapeSettings(), center, any);
+    }
+    return any.HadHit();
 }
 
 } // extern "C"

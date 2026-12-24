@@ -99,6 +99,13 @@ pub const Plan = struct {
         return self.path_buffer[0..self.path_len];
     }
 
+    /// Samples along each side of the whole map. Tiles that are not 2^n + 1 wide
+    /// and still repeat their neighbour's edge make it a sample a tile less, which
+    /// only their samples tell.
+    pub fn side(self: *const Plan) u32 {
+        return if (sharesEdges(self.tile_side)) self.tiles * (self.tile_side - 1) + 1 else self.tiles * self.tile_side;
+    }
+
     /// Whether `changed` (a project path) is one of its files.
     pub fn names(self: *const Plan, changed: []const u8) bool {
         var buffer: [max_path]u8 = undefined;
@@ -186,10 +193,8 @@ pub fn inspect(allocator: Allocator, files: Files, spec: []const u8, report: *Re
             return report.refuse("the tiled height map '{s}' has {d} tiles along x and more along y: it must be square", .{ spec, plan.tiles });
         }
     }
-    const widest = plan.tiles * plan.tile_side;
-    const joined = plan.tiles * (plan.tile_side - 1) + 1;
-    if ((if (sharesEdges(plan.tile_side)) joined else widest) > max_side) {
-        return report.refuse("the height map '{s}' is {d} samples a side; the most is {d}", .{ spec, if (sharesEdges(plan.tile_side)) joined else widest, max_side });
+    if (plan.side() > max_side) {
+        return report.refuse("the height map '{s}' is {d} samples a side; the most is {d}", .{ spec, plan.side(), max_side });
     }
     return plan;
 }

@@ -14,6 +14,7 @@ const Transform = @import("../math/transform.zig").Transform;
 
 const PhysicsWorld = physics.PhysicsWorld;
 const HeightField = physics.HeightField;
+const Opening = @import("../terrain/opening.zig").Opening;
 const HeightMap = height_map.HeightMap;
 const Scale = height_map.Scale;
 const RigidBody = components.RigidBody;
@@ -56,11 +57,15 @@ const Stage = struct {
     field: *HeightField,
 
     fn init(self: *Stage, map: HeightMap, scale: Scale) !void {
+        return self.initOpen(map, scale, &.{});
+    }
+
+    fn initOpen(self: *Stage, map: HeightMap, scale: Scale, openings: []const Opening) !void {
         self.* = .{ .world = World.init(allocator), .simulation = undefined, .map = map, .scale = scale, .field = undefined };
         errdefer self.map.deinit();
         self.simulation = try PhysicsWorld.create(allocator);
         errdefer self.simulation.destroy();
-        self.field = try self.simulation.buildHeightField(&self.map, scale, .{ 1, 1, 1 });
+        self.field = try HeightField.build(allocator, &self.map, scale, .{ 1, 1, 1 }, openings);
         errdefer self.field.destroy();
         try self.simulation.setHeightField(ground, self.field, .{ 0, 0, 0 }, still);
     }
@@ -147,6 +152,42 @@ test "what reaches past the far edges of the ground finds nothing there" {
             if (stage.simulation.sphereCast(from, 0.3, way, 300, .{})) |hit| try expect(@abs(hit.point[0]) < 64.6 and @abs(hit.point[2]) < 64.6);
         };
     }
+}
+
+test "a map left open for a volume has no ground in the opening, but for a strip a quad wide that sinks from its edge" {
+    var stage: Stage = undefined;
+    const openings = [_]Opening{ .{ .column = 32, .row = 48, .quads = 16 }, .{ .column = 96, .row = 0, .quads = 32 } };
+    try stage.initOpen(try hills(130), Scale.of(129, 20), &openings);
+    defer stage.deinit();
+    stage.step(1);
+    var random = std.Random.DefaultPrng.init(8);
+    var counts: [3]usize = @splat(0);
+    for (0..6000) |_| {
+        const column = random.random().float(f32) * 129;
+        const row = random.random().float(f32) * 129;
+        const x = column - 64.5;
+        const z = row - 64.5;
+        // How far inside an opening it is, in quads.
+        var inside: f32 = -1000;
+        for (openings) |opening| {
+            const wide: f32 = @floatFromInt(opening.quads);
+            const across = column - @as(f32, @floatFromInt(opening.column));
+            const down = row - @as(f32, @floatFromInt(opening.row));
+            inside = @max(inside, @min(@min(across, wide - across), @min(down, wide - down)));
+        }
+        const hit = stage.simulation.raycast(math.vec3(x, 500, z), math.vec3(0, -1, 0), 1000);
+        if (inside > 1) {
+            counts[0] += 1;
+            try expect(hit == null);
+            continue;
+        }
+        const lower = stage.at(x, z) - (hit orelse return error.TestUnexpectedResult).point[1];
+        counts[if (inside < 0) 1 else 2] += 1;
+        // An 8-bit sample of a block four metres high is good to 8 mm.
+        const sunk: f32 = if (inside < 0) 0 else 0.02 * inside;
+        try std.testing.expectApproxEqAbs(sunk, lower, 0.012);
+    }
+    for (counts) |count| try expect(count > 40);
 }
 
 test "a body dropped anywhere comes to rest on the ground, near its edges and corners included" {

@@ -21,7 +21,8 @@ test "Planet defaults: 200 m, seed 1, 20 m of relief, 16-cell chunks at 5 levels
     try expectEqual(@as(usize, 0), planet.getEdits().len);
     try std.testing.expectEqualStrings("ground", planet.getMaterial());
     try expect(planet.collision and planet.cast_shadows and planet.receive_shadows);
-    try expectEqual(@as(usize, 13), planet_mod.fields.len);
+    try expect(!planet.seamless);
+    try expectEqual(@as(usize, 14), planet_mod.fields.len);
 
     planet.setGraph("assets/mars.gen.json");
     planet.setEdits("assets/mars.edits.json");
@@ -42,7 +43,14 @@ test "TerrainVolume defaults: a 96 x 32 x 96 box, 8 m of relief, 4 levels" {
     try expectEqual(@as(f32, 8), volume.max_height);
     try expectEqual(@as(u32, 4), volume.detail);
     try std.testing.expectEqualStrings("ground", volume.getMaterial());
-    try expectEqual(@as(usize, 13), volume_mod.fields.len);
+    try expect(!volume.seamless and !volume.cuts_terrain);
+    try expectEqual(@as(usize, 15), volume_mod.fields.len);
+}
+
+test "how the levels of a world meet is draw-only, and nothing else of it is" {
+    for ([_][]const @import("../ecs/component_meta.zig").FieldDescriptor{ components.planet_meta.fields, components.terrain_volume_meta.fields }) |fields| {
+        for (fields) |field| try expectEqual(std.mem.eql(u8, field.name, "seamless"), field.presentation);
+    }
 }
 
 test "both are registered after the built-ins that came before them" {

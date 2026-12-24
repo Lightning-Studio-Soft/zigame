@@ -134,14 +134,14 @@ Two fighters, rounds, combos and special moves, each move a line in a file, agai
 
 ### Mountains and valleys from a height map
 
-Ground up to 8 × 8 km from a grey height picture or from noise, with rock on the steep parts, and grass, stones and trees that grow by rule. *New in 1.1.* [Read more](RENDERING.md#height-maps)
+Ground up to 8 × 8 km from a grey height picture or from noise, with rock on the steep parts, and grass, stones and trees that grow by rule. Trees and stones can stand in the way of whoever runs there. *New in 1.1.* [Read more](RENDERING.md#height-maps)
 
 - **Where:** Ask for it. A height map of your own is a 16-bit PNG or raw file in the project.
 - **Say:** “Make a valley with a river bed, grass on the flat ground and rock on the steep.”
 
 ### Planets and worlds from a seed
 
-A round planet, or a piece of ground, grown from a number: walk all around it, dig into it, and find what the seed hid there; a script can heap ground up as well. Large, but not endless. [Read more](PROCGEN.md#the-components)
+A round planet, or a piece of ground, grown from a number: walk all around it, dig into it, and find what the seed hid there; a script can heap ground up as well. A piece of it can be set into a landscape, for a cave in a hill. Large, but not endless. [Read more](PROCGEN.md#the-components)
 
 - **Where:** Open the example game seedworld to walk on one, and ask the agent for your own.
 - **Say:** “Make a small planet with a ruin to find on it.”

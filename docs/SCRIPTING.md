@@ -108,7 +108,8 @@ end
 - `zigame.time.paused()` says whether this frame is one a screen froze the world for.
 - The script can use everything a script can: `zigame.ui.*`, `zigame.vars`, the world. What
   it writes to the world is state (in the digest, in a replay); physics picks up a moved body
-  when the world runs again.
+  when the world runs again. A ray it casts meets the ground from the first frame on, and a body
+  where the last step left it: behind a title shown on start there are none yet.
 - Its sounds: the world's audio buses are paused with the world; `ui` and `music` play on
   (docs/AUDIO.md), so a menu's sounds go on the `ui` bus.
 - Input: a screen that `captures_input` lets only the six `ui_` actions and the pause action
@@ -310,7 +311,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `SpriteLighting` | `normal_map` (string), `normal_strength`, `lit` (bool) — how the `Sprite`/`Tilemap` beside it takes the 2D lights |
 | `Terrain` | `size`, `resolution` (int), `height`, `frequency`, `octaves` (int), `seed` (int), `material` (string), `cast_shadows`/`receive_shadows` (bools) — ground generated from noise, docs/RENDERING.md → "Terrain and water" |
 | `TerrainMaterials` | `materials` (a row table: `material`/`mask` (strings), `tile`, `mask_channel` (`"red"`/`"green"`/`"blue"`/`"alpha"`), `slope_min`/`slope_max`/`slope_blend`, `height_min`/`height_max`/`height_blend`) — up to eight materials painted over a height-mapped `Terrain` by slope, height and mask, docs/RENDERING.md → "Ground materials" |
-| `TerrainScatter` | `rules` (a row table: `mesh`/`material`/`mask` (strings), `density`, `spacing`, `slope_min`/`slope_max`, `height_min`/`height_max`, `mask_channel`, `on_material` (int), `scale` (vec3), `scale_jitter`, `sink`, `tilt`, `seed` (int), `draw_distance`, `cast_shadows` (bool), `weather_wind`) — grass, rocks and trees grown on a height-mapped `Terrain` by rule, docs/RENDERING.md → "What grows on the ground" |
+| `TerrainScatter` | `rules` (a row table: `mesh`/`material`/`mask` (strings), `density`, `spacing`, `slope_min`/`slope_max`, `height_min`/`height_max`, `mask_channel`, `on_material` (int), `scale` (vec3), `scale_jitter`, `sink`, `tilt`, `seed` (int), `draw_distance`, `cast_shadows` (bool), `weather_wind`, `solid` (`"none"`/`"whole"`/`"trunk"`), `trunk_width`) — grass, rocks and trees grown on a height-mapped `Terrain` by rule, docs/RENDERING.md → "What grows on the ground" |
 | `Water` | `size` (vec2), `resolution` (int), `color`, `wave_height`, `wave_length`, `wave_speed`, `direction` (degrees), `roughness` — moving water driven by the scene clock |
 | `ReflectionProbe` | `size` (vec3), `intensity`, `resolution` (int), `realtime` (bool) — a local reflection captured at the entity, docs/RENDERING.md → "Reflection probes" |
 | `Occluder` | `enabled` (bool) — marks an opaque cube or plane as hiding what is behind it from the draw lists, docs/RENDERING.md → "Occlusion culling" |
@@ -1061,20 +1062,20 @@ from a script — a shovel, an explosion, a builder:
 
 | Call | Answers |
 | --- | --- |
-| `zigame.planet.dig(x, y, z, r)` or `dig({x=, y=, z=}, r)` | makes a sphere of `r` metres (1 by default) air, in whichever world holds the world point; the number of chunks rebuilt, 0 when none is there |
+| `zigame.planet.dig(x, y, z, r)` or `dig({x=, y=, z=}, r)` | makes a sphere of `r` metres (1 by default) air, in whichever world holds the world point; how many of the finest chunks it reaches (the same on every machine, wherever its camera is), 0 when no world is there |
 | `zigame.planet.fill(x, y, z, r)` | the same sphere made rock |
 | `zigame.planet.smooth(x, y, z, r)` | the same sphere smoothed |
-| `zigame.planet.dig_box(center, half_extents)` | carves an axis-aligned box; chunks rebuilt |
-| `zigame.planet.fill_box(center, half_extents)` | fills an axis-aligned box; chunks rebuilt |
+| `zigame.planet.dig_box(center, half_extents)` | carves an axis-aligned box; the finest chunks it reaches |
+| `zigame.planet.fill_box(center, half_extents)` | fills an axis-aligned box; the finest chunks it reaches |
 | `zigame.planet.density(x, y, z)` | the density at a world point: negative inside rock, positive in air, about 0 on the surface; `nil` where no world is |
 | `zigame.planet.biome(x, y, z)` | biome index (`0..7`) at a world point, or `nil` |
 | `zigame.planet.normal(x, y, z)` | outward surface normal `{x, y, z}` from the density gradient, or `nil` |
-| `zigame.planet.ground(x, y, z)` | the ground under the point (over it, when the point is in rock) along the world's up there — a planet's radius, a volume's +Y — digs included, as `{x, y, z}`; from orbit too; `nil` when there is no world |
+| `zigame.planet.ground(x, y, z)` | the ground under the point (over it, when the point is in rock) along the world's up there — a planet's radius, a volume's +Y — digs included, as `{x, y, z}`; from orbit too; `nil` when there is no world. A volume that cuts a landscape (`cuts_terrain`) answers this, `normal`, `biome` and `up` over its own square alone: around it ask `zigame.terrain` |
 | `zigame.planet.up(x, y, z)` | the world's up at the point: away from a planet's centre, a volume's +Y |
 | `zigame.planet.structures()` | every ruin the worlds placed by rule (docs/PROCGEN.md → "Structures by rule"): `{x, y, z, pieces}` each, in world space, in placement order |
 | `zigame.planet.nearest_structure(x, y, z)` | the structure nearest the point: `{x, y, z, pieces, index, distance}`, or `nil` |
-| `zigame.terrain.height(x, z [, entity])` | world Y height of a `Terrain` at `(x, z)`, from its noise or its height map, or `nil` off it |
-| `zigame.terrain.normal(x, z [, entity])` | world-space unit surface normal `{x, y, z}` of a `Terrain` there, or `nil` |
+| `zigame.terrain.height(x, z [, entity])` | world Y height of a `Terrain` at `(x, z)`, from its noise or its height map, or `nil` off it; where a volume is set into the map (docs/PROCGEN.md → "A volume set into a height map"), of the topmost ground there: down in a pit, on the hill over a tunnel |
+| `zigame.terrain.normal(x, z [, entity])` | world-space unit surface normal `{x, y, z}` of a `Terrain` there, of the same ground, or `nil` |
 
 A script's edit is the running game's, like every change a script makes: nothing is written
 and Stop forgets it. **In a state-sync match the host digs**: on a client `dig`, `fill`,
@@ -1551,7 +1552,7 @@ docs/RENDERING.md); these ask about it:
 | `zigame.animation.param(entity, name)` | the parameter's value on the entity, its own or the machine's default: a number, or a boolean for a `bool` or a trigger; `nil` without a machine |
 | `zigame.animation.state(entity [, layer])` | the state that layer's machine is in and the seconds in it (`"Walk", 1.25`), the `Animator`'s without a layer; `nil` before its first step. A layer the machine plays nothing on is an error that names the nearest. The `animation_event` event is `{entity, name, state}`, and `layer` for a layer's |
 | `zigame.animation.reach(entity, limb, point [, normal])` | send a `LimbIk` limb (its `name`, its bone's name, or its number from 1) to `point` in the world, its palm or sole turned to `normal`; it plants where it arrives. A new point steps there; the same point again changes nothing, so a script may say it every frame |
-| `zigame.animation.find(entity, limb, point [, direction])` | the limb finds the surface near `point` by a ray (along `direction` through it, or from the limb's first joint through it) and goes there, turned to the surface, fingers closing until they touch |
+| `zigame.animation.find(entity, limb, point [, direction])` | the limb finds the surface near `point` by a ray (along `direction` through it, or from the limb's first joint through it) and goes there, turned to the surface, fingers closing until they touch. It lets go when that surface is gone and the ray finds no other |
 | `zigame.animation.plant(entity, limb [, point, normal])` | hold `point` (or where the limb touches now) in the world, whatever the body does, until it is sent elsewhere or released |
 | `zigame.animation.release(entity, limb)` | let go: the clip takes the limb back over its `fade` |
 | `zigame.animation.set_limb(entity, limb, fields)` | change some fields of one limb: `{ weight = 0.5, fingers = "Index1, Middle1" }`. A wrong limb, field or bone is an error that names the nearest real one |
@@ -1839,6 +1840,10 @@ The tool answers one JSON object:
   is its id (the conversions of "Project tools"). An answer past 256 KiB is refused with the
   reason: return a count or a few fields, not the world. A chunk up to 64 KiB is compiled; a
   lone expression is returned without `return`, as in the console.
+- **What a ray finds.** While the game plays, or is paused, a ray, a cast and an overlap of a chunk
+  find what a script's find in the tick: the ground of a `Planet` or a `TerrainVolume` and what grows
+  solid on a landscape too, however far from the camera and from the first tick on. Asking changes
+  nothing of the game. How high the ground is, `zigame.terrain.height` says without a ray.
 - **A chunk that fails changes nothing.** The answer is the tool's error, `run_lua:3: attempt to
   index a nil value`, and everything the chunk did before that line is **taken back**, so the
   chunk, corrected and sent whole, makes each thing once. That is every entity it spawned,
@@ -1850,9 +1855,9 @@ The tool answers one JSON object:
   says how many changes went (`"taken_back": 3`) and names the calls whose effect had left the
   game and stays (`"not_taken_back": ["zigame.save.write"]`): saves, sounds, the network,
   rumble, a push on a cloth, and a dig in a match whose host orders the digs. What could not be
-  put back is named there in words, as `the bodies' speeds` after a chunk that dug up more ground
-  than there are places for bodies. A table a `zigame.require` module keeps is not taken back
-  either.
+  put back is named there in words, as `the bodies' speeds` after a chunk that broke a thing into
+  more pieces than there are places for bodies. A table a `zigame.require` module keeps is not
+  taken back either.
 - `zigame.save.read` loads its save when the chunk has finished, as it waits for the end of the
   script phase in a game's own script: a chunk that fails has loaded nothing. While the game
   plays, what the save puts back is the running game's: it never reaches the scene Stop restores.

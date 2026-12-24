@@ -110,7 +110,7 @@ test "height_terrain: the GPU writes the vertices the arithmetic says, and every
     defer shared.deinit();
     var blended: usize = 0;
     for (picks) |pick| {
-        const vertices = try readVertices(field.meshOf(device.device, pick).vertex_buffer);
+        const vertices = try readVertices((try field.meshOf(allocator, device.device, pick)).?.vertex_buffer);
         defer allocator.free(vertices);
         const blend = height_tiles.Blend.of(chosen.grid, chosen.eye, &chosen.reach, pick.key);
         if (blend == .some) blended += 1;
@@ -215,7 +215,7 @@ test "height_terrain: a still camera writes nothing again and draws the same byt
     defer allocator.free(second);
     try expectEqual(stats.copied, renderer.height_terrains.stats.copied);
     try expectEqual(stats.written, renderer.height_terrains.stats.written);
-    try expectEqual(@as(usize, 0), support.differingBytes(first, second));
+    try reference_picture.expectExact(device.repeats, first, second);
 
     // The map gone (its file is being read again), nothing is drawn and the
     // tiles are let go.

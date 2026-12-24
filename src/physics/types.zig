@@ -7,6 +7,7 @@
 const std = @import("std");
 const math = @import("../math/vec.zig");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
+const Question = @import("ground_question.zig").Question;
 const Transform = @import("../math/transform.zig").Transform;
 const log = @import("../util/log.zig").scoped(.physics);
 
@@ -181,6 +182,113 @@ pub const StaticCast = struct {
     min_width: f32 = 0,
 };
 
+/// From its low corner to its high one, in the world.
+pub const Box = extern struct {
+    min: [3]f32,
+    max: [3]f32,
+};
+
+/// Where a query looks: a point or a line `along` from `from`, `grow` metres
+/// round about.
+pub const Sweep = struct {
+    from: [3]f32,
+    along: [3]f32 = .{ 0, 0, 0 },
+    grow: f32 = 0,
+
+    /// `max_distance` metres from `origin` along `direction`, whatever its length.
+    pub fn ray(origin: math.Vec, direction: math.Vec, max_distance: f32, grow: f32) Sweep {
+        const length = @sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+        const scale = if (length > 1e-6) max_distance / length else 0;
+        return .{
+            .from = .{ origin[0], origin[1], origin[2] },
+            .along = .{ direction[0] * scale, direction[1] * scale, direction[2] * scale },
+            .grow = grow,
+        };
+    }
+
+    /// Everything within `radius` of `center`.
+    pub fn around(center: math.Vec, radius: f32) Sweep {
+        return .{ .from = .{ center[0], center[1], center[2] }, .grow = radius };
+    }
+
+    /// Whether it meets the box from `min` to `max`. A question that is not
+    /// finite meets nothing, as in the engines.
+    pub fn meets(self: Sweep, min: [3]f32, max: [3]f32) bool {
+        return self.enters(min, max) != null;
+    }
+
+    /// The share of its way at which it comes to the box from `min` to `max`, 0 when it
+    /// starts there; null when it never does.
+    pub fn enters(self: Sweep, min: [3]f32, max: [3]f32) ?f32 {
+        if (!std.math.isFinite(self.grow)) return null;
+        var enter: f32 = 0;
+        var leave: f32 = 1;
+        for (0..3) |axis| {
+            const low = min[axis] - self.grow;
+            const high = max[axis] + self.grow;
+            const from = self.from[axis];
+            const along = self.along[axis];
+            if (!std.math.isFinite(from) or !std.math.isFinite(along)) return null;
+            if (along == 0) {
+                if (from < low or from > high) return null;
+                continue;
+            }
+            const first = (low - from) / along;
+            const second = (high - from) / along;
+            enter = @max(enter, @min(first, second));
+            leave = @min(leave, @max(first, second));
+            if (enter > leave) return null;
+        }
+        return enter;
+    }
+};
+
+/// **Ground that stands only under what moves** (docs/PHYSICS.md → "Streamed terrain
+/// chunks"): its owner has it stand there before a step, and shows a query the ground
+/// on its way whether it stands or not.
+pub const GroundHook = struct {
+    ctx: *anyopaque,
+    /// Show `question` what it may meet, the nearest first. The world stays as it is:
+    /// a question may come from inside a step.
+    ask: *const fn (ctx: *anyopaque, question: *Question) void,
+    /// Have the ground stand under whatever moves in the next `dt` seconds.
+    beforeStep: *const fn (ctx: *anyopaque, dt: f32) Held,
+};
+
+/// One thing that is awake and moves, before a step.
+pub const Mover = extern struct {
+    /// Where it is until the step is over, at the speed it has. A character's is all it may
+    /// touch; a body may be pushed out of its own.
+    box: Box,
+    /// The number of its body, or the entity of a character.
+    who: u32,
+    character: bool = false,
+    /// There is no ground for it yet: it stays as it is through the step.
+    held: bool = false,
+    /// It goes where it is told to, through any ground, and pushes what it meets. Nothing
+    /// holds it.
+    driven: bool = false,
+    /// A body that would sleep if what it touches let it.
+    rests: bool = false,
+    /// How far a body goes in the step, or what it is tied to if that goes further, metres.
+    /// A character's box has its own in it.
+    way: f32 = 0,
+    /// Where the middle of a body is before the step, or that of the ball a character stands on.
+    middle: [3]f32 = @splat(0),
+    /// What a body is like before the step, for one that has to be so again after it: its
+    /// place, how it is turned, its speed and its spin.
+    kept: [13]f32 = @splat(0),
+};
+
+/// What a step leaves as it is, for want of the ground under it.
+pub const Held = struct {
+    /// Nothing moves at all: there was no memory to say what may.
+    everything: bool = false,
+    /// All that moves, with what is `held` of it marked. What is not does not go through the
+    /// ground (`JoltWorld.keepOut`). The hook's until the next step.
+    movers: []Mover = &.{},
+};
+
 /// What a ray hit: the entity, the world-space point, the surface normal and how
 /// far along the ray it was.
 pub const RaycastHit = struct {
@@ -192,6 +300,32 @@ pub const RaycastHit = struct {
 
 /// The box around a body as it is now, in the world.
 pub const BodyBox = struct { min: [3]f32, max: [3]f32 };
+
+/// **Keep the lowest entities** (docs/PHYSICS.md → "Queries"): add `entity`
+/// to the `count` already kept in `out` unless it is there; once `out` is full
+/// it takes the place of the highest one kept when it is lower. A full answer
+/// is then the lowest entities that overlap, whatever order the engine found
+/// them in. `out` is not empty.
+pub fn keepLowest(out: []Entity, count: usize, entity: Entity) usize {
+    var highest: usize = 0;
+    for (out[0..count], 0..) |kept, index| {
+        if (kept == entity) return count;
+        if (kept > out[highest]) highest = index;
+    }
+    if (count < out.len) {
+        out[count] = entity;
+        return count + 1;
+    }
+    if (entity < out[highest]) out[highest] = entity;
+    return count;
+}
+
+/// Closest first, the lower entity first at the same distance: the order a
+/// `raycastAll` answer is in, and which hits it keeps when there are more.
+pub fn closerHit(_: void, lhs: RaycastHit, rhs: RaycastHit) bool {
+    if (lhs.distance != rhs.distance) return lhs.distance < rhs.distance;
+    return lhs.entity < rhs.entity;
+}
 
 /// The set of entity pairs currently touching, so `overlaps(a, b)` is a lookup
 /// rather than a shape query. Both engines fill it from their own begin/end

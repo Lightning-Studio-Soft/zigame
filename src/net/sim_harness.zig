@@ -20,7 +20,6 @@ const sim_network = @import("sim_network.zig");
 const session_mod = @import("session.zig");
 const lockstep_mod = @import("lockstep.zig");
 const input_frame_mod = @import("input_frame.zig");
-const state_snapshot = @import("state_snapshot.zig");
 const game_id_mod = @import("game_id.zig");
 const driver_mod = @import("driver.zig");
 const state_sync = @import("state_sync.zig");
@@ -237,7 +236,8 @@ pub const Report = struct {
     desync: ?lockstep_mod.Desync,
     /// No desync, every peer at the last tick, every final digest the same.
     in_sync: bool,
-    /// Why the run did not happen at all (a scene rollback cannot save).
+    /// What of the run rollback could not save (a simulation that outgrew its memory): it
+    /// ran to its end, but the guesses made from there on stood.
     refusal: ?[]u8,
     simulated_seconds: f64,
     wall_ms: u64,
@@ -493,24 +493,6 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
     if (players > session_mod.max_peers) return error.InvalidPeerCount;
     // Lockstep's and rollback's input message speaks of eight slots.
     if (options.model != .state_sync and players > lockstep_mod.max_players) return error.InvalidPeerCount;
-    // A scene rollback cannot carry is a refusal, not a desync.
-    if (options.model == .rollback) {
-        var sentence: [state_snapshot.refusal_len]u8 = undefined;
-        if (state_snapshot.physicsRefusal(peers[0].session, &sentence)) |why| {
-            return .{
-                .model = options.model,
-                .peers = try allocator.alloc(PeerReport, 0),
-                .ticks = 0,
-                .digests_compared = 0,
-                .desync = null,
-                .in_sync = false,
-                .refusal = try allocator.dupe(u8, why),
-                .simulated_seconds = 0,
-                .wall_ms = 0,
-                .bytes_per_second = 0,
-            };
-        }
-    }
     for (peers) |*peer| peer.session.ops().setPlayState(.playing) catch return error.ProjectFailed;
 
     // The wire and the sessions.
@@ -768,6 +750,13 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
     } else for (reports[1..]) |report| {
         if (report.final_digest != reports[0].final_digest or report.final_tick != reports[0].final_tick) in_sync = false;
     }
+    // Its guesses stood from there on: that is no match, however it ended.
+    const refused: ?[]const u8 = for (peers) |*peer| {
+        if (peer.driver.refusal().len > 0) break peer.driver.refusal();
+    } else null;
+    if (refused != null) in_sync = false;
+    const refusal = if (refused) |why| try allocator.dupe(u8, why) else null;
+    errdefer if (refusal) |text| allocator.free(text);
     var client_max: f64 = 0;
     for (reports[1..]) |report| client_max = @max(client_max, report.bytes_sent_per_second);
     const peer_count: f64 = @floatFromInt(peers.len);
@@ -789,7 +778,7 @@ pub fn run(allocator: Allocator, io: std.Io, dir: []const u8, options: Options) 
         .digests_compared = compared,
         .desync = desync,
         .in_sync = in_sync,
-        .refusal = null,
+        .refusal = refusal,
         .simulated_seconds = simulated_seconds,
         .wall_ms = @intCast(@divTrunc(ended_ns - started_ns, std.time.ns_per_ms)),
         .bytes_per_second = perSecond(bytes_sent, simulated_seconds) / peer_count,

@@ -11,7 +11,6 @@ const components = @import("../components/mod.zig");
 const action_ops = @import("action_ops.zig");
 const scene_ops = @import("scene_ops.zig");
 const native_ops = @import("native_ops.zig");
-const height_terrain_ops = @import("height_terrain_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
 const environment_atmosphere = @import("../environment/atmosphere.zig");
 const environment_weather = @import("../environment/weather.zig");
@@ -291,17 +290,15 @@ pub fn tickSystems(self: *Session, dt: f32) void {
         components.behaviours.beforePhysics(&behaviour_ctx, dt);
         timing.end(.movers, "", began);
     }
-    // The procedural worlds' chunks within reach of the camera are built
-    // now, before the step, so no body falls through ground still pending
-    // (docs/PROCGEN.md -> "Streaming"). Counted in the physics lap.
-    if (!world_frozen) {
+    // The procedural worlds' chunks right before the camera are built now,
+    // and their ground is there for the step: under whatever moves, whoever
+    // looks (docs/PROCGEN.md -> "Streaming", "Collision"). Behind a screen
+    // that pauses the world too: a script that runs there may ask for the
+    // ground. Counted in the physics lap.
+    {
         const began = timing.begin(procgen_ops.hasGround(self));
         procgen_ops.tick(self);
         timing.end(.ground, "", began);
-    } else {
-        // Behind a pausing title the scripts start all the same, and one that puts a thing on
-        // the ground casts a ray for it. A height map's ground is made by the tick alone.
-        height_terrain_ops.tick(self);
     }
     if (self.physics) |simulation| {
         if (!world_frozen) {
@@ -395,6 +392,9 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // same way a button does, and is performed here, after the tick.
     for (behaviour_ctx.requestedScreens()) |request| screen_ops.performScreenRequest(self, request);
     if (behaviour_ctx.quit_requested) self.quit_requested = true;
+    // The rock a hand or a foot looks for is meshed fine before it looks
+    // (docs/PROCGEN.md -> "Streaming").
+    if (!world_frozen) procgen_ops.beforeLimbs(self);
     if (!world_frozen) animation.tickWith(&self.world, script_ops.animationHooks(self), dt);
     lapSystem(self, .animation, &clock);
     // Cloth runs right after animation so skinned skeletons, BoneAttachments,

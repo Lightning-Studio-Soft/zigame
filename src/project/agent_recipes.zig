@@ -647,7 +647,9 @@ pub const all = [_]Recipe{
         \\`max_height`, `graph`: a `.gen.json` under `assets/` of noise, curve, blend, `caves` and
         \\`biome` nodes plus scatter rules for foliage and rocks (empty is the default;
         \\`.zigame/docs/PROCGEN.md` lists them; "icy poles" is a biome rule there, never a mesh);
-        \\`structures` names a `.wfc.json` tile set whose ruins the seed places. A
+        \\`structures` names a `.wfc.json` tile set whose ruins the seed places. A world you spawn
+        \\is drawn `seamless`, with no band where its levels of detail meet; in a scene file you
+        \\write by hand, say `"seamless": true`. A
         \\`FloatingOrigin` keeps a big world near zero; an `Environment` whose sky is
         \\atmosphere gives it air and a day. Seed + graph + edit log IS the world: compare its
         \\world_digest.
@@ -685,9 +687,14 @@ pub const all = [_]Recipe{
         \\**Ground and growth.** `TerrainMaterials` paints up to 8 materials over the map, each where
         \\its slope, its height and a `mask` picture say, each row over the ones before. `TerrainScatter`
         \\grows primitives by rule (density, spacing, slope, height, a mask, `on_material`, a seed): the
-        \\same places everywhere, drawn out to `draw_distance`, never solid.
+        \\same places everywhere, drawn out to `draw_distance`. A body goes through them until the rule's
+        \\`solid` says what stops it: `whole` for rocks, `trunk` for trees.
+        \\
+        \\**A cave, a tunnel, a hole.** A map has one height a place. A `TerrainVolume` with
+        \\`"cuts_terrain": true` over it is the land there: the map's own ground, until `edit_planet`
+        \\digs inside its box (`size`, around its entity). Put it in the scene, over one terrain.
         ,
-        .tools = &.{"eval"},
+        .tools = &.{ "eval", "edit_planet" },
         .example = &.{
             .{ .tool = "spawn", .args = "{\"name\":\"Land\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"Terrain\":{\"heightmap\":\"land.r16\",\"size\":1024,\"height\":160,\"material\":\"#5d7a45\"},\"TerrainMaterials\":{\"materials\":[{\"material\":\"#77736b\",\"slope_min\":30},{\"material\":\"#f2f2f2\",\"height_min\":120,\"height_blend\":12}]},\"TerrainScatter\":{\"rules\":[{\"mesh\":\"cone\",\"material\":\"#2e5a2a\",\"density\":0.004,\"spacing\":4,\"on_material\":0,\"scale\":[2,6,2]}]}}}", .note = "assets/land.r16, 1025 x 1025 samples; rock on the steep, snow up high, trees on the rest" },
             .{ .tool = "eval", .args = "{\"expression\":\"terrain.height(120, -80)\"}", .note = "where to stand something" },

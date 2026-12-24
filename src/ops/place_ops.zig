@@ -39,6 +39,7 @@ const prefab_ops = @import("prefab_ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const scene_ops = @import("scene_ops.zig");
 const art_style_ops = @import("art_style_ops.zig");
+const procgen_ops = @import("procgen_ops.zig");
 const zm = @import("zmath");
 
 const Session = ops_mod.Session;
@@ -368,7 +369,10 @@ const Builder = struct {
             while (iterator.next()) |entry| {
                 const meta = self.session.registry.getMetaByName(entry.key_ptr.*) orelse
                     return self.refuse("{s}: unknown component \"{s}\" (get_schema lists them)", .{ label, entry.key_ptr.* });
+                // A prefab's instance may have it already.
+                const fresh = !self.world.hasComponentByMeta(entity, meta);
                 const ptr = self.world.ensureComponentByMeta(entity, meta) catch return error.OutOfMemory;
+                if (fresh) procgen_ops.startNew(meta, ptr);
                 var diag = serialization.Diag{};
                 serialization.applyComponentJsonRegistryDiag(&self.session.registry, meta, ptr, entry.value_ptr.*, &diag) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,

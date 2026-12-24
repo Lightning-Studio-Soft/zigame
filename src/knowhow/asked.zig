@@ -100,6 +100,7 @@ pub const all = [_]Asked{
     ask("procedural planet", "planets"),
     ask("minecraft like digging", "planets"),
     ask("infinite world", "planets"),
+    ask("a cave in a hill", "planets"),
     ask("how do i make mountains", "landscape"),
     ask("import a heightmap", "landscape"),
     ask("grass and trees everywhere", "landscape"),

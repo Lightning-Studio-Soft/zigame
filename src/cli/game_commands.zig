@@ -7,6 +7,7 @@ const args_mod = @import("args.zig");
 const api = @import("../ops/api.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
+const planet_command = @import("planet_command.zig");
 const host_mode = @import("../audio/host_mode.zig");
 const mcp_tools = @import("../mcp/tools.zig");
 const net_address = @import("net_address.zig");
@@ -364,7 +365,7 @@ pub fn runPlanet(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 try out.writeAll("[");
                 for (rows, 0..) |row, index| {
                     if (index > 0) try out.writeAll(",");
-                    try out.print("{{\"entity\":{d},\"name\":{f},\"kind\":\"{s}\",\"seed\":{d},\"radius\":{d},\"wanted\":{d},\"visible\":{d},\"cached\":{d},\"pending\":{d},\"triangles\":{d},\"chunk_builds\":{d},\"sample_ms\":{d:.2},\"mesh_ms\":{d:.2},\"edits\":{d},\"collision_bodies\":{d},\"scatter_instances\":{d},\"structures\":{d},\"structure_pieces\":{d},\"digest\":\"{x:0>16}\",\"world_digest\":\"{x:0>16}\",\"graph\":{f},\"edits_path\":{f}}}", .{
+                    try out.print("{{\"entity\":{d},\"name\":{f},\"kind\":\"{s}\",\"seed\":{d},\"radius\":{d},\"wanted\":{d},\"visible\":{d},\"cached\":{d},\"pending\":{d},\"triangles\":{d},\"chunk_builds\":{d},\"sample_ms\":{d:.2},\"mesh_ms\":{d:.2},\"edits\":{d},\"collision_bodies\":{d},\"scatter_instances\":{d},\"structures\":{d},\"structure_pieces\":{d},\"digest\":\"{x:0>16}\",\"world_digest\":\"{x:0>16}\",\"graph\":{f},\"edits_path\":{f}", .{
                         row.entity,                        std.json.fmt(row.getName(), .{}), @tagName(row.kind),
                         row.seed,                          row.radius,                       row.wanted,
                         row.visible,                       row.cached,                       row.pending,
@@ -374,6 +375,8 @@ pub fn runPlanet(init: std.process.Init, invocation: Invocation, out: *Writer) !
                         row.digest,                        row.world_digest,                 std.json.fmt(row.getGraph(), .{}),
                         std.json.fmt(row.getEdits(), .{}),
                     });
+                    if (row.terrain) |terrain| try out.print(",\"terrain\":{d}", .{terrain});
+                    try out.writeAll("}");
                 }
                 try out.writeAll("]\n");
                 return exit_ok;
@@ -397,6 +400,7 @@ pub fn runPlanet(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 if (row.scatter_instances > 0 or row.structures > 0) {
                     try out.print("  {d} scatter instance(s); {d} structure(s) of {d} piece(s); world digest {x:0>16}\n", .{ row.scatter_instances, row.structures, row.structure_pieces, row.world_digest });
                 }
+                if (row.terrain) |terrain| try out.print("  set into the ground of entity {d}\n", .{terrain});
             }
         },
         .regenerate => {
@@ -427,21 +431,15 @@ pub fn runPlanet(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 .smooth => .smooth,
                 else => unreachable,
             };
-            const result = ops.editPlanet(.{
+            return planet_command.edit(ops, .{
                 .entity = entity,
                 .op = op,
                 .center = center,
                 .radius = invocation.radius orelse 1,
-            }) catch |err| return describeOpsError(err, out);
-            if (invocation.json) {
-                try out.print("{{\"chunks\":{d},\"ms\":{d:.2},\"edits\":{d},\"saved\":{},\"edits_path\":{f}}}\n", .{ result.chunks, result.ms, result.edits, result.saved, std.json.fmt(result.getEditsPath(), .{}) });
-            } else {
-                try out.print("{s} at ({d:.1}, {d:.1}, {d:.1}) r {d:.2} on {d}: {d} chunk(s) remeshed in {d:.1} ms; {d} edit(s) in {s}{s}\n", .{
-                    @tagName(op),               center[0],             center[1],                            center[2],
-                    invocation.radius orelse 1, entity,                result.chunks,                        result.ms,
-                    result.edits,               result.getEditsPath(), if (result.saved) " (saved)" else "",
-                });
-            }
+            }, invocation.json, out) catch |err| switch (err) {
+                error.WriteFailed => |gone| return gone,
+                else => |refused| return describeOpsError(refused, out),
+            };
         },
     }
     return exit_ok;

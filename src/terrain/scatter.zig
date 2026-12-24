@@ -216,6 +216,21 @@ pub fn keptAt(count: usize, distance: f32, draw_distance: f32) usize {
     return @intFromFloat(@round(@as(f32, @floatFromInt(count)) * share));
 }
 
+/// What the places of a rule come from, as one number: another when any of it is.
+/// `map_id` and `masks_id` are the numbers of the map and the masks (`Handle`,
+/// `Masks`). Never 0.
+pub fn signatureOf(ground: Ground, map_id: u64, masks_id: u64, rule: *const ScatterRule, rule_index: u32) u64 {
+    var hasher = std.hash.Wyhash.init(0x5CA7);
+    for ([_]u64{ map_id, masks_id, rule_index }) |part| hasher.update(std.mem.asBytes(&part));
+    hasher.update(std.mem.asBytes(&ground.scale.size));
+    hasher.update(std.mem.asBytes(&ground.scale.height));
+    inline for (@typeInfo(ScatterRule).@"struct".field_names) |name| hasher.update(std.mem.asBytes(&@field(rule.*, name)));
+    if (rule.on_material >= 0) for (ground.materials) |*row| {
+        inline for (@typeInfo(terrain_materials.GroundMaterial).@"struct".field_names) |name| hasher.update(std.mem.asBytes(&@field(row.*, name)));
+    };
+    return hasher.final() | 1;
+}
+
 /// Hash of places, byte for byte.
 pub fn digest(placed: []const Placed) u64 {
     return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(placed));

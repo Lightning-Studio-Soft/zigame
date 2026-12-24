@@ -1,7 +1,7 @@
 //! The Session seams the netcode stands on: network input frames drive every
 //! slot the same way and shut the local input out; a state captured mid-play
 //! restores and re-simulates to the digest the first run reached, its bodies
-//! included; ground that each machine builds for itself is refused in a
+//! included; a simulation that has outgrown the memory it goes back in is refused in a
 //! sentence.
 const std = @import("std");
 const api = @import("../ops/api.zig");
@@ -416,24 +416,23 @@ test "an origin that moved in a tick taken back moves again with it: the bodies 
     try expectAt(session, wearer, 0);
 }
 
-test "bodies on ground that each machine builds around its own camera are refused in a sentence" {
+test "a simulation that has outgrown the memory it goes back in is refused in a sentence" {
     var played = try Played.init("empty");
     defer played.deinit();
     const session = played.session;
-    const planet = try session.world.createNamedEntity("Planet");
-    try session.world.setComponent(planet, Transform, .{});
-    try session.world.setComponent(planet, components.Planet, .{});
+    try state_snapshot.begin(session);
     var sentence: [state_snapshot.refusal_len]u8 = undefined;
     try expect(state_snapshot.physicsRefusal(session, &sentence) == null);
 
-    const walker = try session.world.createNamedEntity("Walker");
-    try session.world.setComponent(walker, Transform, .{});
-    try session.world.setComponent(walker, components.CharacterBody, .{});
+    const simulation = session.physics.?;
+    // As a body it had no room for leaves it.
+    simulation.rewind.?.block.spilled = true;
     const refusal = state_snapshot.physicsRefusal(session, &sentence) orelse return error.ExpectedARefusal;
-    try expect(std.mem.indexOf(u8, refusal, "Planet") != null);
+    try expect(std.mem.indexOf(u8, refusal, "outgrew the") != null);
     try expect(std.mem.indexOf(u8, refusal, "state_sync") != null);
     try expectError(error.PhysicsInTheScene, StateSnapshot.capture(allocator, session));
-    session.world.getComponentMut(planet, components.Planet).?.collision = false;
+    // Until it is a new one.
+    simulation.reset();
     try expect(state_snapshot.physicsRefusal(session, &sentence) == null);
 }
 

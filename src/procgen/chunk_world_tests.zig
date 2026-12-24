@@ -4,6 +4,8 @@
 const std = @import("std");
 const chunk_world = @import("chunk_world.zig");
 const graph_mod = @import("graph.zig");
+const jobs = @import("../util/jobs.zig");
+const steady_memory = @import("../util/steady_memory.zig");
 
 const ChunkWorld = chunk_world.ChunkWorld;
 const ChunkKey = chunk_world.ChunkKey;
@@ -46,9 +48,9 @@ test "chunk boxes: the root spans the world, a level halves, children tile their
     defer world.deinit();
     const root = world.rootKey();
     const root_box = world.chunkBox(root);
-    try expectEqual(-world.root_half, root_box.min[0]);
-    try expectEqual(world.root_half, root_box.max[0]);
-    try expect(world.root_half > 44);
+    try expectEqual(world.root_min[0], root_box.min[0]);
+    try expectEqual(-world.root_min[0], root_box.max[0]);
+    try expect(world.root_size > 88);
     try expectEqual(world.chunkSize(3) / 2, world.chunkSize(2));
     try expectEqual(world.chunkSize(0) / 8, world.cellSize(0));
     var volume: f32 = 0;
@@ -240,4 +242,85 @@ test "three threads build the same chunks as one" {
     try three.flush();
     try expectEqual(one.digest(), three.digest());
     try expectEqual(one.stats().visible, three.stats().visible);
+}
+
+test "a pool of one, of three and of eight threads builds every chunk to the same bytes, in whatever pieces the frames ask for it" {
+    var graph = try Graph.parse(allocator, graph_mod.default_json);
+    defer graph.deinit();
+    // Caves, scatter and edits: everything a chunk is made of.
+    const spec = chunk_world.Spec{ .kind = .volume, .size = .{ 96, 48, 96 }, .seed = 11, .max_height = 8, .resolution = 8, .detail = 3, .lod_distance = 1.5 };
+    const path = [_][3]f32{ .{ -40, 10, 0 }, .{ -10, 9, 12 }, .{ 25, 12, 20 }, .{ 25, 12, 20 } };
+    var wanted: [path.len]u64 = undefined;
+    for ([_]u32{ 1, 3, 8 }) |threads| {
+        var pool = try jobs.Pool.init(allocator, std.testing.io, threads);
+        defer pool.deinit();
+        for ([_]?f32{ null, 0, 2 }) |budget| {
+            var world = try ChunkWorld.init(allocator, &graph, spec, .{ .pool = &pool, .chunk_allocator = std.heap.page_allocator, .frame_budget_ms = budget orelse 0, .io = if (budget == null) null else std.testing.io });
+            defer world.deinit();
+            _ = try world.edit(.{ .center = .{ -10, 0, 12 }, .radius = 5 });
+            for (path, &wanted) |camera, *number| {
+                // A few frames within the budget, then the rest at once.
+                for (0..3) |_| try world.update(camera);
+                try world.updateNear(camera, 20);
+                try world.flush();
+                const digest = world.digest();
+                if (threads == 1 and budget == null) number.* = digest;
+                try expectEqual(number.*, digest);
+            }
+        }
+    }
+}
+
+test "a camera that stands still costs nothing once its view is there" {
+    var graph = try Graph.parse(allocator, hills_json);
+    defer graph.deinit();
+    var world = try ChunkWorld.init(allocator, &graph, small, .{});
+    defer world.deinit();
+    const camera = [3]f32{ 0, 42, 0 };
+    try world.update(camera);
+    try world.flush();
+    const digest = world.digest();
+    const walks = world.choices;
+    const settlings = world.settlings;
+    const builds = world.stats().chunk_builds;
+    for (0..5) |_| {
+        try world.update(camera);
+        try world.updateNear(camera, 30);
+    }
+    try expectEqual(walks, world.choices);
+    try expectEqual(settlings, world.settlings);
+    try expectEqual(builds, world.stats().chunk_builds);
+    try expectEqual(digest, world.digest());
+}
+
+test "a walk of the octree there was no memory for leaves the list before it, and the next one is whole" {
+    var graph = try Graph.parse(allocator, hills_json);
+    defer graph.deinit();
+    const eyes = [2][3]f32{ .{ 0, 400, 0 }, .{ 0, 42, 0 } };
+    var fresh = try ChunkWorld.init(allocator, &graph, small, .{});
+    defer fresh.deinit();
+    try fresh.update(eyes[1]);
+    // It outlives what was made with it.
+    var failing = std.testing.FailingAllocator.init(steady_memory.allocator, .{});
+    var world = try ChunkWorld.init(failing.allocator(), &graph, small, .{ .chunk_allocator = allocator });
+    defer world.deinit();
+    try world.update(eyes[0]);
+    const before = try allocator.dupe(ChunkKey, world.wantedChunks());
+    defer allocator.free(before);
+    try expect(before.len > 0 and fresh.wantedChunks().len > 40 + before.len);
+    var kept: usize = 0;
+    var failures: usize = 0;
+    while (true) : (failures += 1) {
+        errdefer std.debug.print("allocation {d} failed: {d} chunks wanted, {d} before and {d} in a new world\n", .{ failures, world.wantedChunks().len, before.len, fresh.wantedChunks().len });
+        // The memory runs out one allocation later each time.
+        failing.fail_index = failing.alloc_index + failures;
+        const done = if (world.update(eyes[1])) |_| true else |_| false;
+        failing.fail_index = std.math.maxInt(usize);
+        if (done) break;
+        const list = if (world.wantedChunks().len == before.len) before else fresh.wantedChunks();
+        try std.testing.expectEqualSlices(ChunkKey, list, world.wantedChunks());
+        kept += @intFromBool(list.ptr == before.ptr);
+    }
+    try std.testing.expectEqualSlices(ChunkKey, fresh.wantedChunks(), world.wantedChunks());
+    try expect(kept > 1);
 }

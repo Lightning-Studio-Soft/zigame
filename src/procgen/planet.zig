@@ -58,4 +58,5 @@ test {
     _ = @import("golden_tests.zig");
     _ = @import("gate27_tests.zig");
     _ = @import("gate27a_tests.zig");
+    _ = @import("flight_tests.zig");
 }

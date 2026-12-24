@@ -1318,6 +1318,10 @@ at most 600,000 triangles, copying at most 5 tiles a frame.
 
 A terrain's scale may stretch it; a negative one (a mirror) is not supported on a height map.
 
+**Where a volume is set into it** (docs/PROCGEN.md → "A volume set into a height map") the map is left
+open: a tile that meets the opening has indices of its own, without the quads that lie in it
+(`terrain/opening.zig`), and every other tile shares one index buffer as before.
+
 **A cliff close up.** The ground is shaded by the normals at its samples, blended across each
 quad. Where it turns from flat to steep within one sample, at the foot or the crest of a cliff, the
 line where the sun leaves the wall falls inside one quad, and the quads along the cliff draw it as a
@@ -1336,10 +1340,11 @@ teeth at that distance.
 
 **Ground and growth.** Up to eight materials by slope, height and mask are a `TerrainMaterials`
 beside the terrain ("Ground materials"), and grass, rocks and trees by rule a `TerrainScatter`
-("What grows on the ground"). Caves are a `TerrainVolume`'s.
+("What grows on the ground"). Caves, and ground that can be dug, are a `TerrainVolume` set into the
+map with `cuts_terrain`.
 
 **Left:** the noise terrain wears one material (ground materials are a height map's) and stays one
-mesh of at most 256²; growth is primitives, not models, and nothing grown is solid; a ground
+mesh of at most 256²; growth is primitives, not models; a ground
 material's maps other than its colour and its normal map are not read; water has no refraction,
 depth fade or foam, and floats nothing by itself (`Buoyancy`, a box of water beside it, does:
 docs/PHYSICS.md). It mirrors the sky or a probe, and what is on screen where the camera asks for
@@ -1376,8 +1381,9 @@ into a third (`gpu/height_ground.zig`); again when a picture or a mask changes. 
 
 **No repeat across kilometres.** A picture is read twice, each read turned and shifted by a variant
 that wanders slowly over the ground (a value noise two and a half repeats across), and the two are
-blended as it runs from one variant to the next. A second, larger scale only moves the repeat
-further out; a turn per grid cell needs four reads to hide the cells' edges. In
+blended as it runs from one variant to the next. The lean of its normal map is turned with it, so a
+bump is lit from the side the light is on whichever way its picture lies. A second, larger scale
+only moves the repeat further out; a turn per grid cell needs four reads to hide the cells' edges. In
 `height_ground_tests.zig` a picture repeated every 4 m is 0.99 alike to itself one to three repeats
 along when a terrain wears it plainly, and 0.04 as a ground material.
 
@@ -1387,6 +1393,12 @@ nowhere. The Session hands them to the renderer and to growth through the hidden
 `ground_rules.Masks` on the entity; `terrain/ground_rules.zig` says on the CPU what the shader says
 on the GPU, for growth that keeps to one material. A terrain without the component, or with no
 rows, draws as before, byte for byte.
+
+**The rock of a volume set into the map** (docs/PROCGEN.md → "A volume set into a height map") is
+one more material of the same ground, read along the three axes so that a wall and a roof are not
+smeared (`ground_rock`). It takes a slot the rows leave free, or the row's with the same `material`;
+with all eight rows in use it is the last row that lies on the steepest ground (`slope_max` 90). A
+terrain with no rows keeps its own material, and a ground is made for its volumes' rock alone.
 
 `zigame check` names a mask or a row's picture that is not there, either component on an entity
 with no `Terrain` or on a terrain with no height map, growth kept to a material slot the terrain
@@ -1406,6 +1418,7 @@ has not, and a `mesh` that is no primitive (`project/render_check.zig`).
 | `seed` | another seed, other places |
 | `draw_distance`, `cast_shadows` | metres from the eye it is drawn to, and its shadow |
 | `weather_wind` | how much of the `Weather`'s wind it leans with, 1 all of it and 0 none |
+| `solid`, `trunk_width` | what of it stops a body: `none`, `whole` or `trunk`, a post so many metres across (docs/PHYSICS.md → "What grows, solid") |
 
 **The same places on every machine.** A rule's candidates are a grid over the whole map at its
 pitch (one over the root of the density, or the spacing if wider), each moved within its square so
@@ -1420,7 +1433,9 @@ seen longest ago, and of any not seen for 600 frames (`gpu/height_scatter.zig`).
 instanced draw: whole out to two thirds of its distance, then fewer and fewer by a rank each place
 drew, none past it, so the edge of the growth is a thinning and never a line. A frame draws at most
 1,048,576 things and grows at most 48 cells while the eye moves; a still picture grows all it sees.
-Nothing grown is simulated or solid: a tree a body must stop at is an entity of its own.
+In a volume set into the map nothing stands where the ground was dug, buried or carved, and a dig has
+only the cells it reached grown again (`procgen/window_ground.zig`).
+Nothing grown is simulated: a tree that falls, or a rock that is pushed, is an entity of its own.
 
 **Kept on the GPU** (`gpu/kept_growth.zig`). What the things of a cell are drawn with is worked out once,
 when the cell first comes into view, and written there: 176 bytes each, 762,600 of them at most (134 MB;
@@ -1867,9 +1882,10 @@ that raises `wetness` over a minute lets it rain (`components/surface_wear.zig`,
 - **Everything follows it**: with `depth` the wear lies on the stones and in the joints, and a puddle
   mirrors the screen on a floor that is dull when it is dry ("Screen-space reflections").
 - **Only on what `pbr.wgsl` lights**: not on a toon or an unlit surface, one with a layer ("Surface
-  layers") or a shader of the game's own, a terrain with ground materials, cloth, water, a crowd unit
-  or a sprite. A `Breakable`'s pieces come clean: they take the intact thing's material by its name, and
-  neither its wear nor a `Material` beside its mesh.
+  layers") or a shader of the game's own, a terrain with ground materials, cloth, water, a crowd unit,
+  a sprite, a `Planet` or a `TerrainVolume`. One that is set into a terrain has the terrain's wear on its
+  ground, and none where it was dug. A `Breakable`'s pieces come clean: they take the intact thing's
+  material by its name, and neither its wear nor a `Material` beside its mesh.
 
 The mask is bound in a group of its own (3), so a worn surface reads 14 of the 16 textures a browser
 gives it. A surface without wear pays nothing, and what a worn one costs is what it covers. Measured as
@@ -2349,9 +2365,12 @@ each joint closes by `grip` degrees. **Planted** (`plant`, on by default): a lim
 arrives within a centimetre holds that world point whatever the body does, until the
 point it wants is `step` away or out of reach; then it **steps** there over `step_time`,
 lifted `step_height` off the surface in an arc, and plants again; a free limb farther
-than 2 cm from its next point steps there too rather than jump. **The body follows** what
-the limbs cannot reach: `body` (the hips when empty) moves toward the average of how far
-each goal lies past its chain's length, within `body_reach`, at `body_speed`. **Clearance**
+than 2 cm from its next point steps there too rather than jump. A `find` limb whose ray
+meets nothing any more, with nothing left under its hold either (the rock was dug away, or
+moved off), lets go, and the clip takes it back over `fade`; one told a point (`reach`,
+Lua's `plant`) holds it whatever is there. **The body follows** what the limbs cannot
+reach: `body` (the hips when empty) moves toward the average of how far each goal lies past
+its chain's length, within `body_reach`, at `body_speed`. **Clearance**
 (`animation/limb_ik_clear.zig`, whenever the hooks give a ray): a limb never passes through
 what it reaches. Before a limb takes a point, its chain is bent there (the limb alone, the
 body where it is) and each bone is cast against the world, joint to joint: its centre line
@@ -2410,17 +2429,30 @@ lip, and went farther onto it only with its shoulder 47 cm or more over the edge
 Jolt the numbers are the same, and a second run gives the same solve and the same state
 digest; on a device, each planted hand, seen from its own side, is drawn on its hold or the
 ledge at five moments of the climb, and the mantle from the side, along the wall, at eight.
+**On voxel rock** (`ops/climb_voxel_gate_tests.zig`, `gpu/climb_voxel_render_tests.zig`): the
+same route on a `TerrainVolume` of 6.6 cm cells whose edit log piles up a wall of boulders, a
+knob for each hold and a ledge that is nowhere level, while a camera swings around the climber
+at 2.5 to 6 m and the rock around it changes its level of detail 309 times. In 854 frames no
+limb came late; over 2,322 planted samples none had no surface under it, the farthest contact
+was 0.14 mm off, the largest drift 0.145 mm a frame, palms and soles lay flat within 0.02°, and
+no arm or leg was more than 16.1 mm in the triangles that were solid on that tick (the same
+17.5 mm limit); the second run gave the same solve and digest, and on a device every contact is
+within 4 mm of the rock that is drawn. Three things make a voxel wall climbable: `seamless` on
+the volume, holds larger than a cell (the mesher rounds what is smaller, and the corner between
+a knob and the face behind it by half a cell), and a `step_height` above the rock's unevenness
+(16 cm here: a foot goes over the ledge's edge heel last).
 Measured too (`limb_ik_tests.zig`, `look_at_tests.zig`, `limb_ik_tick_tests.zig`,
 `limb_ik_clear_tests.zig`, `ops/limb_ik_ops_tests.zig`): an arm puts its palm's centre on
 a wall point to a millimetre, flat to within half a degree, both bones their length to
 0.1 mm; a three-bone spine brings the head to a point; a point behind turns the head 45°
 and no more, and neck, head and eyes share a glance with the eyes ending on it; a planted hand
 holds its point to 0.1 mm while the body slides a centimetre a tick, and steps once pulled
-30 cm; a hand finds a 40° overhang and lies flat on it; a hand told onto a ledge's top from
-below holds its lip, its arm in front of the wall, and steps onto the top once the body is
-over the edge, and back to the lip when the body drops again, never sliding; a step from the
-wall onto the top is pushed out of the rock on its way; through a Session, a script's
-hand lies on a Jolt box within 2 mm and holds while the body drops 5 mm a tick.
+30 cm; a hand finds a 40° overhang and lies flat on it; a hand whose rock moved a metre off
+lets go on that tick; a hand told onto a ledge's top from below holds its lip, its arm in
+front of the wall, and steps onto the top once the body is over the edge, and back to the
+lip when the body drops again, never sliding; a step from the wall onto the top is pushed
+out of the rock on its way; through a Session, a script's hand lies on a Jolt box within
+2 mm and holds while the body drops 5 mm a tick.
 
 **Morph targets** (`Morph`, `animation/morph.zig`). The weights a morphed primitive wears
 this frame (`morph.weightsFor`) start from the file's `mesh.weights`; each layer of the
@@ -2477,8 +2509,8 @@ downloaded binary carries them, and THIRD_PARTY_NOTICES.md credits them; under 2
 
 **Left:** a state machine's blend-tree axes from its parameters (a state plays a tree as its `BlendTree` sets it), sub-machines and a transition that waits for a fade to end; a pelvis offset for foot IK (a foot climbs a step but reaches below the entity's
 floor only as far as the leg's slack); for limb IK, a climbing controller (which hold
-next: the route is a script's), the fingers, head and spine kept clear of the rock (the arms and legs are), a smooth
-motion presentation of the planted contacts, and the climb on voxel rock (`TerrainVolume`); root motion's rotation (a
+next: the route is a script's), the fingers, head, spine and heels kept clear of the rock (the arms and legs are), and a
+smooth motion presentation of the planted contacts; root motion's rotation (a
 turning clip's yaw stays in the pose — only horizontal travel moves the entity) and a root
 bone other than the skin's topmost joint; GPU morphing (the CPU writes a morphed copy per
 entity each frame: fine for faces and props, a ceiling for a crowd of morphing characters)

@@ -313,6 +313,32 @@ test "how_to: what the engine does not have is said first, with the nearest it h
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
+/// What is made with one setting of a component that does much else, as a person
+/// asks for it, and that setting.
+const settings = [_]struct { ask: []const u8, name: []const u8 }{
+    .{ .ask = "make a cave", .name = "`cuts_terrain`" },
+    .{ .ask = "dig a hole", .name = "`cuts_terrain`" },
+    .{ .ask = "a tunnel through a hill", .name = "`cuts_terrain`" },
+    .{ .ask = "cave in a landscape", .name = "`cuts_terrain`" },
+    .{ .ask = "trees you can't walk through", .name = "`solid`" },
+    .{ .ask = "tree collision", .name = "`solid`" },
+    .{ .ask = "a forest you can bump into", .name = "`solid`" },
+    .{ .ask = "solid trees", .name = "`solid`" },
+};
+
+test "how_to: ground to dig in and trees that stop a body are found in plain words, with the setting that makes them" {
+    var found = try Found.init();
+    defer found.deinit();
+    var missed: usize = 0;
+    for (settings) |question| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question.ask });
+        if (std.mem.indexOf(u8, text, question.name) != null) continue;
+        missed += 1;
+        std.debug.print("\"{s}\" does not lead to {s}:\n{s}\n", .{ question.ask, question.name, text });
+    }
+    try testing.expectEqual(@as(usize, 0), missed);
+}
+
 test "how_to: a thing asked for by its name is the first answer" {
     var found = try Found.init();
     defer found.deinit();
