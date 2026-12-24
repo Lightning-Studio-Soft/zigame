@@ -78,6 +78,7 @@ pub const table = [_]New{
     .{ .command = "rumble", .flag = "--right", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "rumble", .flag = "--strength", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "run", .flag = "--language", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "runtimes bundle", .flag = "--signed", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "saves", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "scene edit", .since = "1.1.0" },
     .{ .command = "scene read", .since = "1.1.0" },
@@ -137,5 +138,5 @@ fn saysFlag(wanted: ?[]const u8, typed: []const []const u8) bool {
 }
 
 test {
-    _ = @import("new_commands_tests.zig");
+    _ = @import("args_new_commands_tests.zig");
 }

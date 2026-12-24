@@ -1,5 +1,9 @@
 //! Tests for the version a command came with (`new_commands.zig`): the table
 //! against each release's frozen surface, and what a typed line says of it.
+//!
+//! Named after `args.zig`, which every new command and flag changes: the checks
+//! of a change take the tests of its files' own names among the first
+//! (docs/TESTING.md, "The tests nearest a change").
 const std = @import("std");
 const new_commands = @import("new_commands.zig");
 const releases = @import("../surface/releases.zig");

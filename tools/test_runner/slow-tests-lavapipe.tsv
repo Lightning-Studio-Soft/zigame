@@ -811,7 +811,7 @@
 250371929	gpu.winding_render_tests
 248796701	gpu.batching_tests
 247390725	audio.occlusion_tests
-243608270	cli.new_commands_tests
+243608270	cli.args_new_commands_tests
 242037846	project.formats_tests
 237272400	scripting.action_calls_tests
 233480440	package.workflow_tests
