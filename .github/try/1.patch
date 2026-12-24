@@ -1,0 +1,671 @@
+diff --git a/try-light.sh b/try-light.sh
+new file mode 100644
+index 0000000..96563cd
+--- /dev/null
++++ b/try-light.sh
+@@ -0,0 +1,105 @@
++#!/usr/bin/env bash
++# try-light.sh <part>...: what the bounced light is checked with, a part after the other, each with how it ended.
++#   compile                    the program, every core test and every engine test compiled, none of them run
++#   others                     the format, the browser, a Mac, Windows, the docs
++#   core=<word>[+<word>]       the core tier's tests with these words
++#   engine=<word>[+<word>]     the engine's
++#   break=<patch>=<core or engine>=<word>[+<word>]   the same with proofs/<patch>.patch in: every test of proofs/<patch>.must has to fail
++#   with=<patch>               proofs/<patch>.patch in from here on, as the reviewers' own tests are
++#   pictures                   the scenes of tests/light, off, high and path-traced, into try-out/pictures/
++#   ask=<name>[+<name>]        more from the tests that look for a file of that name in the lab folder; ask=none ends it
++# Words are joined by "+": a test's name has commas. Nothing after a "compile" that fails is tried. Every test's time, and what the tests write down, go to try-out/.
++set -uo pipefail
++zig=${ZIG:-zig} FLAGS=${FLAGS:-}  # a machine that isn't GitHub's: ZIG=tools/zig
++bad=0 part_number=0
++mkdir -p try-out/times try-out/lab .zig-cache/light_lab
++here=$PWD
++command -v cygpath > /dev/null && here=$(cygpath -m "$PWD")  # Windows' own way to write a path
++command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }  # a Mac has none
++one() {
++  local name=$1 start=$SECONDS code; shift
++  echo "::group::$name"
++  "$@" 2>&1; code=$?
++  echo "::endgroup::"
++  echo "@@ $name: exit $code after $((SECONDS - start)) s"
++  [ $code = 0 ] || bad=1
++  return $code
++}
++words() { local word; for word in $(tr "+" " " <<< "$1"); do printf -- '-Dtest-filter=%s ' "$word"; done; }
++tests() {
++  local step=$1 list=$2; shift 2
++  part_number=$((part_number + 1)); mkdir -p "try-out/times/$part_number"  # each part's own, or a break's would replace them
++  timeout "${LIMIT:-5400}" "$zig" build "test:$step" $(words "$list") --summary new "-j${JOBS:-4}" "-Dtest-jobs=${JOBS:-4}" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$here/try-out/times/$part_number" "$@" $FLAGS
++}
++none() { "$zig" build "test:$1" -Dtest-seconds=0 -Dtest-jobs=200 -Dtest-shard=200 --summary new -j4 $FLAGS; }
++asked=
++for part in "$@"; do
++  case $part in
++    with=*)
++      git apply "proofs/${part#with=}.patch" || { echo "@@ $part does not apply"; bad=1; break; } ;;
++    ask=*)
++      for name in $asked; do rm -f ".zig-cache/light_lab/$name"; done
++      asked=$(tr "+" " " <<< "${part#ask=}"); [ "$asked" = none ] && asked=
++      for name in $asked; do : > ".zig-cache/light_lab/$name"; done ;;
++    compile)
++      one "the program" "$zig" build check --summary new -j4 $FLAGS
++      one "every core test compiled" none core
++      one "every engine test compiled" none engine
++      [ $bad = 0 ] || break ;;
++    others)
++      one "format" "$zig" fmt --check build.zig src/ game/ tools/
++      one "browser" "$zig" build web-check --summary new
++      one "mac" "$zig" build mac-check --summary new
++      one "windows" env PKG_CONFIG=zigame-no-pkg-config "$zig" build check -Dtarget=x86_64-windows-gnu --summary new
++      one "names of 1.0.0" "$zig" build surface -- check
++      one "tools" "$zig" build test:tools --summary new $FLAGS
++      one "docs" "$zig" build docs-site ;;
++    pictures)
++      one "pictures" bash proofs/pictures.sh ;;
++    core=* | engine=*)
++      one "$part" tests "${part%%=*}" "${part#*=}" ;;
++    break=*)
++      IFS='=' read -r _ patch step list <<< "$part"
++      git apply "proofs/$patch.patch" || { echo "@@ RESULT $patch: does not apply"; bad=1; continue; }
++      log=try-out/break-$patch.log; start=$SECONDS
++      # What the tests write down of it is kept apart, and nothing slow is asked for.
++      mv .zig-cache/light_lab ".zig-cache/light_lab_kept_$patch"; mkdir .zig-cache/light_lab
++      LIMIT=1500 tests "$step" "$list" > "$log" 2>&1; code=$?
++      git apply -R "proofs/$patch.patch"
++      cp .zig-cache/light_lab/said.txt "try-out/lab/said-$patch.txt" 2>/dev/null
++      mv .zig-cache/light_lab ".zig-cache/light_lab_$patch"; mv ".zig-cache/light_lab_kept_$patch" .zig-cache/light_lab
++      echo "== $patch with $step $list: exit $code after $((SECONDS - start)) s"
++      grep -aE "' (failed|terminated)|expected |: error: |panic|leaked|Build Summary" "$log" | awk '!seen[$0]++' | cut -c1-300 | head -n 20
++      if [ $code = 0 ]; then echo "@@ RESULT $patch: PASSED, nothing guards it"; bad=1
++      elif grep -qaE "compile (exe|test|lib|obj) .* [0-9]+ errors" "$log"; then echo "@@ RESULT $patch: does not compile"; bad=1
++      elif grep -qaE "' (failed|terminated)" "$log"; then
++        missed=0
++        [ -f "proofs/$patch.must" ] && while IFS= read -r name; do
++          grep -aE "' (failed|terminated)" "$log" | grep -qaF -- "$name" || { echo "@@ MISSED $patch: $name"; missed=1; }
++        done < "proofs/$patch.must"
++        if [ $missed = 0 ]; then echo "@@ RESULT $patch: fails as it should"; else echo "@@ RESULT $patch: fails, but not everywhere"; bad=1; fi
++      else echo "@@ RESULT $patch: no test failed by name"; tail -n 40 "$log" | cut -c1-300; bad=1; fi ;;
++  esac
++done
++# What the tests wrote down, and their pictures as PNG.
++if [ -n "$(ls -A .zig-cache/light_lab 2>/dev/null)" ]; then
++  mkdir -p try-out/lab
++  cp .zig-cache/light_lab/said.txt try-out/lab/ 2>/dev/null
++  "$(command -v python3 || command -v python)" - <<'PY'
++import pathlib, struct, zlib
++def chunk(kind, body):
++    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++for path in sorted(pathlib.Path(".zig-cache/light_lab").glob("*.ppm")):
++    data = path.read_bytes()
++    parts = data.split(b"\n", 3)
++    if len(parts) < 4 or parts[0] != b"P6":
++        print("not a picture:", path.name)
++        continue
++    width, height = map(int, parts[1].split())
++    rows = b"".join(b"\0" + parts[3][row * width * 3:(row + 1) * width * 3] for row in range(height))
++    out = pathlib.Path("try-out/lab") / (path.stem + ".png")
++    out.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
++PY
++  echo "--- said.txt"; cat .zig-cache/light_lab/said.txt 2>/dev/null
++fi
++exit $bad
+diff --git a/proofs/lab.patch b/proofs/lab.patch
+new file mode 100644
+index 0000000..a00399e
+--- /dev/null
++++ b/proofs/lab.patch
+@@ -0,0 +1,554 @@
++diff --git a/src/gpu/bounced_light.zig b/src/gpu/bounced_light.zig
++index 37d2ebc..32fc3cb 100644
++--- a/src/gpu/bounced_light.zig
+++++ b/src/gpu/bounced_light.zig
++@@ -781,4 +781,5 @@ test {
++     _ = @import("bounced_light_surfaces_tests.zig");
++     _ = @import("light_follow_tests.zig");
++     _ = @import("light_gate_tests.zig");
+++    _ = @import("light_even_tests.zig");
++ }
++diff --git b/src/gpu/light_even_tests.zig b/src/gpu/light_even_tests.zig
++new file mode 100644
++index 0000000..31884f4
++--- /dev/null
+++++ b/src/gpu/light_even_tests.zig
++@@ -0,0 +1,465 @@
+++//! Light that changes, changes evenly: the bounced light alone, on every surface a camera
+++//! sees, frame by frame between the light before and the light at rest. How far a square of
+++//! a wall has come, from 0 to 1, is nearly what the squares beside it have.
+++const std = @import("std");
+++const wgpu = @import("wgpu");
+++const compute = @import("compute.zig");
+++const env_uniforms = @import("../environment/uniforms.zig");
+++const gpu_types = @import("gpu_types.zig");
+++const headless = @import("headless.zig");
+++const light_probes = @import("light_probes.zig");
+++const pipeline_share = @import("pipeline_share.zig");
+++const submit = @import("submit.zig");
+++const support = @import("trace_test_support.zig");
+++const trace_pass = @import("trace_pass.zig");
+++const world_renderer = @import("world_renderer.zig");
+++const Entity = @import("../ecs/sparse_set.zig").Entity;
+++const zm = @import("zmath");
+++const components = @import("../components/mod.zig");
+++const math = @import("../math/vec.zig");
+++const Transform = @import("../math/transform.zig").Transform;
+++const Visit = @import("light_gate_tests.zig").Visit;
+++const lab = support.lab;
+++
+++const testing = std.testing;
+++const allocator = testing.allocator;
+++const Quality = components.EnvironmentBouncedLight;
+++
+++/// Pixels along a look, and along one of its squares.
+++const side = 128;
+++const square = 8;
+++const across = side / square;
+++
+++const looking_source = light_probes.shader ++
+++    \\
+++    \\struct Looking { to_world: mat4x4<f32>, eye: vec3<f32>, side: u32 };
+++    \\@group(0) @binding(20) var<uniform> looking: Looking;
+++    \\@group(0) @binding(21) var<storage, read_write> looked: array<vec4<f32>>;
+++    \\@compute @workgroup_size(8, 8)
+++    \\fn cs_even(@builtin(global_invocation_id) id: vec3<u32>) {
+++    \\    if (any(id.xy >= vec2<u32>(looking.side))) { return; }
+++    \\    let across = (vec2<f32>(id.xy) + 0.5) / f32(looking.side) * 2.0 - 1.0;
+++    \\    let near = looking.to_world * vec4<f32>(across.x, -across.y, 0.0, 1.0);
+++    \\    let far = looking.to_world * vec4<f32>(across.x, -across.y, 1.0, 1.0);
+++    \\    let start = looking.eye + near.xyz / near.w;
+++    \\    let along = normalize(far.xyz / far.w - near.xyz / near.w);
+++    \\    let hit = trace_seen(start, along, 1000.0);
+++    \\    var light = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+++    \\    if (hit.instance != TRACE_NOTHING) {
+++    \\        let surface = trace_surface(hit, start, along);
+++    \\        let way = abs(surface.face);
+++    \\        let axis = select(select(2u, 1u, way.y > way.z), 0u, way.x > max(way.y, way.z)) * 2u + select(0u, 1u, dot(surface.face, vec3<f32>(1.0)) > 0.0);
+++    \\        let moves = (trace_world[hit.instance * TRACE_INSTANCE_WORDS + 3u].w & TRACE_MOVES) != 0u;
+++    \\        light = vec4<f32>(probe_around(surface), select(f32(hit.instance * 8u + axis), -1.0, moves));
+++    \\    }
+++    \\    looked[id.y * looking.side + id.x] = light;
+++    \\}
+++;
+++
+++/// What the probes of a window light, as they are after its last picture: of a white
+++/// surface at every pixel, and in the fourth lane which side of which thing it is.
+++fn look(live: *world_renderer.WorldRenderer, eye: [3]f32, target: [3]f32) ![][4]f32 {
+++    const device = try headless.sharedDevice();
+++    const field = live.bounced.measured.?;
+++    const pipeline = &live.pipeline;
+++    const layout = trace_pass.bindGroupLayout(device.device, "even_look", &.{
+++        compute.uniformBufferEntry(0),
+++        compute.uniformBufferEntry(8),
+++        trace_pass.textureEntry(11, wgpu.WGPUTextureViewDimension_2D, wgpu.WGPUTextureSampleType_Float),
+++        trace_pass.samplerEntry(12),
+++        compute.uniformBufferEntry(20),
+++        compute.storageBufferEntry(21, false),
+++    });
+++    defer pipeline_share.releaseBindGroupLayout(layout);
+++    const scene = &field.collector.scene;
+++    const looker = trace_pass.pipeline(device.device, "even_look", looking_source, "cs_even", &.{ layout, scene.layout }, &.{});
+++    defer pipeline_share.releaseComputePipeline(looker);
+++    const Looking = extern struct { to_world: [16]f32, eye: [3]f32, side: u32 };
+++    const looking = Looking{ .to_world = @bitCast(support.Stage.toWorld(eye, target, 1.4)), .eye = eye, .side = side };
+++    const looking_buffer = compute.createUniformBuffer(device.device, "even_look", std.mem.asBytes(&looking));
+++    defer trace_pass.dropBuffer(looking_buffer);
+++    const bytes = side * side * 16;
+++    const looked = compute.createStorageBuffer(device.device, "even_look", bytes);
+++    defer trace_pass.dropBuffer(looked);
+++    const group = trace_pass.bindGroup(device.device, "even_look", layout, &.{
+++        trace_pass.bufferEntry(0, pipeline.uniform_buffer, 0, @sizeOf(gpu_types.SceneUniforms)),
+++        trace_pass.bufferEntry(8, pipeline.env_uniform_buffer, 0, @sizeOf(env_uniforms.EnvUniforms)),
+++        trace_pass.viewEntry(11, field.probes.view),
+++        trace_pass.samplerBinding(12, pipeline.env_sampler),
+++        trace_pass.bufferEntry(20, looking_buffer, 0, @sizeOf(Looking)),
+++        trace_pass.bufferEntry(21, looked, 0, bytes),
+++    });
+++    defer wgpu.wgpuBindGroupRelease(group);
+++    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, &.{ .nextInChain = null, .label = trace_pass.text("even_look") });
+++    const pass = trace_pass.begin(encoder, "even_look");
+++    wgpu.wgpuComputePassEncoderSetPipeline(pass, looker);
+++    wgpu.wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, null);
+++    wgpu.wgpuComputePassEncoderSetBindGroup(pass, 1, try scene.bindGroup(), 0, null);
+++    wgpu.wgpuComputePassEncoderDispatchWorkgroups(pass, side / 8, side / 8, 1);
+++    trace_pass.end(pass);
+++    submit.submitEncoder(device.queue, encoder, "even_look");
+++    return support.readBuffer(allocator, [4]f32, device, looked, side * side);
+++}
+++
+++/// Where the room's camera stands, and a point it looks at.
+++const eye_of_room = [3]f32{ 6.55, 1.5, 5.15 };
+++const seen_in_room = [3]f32{ 5.8, 1.43, 4.49 };
+++
+++/// What changes the light of the room at once.
+++const Event = enum {
+++    /// Its shutter flies open, or shut.
+++    opens,
+++    shuts,
+++    /// A lamp in the middle of it goes on, or off.
+++    lit,
+++    unlit,
+++    /// A flash that lasts for six pictures.
+++    flash,
+++    /// The sun goes on by a sixth of a turn.
+++    sun,
+++
+++    const flash_length = 6;
+++};
+++
+++/// The light of the squares of a look, and whose side each is: below 0 where it is not
+++/// one side of one thing that stands still.
+++const Squares = struct {
+++    light: [across * across][3]f32,
+++    whose: [across * across]f32,
+++
+++    fn of(pixels: []const [4]f32) Squares {
+++        var squares: Squares = undefined;
+++        for (0..across) |row| for (0..across) |column| {
+++            var sum = [3]f32{ 0, 0, 0 };
+++            const whose = pixels[(row * side + column) * square][3];
+++            var one = whose >= 0;
+++            for (0..square) |down| for (pixels[(row * square + down) * side + column * square ..][0..square]) |pixel| {
+++                one = one and pixel[3] == whose;
+++                for (&sum, pixel[0..3]) |*lane, value| lane.* += value / (square * square);
+++            };
+++            squares.light[row * across + column] = sum;
+++            squares.whose[row * across + column] = if (one) whose else -1;
+++        };
+++        return squares;
+++    }
+++};
+++
+++fn dot(one: [3]f32, other: [3]f32) f32 {
+++    return one[0] * other[0] + one[1] * other[1] + one[2] * other[2];
+++}
+++
+++/// How even the way from one light to another is at one moment of it.
+++const Evenness = struct {
+++    /// How far the light has come on average, from 0 to 1.
+++    come: f32,
+++    /// How far apart squares side by side are in that: 95 of 100 at most, and the worst.
+++    beside: f32,
+++    beside_most: f32,
+++    /// From the tenth to the ninetieth of 100 squares of one side of a thing, for the
+++    /// side where that is most.
+++    wall: f32,
+++    /// How far a square is from its place on an even way against the square beside it, in
+++    /// steps of a picture's 255: 95 of 100, and the worst.
+++    steps: f32,
+++    steps_most: f32,
+++
+++    /// The light as a picture has it whose brighter state is a medium grey.
+++    fn step(light: [3]f32, bright: f32) f32 {
+++        return 255 * std.math.pow(f32, std.math.clamp(dot(light, .{ 0.2126, 0.7152, 0.0722 }) * bright, 0, 1), 1.0 / 2.2);
+++    }
+++
+++    fn of(light: *const [across * across][3]f32, before: *const Squares, goal: *const Squares) Evenness {
+++        var progress: [across * across]f32 = @splat(std.math.nan(f32));
+++        var off: [across * across]f32 = @splat(std.math.nan(f32));
+++        var most: f32 = 0;
+++        var mean = [2]f32{ 0, 0 };
+++        for (before.light, goal.light, before.whose, goal.whose) |old, new, whose, later| {
+++            if (whose < 0 or later != whose) continue;
+++            const way = [3]f32{ new[0] - old[0], new[1] - old[1], new[2] - old[2] };
+++            most = @max(most, dot(way, way));
+++            mean[0] += dot(old, .{ 0.2126, 0.7152, 0.0722 });
+++            mean[1] += dot(new, .{ 0.2126, 0.7152, 0.0722 });
+++        }
+++        var count: f32 = 0;
+++        var come: f32 = 0;
+++        for (before.light, goal.light, before.whose, goal.whose, light, 0..) |old, new, whose, later, now, place| {
+++            if (whose < 0 or later != whose) continue;
+++            count += 1;
+++            const way = [3]f32{ new[0] - old[0], new[1] - old[1], new[2] - old[2] };
+++            // Where nearly nothing changes, nothing can be uneven.
+++            if (dot(way, way) < 0.02 * most) continue;
+++            progress[place] = dot(.{ now[0] - old[0], now[1] - old[1], now[2] - old[2] }, way) / dot(way, way);
+++        }
+++        const bright = 0.3 * count / @max(mean[0], mean[1]);
+++        var known: usize = 0;
+++        for (progress) |value| if (value == value) {
+++            come += value;
+++            known += 1;
+++        };
+++        come /= @floatFromInt(@max(known, 1));
+++        var wall: f32 = 0;
+++        for (before.whose, 0..) |whose, first| {
+++            if (progress[first] != progress[first] or std.mem.indexOfScalar(f32, before.whose[0..first], whose) != null) continue;
+++            var values: [across * across]f32 = undefined;
+++            var length: usize = 0;
+++            for (before.whose, progress) |other, value| if (other == whose and value == value) {
+++                values[length] = value;
+++                length += 1;
+++            };
+++            if (length < 8) continue;
+++            std.mem.sort(f32, values[0..length], {}, std.sort.asc(f32));
+++            wall = @max(wall, values[length * 9 / 10] - values[length / 10]);
+++            var sum: f32 = 0;
+++            for (values[0..length]) |value| sum += value;
+++            const even = sum / @as(f32, @floatFromInt(length));
+++            for (before.whose, 0..) |other, place| if (other == whose and progress[place] == progress[place]) {
+++                const old = before.light[place];
+++                const new = goal.light[place];
+++                var smooth: [3]f32 = undefined;
+++                for (&smooth, old, new) |*lane, one, two| lane.* = one + (two - one) * even;
+++                off[place] = step(light[place], bright) - step(smooth, bright);
+++            };
+++        }
+++        var apart: [2 * across * across]f32 = undefined;
+++        var apart_steps: [2 * across * across]f32 = undefined;
+++        var pairs: usize = 0;
+++        var pairs_steps: usize = 0;
+++        for (0..across) |row| for (0..across) |column| for ([2][2]usize{ .{ 0, 1 }, .{ 1, 0 } }) |way| {
+++            if (row + way[0] >= across or column + way[1] >= across) continue;
+++            const here = row * across + column;
+++            const there = (row + way[0]) * across + column + way[1];
+++            if (before.whose[here] != before.whose[there]) continue;
+++            const between = @abs(progress[here] - progress[there]);
+++            if (between == between) {
+++                apart[pairs] = between;
+++                pairs += 1;
+++            }
+++            const between_steps = @abs(off[here] - off[there]);
+++            if (between_steps == between_steps) {
+++                apart_steps[pairs_steps] = between_steps;
+++                pairs_steps += 1;
+++            }
+++        };
+++        if (pairs == 0 or pairs_steps == 0) return .{ .come = come, .beside = 9, .beside_most = 9, .wall = 9, .steps = 99, .steps_most = 99 };
+++        std.mem.sort(f32, apart[0..pairs], {}, std.sort.asc(f32));
+++        std.mem.sort(f32, apart_steps[0..pairs_steps], {}, std.sort.asc(f32));
+++        return .{
+++            .come = come,
+++            .beside = apart[pairs * 95 / 100],
+++            .beside_most = apart[pairs - 1],
+++            .wall = wall,
+++            .steps = apart_steps[pairs_steps * 95 / 100],
+++            .steps_most = apart_steps[pairs_steps - 1],
+++        };
+++    }
+++};
+++
+++/// Pictures of `width` x `height` in rows of `columns`, as one.
+++fn sheet(name: []const u8, width: usize, height: usize, columns: usize, pictures: []const []const u8) !void {
+++    const rows = pictures.len / columns;
+++    const whole = try allocator.alloc(u8, width * columns * height * rows * 4);
+++    defer allocator.free(whole);
+++    for (pictures[0 .. rows * columns], 0..) |picture, place| for (0..height) |row| {
+++        const start = ((place / columns * height + row) * columns + place % columns) * width * 4;
+++        @memcpy(whole[start..][0 .. width * 4], picture[row * width * 4 ..][0 .. width * 4]);
+++    };
+++    try lab.showPictures(name, @intCast(width * columns), @intCast(height * rows), &.{whole});
+++}
+++
+++/// Looks after a change: a second of a game.
+++const watched = 60;
+++
+++/// The room of `tests/light/`, with a shutter before its window and a lamp in its middle.
+++const Room = struct {
+++    visit: Visit,
+++    shutter: Entity,
+++    lamp: Entity,
+++    sun: Entity,
+++    noon: Transform,
+++
+++    const width = 320;
+++    const height = 176;
+++
+++    fn open(quality: Quality) !Room {
+++        var visit = try Visit.open("room", "scenes/main.json");
+++        errdefer visit.close();
+++        visit.setQuality(quality);
+++        const world = &visit.session.world;
+++        const sun = for (world.entitiesWith(components.LightComponent)) |entity| {
+++            if (world.getComponent(entity, components.LightComponent).?.kind == .directional) break entity;
+++        } else return error.NoSun;
+++        const shutter = try world.createEntity();
+++        try world.setComponent(shutter, Transform, .{ .position = .{ -0.4, 1.5, 2.7, 1 }, .rotation = Transform.ident.rotation, .scale = .{ 0.1, 2.4, 3.4, 0 } });
+++        var mesh = components.MeshRenderer{};
+++        mesh.setMesh("cube");
+++        try world.setComponent(shutter, components.MeshRenderer, mesh);
+++        const lamp = try world.createEntity();
+++        try world.setComponent(lamp, Transform, .{ .position = .{ 3, 1.4, 2.4, 1 }, .rotation = Transform.ident.rotation, .scale = .{ 1, 1, 1, 0 } });
+++        try world.setComponent(lamp, components.LightComponent, .{ .kind = .point, .color = .{ 1, 0.7, 0.4, 1 }, .intensity = 0, .range = 10 });
+++        return .{ .visit = visit, .shutter = shutter, .lamp = lamp, .sun = sun, .noon = world.getComponent(sun, Transform).?.* };
+++    }
+++
+++    /// The room before `event`, `at` null, or `at` pictures after it.
+++    fn set(self: *Room, event: Event, at: ?usize) void {
+++        const world = &self.visit.session.world;
+++        const after = at != null;
+++        const wide = switch (event) {
+++            .opens => after,
+++            .shuts => !after,
+++            .sun => true,
+++            .lit, .unlit, .flash => false,
+++        };
+++        world.getComponentMut(self.shutter, Transform).?.position[1] = if (wide) 3.9 else 1.5;
+++        world.getComponentMut(self.lamp, components.LightComponent).?.intensity = switch (event) {
+++            .lit => if (after) 12 else 0,
+++            .unlit => if (after) 0 else 12,
+++            .flash => if (after and at.? < Event.flash_length) 40 else 0,
+++            .opens, .shuts, .sun => 0,
+++        };
+++        const aimed = world.getComponentMut(self.sun, Transform).?;
+++        aimed.* = self.noon;
+++        if (event == .sun and after) aimed.rotation = zm.qmul(self.noon.rotation, Transform.ident.withRotation(math.vec3_up, 0.35).rotation);
+++    }
+++
+++    fn renderer(self: *Room) *world_renderer.WorldRenderer {
+++        return &self.visit.renderer.world;
+++    }
+++
+++    fn frame(self: *Room) !void {
+++        const device = try headless.sharedDevice();
+++        _ = try self.visit.frame(width, height);
+++        _ = wgpu.wgpuDevicePoll(device.device, 1, null);
+++    }
+++
+++    /// Goes on until the probes trace nothing any more.
+++    fn rest(self: *Room) !void {
+++        for (0..3) |_| try self.frame();
+++        for (0..3000) |_| {
+++            if (self.renderer().bounced.measured.?.probes.atRest()) return;
+++            try self.frame();
+++        }
+++        return error.NeverAtRest;
+++    }
+++
+++    fn light(self: *Room) ![][4]f32 {
+++        return look(self.renderer(), eye_of_room, seen_in_room);
+++    }
+++
+++    fn squares(self: *Room) !Squares {
+++        const pixels = try self.light();
+++        defer allocator.free(pixels);
+++        return .of(pixels);
+++    }
+++};
+++
+++/// A look as a picture of 255 steps, as bright as `Evenness.step` has it.
+++fn shownLook(pixels: []const [4]f32, bright: f32) ![]u8 {
+++    const picture = try allocator.alloc(u8, pixels.len * 4);
+++    for (pixels, 0..) |pixel, place| {
+++        for (pixel[0..3], picture[place * 4 ..][0..3]) |value, *lane| lane.* = @intFromFloat(255 * std.math.pow(f32, std.math.clamp(value * bright, 0, 1), 1.0 / 2.2));
+++        picture[place * 4 + 3] = 255;
+++    }
+++    return picture;
+++}
+++
+++/// A way to show what the probes learn: `share` of what is missing at every picture,
+++/// `poles` times one behind the other, after `wait` pictures in which nothing changes.
+++const Fade = struct { share: f32, poles: usize = 1, wait: usize = 0 };
+++const fades = [_]Fade{
+++    .{ .share = 1 },
+++    .{ .share = 0.34 },
+++    .{ .share = 0.2 },
+++    .{ .share = 0.12 },
+++    .{ .share = 0.08 },
+++    .{ .share = 0.4, .poles = 2 },
+++    .{ .share = 0.25, .poles = 2 },
+++    .{ .share = 0.34, .poles = 3 },
+++    .{ .share = 0.2, .wait = 4 },
+++    .{ .share = 0.2, .wait = 8 },
+++    .{ .share = 0.12, .wait = 6 },
+++};
+++
+++fn watch(event: Event, quality: Quality) !void {
+++    var room = try Room.open(quality);
+++    defer room.visit.close();
+++    // Everything it needs is made before anything is measured.
+++    if (event == .flash) {
+++        room.set(.lit, 0);
+++        try room.rest();
+++    }
+++    room.set(event, null);
+++    try room.rest();
+++    const before = try room.squares();
+++    // What a flash comes nearer to is the light as it would be with it.
+++    var goal: Squares = undefined;
+++    if (event == .flash) {
+++        room.visit.session.world.getComponentMut(room.lamp, components.LightComponent).?.intensity = 40;
+++        try room.rest();
+++        goal = try room.squares();
+++        room.set(event, null);
+++        try room.rest();
+++    }
+++    var pictures: std.ArrayList([]const u8) = .empty;
+++    defer {
+++        for (pictures.items) |picture| allocator.free(picture);
+++        pictures.deinit(allocator);
+++    }
+++    var looks: std.ArrayList([][4]f32) = .empty;
+++    defer {
+++        for (looks.items) |pixels| allocator.free(pixels);
+++        looks.deinit(allocator);
+++    }
+++    for (0..watched) |at| {
+++        room.set(event, at);
+++        try room.frame();
+++        const pixels = try room.light();
+++        try looks.append(allocator, pixels);
+++        if (at < 30) try pictures.append(allocator, try room.visit.shown());
+++    }
+++    if (event != .flash) {
+++        try room.rest();
+++        goal = try room.squares();
+++    }
+++    var name: [96]u8 = undefined;
+++    try sheet(try std.fmt.bufPrint(&name, "even {s} {s} game", .{ @tagName(event), @tagName(quality) }), Room.width, Room.height, 5, pictures.items);
+++    var mean = [2]f32{ 0, 0 };
+++    for (before.light, goal.light) |old, new| {
+++        mean[0] += dot(old, .{ 0.2126, 0.7152, 0.0722 });
+++        mean[1] += dot(new, .{ 0.2126, 0.7152, 0.0722 });
+++    }
+++    const bright = 0.3 * across * across / @max(mean[0], mean[1]);
+++    var seen: [30][]const u8 = undefined;
+++    for (&seen, looks.items[0..seen.len]) |*picture, pixels| picture.* = try shownLook(pixels, bright);
+++    defer for (seen) |picture| allocator.free(picture);
+++    try sheet(try std.fmt.bufPrint(&name, "even {s} {s} light", .{ @tagName(event), @tagName(quality) }), side, side, 10, &seen);
+++    lab.say("even {s} {s}: light {d:.4} before, {d:.4} at rest\n", .{ @tagName(event), @tagName(quality), mean[0] / (across * across), mean[1] / (across * across) });
+++    for (fades, 0..) |fade, which| {
+++        var stages: [4][across * across][3]f32 = @splat(before.light);
+++        var worst = Evenness{ .come = 0, .beside = 0, .beside_most = 0, .wall = 0, .steps = 0, .steps_most = 0 };
+++        var arrived: usize = watched;
+++        var strongest: f32 = 0;
+++        for (looks.items, 0..) |pixels, at| {
+++            const learned = Squares.of(pixels);
+++            stages[0] = learned.light;
+++            if (at >= fade.wait) for (1..fade.poles + 1) |stage| {
+++                const from = stages[stage - 1];
+++                for (&stages[stage], from) |*shown, next| for (shown, next) |*lane, value| {
+++                    lane.* += (value - lane.*) * fade.share;
+++                };
+++            };
+++            const even = Evenness.of(&stages[fade.poles], &before, &goal);
+++            inline for (.{ "beside", "beside_most", "wall", "steps", "steps_most" }) |field| @field(worst, field) = @max(@field(worst, field), @field(even, field));
+++            if (even.come >= 0.9) arrived = @min(arrived, at);
+++            strongest = @max(strongest, even.come);
+++            if (which == 0 and (at < 30 or at % 10 == 9)) lab.say("  {d:2}: come {d:.3}, beside {d:.3} {d:.3}, wall {d:.3}, steps {d:.2} {d:.2}\n", .{ at, even.come, even.beside, even.beside_most, even.wall, even.steps, even.steps_most });
+++        }
+++        lab.say("  fade {d:.2} x {d} after {d}: 0.9 at {d}, most {d:.3}; beside {d:.3} {d:.3}, wall {d:.3}, steps {d:.2} {d:.2}\n", .{ fade.share, fade.poles, fade.wait, arrived, strongest, worst.beside, worst.beside_most, worst.wall, worst.steps, worst.steps_most });
+++    }
+++}
+++
+++test "light_even: what a change of the light looks like on its way" {
+++    for ([_]Quality{ .low, .medium, .high }) |quality| for (std.enums.values(Event)) |event| {
+++        if (quality == .high and event != .opens and event != .flash) continue;
+++        try watch(event, quality);
+++    };
+++}
++diff --git a/src/gpu/light_gate_tests.zig b/src/gpu/light_gate_tests.zig
++index 42e86b4..c3b8531 100644
++--- a/src/gpu/light_gate_tests.zig
+++++ b/src/gpu/light_gate_tests.zig
++@@ -27,7 +27,7 @@ const allocator = testing.allocator;
++ const Quality = components.EnvironmentBouncedLight;
++ 
++ /// A project of `tests/light/`, copied to a temporary folder and opened there.
++-const Visit = struct {
+++pub const Visit = struct {
++     tmp: testing.TmpDir,
++     root: []const u8,
++     session: *Session,
++@@ -37,7 +37,7 @@ const Visit = struct {
++     /// How many frames it has drawn (`frame`).
++     frames: u64 = 0,
++ 
++-    fn open(name: []const u8, scene: []const u8) !Visit {
+++    pub fn open(name: []const u8, scene: []const u8) !Visit {
++         var tmp = testing.tmpDir(.{});
++         errdefer tmp.cleanup();
++         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
++@@ -54,21 +54,21 @@ const Visit = struct {
++         return .{ .tmp = tmp, .root = root, .session = session, .renderer = try .initOn(allocator, try headless.sharedDevice(), root), .files = files };
++     }
++ 
++-    fn close(self: *Visit) void {
+++    pub fn close(self: *Visit) void {
++         self.renderer.deinit();
++         self.session.deinit();
++         allocator.free(self.root);
++         self.tmp.cleanup();
++     }
++ 
++-    fn setQuality(self: *Visit, quality: Quality) void {
+++    pub fn setQuality(self: *Visit, quality: Quality) void {
++         const world = &self.session.world;
++         world.getComponentMut(environment.owner(world).?, components.Environment).?.bounced_light = quality;
++     }
++ 
++     /// The game's own view, path traced with so many samples a pixel if any.
++     /// The caller owns the pixels.
++-    fn picture(self: *Visit, width: u32, height: u32, samples: u32) ![]u8 {
+++    pub fn picture(self: *Visit, width: u32, height: u32, samples: u32) ![]u8 {
++         self.session.render_path_traced = if (samples == 0) null else .{ .samples = samples };
++         defer self.session.render_path_traced = null;
++         const backend = self.renderer.renderer();
++@@ -88,14 +88,14 @@ const Visit = struct {
++ 
++     /// One more frame of the game as it is played: the light goes on learning
++     /// from where the last frame left it.
++-    fn frame(self: *Visit, width: u32, height: u32) !perf.RenderStats {
+++    pub fn frame(self: *Visit, width: u32, height: u32) !perf.RenderStats {
++         self.frames += 1;
++         const backend = self.renderer.renderer();
++         return backend.renderFrame(self.session, width, height);
++     }
++ 
++     /// What the last such frame shows. The caller owns the pixels.
++-    fn shown(self: *Visit) ![]u8 {
+++    pub fn shown(self: *Visit) ![]u8 {
++         const device = try headless.sharedDevice();
++         return headless.readback(allocator, device.instance, device.device, device.queue, &self.renderer.frame_target.?);
++     }
++@@ -594,7 +594,7 @@ const Lively = enum {
++     /// The camera, a few steps to and fro.
++     walk,
++ 
++-    fn open(self: Lively) !Visit {
+++    pub fn open(self: Lively) !Visit {
++         return if (self == .lamp) Visit.open("street", "scenes/dusk.json") else Visit.open("room", "scenes/main.json");
++     }
++ 

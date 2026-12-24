@@ -577,6 +577,7 @@ pub fn drawDecals(self: *WorldRenderer, target: wgpu.WGPUTextureView, inv_view_p
         .inv_view_proj = inv_view_proj,
         .surfaces = self.decal_surfaces,
         .surfaces_wait = self.decal_surfaces_wait,
+        .probes = self.pipeline.probes,
     }, self.decal_instances.items, self.decal_draws.items);
 }
 

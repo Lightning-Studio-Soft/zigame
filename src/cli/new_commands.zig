@@ -78,6 +78,7 @@ pub const table = [_]New{
     .{ .command = "scene edit", .since = "1.1.0" },
     .{ .command = "scene read", .since = "1.1.0" },
     .{ .command = "scene unpack", .since = "1.1.0" },
+    .{ .command = "screenshot", .flag = "--path-traced", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "screenshot", .flag = "--view", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "subtitles", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "ui dump", .flag = "--live", .since = "1.1.0" },

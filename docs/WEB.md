@@ -241,7 +241,9 @@ the metallic-roughness and normal maps after `if (in.unlit > 0.5) { return … }
 719:30: 'textureSample' must only be called from uniform control flow"*). Take every
 implicit-derivative read above the first per-fragment branch (the `…Level` and `…Compare…
 Level` variants are exempt), and let `node tools/web/check.mjs` compile them: its render check
-fails on any WGSL error.
+fails on any WGSL error. It draws the top-down template, and a courtyard with its light bounced
+(`tests/light/courtyard`, for the shaders that trace rays). What neither of them draws, it does not
+compile.
 
 **A game's own shader** can be refused as well, on a page that draws the engine's without a word. The
 browser answers an error scope in a later task of the page (`wgpuInstanceProcessEvents` has nothing to
@@ -303,8 +305,9 @@ platform.
 
 Captures land in `.zig-cache/web-gpu-check/`: `native.png`, `web-render.png`,
 `render-diff.png` (|web − native| × 8), the same three of the smaller scene (`*-scaled.png`),
-`web-surface.png`, `web-present.png`, `smoke-*.png` and `page.png` (the page as a person sees it,
-taken over the DevTools protocol).
+the courtyard's `native-light.png`, `web-light.png` and `light-diff.png`, `web-surface.png`,
+`web-present.png`, `smoke-*.png` and `page.png` (the page as a person sees it, taken over the
+DevTools protocol).
 
 ### Not implemented
 
@@ -358,6 +361,7 @@ compile exactly what they did before:
 | read-only project | `src/web/host.zig` -> `setSideFilesDefault(false)` | a shipped game never writes into its folder: no `.zigame/schema` export |
 | no files only the editor uses | `project/templates.zig`, `blender/scripts.zig`, `project/engine_docs.zig`, `web/page.zig` and the other lists `src/web/download_tests.zig` adds up | empty: the templates' models, the art pipeline's Python, the docs and the page itself are not in a player's download (4.5 MB less, 1.2 MB gzipped). A new file an op writes into a project joins that test |
 | no answers about zigame itself | `project/features.zig` and `project/facts.zig` -> `all`, `documented` (`src/web/download_tests.zig`) | empty: nobody asks a game in a page what zigame can do |
+| no job threads | `util/jobs.zig` -> `defaultThreadCount` (`builtin.single_threaded`) | the chunks of a planet or a volume are built and joined on the page's one thread, within the same time a frame, so what a fast camera comes to is drawn later than natively; a `seamless` one is about twice the work, and a game can turn that off (docs/PROCGEN.md → "Where detail levels meet") |
 | no SDL | `src/web/` never imports it | the page owns the canvas, keys and pads; the renderer is the engine's `wgpu*` calls over the page's WebGPU (below) |
 | no picture rebuilt over time | `gpu/render_scale.zig` -> `rebuilt` | with `rendering.resolution` every frame is enlarged by itself (`spatial`), and no frame rate is held ([RENDERING.md](RENDERING.md) → "Render scale") |
 

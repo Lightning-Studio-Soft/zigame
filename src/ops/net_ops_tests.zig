@@ -105,7 +105,7 @@ test "net_simulate crosses the mailbox like every op, and refuses what is not a 
     try expectError(error.InvalidField, session.ops().netSimulate(allocator, .{ .seconds = 4000 }));
 }
 
-test "a scene with physics plays under rollback, one whose ground is each machine's own is refused in a sentence, and net_status is NotSupported with no match" {
+test "a scene with physics plays under rollback, on the ground of a planet as well, and net_status is NotSupported with no match" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -125,7 +125,7 @@ test "a scene with physics plays under rollback, one whose ground is each machin
     }
     try expectError(error.NotSupported, session.ops().netStatus(allocator));
 
-    // A walker on a planet: its ground follows each machine's own camera.
+    // A walker on a planet: its ground stands only under what moves.
     const space = try std.fs.path.join(allocator, &.{ buffer[0..len], "space" });
     defer allocator.free(space);
     var planets = try ops_mod.Project.createWithOptions(allocator, space, "empty", "space", .{ .git = false });
@@ -138,9 +138,8 @@ test "a scene with physics plays under rollback, one whose ground is each machin
     try far.ops().saveScene(far.project.defaultScenePath());
     const result = try far.ops().netSimulate(allocator, .{ .model = .rollback, .seconds = 1 });
     defer Session.freeNetSimulateResult(allocator, result);
-    try expect(!result.in_sync);
-    try expect(std.mem.indexOf(u8, result.refusal, "Planet") != null);
-    try expect(std.mem.indexOf(u8, result.report_text, "refused") != null);
+    try expect(result.in_sync);
+    try expectEqual(@as(usize, 0), result.refusal.len);
 }
 
 test "the network settings have their doors: get_net_settings reads project.json's net, set_net_settings writes it and refuses what the step cannot divide" {

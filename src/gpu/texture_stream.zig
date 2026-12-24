@@ -135,9 +135,15 @@ const Asked = struct {
     }
 };
 
+/// How many were ever kept, by any stream (`Streamed.number`).
+var numbered: std.atomic.Value(u64) = .init(0);
+
 /// One texture the stream keeps.
 pub const Streamed = struct {
     stream: *Stream,
+    /// No other has it, before or after: for whoever has to know it again, whose
+    /// view is another one each time.
+    number: u64,
     /// Where it is bound from; null until it stands somewhere (`standAt`).
     texture: ?*Texture = null,
     /// log2 of the side of a square as large as the picture.
@@ -429,6 +435,7 @@ pub const Stream = struct {
         const pixels = @as(f32, @floatFromInt(table.width)) * @as(f32, @floatFromInt(table.height));
         record.* = .{
             .stream = self,
+            .number = numbered.fetchAdd(1, .monotonic),
             .size_log = @log2(pixels) * 0.5,
             .index = self.records.items.len,
             .loose = chain.rest == null,

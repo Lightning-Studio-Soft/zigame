@@ -22,6 +22,7 @@ const forward = @import("forward_pipeline.zig");
 const passes = @import("passes.zig");
 const submit = @import("submit.zig");
 const height_map = @import("../terrain/height_map.zig");
+const opening_mod = @import("../terrain/opening.zig");
 const height_tiles = @import("../terrain/height_tiles.zig");
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const Vertex = @import("../scene/mesh/mesh.zig").Vertex;
@@ -29,6 +30,7 @@ const log = @import("../util/log.zig").scoped(.render);
 
 const Allocator = std.mem.Allocator;
 const HeightMap = height_map.HeightMap;
+const Opening = opening_mod.Opening;
 const Key = height_tiles.Key;
 const Pick = height_tiles.Pick;
 
@@ -89,6 +91,24 @@ const Tile = struct {
 
 const Written = struct { blend: height_tiles.Blend, of: u64 };
 
+/// The triangles left of a tile some of whose ground a volume stands in for
+/// (`terrain/opening.zig`).
+const Cut = struct {
+    /// `opening.digestOf` what it was made for.
+    of: u64,
+    /// Null when no triangle is left.
+    indices: wgpu.WGPUBuffer,
+    count: u32,
+    /// The last frame that drew it.
+    seen: u64,
+
+    fn release(self: *Cut) void {
+        if (self.indices != null) wgpu.wgpuBufferRelease(self.indices);
+    }
+};
+
+const CutKey = struct { tile: TileKey, quadrants: u4 };
+
 /// One terrain as a frame sees it.
 pub const View = struct {
     entity: Entity,
@@ -107,6 +127,8 @@ pub const View = struct {
     /// A look from elsewhere (a reflection probe): the player's own view keeps
     /// its place.
     glance: bool,
+    /// Where volumes are the ground instead, until the next `choose`.
+    openings: []const Opening = &.{},
 };
 
 /// How far a terrain's levels reached on its last frame.
@@ -121,6 +143,8 @@ pub const Stats = struct {
     written: u64 = 0,
     /// Tiles the last frame wanted and did not have.
     missing: usize = 0,
+    /// Tiles with a part of them left out, on the GPU now.
+    cuts: usize = 0,
 
     pub fn bytes(self: Stats) u64 {
         return self.tiles * tile_bytes;
@@ -135,6 +159,7 @@ pub const Field = struct {
     tiles: std.ArrayList(Tile) = .empty,
     places: std.AutoHashMapUnmanaged(TileKey, u32) = .empty,
     grounds: std.AutoHashMapUnmanaged(Entity, Ground) = .empty,
+    cuts: std.AutoHashMapUnmanaged(CutKey, Cut) = .empty,
     stats: Stats = .{},
 
     frame: u64 = 0,
@@ -167,6 +192,9 @@ pub const Field = struct {
         self.tiles.deinit(allocator);
         self.places.deinit(allocator);
         self.grounds.deinit(allocator);
+        var cuts = self.cuts.valueIterator();
+        while (cuts.next()) |cut| cut.release();
+        self.cuts.deinit(allocator);
         self.asked.deinit(allocator);
         self.absent.deinit(allocator);
         self.picks.deinit(allocator);
@@ -271,15 +299,45 @@ pub const Field = struct {
         return self.picks.items;
     }
 
-    /// The mesh of a tile `choose` answered.
-    pub fn meshOf(self: *Field, device: wgpu.WGPUDevice, pick: Pick) forward.MeshBuffer {
+    /// The mesh of a tile `choose` answered, or null when all of its ground is a
+    /// volume's.
+    pub fn meshOf(self: *Field, allocator: Allocator, device: wgpu.WGPUDevice, pick: Pick) !?forward.MeshBuffer {
         const tile = &self.tiles.items[self.placeOf(pick.key)];
-        return .{
+        var mesh = forward.MeshBuffer{
             .vertex_buffer = tile.vertices,
             .vertex_count = tile_vertices * tile_vertices,
-            .index_buffer = self.indicesOf(device, pick.quadrants),
-            .index_count = @popCount(pick.quadrants) * quadrant_indices,
+            .index_buffer = undefined,
+            .index_count = undefined,
         };
+        if (try self.cutOf(allocator, device, pick)) |cut| {
+            if (cut.count == 0) return null;
+            mesh.index_buffer = cut.indices;
+            mesh.index_count = cut.count;
+        } else {
+            mesh.index_buffer = self.indicesOf(device, pick.quadrants);
+            mesh.index_count = @popCount(pick.quadrants) * quadrant_indices;
+        }
+        return mesh;
+    }
+
+    /// What is left of a tile with volumes in it, or null for one with none.
+    fn cutOf(self: *Field, allocator: Allocator, device: wgpu.WGPUDevice, pick: Pick) !?*const Cut {
+        const view = &self.chosen.view;
+        const wide = @as(u32, height_map.tile_quads) << @intCast(pick.key.level);
+        for (view.openings) |opening| {
+            if (opening.meets(pick.key.column * wide, pick.key.row * wide, wide)) break;
+        } else return null;
+        const of = opening_mod.digestOf(view.openings);
+        const slot = try self.cuts.getOrPut(allocator, .{ .tile = .{ .entity = view.entity, .map = view.id, .key = pick.key }, .quadrants = pick.quadrants });
+        const cut = slot.value_ptr;
+        if (slot.found_existing and cut.of != of) cut.release();
+        if (!slot.found_existing or cut.of != of) {
+            var corners: [4 * quadrant_indices]u32 = undefined;
+            const used = quadrantIndices(pick.quadrants, pick.key, view.openings, &corners);
+            cut.* = .{ .of = of, .indices = if (used.len > 0) createIndices(device, used) else null, .count = @intCast(used.len), .seen = self.frame };
+        }
+        cut.seen = self.frame;
+        return cut;
     }
 
     /// A tile `choose` answered is drawn (or casts a shadow) this frame: have
@@ -323,9 +381,21 @@ pub const Field = struct {
             self.writes.clearRetainingCapacity();
         }
         self.trim();
+        while (self.lostCut()) |key| {
+            var cut = self.cuts.fetchRemove(key).?.value;
+            cut.release();
+        }
+        self.stats.cuts = self.cuts.count();
         self.stats.tiles = self.tiles.items.len;
         while (self.lostGround()) |entity| _ = self.grounds.remove(entity);
         _ = allocator;
+    }
+
+    /// What is left of a tile that was not drawn for a while.
+    fn lostCut(self: *const Field) ?CutKey {
+        var cuts = self.cuts.iterator();
+        while (cuts.next()) |entry| if (entry.value_ptr.seen + 60 < self.frame) return entry.key_ptr.*;
+        return null;
     }
 
     /// A terrain not drawn for a while starts again when it comes back.
@@ -425,20 +495,7 @@ pub const Field = struct {
         const slot = &self.indices[quadrants];
         if (slot.* == null) {
             var corners: [4 * quadrant_indices]u32 = undefined;
-            const used = quadrantIndices(quadrants, &corners);
-            const size: u64 = @as(u64, used.len) * @sizeOf(u32);
-            const desc = wgpu.WGPUBufferDescriptor{
-                .nextInChain = null,
-                .label = label("height tile indices"),
-                .usage = wgpu.WGPUBufferUsage_Index,
-                .size = size,
-                .mappedAtCreation = @intFromBool(true),
-            };
-            slot.* = wgpu.wgpuDeviceCreateBuffer(device, &desc);
-            if (wgpu.wgpuBufferGetMappedRange(slot.*, 0, @intCast(size))) |mapped| {
-                @memcpy(@as([*]u8, @ptrCast(mapped))[0..@intCast(size)], std.mem.sliceAsBytes(used));
-            }
-            wgpu.wgpuBufferUnmap(slot.*);
+            slot.* = createIndices(device, quadrantIndices(quadrants, undefined, &.{}, &corners));
         }
         return slot.*;
     }
@@ -446,9 +503,27 @@ pub const Field = struct {
 
 const quadrant_indices: u32 = (height_map.tile_quads / 2) * (height_map.tile_quads / 2) * 6;
 
+fn createIndices(device: wgpu.WGPUDevice, corners: []const u32) wgpu.WGPUBuffer {
+    const size: u64 = @as(u64, corners.len) * @sizeOf(u32);
+    const desc = wgpu.WGPUBufferDescriptor{
+        .nextInChain = null,
+        .label = label("height tile indices"),
+        .usage = wgpu.WGPUBufferUsage_Index,
+        .size = size,
+        .mappedAtCreation = @intFromBool(true),
+    };
+    const buffer = wgpu.wgpuDeviceCreateBuffer(device, &desc);
+    if (wgpu.wgpuBufferGetMappedRange(buffer, 0, @intCast(size))) |mapped| {
+        @memcpy(@as([*]u8, @ptrCast(mapped))[0..@intCast(size)], std.mem.sliceAsBytes(corners));
+    }
+    wgpu.wgpuBufferUnmap(buffer);
+    return buffer;
+}
+
 /// The triangles of a tile's quadrants, each quad cut from its -X -Z corner to
-/// its +X +Z one: as the physics and `HeightMap.heightAt` cut it.
-fn quadrantIndices(quadrants: u4, out: *[4 * quadrant_indices]u32) []u32 {
+/// its +X +Z one: as the physics and `HeightMap.heightAt` cut it. Without those
+/// `openings` take from the tile `key`, which is not read when there are none.
+fn quadrantIndices(quadrants: u4, key: Key, openings: []const Opening, out: *[4 * quadrant_indices]u32) []u32 {
     const half = height_map.tile_quads / 2;
     var count: usize = 0;
     for (0..4) |quadrant| {
@@ -456,6 +531,10 @@ fn quadrantIndices(quadrants: u4, out: *[4 * quadrant_indices]u32) []u32 {
         for (0..half) |down| for (0..half) |right| {
             const column = (quadrant & 1) * half + right;
             const row = (quadrant >> 1) * half + down;
+            const taken = for (openings) |opening| {
+                if (opening.takesQuad(key.level, key.column * height_map.tile_quads + @as(u32, @intCast(column)), key.row * height_map.tile_quads + @as(u32, @intCast(row)))) break true;
+            } else false;
+            if (taken) continue;
             const near: u32 = @intCast(row * tile_vertices + column);
             const beside = near + 1;
             const below = near + tile_vertices;

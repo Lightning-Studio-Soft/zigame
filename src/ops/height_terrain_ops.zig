@@ -22,16 +22,20 @@ const components = @import("../components/mod.zig");
 
 const height_files = @import("../terrain/height_files.zig");
 const height_map = @import("../terrain/height_map.zig");
+const opening_mod = @import("../terrain/opening.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
+const terrain_window_ops = @import("terrain_window_ops.zig");
 const loader_mod = @import("../assets/loader.zig");
 const physics = @import("../physics/physics.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const bench = @import("../harness/bench.zig");
 const log = @import("../util/log.zig").scoped(.terrain);
 
 const Session = ops_mod.Session;
 const Entity = @import("api.zig").Entity;
 const Allocator = std.mem.Allocator;
 const HeightMap = height_map.HeightMap;
+const Opening = opening_mod.Opening;
 const Handle = height_map.Handle;
 const Terrain = components.Terrain;
 
@@ -46,6 +50,9 @@ pub const State = struct {
     grounds: Grounds = .empty,
     last_id: u64 = 0,
     warned_2d: bool = false,
+    /// How long this game stood still, in milliseconds, the first time a volume set into
+    /// a map came, moved or went in it. The log said it then; nothing reads it.
+    stood_still_ms: ?f64 = null,
 
     const Ground = struct { shapes: *Shapes, position: [3]f32, rotation: [4]f32 };
     pub const Grounds = std.AutoHashMapUnmanaged(Entity, Ground);
@@ -175,23 +182,27 @@ const Map = struct {
     }
 };
 
-/// A map's collision shape at one size, built on the loader's thread.
+/// A map's collision shape at one size and left open in some squares, built on
+/// the loader's thread.
 const Shapes = struct {
     allocator: Allocator,
     map: *const HeightMap,
     scale: height_map.Scale,
     stretch: [3]f32,
+    /// The squares it is left open in.
+    openings: []const Opening,
     work: Work = .{ .node = .{ .run = build } },
     field: ?*physics.HeightField = null,
     wanted: bool = true,
 
     fn build(job: *loader_mod.Job, _: std.Io) void {
         const self: *Shapes = @alignCast(@fieldParentPtr("work", Work.of(job)));
-        self.field = physics.HeightField.build(self.allocator, self.map, self.scale, self.stretch) catch null;
+        self.field = physics.HeightField.build(self.allocator, self.map, self.scale, self.stretch, self.openings) catch null;
     }
 
     fn destroy(self: *Shapes) void {
         if (self.field) |field| field.destroy();
+        self.allocator.free(self.openings);
         self.allocator.destroy(self);
     }
 };
@@ -208,7 +219,10 @@ pub fn prepare(session: *Session) void {
     const state = stateOf(session);
     if (state.maps.items.len == 0) return;
     const simulation = session.physics orelse return;
-    if (simulation.heightFieldCount() == 0) state.grounds.clearRetainingCapacity();
+    if (simulation.heightFieldCount() == 0) {
+        state.grounds.clearRetainingCapacity();
+        state.stood_still_ms = null;
+    }
     for (state.maps.items) |map| for (map.shapes.items) |shapes| {
         if (!shapes.work.done) return;
         shapes.wanted = false;
@@ -252,6 +266,7 @@ pub fn tick(session: *Session) void {
         shapes.wanted = false;
     };
     for (terrains) |entity| {
+        var clock = bench.Stopwatch.startOn(session.perfClock());
         const shapes = shapesOf(session, entity) orelse {
             drop(state, simulation, entity);
             continue;
@@ -269,13 +284,19 @@ pub fn tick(session: *Session) void {
             .position = .{ transform.position[0], transform.position[1], transform.position[2] },
             .rotation = .{ transform.rotation[0], transform.rotation[1], transform.rotation[2], transform.rotation[3] },
         };
-        if (state.grounds.get(entity)) |before| if (std.meta.eql(before, ground)) continue;
+        const before = state.grounds.get(entity);
+        if (before) |stands| if (std.meta.eql(stands, ground)) continue;
+        const reopened = if (before) |stands| opening_mod.digestOf(stands.shapes.openings) != opening_mod.digestOf(shapes.openings) else false;
         state.grounds.ensureUnusedCapacity(allocator, 1) catch return;
         simulation.setHeightField(entity, field, ground.position, ground.rotation) catch |err| {
             log.warn("entity {d}: the height map's ground was not built ({s})", .{ entity, @errorName(err) });
             continue;
         };
         state.grounds.putAssumeCapacity(entity, ground);
+        if (!reopened or state.stood_still_ms != null) continue;
+        const took = @as(f64, @floatFromInt(clock.lap())) / std.time.ns_per_ms;
+        state.stood_still_ms = took;
+        log.warn("entity {d}: a volume set into its height map came, moved or went while the game plays, and the game stood still for {d:.0} ms: the whole map's collision was made again. Put the volume in the scene and leave it there; digging in it costs no such wait", .{ entity, took });
     }
     // A terrain that went away takes its ground with it.
     while (gone(session, state)) |entity| drop(state, simulation, entity);
@@ -283,6 +304,19 @@ pub fn tick(session: *Session) void {
     sweepShapes(state);
     // A map whose ground was still standing when `load` looked.
     sweepMaps(state);
+}
+
+/// The physics world goes for good: the shapes with it.
+pub fn forget(session: *Session) void {
+    const state = stateOf(session);
+    state.grounds.clearRetainingCapacity();
+    for (state.maps.items) |map| {
+        for (map.shapes.items) |shapes| {
+            state.finish(&shapes.work);
+            shapes.destroy();
+        }
+        map.shapes.clearRetainingCapacity();
+    }
 }
 
 /// The bytes Jolt holds for the ground standing now, by its own count: what
@@ -311,6 +345,19 @@ pub fn mapOf(session: *Session, entity: Entity) ?*const HeightMap {
     load(session);
     const map = stateOf(session).findReady(terrain.getHeightmap()) orelse return null;
     return &map.value.?;
+}
+
+/// What a terrain stands on at this moment: no height map, one that is being
+/// read, or one that is here.
+pub const Standing = union(enum) { none, reading, map: Handle };
+
+pub fn standingOf(session: *Session, terrain: *const Terrain) Standing {
+    const spec = terrain.getHeightmap();
+    if (spec.len == 0) return .none;
+    const state = stateOf(session);
+    if (state.findReady(spec)) |ready| return .{ .map = .{ .map = &ready.value.?, .id = ready.id } };
+    const asked = state.find(spec) orelse return .reading;
+    return if (asked.work.done) .none else .reading;
 }
 
 /// `ScriptRuntime.height_map_hook`.
@@ -344,7 +391,8 @@ pub fn crowdSignature(session: *Session, hasher: *std.hash.Wyhash) void {
     }
 }
 
-/// The world height of the first mapped terrain over or under a point.
+/// The world height of the first mapped terrain over or under a point: the ground
+/// of the volume set into it there, or its map's.
 pub fn crowdHeightAt(session: *Session, x: f32, z: f32) ?f32 {
     for (session.world.entitiesWith(Terrain)) |entity| {
         const map = mapOf(session, entity) orelse continue;
@@ -352,7 +400,9 @@ pub fn crowdHeightAt(session: *Session, x: f32, z: f32) ?f32 {
         const transform = hierarchy.worldTransform(&session.world, entity);
         const away = zm.f32x4(x - transform.position[0], 0, z - transform.position[2], 0);
         const local = zm.rotate(zm.conjugate(transform.rotation), away);
-        const height = map.heightAt(.of(terrain.size, terrain.height), local[0] / transform.scale[0], local[2] / transform.scale[2]) orelse continue;
+        const at = [2]f32{ local[0] / transform.scale[0], local[2] / transform.scale[2] };
+        const height = map.heightAt(.of(terrain.size, terrain.height), at[0], at[1]) orelse continue;
+        if (terrain_window_ops.groundAt(session, entity, at[0], at[1])) |ground| return ground.height;
         return transform.position[1] + height * transform.scale[1];
     }
     return null;
@@ -477,19 +527,22 @@ fn shapesOf(session: *Session, entity: Entity) ?*Shapes {
     const map = state.findReady(terrain.getHeightmap()) orelse return null;
     const transform = hierarchy.worldTransform(&session.world, entity);
     const scale = height_map.Scale.of(terrain.size, terrain.height);
-    var stretch: [3]f32 = undefined;
     const scaled: [4]f32 = transform.scale;
-    for (&stretch, scaled[0..3]) |*axis, lane| {
-        const given = @abs(lane);
-        axis.* = if (std.math.isFinite(given)) std.math.clamp(given, 1.0e-3, 1.0e4) else 1;
-    }
+    const stretch = height_map.stretchOf(.{ scaled[0], scaled[1], scaled[2] });
+    var squares: [opening_mod.most_openings]Opening = undefined;
+    const openings = session.procgen.registry.openingsOf(entity, .solid, &squares);
+    const digest = opening_mod.digestOf(openings);
     for (map.shapes.items) |shapes| {
-        if (std.meta.eql(shapes.scale, scale) and std.meta.eql(shapes.stretch, stretch)) return shapes;
+        if (std.meta.eql(shapes.scale, scale) and std.meta.eql(shapes.stretch, stretch) and opening_mod.digestOf(shapes.openings) == digest) return shapes;
     }
     const allocator = workAllocator(session);
     map.shapes.ensureUnusedCapacity(allocator, 1) catch return null;
     const shapes = allocator.create(Shapes) catch return null;
-    shapes.* = .{ .allocator = allocator, .map = &map.value.?, .scale = scale, .stretch = stretch };
+    const kept = allocator.dupe(Opening, openings) catch {
+        allocator.destroy(shapes);
+        return null;
+    };
+    shapes.* = .{ .allocator = allocator, .map = &map.value.?, .scale = scale, .stretch = stretch, .openings = kept };
     map.shapes.appendAssumeCapacity(shapes);
     state.start(allocator, &shapes.work);
     return shapes;

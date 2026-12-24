@@ -559,9 +559,12 @@ zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera gam
                                                # the game's sound, 1280x720 at 30 fps unless told: the video the editor's Record makes
                                                # (.mp4 needs ffmpeg on PATH, else the .avi is written). --progress prints progress 120/300
 zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<saved view name or slot>] [--debug colliders,triggers,...|all]
-                              [--view overdraw|lights|detail|shadows|textures|hidden]
+                              [--view overdraw|lights|detail|shadows|textures|hidden] [--path-traced [<samples>]]
                                                # --view draws what the picture costs in its place, and says what that shows
-                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
+                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs");
+                                               # --path-traced follows light's paths instead of drawing: soft shadows and light
+                                               # over many bounces, in seconds a picture (256 samples a pixel by default,
+                                               # 1 to 16384; docs/RENDERING.md -> "Path tracing")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
                                                # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth, told, shots —):
                                                # how you SEE a collider that is missing, thin, grey (no
@@ -632,7 +635,7 @@ zig-out/bin/zigame fighter <dir> frames <assets/x.moves.json> [--move NAME] [--j
 zig-out/bin/zigame planet <dir> stats [--json]              # every Planet / TerrainVolume: chunks per level, triangles, builds and their
                                                # cost, edits, collision bodies, the digest (docs/PROCGEN.md)
 zig-out/bin/zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R]   # drop the generated chunks (in a region, or all) and build them again
-zig-out/bin/zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R]   # one edit, appended to the edit log file and the scene saved
+zig-out/bin/zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R]   # one edit, appended to the edit log file and the scene saved; exit 1 when it could not be
 zig-out/bin/zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit p] [--update-golden] [--no-pictures] [--no-native]   # the project's tests/*.lua play tests,
                                                # a long suite's files side by side; --scene: the scene each file starts from; --no-pictures: no GPU; --no-native: no native code
 zig-out/bin/zigame play-look <dir> "<moment>"... [--size WxH] [--sheet] [--out p] [--json]      # play a list of moments from the start and picture each (docs/TESTING.md ->

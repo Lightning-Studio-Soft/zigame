@@ -6,6 +6,7 @@ const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
 const headless = @import("headless.zig");
+const environment = @import("../components/environment.zig");
 const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const png = @import("../image/png.zig");
@@ -98,6 +99,11 @@ pub const Scene = struct {
         const camera = @import("../ui/bindings.zig").findByName(&scene.session.world, "Camera").?;
         try scene.session.ops().setComponent(.{ .entity = camera, .component = "PostProcess", .fields_json = "{\"bloom\":0.5,\"ssao\":0.5,\"ssr\":0.5,\"depth_of_field\":0.5,\"motion_blur\":0.5,\"taa\":true,\"edges\":0.5,\"painterly\":0.5,\"god_rays\":0.5,\"fxaa\":true,\"lut\":\"assets/warm.cube\"}" });
         try scene.session.ops().setComponent(.{ .entity = try scene.weather(), .component = "Environment", .fields_json = "{\"sky\":\"atmosphere\",\"atmosphere_model\":\"full\",\"air\":true}" });
+
+        const sky = environment.owner(&scene.session.world) orelse try scene.spawn("Sky", "{\"Environment\":{}}");
+        try scene.session.ops().setComponent(.{ .entity = sky, .component = "Environment", .fields_json = "{\"bounced_light\":\"low\"}" });
+        // Its passes and what they keep are the same, however soon it is done learning.
+        scene.renderer.world.bounced.rounds = 3;
 
         try scene.session.ops().setPlayState(.playing);
         return scene;

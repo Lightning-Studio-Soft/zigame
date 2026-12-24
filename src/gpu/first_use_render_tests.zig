@@ -259,6 +259,47 @@ test "first use: a scene, what it hides, the prefabs it names and its other came
     }
 }
 
+test "first use: so is a scene with bounced light: its deep surfaces, its lit marks and what mirrors them" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const world = &window.slab.world;
+    try world.setComponent(try world.createNamedEntity("Sky"), components.Environment, .{ .bounced_light = .low });
+    const eye = try world.createNamedEntity("Camera");
+    try world.setComponent(eye, components.CameraComponent, .{ .active = true });
+    try world.setComponent(eye, components.PostProcess, .{ .ssr = 1 });
+    try world.setComponent(window.slab.floor, Material, .{ .base_color = .{ 0.5, 0.5, 0.5, 1 }, .roughness = 0.1 });
+    const stone = try window.cube("Stone", away, deep(.{ .roughness = 0.2 }));
+    const mark = try window.put("Mark", away, .{ .size = .{ 0.6, 0.3, 0.6, 0 }, .lit = true });
+
+    try window.open();
+    try expect(window.slab.renderer.pipeline.probes);
+    const lacked = window.lacked();
+    try window.move(stone, math.vec3(0.5, 0.2, 0.2));
+    try window.move(mark, math.vec3(0.1, 0, 0.5));
+    try window.settle();
+    std.debug.print("first use: with bounced light {d} pipelines asked for on the frame's thread, {d} not there\n", .{ window.asked, window.lacked() - lacked });
+    try expectEqual(0, window.asked);
+    try expectEqual(lacked, window.lacked());
+}
+
+test "first use: a scene with a weather and bounced light has its lit surfaces' pipelines made once, for both" {
+    var window: Window = undefined;
+    try window.init();
+    defer window.deinit();
+    const sky = try window.slab.world.createNamedEntity("Sky");
+    try window.slab.world.setComponent(sky, components.Environment, .{ .bounced_light = .low });
+    try window.slab.world.setComponent(sky, components.Weather, .{});
+
+    try window.frame();
+    const pipeline = &window.slab.renderer.pipeline;
+    try expect(pipeline.probes);
+    try expect(pipeline.weathered != .none);
+    for ([_]bool{ false, true }) |probes| {
+        try expectEqual(probes, pipeline.lit.get(.{ .toon = false, .probes = probes, .weather = pipeline.weathered }) != null);
+    }
+}
+
 /// What a script throws.
 const thrown =
     \\{ "zigame_scene": 1, "entities": [

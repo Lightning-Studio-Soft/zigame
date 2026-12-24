@@ -8,8 +8,9 @@ Vendored as a `.path` dependency (like `vendor/zmath`) rather than pinned by URL
 because upstream targets **Zig 0.15** and does not build on the pin in `.zigversion`
 (`0.17.0-dev.1963`). The port below is ours to carry until upstream moves.
 
-Everything under `libs/Jolt/` is stock Jolt 5.3.1 and is **not** modified — do not
-edit it; a Jolt bump is a re-import, not a patch.
+Everything under `libs/Jolt/` is stock Jolt 5.3.1 but for **one hook in one file**
+(row 25, every line of it marked `zigame:`). Do not edit anything else there; a Jolt
+bump is a re-import and that one patch again.
 
 ## The port: 8 Zig-master edits
 
@@ -21,7 +22,7 @@ edit it; a Jolt bump is a re-import, not a patch.
 | 4 | `build.zig:78` | `std.meta.fields(T)` → `@typeInfo(T).@"struct"` + `field_names`/`field_types` | `std.builtin.Type` reshaped into parallel arrays |
 | 5 | `src/zphysics.zig:126` | `vtable_info.@"struct".fields` → zip of `field_names`/`field_types`/`field_attrs` | same reshape, in `initInterface` |
 | 6 | `src/zphysics.zig:145` | `fn_info.calling_convention` → `fn_info.attrs.@"callconv"` | same reshape, `Fn` type info |
-| 7 | `src/zphysics.zig:9` + `:1226` | `std.Thread.Mutex` → a local `SpinMutex` (`std.atomic.Value(bool)`) | `std.Thread.Mutex` is gone on master (`std.Io.Mutex` replaces it), but the allocation hooks are called from Jolt's C side where no `std.Io` is in scope |
+| 7 | `src/zphysics.zig` (`BlockHeader`, `allocBlock` and the `zphysicsAlloc`/`Realloc`/`AlignedAlloc`/`Free` hooks) | the hooks' table of block sizes and its `std.Thread.Mutex` → a 16-byte header in front of every block, no table and no lock | `std.Thread.Mutex` is gone on master and no `std.Io` is in scope on Jolt's C side; a spin lock in its place cost threads that make shapes side by side (streamed ground) 30% of their time waiting for each other. The allocator given to `init` must serve several threads by itself |
 | 8 | `src/zphysics.zig:3825` | `refAllDeclsRecursive` → `refAllDecls` | recursive reference walking now reaches decls that do not compile standalone |
 
 ## The port: 2 correctness fixes
@@ -71,17 +72,22 @@ pointers; zigame's run-time checks cover those structs). docs/WEB.md → "Jolt o
 | 17 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` (2026-12-13) | `JPC_ZG_Character_SetShape` over `CharacterVirtual::SetShape`, with the two filters its own step uses: a `CharacterBody` that crouches | JoltC has no way to change a character's shape; the swap is refused when it would be inside something |
 | 18 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` (2026-12-13) | `JPC_ZG_VehicleDesc` grew to eight wheels and eight axles with a `layout`: `MotorcycleController` and `TrackedVehicleController` beside the wheeled one, a differential per driven axle, `JPC_ZG_Vehicle_SetTrackInput`. The motorcycle's lean spring is set from the body's own roll inertia every step (`zgTuneLean`) | Jolt's lean spring is an absolute torque tuned for its sample's bike, and its default damping overshoots in the solver's iterations at 60 steps a second on a lighter one |
 | 19 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` (2026-12-13) | `JPC_ZG_Character_SetTuning` (slope limit and mass of a live character), `JPC_ZG_AllowMeshPairs` (mesh against mesh collides with nothing instead of reaching Jolt's "Unsupported shape pair" assertion), and a Debug build prints the Jolt assertion that failed before it stops | a character's `max_slope_deg` and `mass` were read only when it was built; a dynamic `mesh` body touching another mesh stopped a Debug build, with no word of why |
-| 20 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` | `JPC_ZG_HeightField_Create`: a `HeightFieldShape` from 16-bit samples, filling Jolt's settings from them directly; `JPC_ZG_Shape_SizeBytes` over `Shape::GetStats` | the largest height map is 105 million floats as Jolt's settings; made from floats of the caller's it would be held twice. The size is what the large-landscape test reports (`src/physics/jolt_height_field.zig`) |
+| 20 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` | `JPC_ZG_HeightField_Create`: a `HeightFieldShape` from 16-bit samples, filling Jolt's settings from them directly, left open in the squares a volume is set into; `JPC_ZG_Shape_SizeBytes` over `Shape::GetStats` | the largest height map is 105 million floats as Jolt's settings; made from floats of the caller's it would be held twice. The size is what the large-landscape test reports (`src/physics/jolt_height_field.zig`) |
 | 21 | `src/zphysics.zig` (`MemoryBlock`, `memory_block`, and a few lines at the head of `zphysicsAlloc`, `Realloc`, `AlignedAlloc` and `Free`) | while a thread has set `memory_block`, what Jolt allocates on it stands in that block and is given back to it; unset, the four hooks do what they did | a physics world a rollback match can put back: the whole of it is one block, copied and copied back (`src/util/state_block.zig`; docs/PHYSICS.md → "Going back a few ticks"). It works because Jolt runs with no worker threads here: a job on another thread would allocate outside the block |
 | 22 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` | `JPC_ZG_Shape_SetRefCount`, `JPC_ZG_DefaultMaterial_SetRefCount`; `ZgCharacterListener` allocates through Jolt (`JPH_OVERRIDE_NEW_DELETE`) | a shape read from a file and the one default material stand outside that block, and the bodies and characters that count themselves on them come back without counting: the number is put right by hand (`src/physics/jolt_hold.zig`). The listener is part of a character, so it has to stand where the character does |
 | 23 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` | `JPC_ZG_Body_Unmake`: destroys a body and turns its slot's sequence number back by one (255 IDs out of the slot and back, `AssignBodyID` / `UnassignBodyID`) | a `break_now` that is taken back (`ops/lua_take_back.zig`) must leave the next body the ID it would have had, for the solver sorts by ID; Jolt keeps the count private |
+| 24 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` | `JPC_ZG_GroundMesh_Create`: a `MeshShape` from 32-bit indices with a number of ours kept for every triangle, and `JPC_ZG_GroundMesh_Init`, which gives row 25's hook the function that reads them (`groundKeepsHit`) | a chunk of streamed ground has to say which of its edges go on in the next chunk (`src/physics/ground_border.zig`); JoltC's mesh settings have no user data |
+| 25 | `libs/Jolt/Physics/Collision/InternalEdgeRemovingCollector.h` | a static function pointer `sKeepsHit`, asked about a hit on an edge or a corner no other face of the same body makes an internal one; null, the default, keeps every such hit, as Jolt does. The class remembers the second body's shape for it | enhanced internal edge removal sees one body at a time, so the border between two bodies that are one surface sent up whatever rolled or walked across it, and nothing outside this class is told of the hit before it becomes a contact |
+| 26 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` | what grows (`src/physics/growth.zig`): `JPC_ZG_Growth_Create`, a `StaticCompoundShape` of the shared forms, each scaled and marked with its own width in its user data; `JPC_ZG_System_MovingBoxes`, the box every dynamic body is in over a step; `JPC_ZG_System_WakeInBox` over `BodyInterface::ActivateBodiesInAABox` | a square of growth is hundreds of placed shapes, one call each through JoltC; a list of every moving body, asleep ones too, is not in it; and Jolt wakes nothing when a static body goes |
+| 27 | `libs/JoltC/JoltPhysicsC_Zigame.cpp` | ground that stands only under what moves (`src/physics/ground_question.zig`): `JPC_ZG_System_Movers`, every dynamic body that is awake with the box it may be in over a step, its spin included, what it is like before it, and whether it would sleep if what it touches let it (100 bytes each, `JPC_ZG_MoverSize`); `JPC_ZG_Body_Hold` and `JPC_ZG_Body_PutBack`, a body that stays as it is through a step, and one that is after it what it was before (one that was at rest goes on being so); `JPC_ZG_Body_Note`, where one body is, for what wakes within a step (without its speeds: Jolt lets nobody read them where a joint wakes what it ties); `JPC_ZG_Shape_CastRay`, `CastRayAll`, `CastSphere` and `Touches`, the engine's own queries asked of one shape where a body of it would be (`TransformedShape`), a ray also only of the leaves at least so wide; `out_left` of `JPC_ZG_Query_SphereCast`, how near its hit is by Jolt's own order | JoltC asks the bodies of a system, never a shape somewhere, and has no list of what moves. A ball that begins inside something has its nearest hit at less than nothing of the way, which the share of the way does not tell |
 
-Purely additive: no upstream file changed except the one line in `build.zig`'s source
-list, so a re-import keeps the file and re-adds the line. The web build compiles the
-same file unchanged (zigame's `build.zig` → `web_jolt_sources`). Two rules the file
-keeps: a constraint's body 1 is the joint's target (or `Body::sFixedToWorld`) and body 2
-the entity, so Jolt's relative angle/position is the entity's; and destroying a joint
-wakes both bodies (a sleeping pendulum must fall when its joint goes).
+Additive: no upstream file changed except the one line in `build.zig`'s source list and
+row 25's, so a re-import keeps the file, re-adds the line and applies that patch again.
+The web build compiles the same file unchanged (zigame's `build.zig` →
+`web_jolt_sources`). Two rules the file keeps: a constraint's body 1 is the joint's target
+(or `Body::sFixedToWorld`) and body 2 the entity, so Jolt's relative angle/position is the
+entity's; and destroying a joint wakes both bodies (a sleeping pendulum must fall when its
+joint goes).
 
 ## The 103 neutralised layout asserts
 

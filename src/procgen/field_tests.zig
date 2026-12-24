@@ -136,3 +136,35 @@ test "a spec clamps its numbers and digests by seed" {
     try expect(sane.digest() != other.digest());
     try expectEqual(sane.digest(), sane.clamped().digest());
 }
+
+test "a column of samples that shares its height is, sample by sample, the density asked for on its own" {
+    var graph = try Graph.parse(allocator, graph_mod.default_json);
+    defer graph.deinit();
+    const edits = [_]@import("edits.zig").Edit{
+        .{ .op = .dig, .center = .{ 6, 2, -3 }, .radius = 5 },
+        .{ .op = .fill, .shape = .box, .center = .{ -8, 4, 5 }, .half_extents = .{ 3, 2, 4 } },
+        .{ .op = .smooth, .center = .{ 6, 3, -3 }, .radius = 6 },
+    };
+    for ([_]field_mod.Spec{
+        .{ .kind = .volume, .size = .{ 80, 60, 80 }, .seed = 4, .max_height = 9 },
+        .{ .kind = .planet, .radius = 60, .seed = 4, .max_height = 9 },
+    }) |spec| {
+        const field = Field.init(&graph, spec);
+        const lift: f32 = if (spec.kind == .planet) 60 else 0;
+        for ([_][]const @import("edits.zig").Edit{ &.{}, &edits }) |log| {
+            for (0..7) |across| {
+                for (0..7) |deep| {
+                    const x = @as(f32, @floatFromInt(across)) * 4.3 - 13;
+                    const z = @as(f32, @floatFromInt(deep)) * 4.1 - 12;
+                    var column: f32 = std.math.nan(f32);
+                    for (0..40) |up| {
+                        const point = [3]f32{ x, lift + 24 - @as(f32, @floatFromInt(up)) * 1.25, z };
+                        const alone = field.density(point, log, 0.5);
+                        const shared = field.densityOver(point, log, .of(0.5), &column);
+                        try expectEqual(@as(u32, @bitCast(alone)), @as(u32, @bitCast(shared)));
+                    }
+                }
+            }
+        }
+    }
+}

@@ -17,6 +17,12 @@
 // two reads a material; a second, larger scale would only move the repeat
 // further out, and a cell grid with its own turn would need four reads to hide
 // the cells' edges.
+//
+// **The ground of a volume set into the map** (docs/PROCGEN.md -> "A volume set
+// into a height map") is drawn here as well. Where nobody dug, it is the map's
+// ground to the pixel. Where somebody did it is the rock of the volume, read
+// along all three axes for its walls and its roof, and the two run into each
+// other between one corner of a triangle and the next.
 
 struct GroundLayer {
     // .rgb the albedo factor (linear), .a the picture's layer + 1 (0: none).
@@ -32,10 +38,16 @@ struct GroundLayer {
 struct Ground {
     // The terrain's inverse model, the row that gives its own height.
     local_y: vec4<f32>,
-    // .x the map's side in metres, .y rows in use.
+    // .x the map's side in metres, .y rows in use; .z 1 when the terrain's own
+    // material is read as a surface with no rows reads it, by the UV scale in
+    // its slope.xy and the offset in its slope.z and height.x.
     shape: vec4<f32>,
-    // [0] the terrain's own material, [1 + i] row i.
+    // [0] the terrain's own material, [1 + i] row i, then the rock of volumes.
     layers: array<GroundLayer, 9>,
+    // The terrain's inverse model, the rows that give a place on it: for the
+    // ground of a volume alone.
+    local_x: vec4<f32>,
+    local_z: vec4<f32>,
 };
 
 @group(3) @binding(0) var<uniform> ground: Ground;
@@ -55,6 +67,9 @@ const GROUND_VARIANT_CELL: f32 = 2.5;
 const GROUND_VARIANTS: f32 = 8.0;
 /// A share below this is not read.
 const GROUND_LEAST: f32 = 0.004;
+/// Metres from the map's surface that a corner of dug ground tells apart
+/// (`dug_reach` in `gpu/height_window.zig`).
+const GROUND_DUG_REACH: f32 = 4.0;
 
 fn ground_smooth(low: f32, high: f32, x: f32) -> f32 {
     if (!(high > low)) {
@@ -115,9 +130,11 @@ fn ground_turn(v: vec2<f32>, turn: vec4<f32>) -> vec2<f32> {
     return vec2<f32>(turn.x * v.x - turn.y * v.y, turn.y * v.x + turn.x * v.y);
 }
 
-/// The other way round: a vector of a turned picture in the ground's frame.
-fn ground_unturn(v: vec2<f32>, turn: vec4<f32>) -> vec2<f32> {
-    return vec2<f32>(turn.x * v.x + turn.y * v.y, -turn.y * v.x + turn.x * v.y);
+/// The lean a turned picture's normal map says, as one of the ground's own. The
+/// picture's way back to the ground is the other way round, but green is up the
+/// picture and v runs down it, and seen from there the same turn is the way back.
+fn ground_lean(lean: vec2<f32>, turn: vec4<f32>) -> vec2<f32> {
+    return ground_turn(lean, turn);
 }
 
 /// What one material reads at a place: its picture's colour and its normal map
@@ -156,10 +173,63 @@ fn ground_read(layer: GroundLayer, index: u32, place: vec2<f32>, d_x: vec2<f32>,
         let normal_a = texel_normal(textureSampleGrad(ground_normals, ground_sampler, uv_a, normals, ground_turn(uv_x, a), ground_turn(uv_y, a)).xyz);
         let normal_b = texel_normal(textureSampleGrad(ground_normals, ground_sampler, uv_b, normals, ground_turn(uv_x, b), ground_turn(uv_y, b)).xyz);
         let strength = layer.height.w;
-        let tilted_a = vec3<f32>(ground_unturn(normal_a.xy, a) * strength, normal_a.z);
-        let tilted_b = vec3<f32>(ground_unturn(normal_b.xy, b) * strength, normal_b.z);
+        let tilted_a = vec3<f32>(ground_lean(normal_a.xy, a) * strength, normal_a.z);
+        let tilted_b = vec3<f32>(ground_lean(normal_b.xy, b) * strength, normal_b.z);
         read.normal = normalize(mix(tilted_a, tilted_b, share));
     }
+    return read;
+}
+
+/// The terrain's own material as `read_maps` reads it: one read, repeated.
+fn ground_plain(layer: GroundLayer, uv: vec2<f32>, duv_x: vec2<f32>, duv_y: vec2<f32>) -> GroundRead {
+    var read: GroundRead;
+    read.color = vec3<f32>(1.0);
+    read.normal = vec3<f32>(0.0, 0.0, 1.0);
+    let picture = i32(layer.color.a) - 1;
+    let normals = i32(layer.surface.w) - 1;
+    let scale = layer.slope.xy;
+    let at = uv * scale + vec2<f32>(layer.slope.z, layer.height.x);
+    if (picture >= 0) {
+        read.color = textureSampleGrad(ground_colors, ground_sampler, at, picture, duv_x * scale, duv_y * scale).rgb;
+    }
+    if (normals >= 0) {
+        let normal = texel_normal(textureSampleGrad(ground_normals, ground_sampler, at, normals, duv_x * scale, duv_y * scale).xyz);
+        read.normal = normalize(vec3<f32>(normal.xy * layer.height.w, normal.z));
+    }
+    return read;
+}
+
+/// Rock at a place in the terrain's own metres, whatever way it faces: its
+/// picture along each axis, by how much the surface faces it. The normal is in the
+/// terrain's own space.
+fn ground_rock(layer: GroundLayer, index: u32, place: vec3<f32>, d_x: vec3<f32>, d_y: vec3<f32>, normal: vec3<f32>) -> GroundRead {
+    let facing = normal * normal * normal * normal;
+    let weights = facing / max(facing.x + facing.y + facing.z, 1.0e-6);
+    var read: GroundRead;
+    read.color = vec3<f32>(0.0);
+    read.normal = vec3<f32>(0.0);
+    var whole = 0.0;
+    // A wall's picture stands upright: v falls the way up.
+    if (weights.x > 0.02) {
+        let side = ground_read(layer, index, vec2<f32>(place.z, -place.y), vec2<f32>(d_x.z, -d_x.y), vec2<f32>(d_y.z, -d_y.y));
+        read.color = read.color + weights.x * side.color;
+        read.normal = read.normal + weights.x * vec3<f32>(normal.x * side.normal.z, normal.y + side.normal.y, normal.z + side.normal.x);
+        whole = whole + weights.x;
+    }
+    if (weights.y > 0.02) {
+        let top = ground_read(layer, index, place.xz, d_x.xz, d_y.xz);
+        read.color = read.color + weights.y * top.color;
+        read.normal = read.normal + weights.y * vec3<f32>(normal.x + top.normal.x, normal.y * top.normal.z, normal.z - top.normal.y);
+        whole = whole + weights.y;
+    }
+    if (weights.z > 0.02) {
+        let front = ground_read(layer, index, vec2<f32>(place.x, -place.y), vec2<f32>(d_x.x, -d_x.y), vec2<f32>(d_y.x, -d_y.y));
+        read.color = read.color + weights.z * front.color;
+        read.normal = read.normal + weights.z * vec3<f32>(normal.x + front.normal.x, normal.y + front.normal.y, normal.z * front.normal.z);
+        whole = whole + weights.z;
+    }
+    read.color = read.color / whole;
+    read.normal = normalize(read.normal);
     return read;
 }
 
@@ -179,10 +249,23 @@ fn ground_weight(layer: GroundLayer, slope: f32, height: f32, waver: f32, uv: ve
 }
 
 fn shade_ground(in: VertexOut) -> Shaded {
+    // The rock of a volume's ground, 0 for the map's own. Where on the map it is
+    // comes from its place, and what its UVs have over that is how far it is from
+    // the map's surface and how much more that faces up (`height_window.verticesOf`).
+    let size = ground.shape.x;
+    let rock = u32(in.pbr.w + 0.5);
+    let point = vec4<f32>(in.world_position, 1.0);
+    let normal = normalize(in.world_normal);
+    var uv = in.uv.xy;
+    var facing = normal.y;
+    var dug = 0.0;
+    if (rock > 0u) {
+        uv = vec2<f32>(dot(ground.local_x, point), dot(ground.local_z, point)) / size + vec2<f32>(0.5);
+        dug = clamp((in.uv.x - uv.x) * 0.5, 0.0, 1.0) * GROUND_DUG_REACH;
+        facing = in.world_normal.y + in.uv.y - uv.y;
+    }
     // Every derivative first, in uniform control flow: the reads below take
     // theirs from these.
-    let size = ground.shape.x;
-    let uv = in.uv.xy;
     let place = (uv - vec2<f32>(0.5)) * size;
     let duv_dx = dpdx(uv);
     let duv_dy = dpdy(uv);
@@ -198,10 +281,13 @@ fn shade_ground(in: VertexOut) -> Shaded {
     let d_x = duv_x * size;
     let d_y = duv_y * size;
 
-    let normal = normalize(in.world_normal);
-    let slope = degrees(acos(clamp(normal.y, -1.0, 1.0)));
-    let height = dot(ground.local_y, vec4<f32>(in.world_position, 1.0));
+    let slope = degrees(acos(clamp(facing, -1.0, 1.0)));
+    let height = dot(ground.local_y, point);
     let waver = ground_noise(place / GROUND_WAVER_CELL);
+    if (rock > 0u) {
+        // The turf ends a hand's breadth down, here a little higher, there lower.
+        dug = ground_smooth(0.06, 0.3, dug * (0.5 + ground_noise(place * 2.5)));
+    }
 
     // Each row covers the ones before it by its weight (`ground_rules.shares`).
     let rows = u32(ground.shape.y);
@@ -224,11 +310,16 @@ fn shade_ground(in: VertexOut) -> Shaded {
     var any_normal = 0.0;
     for (var index = 0u; index < 9u; index = index + 1u) {
         let share = shares[index];
-        if (share < GROUND_LEAST) {
+        if (share < GROUND_LEAST || dug > 1.0 - GROUND_LEAST) {
             continue;
         }
         let layer = ground.layers[index];
-        let read = ground_read(layer, index, place, d_x, d_y);
+        var read: GroundRead;
+        if (index == 0u && ground.shape.z > 0.5) {
+            read = ground_plain(layer, uv, duv_x, duv_y);
+        } else {
+            read = ground_read(layer, index, place, d_x, d_y);
+        }
         albedo = albedo + share * layer.color.rgb * read.color;
         roughness = roughness + share * layer.surface.x;
         metallic = metallic + share * layer.surface.y;
@@ -245,6 +336,27 @@ fn shade_ground(in: VertexOut) -> Shaded {
     surf.material = vec4<f32>(1.0, 1.0, 1.0, in.material.w);
     surf.pbr = vec4<f32>(1.0, 1.0, 0.0, in.pbr.w);
     surf.emissive = vec4<f32>(0.0, 0.0, 0.0, any_normal);
+    if (dug > GROUND_LEAST) {
+        let layer = ground.layers[rock];
+        let to_local = mat3x3<f32>(ground.local_x.xyz, ground.local_y.xyz, ground.local_z.xyz);
+        let read = ground_rock(
+            layer,
+            rock,
+            vec3<f32>(place.x, height, place.y),
+            maps.dp_dx * to_local,
+            maps.dp_dy * to_local,
+            normalize(normal * to_local),
+        );
+        maps.base = vec4<f32>(mix(albedo, layer.color.rgb * read.color, dug), 1.0);
+        maps.surface = vec3<f32>(1.0, mix(roughness, layer.surface.x, dug), mix(metallic, layer.surface.y, dug));
+        // Both bent already: `shade_maps` takes the one they come to as it is.
+        var bent_ground = normal;
+        if (dug < 1.0 - GROUND_LEAST) {
+            bent_ground = mapped_normal(surf, normal, maps);
+        }
+        surf.world_normal = mix(bent_ground, normalize(to_local * read.normal), dug);
+        surf.emissive.w = 0.0;
+    }
     return shade_maps(surf, maps);
 }
 

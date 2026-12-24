@@ -28,10 +28,16 @@ const box2d_trial = @import("box2d_trial.zig");
 const layers = @import("layers.zig");
 const mesh_shapes = @import("mesh_shapes.zig");
 const jolt_height_field = @import("jolt_height_field.zig");
+const jolt_ground_mesh = @import("jolt_ground_mesh.zig");
+const jolt_growth = @import("jolt_growth.zig");
+const growth = @import("growth.zig");
+const ground_border = @import("ground_border.zig");
+const ground_question = @import("ground_question.zig");
 const Hold = @import("jolt_hold.zig").Hold;
 const state_block = @import("../util/state_block.zig");
 const StateBlock = state_block.StateBlock;
 const height_map = @import("../terrain/height_map.zig");
+const Opening = @import("../terrain/opening.zig").Opening;
 const tile_colliders = @import("tile_colliders.zig");
 const state_mod = @import("state.zig");
 
@@ -55,7 +61,7 @@ pub const LayerMatrix = layers.Matrix;
 /// The ground of a height map as one collision shape (docs/PHYSICS.md ->
 /// "Height maps"). A build without Jolt has none to make.
 pub const HeightField = if (has_jolt) jolt_height_field.HeightField else struct {
-    pub fn build(_: std.mem.Allocator, _: *const height_map.HeightMap, _: height_map.Scale, _: [3]f32) !*HeightField {
+    pub fn build(_: std.mem.Allocator, _: *const height_map.HeightMap, _: height_map.Scale, _: [3]f32, _: []const Opening) !*HeightField {
         return error.NotSupported;
     }
 
@@ -65,6 +71,54 @@ pub const HeightField = if (has_jolt) jolt_height_field.HeightField else struct 
 
     pub fn destroy(_: *HeightField) void {}
 };
+/// One chunk of voxel ground as a collision shape (docs/PHYSICS.md ->
+/// "Streamed terrain chunks"). A build without Jolt has none to make.
+pub const GroundMesh = if (has_jolt) jolt_ground_mesh.GroundMesh else struct {
+    grown: bool = false,
+    smooth: bool = false,
+
+    pub fn build(comptime Vertex: type, _: []const Vertex, _: []const u32, _: ?[]const ground_border.Mark) error{ EmptyMesh, GroundMeshFailed }!GroundMesh {
+        return error.GroundMeshFailed;
+    }
+
+    pub fn release(_: GroundMesh) void {}
+
+    pub fn castRay(_: GroundMesh, _: [3]f32, _: [4]f32, _: [3]f32, _: [3]f32, _: f32, _: f32) ?ground_question.MeshHit {
+        return null;
+    }
+
+    pub fn castRayAll(_: GroundMesh, _: [3]f32, _: [4]f32, _: [3]f32, _: [3]f32, _: []ground_question.MeshHit) usize {
+        return 0;
+    }
+
+    pub fn castBall(_: GroundMesh, _: [3]f32, _: [4]f32, _: [3]f32, _: f32, _: [3]f32, _: f32) ?ground_question.MeshHit {
+        return null;
+    }
+
+    pub fn touches(_: GroundMesh, _: [3]f32, _: [4]f32, _: [3]f32, _: f32, _: ?ground_question.TurnedBox) bool {
+        return false;
+    }
+};
+/// The shapes what grows is made of (docs/PHYSICS.md -> "What grows, solid"). A
+/// build without Jolt has none to make.
+pub const GrowthForms = if (has_jolt) jolt_growth.Forms else struct {
+    pub fn init(_: std.mem.Allocator) error{ OutOfMemory, GrowthFailed }!GrowthForms {
+        return error.GrowthFailed;
+    }
+
+    pub fn deinit(_: *GrowthForms) void {}
+
+    pub fn build(_: *const GrowthForms, _: []const growth.Thing) error{GrowthFailed}!GroundMesh {
+        return error.GrowthFailed;
+    }
+};
+pub const GroundHook = types.GroundHook;
+pub const Question = ground_question.Question;
+pub const Piece = ground_question.Piece;
+pub const Mover = types.Mover;
+pub const Held = types.Held;
+pub const Sweep = types.Sweep;
+pub const Box = types.Box;
 
 /// The most memory a world that can go back may have: what a save copies is
 /// the part of it in use.
@@ -366,6 +420,71 @@ pub const PhysicsWorld = struct {
         }
     }
 
+    /// `setStaticMesh` from a shape made already, on whatever thread
+    /// (`GroundMesh.build`); the body keeps a reference of its own.
+    pub fn setGroundMesh(self: *PhysicsWorld, key: u64, entity: Entity, mesh: GroundMesh, position: [3]f32, rotation: [4]f32) !void {
+        switch (self.use()) {
+            .three_d => |backend| try backend.setGroundMesh(key, entity, mesh, position, rotation),
+            .two_d => return error.NotSupported,
+        }
+    }
+
+    /// Put the static mesh body `key` somewhere else, if there is one.
+    pub fn moveStaticMesh(self: *PhysicsWorld, key: u64, position: [3]f32, rotation: [4]f32) void {
+        switch (self.use()) {
+            .three_d => |backend| backend.moveStaticMesh(key, position, rotation),
+            .two_d => {},
+        }
+    }
+
+    /// Have `hook` keep the ground that stands only under what moves: it stands it up
+    /// before a step, and answers every query about it; null for nobody. The 2D engine
+    /// has no such ground and tells no one.
+    pub fn setGroundHook(self: *PhysicsWorld, hook: ?GroundHook) void {
+        switch (self.use()) {
+            .three_d => |backend| backend.setGroundHook(hook),
+            .two_d => {},
+        }
+    }
+
+    /// Whether anything that moves may touch the box from `min` to `max`, with
+    /// `margin` metres to spare, within the next `dt` seconds.
+    pub fn movingNear(self: *PhysicsWorld, min: [3]f32, max: [3]f32, dt: f32, margin: f32) bool {
+        return switch (self.use()) {
+            .three_d => |backend| backend.movingNear(min, max, dt, margin),
+            .two_d => false,
+        };
+    }
+
+    /// Everything that is awake and moves, for the step of `dt` seconds that is about to
+    /// begin: the characters in the order of their entities, then the bodies in that of
+    /// their numbers, what is driven among them (nothing in 2D).
+    pub fn movers(self: *PhysicsWorld, allocator: std.mem.Allocator, dt: f32, out: *std.ArrayList(Mover)) error{OutOfMemory}!void {
+        out.clearRetainingCapacity();
+        switch (self.use()) {
+            .three_d => |backend| try backend.movers(allocator, dt, out),
+            .two_d => {},
+        }
+    }
+
+    /// Append to `out` where everything that moves by itself, asleep or not, may be
+    /// over the next `dt` seconds (nothing in 2D).
+    pub fn movingBoxes(self: *PhysicsWorld, allocator: std.mem.Allocator, dt: f32, out: *std.ArrayList(Box)) error{OutOfMemory}!void {
+        switch (self.use()) {
+            .three_d => |backend| try backend.movingBoxes(allocator, dt, out),
+            .two_d => {},
+        }
+    }
+
+    /// Wake whatever sleeps in the box from `min` to `max`: a static body it may
+    /// have leant on is another one or gone.
+    pub fn wakeIn(self: *PhysicsWorld, min: [3]f32, max: [3]f32) void {
+        switch (self.use()) {
+            .three_d => |backend| backend.wakeIn(min, max),
+            .two_d => {},
+        }
+    }
+
     /// Drop the static mesh body `key`, if there is one.
     pub fn removeStaticMesh(self: *PhysicsWorld, key: u64) void {
         switch (self.use()) {
@@ -389,7 +508,7 @@ pub const PhysicsWorld = struct {
     /// it before the last physics world goes.
     pub fn buildHeightField(self: *PhysicsWorld, map: *const height_map.HeightMap, scale: height_map.Scale, stretch: [3]f32) !*HeightField {
         switch (self.use()) {
-            .three_d => return HeightField.build(self.allocator, map, scale, stretch),
+            .three_d => return HeightField.build(self.allocator, map, scale, stretch, &.{}),
             .two_d => return error.NotSupported,
         }
     }
@@ -545,6 +664,9 @@ pub const PhysicsWorld = struct {
         /// 2D: Box2D's own copy of its world.
         image: []u8 = &.{},
         image_len: usize = 0,
+        /// 3D: what the bodies of the ground that comes and goes stand on in it
+        /// (`Hold.keepPiece`).
+        pieces: if (has_jolt) []const *jolt_world.Shape else void = if (has_jolt) &.{} else {},
 
         /// Bytes it holds.
         pub fn bytes(self: *const Moment) usize {
@@ -711,7 +833,15 @@ pub const PhysicsWorld = struct {
         errdefer rewind.block.drop(memory_now);
         moment.memory = memory_now;
         switch (self.backend) {
-            .three_d => {},
+            .three_d => |backend| if (comptime has_jolt) {
+                const pieces = try backend.pieceShapes(self.allocator);
+                errdefer self.allocator.free(pieces);
+                for (pieces, 0..) |shape, count| {
+                    errdefer for (pieces[0..count]) |kept| rewind.hold.letPieceGo(kept);
+                    try rewind.hold.keepPiece(shape);
+                }
+                moment.pieces = pieces;
+            },
             .two_d => |backend| {
                 moment.image = rewind.images.pop() orelse &.{};
                 errdefer self.allocator.free(moment.image);
@@ -752,7 +882,9 @@ pub const PhysicsWorld = struct {
         switch (self.use()) {
             .three_d => |backend| if (comptime has_jolt) {
                 const read = backend.content();
+                backend.tellPieceShapes(false);
                 rewind.block.restore(&saved.?);
+                backend.tellPieceShapes(true);
                 backend.putContent(read);
                 rewind.hold.level();
             },
@@ -769,6 +901,13 @@ pub const PhysicsWorld = struct {
 
     /// Nobody goes back to `moment` any more.
     pub fn forget(self: *PhysicsWorld, moment: Moment) void {
+        if (comptime has_jolt) {
+            // What a world that is gone kept went with it.
+            if (self.rewind) |rewind| if (moment.of == rewind.number) {
+                for (moment.pieces) |shape| rewind.hold.letPieceGo(shape);
+            };
+            self.allocator.free(moment.pieces);
+        }
         const saved = moment.memory orelse return;
         const rewind = self.rewind orelse {
             // The world it was a moment of is gone, its buffers are not.
@@ -1180,8 +1319,8 @@ pub const PhysicsWorld = struct {
     /// (docs/PHYSICS.md → "Queries"). Only static, solid bodies count — a
     /// trigger, a character's probe and anything that moves never do — and
     /// `options` passes through the entities it names and every body thinner
-    /// than its `min_width`. 2D answers null: Box2D's plane has no camera
-    /// line to stand in.
+    /// than its `min_width` (of what grows on a terrain, every thing that is).
+    /// 2D answers null: Box2D's plane has no camera line to stand in.
     pub fn castStatic(self: *PhysicsWorld, from: math.Vec, to: math.Vec, options: StaticCast) ?f32 {
         if (!door.sane(from) or !door.sane(to)) return null;
         return switch (self.use()) {
