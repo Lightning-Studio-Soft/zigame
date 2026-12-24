@@ -15,7 +15,6 @@ const prefab_ops = @import("prefab_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const cue_ops = @import("cue_ops.zig");
-const question_ops = @import("question_ops.zig");
 const tick_ops = @import("tick_ops.zig");
 const prompt_ops = @import("prompt_ops.zig");
 const scripting = @import("../scripting/scripting.zig");
@@ -135,8 +134,6 @@ pub fn behaviourContext(self: *Session) reactions_mod.Context {
         .spawn_prefab = .{ .ctx = self, .call = behaviourSpawnPrefab },
         .actions = action_ops.behaviourHook(self),
         .judges = fair_hits.behaviourHook(self),
-        // A rollback's rerun asks nobody a second time.
-        .asker = if (self.resimulating) null else .{ .ctx = self, .call = question_ops.askRow },
     };
 }
 

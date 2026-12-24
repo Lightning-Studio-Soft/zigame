@@ -89,25 +89,6 @@ test "lane_new makes a linked worktree under .claude/worktrees on lane/<name>, n
     try expectEqual(@as(i64, 1765400000), record.created_at);
 }
 
-test "what is unsaved in a lane: a .env wherever it is, a moved file once, and nothing else that git ignores" {
-    var repo = try Repo.init(true);
-    defer repo.deinit();
-    try requireGit(&repo);
-    const made = try lane.make(repo.a(), testing.io, repo.root, .{ .name = "sky" });
-    const ignored = try std.fs.path.join(repo.a(), &.{ repo.root, ".git", "info", "exclude" });
-    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = ignored, .data = ".env\n.env.*\n/cache/\n*.log\n" });
-    for ([_][]const u8{ ".env", "a \u{e9}/.env.local", "tools/.env/lib/site.py", "cache/.env", "run.log", "notes.txt" }) |file| {
-        const path = try std.fs.path.join(repo.a(), &.{ made.path, file });
-        try std.Io.Dir.cwd().createDirPath(testing.io, std.fs.path.dirname(path).?);
-        try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = "mine\n" });
-    }
-    _ = try repo.git(made.path, &.{ "mv", "project.json", "moved.json" });
-    const found = try lane.unsaved(repo.a(), testing.io, made.path);
-    try expectEqualStrings(".env|a \u{e9}/.env.local|tools/.env", try std.mem.join(repo.a(), "|", found.env));
-    // Those, the notes and the file that was moved.
-    try expectEqual(@as(usize, 5), found.count);
-}
-
 test "a lane's checkpoint moves only its own branch; the main copy's files and HEAD stay" {
     var repo = try Repo.init(true);
     defer repo.deinit();

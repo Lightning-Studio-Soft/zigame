@@ -61,7 +61,6 @@ const document_sheet = @import("document_sheet.zig");
 const chat_links = @import("chat_links.zig");
 const chat_log = @import("chat_log.zig");
 const history_cards = @import("history_cards.zig");
-const search_field = @import("search_field.zig");
 const history_thumbs = @import("history_thumbs.zig");
 const prompt_chips = @import("prompt_chips.zig");
 const prompts_mod = @import("../project/prompts.zig");
@@ -140,7 +139,6 @@ pub const source_files = [_][]const u8{
     "chat_pictures.zig",
     "tip_line.zig",
     "whats_new.zig",
-    "search_field.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -173,10 +171,6 @@ pub const redo_tag = "chat.redo";
 pub const history_button_tag = "chat.history";
 pub const history_popover_tag = "chat.history-popover";
 pub const history_all_tag = "chat.history.all";
-/// "Start one", in a project that has no history: on the sheet and in the
-/// timeline, which may both be open.
-pub const history_start_tag = "chat.history.start";
-pub const history_popover_start_tag = "chat.history-popover.start";
 pub const history_return_tag = "chat.history.return";
 /// The timeline's rows, newest first.
 pub const history_row_tags = [_][]const u8{ "chat.history.row.0", "chat.history.row.1", "chat.history.row.2", "chat.history.row.3", "chat.history.row.4", "chat.history.row.5", "chat.history.row.6", "chat.history.row.7" };
@@ -374,10 +368,8 @@ pub const SheetRequest = struct {
 
 pub const HistorySheet = struct {
     tab: HistoryTab = .checkpoints,
-    /// The words the tab is searched for, and the row the keys are on.
-    search: search_field.Search = .{},
-    /// The tab that search was made on: another one starts with its own.
-    searched: HistoryTab = .checkpoints,
+    /// The filter field's text (`\0`-terminated, as every `ds.textInput` is).
+    filter: [64]u8 = @splat(0),
     /// The row the inline name field ("Save version", "Fork from here") is
     /// open on, by short sha.
     naming: ?HistoryRef = null,
@@ -482,8 +474,6 @@ pub const Followup = union(enum) {
     history_make_main: HistoryRef,
     /// "Keep both": report the two lines, change nothing.
     history_keep_both: HistoryRef,
-    /// Begin the history of a project that has none (`startHistory`).
-    history_start,
     /// Undo / redo from the strip's two buttons.
     history_undo,
     history_redo,
@@ -993,11 +983,6 @@ pub const ChatPane = struct {
     /// half-finished merge is a state the strip must NAME rather than draw an
     /// empty list for (`History.checkHealth`, docs/HISTORY.md → "Safety").
     history_problem: []const u8 = "",
-    /// The problem is that this project has no history, and one can begin
-    /// (`chat_history_sheet.drawNoHistory`).
-    history_missing: bool = false,
-    /// Why the last try to begin one did not work, or "".
-    history_start_problem: []const u8 = "",
     /// `/ui-dump`: the pending capture of the editor's own layout
     /// (docs/TESTING.md -> "The UI dump and lint"). Idle unless the command
     /// armed it.
@@ -1259,7 +1244,6 @@ pub const ChatPane = struct {
         self.pumpReplay();
         self.pumpPerfWarnings();
         self.pumpProbe();
-        chat_history_actions.pumpHistoryStart(self);
         self.refreshHistory();
         const agent = switch (self.mode) {
             .live => |agent| agent,
@@ -1447,7 +1431,6 @@ pub const ChatPane = struct {
     pub const runHistoryAction = chat_history_actions.runHistoryAction;
     const asidePrefix = chat_history_actions.asidePrefix;
     pub const reportHistoryFailure = chat_history_actions.reportHistoryFailure;
-    pub const applyStartHistory = chat_history_actions.applyStartHistory;
     pub const applyRedo = chat_history_actions.applyRedo;
     pub const applyUndo = chat_history_actions.applyUndo;
     pub const applySaveVersion = chat_history_actions.applySaveVersion;
@@ -1681,7 +1664,6 @@ pub const ChatPane = struct {
     const consumeDocumentKeys = chat_documents.consumeDocumentKeys;
     const drawDocument = chat_documents.drawDocument;
     pub const applyDocument = chat_documents.applyDocument;
-    pub const drawNoHistory = chat_history_sheet.drawNoHistory;
     pub const drawCheckpointRows = chat_history_sheet.drawCheckpointRows;
     pub const drawAsideRows = chat_history_sheet.drawAsideRows;
     pub const drawCheckpointRow = chat_history_sheet.drawCheckpointRow;

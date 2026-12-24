@@ -246,5 +246,4 @@ pub const meta = component_meta.describe(PostProcess, .{
     .name = "PostProcess",
     .category = "Rendering",
     .description = "Screen-space post-processing on a camera: exposure, tone mapping, bloom, colour grading, vignette, chromatic aberration, film grain, FXAA, TAA, ambient occlusion, screen-space reflections, depth of field, motion blur, and the stylized set (edges, LUT, pixelate, posterize, halftone, painterly, CRT, god rays, speed lines, impact frames).",
-    .also = "effect filter glow blur vignette film",
 }, &fields);

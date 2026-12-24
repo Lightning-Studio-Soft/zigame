@@ -85,7 +85,7 @@ const Gate = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     session: *Session,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     harness: *Harness,
     /// What the keyboard holds, as the OS would report it.
     held: input_map.HostInput = .{},
@@ -113,7 +113,7 @@ const Gate = struct {
             .tmp = tmp,
             .root = root,
             .session = session,
-            .scene = try ui_dump.Scene.create(allocator, harness, session),
+            .scene = try ui_dump.Scene.init(allocator, harness, session),
             .harness = harness,
         };
         self.scene.preview.device_input = &self.held;
@@ -121,7 +121,7 @@ const Gate = struct {
     }
 
     fn deinit(self: *Gate) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.session.deinit();
         allocator.free(self.root);
         self.tmp.cleanup();

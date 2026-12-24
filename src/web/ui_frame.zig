@@ -12,27 +12,12 @@ const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
 const player_ops = @import("../ops/player_ops.zig");
 const color_vision = @import("../runtime/color_vision.zig");
-const screen_ops = @import("../ops/screen_ops.zig");
 const hud = @import("../gpu/hud.zig");
 const ui_layout = @import("../ui/layout.zig");
-const bidi = @import("../ui/bidi.zig");
 const button_picture = @import("../ui/button_picture.zig");
 const button_run = @import("../ui/button_run.zig");
-const components = @import("../components/mod.zig");
 
 const Session = ops_mod.Session;
-/// One widget as the layout has it, or one piece of it.
-pub const Node = ui_layout.Node;
-
-/// Who draws the 3D models on the screens (docs/UI.md -> "A 3D model on a screen"), where
-/// there is a graphics card: the page is told which picture is whose, and when to take it over.
-pub const Pictures = struct {
-    ctx: *anyopaque,
-    /// Give every model among `nodes` its `picture`, drawn as it is to look now.
-    prepareFn: *const fn (ctx: *anyopaque, session: *Session, nodes: []Node, width: u32, height: u32) void,
-    /// Another number whenever `picture` has been drawn again.
-    drawnFn: *const fn (ctx: *anyopaque, picture: u32) u64,
-};
 
 /// One HUD `Label`, placed.
 const Label = struct {
@@ -50,8 +35,6 @@ const Label = struct {
     shadow: f32,
     shadow_color: [4]f32,
     keep_inside: bool,
-    /// The line begins at the right, by its first letter. The page turns it by itself.
-    leftward: ?bool = null,
 };
 
 /// One widget, in the target's physical pixels (`ui_layout.Node`, minus the
@@ -84,54 +67,17 @@ const Widget = struct {
     glow_strength: f32,
     image_slice: f32,
     image_inset: f32,
-    /// An `Image` of a game made with 1.0 is not cut at its round corners; left out where
-    /// it is, as all below is where there is nothing to say.
-    cut: ?bool = null,
-    // Lists and what scrolls (docs/UI.md -> "Lists").
-    /// Which piece of a list a `part` is.
-    part: ?[]const u8 = null,
-    /// What of it can be seen.
-    clip: ?[4]f32 = null,
-    /// Its words in lines and in their places, from its left and top.
-    runs: ?[]const Run = null,
-    mark: ?[]const u8 = null,
-    mark_rect: ?[4]f32 = null,
-    /// A round bar, or the filled part of one.
-    round: ?Round = null,
-    /// A widget on its way (docs/UI.md -> "Movement"): how much bigger it is drawn, how far
-    /// away, and how much of it is seen. Everything else here says how it stands at rest.
-    drawn: ?[4]f32 = null,
-    /// Its picture of a 3D model: which one (`zigame_web_model`), and which drawing of it.
-    model: ?[2]u64 = null,
-};
-
-/// What of a ring, a pie or a cooldown's shade is there: between two turns from the top.
-const Round = struct { shape: []const u8, box: [4]f32, from: f32, to: f32, thickness: f32, rounded: bool };
-
-/// One line of words where the layout put it.
-const Run = struct { text: []const u8, x: f32, y: f32 };
-
-/// The field that is typed in, while one is: the page lets the browser make text of
-/// the keys, and shows a phone's keyboard.
-const Typing = struct {
-    /// Where the caret is, for an input method's list.
-    caret: [4]f32,
-    /// A password: no browser learns it.
-    secret: bool,
-    multiline: bool,
-    /// A pad types, with the keyboard on the screen: a phone's own stays away.
-    pad: bool,
 };
 
 /// The buttons drawn between letters this frame (docs/CONTROLS.md → "Button
 /// prompts"), each under the characters a line has for it
 /// (`ui/button_run.zig`): what they are made of, in letters' heights, so the
 /// page has no table of its own.
-const ButtonPictures = struct {
+const Pictures = struct {
     map: std.StringArrayHashMapUnmanaged(button_run.Picture) = .empty,
 
     /// Remember every picture in `line`, which must outlive the document.
-    fn add(self: *ButtonPictures, arena: std.mem.Allocator, line: []const u8) error{OutOfMemory}!void {
+    fn add(self: *Pictures, arena: std.mem.Allocator, line: []const u8) error{OutOfMemory}!void {
         if (!button_run.has(line)) return;
         var runs = button_run.iterate(line);
         while (true) {
@@ -143,7 +89,7 @@ const ButtonPictures = struct {
         }
     }
 
-    pub fn jsonStringify(self: ButtonPictures, jws: anytype) !void {
+    pub fn jsonStringify(self: Pictures, jws: anytype) !void {
         try jws.beginObject();
         for (self.map.keys(), self.map.values()) |characters, picture| {
             const drawing = button_picture.of(picture.shape, picture.mark);
@@ -195,12 +141,8 @@ const Frame = struct {
     height: u32,
     labels: []const Label,
     widgets: []const Widget,
-    typing: ?Typing = null,
-    /// Where things that have a menu are, when any has one: a finger that is held still
-    /// there is the pointer's right button (`connectInput` in `web/zigame.js`).
-    menus: ?[]const [4]f32 = null,
     /// Left out while no text has one.
-    pictures: ?ButtonPictures = null,
+    pictures: ?Pictures = null,
     /// What the player wants every colour changed by (docs/CONTROLS.md →
     /// "Colours"), the canvas' and these: the three rows of
     /// `color_vision.Matrix`, over linear light. Left out while they want none.
@@ -248,26 +190,14 @@ fn utf8(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u
     return out.items;
 }
 
-/// `writeWith` where nobody draws the 3D models on the screens: their places stay empty.
+/// This frame's labels and widgets for a `width` x `height` canvas, as JSON in
+/// `out` (cleared first). `scratch` is for the lists; everything in the
+/// document is copied into `out`, so it outlives the world changing.
 pub fn write(
     scratch: std.mem.Allocator,
     session: *Session,
     width: u32,
     height: u32,
-    out: *std.Io.Writer.Allocating,
-) error{OutOfMemory}!void {
-    return writeWith(scratch, session, width, height, null, out);
-}
-
-/// This frame's labels and widgets for a `width` x `height` canvas, as JSON in
-/// `out` (cleared first). `scratch` is for the lists; everything in the
-/// document is copied into `out`, so it outlives the world changing.
-pub fn writeWith(
-    scratch: std.mem.Allocator,
-    session: *Session,
-    width: u32,
-    height: u32,
-    pictures: ?Pictures,
     out: *std.Io.Writer.Allocating,
 ) error{OutOfMemory}!void {
     out.clearRetainingCapacity();
@@ -280,7 +210,6 @@ pub fn writeWith(
     var nodes: std.ArrayList(ui_layout.Node) = .empty;
     defer nodes.deinit(session.allocator);
     try session.presentationNodes(width, height, &nodes);
-    if (pictures) |drawer| drawer.prepareFn(drawer.ctx, session, nodes.items, width, height);
 
     const labels = try scratch.alloc(Label, items.items.len);
     defer scratch.free(labels);
@@ -299,68 +228,17 @@ pub fn writeWith(
         .shadow = finite(item.shadow),
         .shadow_color = lanes(item.shadow_color),
         .keep_inside = item.keep_inside,
-        .leftward = if (session.theme.draws_as_written and bidi.isNeeded(item.text) and bidi.beginsLeftward(item.text)) true else null,
     };
     const widgets = try scratch.alloc(Widget, nodes.items.len);
     defer scratch.free(widgets);
-    var count: usize = 0;
-    for (nodes.items) |*node| {
-        // Scrolled out of sight, or gone.
-        if (!node.isSeen() or !(node.drawn.zoom > 0) or !(node.drawn.seen > 0)) continue;
-        widgets[count] = try describe(arena, node);
-        if (pictures) |drawer| if (node.picture != 0) {
-            widgets[count].model = .{ node.picture, drawer.drawnFn(drawer.ctx, node.picture) };
-        };
-        count += 1;
-    }
-    // The lines a widget's words are broken into are parts of its text.
-    var buttons: ButtonPictures = .{};
-    for (labels) |label| try buttons.add(arena, label.text);
-    for (widgets[0..count]) |widget| try buttons.add(arena, widget.text);
-    std.json.Stringify.value(Frame{
-        .width = width,
-        .height = height,
-        .labels = labels,
-        .widgets = widgets[0..count],
-        .typing = typingOf(session),
-        .menus = try menusOf(arena, session, width, height),
-        .pictures = if (buttons.map.count() == 0) null else buttons,
-        .colors = changeOf(session),
-    }, .{ .emit_null_optional_fields = false }, &out.writer) catch return error.OutOfMemory;
-}
-
-fn menusOf(arena: std.mem.Allocator, session: *Session, width: u32, height: u32) error{OutOfMemory}!?[]const [4]f32 {
-    var places: std.ArrayList([4]f32) = .empty;
-    for (session.screens.shown()) |instance| {
-        const world = &instance.world;
-        if (world.entitiesWith(components.ContextMenu).len == 0) continue;
-        if (!instance.takesPointer()) continue;
-        for (try screen_ops.screenNodes(session, instance, width, height)) |*node| {
-            if (node.part != .none or node.leaves or !node.isSeen() or !world.hasComponent(node.entity, components.ContextMenu)) continue;
-            try places.append(arena, rectOf(if (node.clip) |clip| node.rect.meet(clip) else node.rect));
-        }
-    }
-    return if (places.items.len == 0) null else places.items;
-}
-
-fn typingOf(session: *Session) ?Typing {
-    const instance = session.screens.typingIn() orelse return null;
-    const field = instance.world.getComponent(instance.view.typing, components.TextField) orelse return null;
-    const caret = session.caretRect() orelse return null;
-    return .{ .caret = rectOf(caret), .secret = field.password, .multiline = field.multiline, .pad = session.isPadTyping() };
-}
-
-/// One node for the page: the fields its painter draws from, each finite and
-/// each word UTF-8.
-fn describe(arena: std.mem.Allocator, node: *const ui_layout.Node) error{OutOfMemory}!Widget {
-    return .{
+    for (nodes.items, widgets) |node, *widget| widget.* = .{
         .kind = @tagName(node.kind),
         .rect = rectOf(node.rect),
         .color = lanes(node.color),
         .border_color = lanes(node.border_color),
         .border = finite(node.border),
         .radius = finite(node.radius),
-        .text = if (node.words_apart) "" else try utf8(arena, node.text),
+        .text = try utf8(arena, node.text),
         .text_size = @max(finite(node.text_size), @as(f32, @floatFromInt(hud.min_size_px))),
         .text_color = lanes(node.text_color),
         .align_x = finite(node.align_x),
@@ -380,28 +258,18 @@ fn describe(arena: std.mem.Allocator, node: *const ui_layout.Node) error{OutOfMe
         .glow_strength = finite(node.glow_strength),
         .image_slice = finite(node.image_slice),
         .image_inset = finite(node.image_inset),
-        .cut = if (node.kind == .image and !node.as_written) false else null,
-        .part = if (node.part != .none) @tagName(node.part) else null,
-        .clip = if (node.clip) |clip| rectOf(clip) else null,
-        .runs = if (node.runs.len != 0) try runsOf(arena, node.runs) else null,
-        .mark = if (node.mark != .none) @tagName(node.mark) else null,
-        .mark_rect = if (node.mark != .none) rectOf(node.mark_rect) else null,
-        .round = if (node.shape == .bar) null else .{
-            .shape = @tagName(node.shape),
-            .box = rectOf(node.content),
-            .from = finite(node.turns[0]),
-            .to = finite(node.turns[1]),
-            .thickness = finite(node.thickness),
-            .rounded = node.rounded,
-        },
-        .drawn = if (node.drawn.isRest()) null else lanes(.{ node.drawn.zoom, node.drawn.by[0], node.drawn.by[1], node.drawn.seen }),
     };
-}
-
-fn runsOf(arena: std.mem.Allocator, runs: []const ui_layout.Run) error{OutOfMemory}![]const Run {
-    const lines = try arena.alloc(Run, runs.len);
-    for (runs, lines) |run, *line| line.* = .{ .text = try utf8(arena, run.text), .x = finite(run.x), .y = finite(run.y) };
-    return lines;
+    var pictures: Pictures = .{};
+    for (labels) |label| try pictures.add(arena, label.text);
+    for (widgets) |widget| try pictures.add(arena, widget.text);
+    std.json.Stringify.value(Frame{
+        .width = width,
+        .height = height,
+        .labels = labels,
+        .widgets = widgets,
+        .pictures = if (pictures.map.count() == 0) null else pictures,
+        .colors = changeOf(session),
+    }, .{ .emit_null_optional_fields = false }, &out.writer) catch return error.OutOfMemory;
 }
 
 test {

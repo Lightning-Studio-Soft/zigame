@@ -564,15 +564,3 @@ test "a panel's style gives it a picture, a nine-slice border and a glow; a bare
     try expectEqualStrings("", bare.texture);
     try expectEqual(@as(f32, 0), bare.glow);
 }
-
-test "an Image keeps its own size in every window to 1080p, and from there on it grows with everything beside it" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    const logo = try fixture.child("Logo", fixture.root);
-    try fixture.world.setComponent(logo, components.Image, .{});
-    for ([_]struct { [2]u32, f32 }{ .{ .{ 800, 600 }, 1 }, .{ .{ 1920, 1080 }, 1 }, .{ .{ 2560, 1440 }, 4.0 / 3.0 }, .{ .{ 3840, 2160 }, 2 } }) |case| {
-        const size, const most = case;
-        _ = try fixture.run(size[0], size[1]);
-        try std.testing.expectApproxEqAbs(most, (try fixture.node("Logo")).most, 0.001);
-    }
-}

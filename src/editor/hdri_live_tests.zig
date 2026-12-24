@@ -59,8 +59,7 @@ const Rig = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     session: *Session,
-    /// On the heap: half a megabyte (docs/TESTING.md → "The stack a call takes").
-    preview: *preview_pane_mod.PreviewPane,
+    preview: preview_pane_mod.PreviewPane,
     ctx: context_mod.Context,
     harness: *Harness,
     gate: *Gate,
@@ -84,20 +83,18 @@ const Rig = struct {
         const session = try Session.open(allocator, blocking_io.io(), root);
         errdefer session.deinit();
         try session.loadDefaultScene();
-        const preview = try allocator.create(preview_pane_mod.PreviewPane);
-        preview.initInPlace(
-            allocator,
-            harness.device.device,
-            harness.device.queue,
-            harness.device.instance,
-            &harness.overlay.renderer,
-            session,
-        );
         var rig: Rig = .{
             .tmp = tmp,
             .root = root,
             .session = session,
-            .preview = preview,
+            .preview = preview_pane_mod.PreviewPane.init(
+                allocator,
+                harness.device.device,
+                harness.device.queue,
+                harness.device.instance,
+                &harness.overlay.renderer,
+                session,
+            ),
             .ctx = .{
                 .window = undefined,
                 .now = 1.0,
@@ -120,7 +117,6 @@ const Rig = struct {
         self.gate.opened.store(true, .release);
         self.session.setRenderer(null);
         self.preview.deinit();
-        allocator.destroy(self.preview);
         self.session.deinit();
         allocator.free(self.root);
         self.tmp.cleanup();

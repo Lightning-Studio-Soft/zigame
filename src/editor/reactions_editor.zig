@@ -335,9 +335,6 @@ pub fn writeAction(writer: *std.Io.Writer, row: *const Row) std.Io.Writer.Error!
             try writer.print("play cue {s}", .{target});
             if (std.mem.eql(u8, value, "other")) try writer.writeAll(" on the other one");
         },
-        .type_text => try writer.print("type \"{s}\"", .{value}),
-        .type_key => try writer.print("press {s} in the field", .{value}),
-        .ask => try writer.print("ask \"{s}\"", .{value}),
     }
 }
 

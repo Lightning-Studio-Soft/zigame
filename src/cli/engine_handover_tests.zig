@@ -252,14 +252,11 @@ test "engine_handover: the commands about zigame itself are never handed over" {
         &.{},                &.{ "editor", "game" },  &.{ "new", "game" }, &.{"runtimes"}, &.{ "engine", "ls", "game" },
         &.{ "trust", "ls" }, &.{ "update", "check" }, &.{"version"},       &.{"--help"},
     }) |words| try expectEqual(null, try dir_of(words));
-    // Nor is this one: an older project gets its first history here, or nowhere.
-    try expectEqual(null, try dir_of(&.{ "start-history", "game" }));
     try expectEqualStrings("game", (try dir_of(&.{ "run", "game" })).?);
     try expectEqualStrings("game", (try dir_of(&.{ "mcp", "game" })).?);
     try expectEqualStrings("game", (try dir_of(&.{ "net", "host", "game" })).?);
     try expectEqualStrings("game", (try dir_of(&.{ "animation", "game", "states", "3" })).?);
     try expectEqualStrings("game", (try dir_of(&.{ "limbs", "game" })).?);
-    try expectEqualStrings("game", (try dir_of(&.{ "nav", "game", "report" })).?);
     // Standing in the project.
     try expectEqualStrings(".", (try dir_of(&.{"history"})).?);
     try expectEqualStrings(".", (try dir_of(&.{ "packages", "ls" })).?);

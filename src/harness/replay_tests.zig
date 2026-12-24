@@ -2,7 +2,6 @@
 //! leave out.
 const std = @import("std");
 const replay = @import("replay.zig");
-const HostInput = @import("../runtime/input_map.zig").HostInput;
 
 test "a recording round-trips through its own text form" {
     var recording = try replay.Replay.init(std.testing.allocator, .{
@@ -13,12 +12,7 @@ test "a recording round-trips through its own text form" {
         .step = 1.0 / 60.0,
         .engine = "0.1.0",
         .viewport = .{ 800, 600 },
-        .screens = blk: {
-            var screens: [replay.max_initial_screens][]const u8 = @splat("");
-            screens[0] = "title";
-            screens[1] = "hud";
-            break :blk screens;
-        },
+        .screens = .{ "title", "hud", "", "" },
     });
     defer recording.deinit();
     try recording.addInput(0, .{ .kind = .action, .name = "right", .phase = .press, .frames = 30 });
@@ -56,32 +50,6 @@ test "a recording round-trips through its own text form" {
     try std.testing.expectEqual(@as(u64, 0x0123_4567_89ab_cdef), digest_row.digest.?);
 }
 
-test "a recording that starts with nine screens up says all nine" {
-    var screens: [replay.max_initial_screens][]const u8 = @splat("");
-    const names = [_][]const u8{ "hud", "chat", "map", "bag", "armour", "skills", "party", "quests", "pause" };
-    for (names, 0..) |name, index| screens[index] = name;
-    var recording = try replay.Replay.init(std.testing.allocator, .{ .project = "Windows", .screens = screens });
-    defer recording.deinit();
-    const text = try recording.toOwnedText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    var parsed = try replay.parse(std.testing.allocator, text);
-    defer parsed.deinit();
-    for (names, 0..) |name, index| try std.testing.expectEqualStrings(name, parsed.header.screens[index]);
-    try std.testing.expectEqualStrings("", parsed.header.screens[names.len]);
-}
-
-test "a header with more screens than can be up is refused" {
-    var text: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer text.deinit();
-    try text.writer.writeAll("{\"zigame_replay\":1,\"screens\":[");
-    for (0..replay.max_initial_screens + 1) |index| {
-        if (index != 0) try text.writer.writeAll(",");
-        try text.writer.print("\"s{d}\"", .{index});
-    }
-    try text.writer.writeAll("]}");
-    try std.testing.expectError(error.Malformed, replay.parse(std.testing.allocator, text.written()));
-}
-
 test "replay viewport metadata rejects malformed dimensions and screen names" {
     const bad = [_][]const u8{
         \\{"zigame_replay":1,"viewport":[0,600]}
@@ -92,6 +60,8 @@ test "replay viewport metadata rejects malformed dimensions and screen names" {
         ,
         \\{"zigame_replay":1,"viewport":[800]}
         ,
+        \\{"zigame_replay":1,"screens":["a","b","c","d","e"]}
+        ,
         \\{"zigame_replay":1,"screens":[1]}
         ,
         \\{"zigame_replay":1}
@@ -99,28 +69,6 @@ test "replay viewport metadata rejects malformed dimensions and screen names" {
         ,
     };
     for (bad) |text| try std.testing.expectError(error.Malformed, replay.parse(std.testing.allocator, text));
-}
-
-test "a turn of the wheel is one frame's, and the same turn again is written again" {
-    var recording = try replay.Replay.init(std.testing.allocator, .{});
-    defer recording.deinit();
-    var previous: HostInput = .{};
-    for ([_]f32{ 0, 2, 2, 0, -1, 0 }, 0..) |notches, index| {
-        var current: HostInput = .{};
-        current.setAxis("MouseWheel", notches);
-        // A stick held over is one row, however long: only the wheel is let go.
-        current.setAxis("righty", 0.5);
-        try recording.recordHostInput(10 * index, 1, &previous, &current);
-    }
-    var turns: [16]struct { u64, f32 } = undefined;
-    var count: usize = 0;
-    for (recording.entries.items) |*entry| {
-        if (!std.mem.eql(u8, entry.name(), "MouseWheel")) continue;
-        turns[count] = .{ entry.frame, entry.value };
-        count += 1;
-    }
-    try std.testing.expectEqualDeep(&[_]struct { u64, f32 }{ .{ 10, 2 }, .{ 11, 0 }, .{ 20, 2 }, .{ 21, 0 }, .{ 40, -1 }, .{ 41, 0 } }, turns[0..count]);
-    try std.testing.expectEqual(count + 1, recording.entries.items.len);
 }
 
 test "rows are found by the frame they belong to" {
@@ -318,88 +266,4 @@ test "a row for another player carries it, and a player-1 row writes exactly wha
         \\{"zigame_replay":1}
         \\{"frame":1,"player":0,"kind":"action","name":"jump","phase":"press"}
     ));
-}
-
-test "a recording says where the player's windows were, and one of a game that has none says nothing" {
-    var plain = try replay.Replay.init(std.testing.allocator, .{ .project = "Windows" });
-    defer plain.deinit();
-    const before = try plain.toOwnedText(std.testing.allocator);
-    defer std.testing.allocator.free(before);
-    try std.testing.expect(std.mem.indexOf(u8, before, "windows") == null);
-
-    var recording = try replay.Replay.init(std.testing.allocator, .{ .project = "Windows" });
-    defer recording.deinit();
-    try std.testing.expect(recording.header.windows.put("bag", "Bag", .{ .offset = .{ 300, 100 } }));
-    const text = try recording.toOwnedText(std.testing.allocator);
-    defer std.testing.allocator.free(text);
-    var again = try replay.parse(std.testing.allocator, text);
-    defer again.deinit();
-    try std.testing.expectEqual([2]f32{ 300, 100 }, again.header.windows.get("bag", "Bag").?.offset);
-    // What was written of a header with them reads back the same.
-    const twice = try again.toOwnedText(std.testing.allocator);
-    defer std.testing.allocator.free(twice);
-    try std.testing.expectEqualStrings(text, twice);
-}
-
-test "a recording says what of the player's window was covered, and that a phone was turned; one of a whole window says nothing" {
-    const allocator = std.testing.allocator;
-    var plain = try replay.Replay.init(allocator, .{ .project = "Notch" });
-    defer plain.deinit();
-    try plain.recordEdges(0, .{});
-    try plain.recordEdges(40, .{});
-    const before = try plain.toOwnedText(allocator);
-    defer allocator.free(before);
-    try std.testing.expect(std.mem.indexOf(u8, before, "edges") == null);
-
-    var recording = try replay.Replay.init(allocator, .{ .project = "Notch" });
-    defer recording.deinit();
-    try recording.recordEdges(0, .{ .left = 47, .bottom = 21 });
-    try recording.recordEdges(1, .{ .left = 47, .bottom = 21 });
-    try recording.recordEdges(90, .{ .right = 47, .bottom = 21 });
-    try recording.recordEdges(91, .{ .right = 47, .bottom = 21 });
-    const text = try recording.toOwnedText(allocator);
-    defer allocator.free(text);
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"edges\":[47,0,0,21]") != null);
-    try std.testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, text, "\n"), "{\"frame\":90,\"edges\":[0,0,47,21]}"));
-
-    var again = try replay.parse(allocator, text);
-    defer again.deinit();
-    try std.testing.expectEqual(@as(f32, 47), again.header.edges.left);
-    try std.testing.expectEqual(@as(usize, 1), again.entries.items.len);
-    try std.testing.expectEqual(@as(f32, 47), again.entries.items[0].edges.?.right);
-    const twice = try again.toOwnedText(allocator);
-    defer allocator.free(twice);
-    try std.testing.expectEqualStrings(text, twice);
-
-    for ([_][]const u8{ "[1,2,3]", "[1,2,3,-1]", "\"left\"", "[1,2,3,1e40]" }) |wrong| {
-        const line = try std.fmt.allocPrint(allocator, "{{\"zigame_replay\":1,\"edges\":{s}}}\n", .{wrong});
-        defer allocator.free(line);
-        try std.testing.expectError(error.Malformed, replay.parse(allocator, line));
-    }
-}
-
-test "a recording says which language the game spoke, and nothing where it was the game's own" {
-    const allocator = std.testing.allocator;
-    var recording = try replay.Replay.init(allocator, .{ .project = "Languages" });
-    defer recording.deinit();
-    const own = try recording.toOwnedText(allocator);
-    defer allocator.free(own);
-    try std.testing.expect(std.mem.indexOf(u8, own, "language") == null);
-    recording.header.language = .of("pt-BR");
-    const text = try recording.toOwnedText(allocator);
-    defer allocator.free(text);
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"language\":\"pt-BR\"") != null);
-
-    var again = try replay.parse(allocator, text);
-    defer again.deinit();
-    try std.testing.expectEqualStrings("pt-BR", again.header.language.?.get());
-    const twice = try again.toOwnedText(allocator);
-    defer allocator.free(twice);
-    try std.testing.expectEqualStrings(text, twice);
-    // A tag becomes a file's name.
-    for ([_][]const u8{ "../../etc", "", "a language", "de/../fr" }) |wrong| {
-        const line = try std.fmt.allocPrint(allocator, "{{\"zigame_replay\":1,\"language\":\"{s}\"}}\n", .{wrong});
-        defer allocator.free(line);
-        try std.testing.expectError(error.Malformed, replay.parse(allocator, line));
-    }
 }

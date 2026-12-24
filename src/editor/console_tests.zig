@@ -239,7 +239,7 @@ test "a watch reads the live world every refresh, shows an error as an error, an
 
 const Pane = struct {
     fixture: Fixture,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     harness: *Harness,
 
     fn init(harness: *Harness) !*Pane {
@@ -247,13 +247,13 @@ const Pane = struct {
         errdefer allocator.destroy(self);
         self.fixture = try Fixture.init();
         errdefer self.fixture.deinit();
-        self.scene = try ui_dump.Scene.create(allocator, harness, self.fixture.session);
+        self.scene = try ui_dump.Scene.init(allocator, harness, self.fixture.session);
         self.harness = harness;
         return self;
     }
 
     fn deinit(self: *Pane) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.fixture.deinit();
         allocator.destroy(self);
     }

@@ -40,7 +40,7 @@ pub const Editor = struct {
     root: []u8,
     session: *ops_mod.Session,
     harness: harness_mod.Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     store: settings.Store,
 
     /// A window `width` x `height` in logical pixels, drawn at `scale`, over a
@@ -76,7 +76,7 @@ pub const Editor = struct {
         self.harness = try harness_mod.openShared(allocator, @intFromFloat(@round(width * scale)), @intFromFloat(@round(height * scale)));
         self.harness.scale = scale;
         self.harness.fixed_clock = true;
-        self.scene = try ui_dump.Scene.create(allocator, &self.harness, self.session);
+        self.scene = try ui_dump.Scene.init(allocator, &self.harness, self.session);
         self.scene.live_preview = true;
         self.scene.title_bar = true;
         self.store = .{ .allocator = allocator, .path = null, .current = .{}, .saved = .{} };
@@ -85,7 +85,7 @@ pub const Editor = struct {
     }
 
     pub fn destroy(self: *Editor) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);
@@ -133,11 +133,6 @@ pub const Editor = struct {
     /// A click on what is tagged `name`.
     pub fn click(self: *Editor, name: []const u8) !void {
         const target = self.harness.window().tags.get(name) orelse return error.TagNotFound;
-        try self.clickAt(target.rect.center());
-    }
-
-    /// A click there, in physical pixels of the window.
-    pub fn clickAt(self: *Editor, at: dvui.Point.Physical) !void {
         const Click = struct {
             at: dvui.Point.Physical,
             fn send(input: @This(), harness: *harness_mod.Harness) !void {
@@ -146,7 +141,7 @@ pub const Editor = struct {
                 try harness.release();
             }
         };
-        try self.frameWith(Click{ .at = at });
+        try self.frameWith(Click{ .at = target.rect.center() });
         try self.frames(1);
     }
 

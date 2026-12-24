@@ -64,9 +64,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const Allocator = std.mem.Allocator;
-const languages = @import("../ui/languages.zig");
 const log = @import("../util/log.zig").scoped(.watcher);
-const folder_walk = @import("../util/folder_walk.zig");
 
 /// What happened to a file between two scans.
 pub const Kind = enum { created, modified, deleted };
@@ -106,9 +104,8 @@ pub const Options = struct {
     /// only marks the loaded build stale, it never builds. `art/` holds the
     /// Blender sources: a saved `.blend` is exported to its `assets/`
     /// twin (`ops/art_ops.zig`). `ui/` holds the game's screens (docs/UI.md):
-    /// a shown screen rebuilds from its file (`ops/hot_reload_ops.zig`), and so
-    /// do the lists that show a table of `data/`.
-    subdirs: []const []const u8 = &.{ "scenes", "prefabs", "assets", "scripts", "src", "packages", "tools", "art", "ui", "cues", "data" },
+    /// a shown screen rebuilds from its file (`ops/hot_reload_ops.zig`).
+    subdirs: []const []const u8 = &.{ "scenes", "prefabs", "assets", "scripts", "src", "packages", "tools", "art", "ui", "cues" },
     /// Files directly under the root to watch too, by name — a project's own
     /// settings (`project_root_files`): `project.json` (the theme, the input
     /// map, every setting) and `strings.json`. Reported as their bare name.
@@ -133,14 +130,9 @@ pub const git_change_path = ".git";
 
 /// **The project's own files at its root** that hot reload follows
 /// (`Options.root_files`): the manifest, the strings table and the words of
-/// the sounds; the strings tables of the game's other languages go with them,
-/// whichever there are (`strings.de.json`, `isLanguage`). The agent files,
-/// `.mcp.json` and the rest of the root are not watched.
+/// the sounds. The agent files, `.mcp.json` and the rest of the root are not
+/// watched.
 pub const project_root_files = [_][]const u8{ "project.json", "strings.json", "subtitles.json" };
-
-fn isLanguage(name: []const u8) bool {
-    return languages.tagOfFile(name) != null;
-}
 
 pub const InitError = Allocator.Error || std.Thread.SpawnError;
 
@@ -428,12 +420,6 @@ pub const Watcher = struct {
             const stat = std.Io.Dir.cwd().statFile(self.io, absolute, .{}) catch return null;
             return .{ .mtime_ns = stat.mtime.nanoseconds, .size = stat.size };
         }
-        if (isLanguage(normalized)) {
-            var root = std.Io.Dir.cwd().openDir(self.io, self.root, .{}) catch return null;
-            defer root.close(self.io);
-            const stat = root.statFile(self.io, normalized, .{}) catch return null;
-            return .{ .mtime_ns = stat.mtime.nanoseconds, .size = stat.size };
-        }
         for (self.options.subdirs, self.subdir_paths) |name, absolute_dir| {
             if (normalized.len <= name.len + 1) continue;
             if (!std.mem.startsWith(u8, normalized, name) or normalized[name.len] != '/') continue;
@@ -451,7 +437,6 @@ pub const Watcher = struct {
         for (self.options.root_files) |name| {
             if (samePath(path, name)) return true;
         }
-        if (isLanguage(path)) return true;
         for (self.options.subdirs) |name| {
             if (path.len > name.len + 1 and std.mem.startsWith(u8, path, name) and (path[name.len] == '/' or path[name.len] == '\\')) return true;
         }
@@ -626,22 +611,9 @@ pub const Watcher = struct {
             if (stat.kind != .file) continue;
             try self.noteFile(mode, name, .{ .mtime_ns = stat.mtime.nanoseconds, .size = stat.size }, &reports);
         }
-        try self.scanLanguages(mode, &reports);
         try self.settleAbsent(&reports);
         if (self.options.git) try self.scanGit(mode, &reports);
         try self.publish(&reports);
-    }
-
-    /// The files at the root that are a language's by their name.
-    fn scanLanguages(self: *Watcher, mode: ScanMode, reports: *std.ArrayList(Report)) Allocator.Error!void {
-        var root = std.Io.Dir.cwd().openDir(self.io, self.root, .{ .iterate = true }) catch return;
-        defer root.close(self.io);
-        var entries = root.iterate();
-        while (entries.next(self.io) catch null) |entry| {
-            if (entry.kind != .file or !isLanguage(entry.name)) continue;
-            const stat = root.statFile(self.io, entry.name, .{}) catch continue;
-            try self.noteFile(mode, entry.name, .{ .mtime_ns = stat.mtime.nanoseconds, .size = stat.size }, reports);
-        }
     }
 
     /// Fold the refs into one fingerprint and apply the same debounce a file
@@ -677,7 +649,7 @@ pub const Watcher = struct {
         var dir = std.Io.Dir.cwd().openDir(self.io, absolute, .{ .iterate = true }) catch return;
         defer dir.close(self.io);
         var walker = try dir.walkSelectively(self.allocator);
-        defer folder_walk.end(&walker, self.io);
+        defer walker.deinit();
         while (true) {
             const next = walker.next(self.io) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -686,9 +658,7 @@ pub const Watcher = struct {
             };
             const entry = next orelse break;
             switch (entry.kind) {
-                // A repository inside `assets/` keeps thousands of files in its
-                // `.git`, none of them the game's.
-                .directory => if (entry.basename[0] != '.') walker.enter(self.io, entry) catch |err| switch (err) {
+                .directory => walker.enter(self.io, entry) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => {},
                 },
@@ -938,7 +908,7 @@ fn looseRefsDigest(allocator: Allocator, io: std.Io, common_dir: []const u8) All
     var dir = std.Io.Dir.cwd().openDir(io, refs_path, .{ .iterate = true }) catch return .{ .sum = 0, .count = 0 };
     defer dir.close(io);
     var walker = try dir.walkSelectively(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var buffer: [max_ref_bytes]u8 = undefined;
     while (true) {
         const next = walker.next(io) catch |err| switch (err) {

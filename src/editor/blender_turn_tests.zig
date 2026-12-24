@@ -11,14 +11,12 @@
 //! - What they came to is on the agent's next answer, and one of them is read
 //!   whole by its number.
 //! - Stop ends Blender while the agent works and after its last word; an agent
-//!   that is gone leaves none; closing does not wait for it. A call that waits
-//!   for a history to begin (`ops/history_background.zig`) ends with it.
+//!   that is gone leaves none; closing does not wait for it.
 const std = @import("std");
 const harness_mod = @import("pane_test_harness.zig");
 const edit_trail_tests = @import("edit_trail_tests.zig");
 const stand_in = @import("gate16/agent.zig");
 const fixture = @import("../ops/gate23/fixture.zig");
-const Request = @import("../ops/mailbox.zig").Mailbox.Request;
 
 const Editor = edit_trail_tests.Editor;
 const Harness = harness_mod.Harness;
@@ -124,25 +122,6 @@ fn contains(haystack: []const u8, needle: []const u8) !void {
     return error.TestExpectedContains;
 }
 
-/// One call of the agent's in the line for a history that begins, counted as
-/// `Mailbox.submit` counts it.
-fn waitForHistory(editor: *Editor, request: *Request) !void {
-    request.* = .{ .call = .{ .remove_file = .{ .allocator = allocator, .request = .{ .path = "scripts/old.lua" } } } };
-    try editor.session.history_start.waiting.append(editor.session.allocator, request);
-    const mailbox = &editor.session.mailbox;
-    mailbox.mutex.lockUncancelable(mailbox.io);
-    defer mailbox.mutex.unlock(mailbox.io);
-    mailbox.pending += 1;
-}
-
-fn expectLetGo(editor: *Editor, request: *const Request) !void {
-    // Nobody else answers it, and it is gone with the test.
-    defer editor.session.history_start.waiting.clearRetainingCapacity();
-    try expect(request.done);
-    try std.testing.expectError(error.NotSupported, request.call.remove_file.result);
-    try expectEqual(@as(usize, 0), editor.session.history_start.waiting.items.len);
-}
-
 fn openEditor(harness: *Harness) !*Editor {
     harness.* = try harness_mod.openShared(allocator, 1280, 720);
     errdefer harness.deinit();
@@ -225,10 +204,7 @@ test "blender turn: Stop ends Blender while the agent works and after its last w
     try editor.model.start(&halfway);
     try editor.waitFor("the agent to wait mid-turn", modelHeld);
     try expectEqual(@as(usize, 2), jobs.agentCount());
-    var request: Request = undefined;
-    try waitForHistory(editor, &request);
     chat.interrupt();
-    try expectLetGo(editor, &request);
     try expectEqual(@as(usize, 0), jobs.agentCount());
     try editor.waitFor("the Blenders to be gone", blenderDone);
     editor.model.release();
@@ -255,9 +231,7 @@ test "blender turn: Stop ends Blender while the agent works and after its last w
     try expectEqual(@as(usize, 1), jobs.agentCount());
 
     // The agent is gone: nobody is left to use what Blender makes.
-    try waitForHistory(editor, &request);
     try chat.foldEventForTest(.{ .exited = .{ .code = 1 } });
-    try expectLetGo(editor, &request);
     try expectEqual(@as(usize, 0), jobs.agentCount());
     try editor.waitFor("the Blender to be gone", blenderDone);
     for ([_][]const u8{ "art/one.blend", "art/two.blend", "art/last.blend", "assets/models/last.glb" }) |path| try expect(!isFile(editor, path));

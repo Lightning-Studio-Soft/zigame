@@ -348,24 +348,6 @@ test "the warning names the emitter with the most live particles when particles 
     _ = components;
 }
 
-test "a warning about physics says how much of it is navigation" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    const session = fixture.session;
-    const ops = session.ops();
-    _ = try ops.spawn(.{ .name = "Floor", .components_json = "{\"Transform\":{\"position\":[0,-1,0]},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"size\":[9,1,9]}}" });
-    for ([_][]const u8{ "Guard", "Dog" }) |name| _ = try ops.spawn(.{ .name = name, .components_json = "{\"Transform\":{},\"NavAgent\":{\"points\":[{\"position\":[4,0,4]}]}}" });
-    try ops.setPlayState(.playing);
-    try ops.step(2);
-    try expect(session.nav.time.ticks > 0);
-    // What a slow machine would have measured.
-    session.nav.time.last_ns = 14_200_000;
-    var warning = perf.Warning{ .verdict = .{ .system = .physics, .over = 50, .window = 60, .frame_ms = 20, .system_ms = 15, .budget_ms = 16.6 } };
-    perf_ops.attribute(session, &warning);
-    try expect(warning.entity == null);
-    try expect(std.mem.endsWith(u8, warning.detail(), " rigid bodies · 14.2 ms a tick of it navigation, 2 agents"));
-}
-
 const Asked = struct {
     result: ?api.PerfResult = null,
     done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),

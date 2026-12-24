@@ -107,7 +107,7 @@ function buildSite(module) {
     return null;
   }
   const root = path.join(site, "Top Down-web");
-  const expected = ["THIRD_PARTY_NOTICES.md", "fonts/Geist-Bold.ttf", "fonts/Geist-Regular.ttf", "fonts/GeistMono-Regular.ttf", "game.tar", "index.html", "wgpu-layout.js", "zigame-LICENSE.txt", "zigame-audio.js", "zigame-net.js", "zigame-touch.js", "zigame-typing.js", "zigame-ui.js", "zigame-webgpu.js", "zigame.js", "zigame.wasm"];
+  const expected = ["THIRD_PARTY_NOTICES.md", "fonts/Geist-Bold.ttf", "fonts/Geist-Regular.ttf", "fonts/GeistMono-Regular.ttf", "game.tar", "index.html", "wgpu-layout.js", "zigame-LICENSE.txt", "zigame-audio.js", "zigame-net.js", "zigame-touch.js", "zigame-ui.js", "zigame-webgpu.js", "zigame.js", "zigame.wasm"];
   const present = expected.filter((file) => fs.existsSync(path.join(root, file)));
   check("build: zigame build --web writes the page, its faces, the module and game.tar", present.length === expected.length, `${present.length}/${expected.length} files in ${path.relative(repoRoot, root)}`);
   const zip = path.join(site, "Top Down-web.zip");
@@ -294,7 +294,6 @@ async function nativeRun(chrome, url, project) {
   const feeder = rowFeeder(replay, {
     key: async (name, down) => chrome.key(down ? "down" : "up", await codeFor(name)),
     pointer: (x, y, buttons) => chrome.evaluate(`zigame.abi.zigame_web_pointer(${x}, ${y}, ${buttons})`),
-    text: (typed) => chrome.evaluate(`zigame.type(${JSON.stringify(typed)})`),
     resize: () => {},
   });
   const digests = [];

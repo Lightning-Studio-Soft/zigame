@@ -5,7 +5,6 @@
 //!   index.html             the canvas and the message line
 //!   zigame.js              the page's runtime: WASI over an in-memory file system, the loop, input
 //!   zigame-ui.js           paints the screens and the HUD over the canvas from `zigame_web_ui()`
-//!   zigame-typing.js       typing into the game's text fields: input methods, a phone's keyboard, the clipboard
 //!   zigame-touch.js        the touch controls on a phone: a stick and the game's buttons as a pad
 //!   zigame-audio.js        the AudioWorklet processor the game's sound plays through
 //!   zigame-net.js          joins a match over the page's WebSocket (`?join=ws://<host>:<port>`)

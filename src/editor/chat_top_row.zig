@@ -173,7 +173,6 @@ pub fn drawHistoryPopover(self: *ChatPane) void {
         .font = ds.fontMedium(theme.font_size_md),
         .color_text = .{ .color = theme.text_secondary },
     });
-    if (self.history_missing) return self.drawNoHistory(chat_pane.history_popover_start_tag);
     if (self.history_problem.len > 0) {
         chat_pane.drawWrapped(@src(), self.history_problem, ds.font(theme.font_size_sm), theme.text_muted);
     }

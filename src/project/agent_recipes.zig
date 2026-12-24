@@ -400,8 +400,8 @@ pub const all = [_]Recipe{
         .key = "behaviours",
         .title = "Behaviours: things that act with no script",
         .when = "before a pickup, door, timer, spawner, moving platform or any reaction row",
-        // The reaction table is generated (every action's target and value): 6.4 KB.
-        .budget = 6 * 1024 + 512,
+        // The reaction table is generated (every action's target and value): 5.2 KB.
+        .budget = 6 * 1024,
         .intro =
         \\A behaviour is a component that acts while the scene plays: a pickup, a door, a timer,
         \\a spawner, a moving platform. Add one with `set_component` or in a `spawn`; what
@@ -434,7 +434,6 @@ pub const all = [_]Recipe{
     },
     .{
         .key = "screens",
-        .budget = 6 * 1024,
         .title = "Screens: a title, a HUD, a pause menu",
         .when = "before a title, a HUD, a pause menu or any other screen",
         .intro =
@@ -445,10 +444,7 @@ pub const all = [_]Recipe{
         \\whole `screens` list, so send every row). A `Button` emits `click` into its own
         \\reaction rows: `show_screen`, `hide_screen` (empty target: the screen the row is on),
         \\`load_scene`, `quit_game`, or any other action, which reaches the GAME's variables and
-        \\entities. A script hears every press with no row at all: `zigame.on("ui_click",
-        \\function(event) if event.widget == "Play" then ... end end)`; an `emit_event` row on a
-        \\screen reaches no script. `set_theme` restyles every screen; `set_string` and `@key`
-        \\translate them.
+        \\entities. `set_theme` restyles every screen; `set_string` and `@key` translate them.
         \\A look used twice is a theme style: `set_theme {"theme":{"styles":{"neon":{"font":"Monoton",
         \\"glow":20,"glow_color":"accent"}}}}`, then `"style":"neon"` on a `Text`, `Button` or `Panel`
         \\(glow, outline, a panel's `image` and `image_slice`); styles `text` and `button` restyle
@@ -462,21 +458,18 @@ pub const all = [_]Recipe{
         \\a row whose `children` are the widgets. Never write `ui/*.json` with a script.
         \\A screen that `pauses_world` stops the game's scripts; a script that animates or runs the
         \\menu sets `runs_while_paused` on its `Script`.
-        \\A play test (`tests/*.lua`, `run_tests`) has a person's hands and goes by name:
-        \\`t.click("Play")`, `t.drag("Sword", "Hand")`, `t.pad_to("Play")`, and reads what is there:
-        \\`t.widget("Gold").text` (`.zigame/docs/TESTING.md` -> "Screens by name").
         ,
         .category = "UI",
-        .tools = &.{ "place", "get_screens", "show_screen", "hide_screen", "screen_check", "screen_layout", "set_theme", "set_string", "list_fonts" },
-        .commands = &.{ "zigame screen . ls", "zigame screen . check help", "zigame theme . set pixel" },
+        .tools = &.{ "place", "get_screens", "show_screen", "hide_screen", "screen_layout", "set_theme", "set_string", "list_fonts" },
+        .commands = &.{ "zigame screen . ls", "zigame screen . layout help --size 800x600", "zigame theme . set pixel" },
         .example = &.{
             .{ .tool = "place", .args = "{\"scene\":\"ui/help.json\",\"clear\":true,\"entities\":[{\"name\":\"Help\",\"components\":{\"Screen\":{\"name\":\"help\",\"dim\":0.6}},\"children\":[{\"name\":\"Card\",\"components\":{\"Panel\":{\"layout\":\"column\",\"gap\":24,\"size\":[720,360],\"width_mode\":\"pixels\",\"height_mode\":\"pixels\"}},\"children\":[{\"name\":\"Heading\",\"components\":{\"Text\":{\"text\":\"How to play\",\"text_size\":56,\"weight\":\"bold\",\"size\":[100,30]}}},{\"name\":\"Close\",\"components\":{\"Button\":{\"label\":\"Close\",\"size\":[260,72],\"reactions\":[{\"on\":\"click\",\"do\":\"hide_screen\"}]}}}]}]}]}", .note = "the help screen, a Screen root over a Card" },
-            .{ .tool = "get_screens", .note = "every file in ui/, and which are up" },
+            .{ .tool = "get_screens", .note = "a fresh project lists none" },
             .{ .tool = "spawn", .args = "{\"name\":\"Game\",\"components\":{\"Screens\":{\"screens\":[{\"name\":\"help\",\"path\":\"ui/help.json\"}]}}}" },
             .{ .tool = "show_screen", .args = "{\"name\":\"help\"}" },
         },
         .verify = &.{
-            .{ .tool = "screen_check", .args = "{\"screen\":\"help\"}", .note = "no faults, in any window or language; each names its fix" },
+            .{ .tool = "screen_layout", .args = "{\"screen\":\"help\",\"width\":800,\"height\":600}", .note = "every rectangle, and no findings" },
             .{ .tool = "play_look", .args = "{\"moments\":[{\"name\":\"open\"},{\"name\":\"closed\",\"input\":\"ui_accept\",\"frames\":2}],\"end\":\"paused\"}", .note = "ui_accept presses the focused Close" },
             .{ .tool = "get_screens", .note = "help is down again" },
             .{ .tool = "stop" },
@@ -785,42 +778,6 @@ pub const all = [_]Recipe{
             .{ .tool = "crowd_stats" },
             .{ .tool = "events", .args = "{\"kind\":\"crowd_death\"}" },
         },
-    },
-    .{
-        .key = "navigation",
-        .title = "Characters that find their own way",
-        .when = "before a guard, enemy, pet, crowd or anybody who walks somewhere",
-        .intro =
-        \\A `NavAgent` walks its entity to a place, to somebody or from point to point: round walls, up stairs,
-        \\through doors, round the other agents. With a `CharacterBody` it moves that body; without one it moves
-        \\the `Transform`, which costs less. Nothing is baked: the ground is what is solid (`Collider` with a
-        \\static `RigidBody`, `Terrain`, dug ground, a `Tilemap`), and a door, a crate or a new tunnel is taken
-        \\in by itself. `points` is a patrol, `target` an entity to follow; `stop_distance` is the room it keeps.
-        \\To leave the ground it needs the number for it: `jump_far`, `jump_up`, `drop` (metres; 0 is never).
-        \\`NavArea` prices ground (mud, road, `blocked`), `NavLink` places a ladder, a lift or a jump.
-        ,
-        .tools = &.{ "nav_report", "nav_route" },
-        .example = &.{
-            .{ .tool = "spawn", .args = "{\"name\":\"Ground\",\"components\":{\"Transform\":{\"position\":[0,-0.5,0],\"scale\":[24,1,14]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Collider\":{\"scaled\":true},\"RigidBody\":{\"motion\":\"static\"}}}" },
-            .{ .tool = "spawn", .args = "{\"name\":\"Wall\",\"components\":{\"Transform\":{\"position\":[0,1.5,-2],\"scale\":[0.3,3,10]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"Collider\":{\"scaled\":true},\"RigidBody\":{\"motion\":\"static\"}}}" },
-            .{ .tool = "spawn", .args = "{\"name\":\"Guard\",\"components\":{\"Transform\":{\"position\":[-8,0.95,-4]},\"CharacterBody\":{},\"NavAgent\":{\"points\":[{\"position\":[8,0,-4]},{\"position\":[-8,0,-4]}],\"wait\":1,\"reactions\":[{\"on\":\"custom\",\"event\":\"stuck\",\"do\":\"emit_event\",\"target\":\"guard_lost\"}]}}}", .note = "id 4" },
-            .{ .tool = "spawn", .args = "{\"name\":\"Dog\",\"components\":{\"Transform\":{\"position\":[-9,0.3,0],\"scale\":[0.4,0.6,0.4]},\"MeshRenderer\":{\"mesh\":\"cube\"},\"NavAgent\":{\"target\":4,\"stop_distance\":2,\"speed\":4,\"radius\":0.3,\"height\":0.6}}}" },
-            .{ .tool = "nav_report", .note = "before Play: `2 agent(s): 2 ready`, or who is `cut off` and what would help (`a jump_far of 2.5`)" },
-        },
-        .verify = &.{
-            .{ .tool = "step", .args = "{\"frames\":900}" },
-            .{ .tool = "nav_report", .note = "while it plays: who is stuck, where and why" },
-            .{ .tool = "events", .args = "{\"kind\":\"script_event\"}", .note = "`arrived` with the number of the point" },
-            .{ .tool = "stop" },
-        },
-        .outro =
-        \\From Lua: `zigame.nav.go_to(guard, player)`, `.stop`, `.state`, `.can_reach`, `.distance`, `.random`,
-        \\`.best_spot` (cover from somebody, sight of somebody, at a range). `arrived`, `stuck` and `link` are events
-        \\for `zigame.on` and for `reactions`, where `stuck` and `link` are the `event` of a `custom` row; play the
-        \\jump on `link`. Send nobody to stand right before a door: there the others wait for their turn. To see the
-        \\ground and the ways: `set_debug_draw` `{"show":["nav_mesh"]}`.
-        \\`zigame.nav.find_path` is the small flat grid a script describes itself, not this.
-        ,
     },
     .{
         // D30: a hot loop leaves Lua for Zig (round fixes10, the brief: "when the

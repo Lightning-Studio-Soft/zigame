@@ -44,7 +44,6 @@ pub const meta = component_meta.describeWithRows(Lifetime, .{
     .name = "Lifetime",
     .category = "Behaviour",
     .description = "Destroys the entity after a number of seconds, running its death reactions first.",
-    .also = "remove delete despawn",
 }, &fields, &rows);
 
 /// Age every lifetime; the ones that ran out emit `death` about themselves.

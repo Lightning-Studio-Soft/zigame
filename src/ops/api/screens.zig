@@ -3,7 +3,6 @@
 //!
 //! Part of the ops contract, split out of `api.zig`, which re-exports every public name here:
 //! callers say `api.<Name>`.
-const std = @import("std");
 const api = @import("../api.zig");
 const action_extras = @import("../../runtime/action_extras.zig");
 const pad_settings = @import("../../runtime/pad_settings.zig");
@@ -141,9 +140,6 @@ pub const ScreenInfo = struct {
     pauses_world: bool,
     /// While it is up, the game's own actions are muted.
     captures_input: bool,
-    /// The layer it is drawn in: `hud`, `window`, `screen`, `dialog` or
-    /// `overlay`, back to front. Always a static name: nothing to free.
-    layer: []const u8 = "screen",
     /// The name of the widget the focus is on, or "" (only while shown).
     focus: []const u8,
 };
@@ -163,14 +159,9 @@ pub const HideScreenRequest = struct {
 /// One laid-out widget: where it is in the window, and what it shows.
 pub const ScreenWidget = struct {
     entity: Entity,
-    /// The widget's component: `Panel`, `Bar`, `Image`, `Button`, `Text`, `List`
-    /// or `Screen`; `Part` for a piece of one.
+    /// The widget's component: `Panel`, `Bar`, `Image`, `Button`, `Text` or
+    /// `Screen`.
     kind: []const u8,
-    /// Which piece: a list's `row`, its `header`, a `scroll_thumb`; "" for a
-    /// widget. Always a static name: nothing to free.
-    part: []const u8 = "",
-    /// The row of a list it is in, counted from 1; 0 outside a list.
-    row: u32 = 0,
     /// The entity's name.
     name: []const u8,
     /// The box, in the window's pixels, origin top-left.
@@ -180,9 +171,6 @@ pub const ScreenWidget = struct {
     h: f32,
     /// What it draws, after `@key` and `{variable}` resolution.
     text: []const u8,
-    /// What a slider, a tick box, tabs or a drop-down holds: a number, `true`, the value
-    /// of the one that is chosen. "" for any other widget, and for nothing chosen.
-    value: []const u8 = "",
     /// A `Bar`: how full it reads, 0…1, and how wide the filled part is.
     fill: f32,
     fill_w: f32,
@@ -206,33 +194,12 @@ pub const LayoutFinding = struct {
     detail: []const u8,
 };
 
-/// One list of a screen: what it shows, and how much of it is in sight
-/// (docs/UI.md -> "Lists").
-pub const ScreenList = struct {
-    /// The entity's name.
-    name: []const u8,
-    /// Where its rows come from, as the list says it.
-    items: []const u8,
-    /// How many rows there are; null when nothing has filled the table yet, and
-    /// what is measured is its template, once.
-    rows: ?u32,
-    /// How many are left after its filter.
-    shown: u32,
-    /// The first and the last in sight, counted from 1; 0 for none.
-    first: u32,
-    last: u32,
-    chosen: u32,
-    /// The fields it is sorted by (`-price,name`); "" is the table's own order.
-    sort: []const u8,
-};
-
 /// A screen measured for a window size. Free with `Session.freeScreenLayout`.
 pub const ScreenLayout = struct {
     screen: []const u8,
     width: u32,
     height: u32,
     widgets: []ScreenWidget,
-    lists: []ScreenList = &.{},
     findings: []LayoutFinding,
 };
 
@@ -242,64 +209,6 @@ pub const ScreenLayoutRequest = struct {
     screen: []const u8 = "",
     width: u32 = 1280,
     height: u32 = 720,
-    /// Every row of a list that is in sight. They are alike, so without it only
-    /// the first one is in `widgets`.
-    detail: bool = false,
-    /// In this language of the game (`de`), or `long`: its own lines, longer. Empty is
-    /// the one it speaks now.
-    language: []const u8 = "",
-};
-
-/// A window as it is written, `1280x720`; null for anything else.
-pub fn windowSize(text: []const u8) ?[2]u32 {
-    const cross = std.mem.indexOfScalar(u8, text, 'x') orelse return null;
-    const size = [2]u32{
-        std.fmt.parseInt(u32, text[0..cross], 10) catch return null,
-        std.fmt.parseInt(u32, text[cross + 1 ..], 10) catch return null,
-    };
-    return if (size[0] == 0 or size[1] == 0) null else size;
-}
-
-/// Look at every screen of the game in every window and language, or at one of them
-/// (docs/UI.md -> "Checking every screen").
-pub const ScreenCheckRequest = struct {
-    /// Which screen; empty means every one.
-    screen: []const u8 = "",
-    /// The windows, `{width, height}` each, at most 16. Empty means 800x600, 1920x1080,
-    /// 3440x1440 and 3840x2160, and a phone held upright (390x844) for a game whose theme
-    /// has a `min_width`.
-    sizes: []const [2]u32 = &.{},
-    /// One of the game's languages by its tag, or `long`. Empty means every one of them
-    /// and `long`.
-    language: []const u8 = "",
-};
-
-/// One thing that is wrong with a screen, and what to write instead.
-pub const ScreenFault = struct {
-    /// `contained`, `overlap`, `clipped`, `hit_target`, `contrast`, `letters`, `pad`,
-    /// `dead_end` or `broken`. Always a static name, as `severity` is (`error` or `warning`).
-    rule: []const u8 = "",
-    severity: []const u8 = "",
-    screen: []const u8 = "",
-    file: []const u8 = "",
-    /// The entity it is about, and how many more it is the same with.
-    widget: []const u8 = "",
-    others: u32 = 0,
-    message: []const u8 = "",
-    /// What to write, in the screen file's own words and pixels.
-    fix: []const u8 = "",
-    /// In which languages and windows (`in de, long at 800x600`); empty for all of them.
-    where: []const u8 = "",
-};
-
-/// What `screen_check` looked at, and what it found. Free with `Session.freeScreenCheck`.
-pub const ScreenCheck = struct {
-    screens: []const []const u8 = &.{},
-    sizes: []const [2]u32 = &.{},
-    languages: []const []const u8 = &.{},
-    faults: []ScreenFault = &.{},
-    /// What could not be looked at, and why: a list that had no rows.
-    notes: []const []const u8 = &.{},
 };
 
 /// `set_art_style`: the look the whole game is drawn in (docs/RENDERING.md →
@@ -342,10 +251,9 @@ pub const FontEntry = struct {
     kind: Kind,
 };
 
-/// One line of `strings.json`, or of another language's table.
+/// One line of `strings.json`.
 pub const StringEntry = struct {
     key: []const u8,
-    /// Empty for a line another language does not have yet.
     value: []const u8,
 };
 
@@ -380,9 +288,6 @@ pub const SetStringRequest = struct {
     value: []const u8 = "",
     /// Delete the key instead of writing it.
     remove: bool = false,
-    /// Into the table of this language, `strings.<language>.json`, made when it is not
-    /// there. Empty is the game's own.
-    language: []const u8 = "",
 };
 
 // ─── Saved games (docs/PROJECT_FORMAT.md → "Saves") ────────────────────────

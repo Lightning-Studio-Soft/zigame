@@ -247,10 +247,6 @@ pub const ComponentMeta = struct {
     icon: []const u8 = "",
     /// Tooltip / description.
     description: []const u8 = "",
-    /// The words people use for it that its name, its category and its
-    /// description lack ("collision" for a Collider): what the editor's "Add
-    /// component" finds it by. Never shown, never written to a file.
-    also: []const u8 = "",
     /// Size of the component struct in bytes.
     size: usize,
     /// Alignment of the component struct (at most `max_component_alignment`).
@@ -340,7 +336,6 @@ pub const MetaInfo = struct {
     category: []const u8 = "General",
     icon: []const u8 = "",
     description: []const u8 = "",
-    also: []const u8 = "",
 };
 
 /// Build a complete `ComponentMeta` for `T`: every descriptor in `specs` gets its
@@ -381,7 +376,6 @@ pub fn describeWithRows(
         .category = info.category,
         .icon = info.icon,
         .description = info.description,
-        .also = info.also,
         .size = @sizeOf(T),
         .alignment = @alignOf(T),
         .fields = &Holder.resolved,

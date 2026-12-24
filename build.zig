@@ -712,9 +712,9 @@ pub fn build(b: *std.Build) void {
             .test_runner = sharding.testRunner(),
             .use_llvm = use_llvm,
         });
-        // A test that measures how deep the editor goes as it opens paints 16 MB of the stack
-        // for that, as much as a program's first thread has. No test needs more than 9 MB of
-        // its own (docs/TESTING.md → "The stack a call takes").
+        // Many of the editor's tests hand its panes on by value: half a megabyte, of which a
+        // Debug build keeps a copy for every way out of each function on the way. The usual
+        // 16 MB are too few for some (docs/TESTING.md → "The stack a call takes").
         full_tests.stack_size = 32 * 1024 * 1024;
         const full_test_step = b.step("test:all", "Run all tests (requires GPU deps)");
         const engine_step = b.step("test:engine", "Run the whole engine's test binary (src/engine.zig) alone: `test:all` without the browser game's compile, which CI's GPU jobs split with -Dtest-part (docs/TESTING.md -> \"CI\")");
@@ -736,7 +736,6 @@ fn standIn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .root_module = b.createModule(.{ .root_source_file = b.path("tests/stand_in/main.zig"), .target = target, .optimize = optimize }),
         .use_llvm = use_llvm,
     });
-    exe.root_module.addAnonymousImport("exit_code", .{ .root_source_file = b.path("src/util/exit_code.zig") });
     const place = b.addOptions();
     place.addOptionPath("exe", exe.getEmittedBin());
     return place;
@@ -1259,7 +1258,7 @@ fn webJolt(
 
 /// What `web-test` runs as wasm (`src/core_wasi_tests.zig`): each file's own
 /// tests, and none of the rest of the core suite they would pull in.
-const web_test_filters = [_][]const u8{ "web.lua_wasi_tests", "web.keys_tests", "web.pads_tests", "harness.digest_tests", "save.paths", "package.web_wasm_tests", "util.span_tests", "image.png_wasm32_tests", "assets.gltf_wasm32_tests", "native.native_tests", "fighting.", "procgen.golden_tests", "util.jobs_tests", "crowd.golden_tests", "nav.golden_tests", "sound_design.golden_tests", "scripting.lua_patch_tests", "web.download_tests", "image.jpeg_wasm32_tests", "util.state_block" };
+const web_test_filters = [_][]const u8{ "web.lua_wasi_tests", "web.keys_tests", "web.pads_tests", "harness.digest_tests", "save.paths", "package.web_wasm_tests", "util.span_tests", "image.png_wasm32_tests", "assets.gltf_wasm32_tests", "native.native_tests", "fighting.", "procgen.golden_tests", "util.jobs_tests", "crowd.golden_tests", "sound_design.golden_tests", "scripting.lua_patch_tests", "web.download_tests", "image.jpeg_wasm32_tests", "util.state_block" };
 
 /// …and with Jolt in the web build, Jolt itself as wasm: bodies falling and
 /// colliding, and the character (whose settings struct is where wasm32's

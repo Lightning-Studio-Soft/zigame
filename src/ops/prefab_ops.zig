@@ -21,7 +21,6 @@ const model_bounds = @import("../assets/model_bounds.zig");
 const prefab_mod = @import("../scene/prefab.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const asset_path_mod = @import("../assets/asset_path.zig");
-const staged_file = @import("../util/staged_file.zig");
 const zm = @import("zmath");
 const Entity = api.Entity;
 const Allocator = std.mem.Allocator;
@@ -82,7 +81,7 @@ pub fn writeSceneBytes(io: std.Io, absolute: []const u8, bytes: []const u8) !voi
 }
 
 fn replaceFile(io: std.Io, absolute: []const u8, bytes: []const u8, permissions: std.Io.File.Permissions) !void {
-    var staged = try staged_file.create(.cwd(), io, absolute, .{ .replace = true, .permissions = permissions });
+    var staged = try std.Io.Dir.cwd().createFileAtomic(io, absolute, .{ .replace = true, .permissions = permissions });
     defer staged.deinit(io);
     var buffer: [4096]u8 = undefined;
     var writer = staged.file.writer(io, &buffer);

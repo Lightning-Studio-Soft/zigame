@@ -20,7 +20,7 @@ const Stage = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     session: *Session,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     harness: *Harness,
 
     fn init(harness: *Harness) !*Stage {
@@ -41,7 +41,7 @@ const Stage = struct {
             .tmp = tmp,
             .root = root,
             .session = session,
-            .scene = try ui_dump.Scene.create(allocator, harness, session),
+            .scene = try ui_dump.Scene.init(allocator, harness, session),
             .harness = harness,
         };
         // As `ProjectRuntime.start` does: the pictures come from the preview's
@@ -53,7 +53,7 @@ const Stage = struct {
 
     fn deinit(self: *Stage) void {
         self.session.setRenderer(null);
-        self.scene.destroy();
+        self.scene.deinit();
         self.session.deinit();
         allocator.free(self.root);
         self.tmp.cleanup();

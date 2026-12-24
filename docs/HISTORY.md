@@ -10,8 +10,8 @@
 > `src/history/` has **no UI, no ops and no MCP in it**. Every call answers with
 > a structured result a card can render, and every destructive call refuses
 > until a human has chosen. The `ops` layer, the CLI and the editor are thin
-> adapters over it — see "How it is wired" at the end: the seventeen `ops`
-> functions, the six CLI commands and the ten MCP tools all landed.
+> adapters over it — see "How it is wired" at the end: the sixteen `ops`
+> functions, the five CLI commands and the nine MCP tools all landed.
 
 ## The model
 
@@ -71,89 +71,6 @@ the CLI and the MCP tool share — it goes through `history.kindWord(kind, direc
 which says `redo` for a revert that puts a checkpoint back. The `Kind` enum still
 has one tag for both, so a `switch` over it did not have to change.
 
-### A project without a history
-
-A new project gets its repository and its first commit from `Project.create`,
-when Git is installed. One made without Git, or whose `.git` was deleted, has no
-history: every call here answers `error.NotARepository`, and nothing can be undone
-or rolled back. **Nothing begins one by itself**, not even once Git is there: a
-repository in somebody's folder is their decision. They have three doors to one op
-(`startHistory`):
-
-- **Start one**, in the editor's history sheet and in the list under the history
-  button. Both say "This project has no history yet" there, in place of checkpoints;
-- `zigame start-history [dir]`. It works on a project of an older zigame too,
-  which needs a history before an upgrade can be taken;
-- `start_history`, for the agent. It asks the person first.
-
-The project becomes a Git repository, and everything in its folder as it is now is
-the first checkpoint, `zigame: the project as it was when its history began`. The
-open scene is saved before. That commit is an `other`, as a new project's first
-one is, and **Undo stops at the first commit of any history**, whatever made it:
-taking that one back would take every file away.
-
-**In the editor it begins off the frame** (`ops/history_background.zig`): Git reads
-and packs every file, more than a minute for some gigabytes. The sheet says so in the
-button's place. Until it is done there are no checkpoints: a turn that ends says that
-it has none, Undo finds nothing, and an agent's `checkpoint` and `remove_file` wait
-(Stop lets go of them, and they do nothing). What changes meanwhile is in the first
-checkpoint or in the next one; when a file that Git was about to read is deleted, Git is
-asked again, three times at most.
-
-**A start that fails, or that closing the editor stops, leaves the project as it
-was** (`history/beginning.zig`), also while the commit waits for a program that signs it
-and for your password. The repository is made in `.zigame/beginning/` and
-becomes `.git` once its commit is there. One that was cut off is deleted by the next
-start, and `.zigame/beginning.lock` keeps two zigames from beginning one together.
-
-**What it leaves out**, and every checkpoint after it: the lines of a new project's
-`.gitignore` that this one's hasn't, and `/dist/`, where `zigame build` puts the
-game. They go into `.git/info/exclude`, and the project's `.gitignore` stays as it
-is (`history/left_out.zig`'s `ensureAll`). `.zigame/` is one of them: it holds
-caches, logs and the key that signs the game's updates. A `.gitignore` that lists what
-is wanted (`!*.*`) would bring that key back in, so every checkpoint sees to it that
-`.zigame/.gitignore` is there and leaves out the whole folder: that one outranks the
-project's. What somebody staged of it by hand (`git add -A`) goes into no checkpoint, and
-into none that a rollback saves first: it is unstaged and stays on the disk. Where a history
-holds the key already, `zigame check` says so.
-
-**Nor does it take in what an agent CLI has set for the folder**: `.codex/`, `.gemini/`,
-Antigravity's `.agents/` (`.agent/`, `_agents/`, `_agent/`, `.antigravity/`) and
-`.claude/settings.local.json`. A server's key may stand there, and a history that is
-pushed would send it. **They stay out whole**, with the skills and rules that a team shares
-in them: a lane and a clone don't have those, and no rollback brings one back. You read it
-where the history begins: "Kept out: a .env file, .codex (they can hold keys)". The files stay
-where they are, and `git add -f .agents/skills` takes some in. A folder of your own called
-`_agents/` or `_agent/` stays out too, and `zigame check` says so. What is shared goes in as
-in any new project: `AGENTS.md`, `.mcp.json` and the rest of `.claude/`. **A `.gitignore` that
-lists what is wanted (`!*.*`) outranks all this** but for `.zigame/`, and takes these settings
-in: give it a line for each, such as `/.codex/`, at its end.
-
-**Nor a `.env`**, in any folder, nor `.env.local` and its like: many tools look for their keys
-in one. `.env.example`, `.env.sample`, `.env.template`, `.env.dist` and `.env.defaults`, which say
-which keys there are, go in. A `.gitignore` that lists what is
-wanted outranks this too. That is so for every checkpoint, in a project that had a history before as
-well: zigame tells the project's own repository (`.git/info/exclude`, `history/left_out.zig`).
-`zigame check` names a `.env` that the history holds: `git rm --cached` keeps it out of the next
-checkpoints, but the older ones have it still, so a key that was in it needs a new one before anybody
-else gets the history.
-
-**What is at `.git` already is never written over:**
-
-| In the project's folder | `startHistory` |
-| --- | --- |
-| no `.git` | makes the repository and the first checkpoint |
-| a repository without a commit (`git init` by hand) | makes the first checkpoint, on its branch and with its settings |
-| a repository with commits, a damaged one too | does nothing, and answers an empty `commit` |
-| a `.git` that Git can't read | does nothing: `error.GitFailed`, with Git's own words in the log |
-
-A repository in a folder above the project doesn't count (docs/PROJECT_FORMAT.md →
-"Checkpoints and undo"). It isn't touched, and the project gets one of its own
-inside it. **If the bigger one doesn't track the game's files yet, its next `git add
--A` takes the folder as a repository of its own, without the files in it**; files it
-tracks already stay tracked. Without Git nothing begins: `error.GitFailed`, and the
-log says that the history needs Git, a free program ([git-scm.com](https://git-scm.com)).
-
 ### Your changes before a turn
 
 A turn's checkpoint commits everything that changed (`git add -A`), so it holds
@@ -171,11 +88,7 @@ checkpoint is the next one down the stack. A clean tree makes no commit.
 (`chat_turn_tests.zig`, "a hand edit made before a turn…").
 
 No checkpoint takes `*.replay.perf.json`, which is a measurement of one computer (docs/PRIVACY.md → "What a
-recording holds"; `history/left_out.zig`), nor a new `.env` or `.env.local`, which may hold somebody's keys:
-it stays on the disk as it is, whatever is undone, rolled back or merged, unless `.gitignore` has `!.env`.
-A lane is made from a checkpoint, so a game that is played in one doesn't find that file: put one there by hand.
-Whatever takes a folder away asks for such a file first, and says which one to move out: a lane that is removed
-(`lane_rm`), a package that is updated or removed, and the copy of an upgrade that is taken.
+recording holds"; `history/left_out.zig`).
 
 **A hand edit made during a turn belongs to the turn.** Git sees one working
 tree and cannot tell who wrote a file, so a file saved in another editor while
@@ -547,11 +460,10 @@ should call `checkHealth` itself and show the named error.
 `History.open` refuses anything that is not **the root of a git repository
 holding a `project.json`** (`assertProjectRepo` is the same check without
 keeping anything open). Both halves matter: a folder with no manifest is
-`error.NotAProject`, and a project without a `.git` of its own is
-`error.NotARepository`, inside somebody else's repository too — that root is not
-its own, and a rollback there would rewrite the wrong tree. This is what makes it
-impossible to point history at the engine's own checkout. A `.git` that Git cannot
-read is `error.GitFailed`: there may be a history in it, so nothing says it has none.
+`error.NotAProject`, and a project nested inside somebody else's repository is
+`error.NotARepository` — its git root is not its own, and a rollback there would
+rewrite the wrong tree. This is what makes it impossible to point history at the
+engine's own checkout.
 
 After every write the tree is checked clean (`git status --porcelain
 --untracked-files=no`); anything left over is `error.TreeNotClean` rather than a
@@ -678,17 +590,7 @@ defer restored.deinit();                               // .commit .restored .ove
 `NotAProject`, `NotARepository`, `DetachedHead`, `OperationInProgress`,
 `NotFound`, `DeletedChoiceRequired`, `DirtyChoiceRequired`, `AlreadyExists`,
 `InvalidName`, `AlreadyAtLatest`, `NotOnFork`, `UncommittedChanges`,
-`EnvInTheWay`, `TreeNotClean`, `GitFailed`, `IoFailed`, `OutOfMemory`.
-
-`EnvInTheWay`: a fork, or a set that was kept aside, holds a `.env`, and the project
-has one of that name that no checkpoint holds. Git would write over it, so
-`switchTo` and `restoreAside` change no file until the person has moved it away. A
-switch that saves first looks again after that: a `.env` that `git rm --cached` let go
-of is in no checkpoint from then on. The checkpoint it saved stays. `updatePackage`
-and `removePackage` answer the same for one in the package's folder.
-
-`NotARepository` is no fault: the project has no history yet, and can begin one
-("A project without a history").
+`TreeNotClean`, `GitFailed`, `IoFailed`, `OutOfMemory`.
 
 ### A silent refusal is an answer, not a fault
 
@@ -726,9 +628,7 @@ actions and are not MCP tools** — like Undo, they are the person's answer to
 what the agent did, and an agent that can roll itself back can erase the
 evidence. `fork`, `save_version` and `compare` **are** tools ("try it on a
 branch"); `history`, `list_versions`, `list_forks`, the two `plan` calls and
-`list_aside` are read-only and safe. `start_history` is one that asks: whether
-their folder becomes a repository is the person's to say, so it isn't among the
-tools that run without a card (`agent/allowlist_tests.zig`). `restore_aside`, `make_main_line`,
+`list_aside` are read-only and safe. `restore_aside`, `make_main_line`,
 `keep_both` and `delete_version` are human actions too.
 `api.forbidden_tool_names` lists every one that must stay out, and a test in
 `src/ops/api.zig` fails the build if any of them appears in `api.tools`.
@@ -739,7 +639,6 @@ tools that run without a card (`agent/allowlist_tests.zig`). `restore_aside`, `m
 | --- | --- | --- |
 | `checkpoint(allocator, .{ summary, picture })` | `checkpoint` | `zigame checkpoint <dir> <summary> [--picture <p.png>\|game\|editor\|<view>]` |
 | `history(allocator, .{ .limit })` | `history` | `zigame history [dir] [--limit N] [--json]` |
-| `startHistory(allocator)` | `start_history` | `zigame start-history [dir] [--json]` |
 | `planRollback(allocator, id)` | `plan_rollback` | (printed by `zigame rollback`) |
 | `rollback(allocator, .{ id, choices })` | — **human** | `zigame rollback <dir> <id> …` |
 | `returnToLatest(allocator, choices)` | — **human** | `zigame rollback <dir> --latest …` |
@@ -924,10 +823,7 @@ reference). What it adds to this module:
 2. **`/history`** (and `/versions`): a transient sheet with the full `Log`, a
    filter over caption / short id / kind / file path / badges, the version and
    fork pickers, the kept-aside sets, and the per-row actions — Roll back here,
-   Save version, Fork from here, Compare with current. In a project without a
-   history it says so and has one button, **Start one**
-   (`chat_history_sheet.drawNoHistory`, which the list under the history button
-   draws too). ⚠ It is a dvui
+   Save version, Fork from here, Compare with current. ⚠ It is a dvui
    **subwindow**: drawn as a sibling over the message list its row buttons were
    clicked BELOW it, because every chat message claims `.press` for its text
    selection.

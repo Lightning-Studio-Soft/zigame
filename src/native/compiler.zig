@@ -24,7 +24,6 @@ const library = @import("library.zig");
 const sdk = @import("sdk.zig");
 const child_run = @import("../util/child_run.zig");
 const program_path = @import("../util/program_path.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 const native_build = @import("native_build");
 
 const Allocator = std.mem.Allocator;
@@ -228,7 +227,7 @@ pub fn sourceHash(allocator: Allocator, io: std.Io, project_root: []const u8, ta
         paths.deinit(allocator);
     }
     var walker = try src.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.basename, ".zig")) continue;

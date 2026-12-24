@@ -19,7 +19,6 @@ const components = @import("../components/mod.zig");
 const project_fonts = @import("../project/fonts.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
 const ui_layout = @import("../ui/layout.zig");
-const Page = @import("../ui/page_test_kit.zig").Page;
 const png = @import("../image/png.zig");
 const held_memory = @import("held_memory.zig");
 const reference_picture = @import("reference_picture.zig");
@@ -223,28 +222,6 @@ test "an unknown font name still draws, in the fallback face" {
     const inked = inkedPixels(pixels, empty);
     std.debug.print("hud fonts: an unknown name still inked {d} pixels\n", .{inked});
     try std.testing.expect(inked > 50);
-}
-
-test "a Label in a language written from the right stands as it is read" {
-    const device = try headless.sharedDevice();
-    const overlay = try styleOverlay(device);
-    defer overlay.destroy();
-    project_fonts.reset();
-
-    // No face here has the letters of either label, and draws the same box for each:
-    // where the number stands is what tells them apart.
-    var pictures: [3][]u8 = undefined;
-    var taken: usize = 0;
-    defer for (pictures[0..taken]) |pixels| allocator.free(pixels);
-    for ([_][]const u8{ "\u{5D0}\u{5D1} 17", "17 \u{4E2D}\u{4E2D}", "\u{4E2D}\u{4E2D} 17" }) |words| {
-        var world = try styledWorld(styledLabel(words), false);
-        defer world.deinit();
-        pictures[taken] = try renderSized(device, overlay, &world);
-        taken += 1;
-    }
-    const apart = differingBytes(pictures[1], pictures[2]);
-    try std.testing.expect(apart > 500);
-    try std.testing.expect(differingBytes(pictures[0], pictures[1]) * 20 < apart);
 }
 
 // ─── Weight, outline and shadow (docs/HUD.md → "Style") ─────────────────
@@ -523,121 +500,13 @@ test "two Images show their own pictures, and a still screen reads each file onc
 
     const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
     defer allocator.free(pixels);
-    const row: u32 = height / 2;
-    const left = pixels[(row * width + width / 4) * 4 ..][0..4];
-    const right = pixels[(row * width + width / 4 * 3) * 4 ..][0..4];
+    // dvui draws a picture smaller than its box at its own size in the box's
+    // top-left corner (it only shrinks one that is too big): sample inside it.
+    const row: u32 = side / 2;
+    const left = pixels[(row * width + side / 2) * 4 ..][0..4];
+    const right = pixels[(row * width + width / 2 + side / 2) * 4 ..][0..4];
     try std.testing.expect(left[0] > 200 and left[2] < 60);
     try std.testing.expect(right[2] > 200 and right[0] < 60);
-}
-
-/// What of a frame that was empty has something on it: left, top, width, height.
-fn drawnBox(pixels: []const u8) [4]u32 {
-    var from = [2]u32{ width, height };
-    var to = [2]u32{ 0, 0 };
-    for (0..height) |y| for (0..width) |x| {
-        // Where a picture is cut, the first pixel is half one stripe and half the next.
-        if (@max(pixels[(y * width + x) * 4], pixels[(y * width + x) * 4 + 1], pixels[(y * width + x) * 4 + 2]) < 60) continue;
-        from = .{ @min(from[0], @as(u32, @intCast(x))), @min(from[1], @as(u32, @intCast(y))) };
-        to = .{ @max(to[0], @as(u32, @intCast(x + 1))), @max(to[1], @as(u32, @intCast(y + 1))) };
-    };
-    return .{ from[0], from[1], to[0] -| from[0], to[1] -| from[1] };
-}
-
-/// Which of the stripes' colours a pixel has: r, g, b or w.
-fn letterAt(pixels: []const u8, x: usize, y: usize) u8 {
-    const pixel = pixels[(y * width + x) * 4 ..][0..4];
-    if (pixel[0] > 150 and pixel[1] > 150 and pixel[2] > 150) return 'w';
-    return if (pixel[0] > 150) 'r' else if (pixel[1] > 150) 'g' else if (pixel[2] > 150) 'b' else '.';
-}
-
-test "a picture fills its box as its fit says, and an Image that is contain keeps its own size in a bigger one" {
-    const device = try headless.sharedDevice();
-    const overlay = hud_dvui.HudOverlay.create(allocator, device.device, device.queue, world_renderer.target_format, true) catch return error.SkipZigTest;
-    defer overlay.destroy();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    overlay.asset_root = root_buffer[0..try tmp.dir.realPath(std.testing.io, &root_buffer)];
-    // Four stripes, twice as wide as it is tall.
-    const stripes = [4][4]u8{ .{ 255, 0, 0, 255 }, .{ 0, 255, 0, 255 }, .{ 0, 0, 255, 255 }, .{ 255, 255, 255, 255 } };
-    var picture: [16 * 8 * 4]u8 = undefined;
-    for (0..8) |y| for (0..16) |x| {
-        picture[(y * 16 + x) * 4 ..][0..4].* = stripes[x / 4];
-    };
-    const encoded = try png.encodeRgba(allocator, 16, 8, &picture);
-    defer allocator.free(encoded);
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "stripes.png", .data = encoded });
-
-    const big = ui_layout.Rect{ .x = 20, .y = 30, .w = 96, .h = 96 };
-    const small = ui_layout.Rect{ .x = 20, .y = 30, .w = 8, .h = 8 };
-    for ([_]struct { rect: ui_layout.Rect, fit: components.ui_common.Fit, most: f32 = 0, seen: [4]u32, colours: []const u8 }{
-        .{ .rect = big, .fit = .stretch, .seen = .{ 20, 30, 96, 96 }, .colours = "rgbw" },
-        .{ .rect = small, .fit = .stretch, .seen = .{ 20, 30, 8, 8 }, .colours = "rgbw" },
-        // Its middle, and nothing of it past the box.
-        .{ .rect = big, .fit = .cover, .seen = .{ 20, 30, 96, 96 }, .colours = "gb" },
-        .{ .rect = small, .fit = .cover, .seen = .{ 20, 30, 8, 8 }, .colours = "gb" },
-        // An icon goes as far as its box does. An Image keeps its own size in a window of
-        // 1080p, and has twice that in one of 4K.
-        .{ .rect = big, .fit = .contain, .seen = .{ 20, 54, 96, 48 }, .colours = "rgbw" },
-        .{ .rect = big, .fit = .contain, .most = 1, .seen = .{ 20, 30, 16, 8 }, .colours = "rgbw" },
-        .{ .rect = big, .fit = .contain, .most = 2, .seen = .{ 20, 30, 32, 16 }, .colours = "rgbw" },
-        .{ .rect = small, .fit = .contain, .most = 2, .seen = .{ 20, 30, 8, 4 }, .colours = "rgbw" },
-    }, 0..) |case, number| {
-        errdefer std.debug.print("\ncase {d}: {t}\n", .{ number, case.fit });
-        var target = try world_renderer.ColorTarget.create(device.device, width, height);
-        defer target.deinit();
-        const nodes = [_]ui_layout.Node{.{ .kind = .image, .rect = case.rect, .color = .{ 1, 1, 1, 1 }, .texture = "stripes.png", .fit = case.fit, .most = case.most }};
-        overlay.drawScreens(&nodes, target.view, width, height);
-        const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
-        defer allocator.free(pixels);
-        try std.testing.expectEqual(case.seen, drawnBox(pixels));
-        for (case.colours, 0..) |colour, stripe| {
-            const x = case.seen[0] + case.seen[2] * (2 * stripe + 1) / (2 * case.colours.len);
-            try std.testing.expectEqual(colour, letterAt(pixels, x, case.seen[1] + case.seen[3] / 2));
-        }
-    }
-}
-
-test "a picture is cut at the round corners of its box, an Image's and a Panel's, and as smoothly as a box" {
-    const device = try headless.sharedDevice();
-    const overlay = hud_dvui.HudOverlay.create(allocator, device.device, device.queue, world_renderer.target_format, true) catch return error.SkipZigTest;
-    defer overlay.destroy();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    overlay.asset_root = root_buffer[0..try tmp.dir.realPath(std.testing.io, &root_buffer)];
-    var red: [8 * 8 * 4]u8 = undefined;
-    for (0..8 * 8) |index| red[index * 4 ..][0..4].* = .{ 255, 0, 0, 255 };
-    const encoded = try png.encodeRgba(allocator, 8, 8, &red);
-    defer allocator.free(encoded);
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "red.png", .data = encoded });
-
-    for ([_]struct { kind: ui_layout.Kind, fit: components.ui_common.Fit = .stretch }{
-        .{ .kind = .image, .fit = .stretch },
-        .{ .kind = .image, .fit = .cover },
-        .{ .kind = .image, .fit = .contain },
-        .{ .kind = .panel },
-    }) |case| {
-        errdefer std.debug.print("\n{t}, {t}\n", .{ case.kind, case.fit });
-        var target = try world_renderer.ColorTarget.create(device.device, width, height);
-        defer target.deinit();
-        const nodes = [_]ui_layout.Node{.{ .kind = case.kind, .rect = .{ .x = 20, .y = 30, .w = 64, .h = 64 }, .color = .{ 1, 1, 1, 0 }, .texture = "red.png", .fit = case.fit, .radius = 32 }};
-        overlay.drawScreens(&nodes, target.view, width, height);
-        const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
-        defer allocator.free(pixels);
-        for ([_][2]usize{ .{ 52, 62 }, .{ 52, 31 }, .{ 52, 92 }, .{ 21, 62 }, .{ 82, 62 } }) |at| {
-            try std.testing.expect(pixels[(at[1] * width + at[0]) * 4] > 240);
-        }
-        for ([_][2]usize{ .{ 22, 32 }, .{ 81, 32 }, .{ 22, 91 }, .{ 81, 91 } }) |at| {
-            try std.testing.expectEqual(0, pixels[(at[1] * width + at[0]) * 4]);
-        }
-        // Round without stairs: many a pixel of the edge is part of it and part of what is behind.
-        var soft: usize = 0;
-        for (0..width * height) |index| if (pixels[index * 4] > 20 and pixels[index * 4] < 235) {
-            soft += 1;
-        };
-        try std.testing.expect(soft > 40);
-    }
 }
 
 test "a text with half a letter in it is drawn, on a label and on a screen" {
@@ -672,16 +541,6 @@ test "a text with half a letter in it is drawn, on a label and on a screen" {
         var target = try world_renderer.ColorTarget.create(device.device, width, height);
         defer target.deinit();
         for (0..2) |_| overlay.drawScreens(&nodes, target.view, width, height);
-
-        // The same in the lines the layout breaks it into, and in the pieces of a marked one.
-        var page = try Page.init(width, height);
-        defer page.deinit();
-        for ([_]bool{ false, true }) |is_rich| {
-            var words = components.Text{ .size = .{ 90, 45, 0, 0 }, .text_size = 90, .wrap = true, .rich = is_rich };
-            words.setText(broken);
-            _ = try page.add(if (is_rich) "Marked" else "Plain", page.root, words);
-        }
-        overlay.drawScreens(try page.layOut(), target.view, width, height);
     }
 }
 

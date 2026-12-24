@@ -90,23 +90,6 @@ fn said(arena: std.mem.Allocator, bench: *Bench, more: []const []const u8, code:
     return out.written();
 }
 
-test "upgrade command: taking a try, or playing it again, exits 1 when there is none, for the script that goes on after it" {
-    var bench: Bench = .{};
-    try bench.init(.{});
-    defer bench.deinit();
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    for ([_][]const u8{ "take", "again" }) |step| {
-        try expectEqualStrings("zigame: no upgrade of this project is being tried: start one first\n", try said(arena, &bench, &.{step}, 1));
-        try expectSays(try said(arena, &bench, &.{ step, "--json" }, 1), "\"state\": \"none\"");
-    }
-    // Nothing to show and nothing to throw away are answers.
-    _ = try said(arena, &bench, &.{"report"}, 0);
-    _ = try said(arena, &bench, &.{"leave"}, 0);
-    try expectEqualStrings("1.0.0", try bench.engineOnDisk(arena));
-}
-
 test "upgrade command: a try that could not go on names what stopped it and what to do next, and exits 1" {
     var bench: Bench = .{};
     try bench.init(.{});

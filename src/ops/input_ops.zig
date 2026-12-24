@@ -7,10 +7,8 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const screen_ops = @import("screen_ops.zig");
-const hands_ops = @import("hands_ops.zig");
 const controller_ops = @import("controller_ops.zig");
 const join_ops = @import("join_ops.zig");
-const typing_ops = @import("typing_ops.zig");
 const player_ops = @import("player_ops.zig");
 const pad_ops = @import("pad_ops.zig");
 const math = @import("../math/vec.zig");
@@ -27,8 +25,6 @@ const input_map = @import("../runtime/input_map.zig");
 const action_map_mod = @import("../runtime/action_map.zig");
 const action_extras = @import("../runtime/action_extras.zig");
 const action_context = @import("../runtime/action_context.zig");
-const json_depth = @import("../util/json_depth.zig");
-const manifest_mod = @import("../project/manifest.zig");
 const haptics_mod = @import("../runtime/haptics.zig");
 const local_players = @import("../runtime/local_players.zig");
 const Entity = api.Entity;
@@ -163,17 +159,16 @@ pub fn playerInjector(self: *Session, slot: u8) ?*inject_mod.InjectedInput {
 pub fn submitInjection(self: *Session, request: inject_mod.Request) inject_mod.Error!void {
     if (request.kind == .controller) return controller_ops.submit(self, request);
     if (request.kind == .join) return join_ops.submit(self, request);
-    if (request.kind == .text) return typing_ops.submit(self, request);
     const injector = playerInjector(self, request.player) orelse return error.NoSuchPlayer;
     return injector.submit(request);
 }
 
 /// **What one slot is pressing right now, as a frame** (docs/NETWORKING.md
 /// → "Input frames"): the slot's raw keys as the host fed them plus its
-/// queued injections, through the project's map, read out as actions, less what
-/// a window over the game took. The snapshot is copied and the injector only
-/// read; a map whose actions remember (a hold, a combo) goes on from the last
-/// frame captured, so take one a tick.
+/// queued injections, through the project's map, read out as actions.
+/// The snapshot is copied and the injector only read; a map whose actions
+/// remember (a hold, a combo) goes on from the last frame captured, so take
+/// one a tick.
 pub fn captureInputFrame(self: *Session, slot: u8) input_frame_mod.InputFrame {
     var frame: [1]input_frame_mod.InputFrame = .{.{}};
     captureInputPages(self, slot, &frame);
@@ -191,9 +186,6 @@ pub fn captureInputPages(self: *Session, slot: u8, out: []input_frame_mod.InputF
     self.input_rows.copyInto(scratch_set, &scratch);
     const injector = playerInjector(self, slot);
     if (injector) |found| found.apply(&scratch);
-    // In a match this is where this machine's keys are read: what a window over
-    // the game takes is no part of the frame that is sent.
-    if (slot == 1 and (self.net_live != null or self.input_source == .network)) hands_ops.take(self, &scratch, live);
     // The contexts are the ones of the player this machine is in the match.
     applyMap(self, slot, controller_ops.matchPlayer(self) orelse slot, &scratch);
     if (injector) |found| found.applyActions(&scratch);
@@ -316,9 +308,6 @@ pub fn applyLocalInput(self: *Session, slot: u8) void {
     const snapshot = playerInput(self, slot) orelse return;
     const injector = playerInjector(self, slot) orelse return;
     injector.apply(snapshot);
-    // A window over the running game takes what is its (a click on a bag, the
-    // d-pad while the focus is in it) before it is an action.
-    if (slot == 1) hands_ops.take(self, snapshot, null) else hands_ops.takeOther(self, slot, snapshot);
     const captures = self.screens.capturesInput();
     // A recording of a person's play has the actions themselves: what is
     // bound to what today has no say in it. What lay over an axis then lies
@@ -420,7 +409,6 @@ fn netStore(self: *Session) []input_frame_mod.InputFrame {
 
 /// Back to the injectors and the host's keys.
 pub fn useLocalInput(self: *Session) void {
-    self.screen_state.is_shared = false;
     self.input_source = .local;
     self.net_frame_count = 0;
 }
@@ -1114,46 +1102,14 @@ fn removeContext(map: *action_map_mod.ActionMap, name: []const u8) ?[]const u8 {
 
 /// The live map as the JSON `project.json` stores under `input`.
 fn inputMapJson(self: *Session, allocator: Allocator) Allocator.Error![]u8 {
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     var jws: std.json.Stringify = .{ .writer = &out.writer, .options = .{ .whitespace = .indent_2 } };
-    writeInputMap(&jws, &self.input_map, storedActions(self, arena_state.allocator())) catch return error.OutOfMemory;
+    writeInputMap(&jws, &self.input_map) catch return error.OutOfMemory;
     return out.toOwnedSlice();
 }
 
-/// The actions as the file on disk has them; null when it has none to be read.
-fn storedActions(self: *Session, arena: Allocator) ?std.json.ObjectMap {
-    const bytes = self.project.readFile(arena, manifest_mod.file_name, manifest_mod.max_bytes) catch return null;
-    const document = json_depth.parseLeaky(arena, bytes, .{}) catch return null;
-    if (document != .object) return null;
-    const actions = document.object.get("input") orelse return null;
-    return if (actions == .object) actions.object else null;
-}
-
-/// **What the file says of an action that this zigame does not know stays**: a
-/// field of a later one, or somebody's own note.
-fn writeUnknown(jws: *std.json.Stringify, action: std.json.Value) !void {
-    if (action != .object) return;
-    var fields = action.object.iterator();
-    while (fields.next()) |field| {
-        if (isKnownField(field.key_ptr.*)) continue;
-        try jws.objectField(field.key_ptr.*);
-        try jws.write(field.value_ptr.*);
-    }
-}
-
-fn isKnownField(name: []const u8) bool {
-    inline for (.{ action_map_mod.ActionJson, action_extras.Extras }) |Known| {
-        inline for (comptime std.meta.fieldNames(Known)) |known| {
-            if (std.mem.eql(u8, name, known)) return true;
-        }
-    }
-    return false;
-}
-
-fn writeInputMap(jws: *std.json.Stringify, map: *const action_map_mod.ActionMap, stored: ?std.json.ObjectMap) !void {
+fn writeInputMap(jws: *std.json.Stringify, map: *const action_map_mod.ActionMap) !void {
     try jws.beginObject();
     // The switch is written only when it is OFF: on is the default, and a
     // file that never mentioned rumble should not start to.
@@ -1230,7 +1186,6 @@ fn writeInputMap(jws: *std.json.Stringify, map: *const action_map_mod.ActionMap,
             try jws.objectField("description");
             try jws.write(action.getDescription());
         }
-        if (stored) |actions| if (actions.get(action.getName())) |own| try writeUnknown(jws, own);
         try jws.endObject();
     }
     try jws.endObject();

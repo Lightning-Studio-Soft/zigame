@@ -778,7 +778,7 @@ fn whoKeepsBusy(arena: Allocator, session: *Session, system: bench.System) error
             if (store.len() != 0) try tally.addOne(null, meta.name, @intCast(store.len()));
         },
         .ui => {
-            for (session.screens.shown()) |screen| try tally.addOne(null, screen.name(), @intCast(screen.things()));
+            for (session.screens.shown()) |screen| try tally.addOne(null, screen.name(), @intCast(screen.world.entityCount()));
             const labels = world.entitiesWith(components.Label).len;
             if (labels != 0) try tally.addOne(null, words.scene_labels, @intCast(labels));
         },
@@ -809,10 +809,6 @@ fn whoIsWorkedOn(arena: Allocator, session: *const Session, picture: *const repo
         .movers => for (world.entitiesWith(components.Mover)) |entity| {
             const mover = world.getComponent(entity, components.Mover) orelse continue;
             if (mover.enabled) try tally.add(entity, world.getName(entity) orelse "things without a name", 1);
-        },
-        .navigation => for (world.entitiesWith(components.NavAgent)) |entity| {
-            const agent = world.getComponent(entity, components.NavAgent) orelse continue;
-            if (agent.enabled) try tally.add(entity, world.getName(entity) orelse "agents without a name", 1);
         },
         .spinners => for (world.entitiesWith(components.Spinner)) |entity| {
             const spinner = world.getComponent(entity, components.Spinner) orelse continue;

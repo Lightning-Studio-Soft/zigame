@@ -19,7 +19,6 @@ const lane_background = @import("lane_background.zig");
 const trust = @import("../project/trust.zig");
 const git_mod = @import("../history/git.zig");
 const Session = @import("ops.zig").Session;
-const whole_file = @import("../util/whole_file.zig");
 const log = @import("../util/log.zig").scoped(.lanes);
 
 const Allocator = std.mem.Allocator;
@@ -218,7 +217,7 @@ pub fn opLaneStop(ctx: *anyopaque, allocator: Allocator, name: []const u8) api.E
 
 /// `lane_rm` (the person's alone): stop its worker, take its folder away and
 /// keep its branch as `fork/<name>` unless `discard`. Files not in a
-/// checkpoint refuse it unless `force`, and so does a git that cannot name them.
+/// checkpoint refuse it unless `force`.
 pub fn opLaneRm(ctx: *anyopaque, allocator: Allocator, request: api.LaneRmRequest) api.Error!api.LaneAnswer {
     const session = sessionOf(ctx);
     var answer: api.LaneAnswer = .{ .arena = try api.newArena(allocator) };
@@ -226,12 +225,9 @@ pub fn opLaneRm(ctx: *anyopaque, allocator: Allocator, request: api.LaneRmReques
     const arena = answer.arena.allocator();
     const found = try findOrRefuse(arena, session, request.name, &answer) orelse return answer;
     if (!found.missing and !request.force) {
-        const refused = if (lane.unsaved(arena, session.io, found.path)) |unsaved| try unsavedSentence(arena, found.name, unsaved) else |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => try std.fmt.allocPrint(arena, "git could not say what in lane '{s}' is not in a checkpoint (the log says why); look into its folder, or remove it anyway with force", .{found.name}),
-        };
-        if (refused.len > 0) {
-            answer.refused = refused;
+        const unsaved = lane.unsavedCount(arena, session.io, found.path) catch 0;
+        if (unsaved > 0) {
+            answer.refused = try std.fmt.allocPrint(arena, "lane '{s}' has {d} file(s) not in a checkpoint; save them in the lane first, or remove it anyway with force", .{ found.name, unsaved });
             answer.lane = try rowOf(arena, session, found);
             return answer;
         }
@@ -244,23 +240,6 @@ pub fn opLaneRm(ctx: *anyopaque, allocator: Allocator, request: api.LaneRmReques
     answer.kept_as = removed.kept_as orelse "";
     if (removed.kept_as) |kept| try keepWithin(session, arena, kept, &answer);
     return answer;
-}
-
-/// Why a lane with `unsaved` files is not removed, and what to do; "" for none.
-/// No checkpoint takes a `.env`, so saving is no way for one: it is named, and
-/// first, as the editor's status line has room for some ninety letters.
-fn unsavedSentence(arena: Allocator, name: []const u8, unsaved: lane.Unsaved) Allocator.Error![]const u8 {
-    if (unsaved.count == 0) return "";
-    const env = unsaved.env;
-    if (env.len == 0) return std.fmt.allocPrint(arena, "lane '{s}' has {d} file(s) not in a checkpoint; save them in the lane first, or remove it anyway with force", .{ name, unsaved.count });
-    const others = unsaved.count - env.len;
-    return std.fmt.allocPrint(arena, "lane '{s}' has {s}{s}, which no checkpoint takes: move {s} out of the lane first{s}, or remove it anyway with force", .{
-        name,
-        try std.mem.join(arena, ", ", env[0..@min(env.len, 3)]),
-        if (env.len > 3) try std.fmt.allocPrint(arena, " and {d} more like it", .{env.len - 3}) else "",
-        if (env.len == 1) "it" else "them",
-        if (others > 0) try std.fmt.allocPrint(arena, ", save its {d} other file(s) not in a checkpoint", .{others}) else "",
-    });
 }
 
 /// What `lane_keep` answers to a change on a host with no settings file of
@@ -276,8 +255,15 @@ pub fn opLaneKeep(ctx: *anyopaque, allocator: Allocator, request: api.LaneKeepRe
     errdefer answer.deinit();
     const arena = answer.arena.allocator();
     const path = settingsFile(session, arena);
-    if (request.max_kept != null or request.upload != null) answer.refused = try changeKept(arena, session.io, path, request) orelse "";
-    const settings = keep.load(arena, session.io, path);
+    var settings = keep.load(arena, session.io, path);
+    if (request.max_kept != null or request.upload != null) {
+        if (try changeKept(arena, session.io, path, settings, request)) |refused| {
+            answer.refused = refused;
+        } else {
+            if (request.max_kept) |max| settings.max_kept = max;
+            if (request.upload) |upload| settings.upload = upload;
+        }
+    }
     answer.max_kept = settings.max_kept;
     answer.upload = settings.upload;
     answer.file = path orelse "";
@@ -301,20 +287,15 @@ pub fn opLaneKeep(ctx: *anyopaque, allocator: Allocator, request: api.LaneKeepRe
     return answer;
 }
 
-/// Put `request`'s changes into the settings at `path`, as they are there now;
-/// the refusal, or null when it was written.
-fn changeKept(arena: Allocator, io: std.Io, path: ?[]const u8, request: api.LaneKeepRequest) Allocator.Error!?[]const u8 {
+/// Write `settings` with `request`'s changes to `path`; the refusal, or null
+/// when it was written.
+fn changeKept(arena: Allocator, io: std.Io, path: ?[]const u8, settings: keep.Settings, request: api.LaneKeepRequest) Allocator.Error!?[]const u8 {
     const file = path orelse return no_settings_file_sentence;
+    var next = settings;
     if (request.max_kept) |max| {
         if (max > keep.max_max_kept) return try std.fmt.allocPrint(arena, "the limit of kept lane copies is 0 to {d}", .{keep.max_max_kept});
+        next.max_kept = max;
     }
-    var turn: whole_file.Turn = .take(io, file);
-    defer turn.end(io);
-    var next = (keep.loadToChange(arena, io, file) catch |err| {
-        log.warn("{s} not read ({s})", .{ file, @errorName(err) });
-        return try std.fmt.allocPrint(arena, "the settings could not be read from {s}", .{file});
-    }) orelse keep.Settings{};
-    if (request.max_kept) |max| next.max_kept = max;
     if (request.upload) |upload| next.upload = upload;
     keep.save(arena, io, file, next) catch |err| {
         log.warn("{s} not written ({s})", .{ file, @errorName(err) });

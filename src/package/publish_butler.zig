@@ -416,7 +416,6 @@ pub const Running = struct {
     /// Stop it if it runs, join everything, free it.
     pub fn destroy(self: *Running) void {
         self.stop();
-        self.threaded.deinit();
         self.allocator.destroy(self);
     }
 

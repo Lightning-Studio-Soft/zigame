@@ -1,10 +1,10 @@
 //! **Who uses a file of the project** (docs/ASSETS.md → "Where-used"): the one
 //! answer that `/assets` → Delete unused, `zigame asset rm` and `remove_file`
 //! go by. One pass over the files that can name a path — the JSON of the
-//! scenes, prefabs, screens, cues and snapshots, of the game's own tables, of
-//! its lines in every language, of the packages and of `assets/` itself
-//! (materials, state graphs, movesets), `project.json`, the Lua and the native
-//! code — producing who names each file, how often and where.
+//! scenes, prefabs, screens, cues and snapshots, of the game's own tables, of the
+//! packages and of `assets/` itself (materials, state graphs, movesets),
+//! `project.json`, the Lua and the native code — producing who names each
+//! file, how often and where.
 //!
 //! The JSON walk is **generic**: it compares every string value, so it finds
 //! `MeshRenderer.mesh`, `MeshRenderer.material`, every texture of a `Material`
@@ -35,10 +35,7 @@ const manifest_mod = @import("../project/manifest.zig");
 const gltf = @import("gltf.zig");
 const cue_file = @import("../cues/cue_file.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 const mentions = @import("../project/mentions.zig");
-const strings_mod = @import("../ui/strings.zig");
-const languages = @import("../ui/languages.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -316,7 +313,6 @@ pub const ReferenceIndex = struct {
         // An asset only a prefab, a screen, a cue or a table uses is still in use.
         for (json_dirs) |dir| try index.scanDir(project, open, dir, ".json");
         try index.scanFile(project, manifest_mod.file_name);
-        try index.scanStrings(project);
         try index.scanScripts(project);
         for (code_dirs) |code| try index.scanDir(project, open, code[0], code[1]);
         // A model's own buffers and textures are used by the model: a kit's
@@ -350,21 +346,6 @@ pub const ReferenceIndex = struct {
         var users: Users = .{ .index = self, .path = path };
         while (users.next()) |note| found.add(self.notes.items[note].place);
         return found;
-    }
-
-    /// What the game says, `strings.json` and a file beside it for each other
-    /// language: a line of theirs can have a picture in it, `[icon=art/coin.png]`
-    /// (docs/UI.md → "Rich text").
-    fn scanStrings(self: *ReferenceIndex, project: *const project_mod.Project) error{OutOfMemory}!void {
-        const io = blocking_io.io();
-        var dir = std.Io.Dir.cwd().openDir(io, project.root, .{ .iterate = true }) catch return;
-        defer dir.close(io);
-        var files = dir.iterate();
-        while (files.next(io) catch null) |entry| {
-            if (entry.kind != .file) continue;
-            if (!std.mem.eql(u8, entry.name, strings_mod.file_name) and !languages.isLikeFile(entry.name)) continue;
-            try self.scanFile(project, try self.arena.allocator().dupe(u8, entry.name));
-        }
     }
 
     fn placesOf(self: *const ReferenceIndex, arena: Allocator, path: []const u8) error{OutOfMemory}![]const Place {
@@ -893,8 +874,6 @@ pub fn modelJson(allocator: Allocator, project: *const project_mod.Project, rel:
 
 /// Project-relative paths of the files directly under `rel` (and its
 /// subdirectories) ending in `extension`. Caller frees each name and the list.
-/// A folder that begins with a dot is left out: the `.git` of a repository
-/// inside `assets/` holds none of the game's files.
 pub fn listFiles(
     allocator: Allocator,
     project: *const project_mod.Project,
@@ -910,16 +889,12 @@ pub fn listFiles(
     defer allocator.free(absolute);
     var dir = std.Io.Dir.cwd().openDir(io, absolute, .{ .iterate = true }) catch return;
     defer dir.close(io);
-    var walker = dir.walkSelectively(allocator) catch return error.OutOfMemory;
-    defer folder_walk.end(&walker, io);
+    var walker = dir.walk(allocator) catch return error.OutOfMemory;
+    defer walker.deinit();
     while (walker.next(io) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
     }) |entry| {
-        if (entry.kind == .directory and entry.basename[0] != '.') walker.enter(io, entry) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {},
-        };
         if (entry.kind != .file) continue;
         if (extension.len != 0 and !std.ascii.endsWithIgnoreCase(entry.basename, extension)) continue;
         const joined = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ rel, entry.path });
@@ -939,7 +914,7 @@ pub fn listScripts(allocator: Allocator, project: *const project_mod.Project, ou
     var root = std.Io.Dir.cwd().openDir(io, project.root, .{ .iterate = true }) catch return;
     defer root.close(io);
     var walker = try root.walkSelectively(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (true) {
         const entry = walker.next(io) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

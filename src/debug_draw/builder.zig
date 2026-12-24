@@ -42,7 +42,6 @@ const cloth_mod = @import("../cloth/cloth.zig");
 const overlay_batch = @import("../gpu/overlay_batch.zig");
 const toggles_mod = @import("toggles.zig");
 const pen_mod = @import("pen.zig");
-const nav_draw = @import("nav_draw.zig");
 const planet = @import("../procgen/planet.zig");
 const ropes_mod = @import("../physics/ropes.zig");
 const net_layers = @import("net_layers.zig");
@@ -264,7 +263,6 @@ pub const Builder = struct {
         if (toggles.cloth) try frame.cloths();
         if (toggles.told) try frame.told();
         if (toggles.shots) try frame.shots();
-        if (toggles.nav_mesh) stats.shapes += try nav_draw.draw(&frame.pen, input.world);
         stats.vertices = batch.vertexCount() - before;
         if (frame.pen.truncated) stats.truncated = true;
         if (stats.truncated and !self.warned) {

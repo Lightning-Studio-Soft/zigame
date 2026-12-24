@@ -193,9 +193,8 @@ pub fn between(start: Place, end: Place) ?Cells {
     return cells;
 }
 
-/// Move every root `Transform`, every place an agent was sent to and every
-/// world-space particle back by `cells`. Children follow their parents, so
-/// only roots move.
+/// Move every root `Transform` and every world-space particle back by
+/// `cells`. Children follow their parents, so only roots move.
 pub fn applyShift(world: *World, cells: Cells, cell: f32) void {
     for (world.entitiesWith(Transform)) |entity| {
         if (world.getParent(entity) != null) continue;
@@ -203,17 +202,6 @@ pub fn applyShift(world: *World, cells: Cells, cell: f32) void {
         var position: [4]f32 = transform.position;
         for (0..3) |axis| position[axis] = shifted(position[axis], cells[axis], cell);
         transform.position = position;
-    }
-    // Where an agent was sent is a place in the world too (docs/NAVIGATION.md).
-    for (world.entitiesWith(components.NavAgent)) |entity| {
-        const agent = world.getComponentMut(entity, components.NavAgent) orelse continue;
-        for (agent.points[0..agent.path().len]) |*point| {
-            for (0..3) |axis| {
-                var position: [4]f32 = point.position;
-                position[axis] = shifted(position[axis], cells[axis], cell);
-                point.position = position;
-            }
-        }
     }
     for (world.entitiesWith(components.ParticleEmitter)) |entity| {
         const emitter = world.getComponent(entity, components.ParticleEmitter) orelse continue;

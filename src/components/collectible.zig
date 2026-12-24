@@ -87,7 +87,6 @@ pub const meta = component_meta.describeWithRows(Collectible, .{
     .name = "Collectible",
     .category = "Behaviour",
     .description = "A pickup: whoever carries the collector tag and comes close adds to a variable and takes it.",
-    .also = "coin pick up item loot score",
 }, &fields, &rows);
 
 /// Collect whatever is within reach of a matching collector.

@@ -256,18 +256,13 @@ test "what the session itself holds comes back and is not named; a call the take
         \\zigame.ui.set_focus("menu", "Title")
         \\zigame.ui.toggle("menu")
         \\zigame.ui.hide("menu")
-        \\zigame.ui.set_items("things", { { name = "Lamp" } })
-        \\zigame.ui.add_item("things", { name = "Rope" })
-        \\zigame.ui.update_item("things", 1, { name = "Oil" })
-        \\zigame.ui.remove_item("things", 2)
-        \\zigame.ui.clear_items("things")
         \\zigame.ui.fade(0.5)
         \\zigame.emit("bell")
         \\zigame.app.quit()
         \\error("stop")
     );
     defer failed.deinit();
-    try expectStopped(&failed, "run_lua:32:");
+    try expectStopped(&failed, "run_lua:27:");
     for (failed.not_taken_back) |name| std.debug.print("named: {s}\n", .{name});
     try expectEqual(@as(usize, 0), failed.not_taken_back.len);
     try expectEqual(@as(f32, 1), session.time_scale);
@@ -275,7 +270,6 @@ test "what the session itself holds comes back and is not named; a call the take
     try expectEqual(@as(u8, 0), session.pending_scene_count);
     try expectEqual(@as(u8, 0), session.pending_save_load_len);
     try expectEqual(@as(usize, 0), session.screens.shown().len);
-    try expect(session.screen_state.tables.find("things") == null);
 
     // One added later is named until someone has made sure that it comes back.
     try expectEqual(true, lua_take_back.isLasting(session, "zigame.weather.set"));

@@ -278,6 +278,13 @@ fn rows(comptime keys: features.Keys) []const Fact {
             .also = "together friend friends team teammate teammates collaborate collaboration collaborator partner work share sharing same project two people person multiuser merge changes",
             .doc = .{ .file = "HISTORY.md", .heading = "Checkpoint history" },
         },
+        .{
+            .key = "translate",
+            .name = "A game in another language",
+            .answer = "The words of a game can stand in one file, strings.json, that its menus and labels read, so a translation is the same file in other words: ask the agent to move the texts there and to translate them. A game shows one language: there is no switch between languages. The editor and /help are in English; to the agent you can write in your own language.",
+            .also = "translate translated translation translations language languages localize localise localization localisation spanish french german italian portuguese japanese chinese russian polish korean english",
+            .doc = .{ .file = "UI.md", .heading = "The strings table" },
+        },
     };
 }
 

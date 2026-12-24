@@ -23,7 +23,6 @@ const player_tools = @import("player_tools.zig");
 const subtitle_tools = @import("subtitle_tools.zig");
 const color_tools = @import("color_tools.zig");
 const system_tools = @import("system_tools.zig");
-const nav_tools = @import("nav_tools.zig");
 const settings_tools = @import("settings_tools.zig");
 const asset_tools = @import("asset_tools.zig");
 const asset_render_tools = @import("asset_render_tools.zig");
@@ -515,7 +514,6 @@ const ToolName = enum {
     hide_screen,
     get_screens,
     screen_layout,
-    screen_check,
     get_theme,
     list_fonts,
     get_window_settings,
@@ -655,8 +653,6 @@ const ToolName = enum {
     animation_states,
     animation_graph,
     limb_stats,
-    nav_report,
-    nav_route,
     instantiate,
     apply_prefab,
     revert_overrides,
@@ -666,7 +662,6 @@ const ToolName = enum {
     get_debug_draw,
     set_debug_draw,
     history,
-    start_history,
     plan_rollback,
     save_version,
     list_versions,
@@ -1023,7 +1018,6 @@ fn callTool(
         .hide_screen => try game_tools.hideScreen(ctx, args, out),
         .get_screens => try game_tools.getScreens(ctx, out),
         .screen_layout => try game_tools.screenLayout(ctx, args, out),
-        .screen_check => try game_tools.screenCheck(ctx, args, out),
         .get_theme => try settings_tools.getTheme(ctx, out),
         .list_fonts => try settings_tools.listFonts(ctx, out),
         .get_window_settings => try settings_tools.getWindowSettings(ctx, out),
@@ -1050,7 +1044,7 @@ fn callTool(
         .set_tag_color => try settings_tools.setTagColor(ctx, args, out),
         .set_agent_model => try settings_tools.setAgentModel(ctx, args, out),
         .set_theme => try settings_tools.setTheme(ctx, args, out),
-        .get_strings => try game_tools.getStrings(ctx, args, out),
+        .get_strings => try game_tools.getStrings(ctx, out),
         .set_string => try game_tools.setString(ctx, args, out),
         .subtitles => try subtitle_tools.subtitles(ctx, args, out),
         .check_colorblind => try color_tools.checkColorblind(ctx, args, out),
@@ -1176,8 +1170,6 @@ fn callTool(
         .animation_states => try system_tools.animationStates(ctx, args, out),
         .animation_graph => try system_tools.animationGraph(ctx, args, out),
         .limb_stats => try system_tools.limbStats(ctx, args, out),
-        .nav_report => try nav_tools.navReport(ctx, args, out),
-        .nav_route => try nav_tools.navRoute(ctx, args, out),
         .apply_prefab => try scene_tools.applyPrefab(ctx, args, out),
         .revert_overrides => try scene_tools.revertOverrides(ctx, args, out),
         .transform => try scene_tools.transform(ctx, args, out),
@@ -1186,7 +1178,6 @@ fn callTool(
         .get_debug_draw => try settings_tools.getDebugDraw(ctx, out),
         .set_debug_draw => try settings_tools.setDebugDraw(ctx, args, out),
         .history => try history_tools.history(ctx, args, out),
-        .start_history => try history_tools.startHistory(ctx, out),
         .plan_rollback => try history_tools.planRollback(ctx, args, out),
         .save_version => try history_tools.saveVersion(ctx, args, out),
         .list_versions => try history_tools.listVersions(ctx, out),
@@ -1247,7 +1238,7 @@ pub fn describeOpsError(err: api.Error) []const u8 {
 pub fn describeHistoryError(err: api.HistoryError) []const u8 {
     return switch (err) {
         error.NotAProject => "NotAProject: the folder has no project.json, so there is no history here",
-        error.NotARepository => "NotARepository: this project has no checkpoint history yet; start_history begins one, when the person wants it",
+        error.NotARepository => "NotARepository: the project is not the root of its own git repository, so there is no checkpoint history",
         error.DetachedHead => "DetachedHead: HEAD is not on a branch; nothing is safe to do until it is",
         error.OperationInProgress => "OperationInProgress: a merge, rebase, revert, cherry-pick or bisect is half-finished; finish or abort it first",
         error.DeletedChoiceRequired => "DeletedChoiceRequired: files would be deleted and only a human may choose (delete or keep aside)",
@@ -1257,7 +1248,6 @@ pub fn describeHistoryError(err: api.HistoryError) []const u8 {
         error.AlreadyAtLatest => "AlreadyAtLatest: nothing was rolled back, so there is nothing to return to",
         error.NotOnFork => "NotOnFork: the fork has to be checked out first, which is the person's action",
         error.UncommittedChanges => "UncommittedChanges: the project has uncommitted work this cannot step around",
-        error.EnvInTheWay => "EnvInTheWay: a .env that no checkpoint holds would be written over; the person has to move it out of the project first (see logs)",
         error.TreeNotClean => "TreeNotClean: the write finished but left the tree dirty (see logs)",
         error.PlayInProgress => "PlayInProgress: the game is playing and this rewrites files under it; stop first",
         else => |narrow| describeOpsError(@errorCast(narrow)),
@@ -1398,8 +1388,6 @@ pub const writeAnimationStates = system_tools.writeAnimationStates;
 pub const writeAnimationGraph = system_tools.writeAnimationGraph;
 pub const writeLimbStats = system_tools.writeLimbStats;
 pub const LimbStatsView = system_tools.LimbStatsView;
-pub const writeNavReport = nav_tools.writeNavReport;
-pub const writeNavRoute = nav_tools.writeNavRoute;
 pub const describePackageError = package_tools.describePackageError;
 pub const writePackageListJson = package_tools.writePackageListJson;
 pub const writeProjectToolsJson = package_tools.writeProjectToolsJson;

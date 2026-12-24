@@ -21,7 +21,6 @@ const git_mod = @import("../history/git.zig");
 const left_out = @import("../history/left_out.zig");
 const slug = @import("../history/slug.zig");
 const project_mod = @import("../project/project.zig");
-const private_files = @import("../project/private_files.zig");
 const keep = @import("keep.zig");
 
 const Allocator = std.mem.Allocator;
@@ -355,44 +354,18 @@ pub fn findAgent(arena: Allocator, io: std.Io, root: []const u8, agent_id: []con
     return null;
 }
 
-/// What a lane's folder has that no checkpoint of it has, and that is gone with
-/// the folder.
-pub const Unsaved = struct {
-    /// How many files, those of a new folder as one.
-    count: usize = 0,
-    /// The `.env` files among them, from the lane's folder. No checkpoint takes
-    /// one (`history/left_out.zig`), so nobody can save them first.
-    env: []const []const u8 = &.{},
-};
-
-/// `Unsaved`, from one `git status`: other files that git ignores are caches and
-/// the like, and count for nothing.
-pub fn unsaved(arena: Allocator, io: std.Io, lane_path: []const u8) Error!Unsaved {
+/// How many files in a lane's folder differ from its last checkpoint
+/// (`git status --porcelain`, ignored files left out).
+pub fn unsavedCount(arena: Allocator, io: std.Io, lane_path: []const u8) Error!usize {
     var runner: git_mod.Runner = .{ .io = io, .root = lane_path };
-    const text = runner.output(arena, &.{ git_mod.only_look, "status", "--porcelain", "-z", "--ignored=matching" }) catch |err| switch (err) {
+    const text = runner.output(arena, &.{ git_mod.only_look, "status", "--porcelain" }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitFailed => return error.GitFailed,
     };
     var count: usize = 0;
-    var env: std.ArrayList([]const u8) = .empty;
-    var entries = std.mem.tokenizeScalar(u8, text, 0);
-    while (entries.next()) |entry| {
-        if (entry.len <= "XY ".len) continue;
-        // A file that was moved has its old name behind it.
-        if (std.mem.indexOfAny(u8, entry[0..2], "RC") != null) _ = entries.next();
-        const path = std.mem.trimEnd(u8, entry["XY ".len..], "/");
-        const ignored = entry[0] == '!';
-        if ((ignored or entry[0] == '?') and private_files.isEnv(std.fs.path.basenamePosix(path))) {
-            try env.append(arena, path);
-        } else if (ignored) continue;
-        count += 1;
-    }
-    return .{ .count = count, .env = env.items };
-}
-
-/// How many files `unsaved` finds.
-pub fn unsavedCount(arena: Allocator, io: std.Io, lane_path: []const u8) Error!usize {
-    return (try unsaved(arena, io, lane_path)).count;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |_| count += 1;
+    return count;
 }
 
 pub const RemoveOptions = struct {

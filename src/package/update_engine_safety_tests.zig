@@ -14,7 +14,6 @@ const msi = @import("update_engine_msi.zig");
 const update = @import("update.zig");
 const testing_support = @import("update_engine_testing.zig");
 const sign = @import("manifest_sign.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const Kind = engine.Kind;
 const Sandbox = testing_support.Sandbox;
@@ -279,7 +278,7 @@ fn tamperStaged(world: *World) !void {
     var dir = try Dir.cwd().openDir(io, staged, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var buffer: [128]u8 = undefined;
     const evil = testing_support.programBytes(&buffer, world.install.kind, "6.6.6");
     while (try walker.next(io)) |entry| {

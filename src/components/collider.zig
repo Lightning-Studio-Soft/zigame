@@ -137,7 +137,6 @@ pub const meta = component_meta.describe(Collider, .{
     .name = "Collider",
     .category = "Physics",
     .description = "The shape a RigidBody collides with, and the layer it collides on. Metres.",
-    .also = "collision hit box wall solid touch",
 }, &fields);
 
 test {

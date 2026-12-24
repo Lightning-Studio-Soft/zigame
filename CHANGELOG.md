@@ -29,8 +29,6 @@ commits; the next release lists the commits since that tag.
 - **What zigame can do, in one list:** `/features`, or the help button in the status strip, has every feature by area with a search, what it needs, and whether this computer has that. **Show me** points at it in the window, **Try it** puts a sentence for it in the chat box, and the agent's answers link to the same places.
 - **Tips, each once:** one line over the chat box when zigame can do more for what you are doing, such as a model from your own picture with Tripo. Settings → Appearance → **Tips** turns them off.
 - **What is new, after an update:** a card in the chat names the best of it, once.
-- **Settings for how fast a game runs:** Rendering has the size the scene is drawn at, a frame rate to hold and how fine the light in the air is worked out. A new page, Performance, says how long a picture may take, how much memory the game may hold and what its download may weigh, and leads to **Why is it slow?**.
-- **Settings for clouds, weather and online matches:** Rendering also has how finely clouds are drawn and how much rain or snow falls. A new page, Network, has how often input is sent, how much a player is sent and told of, and **Fair hits**.
 
 ### Changed
 
@@ -60,9 +58,6 @@ commits; the next release lists the commits since that tag.
 
 - A message that was not sent, because there is no agent yet or it stopped, stays in the chat box, and the chat says why.
 - A long search after `/input`, `/assets` or `/history` no longer stops the editor when its field ends inside a letter, such as é.
-- A `project.json` that was broken counts again as soon as it is mended, with the very words it had before too, and a page of Settings that was opened meanwhile no longer goes on saying that it could not be read.
-- Giving an action another key keeps what somebody wrote into it by hand and zigame does not know.
-- In the smallest window the Audio page of Settings shows how loud each bus is: the number and the meter had no room beside the slider.
 
 ## [1.1.0-rc.3] - 2026-12-22
 

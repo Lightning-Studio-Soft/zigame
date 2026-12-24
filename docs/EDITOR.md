@@ -131,9 +131,8 @@ zigame's tools.
   On Linux it needs the desktop portal (`xdg-desktop-portal`) or `zenity`.
 - **Every turn is a checkpoint.** `Ctrl+Z` takes the last one back. The row over the chat has Undo,
   Redo and the history button, whose list shows the latest checkpoints with their pictures: click an
-  older one to go back to it. `/history` shows the newest 50, with named versions and a comparison, and
-  `zigame history --limit 500` prints more ([history](HISTORY.md)). A project made while Git was not
-  installed has no history: once Git is there, the same list has a button that starts one.
+  older one to go back to it. `/history` shows them all, with named versions and a comparison
+  ([history](HISTORY.md)).
 - **Close the project and open it again**, and the chat is where you left it: the messages, the tool
   calls, the pictures and the checkpoints, with the agent going on with the same conversation. `/clear`
   empties the chat.
@@ -476,32 +475,9 @@ A sheet sits on a scrim over the picture: what it covers is blurred under a dim 
 whole lane grid), fading in and out with the sheet. A click there still reaches the picture behind.
 One sheet is up at a time: opening another, `F1` too, closes it. A sheet is as tall as what is in it,
 and when that changes it grows or shrinks under its title; in a low window its list scrolls and its
-buttons stay. A list without a row for everything says how many it leaves out, and `/scenes` then has a
-search that finds them by name. The settings, input, assets, theme, publish and shortcuts sheets keep one
-size, so nothing jumps while you filter or change the page.
-
-## Finding an entry in a list
-
-Every list, menu and dropdown with more than ten entries has a search at its top: the sheets,
-*Add component* and the drawer's other long dropdowns, the add palette, the tree, the keys behind `F1`,
-the snapshots, the debug layers, the checkpoints (the newest 50) and the files a rollback kept, the
-versions and forks, the copies *Play* offers, a merge's changes.
-A list that goes by your project, such as its prefabs, gets one with its eleventh entry.
-
-Type what you call the thing. Every word is looked for in the name, the group and the description, and
-at the start of the other words people use for it: in *Add component*, "hit points" finds Health and
-"collision" finds Collider. Capital and small letters are alike for A to Z only: "épée" does not find
-"Épée". A name that starts with what you typed comes first, and what only mentions it in its
-description comes last.
-
-A list opens with the keyboard in its search (the tree and the pages of Settings wait for a click).
-`Up` and `Down` go through what is left, `Enter` takes the entry they are on, and `Esc` clears the
-words, then closes the list. `Tab` goes on to the entries. When nothing is found one line says so. The
-words are forgotten when the list closes.
-
-`Enter` changes nothing where an entry has only a button that removes, reverts or restores it: the
-remembered permissions, the trusted projects, the physics layers, a prefab's overrides and the files a
-rollback kept.
+buttons stay. A list without a row for everything says how many it leaves out. The settings, input,
+assets, theme, publish and shortcuts sheets keep one size, so nothing jumps while you filter or change
+the page.
 
 ## Settings
 
@@ -512,8 +488,7 @@ it, and so does `Esc`.
 The list on the left has two groups. **This computer** is yours, for every project (`editor.json`):
 Appearance, Agent, Permissions, Privacy, Updates, Lanes, Art tools and Code signing. **This project**
 is in the project's own files, so it travels with the game: Game window, Project details, Rendering,
-Performance, Physics, Audio, Network, Input and Snapping. The welcome screen shows only the pages that need no
-project.
+Physics, Audio, Input and Snapping. The welcome screen shows only the pages that need no project.
 
 **Search** at the top of the list finds a setting on any page by its name, by what its line says or by
 a word you might call it ("zoom" finds the interface size). A result opens its page with the setting
@@ -521,25 +496,8 @@ outlined. `Esc` clears the search first, then closes the sheet. `Tab` walks the 
 keys walk the list.
 
 A change applies at once. Where several values are written together (Game window, Project details,
-Rendering, Performance, Physics, the volumes a game starts with, Network, Snapping and Code signing), **Apply**
-writes them, and the page says when they count.
-
-**Rendering** begins with how large the scene is drawn against the window, how a smaller one fills it,
-and a frame rate that the game's own window holds by changing the size (docs/RENDERING.md → "Render
-scale"). The preview shows an applied size on its next picture. Under **More** are the sizes a player
-may choose between and the sharpness. A value from the file that the page has no button for gets one of
-its own. These are the project's values: what a player chose in the game's options is not among them.
-At its end is how much of the graphics card's memory textures may take (docs/ASSETS.md → "Streamed
-textures").
-
-**Performance** says how long a picture may take, how much memory the game may hold and what its
-download may weigh. A game that is over one of them is warned about. Memory and download may be left
-empty, which is no limit. **Why is it slow?** opens the panel of `F3` on what costs the most.
-
-**Network** says how an online match behaves: how often input is sent, how much one player is sent and
-told of, and whether hits count where a player saw them (docs/PROJECT_FORMAT.md → "Network").
-Everybody in a match plays by the file they started with, so while one is live Apply says so and writes
-nothing.
+Rendering, Physics, the volumes a game starts with, Snapping and Code signing), **Apply** writes them,
+and the page says when they count.
 
 **A game made with an older zigame** has one more group on Project details: "Kept from an older
 zigame". Where zigame does something else since then, the game goes on as it was, and each of these

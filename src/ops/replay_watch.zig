@@ -20,7 +20,6 @@ const ops_mod = @import("ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const gameflow_ops = @import("gameflow_ops.zig");
 const replay_engine = @import("replay_engine.zig");
-const window_ops = @import("window_ops.zig");
 const harness = @import("../harness/harness.zig");
 const local_players = @import("../runtime/local_players.zig");
 const player_ops = @import("player_ops.zig");
@@ -94,7 +93,6 @@ pub fn start(self: *Session, path: []const u8) api.Error!void {
         return err;
     };
     self.watching = watch;
-    window_ops.playAgain(self, &recording);
     for (recording.header.screens) |name| if (name.len != 0) self.showScreenNamed(name, false) catch |err| {
         log.warn("watch: screen \"{s}\" is not in this project any more ({s})", .{ name, @errorName(err) });
     };
@@ -113,7 +111,6 @@ pub fn end(self: *Session) void {
 
 fn putBack(self: *Session, watch: *const Watch) void {
     gameflow_ops.endScratch(self, watch.progress);
-    window_ops.endAgain(self);
     self.controllers = watch.controllers;
     self.players.watched = false;
     self.replayed_actions = false;

@@ -43,6 +43,4 @@ The agent can also model in Blender and design sounds and music with the engine'
 ## Let the agent check its own work
 
 Ask it to play the game and look at the result, not only to run `zigame check`. A test says whether
-something works; only a picture says whether it looks right. `zigame screen . check` goes through
-every menu in every window size and language, with a pad, and says what to write where one of them
-is broken ([screens](UI.md)).
+something works; only a picture says whether it looks right.

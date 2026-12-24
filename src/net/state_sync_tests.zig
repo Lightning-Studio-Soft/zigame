@@ -102,9 +102,6 @@ test "on a client, what is not its own keeps only what draws it and what it coll
     try world.setComponent(crate, components.ScriptComponent, .{});
     try world.setComponent(crate, components.PlayerSlot, .{ .slot = 2 });
     try world.setComponent(crate, components.Replicated, .{});
-    try world.setComponent(crate, components.NavAgent, .{});
-    try world.setComponent(crate, components.NavArea, .{});
-    try world.setComponent(crate, components.NavLink, .{});
     state_sync.stripForClient(&world, &registry, crate, true, null);
     try expect(world.getComponent(crate, components.MeshRenderer) != null);
     try expect(world.getComponent(crate, components.Collider) != null);
@@ -117,10 +114,6 @@ test "on a client, what is not its own keeps only what draws it and what it coll
     try expect(world.getComponent(crate, components.ActiveRagdoll) == null);
     try expect(world.getComponent(crate, components.Grab) == null);
     try expect(world.getComponent(crate, components.Breakable).?.threshold > 1e8);
-    // The host walks it; what the level says about its ground stays.
-    try expect(world.getComponent(crate, components.NavAgent) == null);
-    try expect(world.getComponent(crate, components.NavArea) != null);
-    try expect(world.getComponent(crate, components.NavLink) != null);
     // A picture's pages are turned on every machine; what follows from the last
     // one is the host's.
     const torch = try world.createNamedEntity("Torch");

@@ -84,12 +84,6 @@ pub const RunOptions = struct {
     /// waiting on a prompt nobody sees. Their credential helper and keys
     /// still answer.
     prompt: bool = true,
-    /// Where the repository is, from `root`: another place than the project's
-    /// own only while one is made (`history/beginning.zig`).
-    repository: []const u8 = ".git",
-    /// Who may end git from another thread. It leaves its lock file behind
-    /// then, so only for whoever clears that away. Null: nobody.
-    handle: ?*child_run.Handle = null,
 };
 
 /// The longest command line Windows takes. A test's git takes no longer one on
@@ -102,9 +96,7 @@ pub fn runWith(allocator: std.mem.Allocator, io: std.Io, root: []const u8, argv:
     var scoped: std.ArrayList([]const u8) = .empty;
     defer scoped.deinit(allocator);
     try scoped.append(allocator, try gitExecutable(io));
-    const git_dir = try std.fmt.allocPrint(allocator, "--git-dir={s}", .{options.repository});
-    defer allocator.free(git_dir);
-    try scoped.appendSlice(allocator, &.{ git_dir, "--work-tree=." });
+    try scoped.appendSlice(allocator, &.{ "--git-dir=.git", "--work-tree=." });
     try scoped.appendSlice(allocator, argv[1..]);
     if (builtin.is_test) {
         var length: usize = 0;
@@ -123,13 +115,11 @@ pub fn runWith(allocator: std.mem.Allocator, io: std.Io, root: []const u8, argv:
         try environ.?.put("GCM_INTERACTIVE", "never");
     }
     _ = spawned.fetchAdd(1, .monotonic);
-    const run_options: std.process.RunOptions = .{
+    return child_run.runUnheld(allocator, io, .{
         .argv = scoped.items,
         .cwd = .{ .path = root },
         .environ_map = if (environ) |*map| map else null,
         .stdout_limit = .limited(max_output_bytes),
         .stderr_limit = .limited(1 << 20),
-    };
-    if (options.handle) |handle| return child_run.runHeld(allocator, io, run_options, handle);
-    return child_run.runUnheld(allocator, io, run_options);
+    });
 }

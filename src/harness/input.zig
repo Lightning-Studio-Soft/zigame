@@ -35,9 +35,6 @@ pub const Kind = enum {
     gamepad_axis,
     /// A gamepad button by name, treated exactly like a key.
     gamepad_button,
-    /// What was typed or pasted, `name` the text itself: into the field that is
-    /// typed in (docs/UI.md -> "Typing"). The session's, like `controller`.
-    text,
     /// A controller came, went or changed hands: `value` is its number, `name`
     /// what it is called, `player` whose it is (`ops/controller_ops.zig`). The
     /// session's, never one player's injector's.
@@ -235,7 +232,7 @@ pub const InjectedInput = struct {
                 if (request.name.len == 0 or request.name.len > max_name_len) return error.UnknownInput;
                 try self.applyPhase(request.name, request);
             },
-            .text, .controller, .join => return error.UnknownInput,
+            .controller, .join => return error.UnknownInput,
             .action_state => try self.state(request, false),
             .action_axis => try self.state(request, true),
             // Its buttons alone would not set off a hold, a second tap or a

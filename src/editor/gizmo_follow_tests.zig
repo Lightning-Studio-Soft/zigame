@@ -65,7 +65,7 @@ const Fixture = struct {
     root: []u8,
     session: *Session,
     harness: Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
 
     fn open() !Fixture {
         return openTemplate("sandbox3d");
@@ -92,8 +92,8 @@ const Fixture = struct {
         errdefer harness.deinit();
         harness.scale = scale;
         harness.fixed_clock = true;
-        const scene = try ui_dump.Scene.create(allocator, &harness, session);
-        errdefer scene.destroy();
+        var scene = try ui_dump.Scene.init(allocator, &harness, session);
+        errdefer scene.deinit();
         var fixture: Fixture = .{
             .tmp = tmp,
             .root = root,
@@ -106,7 +106,7 @@ const Fixture = struct {
     }
 
     fn deinit(self: *Fixture) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);
@@ -217,7 +217,7 @@ test "background deselection: clicking the top-down floor removes the cube gizmo
         defer allocator.free(before);
         const player = try fixture.entityNamed("Player");
         const center = try fixture.entityPoint(player);
-        try fixture.harness.clickAt(fixture.scene, center.x, center.y);
+        try fixture.harness.clickAt(&fixture.scene, center.x, center.y);
         try std.testing.expectEqual(player, fixture.preview().drawer.state.selection.primary().?);
         try std.testing.expect(!fixture.preview().overlay.isEmpty());
 
@@ -227,7 +227,7 @@ test "background deselection: clicking the top-down floor removes the cube gizmo
             const view = try fixture.view();
             const point = view.project(position).?;
             const rect = fixture.preview().content_rect.?;
-            try fixture.harness.clickAt(fixture.scene, rect.x + point.x, rect.y + point.y);
+            try fixture.harness.clickAt(&fixture.scene, rect.x + point.x, rect.y + point.y);
             if (fixture.preview().drawer.state.selection.primary()) |selected| {
                 std.debug.print("background click selected {s}\n", .{fixture.session.world.getName(selected) orelse "unknown"});
             }

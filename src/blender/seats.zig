@@ -6,7 +6,6 @@
 //! for as long as its Blender works. The lock goes with the process that has
 //! it, however that ends, so a crash leaves no seat taken.
 const std = @import("std");
-const shared_file = @import("../util/shared_file.zig");
 const log = @import("../util/log.zig").scoped(.blender);
 
 const Dir = std.Io.Dir;
@@ -59,7 +58,7 @@ fn lookAt(io: std.Io, folder: []const u8, most: u32, settling_ms: i64, found: *L
     const now_ms = std.Io.Clock.real.now(io).toMilliseconds();
     for (1..most + 1) |number| {
         var name: [8]u8 = undefined;
-        const file = try shared_file.create(dir, io, try std.fmt.bufPrint(&name, "{d}", .{number}), .{ .read = true });
+        const file = try dir.createFile(io, try std.fmt.bufPrint(&name, "{d}", .{number}), .{ .read = true, .truncate = false });
         const free = file.tryLock(io, .exclusive) catch |err| {
             file.close(io);
             return err;

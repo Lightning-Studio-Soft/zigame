@@ -39,7 +39,6 @@ const api_packages = @import("api/packages.zig");
 const api_asset_render = @import("api/asset_render.zig");
 const api_frame_report = @import("api/frame_report.zig");
 const api_memory_report = @import("api/memory_report.zig");
-const api_nav = @import("api/nav.zig");
 const api_authoring = @import("api/authoring.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
 const api_play_look = @import("api/play_look.zig");
@@ -277,12 +276,7 @@ pub const HideScreenRequest = api_screens.HideScreenRequest;
 pub const ScreenWidget = api_screens.ScreenWidget;
 pub const LayoutFinding = api_screens.LayoutFinding;
 pub const ScreenLayout = api_screens.ScreenLayout;
-pub const ScreenList = api_screens.ScreenList;
 pub const ScreenLayoutRequest = api_screens.ScreenLayoutRequest;
-pub const windowSize = api_screens.windowSize;
-pub const ScreenCheckRequest = api_screens.ScreenCheckRequest;
-pub const ScreenFault = api_screens.ScreenFault;
-pub const ScreenCheck = api_screens.ScreenCheck;
 pub const SetArtStyleRequest = api_screens.SetArtStyleRequest;
 /// **`edit_trail`'s request** (docs/HISTORY.md → "The edit trail"): the
 /// entries after `since` (0: every kept one), held to `max_chars` of rows
@@ -352,21 +346,6 @@ pub const AnimationGraphRequest = api_systems.AnimationGraphRequest;
 pub const AnimationGraphResult = api_systems.AnimationGraphResult;
 pub const LimbStat = api_systems.LimbStat;
 pub const LimbStats = api_systems.LimbStats;
-// Navigation (docs/NAVIGATION.md → "Seeing it"): api/nav.zig
-pub const NavReportRequest = api_nav.NavReportRequest;
-pub const NavMapRequest = api_nav.NavMapRequest;
-pub const NavMap = api_nav.NavMap;
-pub const NavReport = api_nav.NavReport;
-pub const nav_states = api_nav.nav_states;
-pub const nav_link_kinds = api_nav.nav_link_kinds;
-pub const NavMeshRow = api_nav.NavMeshRow;
-pub const max_nav_islands = api_nav.max_nav_islands;
-pub const NavIslandRow = api_nav.NavIslandRow;
-pub const NavAgentRow = api_nav.NavAgentRow;
-pub const NavPlaceRow = api_nav.NavPlaceRow;
-pub const NavRouteRequest = api_nav.NavRouteRequest;
-pub const NavRoute = api_nav.NavRoute;
-pub const NavCorner = api_nav.NavCorner;
 pub const CrowdSpawnRequest = api_systems.CrowdSpawnRequest;
 pub const CrowdSpawnResult = api_systems.CrowdSpawnResult;
 pub const CrowdDamageRequest = api_systems.CrowdDamageRequest;
@@ -961,8 +940,6 @@ pub const Ops = struct {
         getScreens: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]ScreenInfo,
         /// One screen laid out for a window size, with the layout findings.
         screenLayout: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: ScreenLayoutRequest) Error!ScreenLayout,
-        /// Every screen in every window and language, and what is wrong with it.
-        screenCheck: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: ScreenCheckRequest) Error!ScreenCheck,
         /// The project's theme as one JSON object (caller frees).
         getTheme: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
         /// Every face a theme, style, Text or Label can name: the engine's, the
@@ -1018,8 +995,8 @@ pub const Ops = struct {
         setTagColor: *const fn (ctx: *anyopaque, request: TagColorRequest) Error!void,
         /// Write it into `project.json` and into the live session.
         setTheme: *const fn (ctx: *anyopaque, request: SetThemeRequest) Error!void,
-        /// Every line of `strings.json`, or of another language's table (caller frees).
-        getStrings: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, language: []const u8) Error![]StringEntry,
+        /// Every line of `strings.json` (caller frees).
+        getStrings: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]StringEntry,
         /// Write or delete one line of it.
         setString: *const fn (ctx: *anyopaque, request: SetStringRequest) Error!void,
         /// Throw a slot away.
@@ -1219,9 +1196,6 @@ pub const Ops = struct {
         animationGraph: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: AnimationGraphRequest) Error!AnimationGraphResult,
         /// Every `LimbIk` limb and what the last tick measured (caller frees).
         limbStats: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!LimbStats,
-        /// The walkable ground and how its agents do; the way between two places (each `deinit`s).
-        navReport: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NavReportRequest) Error!NavReport = api_nav.navReportUnsupported,
-        navRoute: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NavRouteRequest) Error!NavRoute = api_nav.navRouteUnsupported,
         /// Units into a crowd; live state, never a checkpoint.
         crowdSpawn: *const fn (ctx: *anyopaque, request: CrowdSpawnRequest) Error!CrowdSpawnResult,
         /// Hurt or kill the units in a radius; the deaths are trace rows.
@@ -1248,7 +1222,6 @@ pub const Ops = struct {
         debugView: *const fn (ctx: *anyopaque, change: ?DebugView) Error!DebugView,
         // ─── Checkpoint history (docs/HISTORY.md) ────────────────────────
         history: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, options: HistoryOptions) HistoryError!HistoryLog,
-        startHistory: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) HistoryError!CheckpointResult,
         planRollback: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, id: []const u8) HistoryError!RollbackPlan,
         rollback: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: RollbackRequest) HistoryError!RollbackResult,
         returnToLatest: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, choices: RollbackChoices) HistoryError!RollbackResult,
@@ -1565,11 +1538,6 @@ pub const Ops = struct {
     pub fn screenLayout(self: Ops, allocator: std.mem.Allocator, request: ScreenLayoutRequest) Error!ScreenLayout {
         return self.vtable.screenLayout(self.ctx, allocator, request);
     }
-    /// Every screen in every window and language: what is wrong with it, and what to
-    /// write instead.
-    pub fn screenCheck(self: Ops, allocator: std.mem.Allocator, request: ScreenCheckRequest) Error!ScreenCheck {
-        return self.vtable.screenCheck(self.ctx, allocator, request);
-    }
     pub fn getTheme(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
         return self.vtable.getTheme(self.ctx, allocator);
     }
@@ -1677,8 +1645,8 @@ pub const Ops = struct {
     pub fn setTheme(self: Ops, request: SetThemeRequest) Error!void {
         return self.vtable.setTheme(self.ctx, request);
     }
-    pub fn getStrings(self: Ops, allocator: std.mem.Allocator, language: []const u8) Error![]StringEntry {
-        return self.vtable.getStrings(self.ctx, allocator, language);
+    pub fn getStrings(self: Ops, allocator: std.mem.Allocator) Error![]StringEntry {
+        return self.vtable.getStrings(self.ctx, allocator);
     }
     pub fn setString(self: Ops, request: SetStringRequest) Error!void {
         return self.vtable.setString(self.ctx, request);
@@ -2149,18 +2117,6 @@ pub const Ops = struct {
     pub fn limbStats(self: Ops, allocator: std.mem.Allocator) Error!LimbStats {
         return self.vtable.limbStats(self.ctx, allocator);
     }
-
-    /// What of the level can be walked on, and how its agents do
-    /// (docs/NAVIGATION.md → "Seeing it"). `deinit` the answer.
-    pub fn navReport(self: Ops, allocator: std.mem.Allocator, request: NavReportRequest) Error!NavReport {
-        return self.vtable.navReport(self.ctx, allocator, request);
-    }
-
-    /// The way from one place to another, or why there is none. `deinit` the answer.
-    pub fn navRoute(self: Ops, allocator: std.mem.Allocator, request: NavRouteRequest) Error!NavRoute {
-        return self.vtable.navRoute(self.ctx, allocator, request);
-    }
-
     /// Units into a crowd, in a disc on the ground.
     pub fn crowdSpawn(self: Ops, request: CrowdSpawnRequest) Error!CrowdSpawnResult {
         return self.vtable.crowdSpawn(self.ctx, request);
@@ -2229,12 +2185,6 @@ pub const Ops = struct {
     /// main line. Free with `log.deinit()`.
     pub fn history(self: Ops, allocator: std.mem.Allocator, options: HistoryOptions) HistoryError!HistoryLog {
         return self.vtable.history(self.ctx, allocator, options);
-    }
-    /// Begin the history of a project that has none (`error.NotARepository`
-    /// above): what is in its folder now is the first checkpoint. An empty
-    /// `commit` says that there is a history already, and nothing was done.
-    pub fn startHistory(self: Ops, allocator: std.mem.Allocator) HistoryError!CheckpointResult {
-        return self.vtable.startHistory(self.ctx, allocator);
     }
     /// What rolling back to `id` would change, delete and restore. Touches
     /// nothing; it is what the confirmation card renders.

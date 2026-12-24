@@ -10,12 +10,11 @@ const runner = @import("test_runner.zig");
 const events_mod = @import("events.zig");
 const input_mod = @import("input.zig");
 const golden_mod = @import("golden.zig");
-const screen_tests = @import("screen_tests.zig");
 
 const testing = std.testing;
 
 /// A world of one entity and one held key.
-pub const FakeEngine = struct {
+const FakeEngine = struct {
     frame: u64 = 0,
     x: f32 = 0,
     right_frames: u32 = 0,
@@ -28,14 +27,6 @@ pub const FakeEngine = struct {
     files_begun: u32 = 0,
     snapshots: u32 = 0,
     loaded_snapshot: bool = false,
-    /// Who works the screens for it (`screen_tests_tests.zig`); null has none.
-    hands: ?*Hands = null,
-
-    /// What was asked of the screens, a line each, and what is answered.
-    pub const Hands = struct {
-        asked: std.ArrayList(u8) = .empty,
-        answer: screen_tests.Answer = .done,
-    };
 
     fn host(self: *FakeEngine) runner.Host {
         return .{ .ctx = self, .vtable = &vtable };
@@ -60,16 +51,7 @@ pub const FakeEngine = struct {
         .digest = digest,
         .frame = frameOf,
         .worstFrameMs = worstFrameMs,
-        .byName = byName,
     };
-
-    fn byName(ctx: *anyopaque, arena: std.mem.Allocator, request: screen_tests.Ask) anyerror!screen_tests.Answer {
-        _ = arena;
-        const hands = from(ctx).hands orelse return error.NotSupported;
-        // Copied: what a request borrows is Lua's.
-        try hands.asked.print(testing.allocator, "{f}\n", .{std.json.fmt(request, .{ .emit_null_optional_fields = false })});
-        return hands.answer;
-    }
 
     fn from(ctx: *anyopaque) *FakeEngine {
         return @ptrCast(@alignCast(ctx));
@@ -198,20 +180,20 @@ pub const FakeEngine = struct {
 };
 
 /// A temp directory of `.lua` test files, plus the runner over the fake engine.
-pub const Harness = struct {
+const Harness = struct {
     tmp: std.testing.TmpDir,
     path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
     path_len: usize = 0,
     engine: FakeEngine,
 
-    pub fn init() !Harness {
+    fn init() !Harness {
         var self = Harness{ .tmp = std.testing.tmpDir(.{}), .engine = .{ .log = try events_mod.EventLog.init(testing.allocator, 128) } };
         errdefer self.tmp.cleanup();
         self.path_len = try self.tmp.dir.realPath(testing.io, &self.path_buffer);
         return self;
     }
 
-    pub fn deinit(self: *Harness) void {
+    fn deinit(self: *Harness) void {
         self.engine.log.deinit(testing.allocator);
         self.tmp.cleanup();
     }
@@ -220,11 +202,11 @@ pub const Harness = struct {
         return self.path_buffer[0..self.path_len];
     }
 
-    pub fn write(self: *Harness, name: []const u8, source: []const u8) !void {
+    fn write(self: *Harness, name: []const u8, source: []const u8) !void {
         try self.tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = source });
     }
 
-    pub fn run(self: *Harness, options: struct { filter: []const u8 = "", assert_frame_budgets: ?bool = true, timeout_seconds: f64 = runner.Options.default_timeout_seconds, helper: ?runner.Helper = null, update_golden: bool = false }) !runner.RunResult {
+    fn run(self: *Harness, options: struct { filter: []const u8 = "", assert_frame_budgets: ?bool = true, timeout_seconds: f64 = runner.Options.default_timeout_seconds, helper: ?runner.Helper = null, update_golden: bool = false }) !runner.RunResult {
         return runner.run(testing.allocator, testing.io, self.engine.host(), .{
             .dir = self.dir(),
             .filter = options.filter,

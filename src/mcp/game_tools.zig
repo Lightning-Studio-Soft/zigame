@@ -3,7 +3,6 @@
 //! dispatches to (`callTool`'s switch), each one op through `ctx.ops` and its answer as the tool
 //! result's text. Split out of `tools.zig`, which re-exports the public writers other doors share.
 const std = @import("std");
-const answer_budget = @import("answer_budget.zig");
 const api = @import("../ops/api.zig");
 const tools = @import("tools.zig");
 const tool_args = @import("tool_args.zig");
@@ -156,8 +155,6 @@ pub fn getScreens(ctx: Context, out: *Stringify) CallError!void {
         json.write(row.pauses_world) catch return error.OutOfMemory;
         json.objectField("captures_input") catch return error.OutOfMemory;
         json.write(row.captures_input) catch return error.OutOfMemory;
-        json.objectField("layer") catch return error.OutOfMemory;
-        json.write(row.layer) catch return error.OutOfMemory;
         if (row.focus.len != 0) {
             json.objectField("focus") catch return error.OutOfMemory;
             json.write(row.focus) catch return error.OutOfMemory;
@@ -177,8 +174,6 @@ pub fn screenLayout(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .screen = screen,
         .width = width,
         .height = height,
-        .detail = (try args.optionalBool("detail")) orelse false,
-        .language = (try args.optionalString("language")) orelse "",
     }) catch |err| return writeOpsError(out, err);
     var text: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
@@ -197,14 +192,6 @@ pub fn screenLayout(ctx: Context, args: Args, out: *Stringify) CallError!void {
         json.write(widget.entity) catch return error.OutOfMemory;
         json.objectField("kind") catch return error.OutOfMemory;
         json.write(widget.kind) catch return error.OutOfMemory;
-        if (widget.part.len != 0) {
-            json.objectField("part") catch return error.OutOfMemory;
-            json.write(widget.part) catch return error.OutOfMemory;
-        }
-        if (widget.row != 0) {
-            json.objectField("row") catch return error.OutOfMemory;
-            json.write(widget.row) catch return error.OutOfMemory;
-        }
         json.objectField("name") catch return error.OutOfMemory;
         json.write(widget.name) catch return error.OutOfMemory;
         json.objectField("rect") catch return error.OutOfMemory;
@@ -217,10 +204,6 @@ pub fn screenLayout(ctx: Context, args: Args, out: *Stringify) CallError!void {
             json.objectField("text") catch return error.OutOfMemory;
             json.write(widget.text) catch return error.OutOfMemory;
         }
-        if (widget.value.len != 0) {
-            json.objectField("value") catch return error.OutOfMemory;
-            json.write(widget.value) catch return error.OutOfMemory;
-        }
         if (std.mem.eql(u8, widget.kind, "Bar")) {
             json.objectField("fill") catch return error.OutOfMemory;
             json.write(widget.fill) catch return error.OutOfMemory;
@@ -232,10 +215,6 @@ pub fn screenLayout(ctx: Context, args: Args, out: *Stringify) CallError!void {
         json.endObject() catch return error.OutOfMemory;
     }
     json.endArray() catch return error.OutOfMemory;
-    if (laid.lists.len != 0) {
-        json.objectField("lists") catch return error.OutOfMemory;
-        json.write(laid.lists) catch return error.OutOfMemory;
-    }
     json.objectField("findings") catch return error.OutOfMemory;
     json.beginArray() catch return error.OutOfMemory;
     for (laid.findings) |finding| {
@@ -255,91 +234,9 @@ pub fn screenLayout(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeTextResult(out, text.written());
 }
 
-/// The `screen_check` tool: what is wrong first, while it fits, then how much more there is.
-pub fn screenCheck(ctx: Context, args: Args, out: *Stringify) CallError!void {
-    var sizes: std.ArrayList([2]u32) = .empty;
-    if (try args.optionalStringArray("sizes")) |words| for (words) |word| {
-        try sizes.append(ctx.arena, api.windowSize(word) orelse return args.fail("\"sizes\" are windows like \"1280x720\", not \"{s}\"", .{word}));
-    };
-    const detail = (try args.optionalBool("detail")) orelse false;
-    const checked = ctx.ops.screenCheck(ctx.arena, .{
-        .screen = (try args.optionalString("screen")) orelse "",
-        .sizes = sizes.items,
-        .language = (try args.optionalString("language")) orelse "",
-    }) catch |err| return writeRefusal(ctx, out, "screen_check", err);
-    var text: std.Io.Writer.Allocating = .init(ctx.arena);
-    writeScreenCheck(ctx.arena, &text, checked, detail) catch return error.OutOfMemory;
-    try writeTextResult(out, text.written());
-}
-
-fn writeScreenCheck(arena: std.mem.Allocator, text: *std.Io.Writer.Allocating, checked: api.ScreenCheck, detail: bool) !void {
-    var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_1 } };
-    var errors: usize = 0;
-    for (checked.faults) |fault| errors += @intFromBool(std.mem.eql(u8, fault.severity, "error"));
-    try json.beginObject();
-    try json.objectField("checked");
-    try json.write(try checkedLine(arena, checked));
-    try json.objectField("errors");
-    try json.write(errors);
-    try json.objectField("warnings");
-    try json.write(checked.faults.len - errors);
-
-    // Few notes are read; the faults have the room they leave.
-    const notes = checked.notes[0..if (detail) checked.notes.len else @min(checked.notes.len, 3)];
-    var room: usize = answer_budget.rows_chars;
-    for (notes) |note| room -|= note.len;
-    var told: usize = 0;
-    try json.objectField("faults");
-    try json.beginArray();
-    for ([_][]const u8{ "error", "warning" }) |severity| for (checked.faults) |fault| {
-        if (!std.mem.eql(u8, fault.severity, severity)) continue;
-        if (!detail and text.written().len >= room) break;
-        told += 1;
-        try json.beginObject();
-        inline for (.{ "file", "widget", "others", "rule", "severity", "message", "fix", "where" }) |field| {
-            const value = @field(fault, field);
-            const is_said = if (@TypeOf(value) == u32) value != 0 else value.len != 0;
-            if (is_said) {
-                try json.objectField(field);
-                try json.write(value);
-            }
-        }
-        try json.endObject();
-    };
-    try json.endArray();
-    if (told < checked.faults.len) {
-        try json.objectField("more");
-        try json.write(try std.fmt.allocPrint(arena, "{d} more: put these right first, or ask for one \"screen\", or for all with detail: true", .{checked.faults.len - told}));
-    }
-    if (notes.len != 0) {
-        try json.objectField("notes");
-        try json.write(notes);
-    }
-    try json.endObject();
-}
-
-/// What was looked at, in one line.
-fn checkedLine(arena: std.mem.Allocator, checked: api.ScreenCheck) ![]const u8 {
-    if (checked.screens.len == 0) return "no screens: this project has no ui/*.json";
-    var line: std.Io.Writer.Allocating = .init(arena);
-    try line.writer.print("{d} screen{s}", .{ checked.screens.len, if (checked.screens.len == 1) "" else "s" });
-    for (checked.screens, 0..) |screen, index| {
-        // The names of the first ones: a game may have dozens.
-        if (index == 12) {
-            try line.writer.writeAll(", …");
-            break;
-        }
-        try line.writer.print("{s}{s}", .{ if (index == 0) " (" else ", ", screen });
-    }
-    if (checked.screens.len != 0) try line.writer.writeAll(")");
-    for (checked.sizes, 0..) |size, index| try line.writer.print("{s}{d}x{d}", .{ if (index == 0) " at " else ", ", size[0], size[1] });
-    for (checked.languages, 0..) |language, index| try line.writer.print("{s}{s}", .{ if (index == 0) " in " else ", ", language });
-    return line.written();
-}
-
 /// The `get_strings` tool.
-pub fn getStrings(ctx: Context, args: Args, out: *Stringify) CallError!void {
-    const rows = ctx.ops.getStrings(ctx.arena, (try args.optionalString("language")) orelse "") catch |err| return writeOpsError(out, err);
+pub fn getStrings(ctx: Context, out: *Stringify) CallError!void {
+    const rows = ctx.ops.getStrings(ctx.arena) catch |err| return writeOpsError(out, err);
     var text: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
     json.beginObject() catch return error.OutOfMemory;
@@ -356,7 +253,7 @@ pub fn setString(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const key = try args.requiredString("key");
     const value = (try args.optionalString("value")) orelse "";
     const remove = (try args.optionalBool("remove")) orelse false;
-    ctx.ops.setString(.{ .key = key, .value = value, .remove = remove, .language = (try args.optionalString("language")) orelse "" }) catch |err| return writeRefusal(ctx, out, "set_string", err);
+    ctx.ops.setString(.{ .key = key, .value = value, .remove = remove }) catch |err| return writeRefusal(ctx, out, "set_string", err);
     if (remove) return writeSentence(ctx, out, "Key \"{s}\" is gone.", .{key});
     try writeSentence(ctx, out, "\"{s}\" is \"{s}\".", .{ key, value });
 }
@@ -704,8 +601,4 @@ pub fn getVariables(ctx: Context, args: Args, out: *Stringify) CallError!void {
     }
     json.endArray() catch return error.OutOfMemory;
     try writeTextResult(out, text.written());
-}
-
-test {
-    _ = @import("screen_tools_tests.zig");
 }

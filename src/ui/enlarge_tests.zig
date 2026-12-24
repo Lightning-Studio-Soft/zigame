@@ -5,7 +5,6 @@ const components = @import("../components/mod.zig");
 const enlarge = @import("enlarge.zig");
 const layout_mod = @import("layout.zig");
 const theme_mod = @import("theme.zig");
-const Shown = @import("page_test_kit.zig").Page;
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -113,45 +112,6 @@ test "what stands on a panel stays on it" {
         try page.world.setComponent(line, components.Text, widget);
     }
     try page.expectBetween(1.29, 1.36);
-}
-
-test "a list is no reason to stay small, however many rows it has" {
-    var page = try Shown.init(1920, 1080);
-    defer page.deinit();
-    const list = try page.list("Stock", "stock", 600, 300);
-    _ = try page.line("Name", list, "{item.name}", 40);
-    _ = try page.fill("stock", 5000);
-    // Somebody is at it: far down, with a row chosen.
-    _ = try page.layOut();
-    const held = page.instance.view.lists.get(list).?;
-    held.scroll.jump(90_000);
-    try held.selected.put(held.allocator, 7, {});
-    page.instance.view.touch();
-    _ = try page.layOut();
-    const passes = page.instance.view.stats;
-    const options = layout_mod.Options{ .width = 1920, .height = 1080, .theme = &page.theme, .view = &page.instance.view, .data = &page.store };
-    try expectEqual(@as(f32, 2), try enlarge.fitting(allocator, &page.instance.world, options, 2, null));
-    // What it found it found beside what is shown: the player's place is as it was.
-    try expectEqual(passes, page.instance.view.stats);
-    try expectEqual(@as(f64, 90_000), held.scroll.offset);
-}
-
-test "what stands in something that scrolls has the room it wants" {
-    for ([_]struct { components.ui_common.ScrollMode, [2]f32 }{
-        .{ .vertical, .{ 1.99, 2.01 } },
-        // Five lines of 100 in half the window's height, 540.
-        .{ .none, .{ 1.04, 1.09 } },
-    }) |case| {
-        const scroll, const range = case;
-        var page = try Shown.init(1920, 1080);
-        defer page.deinit();
-        const column = try page.add("Column", page.root, components.Panel{ .layout = .column, .width_mode = .percent, .height_mode = .percent, .size = .{ 50, 50, 0, 0 }, .padding = 0, .gap = 0, .justify = .start, .scroll = scroll });
-        for (0..5) |_| _ = try page.line("Line", column, "One of five", 100);
-        const options = layout_mod.Options{ .width = 1920, .height = 1080, .theme = &page.theme };
-        const found = try enlarge.fitting(allocator, &page.instance.world, options, 2, null);
-        errdefer std.debug.print("{t}: {d:.3} times as large\n", .{ scroll, found });
-        try expect(found > range[0] and found < range[1]);
-    }
 }
 
 test "a screen that changes with the window is asked for each size, and left as it is for the one it gets" {

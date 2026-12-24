@@ -35,7 +35,7 @@ const tap_frames: usize = 5;
 const Shell = struct {
     tmp: std.testing.TmpDir,
     session: *Session,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     harness: *Harness,
     /// What the keyboard holds, as the OS would report it.
     held: input_map.HostInput = .{},
@@ -55,7 +55,7 @@ const Shell = struct {
         self.* = .{
             .tmp = tmp,
             .session = session,
-            .scene = try ui_dump.Scene.create(allocator, harness, session),
+            .scene = try ui_dump.Scene.init(allocator, harness, session),
             .harness = harness,
         };
         self.scene.preview.device_input = &self.held;
@@ -63,7 +63,7 @@ const Shell = struct {
     }
 
     fn deinit(self: *Shell) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.session.deinit();
         self.tmp.cleanup();
         allocator.destroy(self);

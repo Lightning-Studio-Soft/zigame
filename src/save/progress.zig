@@ -2,9 +2,8 @@
 //! (docs/PROJECT_FORMAT.md -> "Levels and progression").
 //!
 //! What a player earned and chose, kept across quitting: which levels they
-//! completed with their best time and best score, their options (each
-//! bus's volume, full screen or not, whether what moves on the screens keeps
-//! still, the language), and where they put the game's windows.
+//! completed with their best time and best score, and their options (each
+//! bus's volume, full screen or not).
 //!
 //! ```json
 //! {
@@ -12,8 +11,7 @@
 //!   "levels": [
 //!     { "scene": "scenes/level1.json", "completed": true, "best_time": 41.25, "best_score": 12 }
 //!   ],
-//!   "settings": { "volume": { "master": 1, "music": 0.6 }, "fullscreen": true, "still": true, "language": "de" },
-//!   "windows": [ { "screen": "bag", "window": "Bag", "offset": [120, -40] } ]
+//!   "settings": { "volume": { "master": 1, "music": 0.6 }, "fullscreen": true }
 //! }
 //! ```
 //!
@@ -35,8 +33,6 @@
 //! the file (`ops/gameflow_ops.zig`).
 const std = @import("std");
 const formats = @import("../project/formats.zig");
-const WindowPlaces = @import("../ui/window_places.zig").WindowPlaces;
-const Tag = @import("../ui/languages.zig").Tag;
 const Resolution = @import("../project/rendering_settings.zig").Resolution;
 
 const Stringify = std.json.Stringify;
@@ -129,13 +125,6 @@ pub const Progress = struct {
     /// The frame rate the player has that scale held for, 0 for none; null is
     /// the project's own `rendering.resolution.frame_rate`.
     frame_rate: ?f32 = null,
-    /// They want what moves on the screens to keep still, or not; null is what the
-    /// machine says.
-    still: ?bool = null,
-    /// The language they chose; null is what their machine asks for.
-    language: ?Tag = null,
-    /// Where they put the game's windows.
-    windows: WindowPlaces = .{},
 
     pub fn records(self: *const Progress) []const LevelRecord {
         return self.levels[0..@min(self.level_count, max_levels)];
@@ -147,8 +136,7 @@ pub const Progress = struct {
 
     /// Nothing earned and nothing chosen: what a first launch reads.
     pub fn isEmpty(self: *const Progress) bool {
-        return self.level_count == 0 and self.volume_count == 0 and self.fullscreen == null and self.render_scale == null and self.frame_rate == null and
-            self.still == null and self.language == null and self.windows.isEmpty();
+        return self.level_count == 0 and self.volume_count == 0 and self.fullscreen == null and self.render_scale == null and self.frame_rate == null;
     }
 
     /// The record for a level's scene, or null when it was never completed.
@@ -312,19 +300,7 @@ fn writeDocument(jws: *Stringify, progress: *const Progress, levels: []const u8,
         try jws.objectField("frame_rate");
         try jws.write(rate);
     }
-    if (progress.still) |still| {
-        try jws.objectField("still");
-        try jws.write(still);
-    }
-    if (progress.language) |*tag| {
-        try jws.objectField("language");
-        try jws.write(tag.get());
-    }
     try jws.endObject();
-    if (!progress.windows.isEmpty()) {
-        try jws.objectField("windows");
-        try progress.windows.write(jws);
-    }
     try jws.endObject();
 }
 
@@ -369,8 +345,8 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) Error!Progress {
                 },
                 else => {},
             };
-            inline for (.{ "fullscreen", "still" }) |name| if (fields.get(name)) |value| switch (value) {
-                .bool => |flag| @field(progress, name) = flag,
+            if (fields.get("fullscreen")) |value| switch (value) {
+                .bool => |flag| progress.fullscreen = flag,
                 else => {},
             };
             if (fields.get("render_scale")) |value| if (numberOf(value)) |scale| {
@@ -379,13 +355,9 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) Error!Progress {
             if (fields.get("frame_rate")) |value| if (numberOf(value)) |rate| {
                 if (rate == 0 or (rate >= Resolution.least_rate and rate <= Resolution.most_rate)) progress.frame_rate = @floatCast(rate);
             };
-            if (fields.get("language")) |value| if (value == .string) {
-                progress.language = Tag.of(value.string);
-            };
         },
         else => {},
     };
-    if (object.get("windows")) |windows| progress.windows = .read(windows);
     return progress;
 }
 

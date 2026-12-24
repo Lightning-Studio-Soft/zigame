@@ -17,7 +17,6 @@ const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const tripo_ops = @import("../ops/tripo_ops.zig");
 const tripo = @import("../tripo/mod.zig");
-const shell_word = @import("../util/shell_word.zig");
 
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
@@ -177,7 +176,7 @@ pub fn project(arena: Allocator, session: *Session, request: Request, terminal: 
                 try out.print("not sent: {s}\n", .{sent.refused});
                 return exit_failure;
             }
-            try out.print("sent: Tripo task {s}, recorded in {s}; `zigame tripo <dir> poll {f}` says when it is ready\n", .{ sent.task_id, sent.job_file, shell_word.of(sent.job) });
+            try out.print("sent: Tripo task {s}, recorded in {s}; `zigame tripo <dir> poll {s}` says when it is ready\n", .{ sent.task_id, sent.job_file, sent.job });
             return exit_ok;
         },
         .poll, .download, .clean, .import => {

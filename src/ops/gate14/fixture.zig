@@ -42,7 +42,6 @@ const test_project = @import("../../project/test_project.zig");
 const builtin = @import("builtin");
 const child_run = @import("../../util/child_run.zig");
 const copy_file = @import("../../util/copy_file.zig");
-const folder_walk = @import("../../util/folder_walk.zig");
 const update = @import("../../package/update.zig");
 const single_file = @import("../../package/single_file.zig");
 const launch = @import("../../package/launch.zig");
@@ -586,7 +585,7 @@ pub fn treeDigest(allocator: Allocator, root: []const u8) ![]u8 {
     var dir = try Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var lines: std.ArrayList([]u8) = .empty;
     defer {
         for (lines.items) |line| allocator.free(line);

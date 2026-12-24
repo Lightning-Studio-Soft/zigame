@@ -487,33 +487,6 @@ test "screenshot parses size and camera" {
     try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--camera", "" }));
 }
 
-test "a language goes with run, screen layout and strings, and is never empty" {
-    try expectEqualStrings("de", (try parse(&.{ "run", ".", "--language", "de" })).language.?);
-    try expectEqualStrings("long", (try parse(&.{ "screen", ".", "layout", "menu", "--language=long" })).language.?);
-    try expectEqualStrings("pt-BR", (try parse(&.{ "strings", ".", "set", "play", "Jogar", "--language", "pt-BR" })).language.?);
-    try expect((try parse(&.{ "strings", ".", "ls" })).language == null);
-    try expectError(error.InvalidOptionValue, parse(&.{ "strings", ".", "ls", "--language=" }));
-}
-
-test "screen check takes a screen or none, and as many windows as it is given" {
-    const every = try parse(&.{ "screen", ".", "check" });
-    try expectEqual(args.ScreenAction.check, every.screen_action.?);
-    try expectEqual(@as(usize, 0), every.rest().len);
-    try expectEqual(@as(u8, 0), every.size_count);
-    const one = try parse(&.{ "screen", ".", "check", "shop", "--size", "800x600", "--size=1280x720", "--language", "de", "--json" });
-    try expectEqualStrings("shop", one.rest()[0]);
-    try expectEqual(@as(u8, 2), one.size_count);
-    try expectEqual([2]u32{ 800, 600 }, one.sizes[0]);
-    try expectEqual([2]u32{ 1280, 720 }, one.sizes[1]);
-    try expect(one.json);
-    var many: [3 + 17][]const u8 = @splat("--size=800x600");
-    many[0..3].* = .{ "screen", ".", "check" };
-    try expectEqual(@as(u8, 16), (try parse(many[0..19])).size_count);
-    try expectError(error.InvalidOptionValue, parse(&many));
-    try expectError(error.InvalidOptionValue, parse(&.{ "screen", ".", "check", "--size", "800x600,1280x720" }));
-    try expectError(error.UnknownScreenAction, parse(&.{ "screen", ".", "lint" }));
-}
-
 test "play-look takes the project and a word for each moment, a size, a sheet and where the pictures go" {
     const plain = try parse(&.{ "play-look", ".", "90 up:hold", "25 jump" });
     try expectEqual(args.Command.play_look, plain.command);
@@ -983,17 +956,6 @@ test "history takes an optional directory and a limit" {
     try expectEqual(@as(usize, 5), named.limit.?);
 
     try expectError(error.TooManyArguments, parse(&.{ "history", "a", "b" }));
-}
-
-test "start-history takes an optional directory" {
-    const here = try parse(&.{"start-history"});
-    try expectEqual(args.Command.start_history, here.command);
-    try expect(here.dir == null);
-    const named = try parse(&.{ "start-history", "games/demo", "--json" });
-    try expectEqualStrings("games/demo", named.dir.?);
-    try expect(named.json);
-    try expectError(error.TooManyArguments, parse(&.{ "start-history", "a", "b" }));
-    try expectError(error.UnknownCommand, parse(&.{"start_history"}));
 }
 
 test "zigame trail takes a project and reads the edit trail after --since, as text or --json" {
@@ -1556,24 +1518,6 @@ test "animation states parses the project, the entity, --frames and --json" {
     try expectError(error.MissingArgument, parse(&.{ "animation", "demo", "states" }));
     try expectError(error.UnknownAnimationAction, parse(&.{ "animation", "demo", "clips", "3" }));
     try expectError(error.TooManyArguments, parse(&.{ "animation", "demo", "states", "3", "4" }));
-}
-
-test "nav parses report and route, and only metres that make sense" {
-    const report = try parse(&.{ "nav", "demo", "report", "--at", "1,0,-2", "--radius", "12", "--floor", "-3", "--out", "map.png", "--entity", "7" });
-    try expectEqual(args.Command.nav, report.command);
-    try expectEqual(args.NavAction.report, report.nav_action.?);
-    try expectEqualStrings("demo", report.dir.?);
-    try expectEqual([3]f32{ 1, 0, -2 }, report.at_position.?);
-    try expectEqual(@as(f32, -3), report.nav.floor.?);
-    const route = try parse(&.{ "nav", "demo", "route", "3", "-6,0,2", "--jump-far", "2.5", "--jump-up", "0", "--drop", "4", "--height", "1.2" });
-    try expectEqual(args.NavAction.route, route.nav_action.?);
-    try expectEqualStrings("-6,0,2", route.rest()[1]);
-    try std.testing.expectEqualDeep(args.NavOptions{ .height = 1.2, .jump_far = 2.5, .jump_up = 0, .drop = 4 }, route.nav);
-    try expectError(error.UnknownNavAction, parse(&.{ "nav", "demo", "walk" }));
-    try expectError(error.MissingArgument, parse(&.{ "nav", "demo", "route", "3" }));
-    try expectError(error.TooManyArguments, parse(&.{ "nav", "demo", "report", "3" }));
-    try expectError(error.InvalidOptionValue, parse(&.{ "nav", "demo", "route", "3", "4", "--drop", "-1" }));
-    try expectError(error.InvalidOptionValue, parse(&.{ "nav", "demo", "route", "3", "4", "--jump-far", "nan" }));
 }
 
 test "limbs parses the project dir, --seconds and --json, and nothing more" {

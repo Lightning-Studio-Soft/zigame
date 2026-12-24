@@ -201,7 +201,6 @@ const as_it_is = [_]Told{
     .{ .key = "kits", .says = &.{"What these three give away is free in a game you sell, too"} },
     .{ .key = "online", .says = &.{ players_said, "no server needed", "the host's router has to let the others in", "<address>:<port>", "No accounts, lobbies, matchmaking, leaderboards or chat" } },
     .{ .key = "screens", .says = &.{"A conversation with choices has no tool of its own"} },
-    .{ .key = "translate", .says = &.{ "in the language of the player's computer", "The editor and /help are in English" } },
     .{ .key = "upgrade", .says = &.{ "both versions play it when both are on this computer", "on the card that asks", "zigame upgrade <project>" } },
     .{ .key = "scripts", .says = &.{"can move to Zig, once its compiler is on this computer"} },
     .{ .key = "languages", .says = &.{"can be in Zig, once its compiler is on this computer"} },

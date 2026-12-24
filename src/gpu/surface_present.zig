@@ -153,27 +153,6 @@ pub const Presenter = struct {
         submit_mod.submitEncoder(self.queue, encoder, "present");
     }
 
-    /// Put `picture` into `surface`, which is as big, as it is: what can be seen through
-    /// stays so. For a page that takes pictures over from a canvas of their own
-    /// (docs/WEB.md → "3D models on the screens"). On `direct` the surface has to be one that
-    /// is copied to.
-    pub fn show(self: *Presenter, picture: *const ColorTarget, surface: ColorTarget) Error!void {
-        const frame = try self.target(surface);
-        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &wgpu.WGPUCommandEncoderDescriptor{
-            .nextInChain = null,
-            .label = .{ .data = "picture", .length = 7 },
-        }) orelse return;
-        const from = wholeOf(picture);
-        const into = wholeOf(&frame);
-        wgpu.wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &into, &wgpu.WGPUExtent3D{
-            .width = picture.width,
-            .height = picture.height,
-            .depthOrArrayLayers = 1,
-        });
-        self.encode(encoder, surface.view);
-        submit_mod.submitEncoder(self.queue, encoder, "picture");
-    }
-
     fn ensureFrame(self: *Presenter, width: u32, height: u32) Error!void {
         if (self.frame) |frame| {
             if (frame.width == width and frame.height == height) return;
@@ -209,15 +188,6 @@ pub const Presenter = struct {
         self.frame = null;
     }
 };
-
-fn wholeOf(target: *const ColorTarget) wgpu.WGPUTexelCopyTextureInfo {
-    return .{
-        .texture = target.texture,
-        .mipLevel = 0,
-        .origin = .{ .x = 0, .y = 0, .z = 0 },
-        .aspect = wgpu.WGPUTextureAspect_All,
-    };
-}
 
 /// The offscreen frame: `world_renderer.target_format`, drawn into, read by
 /// the pass, and writable from the CPU (`CopyDst`) so a test can put every

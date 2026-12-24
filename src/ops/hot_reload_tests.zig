@@ -158,36 +158,6 @@ test "a theme written into project.json by hand restyles the shown screen: its c
     try expect(fixture.session.screens.isShown("title"));
 }
 
-test "a game whose project.json says 1.0 goes on drawing as 1.0 did, through every new theme" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    try expect(fixture.session.theme.draws_as_written);
-    try fixture.setManifestKeyByHand("theme",
-        \\{"styles":{"a":{"size":1},"b":{"size":2},"c":{"size":3},"d":{"size":4},"e":{"size":5},"f":{"size":6},"g":{"size":7},"h":{"size":8},"i":{"size":9},"j":{"size":10}}}
-    );
-    fixture.sync();
-    try expect(fixture.session.theme.style("j") != null);
-    // Another version alone, and the theme is read anew by it.
-    try fixture.setManifestKeyByHand("engine", "\"1.0.0\"");
-    fixture.sync();
-    try expect(!fixture.session.theme.draws_as_written);
-    try expect(fixture.session.theme.style("i") != null and fixture.session.theme.style("j") == null);
-    try fixture.setManifestKeyByHand("theme", "{\"radius\":2}");
-    fixture.sync();
-    try expectEqual(@as(f32, 2), fixture.session.theme.radius);
-    try expect(!fixture.session.theme.draws_as_written);
-    try fixture.ops().setTheme(.{ .json = "{\"radius\":3}" });
-    try expectEqual(@as(f32, 3), fixture.session.theme.radius);
-    try expect(!fixture.session.theme.draws_as_written);
-    // A preset is a theme from the start, and still this game's.
-    try fixture.ops().setTheme(.{ .preset = "clean" });
-    try expect(!fixture.session.theme.draws_as_written);
-    // Opened again, it is the same game.
-    const reopened = try Session.open(allocator, std.testing.io, fixture.root);
-    defer reopened.deinit();
-    try expect(!reopened.theme.draws_as_written);
-}
-
 test "a font added to project.json by hand is registered, and the theme may name it" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
@@ -260,31 +230,6 @@ test "an action rebound in project.json by hand is the one the game reads" {
     try fixture.ops().step(1);
     const snapshot = fixture.session.scriptInput() orelse return error.NoScripts;
     try expect(fixture.session.input_map.down(snapshot, "jump"));
-}
-
-test "what somebody wrote into an action by hand and zigame does not know stays when the map is written" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    try fixture.setManifestKeyByHand("input",
-        \\{"jump":{"keys":["J"],"later":{"steps":[1,2.5],"note":"mine"},"seconds":0.4,"trigger":"hold"},"fire":{"keys":["F"],"later":true}}
-    );
-    fixture.sync();
-    // Another action rebound, the same one, and one of its own fields taken back.
-    try fixture.ops().setInputMap(.{ .action = "fire", .keys = &.{"G"} });
-    try fixture.ops().setInputMap(.{ .action = "jump", .keys = &.{"K"}, .extras = .{ .trigger = .press } });
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const document = try std.json.parseFromSliceLeaky(std.json.Value, arena, fixture.session.project.manifest_text, .{});
-    const actions = document.object.get("input").?.object;
-    const jump = actions.get("jump").?.object;
-    try expectEqualStrings("{\"steps\":[1,2.5],\"note\":\"mine\"}", try std.json.Stringify.valueAlloc(arena, jump.get("later").?, .{}));
-    try expectEqualStrings("[\"K\"]", try std.json.Stringify.valueAlloc(arena, jump.get("keys").?, .{}));
-    try expect(jump.get("trigger") == null);
-    try expect(actions.get("fire").?.object.get("later").?.bool);
-    // An action that is removed takes it along.
-    try fixture.ops().setInputMap(.{ .action = "fire", .remove = true });
-    try expect(std.mem.indexOf(u8, fixture.session.project.manifest_text, "\"later\": true") == null);
 }
 
 test "a line changed in strings.json by hand re-resolves every @key, on a shown screen, while stopped" {

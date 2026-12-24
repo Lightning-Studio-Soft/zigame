@@ -10,7 +10,6 @@ const theme_mod = @import("theme.zig");
 const world_mod = @import("../ecs/world.zig");
 
 const Entity = read_aloud.Entity;
-const Page = @import("page_test_kit.zig").Page;
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -217,106 +216,4 @@ test "read_aloud: a screen with nothing to choose says its words, and an empty o
     try expect((try rig.within(3, &buffer)).len > 0);
     try expectEqualStrings("", try rig.within(40, &buffer));
     try expectEqual(@as(u8, 24), rig.reader.text_count);
-}
-
-/// What a page of the kit says next, with nobody's hands on it.
-fn heard(page: *Page, reader: *read_aloud.Reader, buffer: *[600]u8) ![]const u8 {
-    const instance = &page.instance;
-    for (0..4) |_| {
-        _ = try page.frame(.{});
-        const said = reader.look(&.{ .id = 1, .world = &instance.world, .nodes = page.nodes, .focus = instance.focus }) orelse continue;
-        return std.fmt.bufPrint(buffer, "{s}", .{said.words});
-    }
-    return "";
-}
-
-test "read_aloud: a walk down a list says each row, and a button in one after what the row is" {
-    var page = try Page.init(1920, 1080);
-    defer page.deinit();
-    var reader: read_aloud.Reader = .{};
-    var buffer: [600]u8 = undefined;
-    const set = try page.fill("stock", 3);
-    const list = try page.list("Stock", "stock", 600, 300);
-    page.instance.world.getComponentMut(list, components.List).?.select = .one;
-    _ = try page.line("Name", list, "{item.name}: {item.price}", 40);
-
-    page.instance.focus = list;
-    page.instance.view.setFocusPlace(set.rows.items[0].identity, 0);
-    // The row with the focus, and not all there are.
-    try expectEqualStrings("Thing 1: 0", try heard(&page, &reader, &buffer));
-    try expectEqualStrings("", try heard(&page, &reader, &buffer));
-    page.instance.view.setFocusPlace(set.rows.items[1].identity, 0);
-    try expectEqualStrings("Thing 2: 919", try heard(&page, &reader, &buffer));
-
-    const shop = try page.list("Shop", "stock", 600, 300);
-    const each = try page.add("Each", shop, components.Panel{ .layout = .row, .height_mode = .pixels, .size = .{ 100, 48, 0, 0 } });
-    var words = components.Text{ .width_mode = .pixels, .height_mode = .pixels, .size = .{ 200, 40, 0, 0 } };
-    words.setText("{item.name}");
-    _ = try page.add("What", each, words);
-    var press = components.Button{ .size = .{ 120, 40, 0, 0 } };
-    press.setLabel("Buy");
-    page.instance.focus = try page.add("Buy", each, press);
-    page.instance.view.setFocusPlace(set.rows.items[2].identity, 0);
-    try expectEqualStrings("Thing 3. Buy", try heard(&page, &reader, &buffer));
-}
-
-test "read_aloud: what holds a value says what it is for and what it holds, and never a password" {
-    var page = try Page.init(1920, 1080);
-    defer page.deinit();
-    var reader: read_aloud.Reader = .{};
-    var buffer: [600]u8 = undefined;
-    const world = &page.instance.world;
-    const across = try page.add("Across", page.root, components.Panel{ .anchor = .top_left, .pivot = .top_left, .layout = .row, .height_mode = .pixels, .size = .{ 100, 80, 0, 0 } });
-    var words = components.Text{ .width_mode = .pixels, .height_mode = .pixels, .size = .{ 200, 40, 0, 0 } };
-    words.setText("Music");
-    _ = try page.add("Label", across, words);
-    const slider = try page.add("Volume", across, components.Slider{ .value = 0.6 });
-    var toggle = components.Toggle{ .anchor = .center };
-    toggle.setLabel("Show names");
-    const names = try page.add("Names", page.root, toggle);
-    var field = components.TextField{ .anchor = .bottom };
-    field.setPlaceholder("Your name");
-    field.setText("Tovik");
-    const who = try page.add("Who", page.root, field);
-
-    // What is said with the slider is not said as the screen comes up as well.
-    page.instance.focus = slider;
-    try expectEqualStrings("Music. 60%", try heard(&page, &reader, &buffer));
-    page.instance.focus = names;
-    try expectEqualStrings("Show names. Off", try heard(&page, &reader, &buffer));
-    page.instance.focus = who;
-    try expectEqualStrings("Tovik", try heard(&page, &reader, &buffer));
-    page.instance.focus = slider;
-    _ = try heard(&page, &reader, &buffer);
-    world.getComponentMut(who, components.TextField).?.password = true;
-    page.instance.focus = who;
-    try expectEqualStrings("Your name", try heard(&page, &reader, &buffer));
-}
-
-test "read_aloud: a tab says its name, and a list that is open the line that is lit" {
-    var page = try Page.init(1920, 1080);
-    defer page.deinit();
-    var reader: read_aloud.Reader = .{};
-    var buffer: [600]u8 = undefined;
-    var pages = components.Tabs{ .anchor = .top, .width_mode = .pixels, .size = .{ 900, 56, 0, 0 } };
-    for ([_][]const u8{ "Bag", "Map" }) |name| try expect(pages.add(.of(name, name)));
-    const tabs = try page.add("Pages", page.root, pages);
-    var made = components.Dropdown{};
-    for ([_][]const u8{ "Low", "Middle", "High" }) |name| try expect(made.add(.of(name, name)));
-    components.ui_common.setString(&made.value, &made.value_len, "Middle");
-    const picture = try page.add("Picture", page.root, made);
-
-    // A screen that comes up begins on the page and not on its tabs.
-    page.instance.focus_seeded = true;
-    page.instance.focus = tabs;
-    page.instance.view.setFocusPlace(0, 1);
-    try expectEqualStrings("Bag", try heard(&page, &reader, &buffer));
-    page.instance.view.setFocusPlace(0, 2);
-    try expectEqualStrings("Map", try heard(&page, &reader, &buffer));
-    page.instance.focus = picture;
-    page.instance.view.setFocusPlace(0, 0);
-    try expectEqualStrings("Middle", try heard(&page, &reader, &buffer));
-    page.instance.view.popup = .{ .owner = .{ .entity = picture }, .lit = 2 };
-    page.instance.view.touch();
-    try expectEqualStrings("High", try heard(&page, &reader, &buffer));
 }

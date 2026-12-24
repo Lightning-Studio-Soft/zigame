@@ -54,7 +54,6 @@ pub const meta = component_meta.describeWithRows(Timer, .{
     .name = "Timer",
     .category = "Behaviour",
     .description = "Fires a timer event after a while, once or over and over, and runs its reactions.",
-    .also = "clock countdown delay wait",
 }, &fields, &rows);
 
 /// Advance every running timer. Firing emits a `timer` event about the entity;
