@@ -426,6 +426,26 @@ test "a volume the player sets plays at once and is kept; the game starts with i
     try expect(gameflow_ops.fullscreen(game.session));
 }
 
+test "a volume the player sets in a tick of a rollback match stands when the tick is taken back; a script's goes with it" {
+    const game = try Game.open();
+    defer game.close();
+    const session = game.session;
+    const sound = session.audio.?;
+    const starts = sound.busVolume("sfx").?;
+    defer sound.endMatch();
+    sound.beginTick(0);
+    try expect(gameflow_ops.moveVolume(session, "music", 0.4));
+    try expect(sound.setBusVolume("sfx", 0.1));
+    sound.endTick(&session.world);
+    sound.goBack(0, &session.world);
+    // The rows of a screen leave the player's options alone in a tick that runs again.
+    sound.beginTick(0);
+    sound.endTick(&session.world);
+    sound.caughtUp();
+    try std.testing.expectApproxEqAbs(@as(f32, 0.4), sound.busVolume("music").?, 1e-6);
+    try std.testing.expectEqual(starts, sound.busVolume("sfx").?);
+}
+
 test "a play test plays from no progress and leaves the player's alone" {
     const game = try Game.open();
     defer game.close();

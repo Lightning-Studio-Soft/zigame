@@ -403,7 +403,7 @@ pub const Driver = struct {
                         self.noteRestore(before);
                         roll.beginRollback(tick);
                         session.actions.wentBack(tick);
-                        if (session.audio) |sound| sound.goBack(tick);
+                        if (session.audio) |sound| sound.goBack(tick, &session.world);
                         defer if (session.audio) |sound| sound.caughtUp();
                         session.resimulating = true;
                         defer session.resimulating = false;
@@ -452,6 +452,7 @@ pub const Driver = struct {
     fn stepAs(session: *Session, tick: u64) void {
         session.actions.tick = tick;
         defer session.actions.tick = null;
+        defer if (session.audio) |sound| sound.endTick(&session.world);
         session.ops().step(1) catch {};
         if (session.play_state != .stopped) return;
         // It loaded another scene. A game goes on there from its first tick, at

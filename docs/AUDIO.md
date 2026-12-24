@@ -421,13 +421,26 @@ pressing Play, and clearing it should stop the sound.
 tick rebuilds from whatever the world holds then — the same contract as the physics
 reset. A looping ambience must not outlive the Stop button.
 
-**A rollback match** runs some ticks twice and the mixer is not in its save, so the mixer keeps who
-started what for the last 16 ticks (`audio/rerun.zig`). A tick that runs again and asks for the
-same clip is given the sound that is already playing, with the handle it would have had; one it asks
-for that was not there before starts now, and a sound that no longer happened is stopped. The same
-holds for `AudioSource` entities that go and come back within those ticks: a hum goes on where it
-was. The mixer itself is synced once a frame, after the last of them. The words of the sounds
-("Subtitles" below) go back with the world, and the ticks that run again say them again.
+**A rollback match** runs some ticks twice and the mixer is not in its save, so the mixer keeps what
+the last 16 ticks did to it:
+
+- **What they started** (`audio/rerun.zig`). A tick that runs again and asks for the same clip is
+  given the sound that is already playing, with the handle it would have had; one it asks for that
+  was not there before starts now, and a sound that no longer happened is stopped.
+- **What they ended** (`audio/kept.zig`): a sound that `zigame.audio.stop` or `stop_all` stopped or a
+  65th pushed out, an `AudioSource` or a `Music` that went, took another clip or was switched off.
+  It is silent at once and goes on unheard until its tick can't be taken back any more. A match that
+  goes back before that has it again where it would be by then, with the same handle. At most 128 are
+  kept, and none of them counts as one of the 64 that `zigame.audio.play` may have at once.
+- **What they set**: `set_volume`, `set_pitch`, `set_position`, `set_paused`, `set_bus_volume` and
+  `set_bus_paused`. Every tick notes how it found them. A volume that a player chose on a screen of
+  the game is theirs, and stands. `set_paused(handle, false)` leaves a sound that is over as it is;
+  outside a match it begins again if that comes in the frame it ended in.
+
+The mixer is told after the last tick that runs again, so a sound that rightly stopped is not heard
+in between. The sounds of a bus that was paused on a wrong guess go on from where the pause caught
+them, up to eight ticks late. The words of the sounds ("Subtitles" below) go back with the world, and
+the ticks that run again say them again. Outside a rollback match nothing is kept.
 
 If miniaudio cannot start, the session still opens, edits and renders: one warning is
 logged and `AudioSource` components are silent.

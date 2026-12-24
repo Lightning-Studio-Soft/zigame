@@ -431,9 +431,11 @@ message's window": stuck at tick 140 with 260 waits; now 378 ticks, 22 waits).
   puts the rows back. The bytes grow with the units: a crowd of thousands rolls back, a swarm
   of 250,000 is a lockstep game (docs/SCALE.md).
 
-The mixer is not in it: a sound that a tick started before it was taken back goes on when the tick
-asks for it again, and stops when it does not (docs/AUDIO.md → "Where audio runs in a frame"). A
-cue's effect is entities of the world, so it goes back and comes again with the rest.
+The mixer is not in it, and keeps what the last ticks did instead: a sound that a tick started before
+it was taken back goes on when the tick asks for it again, and stops when it does not. One that it
+stopped, paused, turned down or replaced on a wrong guess is heard again, where it would be by then
+(docs/AUDIO.md → "Where audio runs in a frame"). A cue's effect is entities of the world, so it goes
+back and comes again with the rest.
 
 What it cannot carry is said, not hidden: a function, a userdata or a table met twice is kept
 **by identity** (right for code, a documented gap for anything else) and every such value is

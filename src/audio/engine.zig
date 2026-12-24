@@ -42,6 +42,7 @@ const import_settings = @import("../assets/import_settings.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const rerun_mod = @import("rerun.zig");
 const Rerun = rerun_mod.Rerun;
+const kept_mod = @import("kept.zig");
 pub const Bus = buses_mod.Bus;
 const log = @import("../util/log.zig").scoped(.audio);
 
@@ -118,7 +119,7 @@ pub const OneShotOptions = struct {
 
 /// The part of an `AudioSource` that decides which `ma_sound` object exists. A
 /// change here rebuilds the sound; a change to anything else is a setter call.
-const ClipSignature = struct {
+pub const ClipSignature = struct {
     clip: [128]u8,
     clip_len: u8,
     load: components.LoadMode,
@@ -183,7 +184,7 @@ const Loaded = struct {
 };
 
 /// One live `ma_sound` for one entity.
-const SoundRecord = struct {
+pub const SoundRecord = struct {
     sound: *ma.ma_sound,
     /// `ClipImport.gain`: multiplied into `AudioSource.volume` whenever the
     /// volume is pushed, so a normalised clip stays normalised as a script
@@ -211,19 +212,69 @@ const SoundRecord = struct {
     applied: AudioSource,
     /// Marks records still present in the ECS during an `update` sweep.
     seen: bool = false,
+    /// The tick of a rollback match that began it; null before the match.
+    born: ?u64 = null,
+    /// It goes on, and nobody hears it (`kept.zig`).
+    quiet: bool = false,
+
+    pub fn setQuiet(self: *SoundRecord, quiet: bool) void {
+        if (self.quiet == quiet) return;
+        self.quiet = quiet;
+        nodes.setHeard(if (self.filter) |filter| filter.node() else @ptrCast(self.sound), !quiet);
+    }
 };
 
 /// A fire-and-forget sound with a controllable handle: no entity owns it,
 /// `update` reaps it when it ends (unless paused).
-const OneShot = struct {
+pub const OneShot = struct {
     id: u32,
     sound: *ma.ma_sound,
     gain: f32 = 1,
+    /// What was asked for, which the mixer is told at once, or, while ticks run
+    /// again, after the last of them (`AudioEngine.caughtUp`).
+    volume: f32 = 1,
+    pitch: f32 = 1,
+    /// Where it is in the world; null is flat in the mix.
+    place: ?[3]f32 = null,
     paused: bool = false,
+    /// Where in its clip it was paused, in frames, and when, in the mixer's.
+    paused_at: u64 = 0,
+    paused_when: u64 = 0,
+    /// It goes on, and nobody hears it (`kept.zig`).
+    quiet: bool = false,
+
+    pub fn setQuiet(self: *OneShot, quiet: bool) void {
+        if (self.quiet == quiet) return;
+        self.quiet = quiet;
+        nodes.setHeard(@ptrCast(self.sound), !quiet);
+    }
+
+    /// The world's numbers moved by `offset`.
+    pub fn shift(self: *OneShot, offset: [3]f32) void {
+        const place = if (self.place) |*place| place else return;
+        for (place, offset) |*axis, by| axis.* += by;
+        ma.ma_sound_set_position(self.sound, place[0], place[1], place[2]);
+    }
+
+    fn tellVolume(self: *const OneShot) void {
+        ma.ma_sound_set_volume(self.sound, self.volume * self.gain);
+    }
+
+    fn tellPitch(self: *const OneShot) void {
+        ma.ma_sound_set_pitch(self.sound, @max(self.pitch, 0.0001));
+    }
+
+    /// Spatialization is ON by default on a fresh `ma_sound`, so the flat case
+    /// has to say so explicitly or a `play()` would be attenuated by wherever
+    /// the listener happens to be standing.
+    fn tellPlace(self: *const OneShot) void {
+        ma.ma_sound_set_spatialization_enabled(self.sound, @intFromBool(self.place != null));
+        if (self.place) |place| ma.ma_sound_set_position(self.sound, place[0], place[1], place[2]);
+    }
 };
 
 /// One track being played by a `Music` component.
-const Track = struct {
+pub const Track = struct {
     sound: *ma.ma_sound,
     /// `ClipImport.gain`, multiplied into every volume the fade sets.
     gain: f32 = 1,
@@ -233,9 +284,23 @@ const Track = struct {
     bus: u8 = 0,
     name: [components.music_mod.max_track_len + 1]u8 = @splat(0),
     name_len: u8 = 0,
+    /// The one that fades out under another.
+    is_previous: bool = false,
+    /// The ticks of a rollback match that began it and that put another over
+    /// it; null before the match.
+    born: ?u64 = null,
+    moved: ?u64 = null,
+    /// It goes on, and nobody hears it (`kept.zig`).
+    quiet: bool = false,
 
-    fn is(self: *const Track, name: []const u8) bool {
+    pub fn is(self: *const Track, name: []const u8) bool {
         return std.mem.eql(u8, self.name[0..self.name_len], name);
+    }
+
+    pub fn setQuiet(self: *Track, quiet: bool) void {
+        if (self.quiet == quiet) return;
+        self.quiet = quiet;
+        nodes.setHeard(@ptrCast(self.sound), !quiet);
     }
 };
 
@@ -372,9 +437,10 @@ pub const AudioEngine = struct {
     next_handle: u32 = 1,
     /// What the ticks of a rollback match started, for the ones that run again.
     rerun: Rerun = .{},
-    /// A rollback has just ended: the sound of an entity that was made again
-    /// is the one it had (`forgetReborn`).
-    keeps_reborn: bool = false,
+    /// What such ticks let go of, until they can't be taken back.
+    kept: std.ArrayList(kept_mod.Kept) = .empty,
+    /// A tick of a rollback match is running: what happens now can be taken back.
+    in_tick: bool = false,
     /// Per-bus manual pause flags (`setBusPaused`) + global world-pause state.
     bus_paused: [buses_mod.max_buses]bool = @splat(false),
     world_paused: bool = false,
@@ -522,7 +588,9 @@ pub const AudioEngine = struct {
 
     pub fn destroy(self: *AudioEngine) void {
         const allocator = self.allocator;
+        self.in_tick = false;
         self.stopAll();
+        self.kept.deinit(allocator);
         self.weather.deinit(allocator);
         self.sounds.deinit(allocator);
         self.music.deinit(allocator);
@@ -598,6 +666,8 @@ pub const AudioEngine = struct {
     }
 
     pub fn update(self: *AudioEngine, world: *World, dt: f32) void {
+        // The mixer plays in real time, and a tick that runs again takes none.
+        if (self.rerun.again) return;
         self.forgetReborn(world);
         const heard = self.syncListener(world, dt);
         self.syncRoom(world);
@@ -641,7 +711,13 @@ pub const AudioEngine = struct {
             log.warn("no active AudioListener: spatial sounds are heard from the origin", .{});
         }
 
-        // Anything the sweep did not touch lost its component or its entity.
+        self.dropUnseen();
+        self.syncMusic(world);
+        self.reapOneShots();
+    }
+
+    /// Anything the sweep did not touch lost its component or its entity.
+    fn dropUnseen(self: *AudioEngine) void {
         var stale: std.ArrayList(Entity) = .empty;
         defer stale.deinit(self.allocator);
         var entries = self.sounds.iterator();
@@ -649,10 +725,31 @@ pub const AudioEngine = struct {
             if (entry.value_ptr.seen) continue;
             stale.append(self.allocator, entry.key_ptr.*) catch continue;
         }
-        for (stale.items) |entity| self.removeEntity(entity);
+        for (stale.items) |entity| self.letGoOf(entity);
+    }
 
+    /// A tick has run again. `update` is only for the last of them, but whose
+    /// sound went and which came back is known by the tick it happened in.
+    /// Nothing starts here, and nothing is heard of it yet.
+    fn followAgain(self: *AudioEngine, world: *World) void {
+        self.forgetReborn(world);
+        var records = self.sounds.valueIterator();
+        while (records.next()) |record| record.seen = false;
+        for (world.entitiesWith(AudioSource)) |entity| {
+            const source = (world.getComponent(entity, AudioSource) orelse continue).*;
+            const occluded = if (world.getComponent(entity, AudioOcclusion)) |found| found.enabled else false;
+            const signature = ClipSignature.of(source, self.buses.indexOrDefault(source.getBus()), occluded);
+            if (self.sounds.getPtr(entity)) |record| {
+                if (self.goesOn(record, &signature, source)) {
+                    record.seen = true;
+                    continue;
+                }
+                self.letGoOf(entity);
+            }
+            kept_mod.claimSource(self, entity, &signature, source.play_on_start);
+        }
+        self.dropUnseen();
         self.syncMusic(world);
-        self.reapOneShots();
     }
 
     /// Stop and drop the sound and the music player of every entity born
@@ -663,25 +760,19 @@ pub const AudioEngine = struct {
     fn forgetReborn(self: *AudioEngine, world: *const World) void {
         const since = self.synced_revision;
         self.synced_revision = world.write_revision;
-        // Made again by a tick that ran again, with the id and the sound it
-        // had: another clip on the id starts its own (`syncOne`).
-        if (self.keeps_reborn) {
-            self.keeps_reborn = false;
-            return;
-        }
         var reborn: std.ArrayList(Entity) = .empty;
         defer reborn.deinit(self.allocator);
         var sounds = self.sounds.keyIterator();
         while (sounds.next()) |entity| {
             if (world.bornAfter(entity.*, since)) reborn.append(self.allocator, entity.*) catch continue;
         }
-        for (reborn.items) |entity| self.removeEntity(entity);
+        for (reborn.items) |entity| self.letGoOf(entity);
         reborn.clearRetainingCapacity();
         var players = self.music.keyIterator();
         while (players.next()) |entity| {
             if (world.bornAfter(entity.*, since)) reborn.append(self.allocator, entity.*) catch continue;
         }
-        for (reborn.items) |entity| self.removeMusic(entity);
+        for (reborn.items) |entity| self.letGoOfMusic(entity);
     }
 
     // ─── Music ──────────────────────────────────────────────────────────
@@ -705,10 +796,12 @@ pub const AudioEngine = struct {
             if (entry.value_ptr.seen) continue;
             stale.append(self.allocator, entry.key_ptr.*) catch continue;
         }
-        for (stale.items) |entity| self.removeMusic(entity);
+        for (stale.items) |entity| self.letGoOfMusic(entity);
     }
 
+    /// While ticks run again (`followAgain`) this only says which track is which.
     fn syncMusicOne(self: *AudioEngine, entity: Entity, music: Music) void {
+        const again = self.rerun.again;
         const gop = self.music.getOrPut(self.allocator, entity) catch return;
         if (!gop.found_existing) gop.value_ptr.* = .{};
         const record = gop.value_ptr;
@@ -721,26 +814,29 @@ pub const AudioEngine = struct {
             if (!track.is(wanted)) {
                 // Whatever was playing is on its way out: it becomes the
                 // previous slot, and whatever was there is finished with.
-                if (record.previous) |*old| self.dropTrack(old);
+                if (record.previous) |*old| self.dropTrack(entity, old);
+                track.is_previous = true;
+                track.moved = self.rerun.tick;
                 record.previous = track.*;
                 record.active = null;
             } else if (track.bus != bus) {
                 // Runtime `Music.bus` change: rebuild the active track on the new group.
-                self.dropTrack(track);
+                self.dropTrack(entity, track);
                 record.active = null;
             }
         }
         if (record.active == null and wanted.len != 0) {
-            record.active = self.loadTrack(wanted, bus, music.looping);
+            record.active = if (again) kept_mod.claimTrack(self, entity, wanted, bus) else self.loadTrack(wanted, bus, music.looping);
         }
         // A previous track the component has forgotten is done.
         if (record.previous) |*track| {
             if (music.previous_gain <= 0 or !track.is(music.getPrevious())) {
-                self.dropTrack(track);
+                self.dropTrack(entity, track);
                 record.previous = null;
             }
         }
 
+        if (again) return;
         if (record.active) |track| {
             ma.ma_sound_set_volume(track.sound, music.activeVolume() * track.gain);
             ma.ma_sound_set_looping(track.sound, @intFromBool(music.looping));
@@ -761,7 +857,7 @@ pub const AudioEngine = struct {
     fn loadTrack(self: *AudioEngine, name: []const u8, bus: u8, looping: bool) ?Track {
         const loaded = self.loadSound(name, .stream, bus, looping, null) catch return null;
         const sound = loaded.sound;
-        var track = Track{ .sound = sound, .gain = loaded.gain, .decoder = loaded.decoder, .bus = bus };
+        var track = Track{ .sound = sound, .gain = loaded.gain, .decoder = loaded.decoder, .bus = bus, .born = self.rerun.tick };
         const copy_len = @min(name.len, components.music_mod.max_track_len);
         @memcpy(track.name[0..copy_len], name[0..copy_len]);
         track.name_len = @intCast(copy_len);
@@ -775,15 +871,15 @@ pub const AudioEngine = struct {
         return track;
     }
 
-    fn dropTrack(self: *AudioEngine, track: *Track) void {
-        self.releaseSound(track.sound, track.decoder, null);
+    fn dropTrack(self: *AudioEngine, entity: Entity, track: *const Track) void {
+        kept_mod.letGo(self, .{ .track = .{ .entity = entity, .track = track.* } });
     }
 
-    fn removeMusic(self: *AudioEngine, entity: Entity) void {
+    /// The player of `entity` is over.
+    fn letGoOfMusic(self: *AudioEngine, entity: Entity) void {
         const record = self.music.fetchRemove(entity) orelse return;
-        var value = record.value;
-        if (value.active) |*track| self.dropTrack(track);
-        if (value.previous) |*track| self.dropTrack(track);
+        if (record.value.active) |*track| self.dropTrack(entity, track);
+        if (record.value.previous) |*track| self.dropTrack(entity, track);
     }
 
     /// What the status strip shows: the track playing loudest right now, and
@@ -899,22 +995,39 @@ pub const AudioEngine = struct {
     fn syncOne(self: *AudioEngine, entity: Entity, source: AudioSource, transform: ?Transform, occlusion: ?AudioOcclusion, dt: f32) void {
         const bus = self.buses.indexOrDefault(source.getBus());
         const signature = ClipSignature.of(source, bus, occlusion != null);
+        var before: ?SoundRecord = null;
         if (self.sounds.getPtr(entity)) |record| {
-            if (std.meta.eql(record.signature, signature)) {
+            if (self.goesOn(record, &signature, source)) {
                 record.seen = true;
                 self.applyChanges(record, source, transform, false, dt);
                 self.applyOcclusion(record, entity, source, transform, occlusion, dt);
                 return;
             }
             // A different clip, bus or load mode: rebuild from scratch.
-            self.removeEntity(entity);
+            before = record.*;
+            self.letGoOf(entity);
         }
         self.createSound(entity, source, transform, bus, occlusion != null, dt) catch |err| switch (err) {
             // Already logged once per clip by `loadSound`.
             error.LoadFailed => {},
             else => log.warn("entity {d}: no sound ({s})", .{ entity, @errorName(err) }),
         };
-        if (self.sounds.getPtr(entity)) |record| self.applyOcclusion(record, entity, source, transform, occlusion, dt);
+        if (self.sounds.getPtr(entity)) |record| {
+            // Only switched on or off: what is in its way still is.
+            if (before) |old| if (std.meta.eql(old.signature, signature)) {
+                record.occlusion = old.occlusion;
+                record.blocked = old.blocked;
+            };
+            self.applyOcclusion(record, entity, source, transform, occlusion, dt);
+        }
+    }
+
+    /// Whether the sound an entity has is still the one its source asks for. In
+    /// a rollback match the play switch makes another one, so that the one
+    /// before can come back.
+    fn goesOn(self: *const AudioEngine, record: *const SoundRecord, signature: *const ClipSignature, source: AudioSource) bool {
+        if (!std.meta.eql(record.signature, signature.*)) return false;
+        return self.rerun.tick == null or record.applied.play_on_start == source.play_on_start;
     }
 
     /// **Occlusion** (docs/AUDIO.md → "Occlusion"): ask the host whether
@@ -993,6 +1106,7 @@ pub const AudioEngine = struct {
             .signature = ClipSignature.of(source, bus, occluded),
             .applied = source,
             .seen = true,
+            .born = self.rerun.tick,
         };
         // `force`: a fresh `ma_sound` carries MINIAUDIO's defaults, not ours, and
         // several differ — spatialization is ON, `doppler_factor` is 1 and
@@ -1067,15 +1181,16 @@ pub const AudioEngine = struct {
         _ = self;
     }
 
-    fn removeEntity(self: *AudioEngine, entity: Entity) void {
+    /// The sound of `entity` is over.
+    fn letGoOf(self: *AudioEngine, entity: Entity) void {
         const record = self.sounds.fetchRemove(entity) orelse return;
-        self.releaseSound(record.value.sound, record.value.decoder, record.value.filter);
+        kept_mod.letGo(self, .{ .source = .{ .entity = entity, .record = record.value } });
     }
 
     /// Uninitialise a sound, then the decoder it read from (a sound still
     /// pulls from its data source until it is uninitialised, so never the
     /// other way round), and free both.
-    fn releaseSound(self: *AudioEngine, sound: *ma.ma_sound, decoder: ?*ma.ma_decoder, filter: ?*nodes.Lowpass) void {
+    pub fn releaseSound(self: *AudioEngine, sound: *ma.ma_sound, decoder: ?*ma.ma_decoder, filter: ?*nodes.Lowpass) void {
         ma.ma_sound_uninit(sound);
         self.allocator.destroy(sound);
         if (decoder) |owned| {
@@ -1094,43 +1209,52 @@ pub const AudioEngine = struct {
     pub fn playOneShot(self: *AudioEngine, clip: []const u8, options: OneShotOptions) u32 {
         if (clip.len == 0) return 0;
         self.reapOneShots();
+        self.makeRoom();
         if (self.rerun.claim(clip, self.next_handle)) |playing| return self.takeUp(playing, options);
-        if (self.one_shots.items.len >= max_one_shots) {
-            // Steal the oldest rather than refuse: a game that fires more than
-            // 64 at once wants the newest ones, and memory must stay bounded.
-            const oldest = self.one_shots.orderedRemove(0);
-            ma.ma_sound_uninit(oldest.sound);
-            self.allocator.destroy(oldest.sound);
-        }
         self.one_shots.ensureUnusedCapacity(self.allocator, 1) catch return 0;
 
         const loaded = self.loadSound(clip, .decode, self.buses.indexOrDefault(options.bus), false, null) catch return 0;
         const sound = loaded.sound;
-        ma.ma_sound_set_volume(sound, options.volume * loaded.gain);
-        ma.ma_sound_set_pitch(sound, @max(options.pitch, 0.0001));
-        // Spatialization is ON by default on a fresh `ma_sound`, so the flat case
-        // has to say so explicitly or a `play()` would be attenuated by wherever
-        // the listener happens to be standing.
-        if (options.position) |position| {
-            ma.ma_sound_set_spatialization_enabled(sound, 1);
+        var shot = OneShot{
+            .id = 0,
+            .sound = sound,
+            .gain = loaded.gain,
+            .volume = options.volume,
+            .pitch = options.pitch,
+            .place = placeOf(options.position),
+        };
+        shot.tellVolume();
+        shot.tellPitch();
+        shot.tellPlace();
+        if (options.position != null) {
             ma.ma_sound_set_doppler_factor(sound, 0);
-            ma.ma_sound_set_position(sound, position[0], position[1], position[2]);
             if (options.min_distance) |min_d| ma.ma_sound_set_min_distance(sound, min_d);
             if (options.max_distance) |max_d| ma.ma_sound_set_max_distance(sound, max_d);
             if (options.rolloff) |r| ma.ma_sound_set_rolloff(sound, r);
-        } else {
-            ma.ma_sound_set_spatialization_enabled(sound, 0);
         }
         if (ma.ma_sound_start(sound) != ma.MA_SUCCESS) {
             log.warn("could not start \"{s}\"", .{clip});
-            ma.ma_sound_uninit(sound);
-            self.allocator.destroy(sound);
+            self.releaseSound(sound, null, null);
             return 0;
         }
-        const handle = self.takeHandle();
-        self.one_shots.appendAssumeCapacity(.{ .id = handle, .sound = sound, .gain = loaded.gain });
-        self.rerun.note(clip, handle);
-        return handle;
+        shot.id = self.takeHandle();
+        self.one_shots.appendAssumeCapacity(shot);
+        self.rerun.note(clip, shot.id);
+        return shot.id;
+    }
+
+    /// Steal the oldest rather than refuse: a game that fires more than 64 at
+    /// once wants the newest ones, and memory must stay bounded. A sound that
+    /// waits for its tick to run again is not one of them yet.
+    fn makeRoom(self: *AudioEngine) void {
+        var playing: usize = 0;
+        for (self.one_shots.items) |item| playing += @intFromBool(item.id & rerun_mod.waiting_bit == 0);
+        while (playing >= max_one_shots) : (playing -= 1) {
+            const oldest = for (self.one_shots.items, 0..) |item, index| {
+                if (item.id & rerun_mod.waiting_bit == 0) break index;
+            } else return;
+            kept_mod.letGo(self, .{ .one_shot = self.one_shots.orderedRemove(oldest) });
+        }
     }
 
     fn takeHandle(self: *AudioEngine) u32 {
@@ -1159,41 +1283,99 @@ pub const AudioEngine = struct {
             const at = record.last_position;
             ma.ma_sound_set_position(record.sound, at[0], at[1], at[2]);
         }
-        for (self.one_shots.items) |item| {
-            if (ma.ma_sound_is_spatialization_enabled(item.sound) == 0) continue;
-            const at = ma.ma_sound_get_position(item.sound);
-            ma.ma_sound_set_position(item.sound, at.x + offset[0], at.y + offset[1], at.z + offset[2]);
-        }
+        const moved = placeOf(offset).?;
+        for (self.one_shots.items) |*item| item.shift(moved);
+        kept_mod.shiftOrigin(self, moved);
     }
 
     // ─── A rollback ─────────────────────────────────────────────────────
 
     /// **A tick begins that may run again** (a rollback match,
-    /// docs/NETWORKING.md → "Rollback"): what it starts is remembered.
+    /// docs/NETWORKING.md → "Rollback"): what it does to the sounds is
+    /// remembered, until `endTick`.
     pub fn beginTick(self: *AudioEngine, tick: u64) void {
         self.rerun.begin(tick, self.next_handle);
+        self.noteDesk(self.rerun.desk(tick));
+        self.in_tick = true;
+        if (!self.rerun.again) kept_mod.expire(self);
     }
 
-    /// The match went back to before `tick` and runs again from there: a sound
-    /// it starts again plays on, with the handle it would have had.
-    pub fn goBack(self: *AudioEngine, tick: u64) void {
+    /// The tick is over, and `world` is as it left it.
+    pub fn endTick(self: *AudioEngine, world: *World) void {
+        if (self.rerun.again) self.followAgain(world);
+        self.in_tick = false;
+    }
+
+    /// The tick that is running, when it can be taken back; null outside one,
+    /// where what happens to a sound is for good.
+    pub fn tickNow(self: *const AudioEngine) ?u64 {
+        return if (self.in_tick) self.rerun.tick else null;
+    }
+
+    fn noteDesk(self: *const AudioEngine, desk: *rerun_mod.Desk) void {
+        desk.count = 0;
+        for (self.one_shots.items) |item| {
+            if (item.id & rerun_mod.waiting_bit != 0 or desk.count == desk.sounds.len) continue;
+            desk.sounds[desk.count] = .{ .handle = item.id, .volume = item.volume, .pitch = item.pitch, .place = item.place, .paused = item.paused, .paused_at = item.paused_at };
+            desk.count += 1;
+        }
+        desk.master = self.buses.master;
+        for (&desk.volumes, &self.buses.entries) |*volume, *entry| volume.* = entry.volume;
+        desk.paused = self.bus_paused;
+    }
+
+    /// The match went back to before `tick`, `world` is as it was then, and it
+    /// runs again from there: the sounds and the buses are as that tick found
+    /// them, and a sound it starts again plays on, with the handle it would
+    /// have had. The mixer is told by `caughtUp`.
+    pub fn goBack(self: *AudioEngine, tick: u64, world: *const World) void {
         const first = self.rerun.goBack(tick) orelse return;
         self.next_handle = first;
+        kept_mod.goBack(self, tick);
+        const desk = self.rerun.desk(tick);
         for (self.one_shots.items) |*item| {
             if (item.id >= first) item.id |= rerun_mod.waiting_bit;
+            const setting = desk.find(item.id) orelse continue;
+            item.volume = setting.volume;
+            item.pitch = setting.pitch;
+            item.place = setting.place;
+            item.paused = setting.paused;
+            if (setting.paused) item.paused_at = setting.paused_at;
         }
-        self.keeps_reborn = true;
+        self.buses.master = desk.master;
+        for (self.buses.entries[0..], desk.volumes) |*entry, volume| entry.volume = volume;
+        self.bus_paused = desk.paused;
+        self.synced_revision = world.write_revision;
     }
 
-    /// Every tick has run again: what did not happen this time is stopped.
+    /// Every tick has run again: what did not happen this time is stopped, and
+    /// the mixer hears how things stand.
     pub fn caughtUp(self: *AudioEngine) void {
-        while (self.rerun.leftOver()) |handle| _ = self.stopSound(handle);
+        if (!self.rerun.again) return;
+        self.rerun.caughtUp();
+        var index: usize = 0;
+        while (index < self.one_shots.items.len) {
+            if (self.one_shots.items[index].id & rerun_mod.waiting_bit == 0) index += 1 else self.releaseSound(self.one_shots.orderedRemove(index).sound, null, null);
+        }
+        kept_mod.endWaiting(self);
+        self.applyBusVolumes();
+        self.applyBusPauseState();
+        for (self.one_shots.items) |*item| self.tellAll(item);
+        var records = self.sounds.valueIterator();
+        while (records.next()) |record| record.setQuiet(false);
+        var players = self.music.valueIterator();
+        while (players.next()) |record| {
+            if (record.active) |*track| track.setQuiet(false);
+            if (record.previous) |*track| track.setQuiet(false);
+        }
     }
 
     /// The match is over: nothing runs again.
     pub fn endMatch(self: *AudioEngine) void {
         self.caughtUp();
-        self.rerun = .{};
+        self.in_tick = false;
+        self.rerun.end();
+        kept_mod.endMatch(self);
     }
 
     /// The sound a tick started before it ran again, as it wants it now.
@@ -1201,11 +1383,38 @@ pub const AudioEngine = struct {
         const handle = self.takeHandle();
         // Over already: it has been heard.
         const index = self.findOneShot(playing) orelse return handle;
-        self.one_shots.items[index].id = handle;
-        _ = self.setSoundVolume(handle, options.volume);
-        _ = self.setSoundPitch(handle, options.pitch);
-        if (options.position) |position| _ = self.setSoundPosition(handle, position);
+        const item = &self.one_shots.items[index];
+        item.id = handle;
+        item.volume = @max(options.volume, 0);
+        item.pitch = options.pitch;
+        item.place = placeOf(options.position);
+        item.paused = false;
         return handle;
+    }
+
+    /// Tell the mixer all that was asked of a sound while ticks ran again.
+    fn tellAll(self: *const AudioEngine, item: *OneShot) void {
+        item.tellVolume();
+        item.tellPitch();
+        item.tellPlace();
+        if (item.paused) {
+            _ = ma.ma_sound_stop(item.sound);
+            if (cursorOf(item.sound) != item.paused_at) _ = ma.ma_sound_seek_to_pcm_frame(item.sound, item.paused_at);
+        } else if (ma.ma_sound_is_playing(item.sound) == 0 and ma.ma_sound_at_end(item.sound) == 0) {
+            // It was paused on a wrong guess: it goes on where it would be now.
+            const passed: f64 = @floatFromInt(self.mixedFrames() - item.paused_when);
+            const frames = passed * @max(item.pitch, 0.0001) * framesPerMixed(item.sound, self.sampleRate());
+            var length: ma.ma_uint64 = 0;
+            if (frames >= 1 and ma.ma_sound_get_length_in_pcm_frames(item.sound, &length) == ma.MA_SUCCESS)
+                _ = ma.ma_sound_seek_to_pcm_frame(item.sound, @min(item.paused_at + @as(u64, @intFromFloat(@round(frames))), length));
+            _ = ma.ma_sound_start(item.sound);
+        }
+        item.setQuiet(false);
+    }
+
+    /// How long the mixer has mixed, in its frames.
+    fn mixedFrames(self: *const AudioEngine) u64 {
+        return ma.ma_engine_get_time_in_pcm_frames(self.engine);
     }
 
     fn findOneShot(self: *AudioEngine, handle: u32) ?usize {
@@ -1219,10 +1428,7 @@ pub const AudioEngine = struct {
     /// Stop and release a one-shot sound by handle.
     pub fn stopSound(self: *AudioEngine, handle: u32) bool {
         const index = self.findOneShot(handle) orelse return false;
-        const item = self.one_shots.orderedRemove(index);
-        _ = ma.ma_sound_stop(item.sound);
-        ma.ma_sound_uninit(item.sound);
-        self.allocator.destroy(item.sound);
+        kept_mod.letGo(self, .{ .one_shot = self.one_shots.orderedRemove(index) });
         return true;
     }
 
@@ -1230,36 +1436,47 @@ pub const AudioEngine = struct {
     pub fn setSoundPaused(self: *AudioEngine, handle: u32, paused: bool) bool {
         const index = self.findOneShot(handle) orelse return false;
         const item = &self.one_shots.items[index];
-        item.paused = paused;
         if (paused) {
+            if (!item.paused and ma.ma_sound_is_playing(item.sound) != 0) {
+                item.paused_at = cursorOf(item.sound);
+                item.paused_when = self.mixedFrames();
+            }
             _ = ma.ma_sound_stop(item.sound);
         } else {
-            _ = ma.ma_sound_start(item.sound);
+            if (item.paused) item.paused_when = self.mixedFrames();
+            // The mixer begins one that is over from the top. A tick that is taken
+            // back could not undo that, so in a match it stays over.
+            const over = self.in_tick and ma.ma_sound_at_end(item.sound) != 0;
+            if (!self.rerun.again and !over) _ = ma.ma_sound_start(item.sound);
         }
+        item.paused = paused;
         return true;
     }
 
     /// Change linear volume on a live one-shot sound.
     pub fn setSoundVolume(self: *AudioEngine, handle: u32, volume: f32) bool {
         const index = self.findOneShot(handle) orelse return false;
-        const item = self.one_shots.items[index];
-        ma.ma_sound_set_volume(item.sound, @max(volume, 0) * item.gain);
+        const item = &self.one_shots.items[index];
+        item.volume = @max(volume, 0);
+        if (!self.rerun.again) item.tellVolume();
         return true;
     }
 
     /// Change pitch multiplier on a live one-shot sound.
     pub fn setSoundPitch(self: *AudioEngine, handle: u32, pitch: f32) bool {
         const index = self.findOneShot(handle) orelse return false;
-        ma.ma_sound_set_pitch(self.one_shots.items[index].sound, @max(pitch, 0.0001));
+        const item = &self.one_shots.items[index];
+        item.pitch = pitch;
+        if (!self.rerun.again) item.tellPitch();
         return true;
     }
 
     /// Move a live spatial one-shot sound to a new world position.
     pub fn setSoundPosition(self: *AudioEngine, handle: u32, position: math.Vec) bool {
         const index = self.findOneShot(handle) orelse return false;
-        const sound = self.one_shots.items[index].sound;
-        ma.ma_sound_set_spatialization_enabled(sound, 1);
-        ma.ma_sound_set_position(sound, position[0], position[1], position[2]);
+        const item = &self.one_shots.items[index];
+        item.place = placeOf(position);
+        if (!self.rerun.again) item.tellPlace();
         return true;
     }
 
@@ -1267,6 +1484,8 @@ pub const AudioEngine = struct {
     pub fn isSoundPlaying(self: *AudioEngine, handle: u32) bool {
         const index = self.findOneShot(handle) orelse return false;
         const item = self.one_shots.items[index];
+        // The mixer is not told yet of one that a tick run again goes on with.
+        if (self.rerun.again) return !item.paused and ma.ma_sound_at_end(item.sound) == 0;
         return !item.paused and ma.ma_sound_is_playing(item.sound) != 0;
     }
 
@@ -1281,20 +1500,20 @@ pub const AudioEngine = struct {
                 continue;
             }
             _ = self.one_shots.orderedRemove(index);
-            ma.ma_sound_uninit(item.sound);
-            self.allocator.destroy(item.sound);
+            self.releaseSound(item.sound, null, null);
         }
     }
 
     /// Pause or resume a named bus (or `"master"` for every bus).
     pub fn setBusPaused(self: *AudioEngine, bus: []const u8, paused: bool) bool {
-        if (std.mem.eql(u8, bus, buses_mod.master_name)) {
-            for (0..self.buses.count) |index| self.bus_paused[index] = paused;
-            self.applyBusPauseState();
-            return true;
-        }
-        const index = self.buses.indexOf(bus) orelse return false;
-        self.bus_paused[index] = paused;
+        const is_master = std.mem.eql(u8, bus, buses_mod.master_name);
+        const index = if (is_master) 0 else self.buses.indexOf(bus) orelse return false;
+        const turned: []bool = if (is_master) self.bus_paused[0..self.buses.count] else self.bus_paused[index..][0..1];
+        @memset(turned, paused);
+        // Not a tick's doing, so no tick takes it back.
+        if (self.tickNow() == null) for (self.rerun.ticks()) |one| {
+            @memset(self.rerun.desk(one.tick).paused[index..][0..turned.len], paused);
+        };
         self.applyBusPauseState();
         return true;
     }
@@ -1314,6 +1533,7 @@ pub const AudioEngine = struct {
     }
 
     fn applyBusPauseState(self: *AudioEngine) void {
+        if (self.rerun.again) return;
         for (0..self.buses.count) |index| {
             const name = self.buses.entries[index].getName();
             const paused = self.bus_paused[index] or (self.world_paused and inRoom(name));
@@ -1330,9 +1550,22 @@ pub const AudioEngine = struct {
     /// Set one bus's volume by name (linear gain) — the player's mixer sliders,
     /// and what `set_bus_volume` calls. `master` is a multiplier over all the
     /// others rather than a group of its own. False when nothing answers to
-    /// that name.
+    /// that name. What a tick of a rollback match sets goes back with it.
     pub fn setBusVolume(self: *AudioEngine, bus: []const u8, volume: f32) bool {
+        if (self.tickNow() == null) return self.chooseBusVolume(bus, volume);
         if (!self.buses.setVolume(bus, volume)) return false;
+        self.applyBusVolumes();
+        return true;
+    }
+
+    /// The same as the player's own choice, on a screen of the game: it is
+    /// theirs, not the match's, so it stands whatever goes back.
+    pub fn chooseBusVolume(self: *AudioEngine, bus: []const u8, volume: f32) bool {
+        if (!self.buses.setVolume(bus, volume)) return false;
+        for (self.rerun.ticks()) |one| {
+            const desk = self.rerun.desk(one.tick);
+            if (self.buses.indexOf(bus)) |index| desk.volumes[index] = self.buses.entries[index].volume else desk.master = self.buses.master;
+        }
         self.applyBusVolumes();
         return true;
     }
@@ -1374,6 +1607,7 @@ pub const AudioEngine = struct {
 
     /// Push every strip's volume (its own times `master`) onto its group.
     fn applyBusVolumes(self: *AudioEngine) void {
+        if (self.rerun.again) return;
         for (0..self.buses.count) |index| {
             ma.ma_sound_group_set_volume(self.groups[index], self.buses.mixVolume(@intCast(index)));
         }
@@ -1381,21 +1615,27 @@ pub const AudioEngine = struct {
 
     /// Silence everything and forget every sound: Stop, and every scene load.
     /// The next `update` rebuilds from whatever the world holds then, exactly
-    /// like the physics reset.
+    /// like the physics reset. When a tick of a rollback match did it, what
+    /// played is there again if that tick is taken back.
     pub fn stopAll(self: *AudioEngine) void {
+        if (self.tickNow() == null) kept_mod.releaseAll(self);
         var players = self.music.keyIterator();
         var doomed: std.ArrayList(Entity) = .empty;
         defer doomed.deinit(self.allocator);
         while (players.next()) |key| doomed.append(self.allocator, key.*) catch {};
-        for (doomed.items) |entity| self.removeMusic(entity);
-        var iterator = self.sounds.valueIterator();
-        while (iterator.next()) |record| self.releaseSound(record.sound, record.decoder, record.filter);
-        self.sounds.clearRetainingCapacity();
-        for (self.one_shots.items) |one_shot| {
-            ma.ma_sound_uninit(one_shot.sound);
-            self.allocator.destroy(one_shot.sound);
+        for (doomed.items) |entity| self.letGoOfMusic(entity);
+        var iterator = self.sounds.iterator();
+        while (iterator.next()) |entry| {
+            kept_mod.letGo(self, .{ .source = .{ .entity = entry.key_ptr.*, .record = entry.value_ptr.* } });
         }
-        self.one_shots.clearRetainingCapacity();
+        self.sounds.clearRetainingCapacity();
+        // In a tick that runs again, one that waits to be asked for began after
+        // this: it is not there yet.
+        const spared: u32 = if (self.in_tick) rerun_mod.waiting_bit else 0;
+        var index: usize = 0;
+        while (index < self.one_shots.items.len) {
+            if (self.one_shots.items[index].id & spared != 0) index += 1 else kept_mod.letGo(self, .{ .one_shot = self.one_shots.orderedRemove(index) });
+        }
         self.weather.forget();
         self.warned_no_listener = false;
     }
@@ -1412,6 +1652,8 @@ pub const AudioEngine = struct {
         var target_buffer: [asset_path.max_path_len]u8 = undefined;
         const target = asset_path.normalize(&target_buffer, described) orelse return;
 
+        // They hold on to the file as it was.
+        kept_mod.releaseAll(self);
         if (self.clip_imports.fetchRemove(target)) |removed| self.allocator.free(removed.key);
         // A clip that failed may load now; forget that it did.
         var failed_keys: std.ArrayList([]const u8) = .empty;
@@ -1434,7 +1676,7 @@ pub const AudioEngine = struct {
             const signature = &entry.value_ptr.signature;
             if (sameClip(signature.clip[0..signature.clip_len], target)) doomed.append(self.allocator, entry.key_ptr.*) catch return;
         }
-        for (doomed.items) |entity| self.removeEntity(entity);
+        for (doomed.items) |entity| self.letGoOf(entity);
 
         doomed.clearRetainingCapacity();
         var players = self.music.iterator();
@@ -1444,7 +1686,7 @@ pub const AudioEngine = struct {
             const previous = if (record.previous) |*track| sameClip(track.name[0..track.name_len], target) else false;
             if (active or previous) doomed.append(self.allocator, entry.key_ptr.*) catch return;
         }
-        for (doomed.items) |entity| self.removeMusic(entity);
+        for (doomed.items) |entity| self.letGoOfMusic(entity);
     }
 
     /// Sounds currently held for entities (tests, the status strip).
@@ -1718,6 +1960,24 @@ pub const AudioEngine = struct {
         return out.toOwnedSliceSentinel(self.allocator, 0);
     }
 };
+
+fn placeOf(position: ?math.Vec) ?[3]f32 {
+    const place = position orelse return null;
+    return .{ place[0], place[1], place[2] };
+}
+
+/// How far a sound has got, in frames of its clip.
+fn cursorOf(sound: *ma.ma_sound) u64 {
+    var frame: ma.ma_uint64 = 0;
+    return if (ma.ma_sound_get_cursor_in_pcm_frames(sound, &frame) == ma.MA_SUCCESS) frame else 0;
+}
+
+/// How many frames of its clip a sound plays in one of the mixer's.
+fn framesPerMixed(sound: *ma.ma_sound, mixed: u32) f64 {
+    var rate: ma.ma_uint32 = 0;
+    if (ma.ma_sound_get_data_format(sound, null, null, &rate, null, 0) != ma.MA_SUCCESS or rate == 0) return 1;
+    return @as(f64, @floatFromInt(rate)) / @as(f64, @floatFromInt(mixed));
+}
 
 /// Whether a clip path as a component spells it names `target` (canonical).
 fn sameClip(clip: []const u8, target: []const u8) bool {
