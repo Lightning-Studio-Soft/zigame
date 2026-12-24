@@ -595,8 +595,8 @@ sentence and next step. Git comes the same way (`setup_git.zig`, `src/editor/git
 behind the card, Settings and the command line. `accounts.zig` keeps the person's accounts in their
 own folder, and `launch.zig` makes one a `SetUp`: the program, folder, variables and arguments an
 agent starts with. **Every start of an agent goes through `launch.zig`**, a status question and a
-sign-out too, or another account than the chosen one would run; `launch_tests.zig` looks through
-`src/` for one that does not. What a secret holds is hidden in every line a program prints, in the log
+sign-out too, or another account than the chosen one would run; `launch_scan_tests.zig` looks
+through `src/` for one that does not. What a secret holds is hidden in every line a program prints, in the log
 and in a crash report (`util/secret_words.zig`). Which account a project uses is in the person's file by
 the project's path, never the project's own word: a cloned one could name an account otherwise.
 

@@ -1,8 +1,8 @@
 //! **Every coding agent is started from here**: a turn, a lane's session, "are you signed
 //! in", its version, its models, signing in and out. What the program is given is made in
 //! one place, so a set-up of the person's own (`account.zig`) holds for all of them, and
-//! none is asked about one account while another answers (`launch_tests.zig` reads the
-//! sources for a start that goes around this file).
+//! none is asked about one account while another answers (`launch_scan_tests.zig` reads
+//! the sources for a start that goes around this file).
 //!
 //! What a program's environment is, the later over the earlier:
 //!
@@ -313,5 +313,6 @@ pub fn run(allocator: Allocator, io: std.Io, given: *const Environ, options: std
 }
 
 test {
+    _ = @import("launch_scan_tests.zig");
     _ = @import("launch_tests.zig");
 }
