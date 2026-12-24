@@ -27,6 +27,7 @@ const std = @import("std");
 const agent_api = @import("../agent/api.zig");
 const claude = @import("../agent/claude.zig");
 const codex = @import("../agent/codex.zig");
+const launch = @import("../agent/launch.zig");
 const process_tree = @import("../agent/process_tree.zig");
 const stream = @import("../agent/stream.zig");
 const ops_api = @import("../ops/api.zig");
@@ -143,6 +144,12 @@ pub const Base = struct {
     approvals_via_mcp: bool = true,
     project_settings: bool = true,
     auto_compact_tokens: ?u32 = null,
+    /// The person's account the main CLI runs with: a lane's session is its too.
+    set_up: ?*launch.SetUp = null,
+
+    fn release(self: Base) void {
+        if (self.set_up) |one| one.release();
+    }
 };
 
 pub const Options = struct {
@@ -255,6 +262,7 @@ pub const CodexLanes = struct {
             self.allocator.free(call.description);
         }
         self.calls.deinit(self.allocator);
+        if (self.base) |old| old.release();
         self.base_arena.deinit();
         self.allocator.destroy(self);
     }
@@ -265,17 +273,17 @@ pub const CodexLanes = struct {
     pub fn setBase(self: *CodexLanes, base: ?Base) Allocator.Error!void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        if (self.base) |old| old.release();
+        self.base = null;
         _ = self.base_arena.reset(.retain_capacity);
-        const new = base orelse {
-            self.base = null;
-            return;
-        };
+        const new = base orelse return;
         const arena = self.base_arena.allocator();
         var copy = new;
         copy.executable = try arena.dupe(u8, new.executable);
         copy.mcp_url = try arena.dupe(u8, new.mcp_url);
         copy.model = if (new.model) |value| try arena.dupe(u8, value) else null;
         copy.system_prompt_file = if (new.system_prompt_file) |value| try arena.dupe(u8, value) else null;
+        if (new.set_up) |one| _ = one.retain();
         self.base = copy;
     }
 
@@ -369,6 +377,7 @@ pub const CodexLanes = struct {
     pub fn start(self: *CodexLanes, arena: Allocator, request: lane_session_tools.StartRequest) error{OutOfMemory}!Reply {
         const limits, const in_run, const base_now = try self.baseCopy(arena, request);
         const base = base_now orelse return .{ .is_error = true, .text = not_codex_sentence };
+        defer base.release();
         if (std.mem.trim(u8, request.description, " \t\r\n").len == 0) return .{ .is_error = true, .text = "lane_agent needs a description: a few words that name the task" };
 
         // A new lane named from its task (`make-the-fox-pack`, `-2` when that
@@ -397,6 +406,7 @@ pub const CodexLanes = struct {
             .system_prompt_file = base.system_prompt_file,
             .approvals_via_mcp = base.approvals_via_mcp,
             .project_settings = base.project_settings,
+            .set_up = base.set_up,
         }) catch |err| return self.failedStart(arena, session, err);
         // Its token answers from here: the process calls as soon as it starts.
         self.mutex.lockUncancelable(self.io);
@@ -424,7 +434,7 @@ pub const CodexLanes = struct {
     }
 
     /// The limits for `request` and the base, its strings copied into `arena`
-    /// (a respawn of the main CLI may `setBase` meanwhile).
+    /// (a respawn of the main CLI may `setBase` meanwhile). The caller `release`s it.
     fn baseCopy(self: *CodexLanes, arena: Allocator, request: lane_session_tools.StartRequest) Allocator.Error!struct { Limits, bool, ?Base } {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -437,6 +447,7 @@ pub const CodexLanes = struct {
         copy.mcp_url = try arena.dupe(u8, base.mcp_url);
         copy.model = if (base.model) |value| try arena.dupe(u8, value) else null;
         copy.system_prompt_file = if (base.system_prompt_file) |value| try arena.dupe(u8, value) else null;
+        if (base.set_up) |one| _ = one.retain();
         return .{ limits, in_run, copy };
     }
 

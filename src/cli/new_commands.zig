@@ -48,6 +48,7 @@ pub const New = struct {
 };
 
 pub const table = [_]New{
+    .{ .command = "agent-setup", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "animation", .since = "1.1.0" },
     .{ .command = "behaviour", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "blender stage", .flag = "--spawn", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
@@ -55,6 +56,7 @@ pub const table = [_]New{
     .{ .command = "checkpoint", .since = "1.1.0", .not_yet_in = "1.1.0-rc.2" },
     .{ .command = "colorblind", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "docs features", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
+    .{ .command = "doctor", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "engine", .since = "1.1.0" },
     .{ .command = "features", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },
     .{ .command = "input context", .since = "1.1.0", .not_yet_in = "1.1.0-rc.3" },

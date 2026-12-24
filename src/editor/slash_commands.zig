@@ -436,6 +436,8 @@ pub const Person = enum {
     set_permission_bypass,
     /// Set up Blender: the setup card in the chat.
     setup_blender,
+    /// Set up a coding agent: its card in the chat (`agent_card.zig`).
+    setup_agent,
     /// `/turbo <policy>|off`: Turbo mode, the policy answering every prompt
     /// while no one is at the keyboard (`chat_turbo.zig`).
     turbo,
@@ -777,6 +779,8 @@ pub const commands = [_]Command{
     // Setting up Blender is the person's: the card, never a tool.
     .{ .name = "blender", .person = .setup_blender, .usage = "/blender", .help = "Set up Blender: find it, or install it for you from blender.org, and enable zigame's add-on (the setup card)." },
     .{ .name = "setup_blender", .person = .setup_blender, .usage = "/setup_blender", .help = "Open the Set up Blender card." },
+    // So is an agent: `zigame agent-setup` in a terminal.
+    .{ .name = "setup_agent", .person = .setup_agent, .usage = "/setup_agent", .help = "Set up a coding agent: install Claude Code, Codex or Antigravity CLI, and sign in, on a card in the chat." },
 
     // ─── The person's own (never agent tools) ──────────────────────────────
     .{ .name = "rollback", .person = .rollback, .usage = "/rollback <checkpoint id>", .help = "Restore an older checkpoint, through the confirmation card.", .positionals = &.{"id"}, .required = 1 },
@@ -1658,6 +1662,8 @@ pub const Route = union(enum) {
     permissions_page,
     /// Show the Set up Blender card in the chat.
     blender_card,
+    /// Show the card that sets up a coding agent, with every agent on it.
+    agent_card,
     /// `/replay` of a recording another zigame made and plays: off the frame,
     /// with its card (`ops/replay_background.zig`).
     replay_elsewhere: struct { request: api.ReplayRequest, frames: u64 },
@@ -1878,6 +1884,7 @@ fn runPerson(arena: Allocator, session: *Session, command: *const Command, perso
         .upload_release, .connect_itch => return .{ .route = .publish_sheet },
         .list_permissions => return .{ .route = .permissions_page },
         .setup_blender => return .{ .route = .blender_card },
+        .setup_agent => return .{ .route = .agent_card },
         .turbo => return .{ .route = .{ .turbo = first } },
         .remove_permission => {
             const all_projects = scopeAll(positionals) orelse return badScope(arena, shown, command);

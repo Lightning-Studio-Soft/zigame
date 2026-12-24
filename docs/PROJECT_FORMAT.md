@@ -2939,7 +2939,7 @@ makes one of its own)`, and counts no loss.
 
 ## Per-user files (outside any project)
 
-Six small JSON files live in the user's own config area, never in a project and never
+Eight small JSON files live in the user's own config area, never in a project and never
 in git. The first two are conveniences: a missing or corrupt one means defaults, never an
 error. The third, `signing.json`, is the person's code-signing setup (docs/PACKAGING.md →
 "Signing and what players see"): missing means builds are unsigned and say so; one
@@ -2949,7 +2949,11 @@ The fourth, `trusted.json`, is the folders the person trusted on the editor's tr
 so every folder asks — the safe way round. The fifth, `permissions.json`, is what the person
 always allows or denies, per project or for every project, and whether every prompt is skipped in a project (docs/PRIVACY.md → "What you always allow"): missing or
 corrupt means nothing is, so every tool asks. A sixth, `tripo.json`, is the person's own
-Tripo key (docs/ASSETS.md → "Tripo"): missing means no Tripo call is made.
+Tripo key (docs/ASSETS.md → "Tripo"): missing means no Tripo call is made. The last two,
+`agents.json` and `agent-secrets.json`, are the person's accounts with each coding agent and
+their secret variables (docs/EDITOR.md → "Your accounts"): missing means each agent runs as it is
+found; one that is damaged or a later zigame's is never written over, and a project whose account
+can't be read asks which one to use.
 
 Several zigames write them: two editors, or an editor and a command. Each file is replaced
 whole, so nobody reads half of one, and whoever changes a file reads it again first, in its
@@ -2964,6 +2968,7 @@ beside them is that turn. It is empty and stays there; delete it when you like.
 | `trusted.json` | `%APPDATA%\zigame\trusted.json` | `$XDG_CONFIG_HOME/zigame/trusted.json`, else `~/.config/zigame/trusted.json` | the trust card's **Trust this project**, and a project the person just made (`zigame new`, the welcome sheet, an example copy); Remove in Settings → Privacy (`editor/trusted_projects.zig`). `ZIGAME_TRUSTED_PROJECTS=<file>` points the editor at another list; a test build never touches this one |
 | `permissions.json` | `%APPDATA%\zigame\permissions.json` | `$XDG_CONFIG_HOME/zigame/permissions.json`, else `~/.config/zigame/permissions.json` | a click on **Always allow** on the chat's approval card, or the person's own Add, Remove and switch, and nothing else (`project/permissions.zig`, read by the approve bridge in `editor/agent_session.zig`): per project folder (and `""` for every project), each tool allowed or denied, when, a project tool's file digest, and the per-project switch that skips every prompt. Changed in Settings → Permissions, `zigame permissions <dir> add|deny|rm|reset|bypass`, `/allow_permission`, `/deny_permission`, `/remove_permission`, `/reset_permissions`, `/bypass_permissions` (`ops/permission_ops.zig`). `ZIGAME_PERMISSIONS=<file>` points the engine at another file; a test build never touches this one |
 | `tripo.json` | `%APPDATA%\zigame\tripo.json` | `$XDG_CONFIG_HOME/zigame/tripo.json`, else `~/.config/zigame/tripo.json` | the person only: `zigame tripo key set|clear` (`tripo/key.zig`; `{"zigame_tripo": 1, "api_key": "…"}`, mode 0600 on POSIX). No tool reads or writes it, and its value is never printed; a test build reads no key but one its test names (`Session.tripo_host.key_file`) |
+| `agents.json`, `agent-secrets.json` | `%APPDATA%\zigame\agents.json` | `$XDG_CONFIG_HOME/zigame/agents.json`, else `~/.config/zigame/agents.json` | the person only: Settings → Coding agents, the setup card's **I have my own set-up**, `zigame agent-setup <agent> add`, `change`, `remove` and `use` (`agent/accounts.zig`; mode 0600 for the secrets on POSIX). Also which account each project uses. `ZIGAME_AGENT_ACCOUNTS=<folder>` points zigame at others; a test build never touches these |
 
 **`recent.json`** is the list the welcome sheet shows (`editor/recent.zig`,
 `editor/user_paths.zig`):

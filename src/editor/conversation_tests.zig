@@ -71,18 +71,18 @@ test "clear empties the conversation and its arena keeps working afterwards" {
     try expectEqualStrings("cleared", convo.entries.items[0].system.text);
 }
 
-// ─── Console cards (Install / Sign in) ─────────
+// ─── Console cards ──────────────────────────────────────
 
 test "a console entry owns its process: clear (and deinit) stops and frees it" {
     var convo = Conversation.init(std.testing.allocator);
     defer convo.deinit();
     const argv: []const []const u8 = if (is_windows) &.{ "cmd.exe", "/c", "echo hi" } else &.{ "sh", "-c", "echo hi" };
     const process = try ConsoleProcess.start(std.testing.allocator, argv, ".", "echo hi");
-    const index = try convo.appendConsole(process, .install, "Claude Code", "");
+    const index = try convo.appendConsole(process, .blender_setup, "Blender", "");
     try expect(index == 0);
     try expect(convo.entries.items[0] == .console);
-    try expectEqualStrings("Claude Code", convo.entries.items[0].console.provider_name);
-    try expect(convo.entries.items[0].console.purpose == .install);
+    try expectEqualStrings("Blender", convo.entries.items[0].console.provider_name);
+    try expect(convo.entries.items[0].console.purpose == .blender_setup);
     try expect(!convo.entries.items[0].console.handled_exit);
 
     // `clear` releases the entry, which must stop and destroy the process

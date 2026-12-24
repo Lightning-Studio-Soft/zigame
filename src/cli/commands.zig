@@ -24,6 +24,7 @@ const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const agent_files = @import("../project/agent_files.zig");
 const play_look_command = @import("play_look_command.zig");
+const agent_setup_command = @import("agent_setup_command.zig");
 const features_command = @import("features_command.zig");
 const game = @import("../game.zig");
 const headless = @import("../gpu/headless.zig");
@@ -307,6 +308,8 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .colorblind => return color_commands.runColorblind(init, invocation, out),
         .docs => return runDocs(init, invocation, out),
         .features => return features_command.run(init, invocation, out),
+        .agent_setup => return agent_setup_command.run(init, invocation, out),
+        .doctor => return agent_setup_command.doctor(init, invocation, out),
         .ui => return ui_command.runUi(init, invocation, out),
         .update_check => return launched_game.runUpdateCheck(init, invocation, out),
         .update => return runUpdate(init, invocation, out),

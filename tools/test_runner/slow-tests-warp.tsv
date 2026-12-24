@@ -448,7 +448,7 @@
 3855723200	editor.state_graph_png_tests
 3853582300	assets.compressed.ktx2_tests
 3839308382	package.update_engine_safety_tests
-3824993500	editor.console_card_tests
+3824993500	agent.console_process_tests
 3811650000	ops.stage_spawn_tests
 3769612100	ops.smooth_present_tests
 3751239000	editor.about_version_tests

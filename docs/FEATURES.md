@@ -469,6 +469,13 @@ Claude Code, Codex or Antigravity CLI on your own account, or Gemini CLI with a 
 - **Where:** The button under the message box names the model: click it, or press Ctrl+Shift+M. `/login` signs you in again. The Stop button in the message box, or Esc there, ends a turn. Rules for every turn go into the project's AGENTS.md and .claude/CLAUDE.md, below zigame's part.
 - **Say:** “Which model are you, and when would a bigger one do better?”
 
+### Sign in your way, with more than one account
+
+Sign in with your plan, your company, a code on another device, a key, a gateway, Amazon Bedrock or Google Cloud. An agent can have several accounts, yours and your work's, each with its own folder and settings, and a project remembers its own. *New in 1.1.* [Read more](EDITOR.md#your-accounts)
+
+- **Where:** `/accounts` opens Settings → Coding agents: Sign in, Sign out, Set up, Add account, Change, Remove. The button under the message box (Ctrl+Shift+M) changes this project's account. In a terminal it is zigame agent-setup accounts.
+- **Say:** “Which of my accounts are you working on in this project?”
+
 ### Ask anything about zigame
 
 Ask in the chat how something is done, or what zigame can and cannot do. A few words after `/help` answer the same without the agent, and a short tour shows the editor. [Read more](EDITOR.md#the-chat)
@@ -680,7 +687,7 @@ An AI that does the work. You write in the chat what you want, as you would to a
 
 ### Which coding agents (AI) work in zigame
 
-The coding agent you have: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), Antigravity CLI from Google (a Google account, a free one too, with a weekly quota) or Gemini CLI, its older one (a paid API key or a company's licence). It runs on your computer and on your own account; zigame has no AI and no accounts of its own. If you have none, open or create a project: the chat offers to install one. Any other agent that speaks MCP can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
+You need to install one coding agent: Claude Code from Anthropic (a paid Claude plan or an API key), Codex from OpenAI (a ChatGPT account, a free one too, with small limits; or an API key), Antigravity CLI from Google (a Google account, a free one too, with weekly limits) or Gemini CLI, its older one (a paid API key or a company's licence). It runs on your computer and your own account; zigame has no AI itself. If you have none, the chat asks which account you have, installs its agent and signs you in. In a terminal: zigame agent-setup. Any agent that speaks MCP can work on a project through `zigame mcp <project>`. [Read more](EDITOR.md#choosing-the-agent-and-model)
 
 ### Gemini CLI and Antigravity, from Google
 
@@ -752,7 +759,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Bags, shops and long lists; A game in several languages; Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; and 12 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Bags, shops and long lists; A game in several languages; Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; and 13 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

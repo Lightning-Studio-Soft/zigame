@@ -46,8 +46,9 @@ pub const Handle = struct {
         while (!self.guard.tryLock()) std.atomic.spinLoopHint();
     }
 
-    /// Any thread, any time, once or more. Waits for nothing: the run then
-    /// answers as for any child a signal ended, or with `error.Canceled`.
+    /// Any thread, any time, once or more. It does not wait for the run, which
+    /// then answers as for any child a signal ended, or with `error.Canceled`; on
+    /// a Mac the kill itself takes a few milliseconds (`process_tree.killRest`).
     pub fn end(self: *Handle) void {
         if (comptime !possible) return;
         self.acquireHandle();
@@ -97,7 +98,9 @@ const Held = struct {
     tree: process_tree.ProcessTree,
 };
 
-/// Held for a table lookup or a kill, never across a wait.
+/// Held for a table lookup or a kill, never until a child has ended. A kill takes
+/// a few milliseconds on a Mac (`process_tree.killRest`), and whoever wants the
+/// lock spins as long.
 var lock: std.atomic.Mutex = .unlocked;
 var state: State = .off;
 var held: [max_held]?Held = @splat(null);
@@ -106,7 +109,7 @@ fn acquire() void {
     while (!lock.tryLock()) std.atomic.spinLoopHint();
 }
 
-/// The editor opened a project: from here on a child is held.
+/// The editor's first screen or a project opens: from here on a child is held.
 pub fn open() void {
     setState(.open);
 }
@@ -135,13 +138,14 @@ fn setState(to: State) void {
 }
 
 /// **The editor is closing**: kill every held child with what it started,
-/// and start no more. Waits for none: whoever ran it collects it.
+/// and start no more. Collects none: whoever ran it does.
 pub fn endAll() void {
     if (comptime !possible) return;
     acquire();
     defer lock.unlock();
     state = .ended;
-    for (&held) |*slot| if (slot.*) |*one| one.tree.kill(&one.child, true);
+    for (&held) |*slot| if (slot.*) |*one| one.tree.killOnce(&one.child, true);
+    for (&held) |*slot| if (slot.*) |*one| process_tree.killRest(&one.child);
 }
 
 /// How many children are held now (a test's).

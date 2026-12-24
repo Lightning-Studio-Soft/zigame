@@ -74,7 +74,7 @@ pub const Settings = struct {
     /// themselves (`crash_report.zig`). Nothing is ever uploaded.
     crash_reports: bool = false,
     /// **When the agent's CLI compacts its conversation**, in tokens:
-    /// Settings → Agent. Passed at every spawn — Claude Code's
+    /// Settings → Coding agents. Passed at every spawn — Claude Code's
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, Codex's
     /// `model_auto_compact_token_limit` — unless the person set their own;
     /// null is Auto, the CLI's own window. A file from before the setting has
@@ -99,6 +99,11 @@ pub const Settings = struct {
     /// 1.1" comes once after an update, and never on a first launch. A test
     /// build's editor had every one, so its chat holds only what a test puts there.
     news_seen: engine_release.Version = if (@import("builtin").is_test) .of("99") else .{},
+    /// **The accounts whose agent answered although its own status says "signed out"**: a
+    /// Codex on a provider of the person's own. The setup card does not ask those to sign in
+    /// again, until a turn fails for it (`agent_card.zig`). An account by its id, the usual
+    /// one by its agent's name: another account of the same agent is still asked.
+    accounts_that_answer: tips.Seen = .{},
 
     /// What `appearance.apply` needs out of this file.
     pub fn appearancePreferences(self: Settings) appearance.Preferences {
@@ -111,7 +116,7 @@ pub const Settings = struct {
 /// context; a model whose own window is smaller caps it there (Claude Code
 /// "capped to … by model", Codex clamps to the model's limit).
 pub const default_agent_compact_tokens: u32 = 300_000;
-/// The windows Settings → Agent offers, in its order; null is Auto.
+/// The windows Settings → Coding agents offers, in its order; null is Auto.
 pub const agent_compact_choices = [_]?u32{ 200_000, default_agent_compact_tokens, 400_000, null };
 /// The range a hand-edited window is clamped into: what Claude Code accepts
 /// ("100k–1M tokens", 2.1.301).
@@ -232,6 +237,10 @@ pub const Store = struct {
             if (std.meta.eql(self.current.news_seen, self.saved.news_seen)) self.current.news_seen = version;
             self.saved.news_seen = version;
         }
+        if (written.accounts_that_answer) |ids| {
+            if (std.meta.eql(self.current.accounts_that_answer, self.saved.accounts_that_answer)) self.current.accounts_that_answer = ids;
+            self.saved.accounts_that_answer = ids;
+        }
         if (written.tour_done) {
             self.current.tour_done = true;
             self.saved.tour_done = true;
@@ -248,11 +257,12 @@ pub const Store = struct {
 };
 
 /// What a person is told once: the tips and their switch, what a version brought,
-/// the first tour. A file without one of the keys (an older zigame wrote it) says
+/// the first tour, and that an agent is signed out which answers all the same. A file without one of the keys (an older zigame wrote it) says
 /// nothing about it.
 const SaidOnce = struct {
     tips: ?tips.State = null,
     news_seen: ?engine_release.Version = null,
+    accounts_that_answer: ?tips.Seen = null,
     tour_done: bool = false,
 };
 

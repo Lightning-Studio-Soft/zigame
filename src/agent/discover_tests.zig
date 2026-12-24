@@ -222,13 +222,13 @@ test "the newest VS Code extension binary wins, compared numerically" {
     try expect(std.mem.indexOf(u8, executable, "anthropic.claude-code-2.1.258-") != null);
 }
 
-test "the other providers carry an npm install hint and find nothing in an empty environment" {
+test "nothing is found in an empty environment, and only Gemini CLI's hint is npm's" {
     for ([_]api.Provider{ .codex, .gemini }) |provider| {
         var discovery = try discover.discoverWith(testing.allocator, .{ .io = testing.io, .env = .{}, .run_version = false }, provider);
         defer discover.deinitDiscovery(testing.allocator, &discovery);
         try expect(discovery.executable == null);
         try expect(discovery.provider == provider);
-        try expect(std.mem.indexOf(u8, discovery.install_hint, "npm install -g") != null);
+        try expectEqual(provider == .gemini, std.mem.indexOf(u8, discovery.install_hint, "npm install -g") != null);
     }
 }
 
@@ -440,7 +440,7 @@ test "another program called agy is passed over, and named when Antigravity CLI 
 }
 
 test "discoverAll returns one entry per provider, in declaration order" {
-    var discoveries = try discover.discoverAll(testing.allocator);
+    var discoveries = try discover.discoverAll(testing.allocator, .{});
     defer for (&discoveries) |*discovery| discover.deinitDiscovery(testing.allocator, discovery);
 
     try expect(discoveries.len == std.enums.values(api.Provider).len);
@@ -497,50 +497,6 @@ test "an untested CLI is never picked ahead of a tested one" {
 
 // ─── Install / sign-in commands ───────────────
 
-test "installCommand spawns the shell for Claude and npm directly for Codex/Gemini" {
-    var buffer: [discover.max_install_argv][]const u8 = undefined;
-    const claude = discover.installCommand(.claude, false, &buffer);
-    try expectEqualStrings(discover.installHint(.claude), claude.display);
-    if (is_windows) {
-        try expectEqualStrings("powershell.exe", claude.argv[0]);
-    } else {
-        try expectEqualStrings("bash", claude.argv[0]);
-    }
-
-    const codex = discover.installCommand(.codex, false, &buffer);
-    try expectEqualStrings(discover.installHint(.codex), codex.display);
-    const codex_joined = try std.mem.join(testing.allocator, " ", codex.argv);
-    defer testing.allocator.free(codex_joined);
-    try expect(std.mem.indexOf(u8, codex_joined, "npm") != null);
-    try expect(std.mem.indexOf(u8, codex_joined, "@openai/codex") != null);
-    if (is_windows) try expectEqualStrings("cmd.exe", codex.argv[0]);
-
-    const gemini = discover.installCommand(.gemini, false, &buffer);
-    try expect(std.mem.indexOf(u8, gemini.display, "@google/gemini-cli") != null);
-
-    // Antigravity CLI brings an installer of its own, as Claude Code does.
-    const antigravity = discover.installCommand(.antigravity, false, &buffer);
-    try expectEqualStrings(discover.installHint(.antigravity), antigravity.display);
-    try expect(std.mem.indexOf(u8, antigravity.display, "https://antigravity.google/cli/install.") != null);
-    try expectEqualStrings(if (is_windows) "powershell.exe" else "bash", antigravity.argv[0]);
-    try expect(std.mem.indexOf(u8, antigravity.argv[antigravity.argv.len - 1], "https://antigravity.google/cli/install.") != null);
-}
-
-test "installsWithNpm says of each CLI whether its command starts with npm" {
-    inline for (comptime std.enums.values(api.Provider)) |provider| {
-        try expectEqual(std.mem.startsWith(u8, discover.installHint(provider), "npm "), discover.installsWithNpm(provider));
-    }
-}
-
-test "installCommand(fake=true) is the same harmless echo for every provider" {
-    var buffer: [discover.max_install_argv][]const u8 = undefined;
-    inline for (comptime std.enums.values(api.Provider)) |provider| {
-        const command = discover.installCommand(provider, true, &buffer);
-        try expectEqualStrings("echo installed", command.display);
-        try expect(std.mem.indexOf(u8, command.argv[command.argv.len - 1], "echo installed") != null);
-    }
-}
-
 test "signInCommand: every CLI but Gemini's signs in headlessly" {
     const claude = discover.signInCommand(.claude);
     try expect(claude.args != null);
@@ -562,41 +518,29 @@ test "signInCommand: every CLI but Gemini's signs in headlessly" {
     try expectEqualStrings("agy login", antigravity.display);
 }
 
-test "hasNpm finds npm.cmd/npm on PATH and is false in an empty environment" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    try expect(!try discover.hasNpm(testing.allocator, testing.io, .{}));
-
-    const npm_name = if (is_windows) "npm.cmd" else "npm";
-    try sandbox.writeNamed("bin", npm_name);
-    const bin = try sandbox.join("bin");
-    defer testing.allocator.free(bin);
-    try expect(try discover.hasNpm(testing.allocator, testing.io, .{ .path = bin }));
-}
-
 test "checkSignedIn reads Claude's JSON status and Codex's text status" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
 
     const claude_in = try sandbox.writeOutputScript("bin", if (is_windows) "fake_claude.cmd" else "fake_claude", "{\"loggedIn\":true,\"email\":\"a@b.test\"}");
     defer testing.allocator.free(claude_in);
-    try expect(discover.checkSignedIn(testing.allocator, testing.io, claude_in, .claude) == .signed_in);
+    try expect(discover.checkSignedIn(testing.allocator, testing.io, claude_in, .claude, null) == .signed_in);
 
     const claude_out = try sandbox.writeOutputScript("bin", if (is_windows) "fake_claude_out.cmd" else "fake_claude_out", "{\"loggedIn\":false}");
     defer testing.allocator.free(claude_out);
-    try expect(discover.checkSignedIn(testing.allocator, testing.io, claude_out, .claude) == .signed_out);
+    try expect(discover.checkSignedIn(testing.allocator, testing.io, claude_out, .claude, null) == .signed_out);
 
     const codex_in = try sandbox.writeOutputScript("bin", if (is_windows) "fake_codex.cmd" else "fake_codex", "Logged in using ChatGPT");
     defer testing.allocator.free(codex_in);
-    try expect(discover.checkSignedIn(testing.allocator, testing.io, codex_in, .codex) == .signed_in);
+    try expect(discover.checkSignedIn(testing.allocator, testing.io, codex_in, .codex, null) == .signed_in);
 
     const codex_out = try sandbox.writeOutputScript("bin", if (is_windows) "fake_codex_out.cmd" else "fake_codex_out", "Not logged in");
     defer testing.allocator.free(codex_out);
-    try expect(discover.checkSignedIn(testing.allocator, testing.io, codex_out, .codex) == .signed_out);
+    try expect(discover.checkSignedIn(testing.allocator, testing.io, codex_out, .codex, null) == .signed_out);
 
     // Gemini has no probe; an executable that does not exist is `.unknown` either way.
-    try expect(discover.checkSignedIn(testing.allocator, testing.io, "definitely-not-a-real-exe", .gemini) == .unknown);
-    try expect(discover.checkSignedIn(testing.allocator, testing.io, "definitely-not-a-real-exe", .claude) == .unknown);
+    try expect(discover.checkSignedIn(testing.allocator, testing.io, "definitely-not-a-real-exe", .gemini, null) == .unknown);
+    try expect(discover.checkSignedIn(testing.allocator, testing.io, "definitely-not-a-real-exe", .claude, null) == .unknown);
 }
 
 test "checkSignedIn hears a signed-out CLI as the real ones say it: Claude exits 1, Codex may answer on stderr" {
@@ -610,14 +554,14 @@ test "checkSignedIn hears a signed-out CLI as the real ones say it: Claude exits
         \\{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty","loginExpiresAt":null}
     , 1, false);
     defer testing.allocator.free(claude_out);
-    try expectEqual(discover.SignInStatus.signed_out, discover.checkSignedIn(testing.allocator, testing.io, claude_out, .claude));
+    try expectEqual(discover.SignInStatus.signed_out, discover.checkSignedIn(testing.allocator, testing.io, claude_out, .claude, null));
 
     // An API key in the environment: exit 0, signed in.
     const claude_key = try sandbox.writeAnswerScript(if (is_windows) "claude_key.cmd" else "claude_key",
         \\{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","apiKeySource":"ANTHROPIC_API_KEY"}
     , 0, false);
     defer testing.allocator.free(claude_key);
-    try expectEqual(discover.SignInStatus.signed_in, discover.checkSignedIn(testing.allocator, testing.io, claude_key, .claude));
+    try expectEqual(discover.SignInStatus.signed_in, discover.checkSignedIn(testing.allocator, testing.io, claude_key, .claude, null));
 
     // Bedrock, Vertex and the like sign in outside Anthropic's own login, so
     // `loggedIn` cannot speak for them: never a false "not signed in".
@@ -625,20 +569,20 @@ test "checkSignedIn hears a signed-out CLI as the real ones say it: Claude exits
         \\{"loggedIn":false,"authMethod":"none","apiProvider":"bedrock"}
     , 1, false);
     defer testing.allocator.free(claude_cloud);
-    try expectEqual(discover.SignInStatus.unknown, discover.checkSignedIn(testing.allocator, testing.io, claude_cloud, .claude));
+    try expectEqual(discover.SignInStatus.unknown, discover.checkSignedIn(testing.allocator, testing.io, claude_cloud, .claude, null));
 
     // A failure that is not a status (no JSON) still cannot say.
     const claude_broken = try sandbox.writeAnswerScript(if (is_windows) "claude_broken.cmd" else "claude_broken", "error: unknown command auth", 1, false);
     defer testing.allocator.free(claude_broken);
-    try expectEqual(discover.SignInStatus.unknown, discover.checkSignedIn(testing.allocator, testing.io, claude_broken, .claude));
+    try expectEqual(discover.SignInStatus.unknown, discover.checkSignedIn(testing.allocator, testing.io, claude_broken, .claude, null));
 
     // `codex login status` signed out, on stderr with exit 1.
     const codex_out = try sandbox.writeAnswerScript(if (is_windows) "codex_err_out.cmd" else "codex_err_out", "Not logged in", 1, true);
     defer testing.allocator.free(codex_out);
-    try expectEqual(discover.SignInStatus.signed_out, discover.checkSignedIn(testing.allocator, testing.io, codex_out, .codex));
+    try expectEqual(discover.SignInStatus.signed_out, discover.checkSignedIn(testing.allocator, testing.io, codex_out, .codex, null));
     const codex_in = try sandbox.writeAnswerScript(if (is_windows) "codex_err_in.cmd" else "codex_err_in", "Logged in using ChatGPT", 0, true);
     defer testing.allocator.free(codex_in);
-    try expectEqual(discover.SignInStatus.signed_in, discover.checkSignedIn(testing.allocator, testing.io, codex_in, .codex));
+    try expectEqual(discover.SignInStatus.signed_in, discover.checkSignedIn(testing.allocator, testing.io, codex_in, .codex, null));
 }
 
 test "checkSignedIn hears what Antigravity CLI's own status command says" {
@@ -657,10 +601,10 @@ test "checkSignedIn hears what Antigravity CLI's own status command says" {
         const script = try std.fmt.bufPrint(&name, "agy_{d}{s}", .{ index, if (is_windows) ".cmd" else "" });
         const executable = try sandbox.writeAnswerScript(script, case.said, case.exit_code, true);
         defer testing.allocator.free(executable);
-        expectEqual(case.status, discover.checkSignedIn(testing.allocator, testing.io, executable, .antigravity)) catch |err| {
+        expectEqual(case.status, discover.checkSignedIn(testing.allocator, testing.io, executable, .antigravity, null)) catch |err| {
             std.debug.print("\"{s}\" with exit {d}\n", .{ case.said, case.exit_code });
             return err;
         };
     }
-    try expectEqual(discover.SignInStatus.unknown, discover.checkSignedIn(testing.allocator, testing.io, "definitely-not-a-real-exe", .antigravity));
+    try expectEqual(discover.SignInStatus.unknown, discover.checkSignedIn(testing.allocator, testing.io, "definitely-not-a-real-exe", .antigravity, null));
 }

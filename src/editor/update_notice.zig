@@ -255,6 +255,8 @@ pub const Answer = enum { daily, no_thanks };
 pub fn raiseQuestion(self: *ChatPane) void {
     const state = self.update_check orelse return;
     if (self.trust_prompt != null or state.choice != .not_asked) return;
+    // One card at a time: an agent comes first.
+    if (self.agentNeed() != .nothing or self.setupNeeded()) return;
     state.choice = .off;
     self.update_question = true;
 }

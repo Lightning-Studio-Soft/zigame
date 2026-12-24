@@ -9,16 +9,18 @@
 //! - as the agent starts, its own status command is asked (never a model call): signed out, the
 //!   setup card's Sign in is up before the person types;
 //! - `/login` signs it in again on purpose, without an error first;
-//! - a sign-in failure mid-session offers Sign in and Check again — on the card's row too, even
-//!   though the expired login's status still said "signed in" — and signing in clears them.
+//! - a sign-in failure mid-session offers Sign in and Look again, and Sign in on the card, even
+//!   though the expired login's status still said "signed in"; signing in clears them, and the
+//!   agent starts on the new login by itself.
 const std = @import("std");
 const builtin = @import("builtin");
 const dvui = @import("dvui");
+const agent_card = @import("agent_card.zig");
 const agent_mod = @import("../agent/agent.zig");
 const session_mod = @import("agent_session.zig");
 const ops = @import("../ops/ops.zig");
 const chat_pane = @import("chat_pane.zig");
-const conversation = @import("conversation.zig");
+const setup = @import("../agent/setup.zig");
 const mentions = @import("mentions.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
@@ -28,7 +30,6 @@ const ui_lint = @import("ui_lint.zig");
 const ChatPane = chat_pane.ChatPane;
 const AgentSession = session_mod.AgentSession;
 const Harness = harness_mod.Harness;
-const SignInStatus = agent_mod.discover.SignInStatus;
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -37,7 +38,6 @@ const is_windows = builtin.os.tag == .windows;
 const scales = [_]f32{ 1, 1.75 };
 const column_width: f32 = 560;
 const column_height: f32 = 760;
-const claude_index = @backingInt(agent_mod.Provider.claude);
 
 /// What the stand-in's `auth status --json` prints, signed in (an expired
 /// login too: its credentials are still on disk) and signed out — the
@@ -69,7 +69,7 @@ const done_result =
 const State = enum { out, in, expired, garbage };
 
 /// A live chat pane over an `AgentSession` whose only CLI is the stand-in in
-/// a scratch PATH (`AgentSession.discovery_env`).
+/// a scratch PATH.
 const Fixture = struct {
     tmp: std.testing.TmpDir,
     dir_path: []u8,
@@ -112,8 +112,10 @@ const Fixture = struct {
         };
         const agent = try AgentSession.createWithAll(allocator, &session.project, .{ .provider = .claude }, discoveries);
         errdefer agent.destroy();
-        agent.discovery_env = .{ .path = bin_path };
-        try agent.rediscover();
+        const here: setup.Options = .{ .env = .{ .path = bin_path }, .homes = .{ .home = dir_path }, .git = .here };
+        var found = try setup.look(allocator, std.testing.io, here);
+        defer found.deinit();
+        try agent.takeLook(&found);
         if (!agent.available()) return error.StandInNotFound;
         try agent.setMcpUrl("http://127.0.0.1:1/mcp");
         self.* = .{
@@ -127,6 +129,7 @@ const Fixture = struct {
         };
         // What the editor's shell does (`Shell.init`).
         self.pane.check_sign_in_at_start = true;
+        self.pane.agent_card.look_options = here;
         try self.setState(state);
         return self;
     }
@@ -222,7 +225,7 @@ const Fixture = struct {
     }
 
     /// Wheel over the message list towards the tagged widget until it is on
-    /// screen (`setup_card_tests.zig` does the same).
+    /// screen (`agent_card_tests.zig` does the same).
     fn reveal(self: *Fixture, harness: *Harness, tag: []const u8) !void {
         var notches: usize = 0;
         while (notches < 40) : (notches += 1) {
@@ -253,18 +256,6 @@ const Fixture = struct {
         for (self.pane.convo.entries.items) |entry| switch (entry) {
             .system => |system| if (std.mem.indexOf(u8, system.text, needle) != null) {
                 found = system.text;
-            },
-            else => {},
-        };
-        return found;
-    }
-
-    /// The newest console card of `purpose`, or null.
-    fn console(self: *Fixture, purpose: conversation.ConsolePurpose) ?*conversation.Console {
-        var found: ?*conversation.Console = null;
-        for (self.pane.convo.entries.items) |*entry| switch (entry.*) {
-            .console => |*card| if (card.purpose == purpose) {
-                found = card;
             },
             else => {},
         };
@@ -397,12 +388,7 @@ fn expectLintClean(fixture: *Fixture, harness: *Harness, label: []const u8) !voi
 
 /// The status asked at the agent's latest start has answered.
 fn startAnswered(fixture: *Fixture) bool {
-    return fixture.pane.probe == null and fixture.pane.sign_in_checked_spawns == fixture.agent.spawns and
-        fixture.pane.sign_in_status[claude_index] != null;
-}
-
-fn probeIdle(fixture: *Fixture) bool {
-    return fixture.pane.probe == null;
+    return fixture.pane.probe == null and fixture.pane.sign_in_checked_spawns == fixture.agent.spawns;
 }
 
 fn isReady(fixture: *Fixture) bool {
@@ -413,9 +399,15 @@ fn turnEnded(fixture: *Fixture) bool {
     return !fixture.pane.busy and fixture.pane.turn >= 1;
 }
 
-fn signInExited(fixture: *Fixture) bool {
-    const card = fixture.console(.sign_in) orelse return false;
-    return card.handled_exit;
+/// The card has gone by itself, and the CLI runs.
+fn signedInAgain(fixture: *Fixture) bool {
+    return !fixture.pane.setupNeeded() and fixture.agent.isRunning();
+}
+
+/// The card's next step is Sign in.
+fn asksToSignIn(fixture: *Fixture, harness: *Harness) !bool {
+    if (!fixture.pane.setupCardShown() or fixture.pane.agent_card.stage(fixture.agent) != .sign_in) return false;
+    return fixture.drawn(harness, agent_card.primary_tag);
 }
 
 test "as the agent starts, a CLI whose own status says signed out brings up the setup card's Sign in before the person types" {
@@ -427,19 +419,14 @@ test "as the agent starts, a CLI whose own status says signed out brings up the 
         try fixture.agent.spawn();
         try fixture.waitFor(&harness, "the status asked at the start", startAnswered);
         try harness.settle(fixture, 4);
-
-        try expectEqual(@as(?SignInStatus, .signed_out), fixture.pane.sign_in_status[claude_index]);
-        try expect(fixture.pane.setupCardShown());
-        try expect(fixture.noteWith("Claude Code is not signed in: press Sign in on the card above") != null);
-        if (!try fixture.drawn(&harness, chat_pane.setup_sign_in_tags[claude_index])) {
+        if (!try asksToSignIn(fixture, &harness)) {
             std.debug.print("@{d}: signed out at the start, but the card has no Sign in\n", .{scale});
             return error.NoSignInButton;
         }
-        try expect(try fixture.drawn(&harness, chat_pane.setup_check_again_tag));
         // A hint, not a gate: the CLI still runs and the composer is there.
         try expect(fixture.agent.isRunning());
         try expect(try fixture.drawn(&harness, chat_pane.composer_tag));
-        try fixture.reveal(&harness, chat_pane.setup_sign_in_tags[claude_index]);
+        try fixture.reveal(&harness, agent_card.primary_tag);
         try expectLintClean(fixture, &harness, "signed out at the start");
     }
 }
@@ -453,10 +440,8 @@ test "as the agent starts, a status that says signed in, or cannot say, changes 
         try fixture.agent.spawn();
         try fixture.waitFor(&harness, "the status asked at the start", startAnswered);
         try harness.settle(fixture, 4);
-        try expectEqual(@as(?SignInStatus, if (state == .in) .signed_in else .unknown), fixture.pane.sign_in_status[claude_index]);
         try expect(!fixture.pane.setupCardShown());
-        try expect(fixture.noteWith("not signed in") == null);
-        try expect(!try fixture.drawn(&harness, chat_pane.setup_sign_in_tags[claude_index]));
+        try expect(!try fixture.drawn(&harness, agent_card.card_tag));
         // Asked once per start: a frame later nothing is asked again.
         try harness.settle(fixture, 4);
         try expect(fixture.pane.probe == null);
@@ -472,7 +457,7 @@ test "/login and /signin are the sign-in, listed in the / popup" {
     try std.testing.expectEqualStrings("login", out[0].name);
 }
 
-test "/login signs the agent in again on purpose: its own sign-in in a console card, and Check again starts it on the new one" {
+test "/login signs the agent in again on purpose: its own sign-in on the card, and the agent starts on the new one by itself" {
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
@@ -484,35 +469,22 @@ test "/login signs the agent in again on purpose: its own sign-in in a console c
         try fixture.waitFor(&harness, "the stand-in's init", isReady);
         try fixture.waitFor(&harness, "the status asked at the start", startAnswered);
         try expect(!fixture.pane.setupCardShown());
+        // Only its own sign-in makes it signed in again.
         try fixture.setState(.out);
-
-        try fixture.send(&harness, "/login");
-        const card = fixture.console(.sign_in) orelse {
-            std.debug.print("@{d}: /login started no sign-in\n", .{scale});
-            return error.NoSignInCard;
-        };
-        try expect(std.mem.indexOf(u8, card.process.commandText(), "auth login") != null);
-        try expect(fixture.pane.setupCardShown());
-        try fixture.waitFor(&harness, "the sign-in to finish", signInExited);
-        try fixture.waitFor(&harness, "the status after the sign-in", probeIdle);
-        try harness.settle(fixture, 4);
-        try expectEqual(@as(?SignInStatus, .signed_in), fixture.pane.sign_in_status[claude_index]);
-        try expect(fixture.noteWith("Signed in. Click Check again.") != null);
-        try fixture.reveal(&harness, chat_pane.setup_check_again_tag);
-        try expectLintClean(fixture, &harness, "signed in again, before Check again");
-
-        // Check again: the card goes and the CLI starts again, on the new sign-in.
         const spawns = fixture.agent.spawns;
-        try fixture.clickTag(&harness, chat_pane.setup_check_again_tag);
-        try fixture.waitFor(&harness, "Check again's status check", probeIdle);
+        try fixture.send(&harness, "/login");
+        try fixture.waitFor(&harness, "the agent on its new sign-in", signedInAgain);
         try harness.settle(fixture, 4);
-        try expect(!fixture.pane.setupCardShown());
         try expectEqual(spawns + 1, fixture.agent.spawns);
-        try expect(fixture.agent.isRunning());
+        try expect(!try fixture.drawn(&harness, agent_card.card_tag));
+        // The line of an empty chat says that it is ready, so no note does.
+        try expect(try fixture.drawn(&harness, agent_card.ready_tag));
+        try expect(fixture.noteWith("Claude Code is ready.") == null);
+        try expectLintClean(fixture, &harness, "signed in again");
     }
 }
 
-test "a sign-in that fails mid-session, in an expired login's own words, offers Sign in and Check again on the card and the chips; signing in clears them" {
+test "a sign-in that fails mid-session, in an expired login's own words, offers Sign in and Look again on the chips and Sign in on the card; signing in clears them" {
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
@@ -530,42 +502,29 @@ test "a sign-in that fails mid-session, in an expired login's own words, offers 
         try harness.settle(fixture, 4);
         try expect(fixture.pane.auth_error);
         try expect(fixture.noteWith(expired_text) != null);
-        if (!fixture.hasChip("Sign in") or !fixture.hasChip("Check again") or fixture.hasChip("Fix the error")) {
+        if (!fixture.hasChip("Sign in") or !fixture.hasChip("Look again") or fixture.hasChip("Fix the error")) {
             fixture.printChips(scale, "after the expired login,");
             return error.WrongNextSteps;
         }
-        // The card's row offers Sign in, not the stale "Signed in" its
-        // status said at the start.
-        if (!try fixture.drawn(&harness, chat_pane.setup_sign_in_tags[claude_index])) {
-            std.debug.print("@{d}: the expired login's row has no Sign in\n", .{scale});
+        // The card offers Sign in, whatever its status said at the start.
+        if (!try asksToSignIn(fixture, &harness)) {
+            std.debug.print("@{d}: the expired login's card has no Sign in\n", .{scale});
             return error.NoSignInButton;
         }
         try expectLintClean(fixture, &harness, "expired login");
 
-        // Sign in: the chip arms the card's row, a click confirms it.
+        // Sign in: one click, and the rest goes by itself.
         try fixture.clickTag(&harness, fixture.chipTag("Sign in") orelse return error.NoSignInChip);
-        try harness.settle(fixture, 4);
-        try fixture.clickTag(&harness, chat_pane.setup_sign_in_tags[claude_index]);
-        _ = fixture.console(.sign_in) orelse return error.NoSignInCard;
-        try fixture.waitFor(&harness, "the sign-in to finish", signInExited);
-        try fixture.waitFor(&harness, "the status after the sign-in", probeIdle);
-        try harness.settle(fixture, 4);
-        try expect(fixture.noteWith("Signed in. Click Check again.") != null);
-
-        // Check again — the card's own button, which a person on the card
-        // presses: the card and the chip it left go, the CLI restarts.
-        try expect(fixture.hasChip("Check again"));
-        try fixture.reveal(&harness, chat_pane.setup_check_again_tag);
-        try fixture.clickTag(&harness, chat_pane.setup_check_again_tag);
-        try fixture.waitFor(&harness, "Check again's status check", probeIdle);
+        try fixture.waitFor(&harness, "the agent on its new sign-in", signedInAgain);
         try fixture.waitFor(&harness, "the restarted stand-in's init", isReady);
         try harness.settle(fixture, 4);
         try expect(!fixture.pane.auth_error);
-        try expect(!fixture.pane.setupCardShown());
-        if (fixture.hasChip("Sign in") or fixture.hasChip("Check again")) {
+        if (fixture.hasChip("Sign in") or fixture.hasChip("Look again")) {
             fixture.printChips(scale, "signed in again,");
             return error.SignInChipsStayed;
         }
+        // Under a talk there is no such line: a note says it.
+        try expect(fixture.noteWith("Claude Code is ready.") != null);
         try expectLintClean(fixture, &harness, "signed in again");
 
         // And the next turn works.

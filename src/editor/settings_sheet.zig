@@ -62,6 +62,7 @@ pub const max_trusted_rows = privacy_page_mod.max_trusted_rows;
 pub const trusted_remove_tags = privacy_page_mod.trusted_remove_tags;
 pub const agent_compact_tags = agent_page_mod.agent_compact_tags;
 pub const sign_in_again_tag = agent_page_mod.sign_in_again_tag;
+pub const Provider = agent_page_mod.Provider;
 pub const blender_tag = art_page_mod.blender_tag;
 
 pub const Bus = settings_mix.Bus;
@@ -114,6 +115,9 @@ pub const Outcome = union(enum) {
     /// (`ChatPane.signInAgain`, its console card and the setup card's Check
     /// again), so the request crosses to it through the shell.
     sign_in_again,
+    /// Agent → "Set up" beside one that isn't there or doesn't work: the
+    /// setup card is the CHAT's too (`ChatPane.setUpAgent`).
+    set_up_agent: Provider,
 };
 
 /// Where the sheet is drawn, and what it changes.
@@ -217,6 +221,7 @@ pub const SettingsSheet = struct {
         _ = self.nav.clear();
         rows.forget();
         self.privacy_page.show(allocator);
+        if (self.page == .agent) self.agent_page.accounts.show(allocator);
         const live = session orelse {
             if (self.page.needsProject()) self.page = .appearance;
             return;
@@ -238,6 +243,7 @@ pub const SettingsSheet = struct {
         _ = self.nav.clear();
         rows.forget();
         self.page = page;
+        if (page == .agent) self.agent_page.accounts.show(allocator);
         if (session) |live| self.enter(live, allocator);
     }
 
@@ -256,11 +262,18 @@ pub const SettingsSheet = struct {
         }
     }
 
+    /// The sheet goes off the screen, however: an account's form and a sign-in that runs
+    /// there go with it, and nobody waits for one that nobody sees.
+    pub fn closed(self: *SettingsSheet) void {
+        self.agent_page.accounts.forget();
+    }
+
     /// Release what `show` read (the trusted list, the always-allowed rows).
     pub fn deinit(self: *SettingsSheet, allocator: Allocator) void {
         self.privacy_page.deinit(allocator);
         self.permissions_page.deinit();
         self.tripo_page.deinit();
+        self.agent_page.accounts.deinit();
     }
 
     pub fn slice(self: *const SettingsSheet) []const Bus {
@@ -414,6 +427,8 @@ pub const SettingsSheet = struct {
         // A typed Tripo key goes the moment its page is left or the sheet
         // closes: it is wiped, never kept for a later visit.
         if (self.page != .art_tools or self.nav.searching() or outcome == .close or outcome == .open_blender_card) self.tripo_page.forget();
+        // An account's form and a sign-in under way go the same way.
+        if (self.page != .agent or outcome == .close) self.agent_page.accounts.forget();
         self.rebaselineSaved(outcome);
         return outcome;
     }
@@ -531,6 +546,7 @@ pub const SettingsSheet = struct {
             event.handled = true;
             if (self.nav.clear()) return false;
             return switch (self.page) {
+                .agent => !self.agent_page.accounts.search.clear(),
                 .permissions => !self.permissions_page.search.clear(),
                 .privacy => !self.privacy_page.search.clear(),
                 .physics => !self.physics_page.search.clear(),
@@ -548,6 +564,8 @@ pub const SettingsSheet = struct {
             .agent => switch (self.agent_page.draw(current, host.session != null, height)) {
                 .none => {},
                 .sign_in_again => return .sign_in_again,
+                .accounts => |words| return .{ .mixed = words },
+                .set_up => |provider| return .{ .set_up_agent = provider },
                 .compact => |index| {
                     _ = saved(host);
                     return .{ .mixed = if (settings.agent_compact_choices[index] == null)
@@ -638,15 +656,16 @@ pub const SettingsSheet = struct {
 
 /// **Every file the sheet is drawn from**, by base name (`isOwnSource`).
 pub const source_files = [_][]const u8{
-    "settings_sheet.zig",          "settings_nav.zig",              "settings_rows.zig",
-    "settings_mix.zig",            "appearance_settings_page.zig",  "agent_settings_page.zig",
-    "privacy_settings_page.zig",   "permissions_settings_page.zig", "permissions_turbo.zig",
-    "lanes_settings_page.zig",     "art_settings_page.zig",         "tripo_settings_page.zig",
-    "signing_settings_page.zig",   "window_settings_page.zig",      "metadata_settings_page.zig",
-    "rendering_settings_page.zig", "physics_settings_page.zig",     "audio_settings_page.zig",
-    "snap_settings_page.zig",      "input_sheet.zig",               "update_notice.zig",
-    "kept_settings_group.zig",     "settings_keys.zig",             "performance_settings_page.zig",
-    "network_settings_page.zig",   "search_field.zig",
+    "settings_sheet.zig",            "settings_nav.zig",              "settings_rows.zig",
+    "settings_mix.zig",              "appearance_settings_page.zig",  "agent_settings_page.zig",
+    "privacy_settings_page.zig",     "permissions_settings_page.zig", "permissions_turbo.zig",
+    "lanes_settings_page.zig",       "art_settings_page.zig",         "tripo_settings_page.zig",
+    "signing_settings_page.zig",     "window_settings_page.zig",      "metadata_settings_page.zig",
+    "rendering_settings_page.zig",   "physics_settings_page.zig",     "audio_settings_page.zig",
+    "snap_settings_page.zig",        "input_sheet.zig",               "update_notice.zig",
+    "kept_settings_group.zig",       "accounts_settings.zig",         "account_form.zig",
+    "sign_in_panel.zig",             "sign_in_ways.zig",              "settings_keys.zig",
+    "performance_settings_page.zig", "network_settings_page.zig",     "search_field.zig",
 };
 
 /// Whether a ui-dump `src_file` (a base name, or a path) is one of the

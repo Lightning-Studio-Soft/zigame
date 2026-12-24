@@ -35,6 +35,7 @@ const acp_cli = @import("acp_cli.zig");
 const antigravity_acp = @import("antigravity_acp.zig");
 const claude = @import("claude.zig");
 const gemini = @import("gemini.zig");
+const launch = @import("launch.zig");
 const models = @import("models.zig");
 const project_file = @import("project_file.zig");
 const turn_usage = @import("turn_usage.zig");
@@ -65,7 +66,7 @@ pub const lane_guide =
 
 /// Nobody is signed in. It keeps the stem `AgentSession.isAuthError` looks for,
 /// and ⚠ no other text here may: that would open the sign-in card.
-pub const sign_in_text = "Antigravity CLI is not signed in. Sign in with a Google account here, or run `agy login` once in a terminal, then click Check again.";
+pub const sign_in_text = "Antigravity CLI is not signed in. Sign in with a Google account here, or run `agy login` once in a terminal, then press Look again.";
 pub const untrusted_text = "Antigravity CLI starts only in a project you trust: it runs the hooks and servers in the folder's own .agents files as soon as it starts, and has no way to leave them out. Reopen the project and choose Trust, or use another agent.";
 pub const open_timeout_text = "Antigravity CLI did not open a session within two minutes. Run `agy` once in a terminal to see what it asks for.";
 pub const empty_answer_text = "Antigravity answered with nothing. Google's safety filter may have stopped the answer: try saying it another way.";
@@ -153,17 +154,17 @@ pub const antigravity_cli: acp_cli.Cli = .{
 
 // ─── Starting ────────────────────────────────────────────────────────────────
 
-/// `agy acp` in the person's own environment. It takes no settings on its
+/// `agy acp` in the environment of the person's set-up. It takes no settings on its
 /// command line, so what the person told it about asking is looked at first.
 fn prepare(host: *GeminiHost, arena: Allocator, config: api.SpawnConfig) api.Error!acp_cli.Start {
-    var environ = try host.childEnviron(arena);
+    var environ = try host.childEnviron(arena, config.set_up);
     // A test build looks into no home folder but one its test made.
     const has_home = !builtin.is_test or host.options.environ != null;
-    if (has_home and try asksNobody(host.io, arena, &environ)) return .{ .refused = asks_nobody_text };
-    try moveTempFolder(host.io, arena, &environ, config.cwd);
+    if (has_home and try asksNobody(host.io, arena, &environ.map)) return .{ .refused = asks_nobody_text };
+    try moveTempFolder(host.io, arena, &environ.map, config.cwd);
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{ config.executable, "acp" });
-    try argv.appendSlice(arena, host.options.extra_args);
+    try argv.appendSlice(arena, try launch.sessionArguments(arena, config.set_up, host.options.extra_args));
     return .{ .run = .{ .argv = argv.items, .environ = environ } };
 }
 

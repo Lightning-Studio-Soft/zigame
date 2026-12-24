@@ -17,6 +17,7 @@
 //! touches the engine World; agent tool calls reach the engine through the MCP
 //! server, and approvals come back the same way (the `approve` host tool).
 const std = @import("std");
+const launch = @import("launch.zig");
 const ops_api = @import("../ops/api.zig");
 
 pub const Provider = enum { claude, codex, gemini, antigravity };
@@ -153,6 +154,10 @@ pub const SpawnConfig = struct {
     /// Antigravity cannot be told to leave a project's files out: they do not
     /// start at all.
     project_settings: bool = true,
+    /// **The person's own set-up of the agent** (its folder, variables, arguments); null
+    /// starts it as it is found. Borrowed for the call: a host that starts programs later
+    /// holds one of its own (`SetUp.retain`).
+    set_up: ?*launch.SetUp = null,
 };
 
 pub const Attachment = struct {
@@ -411,6 +416,9 @@ pub const Error = error{
     /// (docs/PRIVACY.md → "Trusting a project"): no CLI starts in the folder
     /// until they do.
     TrustPending,
+    /// The account the person chose for this agent can't be used
+    /// (`editor/session_accounts.zig`): no other is started in its place.
+    AccountStopped,
     OutOfMemory,
 };
 
@@ -482,6 +490,10 @@ pub const Discovery = struct {
     install_hint: []const u8,
     /// Not installed, but a program of its name is here: that one's path.
     other_program: ?[]const u8 = null,
+    /// That program is the CLI, and cannot be used (`version` says which one it is).
+    unusable: Unusable = .no,
+
+    pub const Unusable = enum { no, does_not_start, no_answer, too_old };
 };
 
 /// Mutating engine tools a project session may still call without asking. Every

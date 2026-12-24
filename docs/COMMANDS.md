@@ -174,6 +174,25 @@ zig-out/bin/zigame docs features [--out docs/FEATURES.md]    # what zigame can d
 zig-out/bin/zigame features [words]                          # what zigame can do; with words (`zigame features photo to 3d`, no quotes needed)
                                                # where that is, what it needs and whether this computer has it: the chat's `/help <words>`,
                                                # with no project and no agent. Both read one list, src/project/features.zig
+zig-out/bin/zigame agent-setup [claude|codex|antigravity|gemini] [--json]   # which coding agents are here and what comes next: the setup
+                                               # card's own look, in a terminal. With a name: whose it is, what it costs and the day that was
+                                               # looked up, what installing it would run. Only looks; nothing goes to the network
+zig-out/bin/zigame agent-setup <agent> install | sign-in     # install: the maker's own installer, how far it is, and the program found without a
+                                               # new terminal (exit 1 with the reason and the next step); Ctrl+C is the
+                                               # card's Cancel. sign-in: the agent's own sign-in,
+                                               # which opens the browser. A person's alone: no agent tool does either
+zig-out/bin/zigame agent-setup accounts [--json]             # every account of every agent and how it stands: ready, not signed in, not installed,
+                                               # too old. A variable is named, its value never shown (docs/EDITOR.md → "Your accounts")
+zig-out/bin/zigame agent-setup <agent> sign-in --way <way> | sign-out [--account <name>]   # another way in than the usual one: a code on
+                                               # another device, a key (asked for, never on the command line), a gateway; a wrong --way lists
+                                               # them. --account names one of yours
+zig-out/bin/zigame agent-setup <agent> add --name Work [--program <path>] [--folder <path>] [--arguments <line>] [--variable NAME=value]
+                                               # [--secret NAME] [--model <name>]: another account of an agent. change --account Work takes the
+                                               # same, and --without NAME takes a variable away. --secret asks for the value. At a terminal alone
+zig-out/bin/zigame agent-setup <agent> remove --account Work | use --account Work [--project <dir>]   # remove: the account and its secrets,
+                                               # never its folder. use: the account this project works with, which has its own conversation
+zig-out/bin/zigame doctor [--json]                           # what this computer has of what zigame needs (an agent, Git; Blender and ffmpeg for
+                                               # some features) and what comes next, in the same words. Changes nothing
 zig-out/bin/zigame --version                                 # `zigame <engine version>` (src/version.zig; `zigame version` is the NAMED versions)
 zig-out/bin/zigame update check [--json]                     # is a newer zigame out? asks GitHub once, now (the editor's Check for updates):
                                                # this version, the newest and its release page; installs nothing; exit 1 when

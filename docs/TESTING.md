@@ -2726,9 +2726,10 @@ name inside the one the build gives it (`--world`), removes it when its run ends
 it in `TMPDIR`, `TMP`, `TEMP`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and
 `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, for the tests and for
 every program they start. It
-drops `ZIGAME_TRUSTED_PROJECTS`, `ZIGAME_PERMISSIONS`, `ZIGAME_EDITOR_SETTINGS` and
-`ZIGAME_RECENT_PROJECTS`: a test build writes those files only where such a variable says,
-so one set in the shell would be one file for every test of the shard. `ZIG_GLOBAL_CACHE_DIR`
+drops `ZIGAME_TRUSTED_PROJECTS`, `ZIGAME_PERMISSIONS`, `ZIGAME_EDITOR_SETTINGS`,
+`ZIGAME_RECENT_PROJECTS` and `ZIGAME_AGENT_ACCOUNTS`: a test build writes those files only where
+such a variable says, so one set in the shell would be one file for every test of the shard.
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` go too: no test meets the person's agents. `ZIG_GLOBAL_CACHE_DIR`
 keeps Zig's own cache where it was. So a new test:
 
 - takes its folders from `std.testing.tmpDir` (a random name) or from those variables, never

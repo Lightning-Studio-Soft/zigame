@@ -509,7 +509,7 @@
 1500000000	nav.growth_ground_tests
 1482645000	cli.package_commands_tests
 1467945700	util.blocking_io_tests
-1436457200	editor.console_card_tests
+1436457200	agent.console_process_tests
 1425660000	project.net_check_tests
 1422981300	gpu.shared_device_scan_tests
 1400000000	physics.trial_tests

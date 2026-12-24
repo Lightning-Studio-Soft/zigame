@@ -2,7 +2,7 @@
 //! `api.Provider` stops compiling when a CLI is added; a document, a list and
 //! a form don't, so they are read here. What draws them has its own tests: the
 //! setup card, the picker, the title bar and the tour in
-//! `editor/agent_parity_tests.zig`, `editor/setup_card_tests.zig`,
+//! `editor/agent_parity_tests.zig`, `editor/agent_card_tests.zig`,
 //! `editor/provider_picker_tests.zig` and `editor/tour_tests.zig`.
 const std = @import("std");
 const api = @import("api.zig");

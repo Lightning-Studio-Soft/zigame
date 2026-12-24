@@ -148,6 +148,7 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
     const driver_capture = @import("editor/driver_capture.zig");
     const Shell = @import("editor/shell.zig").Shell;
     const Welcome = @import("editor/welcome.zig").Welcome;
+    const child_run = @import("util/child_run.zig");
     const title_bar = @import("editor/title_bar.zig");
     const window_corners = @import("gpu/window_corners.zig");
     const theme = @import("editor/theme_dvui.zig").tokens;
@@ -263,7 +264,10 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
     // inherits a partial step.
     defer if (project) |live| live.destroy();
     var sheet: ?Welcome = null;
-    defer if (sheet) |*live| live.deinit();
+    defer if (sheet) |*live| {
+        live.settings.endQuestions();
+        live.deinit();
+    };
 
     // An older project's version may have to be asked about first.
     const first: @import("editor/engine_card.zig").Versions.Answer = if (options.project_dir) |dir| try askVersion(options.versions, dir) else .open;
@@ -277,6 +281,8 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
         };
     };
     if (project == null) {
+        // Its Settings ask the agents' programs too (`endQuestions`).
+        child_run.open();
         sheet = Welcome.init(allocator, options.io, .{
             .notice = options.welcome_notice,
             .open_path = options.welcome_path,
@@ -572,6 +578,7 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
                 .open => {
                     var attempt = runtime_options;
                     attempt.project_dir = chosen;
+                    live.settings.endQuestions();
                     if (ProjectRuntime.start(attempt)) |started| {
                         live.deinit();
                         sheet = null;

@@ -1,6 +1,6 @@
 //! **When the agent compacts**:
 //! the session starts its CLI with the person's compaction
-//! window — 300k unless they chose another in Settings → Agent,
+//! window — 300k unless they chose another in Settings → Coding agents,
 //! none for Auto — and a changed setting reaches a running, idle CLI at once
 //! by restarting it on its own conversation (`--resume`), the way the model
 //! picker does; a busy one waits for its turn to end. Every CLI here is a
@@ -48,9 +48,9 @@ const Fixture = struct {
         errdefer allocator.free(root);
         var project = try Project.createWithOptions(allocator, root, "empty", "Compact", .{ .git = false });
         errdefer project.deinit();
-        var person = (try claude.processEnvironMap(allocator)) orelse std.process.Environ.Map.init(allocator);
-        _ = person.swapRemove(claude.auto_compact_variable);
-        return .{ .tmp = tmp, .root = root, .project = project, .person = person };
+        var environ = try agent.launch.environ(allocator, null, null);
+        _ = environ.map.swapRemove(claude.auto_compact_variable);
+        return .{ .tmp = tmp, .root = root, .project = project, .person = environ.map };
     }
 
     fn deinit(self: *Fixture) void {

@@ -9,6 +9,7 @@ const std = @import("std");
 const ds = @import("dvui_ds");
 const conversation = @import("conversation.zig");
 const agent_session = @import("agent_session.zig");
+const setup_trouble = @import("../agent/setup_trouble.zig");
 const agent_api = @import("../agent/api.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const ask_ops = @import("../ops/ask_ops.zig");
@@ -81,7 +82,8 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             if (info.model.len > 0 and (self.model == null or !std.mem.eql(u8, self.model.?, info.model)))
                 self.model = try self.convo.own(info.model);
             self.mcp_connected = info.mcp_connected;
-            if (!self.announced) {
+            // Not under the card that says what it still needs: it starts anew after that.
+            if (!self.announced and !self.setupNeeded()) {
                 self.announced = true;
                 // A provider that does not report MCP health (Codex, Google's
                 // two) must not be shown as if it had confirmed the connection.
@@ -218,8 +220,9 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             self.always_allowed_said_count = 0;
             const interrupted = isInterrupted(result.text);
             if (result.ok) {
-                // A turn that worked is signed in: no setup card.
-                self.setup_open = false;
+                // A turn that worked is signed in: no setup card, unless it is about another agent.
+                if (self.agent_card.noteWorks(agent.provider)) self.rememberAnswered(agent.provider, true);
+                if (!self.agent_card.isBeside(agent)) self.setup_open = false;
                 self.auth_error = false;
             }
             if (!result.ok) {
@@ -273,6 +276,8 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
         .stderr_line => |line| {
             log_buffer.pushScoped(.warn, agent_session.providerName(agent.provider), line);
             if (agent_session.isAuthError(line)) self.noteSignInFailed(agent.provider);
+            // Until its first answer: then it knew everything it was asked.
+            if (agent.status != .ready and setup_trouble.saysTooOld(line)) self.agent_too_old = true;
         },
         // A subagent's own news: folded above (`chat_subagents.zig`).
         .subagent => {},
@@ -291,9 +296,12 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
                 // The adapter says what to do, which a number would not.
                 try self.convo.appendSystemOwned(exit.reason);
                 if (agent_session.isAuthError(exit.reason)) self.noteSignInFailed(agent.provider);
+            } else if (self.agent_too_old) {
+                self.agent_card.noteTooOld(self, agent, agent.provider);
             } else {
-                try self.convo.appendSystemFmt("agent exited (code {d})", .{exit.code});
+                try self.convo.appendSystemFmt("{s} ended by itself (code {d}). Restart agent, in the chat box, starts it again.", .{ agent.capabilities().display_name, exit.code });
             }
+            self.agent_too_old = false;
         },
     }
 }

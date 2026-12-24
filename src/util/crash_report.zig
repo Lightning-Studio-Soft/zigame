@@ -38,6 +38,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const engine_version = @import("../project/manifest.zig").engine_version;
+const secret_words = @import("secret_words.zig");
 
 /// The folder under the per-user config directory the reports go in.
 pub const folder_name = "crash-reports";
@@ -150,7 +151,8 @@ pub fn writeReport(writer: *std.Io.Writer, facts: Facts, scrubs: []const Scrub) 
     if (facts.stack.len == 0 or facts.stack[facts.stack.len - 1] != '\n') try writer.writeByte('\n');
 }
 
-/// `text` with every scrub replaced; the longest match wins at each position.
+/// `text` with every scrub replaced; the longest match wins at each position. A secret of
+/// the person's accounts is stars.
 pub fn writeScrubbed(writer: *std.Io.Writer, text: []const u8, scrubs: []const Scrub) std.Io.Writer.Error!void {
     var index: usize = 0;
     outer: while (index < text.len) {
@@ -163,6 +165,12 @@ pub fn writeScrubbed(writer: *std.Io.Writer, text: []const u8, scrubs: []const S
         if (best) |found| {
             try writer.writeAll(found.replace);
             index += found.find.len;
+            continue :outer;
+        }
+        const secret = secret_words.startOf(text[index..]);
+        if (secret > 0) {
+            try writer.splatByteAll('*', secret);
+            index += secret;
             continue :outer;
         }
         try writer.writeByte(text[index]);

@@ -6,6 +6,7 @@
 //! `ZIGAME_TOUR_SHOTS=<folder>` writes what they see.
 const std = @import("std");
 const dvui = @import("dvui");
+const agent_card = @import("agent_card.zig");
 const agent_mod = @import("../agent/agent.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const agent_session = @import("agent_session.zig");
@@ -14,6 +15,7 @@ const chat_followups = @import("chat_followups.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
 const chat_pane = @import("chat_pane.zig");
 const driver_chat = @import("driver_chat.zig");
+const engine_release = @import("../package/engine_release.zig");
 const help_menu = @import("help_menu.zig");
 const tour = @import("tour.zig");
 const trust_card = @import("trust_card.zig");
@@ -63,8 +65,6 @@ const Newcomer = struct {
         if (lacks != .agent) found[claude_index].executable = try allocator.dupe(u8, "C:/fake/zigame-tour.exe");
         const agent = try AgentSession.createWithAll(allocator, &editor.session.project, .{ .provider = .claude }, found);
         errdefer agent.destroy();
-        // Looked for in the project's own folder, where none is.
-        agent.discovery_env = .{ .path = editor.root };
         const chat = &editor.scene.chat;
         chat.deinit();
         chat.* = ChatPane.initLive(allocator, editor.session, agent);
@@ -77,6 +77,8 @@ const Newcomer = struct {
                 chat.trust_prompt = (try trust_card.Prompt.forProject(allocator, blocking_io.io(), editor.session.project.root, null)) orelse return error.NoCard;
             },
         }
+        // The card knows what is on this computer from the first frame.
+        chat.pumpAgent();
         return .{ .editor = editor, .agent = agent };
     }
 
@@ -111,7 +113,7 @@ test "with no agent the first step says that one comes first, and what is typed 
         try editor.frames(settle_frames);
         try editor.settleStep();
         try expectEqualStrings("describe", editor.walk().step().?.feature);
-        try expect(try editor.bubbleSays("First it needs an agent: install one"));
+        try expect(try editor.bubbleSays("First it needs an agent: the card in the chat gets you one"));
         try editor.typeText("make the ball bounce");
         try editor.key(.enter);
         try editor.frames(8);
@@ -129,7 +131,7 @@ test "with no agent the first step says that one comes first, and what is typed 
 
 test "the steps about the agent say what comes first: installing one, signing in to it, or starting it again" {
     const cases = [_]struct { lacks: Lacks, step: []const u8, says: []const u8 }{
-        .{ .lacks = .agent, .step = "describe", .says = "install one on the card in the chat" },
+        .{ .lacks = .agent, .step = "describe", .says = "the card in the chat gets you one" },
         .{ .lacks = .agent, .step = "agent", .says = "Install one on the card in the chat" },
         .{ .lacks = .sign_in, .step = "describe", .says = "First sign in to your agent" },
         .{ .lacks = .restart, .step = "describe", .says = "press Restart agent" },
@@ -149,7 +151,7 @@ test "the steps about the agent say what comes first: installing one, signing in
         // "Here" is somewhere, also while a row stands in the place of the chat box.
         try expect(editor.walk().last_target != null);
         const has_box = editor.physical(chat_pane.composer_tag) != null;
-        try expectEqual(case.lacks == .agent, has_box);
+        try expectEqual(case.lacks != .restart, has_box);
         try expectEqual(!has_box, editor.physical(chat_pane.agent_row_tag) != null);
     }
 }
@@ -172,32 +174,35 @@ test "editor_send says that nothing was sent when there is no agent, and leaves 
 
 test "at a first launch no step's bubble is over the cards that wait, in any window" {
     var wrong: usize = 0;
+    var met: usize = 0;
     for (tour_pane_tests.windows) |window| {
         errdefer std.debug.print("in the {s} window\n", .{window.name});
         const newcomer = try Newcomer.open(window, .agent);
         defer newcomer.close();
         const editor = newcomer.editor;
         editor.one_pass = true;
-        // The question about new versions is still open, over the card.
-        editor.scene.chat.update_question = true;
+        // Not asked about new versions either: one card at a time.
+        var never_asked: engine_release.State = .{};
+        editor.scene.chat.update_check = &never_asked;
+        defer editor.scene.chat.update_check = null;
         try editor.frames(settle_frames);
         editor.walk().start();
         try editor.settleStep();
+        try expect(!editor.scene.chat.update_question);
+        try expect(editor.physical(update_notice.question_yes_tag) == null);
         const bubble = editor.walk().last_bubble.?;
-        for ([_][]const u8{
-            chat_pane.setup_install_tags[claude_index],
-            chat_pane.setup_check_again_tag,
-            update_notice.question_yes_tag,
-            update_notice.question_no_tag,
-        }) |name| {
+        try expectEqual(.choose, editor.scene.chat.agent_card.stage(newcomer.agent));
+        for (agent_card.account_tags ++ [_][]const u8{ agent_card.other_tag, agent_card.later_tag }) |name| {
             // Scrolled away in a small window.
             const button = editor.logical(editor.physical(name) orelse continue);
+            met += 1;
             errdefer std.debug.print("{s} at {any} is under the bubble {any}\n", .{ name, button, bubble });
             try expect(!bubble.overlaps(button));
         }
         if (try tour_pane_tests.isWrong(editor, "first-launch-")) wrong += 1;
     }
     try expectEqual(0, wrong);
+    try expect(met >= agent_card.account_tags.len);
 }
 
 test "while the card about trusting the folder waits the tour has no bubble and takes no key, and then it begins" {
