@@ -110,6 +110,9 @@ pub const Window = struct {
     whole: Range,
     /// All of it as a number.
     digest: u64,
+    /// The instances it is the window of: one made anew takes it over from the one before,
+    /// which a save of a match may keep.
+    holders: u32 = 1,
 
     pub fn create(allocator: Allocator, map: *const HeightMap, place: Place) error{OutOfMemory}!*Window {
         const opening = place.opening;
@@ -157,7 +160,15 @@ pub const Window = struct {
         return self;
     }
 
+    pub fn hold(self: *Window) *Window {
+        self.holders += 1;
+        return self;
+    }
+
+    /// One less has it, and with the last one it goes.
     pub fn destroy(self: *Window) void {
+        self.holders -= 1;
+        if (self.holders > 0) return;
         const allocator = self.allocator;
         allocator.free(self.samples);
         allocator.free(self.ranges);
