@@ -19,7 +19,8 @@
 //! `util/span.zig`'s `fits` before it is read (the fuzz target `pe_header`
 //! holds it to that). The optional header's `CheckSum` is left alone: Windows
 //! checks it only for drivers and boot-time DLLs, the engine's is 0, and a
-//! single file's payload changes the file after it anyway.
+//! single file's payload changes the file after it anyway. (Signing sets it;
+//! `pe_signature.zig` puts the 0 back.)
 const std = @import("std");
 const span = @import("../util/span.zig");
 
@@ -65,6 +66,8 @@ pub const Field = struct {
     /// Byte offset of the little-endian `u16` in the file.
     offset: usize,
     value: u16,
+    /// Where the optional header starts, whose field it is.
+    optional_header: usize,
 };
 
 /// Find the `Subsystem` field of the PE whose first bytes are `head`.
@@ -83,7 +86,7 @@ pub fn locate(head: []const u8) Error!Field {
     if (optional_size < subsystem_offset + 2) return Error.HeaderTruncated;
     if (!span.fits(usize, optional, subsystem_offset + 2, head.len)) return Error.HeaderTruncated;
     const offset = optional + subsystem_offset;
-    return .{ .offset = offset, .value = std.mem.readInt(u16, head[offset..][0..2], .little) };
+    return .{ .offset = offset, .value = std.mem.readInt(u16, head[offset..][0..2], .little), .optional_header = optional };
 }
 
 /// The field of a PE that can be made a GUI program: a console or a GUI

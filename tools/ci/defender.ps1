@@ -1,5 +1,5 @@
 # What Microsoft Defender makes of a release's Windows files, asked before anyone can download them
-# (release.yml's runtime job, in every run; docs/PACKAGING.md -> "What signs a release").
+# (release.yml's `windows-files` job, in every run; docs/PACKAGING.md -> "What signs a release").
 #
 #   pwsh tools/ci/defender.ps1 -Program zig-out/bin/zigame.exe -Zip zigame-windows-x86_64.zip
 #

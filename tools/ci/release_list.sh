@@ -13,10 +13,10 @@
 #   sign      ZIGAME_UPDATE_KEY, the text of the file that `zigame update new-key` wrote
 #   attach    GH_TOKEN
 #
-# Only files that this run made are listed: each job wrote the SHA-256 of what it attached to a
-# file that no one else can write (the artifacts `sums-*`, here in $RUNNER_TEMP/update/sums), and
-# what the release holds now has to match. The same goes for the zigame that signs: it is the
-# release's Linux runtime, started only when its SHA-256 is the one runtimes.json pins.
+# Only files that this run made are listed: each job wrote down the SHA-256 of what it attached, and what
+# the release holds now has to match. Those files come by their artifacts' numbers (the `sums-*`, here in
+# $RUNNER_TEMP/update/sums), under which no other job can put its own. The same goes for the zigame that
+# signs: it is the release's Linux runtime, started only when its SHA-256 is the one runtimes.json pins.
 #
 # A download that should be there and is not means no list at all: a list without it would tell
 # those installs of a version they cannot get. The Mac's alone may be left out, when the release

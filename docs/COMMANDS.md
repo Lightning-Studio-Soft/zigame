@@ -808,11 +808,12 @@ zig-out/bin/zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64
 zig-out/bin/zigame runtimes pin <tag> --out src/package/runtimes/<engine>.json
                                                # maintainers, after release.yml ran on a v* tag: download the release's
                                                # runtimes.json, every runtime, its browser module and engine archive, re-check each (size, sha256, format), write the pin; `zigame runtimes` lists web and web_archive lines when the pin names them
-zig-out/bin/zigame runtimes bundle [--out <dir>]   # maintainers (release.yml on each runner): THIS zigame as the download a person installs,
+zig-out/bin/zigame runtimes bundle [--out <dir>] [--signed <folder>]   # maintainers (release.yml on each runner): THIS zigame as the download a person installs,
                                                # into --out (default downloads/): zigame.app (macOS; tools/mac/make_dmg.sh -> .dmg),
                                                # zigame-windows-x86_64.zip, zigame-linux-x86_64.tar.gz + zigame.AppDir (appimagetool
                                                # -> .AppImage); each with LICENSE + THIRD_PARTY_NOTICES.md, none with a launch file,
-                                               # so each opens the editor (src/package/editor_downloads.zig)
+                                               # so each opens the editor (src/package/editor_downloads.zig); --signed zips the
+                                               # zigame/ folder that a bundle left on Windows again, its zigame.exe signed since
 zig-out/bin/zigame signing ls [--json] | set <json-object> | test [--json]   # code signing on THIS machine (%APPDATA%\zigame\signing.json, never a project):
                                                # a store thumbprint or a .pfx + the NAME of its password variable, a macOS Developer ID +
                                                # notarytool profile. `build` then signs AFTER the single file's payload is appended; unset is

@@ -795,6 +795,9 @@ pub const Invocation = struct {
     /// `build --web --wasm <path>`: the web game module to ship; null finds it
     /// (`ZIGAME_WEB_WASM`, then `web/zigame.wasm` beside this zigame's folder).
     wasm: ?[]const u8 = null,
+    /// `runtimes bundle --signed`: the `zigame/` folder an earlier `bundle` left,
+    /// whose program was signed since, to be zipped again as it is.
+    signed: ?[]const u8 = null,
     /// `build --mac-app`: also write `<Name>.app` + `make_dmg.sh` next to the bundle.
     mac_app: bool = false,
     /// `build --targz`: also write `<Name>-linux-x86_64.tar.gz` + the AppImage recipe.
@@ -2480,6 +2483,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.move = value;
     } else if (std.mem.eql(u8, key, "wasm")) {
         invocation.wasm = value;
+    } else if (std.mem.eql(u8, key, "signed")) {
+        invocation.signed = value;
     } else if (std.mem.eql(u8, key, "turbo")) {
         if (value.len == 0) return error.InvalidOptionValue;
         invocation.turbo = value;
@@ -3075,7 +3080,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame agent-setup git [install]", .text = "Whether Git is here, which undo and the history need, and how it comes to this system. install brings it: on Windows Git for Windows' own small build, checked, into zigame's folder; on a Mac Apple's window for its developer tools; on Linux the command is yours to type, for it asks for your password." },
     .{ .syntax = "zigame doctor [--json]", .text = "What this computer has of what zigame needs: a coding agent, Git, and what some features can use (Blender, ffmpeg), with what comes next. It changes nothing." },
     .{ .syntax = "zigame runtimes pin <tag|runtimes.json-url> [--out <file>]", .text = "Maintainers: read a release's runtimes.json (the release workflow attaches it; a tag means the engine's own GitHub release), download every runtime it names, check each one's size, sha256 and executable format, and print the pin -- or write it to --out, which is src/package/runtimes/<engine version>.json in the engine's tree (docs/PACKAGING.md)." },
-    .{ .syntax = "zigame runtimes bundle [--out <dir>]", .text = "Maintainers: wrap this zigame in the download a person installs on this platform, into --out (default downloads): zigame.app on macOS (tools/mac/make_dmg.sh puts it in the .dmg), zigame-windows-x86_64.zip on Windows, zigame-linux-x86_64.tar.gz and zigame.AppDir (appimagetool makes the AppImage) on Linux -- each with LICENSE and THIRD_PARTY_NOTICES.md, each opening the editor (docs/RELEASING.md step 7)." },
+    .{ .syntax = "zigame runtimes bundle [--out <dir>] [--signed <folder>]", .text = "Maintainers: wrap this zigame in the download a person installs on this platform, into --out (default downloads): zigame.app on macOS (tools/mac/make_dmg.sh puts it in the .dmg), zigame-windows-x86_64.zip on Windows, zigame-linux-x86_64.tar.gz and zigame.AppDir (appimagetool makes the AppImage) on Linux -- each with LICENSE and THIRD_PARTY_NOTICES.md, each opening the editor. --signed zips the zigame/ folder an earlier bundle left on Windows again, whose zigame.exe was signed since (docs/PACKAGING.md -> \"What signs a release\")." },
     .{ .syntax = "zigame runtimes [ls [--json] | fetch <windows-x86_64|linux-x86_64|macos-aarch64|all>]", .text = "The zigame runtimes this engine pins for packaging to another platform (docs/PACKAGING.md -> \"Cross-packaging\"): each target's size, whether it is this machine, cached or not downloaded, and the release it comes from. fetch downloads one (or all) into the per-user cache and verifies its size and sha256; a build does the same on demand." },
     .{ .syntax = "zigame engine [ls [dir]] [--refresh] [--json]", .tool = "list_engines", .text = "The zigame versions kept side by side, so a project runs on the one its project.json names (docs/PACKAGING.md -> \"Engines kept side by side\"): the ones released, which are on this machine and what the others weigh; with a project, the version it runs on and a newer fix for it when one is known (offered, never taken by itself). Asks nobody; --refresh first reads the list of releases signed by zigame's release key, which is how a fix made after this zigame is learned of." },
     .{ .syntax = "zigame engine fetch <version>", .tool = "fetch_engine", .text = "Download that zigame version from its release and keep it beside the others (about 50 MB on macOS and Windows, 220 MB on Linux). Its size and SHA-256 must be what this zigame, or the signed list of releases, says; it is checked again before every start. A damaged one is replaced; nothing else is ever deleted. Exit 1 when nothing was kept." },

@@ -1,0 +1,13 @@
+# Every program in a release's Windows files (docs/PACKAGING.md -> "What signs a release"): what the release
+# signs, and what comes signed by somebody else. tools/ci/release_windows.sh and
+# tools/windows/check_signed.ps1 read it.
+#
+#   <path>                    ours: a release signs it
+#   <path> by <publisher>     somebody else's, signed by them: it stays as it is, and has to be theirs
+#
+# A path is one in the folder that the runtime job hands over: the runtime, what the Windows zip holds, and
+# the installer. A program that is not here (it starts as a Windows program or an installer does, whatever its
+# name) stops the run, a trial too, before anything is signed or attached.
+zigame-windows-x86_64.exe
+zigame/zigame.exe
+zigame-windows-x86_64.msi

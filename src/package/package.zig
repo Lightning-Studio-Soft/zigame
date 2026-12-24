@@ -20,6 +20,8 @@
 //! * `pe_subsystem.zig` — a packaged Windows launcher is a GUI program: the
 //!   copy's PE subsystem goes from console (3) to GUI (2), so a double-clicked
 //!   game opens no console window beside it.
+//! * `pe_signature.zig` — the engine's own Windows signature taken off the
+//!   copy a game's launcher is made from, before anything voids it.
 //! * `strip.zig` — the launcher's debug sections removed from the copy (an
 //!   ELF's DWARF; `publish.keep_debug_symbols` keeps them).
 //! * `launcher.zig` — a packaged game's start: the single file unpacked or the
@@ -62,6 +64,7 @@ pub const signing = @import("signing.zig");
 /// The Test button: a scratch program signed with the person's setup and verified.
 pub const signing_check = @import("signing_check.zig");
 /// A packaged Windows launcher is a GUI program: the PE subsystem patch.
+pub const pe_signature = @import("pe_signature.zig");
 pub const pe_subsystem = @import("pe_subsystem.zig");
 /// A packaged game ships without the launcher's debug information (ELF only).
 pub const strip = @import("strip.zig");
@@ -135,6 +138,7 @@ test {
     _ = @import("signing_tests.zig");
     _ = @import("signing_ops_tests.zig");
     _ = @import("signing_check.zig");
+    _ = @import("pe_signature_tests.zig");
     _ = @import("pe_subsystem_tests.zig");
     _ = @import("strip_tests.zig");
     _ = @import("launcher_tests.zig");

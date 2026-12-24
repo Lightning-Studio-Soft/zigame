@@ -73,6 +73,7 @@ const inno = @import("../package/inno.zig");
 const linux_package = @import("../package/linux.zig");
 const mac_app = @import("../package/mac_app.zig");
 const name_mod = @import("../package/name.zig");
+const pe_signature = @import("../package/pe_signature.zig");
 const publish_version = @import("../package/publish_version.zig");
 const publish_changelog = @import("../package/publish_changelog.zig");
 const publish_zip = @import("../package/publish_zip.zig");
@@ -1079,6 +1080,7 @@ fn buildGroup(session: *Session, scratch: Allocator, options: BuildOptions, arte
         for (report.diagnostics) |diagnostic| {
             if (diagnostic.severity == .err) log.err("publish: {s}: {s}", .{ diagnostic.path orelse "project", diagnostic.message });
         }
+        if (err == error.SignatureDamaged) log.err("publish: {s}", .{pe_signature.describe(error.SignatureDamaged)});
         if (err == error.NameOfGameDir) log.err("publish: {s}; give the project another name", .{bundle.name_of_game_dir_words});
         log.err("publish: the {s} build failed ({s})", .{ platform.key(), @errorName(err) });
         return switch (err) {

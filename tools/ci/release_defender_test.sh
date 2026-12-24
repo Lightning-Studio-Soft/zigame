@@ -80,7 +80,7 @@ chmod +x "$root/MpCmdRun.exe"
 # asks for it. A setting that Defender does not know, or a value, is an error here as it is there.
 cat > "$root/stand-ins.psm1" <<'PS1'
 $Played = @{ Live = $false; Behaviour = $false; Excluded = @('C:\', $env:RUNNER_TEMP); Down = 0; Stopped = [bool]$env:STOPPED; Set = 0; Caught = $false }
-if ($env:LOST_ZIP) { Remove-Item -Path "$env:RUNNER_TEMP/editor/*.zip" }
+if ($env:LOST_ZIP) { Remove-Item -Path "$env:RUNNER_TEMP/windows/*.zip" }
 function Note([string]$Line) { Add-Content -LiteralPath "$env:STATE/calls" -Value $Line }
 function Start-Sleep { [CmdletBinding()] param([int]$Seconds) Note "sleep $Seconds" }
 function Start-Service { [CmdletBinding()] param([string]$Name) Note "start $Name"; if ($Name -eq 'WinDefend') { $Played.Stopped = $false } }
@@ -168,20 +168,20 @@ awk '
     step && /^      - / { exit }
     step && /^        run: \|/ { block = 1; next }
     block { sub(/^          /, ""); print }
-' .github/workflows/release.yml | sed 's/\${{ matrix.binary }}/zigame.exe/' > "$root/step.ps1"
+' .github/workflows/release.yml > "$root/step.ps1"
 
 # ── Cases, all at once ───────────────────────────────────────────────────────────────────
 # play <name> [NAME=value...]: the step in a workspace of its own; leaves out, code and state/calls.
 play() {
     local at="$root/$1"
     shift
-    mkdir -p "$at/work/tools/ci" "$at/work/zig-out/bin" "$at/temp/editor" "$at/state" "$at/home" "$at/files/Windows Defender" \
+    mkdir -p "$at/work/tools/ci" "$at/temp/windows" "$at/state" "$at/home" "$at/files/Windows Defender" \
         "$at/data/Microsoft/Windows Defender/Platform/4.18.26100.4-0" "$at/data/Microsoft/Windows Defender/Platform/4.18.9999.8-0"
     # Windows Server 2025 has this one too: a link to the newest, whose name is no version.
     ln -s 4.18.26100.4-0 "$at/data/Microsoft/Windows Defender/Platform/CurrentVersion"
     cp tools/ci/defender.ps1 "$at/work/tools/ci/" 2> /dev/null
-    cp "$root/zip/zigame/zigame.exe" "$at/work/zig-out/bin/"
-    cp "$root/zigame-windows-x86_64.zip" "$at/temp/editor/"
+    cp "$root/zip/zigame/zigame.exe" "$at/temp/windows/zigame-windows-x86_64.exe"
+    cp "$root/zigame-windows-x86_64.zip" "$at/temp/windows/"
     cp "$root/MpCmdRun.exe" "$at/data/Microsoft/Windows Defender/Platform/4.18.26100.4-0/"
     # Neither an older version nor the one that came with Windows is asked.
     printf '#!/bin/sh\necho "an old MpCmdRun ran"\nexit 7\n' | tee "$at/files/Windows Defender/MpCmdRun.exe" > "$at/data/Microsoft/Windows Defender/Platform/4.18.9999.8-0/MpCmdRun.exe"
@@ -255,7 +255,7 @@ unpacked="defender/files/unpacked/zigame/zigame.exe"
 of clean "nothing found"
 check passes
 check silent '^::'
-check says "Microsoft Defender found nothing in \`zigame.exe\`, \`zigame-windows-x86_64.zip\` and a game packaged with them: definitions 1.465.22.0 of 2026-12-09 21:00, live protection on"
+check says "Microsoft Defender found nothing in \`zigame-windows-x86_64.exe\`, \`zigame-windows-x86_64.zip\` and a game packaged with them: definitions 1.465.22.0 of 2026-12-09 21:00, live protection on"
 check grep -qF "definitions 1.465.22.0" "$now/summary"
 for setting in DisableRealtimeMonitoring=False DisableBehaviorMonitoring=False DisableIOAVProtection=False DisableBlockAtFirstSeen=False MAPSReporting=Advanced; do
     check did "set $setting"
@@ -265,7 +265,7 @@ check never "include C:"             # and what GitHub's agent is in is not
 check did 'exclude C:\Users\*\AppData\Local\Temp\provjobd.exe*'
 check order "MpCmdRun -SignatureUpdate" "set DisableRealtimeMonitoring"
 check order "exclude C:" "include $now/temp"
-check order "include $now/temp" "files/zigame.exe --version"
+check order "include $now/temp" "files/zigame-windows-x86_64.exe --version"
 check did "$unpacked --version settings=$now/temp/defender/files/home"
 check did "$unpacked new $now/temp/defender/files/project"
 check did "$unpacked build $now/temp/defender/files/project"
@@ -382,7 +382,7 @@ check says "defender.ps1: line " # where
 check slept 150
 of no-zip "something else goes wrong"
 check fails
-check says "::error title=The Windows files did not pass Microsoft Defender::The check itself broke: Cannot find path '$now/temp/editor/zigame-windows-x86_64.zip' because it does not exist."
+check says "::error title=The Windows files did not pass Microsoft Defender::The check itself broke: Cannot find path '$now/temp/windows/zigame-windows-x86_64.zip' because it does not exist."
 check says "defender.ps1: line "
 
 of trial "a trial says how the release would be published"

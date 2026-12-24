@@ -275,6 +275,9 @@ pub const Image = struct {
     /// PE only: the certificate table (an Authenticode signature), when the
     /// security directory names one.
     certificates: ?Range = null,
+    /// PE only: the file offset of the optional header's `CheckSum`, which
+    /// signing sets.
+    checksum: ?u64 = null,
     /// What the image's end is padded to (a PE's `FileAlignment`), so a
     /// payload appended after that padding is still found.
     alignment: u64 = 1,
@@ -339,6 +342,7 @@ fn readPe(reader: *std.Io.File.Reader, size: u64, head: *const [64]u8) !Image {
     const security_at = optional + directories_at + 4 * 8;
     if (directory_count > 4 and security_at + 8 <= optional + optional_size) {
         image.security_entry = security_at;
+        image.checksum = optional + 64;
         var entry: [8]u8 = undefined;
         try readAt(reader, &entry, security_at);
         const table_offset = std.mem.readInt(u32, entry[0..4], .little);
@@ -548,6 +552,9 @@ pub fn pack(options: PackOptions) !PackResult {
     if (launcher.clear_security_entry) |entry| {
         if (entry + 8 <= head_len) @memset(head[@intCast(entry)..][0..8], 0);
     }
+    if (launcher.clear_checksum) |at| {
+        if (at + 4 <= head_len) @memset(head[@intCast(at)..][0..4], 0);
+    }
     try out.writeAll(head[0..head_len]);
     if (live_bytes > head_len) {
         try host_reader.seekTo(head_len);
@@ -607,6 +614,8 @@ const LauncherExtent = struct {
     image_bytes: ?u64 = null,
     /// A PE's security data-directory entry, to be zeroed in the copy.
     clear_security_entry: ?u64 = null,
+    /// The checksum that came with that signature, zeroed with it.
+    clear_checksum: ?u64 = null,
 };
 
 /// The launcher is everything before an older payload (packing a packed
@@ -629,7 +638,7 @@ fn launcherExtent(reader: *std.Io.File.Reader) !LauncherExtent {
     };
     const table_end = std.math.add(u64, table.offset, table.size) catch return .{ .bytes = bytes };
     if (table_end == bytes) bytes = table.offset;
-    return .{ .bytes = bytes, .clear_security_entry = image.security_entry };
+    return .{ .bytes = bytes, .clear_security_entry = image.security_entry, .clear_checksum = image.checksum };
 }
 
 /// The launch file goes in first, so a reader learns what the payload is from

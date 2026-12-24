@@ -14,7 +14,8 @@ name: ci
 # (tools/ci/gpu-windows-own.txt), and the whole GPU tier with `-f windows_full=true`.
 # `ubuntu-latest` and `windows-latest`, the checks main requires, are one job each that passes when
 # every job of its runner passed or had nothing to do. A pull request has no Windows job, and GitHub
-# counts a required check that was skipped as passed.
+# counts a required check that was skipped as passed. `ubuntu-latest` also fails when GitHub refused to start
+# the release workflow (tools/ci/release_refused.sh).
 on:
   push:
     branches: [main]
@@ -711,6 +712,10 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # `actions: read` lets tools/ci/release_refused.sh see how the release workflow's run ended.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Every Linux job passed or had nothing to do
         env:
@@ -718,6 +723,17 @@ jobs:
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
           jq -e '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped"))' <<< "$NEEDS" > /dev/null
+
+      # A release workflow that names an action which is not allowed here starts no job, so it can't say so
+      # itself, and nothing else on a pull request shows it. It is asked last: the trial has begun by then.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() }}
+      - name: GitHub did not refuse the release workflow
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_OF: ${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.head.sha || github.sha }}
+        run: bash tools/ci/release_refused.sh "$RUN_OF"
 
   windows-latest:
     name: windows-latest

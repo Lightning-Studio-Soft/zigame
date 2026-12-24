@@ -415,13 +415,27 @@ pub fn runRuntimes(init: std.process.Init, invocation: Invocation, out: *Writer)
     }
 }
 
-/// `zigame runtimes bundle [--out <dir>]` — the release workflow's step on each
+/// `zigame runtimes bundle [--out <dir>] [--signed <folder>]` — the release workflow's step on each
 /// platform: the running zigame wrapped in the download a person installs
 /// (`package/editor_downloads.zig`). Nothing is
 /// fetched and no platform tool runs; the workflow and `tools/mac/` finish the
-/// `.dmg` and the AppImage.
+/// `.dmg` and the AppImage. With `--signed`, the Windows zip again, around the
+/// folder of the first one with its program signed since.
 fn runRuntimesBundle(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const downloads = package.editor_downloads;
+    if (invocation.signed) |folder| {
+        const zip_path = downloads.zipSigned(init.gpa, init.io, folder, invocation.out orelse "downloads") catch |err| {
+            try out.print("zigame: {s} was not zipped: {s}\n", .{ folder, switch (err) {
+                error.NotSigned => "its zigame.exe carries no signature",
+                error.FileNotFound => "it is not the zigame/ folder of a Windows download (zigame.exe, LICENSE, THIRD_PARTY_NOTICES.md)",
+                else => @errorName(err),
+            } });
+            return exit_failure;
+        };
+        defer init.gpa.free(zip_path);
+        try out.print("wrote {s}\n", .{zip_path});
+        return exit_ok;
+    }
     const target = package.runtimes.Target.host() orelse {
         try out.writeAll("zigame: no zigame download is made for this platform (Windows x86_64, Linux x86_64 and macOS arm64 are)\n");
         return exit_failure;
@@ -775,6 +789,8 @@ fn describeBuildError(init: std.process.Init, err: anyerror, dir: []const u8, re
             const refusal: package.pe_subsystem.Error = @errorCast(err);
             try out.print("zigame: {s}\n", .{package.pe_subsystem.describe(refusal)});
         },
+        // A signed zigame whose signature does not end it was changed since.
+        error.SignatureDamaged => try out.print("zigame: {s}\n", .{package.pe_signature.describe(error.SignatureDamaged)}),
         error.CrossTargetUpdate => try out.writeAll("zigame: --update publishes this machine's own platform; publish another platform's update from that platform, or from the GitHub workflow (`zigame publish-workflow`)\n"),
         error.NotAKeyFile, error.MalformedKey => try out.print(
             "zigame: {s}/{s} is not a valid signing key ({s}); delete it and `zigame build {f} --new-update-key` a fresh one\n",

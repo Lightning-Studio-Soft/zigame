@@ -36,6 +36,7 @@ const sign_mod = @import("manifest_sign.zig");
 const targz_mod = @import("targz.zig");
 const runtimes_mod = @import("runtimes.zig");
 const signing_mod = @import("signing.zig");
+const pe_signature = @import("pe_signature.zig");
 const pe_subsystem = @import("pe_subsystem.zig");
 const strip_mod = @import("strip.zig");
 const native_mod = @import("../native/native.zig");
@@ -321,6 +322,8 @@ pub fn build(options: Options, report: ?*Report) !Result {
     // A player's Windows executable is a GUI program (`pe_subsystem.zig`): a
     // launcher that cannot become one is refused before anything is written.
     if (windows_launcher) _ = try pe_subsystem.checkFile(io, exe_path);
+    // So is one whose own signature (a release's) cannot be taken off cleanly.
+    _ = try pe_signature.checkFile(io, exe_path);
 
     const root = try bundleRoot(allocator, io, &project, options.out_dir, cross_target, sanitised);
     errdefer allocator.free(root);
@@ -345,6 +348,14 @@ pub fn build(options: Options, report: ?*Report) !Result {
     const executable_name = try std.fmt.allocPrint(allocator, "{s}{s}", .{ sanitised, executable_extension });
     errdefer allocator.free(executable_name);
     var executable_bytes = try copyInto(allocator, io, exe_path, root, executable_name);
+    // The engine's own signature goes before anything below changes the copy:
+    // it would not hold any more, and it names the engine's publisher, not the
+    // game's (`pe_signature.zig`). The person's own signature comes last.
+    {
+        const copied_path = try std.fs.path.join(allocator, &.{ root, executable_name });
+        defer allocator.free(copied_path);
+        if (try pe_signature.removeFile(io, copied_path)) |bytes| executable_bytes = bytes;
+    }
     // The launcher's debug information stays behind unless the project keeps
     // it (`strip.zig`, docs/PACKAGING.md -> "Debug information"): a Linux
     // zigame is ~140 MB of DWARF around ~50 MB of program. First, so the

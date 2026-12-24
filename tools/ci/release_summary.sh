@@ -25,6 +25,8 @@ output() { jq -r --arg job "$1" --arg name "$2" '.[$job].outputs[$name] // ""' <
 size() { jq -r --arg name "$1" '.assets[] | select(.name == $name) | .size' <<< "$release"; }
 from_tag="$(output release from_tag)"
 mac_signed="$(output mac signed)"
+# The number of the artifact with the signed programs, or nothing.
+if [ -n "$(output windows signed)" ]; then windows="signed"; else windows="not signed"; fi
 
 # Why a file is not there, for one that is not.
 why_not() { # <name>
@@ -51,6 +53,14 @@ row() { # <name> <what it is>
     fi
 }
 
+# Signed or not, this run's Windows files are on the release only once `windows-files` put them there. When it
+# did not, what is there is an earlier run's, and nothing here says how that ended.
+windows_row() { # <name> <what it is>
+    if [ "$(result windows-files)" = success ]; then row "$1" "$2, $windows"
+    elif [ -n "$(size "$1")" ]; then row "$1" "$2, **of an earlier run**: this one did not get to attach its own"
+    else row "$1" "$2"; fi
+}
+
 echo "## zigame $tag"
 echo
 echo "What is on [the release]($(jq -r .url <<< "$release")) now:"
@@ -58,8 +68,8 @@ echo
 echo "| File | What it is | |"
 echo "| --- | --- | --- |"
 row zigame-macos-aarch64.dmg "the Mac download, signed and notarized"
-row zigame-windows-x86_64.zip "the Windows download"
-row zigame-windows-x86_64.msi "the Windows installer"
+windows_row zigame-windows-x86_64.zip "the Windows download"
+windows_row zigame-windows-x86_64.msi "the Windows installer"
 row zigame-linux-x86_64.AppImage "the Linux download"
 row zigame-linux-x86_64.tar.gz "the Linux download, a folder"
 row zigame-macos-aarch64.app.tar.gz "the signed Mac app, for updates"
@@ -67,7 +77,7 @@ row zigame-update.json "the signed list that installed copies update from"
 row runtimes.json "the pin of the files below"
 if [ "$mac_signed" = true ]; then signed="signed and notarized"; else signed="not signed"; fi
 row zigame-macos-aarch64 "the Mac runtime, $signed"
-row zigame-windows-x86_64.exe "the Windows runtime"
+windows_row zigame-windows-x86_64.exe "the Windows runtime"
 row zigame-linux-x86_64 "the Linux runtime"
 row zigame.wasm "the browser module"
 row libzigame-web.a "the engine archive for the browser"
@@ -92,13 +102,14 @@ fi
 echo "### Left to do"
 echo
 failed="$(jq -r '{web: "browser module", runtime: "runtime", mac: "sign the Mac'"'"'s files", "try-mac": "try the signed Mac download",
-        msi: "Windows installer", pin: "runtimes.json", update: "zigame-update.json"} as $names
+        windows: "sign the Windows programs", msi: "Windows installer", "windows-msi": "sign the Windows installer",
+        "windows-files": "try the Windows files and attach them", pin: "runtimes.json", update: "zigame-update.json"} as $names
     | [to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | $names[.key] // .key] | join(", ")' <<< "$NEEDS")"
 if [ -n "$failed" ]; then
     echo "- [ ] **These jobs failed: $failed.** Once the cause is gone, run them again, and with them what comes after: \`gh run rerun ${GITHUB_RUN_ID:-<run>} --failed --repo $repo\`"
 fi
 if [ "$from_tag" != true ]; then
-    echo "- [ ] Let the tag's own run sign the Mac's files and the update list, which this one could not: \`gh workflow run release.yml --repo $repo --ref $tag -f tag=$tag\`"
+    echo "- [ ] Let the tag's own run sign the Mac's and Windows' files and the update list, which this one could not: \`gh workflow run release.yml --repo $repo --ref $tag -f tag=$tag\`"
 else
     if [ "$mac_signed" = false ]; then
         if [ -n "$listed" ]; then again=", attach what it leaves, and sign the update list again with the app in it"; else again=", and attach what it leaves"; fi

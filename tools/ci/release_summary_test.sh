@@ -40,7 +40,8 @@ a_release() { # <name> <tag> <files, space-separated>: every job passed, each fi
     local name
     for name in $3; do head -c 1234567 /dev/zero > "$release/$name"; done
     needs="$(jq -n '{release: {result: "success", outputs: {publish: "true", from_tag: "true"}}, web: {result: "success"}, runtime: {result: "success"},
-        mac: {result: "success", outputs: {signed: "true"}}, "try-mac": {result: "success"}, msi: {result: "success"}, pin: {result: "success"}, update: {result: "success"}}')"
+        mac: {result: "success", outputs: {signed: "true"}}, "try-mac": {result: "success"}, windows: {result: "success", outputs: {signed: "4711"}},
+        msi: {result: "success"}, "windows-msi": {result: "success"}, "windows-files": {result: "success"}, pin: {result: "success"}, update: {result: "success"}}')"
 }
 a_list() { # <release folder> <version> <files it names, space-separated>
     mkdir -p "$1"
@@ -60,6 +61,9 @@ a_list "$release" 1.1.0 "$all_five"
 summary
 says "| \`zigame-macos-aarch64.dmg\` | the Mac download, signed and notarized | 1.2 MB |"
 says "the Mac runtime, signed and notarized"
+says "| \`zigame-windows-x86_64.zip\` | the Windows download, signed | 1.2 MB |"
+says "| \`zigame-windows-x86_64.msi\` | the Windows installer, signed | 1.2 MB |"
+says "| \`zigame-windows-x86_64.exe\` | the Windows runtime, signed | 1.2 MB |"
 says "The update list names \`zigame-windows-x86_64.zip\`, \`zigame-windows-x86_64.msi\`, \`zigame-macos-aarch64.app.tar.gz\`"
 says_not "It does not name"
 says_not "missing"
@@ -73,7 +77,7 @@ a_release "a pre-release" v1.1.0-rc.4 "${everything/zigame-windows-x86_64.msi/}"
 a_list "$release" 1.1.0-rc.4 "${all_five/zigame-windows-x86_64.msi /}"
 a_list "$RELEASES/channel-pre" 1.1.0-rc.4 "${all_five/zigame-windows-x86_64.msi /}"
 summary
-says "| \`zigame-windows-x86_64.msi\` | the Windows installer | a pre-release has none |"
+says "| \`zigame-windows-x86_64.msi\` | the Windows installer, signed | a pre-release has none |"
 says_not "missing"
 says_not "It does not name"
 says "- [x] The pre-release channel names 1.1.0-rc.4"
@@ -96,8 +100,10 @@ says "- [ ] Sign the Mac's files on a Mac, \`tools/mac/sign_release.sh v1.1.0\`,
 says_not "These jobs failed"
 
 a_release "neither a certificate nor a key" v1.1.0 "$unsigned"
-but '.mac.outputs.signed = "false" | ."try-mac".result = "skipped"'
+but '.mac.outputs.signed = "false" | ."try-mac".result = "skipped" | .windows.outputs = {} | ."windows-msi".result = "skipped"'
 summary
+says "| \`zigame-windows-x86_64.zip\` | the Windows download, not signed | 1.2 MB |"
+says_not "These jobs failed"
 says "- [ ] Sign the Mac's files on a Mac, \`tools/mac/sign_release.sh v1.1.0\`, and attach what it leaves"
 says "- [ ] Sign the update list, or no installed zigame updates to 1.1.0"
 
@@ -118,8 +124,26 @@ says "\`gh run rerun 77 --failed --repo o/r\`"
 says_not "holds no certificate"
 says_not "Sign the update list, or"
 
+a_release "Windows' files could not be signed" v1.1.0 "$(printf '%s\n' $everything | grep -v windows | paste -sd' ' -)"
+but '.windows = {result: "failure", outputs: {}} | .msi.result = "skipped" | ."windows-msi".result = "skipped" | ."windows-files".result = "skipped" | .update.result = "skipped"'
+summary
+says "| \`zigame-windows-x86_64.zip\` | the Windows download | **missing**: the job that makes it failed |"
+says "**These jobs failed: sign the Windows programs.**"
+
+# Signed in this run, but it never got to attach them: the files are those of a run before it.
+a_release "Windows' files were signed and not attached, over an earlier run's" v1.1.0 "$everything"
+but '."windows-files".result = "failure" | .update.result = "skipped"'
+summary
+says_not "Windows download, signed"
+says_not "Windows runtime, signed"
+says_not "Windows installer, signed"
+for file in "zigame-windows-x86_64.zip\` | the Windows download" "zigame-windows-x86_64.exe\` | the Windows runtime" "zigame-windows-x86_64.msi\` | the Windows installer"; do
+    says "$file, **of an earlier run**: this one did not get to attach its own | 1.2 MB |"
+done
+says "**These jobs failed: try the Windows files and attach them.**"
+
 a_release "a run by hand from a branch" v1.1.0 "$unsigned"
-but '.release.outputs.from_tag = "false" | .mac = {result: "skipped", outputs: {}} | ."try-mac".result = "skipped" | .update.result = "skipped"'
+but '.release.outputs.from_tag = "false" | .mac = {result: "skipped", outputs: {}} | .windows = {result: "skipped", outputs: {}} | ."try-mac".result = "skipped" | .update.result = "skipped"'
 summary
 says "**missing**: this run was not the tag's own, so it could not sign"
 says "\`gh workflow run release.yml --repo o/r --ref v1.1.0 -f tag=v1.1.0\`"

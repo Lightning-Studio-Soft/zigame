@@ -28,21 +28,29 @@ name: release
 # full release, and it has no MSI. A full release is made not the latest too, and a
 # person makes it the latest once they have tried its downloads.
 #
-# Two jobs sign, and only they hold a secret: `mac` signs and notarizes the Mac's files, `update`
-# signs the list an installed zigame updates itself from. Their secrets are in the GitHub
-# environment `release`, which gives them to a version tag's own run and to nothing else: no pull
-# request, no branch, no nightly run. Neither job compiles anything. Without the secrets, as in a
-# fork, both say so in a notice and the release comes out unsigned (docs/PACKAGING.md -> "What
-# signs a release"; tools/ci/release_workflow_test.sh holds the jobs to this).
+# Four jobs sign, all in the GitHub environment `release`, which lets in a version tag's own run and
+# nothing else: no pull request, no branch, no nightly run. `mac` signs and notarizes the Mac's files and
+# `update` signs the list an installed zigame updates itself from, each with secrets that the environment
+# holds. `windows` and `windows-msi` have Microsoft's Artifact Signing sign Windows' programs and their
+# installer. They hold no secret: only they may ask GitHub for a token that says which run they are, and
+# Microsoft takes that. None of the four compiles anything. Without the secrets or the repository's
+# variables, as in a fork, each says so in a notice and the release comes out unsigned (docs/PACKAGING.md ->
+# "What signs a release"; tools/ci/release_workflow_test.sh holds the jobs to this).
 #
-#   release -> web -> runtime (one a platform) -> mac -> pin -> update -> summary
-#                                              -> msi
+#   release -> web -> runtime (one a platform) -> mac -----------------------------------> pin -> update -> summary
+#                                              -> windows -> msi -> windows-msi -> windows-files
 #
 # A trial builds, tests and packages all of it and publishes nothing: every night, and on a pull
 # request that changes this file or a script that only runs here, so a release's build fails before
 # its tag does. Its tag is the word `trial`, which names no release, and each step that writes to
 # one asks `publish` first (tools/ci/release_runtime_test.sh checks that they all do). It signs
-# nothing; the `rehearsal` job tries the Mac's signing keychain with a certificate made on the spot.
+# nothing; the `rehearsal` jobs try the Mac's signing keychain, and the signing of Windows' files,
+# with certificates made on the spot.
+#
+# Files go from job to job by their artifact's number, which the job that made it gives as its output, and
+# never by its name or a pattern: another job of the run can put other files under a name, but not under a
+# number. Asked for an empty number, the action fetches every artifact there is, so whoever fetches asks first
+# that there is one (tools/ci/release_workflow_test.sh holds every download to both).
 #
 # The build recipe is ci.yml's -- the pinned Zig from .zigversion, the package
 # cache, the FreeType mirror seed, the retry loop, windows-gnu on Windows -- plus
@@ -58,7 +66,7 @@ on:
     # Early, as GitHub starts it hours late (ci.yml's schedule says how late).
     - cron: "47 0 * * *"
   pull_request:
-    paths: [".github/workflows/release.yml", "tools/ci/defender.ps1", "tools/mac/*.sh"]
+    paths: [".github/workflows/release.yml", "tools/ci/defender.ps1", "tools/ci/release_windows.sh", "tools/mac/*.sh", "tools/release/*msi*", "tools/release/zigame.wxs", "tools/windows/*"]
   workflow_dispatch:
     inputs:
       tag:
@@ -161,6 +169,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
           FROM_TAG: ${{ steps.tag.outputs.from_tag }}
+          SIGNS_WINDOWS: ${{ vars.WINDOWS_SIGNING_PUBLISHER != '' }}
         run: |
           # Everything here uploads with --clobber, so a release that is finished is left alone. The
           # signed update list comes last and names files by their digest: with other files under
@@ -180,7 +189,12 @@ jobs:
             if grep -qx zigame-macos-aarch64.dmg <<< "$assets"; then
               echo "::error::$TAG already has its signed Mac download, and only the tag's own run can sign one: gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref $TAG -f tag=$TAG"; exit 1
             fi
-            echo "::notice title=Nothing in this run is signed::It was started from another branch or tag, so $TAG gets an unsigned Mac runtime, no zigame-macos-aarch64.dmg and no zigame-update.json. The tag's own run signs them: gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref $TAG -f tag=$TAG"
+            # And signed Windows files for unsigned ones. Nothing here says which they are, so where the
+            # repository can sign them, any stop it.
+            if [ "$SIGNS_WINDOWS" = true ] && grep -qxE 'zigame-windows-x86_64\.(exe|zip|msi)' <<< "$assets"; then
+              echo "::error::$TAG already has Windows downloads, and only the tag's own run can sign them: gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref $TAG -f tag=$TAG"; exit 1
+            fi
+            echo "::notice title=Nothing in this run is signed::It was started from another branch or tag, so $TAG gets unsigned Windows files, an unsigned Mac runtime, no zigame-macos-aarch64.dmg and no zigame-update.json. The tag's own run signs them: gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref $TAG -f tag=$TAG"
           fi
           # An earlier try's pin names files that this run is about to replace.
           if grep -qx runtimes.json <<< "$assets"; then
@@ -214,9 +228,17 @@ jobs:
     outputs:
       # The Mac's unsigned runtime and app, for the `mac` job. The other platforms leave it empty.
       unsigned_mac: ${{ steps.unsigned_mac.outputs.artifact-id }}
+      # Windows' unsigned files, for the jobs that sign, try and attach them.
+      unsigned_windows: ${{ steps.unsigned_windows.outputs.artifact-id }}
+      # The pin entries and digests of what this job attaches itself. Each platform has an output of its own:
+      # of two that fill the same one, the last wins.
+      pin_linux: ${{ matrix.target == 'linux-x86_64' && steps.pin.outputs.artifact-id || '' }}
+      pin_mac: ${{ matrix.target == 'macos-aarch64' && steps.pin.outputs.artifact-id || '' }}
+      sums_linux: ${{ steps.sums.outputs.artifact-id }}
     env:
-      # On the Mac, the `mac` job attaches and pins the runtime, once it has signed it.
-      MAC_JOB_ATTACHES: ${{ matrix.target == 'macos-aarch64' && needs.release.outputs.from_tag == 'true' }}
+      # Windows' files the `windows-files` job attaches and pins, signed or not. On the Mac, the `mac` job
+      # does it, once it has signed them.
+      ANOTHER_JOB_ATTACHES: ${{ matrix.target == 'windows-x86_64' || matrix.target == 'macos-aarch64' && needs.release.outputs.from_tag == 'true' }}
     strategy:
       # One platform failing must not cancel the others: the pin simply names
       # fewer targets, and a build for the missing one says so.
@@ -259,13 +281,13 @@ jobs:
       # is built:), the module can. So can the engine
       # archive a project's own Zig is linked with (`web_archive`, from the same job).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.web.result == 'success'
+        if: needs.web.outputs.pin != ''
         with:
-          name: pin-web
+          artifact-ids: ${{ needs.web.outputs.pin }}
           path: ${{ runner.temp }}/web-pin
 
       - name: Pin the browser module and the engine archive into this build
-        if: needs.web.result == 'success'
+        if: needs.web.outputs.pin != ''
         shell: bash
         env:
           TAG: ${{ needs.release.outputs.tag }}
@@ -415,6 +437,14 @@ jobs:
               mv "$DL/zigame-windows-x86_64.zip" "$OUT/"
               7z x -y -o"$CHECK" "$OUT/zigame-windows-x86_64.zip" >/dev/null
               holds "$CHECK/zigame" zigame.exe
+              # What the zip holds, and it: signed, the zip is made again. No program goes on that the list
+              # of what is signed does not name. The script is the tag's own, and an older tag has none.
+              FILES="$RUNNER_TEMP/windows"
+              rm -rf "$FILES"
+              mkdir -p "$FILES"
+              cp "$ZIGAME" "$FILES/${{ matrix.asset }}"
+              cp -R "$CHECK/zigame" "$OUT/zigame-windows-x86_64.zip" "$FILES/"
+              if [ -f tools/ci/release_windows.sh ]; then bash tools/ci/release_windows.sh programs "$FILES"; fi
               ;;
             linux-x86_64)
               mv "$DL/zigame-linux-x86_64.tar.gz" "$OUT/"
@@ -456,21 +486,14 @@ jobs:
           esac
           ls -l "$OUT" "$RUNNER_TEMP/editor-unsigned" 2>/dev/null || true
 
-      # GitHub's Windows machines have Defender's live protection off. With it on, as on a person's PC:
-      # start the runtime and what is in the zip, scan them, and stop here when it takes one of them
-      # for malware. Nothing compiles after this, so the protection stays on.
-      - name: Have Microsoft Defender look at the Windows files
+      - name: Hand Windows' files over
+        id: unsigned_windows
         if: matrix.target == 'windows-x86_64'
-        shell: pwsh
-        timeout-minutes: 25
-        env:
-          DEFENDER: ${{ github.event.inputs.defender || 'check' }}
-          TAG: ${{ needs.release.outputs.tag }}
-        run: |
-          if ($env:DEFENDER -eq 'skip') { Write-Output '::warning title=Microsoft Defender did not look at the Windows files::This run was started with defender=skip.'; exit 0 }
-          # The script is the tag's own, and an older tag has none.
-          if (-not (Test-Path tools/ci/defender.ps1)) { Write-Output 'this tag is from before the check'; exit 0 }
-          ./tools/ci/defender.ps1 -Program "zig-out/bin/${{ matrix.binary }}" -Zip "$env:RUNNER_TEMP/editor/zigame-windows-x86_64.zip"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows-x86_64
+          path: ${{ runner.temp }}/windows
+          if-no-files-found: error
 
       # What the `mac` job signs: the runtime, and the zigame.app it made of itself above. That job holds
       # Apple's secrets, so it starts no program of ours, this one included. A tar keeps what an
@@ -502,6 +525,7 @@ jobs:
           if-no-files-found: error
 
       - name: Stage the asset and its pin entry
+        if: env.ANOTHER_JOB_ATTACHES != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -524,7 +548,7 @@ jobs:
       # The `update` job lists only files with these digests: what this run made, whatever a release
       # holds by then. The names are relative, for the reason above.
       - name: Write down the SHA-256 of what is attached
-        if: matrix.target != 'macos-aarch64'
+        if: matrix.target == 'linux-x86_64'
         shell: bash
         run: |
           set -euo pipefail
@@ -533,7 +557,7 @@ jobs:
           cat "$RUNNER_TEMP/sums/sums-${{ matrix.target }}.txt"
 
       - name: Attach the runtime to the release
-        if: needs.release.outputs.publish == 'true' && env.MAC_JOB_ATTACHES != 'true'
+        if: needs.release.outputs.publish == 'true' && env.ANOTHER_JOB_ATTACHES != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -543,10 +567,9 @@ jobs:
           if grep -qx zigame-update.json <<< "$assets"; then echo "::error::$TAG already has its signed update list: this release is finished"; exit 1; fi
           gh release upload "$TAG" "$RUNNER_TEMP/${{ matrix.asset }}" --repo "$GITHUB_REPOSITORY" --clobber
 
-      # Windows' zip, Linux's tarball and AppImage. macOS has nothing here: its .dmg is
-      # attached by the `mac` job once signed.
+      # Linux's tarball and AppImage. Windows' zip and the Mac's .dmg are attached by other jobs.
       - name: Attach the editor's download to the release
-        if: matrix.target != 'macos-aarch64' && needs.release.outputs.publish == 'true'
+        if: matrix.target == 'linux-x86_64' && needs.release.outputs.publish == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -564,16 +587,20 @@ jobs:
           path: ${{ runner.temp }}/editor-unsigned/zigame-macos-aarch64.dmg
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.MAC_JOB_ATTACHES != 'true'
+        id: pin
+        if: env.ANOTHER_JOB_ATTACHES != 'true'
         with:
           name: pin-${{ matrix.target }}
           path: ${{ runner.temp }}/pin/${{ matrix.target }}.json
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.target != 'macos-aarch64'
+        id: sums
+        if: matrix.target == 'linux-x86_64'
         with:
           name: sums-${{ matrix.target }}
           path: ${{ runner.temp }}/sums/sums-${{ matrix.target }}.txt
+          if-no-files-found: error
 
   # The Mac's files, signed and notarized: the only job that sees Apple's secrets, in one step of it.
   # It compiles nothing and starts no program of ours: the runtime job, which has no secret, made the
@@ -595,6 +622,8 @@ jobs:
     timeout-minutes: 90
     outputs:
       signed: ${{ steps.attach.outputs.signed }}
+      pin: ${{ steps.pin.outputs.artifact-id }}
+      sums: ${{ steps.sums.outputs.artifact-id }}
     steps:
       # The scripts of this very commit, which is the tag's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -604,7 +633,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unsigned-macos-aarch64
+          artifact-ids: ${{ needs.runtime.outputs.unsigned_mac }}
           path: ${{ runner.temp }}
 
       - name: Unpack the unsigned runtime and app
@@ -658,12 +687,14 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: pin
         with:
           name: pin-macos-aarch64
           path: ${{ runner.temp }}/pin/macos-aarch64.json
           if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: sums
         with:
           name: sums-macos-aarch64
           path: ${{ runner.temp }}/sums/sums-macos-aarch64.txt
@@ -724,6 +755,109 @@ jobs:
         shell: bash
         run: tools/mac/ci_keychain_rehearsal.sh
 
+  # Windows' programs, signed by Microsoft's Artifact Signing. This job and `windows-msi` are the only ones
+  # with `id-token: write`: GitHub then gives them a token that says which run of which repository they are,
+  # and Azure lets in one that is of the environment `release`. There is no secret. They compile nothing and
+  # start no program of ours, and what they may do to the repository is read it: they hand the signed files
+  # back, and `windows-files`, which can't sign, attaches them. So everything that names a file by its digest
+  # is made after it was signed.
+  #
+  # Without the repository's variables this says so, and the unsigned files are attached. When they are there
+  # and signing fails, or a signature is not what it should be, the job fails: the release has no Windows
+  # files then, runtimes.json names none, and no update list is signed.
+  windows:
+    name: sign the Windows programs
+    needs: [release, runtime]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
+      && needs.release.outputs.from_tag == 'true' && needs.release.outputs.ref == github.sha
+      && needs.runtime.outputs.unsigned_windows != '' }}
+    runs-on: windows-2025
+    environment: release
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      signed: ${{ steps.signed.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.runtime.outputs.unsigned_windows }}
+          path: ${{ runner.temp }}/windows
+
+      - name: Look which files to sign, and whether this repository can
+        id: ready
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          WINDOWS_SIGNING_ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          WINDOWS_SIGNING_ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          WINDOWS_SIGNING_PROFILE: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          WINDOWS_SIGNING_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+        run: bash tools/ci/release_windows.sh ready "$RUNNER_TEMP/windows"
+
+      # For this run alone, with the token that says which run it is: there is no password to keep. Without a
+      # subscription: who signs has a role on the certificate profile and no other, and where Azure shows such
+      # an app no subscription, a sign-in that names one stops with "No subscriptions found". Nothing here asks
+      # for one.
+      #
+      # This action and the next are not GitHub's. GitHub starts no job of this workflow while the repository's
+      # settings do not allow the two by these very commits, so another version of one needs the setting
+      # changed first (docs/PACKAGING.md -> "What signs a release", which has the command).
+      - name: Sign in to Azure
+        if: steps.ready.outputs.ready == 'true'
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      # The certificates live three days: without the timestamp the signatures would end with them. Its own
+      # cache is off, as every cache is in a run that publishes.
+      - name: Have Artifact Signing sign them
+        if: steps.ready.outputs.ready == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files: ${{ steps.ready.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: zigame
+          description-url: https://github.com/${{ github.repository }}
+          cache-dependencies: false
+          exclude-environment-credential: true
+
+      - name: Sign out of Azure
+        if: always() && steps.ready.outputs.ready == 'true'
+        shell: bash
+        run: az logout || true
+
+      - name: Look at every signature
+        if: steps.ready.outputs.ready == 'true'
+        shell: pwsh
+        env:
+          PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+        run: ./tools/windows/check_signed.ps1 -Folder "$env:RUNNER_TEMP/windows" -Publisher $env:PUBLISHER
+
+      - name: Hand the signed windows-x86_64 over
+        id: signed
+        if: steps.ready.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows-x86_64
+          path: ${{ runner.temp }}/windows
+          if-no-files-found: error
+
   # The browser module (docs/WEB.md -> "The browser module in a release"):
   # `zigame build --web` ships it beside the page, and a downloaded editor has
   # no source tree to `zig build web` in, so it fetches this one (pinned in
@@ -735,6 +869,8 @@ jobs:
     name: browser module
     needs: release
     runs-on: ubuntu-latest
+    outputs:
+      pin: ${{ steps.pin.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -827,74 +963,286 @@ jobs:
           gh release upload "$TAG" "$RUNNER_TEMP/zigame.wasm" "$RUNNER_TEMP/libzigame-web.a" --repo "$GITHUB_REPOSITORY" --clobber
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: pin
         with:
           name: pin-web
           path: |
             ${{ runner.temp }}/pin/web.json
             ${{ runner.temp }}/pin/web_archive.json
+          if-no-files-found: error
 
-  # The Windows installer (docs/PACKAGING.md -> "The MSI"): made from the zip the
-  # runtime job attached, with wixl (msitools) on Linux, read back, then attached
-  # as zigame-windows-x86_64.msi, the name an MSI install's update downloads.
-  # Windows Installer keeps numbers only, so a pre-release has none.
+  # The Windows installer (docs/PACKAGING.md -> "The MSI"): made with wixl (msitools) on Linux from the zip
+  # that the runtime job made, or from the signed programs when there are any, and read back.
+  # `windows-msi` signs it, and `windows-files` attaches it as zigame-windows-x86_64.msi, the name an MSI
+  # install's update downloads. Windows Installer keeps numbers only, so a pre-release has none; a trial makes
+  # one under the numbers of its version.
   msi:
     name: Windows installer
-    needs: [release, runtime]
-    if: always() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
+    needs: [release, runtime, windows]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.runtime.outputs.unsigned_windows != ''
+      && contains(fromJSON('["success", "skipped"]'), needs.windows.result) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # It hands the installer over and attaches nothing, and its tools come from elsewhere.
+    permissions:
+      contents: read
+    outputs:
+      unsigned: ${{ steps.unsigned.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release.outputs.ref }}
+          persist-credentials: false
 
-      # By a pattern, so having none is no error.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: sums-windows-x86_64
-          merge-multiple: true
-          path: ${{ runner.temp }}/sums
+          artifact-ids: ${{ needs.windows.outputs.signed || needs.runtime.outputs.unsigned_windows }}
+          path: ${{ runner.temp }}/windows
 
-      - name: Make the MSI from the Windows zip, check it and attach it
+      - name: Make the MSI from the Windows files and check it
+        id: made
+        shell: bash
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          PUBLISH: ${{ needs.release.outputs.publish }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          if [ "$PUBLISH" != true ]; then VERSION="$(sed -n 's/^pub const engine = "\([0-9.]*\).*";$/\1/p' src/version.zig)"; fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::$TAG is a pre-release: Windows Installer versions are numbers only, so it has no MSI"; exit 0
+          fi
+          ZIP="$RUNNER_TEMP/windows/zigame-windows-x86_64.zip"
+          # The signed files come without one: the zip is made after them.
+          if [ ! -f "$ZIP" ]; then (cd "$RUNNER_TEMP/windows" && zip -qr "$ZIP" zigame); fi
+          sudo apt-get update -q && sudo apt-get install -y -q msitools wixl
+          tools/release/make_msi.sh "$ZIP" "$VERSION" "$RUNNER_TEMP/msi"
+          tools/release/check_msi.sh "$RUNNER_TEMP/msi/zigame-windows-x86_64.msi" "$VERSION"
+          echo "made=true" >> "$GITHUB_OUTPUT"
+
+      - name: Hand the installer over
+        id: unsigned
+        if: steps.made.outputs.made == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-msi
+          path: ${{ runner.temp }}/msi
+          if-no-files-found: error
+
+  # The installer, signed as `windows` signs what is in it: the same steps, and the same rules. It was made by
+  # another job with tools from elsewhere, so it is looked into first: it has to hold the programs that `windows`
+  # signed, byte for byte, and nothing else that could run. Nothing of it is run for that.
+  windows-msi:
+    name: sign the Windows installer
+    needs: [release, windows, msi]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
+      && needs.release.outputs.from_tag == 'true' && needs.release.outputs.ref == github.sha
+      && needs.windows.outputs.signed != '' && needs.msi.outputs.unsigned != '' }}
+    runs-on: windows-2025
+    environment: release
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      signed: ${{ steps.signed.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.msi.outputs.unsigned }}
+          path: ${{ runner.temp }}/msi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.signed }}
+          path: ${{ runner.temp }}/signed
+
+      # A program beside it would be signed too, and take the place of the real one later.
+      - name: Take the installer, which has to have come alone
+        shell: bash
+        run: bash tools/ci/release_windows.sh installer "$RUNNER_TEMP/msi" "$RUNNER_TEMP/windows"
+
+      - name: Look into the installer, which has to hold the signed programs
+        shell: pwsh
+        run: ./tools/windows/check_installer.ps1 -Installer "$env:RUNNER_TEMP/windows/zigame-windows-x86_64.msi" -Folder "$env:RUNNER_TEMP/signed/zigame"
+
+      - name: Look which files to sign, and whether this repository can
+        id: ready
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          WINDOWS_SIGNING_ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          WINDOWS_SIGNING_ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          WINDOWS_SIGNING_PROFILE: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          WINDOWS_SIGNING_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+        run: bash tools/ci/release_windows.sh ready "$RUNNER_TEMP/windows"
+
+      # As `windows` does it, and the two actions have to be allowed as it says there.
+      - name: Sign in to Azure
+        if: steps.ready.outputs.ready == 'true'
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      # The certificates live three days: without the timestamp the signatures would end with them. Its own
+      # cache is off, as every cache is in a run that publishes.
+      - name: Have Artifact Signing sign them
+        if: steps.ready.outputs.ready == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files: ${{ steps.ready.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: zigame
+          description-url: https://github.com/${{ github.repository }}
+          cache-dependencies: false
+          exclude-environment-credential: true
+
+      - name: Sign out of Azure
+        if: always() && steps.ready.outputs.ready == 'true'
+        shell: bash
+        run: az logout || true
+
+      - name: Look at every signature
+        if: steps.ready.outputs.ready == 'true'
+        shell: pwsh
+        env:
+          PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+        run: ./tools/windows/check_signed.ps1 -Folder "$env:RUNNER_TEMP/windows" -Publisher $env:PUBLISHER
+
+      - name: Hand the signed msi over
+        id: signed
+        if: steps.ready.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-msi
+          path: ${{ runner.temp }}/windows
+          if-no-files-found: error
+
+  # Windows' files, tried as a person uses them and then attached, on a machine that can sign nothing. The
+  # zip is made again when its program was signed. Every program in it, the runtime and the installer has to
+  # be signed then, whatever the jobs before this one meant to sign. Its scripts are those of this workflow, not
+  # the tag's: a release of an older tag has none of them.
+  #
+  # Without an installer, because its job failed, the rest is attached, and the update list is not signed.
+  windows-files:
+    name: try the Windows files and attach them
+    needs: [release, runtime, windows, msi, windows-msi]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.runtime.outputs.unsigned_windows != ''
+      && contains(fromJSON('["success", "skipped"]'), needs.windows.result) }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      pin: ${{ steps.pin.outputs.artifact-id }}
+      sums: ${{ steps.sums.outputs.artifact-id }}
+    env:
+      SIGNED: ${{ needs.windows.outputs.signed != '' }}
+      # The number of its artifact, or nothing. An unsigned installer never comes with signed programs.
+      INSTALLER: ${{ needs.windows.outputs.signed != '' && needs.windows-msi.outputs.signed || needs.windows.outputs.signed == '' && needs.msi.outputs.unsigned || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.signed || needs.runtime.outputs.unsigned_windows }}
+          path: ${{ runner.temp }}/windows
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.INSTALLER != ''
+        with:
+          artifact-ids: ${{ env.INSTALLER }}
+          path: ${{ runner.temp }}/msi
+
+      - name: Take the installer, which has to have come alone
+        if: env.INSTALLER != ''
+        shell: bash
+        run: bash tools/ci/release_windows.sh installer "$RUNNER_TEMP/msi" "$RUNNER_TEMP/windows"
+
+      # Once more, on the files that go on the release.
+      - name: Look into the installer, which has to hold these programs
+        if: env.INSTALLER != ''
+        shell: pwsh
+        run: ./tools/windows/check_installer.ps1 -Installer "$env:RUNNER_TEMP/windows/zigame-windows-x86_64.msi" -Folder "$env:RUNNER_TEMP/windows/zigame"
+
+      - name: Make the zip again around the signed program
+        if: env.SIGNED == 'true'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/windows"
+          ./zigame-windows-x86_64.exe runtimes bundle --signed zigame --out .
+
+      - name: Look at every signature, in the zip too
+        if: env.SIGNED == 'true'
+        shell: pwsh
+        env:
+          PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+        run: ./tools/windows/check_signed.ps1 -Folder "$env:RUNNER_TEMP/windows" -Publisher $env:PUBLISHER
+
+      # GitHub's Windows machines have Defender's live protection off. With it on, as on a person's PC:
+      # start the runtime and what is in the zip, scan them, and stop here when it takes one of them
+      # for malware. These are the files as they are attached, signed or not.
+      - name: Have Microsoft Defender look at the Windows files
+        shell: pwsh
+        timeout-minutes: 25
+        env:
+          DEFENDER: ${{ github.event.inputs.defender || 'check' }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          if ($env:DEFENDER -eq 'skip') { Write-Output '::warning title=Microsoft Defender did not look at the Windows files::This run was started with defender=skip.'; exit 0 }
+          ./tools/ci/defender.ps1 -Program "$env:RUNNER_TEMP/windows/zigame-windows-x86_64.exe" -Zip "$env:RUNNER_TEMP/windows/zigame-windows-x86_64.zip"
+
+      # A trial writes down what the files are, and attaches nothing.
+      - name: Attach the Windows files to the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release.outputs.tag }}
-        run: |
-          set -euo pipefail
-          VERSION="${TAG#v}"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::notice::$TAG is a pre-release: Windows Installer versions are numbers only, so it has no MSI"; exit 0
-          fi
-          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
-          if grep -qx zigame-update.json <<< "$assets"; then echo "::error::$TAG already has its signed update list: this release is finished"; exit 1; fi
-          # The signed list vouches for the installer, so what is in it is the zip that this run's Windows job made.
-          WANT="$(cat "$RUNNER_TEMP"/sums/*.txt 2>/dev/null | awk '{ sub(/^\*/, "", $2) } $2 == "zigame-windows-x86_64.zip" { print $1; exit }')" || true
-          if [ -z "$WANT" ]; then
-            echo "::warning::this run made no Windows zip: its job failed, so there is no MSI"; exit 0
-          fi
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern zigame-windows-x86_64.zip --dir "$RUNNER_TEMP" --clobber
-          if [ "$(sha256sum < "$RUNNER_TEMP/zigame-windows-x86_64.zip" | cut -d' ' -f1)" != "$WANT" ]; then
-            echo "::error::zigame-windows-x86_64.zip on $TAG is not the file this run made: something replaced it since. Build the release again"; exit 1
-          fi
-          sudo apt-get update -q && sudo apt-get install -y -q msitools
-          tools/release/make_msi.sh "$RUNNER_TEMP/zigame-windows-x86_64.zip" "$VERSION" "$RUNNER_TEMP/msi"
-          tools/release/check_msi.sh "$RUNNER_TEMP/msi/zigame-windows-x86_64.msi" "$VERSION"
-          gh release upload "$TAG" "$RUNNER_TEMP/msi/zigame-windows-x86_64.msi" --repo "$GITHUB_REPOSITORY" --clobber
-          (cd "$RUNNER_TEMP/msi" && sha256sum zigame-windows-x86_64.msi) > "$RUNNER_TEMP/sums-msi.txt"
+          PUBLISH: ${{ needs.release.outputs.publish }}
+        run: bash tools/ci/release_windows.sh attach "$TAG" "$RUNNER_TEMP/windows"
 
-      # As the runtime job does for its files, for the update list.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: pin
         with:
-          name: sums-msi
-          path: ${{ runner.temp }}/sums-msi.txt
-          if-no-files-found: ignore
+          name: pin-windows-x86_64
+          path: ${{ runner.temp }}/pin/windows-x86_64.json
+          if-no-files-found: error
 
-  pin:
-    name: runtimes.json
-    needs: [release, runtime, web, mac]
-    # Whatever built: a platform that failed is simply not pinned.
-    if: always() && needs.release.result == 'success'
-    runs-on: ubuntu-latest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: sums
+        with:
+          name: sums-windows-x86_64
+          path: ${{ runner.temp }}/sums/sums-windows-x86_64.txt
+          if-no-files-found: error
+
+  # A trial can't sign with the studio's certificate, so this is where it shows that signing works: the same
+  # files and the same scripts, with a certificate of the moment in the place of Microsoft's service. The game
+  # that a signed zigame packages is made and played here too (tools/windows/sign_rehearsal.ps1).
+  rehearsal-windows:
+    name: rehearse signing the Windows files
+    needs: [release, runtime, msi]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish != 'true'
+      && needs.runtime.outputs.unsigned_windows != '' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -902,9 +1250,79 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: pin-*
-          merge-multiple: true
+          artifact-ids: ${{ needs.runtime.outputs.unsigned_windows }}
+          path: ${{ runner.temp }}/windows
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.msi.outputs.unsigned != ''
+        with:
+          artifact-ids: ${{ needs.msi.outputs.unsigned }}
+          path: ${{ runner.temp }}/msi
+
+      - name: Take the installer, which has to have come alone
+        if: needs.msi.outputs.unsigned != ''
+        shell: bash
+        run: bash tools/ci/release_windows.sh installer "$RUNNER_TEMP/msi" "$RUNNER_TEMP/windows"
+
+      # As the `windows` job does it. Nobody is asked anything under these names.
+      - name: Look which files to sign
+        id: ready
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: rehearsal
+          AZURE_TENANT_ID: rehearsal
+          WINDOWS_SIGNING_ENDPOINT: https://rehearsal.codesigning.azure.net
+          WINDOWS_SIGNING_ACCOUNT: rehearsal
+          WINDOWS_SIGNING_PROFILE: rehearsal
+          WINDOWS_SIGNING_PUBLISHER: rehearsal
+        run: bash tools/ci/release_windows.sh ready "$RUNNER_TEMP/windows"
+
+      - name: Sign them with a certificate of the moment, and use them
+        shell: pwsh
+        env:
+          FILES: ${{ steps.ready.outputs.files }}
+        run: ./tools/windows/sign_rehearsal.ps1 -Folder "$env:RUNNER_TEMP/windows" -Files $env:FILES
+
+  pin:
+    name: runtimes.json
+    needs: [release, runtime, web, mac, windows-files]
+    # Whatever built: a platform that failed is simply not pinned.
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      # The numbers of the entries. A job that failed, or had none to give, leaves its place empty.
+      PINS: ${{ needs.web.outputs.pin }},${{ needs.runtime.outputs.pin_linux }},${{ needs.runtime.outputs.pin_mac }},${{ needs.mac.outputs.pin }},${{ needs.windows-files.outputs.pin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.ref }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.PINS != ',,,,'
+        with:
+          artifact-ids: ${{ env.PINS }}
           path: pin
+
+      # Of several numbers the action only warns about one that it does not find, and it finds none under
+      # whose name another job has put its own files since. Each number is one entry, and the browser
+      # module's brings the engine archive's as well. Several come in a folder each, one comes without, and
+      # none of them may pin what another job made.
+      - name: See that every entry came, each for its own platform
+        shell: bash
+        run: |
+          mkdir -p pin
+          WANTED="$(tr ',' '\n' <<< "$PINS" | grep -c . || true)"
+          CAME="$(find pin -name '*.json' ! -name web_archive.json | grep -c . || true)"
+          if [ "$CAME" -ne "$WANTED" ]; then
+            echo "::error::$WANTED jobs of this run gave a pin entry, and $CAME came: one is gone, or another job put its own in its place. Build the release again"; exit 1
+          fi
+          find pin -type f | while IFS= read -r file; do
+            name="$(basename "$file" .json)"
+            case "$file" in "pin/$name.json" | "pin/pin-$name/$name.json" | pin/pin-web/web_archive.json) ;; *) name="" ;; esac
+            if [ -z "$name" ] || [ "$(jq -rs 'map(.target) | join(" ")' "$file")" != "$name" ]; then
+              echo "::error::$file pins what another job made. Build the release again"; exit 1
+            fi
+          done
 
       - name: Assemble runtimes.json and attach it
         shell: bash
@@ -920,11 +1338,11 @@ jobs:
           [ -n "$ENGINE" ] || { echo "::error::no \`pub const engine\` in src/version.zig"; exit 1; }
           BASE="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
           shopt -s nullglob
-          FRAGMENTS=(pin/*.json)
+          FRAGMENTS=(pin/*.json pin/*/*.json)
           # No platform built: an empty pin, never jq waiting on stdin.
           [ ${#FRAGMENTS[@]} -gt 0 ] || FRAGMENTS=(/dev/null)
-          # An entry is of a file on the release, byte for byte. A job that was run again can have
-          # replaced its file and then failed, and its entry from the first time is still here.
+          # An entry is of a file on the release, byte for byte. Another run can have replaced the file
+          # since, or somebody taken it away.
           echo null > attached.json
           if [ "$PUBLISH" = true ]; then
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '[.assets[] | {name, size, digest}]' > attached.json
@@ -975,17 +1393,23 @@ jobs:
   # its list a release is finished: what failed could not be made again.
   update:
     name: zigame-update.json
-    needs: [release, web, runtime, msi, mac, try-mac, pin]
+    needs: [release, web, runtime, windows, msi, windows-msi, windows-files, mac, try-mac, pin]
     if: >-
       ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
       && needs.release.outputs.from_tag == 'true' && needs.release.outputs.ref == github.sha
-      && needs.web.result == 'success' && needs.runtime.result == 'success' && needs.msi.result == 'success'
+      && needs.web.result == 'success' && needs.runtime.result == 'success' && needs.windows.result == 'success'
+      && needs.msi.result == 'success' && needs.windows-files.result == 'success'
       && needs.mac.result == 'success' && needs.pin.result == 'success'
+      && contains(fromJSON('["success", "skipped"]'), needs.windows-msi.result)
       && contains(fromJSON('["success", "skipped"]'), needs.try-mac.result) }}
     # The machine that built this zigame, and has tried it.
     runs-on: ubuntu-22.04
     environment: release
     timeout-minutes: 15
+    env:
+      # The numbers of the digests. The three jobs succeeded (above), so each gave one; if the action does not
+      # find it any more, a file that the list has to name has no digest, and there is no list.
+      SUMS: ${{ needs.runtime.outputs.sums_linux }},${{ needs.windows-files.outputs.sums }},${{ needs.mac.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -994,7 +1418,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: sums-*
+          artifact-ids: ${{ env.SUMS }}
           merge-multiple: true
           path: ${{ runner.temp }}/update/sums
 
@@ -1028,7 +1452,7 @@ jobs:
   # to do by hand. On the run's page, whatever failed.
   summary:
     name: what is attached
-    needs: [release, web, runtime, mac, try-mac, msi, pin, update]
+    needs: [release, web, runtime, windows, mac, try-mac, msi, windows-msi, windows-files, pin, update]
     if: always() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
