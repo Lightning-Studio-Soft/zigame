@@ -107,7 +107,6 @@ pub const meta = component_meta.describe(Music, .{
     .name = "Music",
     .category = "Audio",
     .description = "The background track, with fade in, fade out and a crossfade when the track changes.",
-    .also = "song soundtrack sound",
 }, &fields);
 
 /// Move every fade on by `dt`.

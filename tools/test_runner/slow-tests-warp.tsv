@@ -9,14 +9,13 @@
 1500000000000	editor.sheet_blur_tests
 1300000000000	editor.chrome_tests
 1146000000000	gpu.kept_draws_render_tests
-1010000000000	editor.settings_pages_tests
 974814614400	editor.keyboard_nav_tests
-735992719900	editor.settings_keys_tests
 671425278591	editor.type_scale_tests
 640000000000	gpu.joined_parts_render_tests
 601563886061	editor.gate7_tests
 590844160700	editor.record_flow_tests
 540000000000	editor.gate16_tests
+520000000000	editor.settings_pages_tests
 509176511500	gpu.height_terrain_flight_tests
 478016467600	editor.welcome_settings_tests
 440937457578	gpu.gate22_tests

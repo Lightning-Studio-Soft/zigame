@@ -73,9 +73,7 @@ MyGame/
                       "*.replay.perf.json" (a measurement of one computer: docs/PRIVACY.md)
   .github/workflows/zigame-publish.yml   optional: "Publish from GitHub" (`zigame publish-workflow`),
                       builds every platform on a pushed v* tag — docs/PACKAGING.md; never bundled
-  .git/               `Project.create` runs `git init` + a first commit when git is installed; a project
-                      made without it gets both from `zigame start-history` (docs/HISTORY.md → "A project
-                      without a history")
+  .git/               `Project.create` runs `git init` + a first commit when git is installed
 ```
 
 `Project.open(allocator, dir)` reads the manifest and refreshes `.zigame/schema/` for the
@@ -253,8 +251,7 @@ fallback, including `enabled:false`. Without that component, the project default
 apply to preview, screenshots and standalone rendering. No active camera also uses
 the fallback. Missing/null `post_process` leaves global effects unset. `color_tint`
 is three RGB numbers here. Other field names and defaults match `PostProcess`. The
-Rendering page edits the fields it has a row for and keeps every other saved field;
-Apply writes only what was changed on it.
+Rendering page edits the fields it has a row for and keeps every other saved field.
 
 `/settings` → **Rendering**, `zigame rendering <dir> ls|set <json-object>`, and
 `get_rendering_settings` / `set_rendering_settings` share this configuration. The
@@ -264,16 +261,14 @@ null resets a field, or removes the complete fallback when used for `post_proces
 Unknown existing fields are preserved; unknown patch fields are rejected. Values
 must be finite and within the renderer's supported bounds. The complete candidate
 is validated before atomic replacement, so errors preserve file bytes and live
-defaults. Apply works during play/pause and does not replace the simulation. A hand
-edit of the file counts at once too ("Hot reload", below). Packaged games retain the
-same manifest defaults.
+defaults. Apply works during play/pause and does not replace the simulation. Direct
+file edits take effect on reopen. Packaged games retain the same manifest defaults.
 
 `rendering.air_quality` (`auto`, `low`, `medium`, `high`) is how fine the lit fog of
 `Environment.air` is worked out, whatever the camera; missing or null is `auto`
 (docs/RENDERING.md → "Air that light shines through"). `rendering.cloud_quality`, with the same
 words, is how large and how closely the clouds are drawn (docs/RENDERING.md → "Clouds"), and
 `rendering.weather_quality` how many drops and flakes fall (docs/RENDERING.md → "Rain, snow and sand").
-All three are rows of `/settings` → **Rendering**, under "Air and weather".
 
 The fallback carries the stylized stages too — `edges`, `edge_color` (three numbers),
 `edge_thickness`, `pixelate`, `posterize`, `dither`, `halftone`, `halftone_size`, `painterly`,
@@ -295,8 +290,7 @@ holds by drawing the scene smaller or larger (15 to 500, 0 for none). `upscaler`
 becomes the screen's size: `temporal` (the default) rebuilds it from the frames before it and smooths
 edges, at a `scale` of 1 too, where only a flat 2D game is shown as it was drawn; `spatial` uses one
 frame alone. `sharpness` (0 to 1, 0.5) is how crisp `temporal` finishes it. A missing or null block
-draws at the screen's size, as before there was one. `/settings` → **Rendering** has all of them in
-its first group, in percent.
+draws at the screen's size, as before there was one.
 
 ### Art style
 
@@ -341,13 +335,12 @@ budget on 45 of the last 60 frames (1212.0 MB, GPU textures 1100.0 MB)`).
 ONE number, not one per system: the display sets it (33.3 for a 30 Hz game, 8.3 for 120
 Hz), and which system took the time is what the warning answers. The game makes 60 steps a
 second at any budget: at 33.3 a picture owes two of them, and `zigame perf` and `bench` hold
-both to it. `/settings` → **Performance** (all three), `zigame perf <dir> ls|set <json-object>`, the
-agent's `get_perf_settings` / `set_perf_settings` (`{"settings":{"budget_ms":33.3}}`) and the
-overlay's **30 Hz / 60 Hz / 120 Hz** buttons share one op (from the editor, one `edit:` checkpoint).
-`null` resets it to the default; unknown keys are refused and unrelated ones survive; an
-out-of-range value refuses the manifest (`zigame check` names the line). Allowed while playing — it
-moves the line, not the game — and the live session takes it at once, and a hand edit of the file
-too.
+both to it. `zigame perf <dir> ls|set <json-object>`, the agent's `get_perf_settings` / `set_perf_settings`
+(`{"settings":{"budget_ms":33.3}}`) and the overlay's **30 Hz / 60 Hz / 120 Hz** buttons
+(one `edit:` checkpoint) share one op. `null` resets it to the default; unknown keys are
+refused and unrelated ones survive; an out-of-range value refuses the manifest (`zigame
+check` names the line). Allowed while playing — it moves the line, not the game — and the
+live session takes it at once; a hand edit takes effect on reopen.
 
 #### How big the download is
 
@@ -393,8 +386,8 @@ steps); a lower rate adds up to a tick of input latency. Rollback and state sync
 every 60 Hz frame and ignore it. They are the GAME's: every peer must agree, so they live in the
 game's files, and the game identity a packet carries hashes the manifest — two peers that disagree
 never meet. Another value refuses the manifest (`zigame check` names the line). The doors are one
-op pair like the other project settings: `/settings` → **Network**, `zigame network <dir> ls|set
-<json-object>`, the `get_net_settings` / `set_net_settings` tools and `/get_net_settings` `/set_net_settings` in the
+op pair like the other project settings: `zigame network <dir> ls|set <json-object>`, the
+`get_net_settings` / `set_net_settings` tools and `/get_net_settings` `/set_net_settings` in the
 chat (`{"tick_rate": 30}`, null resets one); a set is refused while a match is live, since every
 peer plays the settings it started with. `net_simulate` says the rate it ran at (`lockstep at
 30 Hz`, `tick_rate` in `--json`).
@@ -458,7 +451,7 @@ default as `null`, so the file lists only what the project changed). Unknown key
 patch are refused; other keys already in `editor` survive. Allowed while playing — nothing
 in the world changes. The editor's gizmo reads the LIVE manifest every frame, so a step
 saved through the running editor's session (its sheet, its MCP server) is the next drag's
-step, and so is one from a hand edit or a `zigame snap` in another process ("Hot reload", below).
+step; a hand edit or a `zigame snap` from another process takes effect on reopen.
 
 `editor.cameras` is the list `Ctrl+1…9` recalls and `Ctrl+Shift+1…9` and the `/camera`
 sheet write, one entry per slot, in slot order:
@@ -659,8 +652,7 @@ A development build (one built without `-Drelease=true`) opens every project its
 - What is said about versions goes to stderr, so a script reads only the command's own answer.
 - The commands about zigame itself (`new`, `docs`, `update`, `runtimes`, `engine`, `trust`,
   `signing`, `turbo`) are always the zigame you started, and so are `upgrade`, which plays the
-  project on both versions, `behaviour` and `saves`, which ask about this version, and
-  `start-history`, so that an older project can begin the history an upgrade needs.
+  project on both versions, and `behaviour` and `saves`, which ask about this version.
 
 Where the versions are kept, and how one is checked: docs/PACKAGING.md → "Engines kept side by
 side".
@@ -1906,8 +1898,8 @@ ONE `edit:` checkpoint):
 | --- | --- | --- | --- |
 | `listPackages` | `zigame packages [dir] ls [--json]` | `list_packages` | every package: state (ok, modified, missing, invalid, unrecorded) with the reason, version, description, url, rev, and the behaviours and prefabs it offers as the paths a scene names |
 | `addPackage` | `zigame add [dir] <url>[#rev] [--rev R]`, `zigame packages [dir] add <url>` | `add_package` (asks) | fetch at `rev` (a branch, a tag or a commit; default the repository's default branch; `url#rev` works too), read `package.json`, lay it down as `packages/<name>/`, pin `name, url, rev, hash`; refused for a name already added, a folder in the way, a URL or rev starting with `-` |
-| `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. Also how a modified package is put back. Refused while a `.env` is in its folder that no checkpoint holds |
-| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab or cue names its files unless forced, and while a `.env` is in it that no checkpoint holds |
+| `updatePackage` | `zigame packages [dir] update <name> [--rev R]` | `update_package` (asks) | fetch again (default the default branch; a carried package takes this engine's copy), replace the files, re-pin — and say whether the files had been edited by hand. Also how a modified package is put back |
+| `removePackage` | `zigame packages [dir] rm <name> [--force]` | `remove_package` (no card for the agent; `/remove_package` asks) | delete the folder and the entry; refused while a scene, screen, prefab or cue names its files unless forced |
 
 Adding and updating fetch someone else's code, so those two MCP tools ask the person first
 (`requires_user_interaction`). Removing is a project edit the turn's checkpoint keeps, so the
@@ -2349,8 +2341,8 @@ MCP tools have the same names. Each list **replaces** that source's bindings and
 leaves the others alone, so "jump is also the A button" is one call. Writing
 rewrites the WHOLE map into `project.json` — half a map in the file would
 silently delete the other half — and the live session re-reads the file it just
-wrote, so what the game believes is what is on disk. A field of an action that
-this zigame does not know stays. Every scene load re-reads it too.
+wrote, so what the game believes is what is on disk. Every scene load re-reads
+it too.
 
 **Gamepads.** SDL3 controllers are opened lazily by whichever host asks for
 input first and re-scanned every quarter second, so plugging one in mid-game
@@ -2904,11 +2896,6 @@ always allows or denies, per project or for every project, and whether every pro
 corrupt means nothing is, so every tool asks. A sixth, `tripo.json`, is the person's own
 Tripo key (docs/ASSETS.md → "Tripo"): missing means no Tripo call is made.
 
-Several zigames write them: two editors, or an editor and a command. Each file is replaced
-whole, so nobody reads half of one, and whoever changes a file reads it again first, in its
-turn: what the other one wrote a moment ago stays (`util/whole_file.zig`). `writing.lock`
-beside them is that turn. It is empty and stays there; delete it when you like.
-
 | File | Windows | elsewhere | Written by |
 | --- | --- | --- | --- |
 | `recent.json` | `%APPDATA%\zigame\recent.json` | `$XDG_CONFIG_HOME/zigame/recent.json`, else `~/.config/zigame/recent.json` | every project open (`editor/project_runtime.zig`). `ZIGAME_RECENT_PROJECTS=<file>` points the editor at another list; a test build never touches this one |
@@ -2936,7 +2923,7 @@ beside them is that turn. It is empty and stays there; delete it when you like.
   again moves it up instead of adding a row (paths compare case-insensitively on Windows).
 - The welcome sheet also writes it when you remove an entry (✕, **Remove all**; the folder
   stays) and when **Locate…** points a moved project at its new folder.
-- Written **whole**, and in turns: windows that open projects at the same moment are all in it.
+- Written **atomically**: `recent.json.tmp` next to it, then renamed over it.
 - Unknown keys are ignored on read, so a newer engine's file still opens; a corrupt file,
   a wrong shape or an entry without a path all read as "nothing remembered".
 - Recorded on **every** project open — from the welcome sheet, from `zigame editor <dir>`,
@@ -3439,9 +3426,9 @@ undoes it with a revert. Code: `Session.opCheckpoint` / `Session.undoLastCheckpo
   worktrees"). Tests must never change the engine's HEAD.
 - **Everything else the commits are good for** — the checkpoint list, rollback with its
   confirmation plan, named versions, forks, compare and the kept-aside sets under
-  `.zigame/aside/` — is **docs/HISTORY.md**: the model in `src/history/`, and the seventeen
-  ops with their CLI commands (`zigame history|start-history|rollback|version|fork|aside`) and
-  the ten MCP tools in its "How it is wired" table. Undo, rollback and switch are the person's
+  `.zigame/aside/` — is **docs/HISTORY.md**: the model in `src/history/`, and the sixteen
+  ops with their CLI commands (`zigame history|rollback|version|fork|aside`) and the nine
+  MCP tools in its "How it is wired" table. Undo, rollback and switch are the person's
   actions and have no MCP tool.
 
 ## The agent guide

@@ -63,5 +63,4 @@ pub const meta = component_meta.describe(LightComponent, .{
     .name = "Light",
     .category = "Rendering",
     .description = "Light source for scene illumination.",
-    .also = "lamp sun spot spotlight bulb torch lantern bright shadow",
 }, &fields);

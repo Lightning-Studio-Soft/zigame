@@ -374,6 +374,7 @@ const controls = [_]struct { feature: []const u8, at: Target, door: ?features.Do
     .{ .feature = "particles", .at = .{ .tool = .inspect } },
     .{ .feature = "pictures", .at = .{ .tool = .screenshot } },
     .{ .feature = "faults", .at = .{ .tool = .debug } },
+    .{ .feature = "performance", .at = .{ .tool = .perf } },
     // The button under the message box, which only an agent that is there has.
     .{ .feature = "plan_first", .at = .{ .control = &.{ chat_pane.model_pill_tag, chat_model_picker.caption_tag } } },
 };

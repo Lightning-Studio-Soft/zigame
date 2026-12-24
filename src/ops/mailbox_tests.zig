@@ -551,11 +551,6 @@ const StubOps = struct {
         self.history_limit = options.limit;
         return error.NotSupported;
     }
-    fn startHistory(ctx: *anyopaque, allocator: std.mem.Allocator) api.HistoryError!api.CheckpointResult {
-        _ = from(ctx);
-        _ = allocator;
-        return error.NotSupported;
-    }
     fn planRollback(ctx: *anyopaque, allocator: std.mem.Allocator, id: []const u8) api.HistoryError!api.RollbackPlan {
         _ = from(ctx);
         _ = allocator;
@@ -959,7 +954,6 @@ const StubOps = struct {
         .setDebugDraw = setDebugDraw,
         .debugView = debugView,
         .history = history,
-        .startHistory = startHistory,
         .planRollback = planRollback,
         .rollback = rollback,
         .returnToLatest = returnToLatest,

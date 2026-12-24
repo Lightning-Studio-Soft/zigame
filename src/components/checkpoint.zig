@@ -68,7 +68,6 @@ pub const meta = component_meta.describeWithRows(Checkpoint, .{
     .name = "Checkpoint",
     .category = "Behaviour",
     .description = "Sets the respawn point of whatever walks into it, and emits enter.",
-    .also = "save point",
 }, &fields, &rows);
 
 /// Notice arrivals and hand each one its new respawn point.

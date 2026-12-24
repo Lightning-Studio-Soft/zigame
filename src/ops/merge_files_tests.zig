@@ -12,7 +12,6 @@ const fixture_mod = @import("merge_lane_ops_tests.zig");
 const blender_fixture = @import("gate23/fixture.zig");
 const project_fonts = @import("../project/fonts.zig");
 const World = @import("../ecs/world.zig").World;
-const folder_walk = @import("../util/folder_walk.zig");
 
 const Fixture = fixture_mod.Fixture;
 const Session = ops_mod.Session;
@@ -191,7 +190,7 @@ fn everyFile(fixture: *Fixture) ![]const u8 {
     var dir = try Dir.cwd().openDir(io, fixture.root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(arena);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var lines: std.ArrayList([]const u8) = .empty;
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) {

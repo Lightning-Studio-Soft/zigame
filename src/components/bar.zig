@@ -101,5 +101,4 @@ pub const meta = component_meta.describe(Bar, .{
     .name = "Bar",
     .category = "UI",
     .description = "A bar that fills to show a number: a game variable, or a component field of an entity in the game (health, stamina, progress).",
-    .also = "health bar progress life",
 }, &fields);

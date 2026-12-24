@@ -21,8 +21,6 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
-const list_find = @import("list_find.zig");
-const search_field = @import("search_field.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const prefab = @import("../scene/prefab.zig");
 
@@ -32,12 +30,8 @@ pub const card_tag = "prefab-card";
 pub const apply_tag = "prefab.apply";
 /// "Revert instance".
 pub const revert_all_tag = "prefab.revert-all";
-/// The search over the overrides, and its clear button.
-pub const search_tag = "prefab.search";
-pub const search_clear_tag = "prefab.search.clear";
 
-/// Override rows the card lists before saying "and N more"; the search finds
-/// the others.
+/// Override rows the card lists before saying "and N more".
 pub const max_rows: usize = 12;
 
 /// One tag per listed override's Revert button: `prefab.revert.0` … (a dvui
@@ -119,9 +113,8 @@ pub const Drawn = struct {
 
 /// **Draw the card** for `info` (the drawer's primary entity) and answer what
 /// was pressed. `playing` disables Apply: a prefab is written from the scene,
-/// not from a moment of play (the op refuses it too). `search` is over the
-/// overrides, once there are many.
-pub fn draw(info: *const prefab.Info, is_root: bool, playing: bool, search: *search_field.Search) Drawn {
+/// not from a moment of play (the op refuses it too).
+pub fn draw(info: *const prefab.Info, is_root: bool, playing: bool) Drawn {
     const theme = ds.tokens.current;
     var action: Action = .none;
     var card = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
@@ -181,29 +174,15 @@ pub fn draw(info: *const prefab.Info, is_root: bool, playing: bool, search: *sea
     // button would each be asked to share a left edge. The override rows ARE
     // a grid (their Reverts line up) and are measured as one; the header and
     // the buttons are not, and are not.
-    search.draw(@src(), count, .{ .tag = search_tag, .clear_tag = search_clear_tag, .placeholder = "Search overrides" });
     if (count > 0) {
         var rows = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{ .expand = .horizontal });
         defer rows.deinit();
-        const query = search.text();
-        var left: usize = 0;
-        for (info.marks) |mark| left += @intFromBool(listed(mark, is_root) and isFound(query, mark));
-        // Enter reverts nothing: it is not the key for an edit nobody asked for.
-        _ = search.settle(@min(left, max_rows));
         var shown: usize = 0;
         for (info.marks, 0..) |mark, index| {
-            if (!listed(mark, is_root) or !isFound(query, mark)) continue;
+            if (!listed(mark, is_root)) continue;
             if (shown == max_rows) break;
-            if (overrideRow(mark, shown, search)) action = .{ .revert = index };
+            if (overrideRow(mark, shown)) action = .{ .revert = index };
             shown += 1;
-        }
-        if (left == 0) search_field.nothing(@src(), "override", query);
-        if (left > shown) {
-            var more_buffer: [80]u8 = undefined;
-            theme_dvui.words(@src(), std.fmt.bufPrint(&more_buffer, "and {d} more: type a name above to find one", .{left - shown}) catch "and more", .{
-                .font = ds.font(theme.font_size_md),
-                .color_text = .{ .color = theme_dvui.onGlass(.muted) },
-            });
         }
     }
 
@@ -236,14 +215,8 @@ pub fn draw(info: *const prefab.Info, is_root: bool, playing: bool, search: *sea
     return .{ .action = action, .rect = rect };
 }
 
-/// Whether the search leaves an override: by the words its row says.
-fn isFound(query: []const u8, mark: prefab.Mark) bool {
-    var buffer: [96]u8 = undefined;
-    return list_find.matches(query, .{ .name = markText(&buffer, mark) });
-}
-
 /// One listed override: its words and its own Revert. True when pressed.
-fn overrideRow(mark: prefab.Mark, index: usize, search: *const search_field.Search) bool {
+fn overrideRow(mark: prefab.Mark, index: usize) bool {
     const theme = ds.tokens.current;
     var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{
         .id_extra = index,
@@ -252,7 +225,6 @@ fn overrideRow(mark: prefab.Mark, index: usize, search: *const search_field.Sear
         .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
     });
     defer row.deinit();
-    search.mark(index, row.data());
     var text_buffer: [96]u8 = undefined;
     dvui.labelNoFmt(@src(), markText(&text_buffer, mark), .{ .ellipsize = true }, .{
         .id_extra = index,

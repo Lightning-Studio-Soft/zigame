@@ -46,7 +46,7 @@ const Fixture = struct {
     root: []u8,
     session: *Session,
     harness: Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
 
     fn open(scale: f32) !*Fixture {
         const self = try allocator.create(Fixture);
@@ -75,7 +75,7 @@ const Fixture = struct {
         errdefer self.harness.deinit();
         self.harness.scale = scale;
         self.harness.fixed_clock = true;
-        self.scene = try ui_dump.Scene.create(allocator, &self.harness, session);
+        self.scene = try ui_dump.Scene.init(allocator, &self.harness, session);
         // The shell claims the window chords (F1 among them) before either
         // pane draws.
         self.scene.claim_window_keys = true;
@@ -84,7 +84,7 @@ const Fixture = struct {
     }
 
     fn close(self: *Fixture) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);
@@ -312,7 +312,7 @@ test "while a capturing screen is up, a press on the picture goes to the screen 
         // Playing: a click on empty picture, a click on a thing of the level, a
         // Ctrl box and a drag from where the X arrow was — nothing changes.
         for ([_]Point{ empty, thing }) |point| {
-            try fixture.harness.clickAt(fixture.scene, point.x, point.y);
+            try fixture.harness.clickAt(&fixture.scene, point.x, point.y);
             try std.testing.expectEqual(@as(?Entity, platform), fixture.preview().drawer.state.selection.primary());
         }
         try fixture.dragAcross(empty, thing, @import("shortcuts.zig").primary_mod, null);
@@ -327,7 +327,7 @@ test "while a capturing screen is up, a press on the picture goes to the screen 
         fixture.preview().scene.pause();
         try fixture.settle(2);
         for ([_]Point{ empty, thing }) |point| {
-            try fixture.harness.clickAt(fixture.scene, point.x, point.y);
+            try fixture.harness.clickAt(&fixture.scene, point.x, point.y);
             if (fixture.preview().drawer.state.selection.primary() != platform) {
                 std.debug.print("@{d}: a click on the paused pause screen changed the selection\n", .{scale});
                 return error.ClickReachedTheScene;
@@ -340,7 +340,7 @@ test "while a capturing screen is up, a press on the picture goes to the screen 
         try fixture.settle(2);
         try std.testing.expectEqualStrings("pause", fixture.session.screens.front().?.name());
         const resume_point = try fixture.widgetPoint("pause", "ResumeButton");
-        try fixture.harness.clickAt(fixture.scene, resume_point.x, resume_point.y);
+        try fixture.harness.clickAt(&fixture.scene, resume_point.x, resume_point.y);
         try fixture.settle(2);
         try expect(!fixture.session.screens.isShown("pause"));
         try std.testing.expectEqual(@as(?Entity, platform), fixture.preview().drawer.state.selection.primary());

@@ -48,14 +48,11 @@ const sign = @import("manifest_sign.zig");
 const archive = @import("archive.zig");
 const child_run = @import("../util/child_run.zig");
 const copy_file = @import("../util/copy_file.zig");
-const shared_file = @import("../util/shared_file.zig");
-const whole_file = @import("../util/whole_file.zig");
 const version_mod = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const log = @import("../util/log.zig").scoped(.update);
-const folder_walk = @import("../util/folder_walk.zig");
 
 /// The signed list every release carries.
 pub const manifest_name = "zigame-update.json";
@@ -1179,15 +1176,18 @@ pub const WentBack = struct {
     manual: bool = false,
 };
 
-/// Write `value` as `<work>/<name>`: a crash, or another editor that writes the
-/// same marker, leaves the old one or the new one, never half of one.
+/// Write `value` as `<work>/<name>`, through a temporary file and a rename so a
+/// crash leaves the old marker or the new one, never half of one.
 pub fn writeMarker(allocator: Allocator, io: std.Io, install: *const Install, name: []const u8, value: anytype) !void {
     try install.ensureWork(io);
     const bytes = try std.json.Stringify.valueAlloc(allocator, value, .{ .whitespace = .indent_2 });
     defer allocator.free(bytes);
     const path = try install.workPath(allocator, name);
     defer allocator.free(path);
-    try whole_file.replace(io, path, bytes, .{});
+    const temporary = try std.fmt.allocPrint(allocator, "{s}.tmp", .{path});
+    defer allocator.free(temporary);
+    try Dir.cwd().writeFile(io, .{ .sub_path = temporary, .data = bytes });
+    try Dir.cwd().rename(temporary, Dir.cwd(), path, io);
 }
 
 /// Read `<work>/<name>` as `T`, or null when it is missing or not one this
@@ -1236,7 +1236,7 @@ pub fn treeDigest(allocator: Allocator, io: std.Io, folder: []const u8) ![64]u8 
     var items: std.ArrayList(Item) = .empty;
     {
         var walker = try dir.walk(allocator);
-        defer folder_walk.end(&walker, io);
+        defer walker.deinit();
         while (try walker.next(io)) |entry| {
             const native = try arena.dupe(u8, entry.path);
             const key = try arena.dupe(u8, entry.path);
@@ -1284,7 +1284,7 @@ pub fn waitLock(allocator: Allocator, io: std.Io, work: []const u8, name: []cons
     try ensurePrivate(io, work);
     const path = try std.fs.path.join(allocator, &.{ work, name });
     defer allocator.free(path);
-    var file = try shared_file.create(.cwd(), io, path, .{});
+    var file = try Dir.cwd().createFile(io, path, .{ .truncate = false });
     errdefer file.close(io);
     try file.lock(io, mode);
     return file;
@@ -1297,7 +1297,7 @@ pub fn takeLock(allocator: Allocator, io: std.Io, work: []const u8, name: []cons
     try ensurePrivate(io, work);
     const path = try std.fs.path.join(allocator, &.{ work, name });
     defer allocator.free(path);
-    var file = try shared_file.create(.cwd(), io, path, .{});
+    var file = try Dir.cwd().createFile(io, path, .{ .truncate = false });
     errdefer file.close(io);
     if (!try file.tryLock(io, mode)) {
         file.close(io);

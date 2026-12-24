@@ -155,7 +155,6 @@ pub const meta = component_meta.describeWithRows(Mover, .{
     .name = "Mover",
     .category = "Behaviour",
     .description = "Moves the entity with no script: along waypoints, back and forth, turning, or facing a target. With a kinematic RigidBody and a Collider it is a moving platform a CharacterBody rides.",
-    .also = "platform elevator patrol path",
 }, &fields, &rows);
 
 /// Axes shorter than this have no direction and are ignored.

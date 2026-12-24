@@ -161,24 +161,6 @@ test "the pixels of a frame that was not drawn are never handed over, not even a
     try std.testing.expectError(error.FrameNotDrawn, harness.readback(std.testing.allocator));
 }
 
-test "a harness in another size keeps its window, and hands over no picture until two frames of that size are drawn" {
-    var harness = try harness_mod.openShared(std.testing.allocator, 400, 300);
-    defer harness.deinit();
-    harness.refusal_expected = true;
-    harness.drawn = true;
-    var body: Overlapping = .{ .floating = true };
-    try harness.settle(&body, 3);
-    try harness.resize(600, 500, 2);
-    for (0..2) |_| {
-        try std.testing.expectError(error.FrameNotDrawn, harness.readback(std.testing.allocator));
-        try harness.settle(&body, 1);
-    }
-    const pixels = try harness.readback(std.testing.allocator);
-    defer std.testing.allocator.free(pixels);
-    try expectEqual(@as(usize, 600 * 500 * 4), pixels.len);
-    try expectEqual(dvui.Rect.Physical{ .x = 80, .y = 80, .w = 360, .h = 80 }, try tagRectOf(&harness, &body, "probe_button"));
-}
-
 /// White bars and a line of text under a pane of glass that blurs them.
 const Frosted = struct {
     pub fn draw(_: *Frosted) void {

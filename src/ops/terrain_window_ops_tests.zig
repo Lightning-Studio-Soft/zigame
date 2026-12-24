@@ -11,7 +11,6 @@ const procgen_ops = @import("procgen_ops.zig");
 const components = @import("../components/mod.zig");
 const height_map = @import("../terrain/height_map.zig");
 const planet = @import("../procgen/planet.zig");
-const StateSnapshot = @import("../net/state_snapshot.zig").StateSnapshot;
 const math = @import("../math/vec.zig");
 
 const Session = ops_mod.Session;
@@ -636,75 +635,4 @@ test "terrain_window: turned with the terrain it is set in as well, and a volume
     try session.ops().setPlayState(.playing);
     for (0..5) |_| try session.ops().step(1);
     try expectEqual(@as(u64, fixture.land), fixture.down(place[0], place[2]).?.entity);
-}
-
-/// The cave is in the landscape, and its ground is at the height the map has there.
-fn expectSetIn(fixture: *Fixture) !void {
-    const centre = fixture.inWorld(middle);
-    const place = fixture.at(fixture.cave);
-    const window = fixture.instance().window orelse return error.TestUnexpectedResult;
-    const high = window.heightAt(centre[0] - place[0], centre[1] - place[2]) + place[1];
-    try std.testing.expectApproxEqAbs(fixture.groundAt(centre[0], centre[1]), high, 0.05);
-}
-
-const Change = enum { lod_distance, seed, max_height, size, taken_off, destroyed };
-
-/// Another value each `round`.
-fn make(change: Change, fixture: *Fixture, round: u8) void {
-    const world = &fixture.session.world;
-    switch (change) {
-        .taken_off => return world.removeComponent(fixture.cave, components.TerrainVolume),
-        .destroyed => return world.destroyEntity(fixture.cave),
-        else => {},
-    }
-    const cave = world.getComponentMut(fixture.cave, components.TerrainVolume).?;
-    switch (change) {
-        .lod_distance => cave.lod_distance = 2 + 0.5 * @as(f32, @floatFromInt(round)),
-        .seed => cave.seed = 9 + @as(i32, round),
-        .max_height => cave.max_height = 5 + @as(f32, @floatFromInt(round)),
-        .size => cave.size[1] = 40 + 4 * @as(f32, @floatFromInt(round)),
-        .taken_off, .destroyed => unreachable,
-    }
-}
-
-test "terrain_window: a cave stays set in whatever is changed of it, before the game and while it plays" {
-    for ([_]bool{ false, true }) |plays| for ([_]Change{ .lod_distance, .seed, .max_height, .size }) |change| {
-        errdefer std.debug.print("{t}, playing: {}\n", .{ change, plays });
-        var fixture = try Fixture.init(try ridge(0.4), cave_settings);
-        defer fixture.deinit();
-        const session = fixture.session;
-        if (plays) {
-            try session.ops().setPlayState(.playing);
-            try session.ops().step(2);
-        } else _ = session.pump();
-        try expectSetIn(&fixture);
-        // What was made anew is made anew once more.
-        for (0..2) |round| {
-            make(change, &fixture, @intCast(round));
-            if (plays) try session.ops().step(2) else _ = session.pump();
-            try expectSetIn(&fixture);
-        }
-    };
-}
-
-test "terrain_window: a match that goes back has the cave it had, whatever a guess did to it" {
-    for (std.enums.values(Change)) |change| {
-        errdefer std.debug.print("the guess: {t}\n", .{change});
-        var fixture = try Fixture.init(try ridge(0.4), cave_settings);
-        defer fixture.deinit();
-        const session = fixture.session;
-        try session.ops().setPlayState(.playing);
-        try session.ops().step(4);
-        try expectSetIn(&fixture);
-        const save = try StateSnapshot.capture(allocator, session);
-        defer save.destroy(session);
-        for (0..2) |round| {
-            make(change, &fixture, @intCast(round));
-            try session.ops().step(3);
-            try save.restore(session);
-            try expectSetIn(&fixture);
-            try session.ops().step(3);
-            try expectSetIn(&fixture);
-        }
-    }
 }

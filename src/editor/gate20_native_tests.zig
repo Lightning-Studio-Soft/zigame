@@ -33,7 +33,7 @@ const window_height: u32 = 1440;
 const Gate = struct {
     project: gate20.NativeProject,
     session: *Session,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     harness: *Harness,
     buoy: api.Entity,
 
@@ -51,7 +51,7 @@ const Gate = struct {
         self.* = .{
             .project = project,
             .session = session,
-            .scene = try ui_dump.Scene.create(allocator, harness, session),
+            .scene = try ui_dump.Scene.init(allocator, harness, session),
             .harness = harness,
             .buoy = buoy,
         };
@@ -60,7 +60,7 @@ const Gate = struct {
     }
 
     fn deinit(self: *Gate) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.session.deinit();
         self.project.deinit();
         allocator.destroy(self);

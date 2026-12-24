@@ -144,7 +144,6 @@ pub const meta = component_meta.describe(Joint, .{
     .name = "Joint",
     .category = "Physics",
     .description = "Holds this body to another one or to the world: fixed, ball, hinge, slider, distance or cone, with limits, springs, a motor and a break force.",
-    .also = "chain spring connect attach",
 }, &fields);
 
 /// The event a joint emits the frame it snaps, about its own entity.

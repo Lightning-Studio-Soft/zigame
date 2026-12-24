@@ -9,7 +9,6 @@ const store_mod = @import("engine_store.zig");
 const list_mod = @import("engine_store_list.zig");
 const pins_mod = @import("engine_store_pins.zig");
 const testing = @import("update_engine_testing.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -218,7 +217,7 @@ pub fn treeDigest(root: []const u8) ![64]u8 {
         names.deinit(allocator);
     }
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (try walker.next(io)) |item| try names.append(allocator, try allocator.dupe(u8, item.path));
     std.mem.sort([]u8, names.items, {}, struct {
         fn lessThan(_: void, left: []u8, right: []u8) bool {

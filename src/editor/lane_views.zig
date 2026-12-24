@@ -30,8 +30,6 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const motion = @import("motion.zig");
 const layout = @import("layout.zig");
-const list_find = @import("list_find.zig");
-const search_field = @import("search_field.zig");
 const api = @import("../ops/api.zig");
 const math = @import("../math/vec.zig");
 const preview_scene = @import("preview_scene.zig");
@@ -73,9 +71,6 @@ pub const maximise_tags = tagList("lane-maximise-");
 pub const menu_tags = tagList("lane-menu-");
 pub const start_tags = tagList("lane-start-");
 pub const pick_tags = tagList("lane-play-pick-");
-/// The search over Play's list, and its clear button.
-pub const pick_search_tag = "lane-play-search";
-pub const pick_search_clear_tag = "lane-play-search-clear";
 pub const menu_play_tag = "lane-menu-play";
 pub const menu_compare_tag = "lane-menu-compare";
 pub const menu_stop_tag = "lane-menu-stop";
@@ -184,7 +179,6 @@ pub const LaneViews = struct {
     /// The copy Play opens (a view index), and whether its list is open.
     play_pick: usize = 0,
     play_menu_open: bool = false,
-    play_search: search_field.Search = .{},
     play_anchor: dvui.Rect = .{},
     /// What a refused action said, for the status strip to show once.
     notice: source_mod.Text(200) = .{},
@@ -606,8 +600,7 @@ pub const LaneViews = struct {
     /// it took the key.
     pub fn escape(self: *LaneViews) bool {
         if (self.play_menu_open) {
-            // The words of a search go before the list they were typed over.
-            if (!self.play_search.clear()) self.play_menu_open = false;
+            self.play_menu_open = false;
             return true;
         }
         if (self.menu_view != null) {
@@ -1292,7 +1285,7 @@ pub const LaneViews = struct {
 
     /// One entry of Play's list: `name · 4 min` (since its last checkpoint).
     pub fn pickText(self: *const LaneViews, buffer: []u8, view: usize, unix_now: i64) []const u8 {
-        const name = self.nameOf(view);
+        const name = if (self.rowOf(view)) |row| row.name.slice() else "main";
         const at = if (self.rowOf(view)) |row| row.checkpoint_at else self.main_checkpoint_at;
         if (at <= 0) return std.fmt.bufPrint(buffer, "{s}", .{name}) catch name;
         var age_buffer: [32]u8 = undefined;
@@ -1304,71 +1297,34 @@ pub const LaneViews = struct {
         const theme = ds.tokens.current;
         const scale = dvui.windowNaturalScale();
         const count = self.viewCount();
-        const rows = search_field.rowsShown(self.copiesLike(self.play_search.text()));
+        const rows: f32 = @floatFromInt(count);
         const padding = layout.snapAt(theme.space_2xs, scale);
         const gap = layout.snapAt(theme.space_2xs, scale);
-        const searched = list_find.needed(count);
-        const width = @max(self.play_anchor.w, if (searched) @as(f32, 260) else 200);
-        const top = layout.snapAt(self.play_anchor.y + self.play_anchor.h + gap, scale);
-        const over = if (searched) search_field.height() + gap else 0;
-        const wanted = over + rows * layout.control_height + (rows - 1) * gap + 2 * padding + 2 * ds.hairline(scale);
-        // No lower than the window: more copies than there is room for scroll.
-        const height = @min(wanted, @max(over + 3 * layout.control_height, layout.snapDown(dvui.windowRect().h - top - gap)));
+        const width = @max(self.play_anchor.w, 200);
+        const height = rows * layout.control_height + (rows - 1) * gap + 2 * padding + 2 * ds.hairline(scale);
         var sheet = ds.glass(@src())
-            .rect(.{ .x = layout.snapAt(self.play_anchor.x, scale), .y = top, .w = width, .h = height })
+            .rect(.{ .x = layout.snapAt(self.play_anchor.x, scale), .y = layout.snapAt(self.play_anchor.y + self.play_anchor.h + gap, scale), .w = width, .h = height })
             .solid(true)
             .gap(gap)
             .padding(padding)
             .radius(theme.radius_md)
             .draw();
         defer sheet.deinit();
-        // A field's keys never reach `handleKeys`.
-        if (dvui.focusedSubwindowId() == dvui.subwindowCurrentId() and self.play_search.escaped()) {
-            self.play_menu_open = false;
-            return;
-        }
-        self.play_search.draw(@src(), count, .{ .tag = pick_search_tag, .clear_tag = pick_search_clear_tag, .placeholder = "Search the copies" });
-        const query = self.play_search.text();
-        const left = self.copiesLike(query);
-        const taken = self.play_search.settle(left);
-        if (left == 0) search_field.nothing(@src(), "copy", query);
-        var scroll = ds.scrollArea(@src()).expand(.both).draw();
-        defer scroll.deinit();
-        const column = dvui.box(@src(), .{ .dir = .vertical, .gap = gap }, .{ .expand = .horizontal });
-        defer column.deinit();
         const unix_now = std.Io.Timestamp.now(self.io, .real).toSeconds();
-        var position: usize = 0;
         for (0..count) |view| {
-            if (!list_find.matches(query, .{ .name = self.nameOf(view) })) continue;
-            defer position += 1;
-            const strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = view, .expand = .horizontal });
-            defer strip.deinit();
-            self.play_search.mark(position, strip.data());
             var text_buffer: [96]u8 = undefined;
             const text = self.pickText(&text_buffer, view, unix_now);
-            const clicked = layout.button(@src(), text, if (view == self.play_pick) .accent_ghost else .ghost)
+            if (layout.button(@src(), text, if (view == self.play_pick) .accent_ghost else .ghost)
                 .expand(.horizontal)
                 .gravityX(0)
                 .idExtra(view)
                 .tag(tagAt(pick_tags, view))
-                .draw();
-            if (clicked or taken == position) {
+                .draw())
+            {
                 self.play_pick = view;
                 self.play_menu_open = false;
             }
         }
-    }
-
-    /// How many of Play's list the words find.
-    fn copiesLike(self: *const LaneViews, query: []const u8) usize {
-        var found: usize = 0;
-        for (0..self.viewCount()) |view| found += @intFromBool(list_find.matches(query, .{ .name = self.nameOf(view) }));
-        return found;
-    }
-
-    /// What Play's list calls a view.
-    fn nameOf(self: *const LaneViews, view: usize) []const u8 {
-        return if (self.rowOf(view)) |row| row.name.slice() else "main";
     }
 };
 

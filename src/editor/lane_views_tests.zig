@@ -23,9 +23,6 @@ const Fixture = window_keys_tests.Fixture;
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const sandboxSession = @import("chat_subagents_tests.zig").sandboxSession;
-const api = @import("../ops/api.zig");
-const Session = @import("../ops/ops.zig").Session;
-const test_project = @import("../project/test_project.zig");
 const Harness = harness_mod.Harness;
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -888,45 +885,6 @@ test "lane_views: a label icon's tooltip opens under its own view's label, over 
         var dump = try run.capture(allocator);
         defer dump.deinit();
         try expect(tooltipOf(dump.frame) == null);
-    }
-}
-
-/// Workers there are none of: what a session needs to be asked for its lanes.
-const NoWorkers = struct {
-    asked: u32 = 0,
-
-    const vtable: api.LaneWorkers.VTable = .{ .start = start, .stop = stop, .status = status };
-
-    fn start(_: *anyopaque, _: []const u8, _: []const u8, _: bool) error{ OutOfMemory, SpawnFailed }!void {}
-    fn stop(_: *anyopaque, _: []const u8) bool {
-        return false;
-    }
-    fn status(_: *anyopaque, _: std.mem.Allocator, _: []const u8) error{OutOfMemory}!api.LaneWorkerStatus {
-        return .{};
-    }
-};
-
-test "why a lane's action was refused is cut to the room for it, after a whole letter" {
-    if (!test_project.hasGit()) return error.SkipZigTest;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const root = try std.fs.path.join(allocator, &.{ buffer[0..try tmp.dir.realPath(io, &buffer)], "proj" });
-    defer allocator.free(root);
-    try test_project.createWithGit(root, "empty", "proj");
-    const session = try Session.open(allocator, io, root);
-    defer session.deinit();
-    var none: NoWorkers = .{};
-    session.lanes = .{ .workers = .{ .ctx = &none, .vtable = &NoWorkers.vtable } };
-    const live = (try lane_views.source_mod.LiveSource.create(allocator, session)) orelse return error.NoSource;
-    const source = live.source();
-    defer source.destroy();
-
-    var room: [400]u8 = undefined;
-    const whole = "no lane 's\u{e9}a': there are no lanes yet (lane_new makes one)";
-    // The answer it stood in is gone by the time it is read.
-    for ([_][2]usize{ .{ room.len, whole.len }, .{ whole.len, whole.len }, .{ 12, 12 }, .{ 11, 10 } }) |length| {
-        try expectEqualStrings(whole[0..length[1]], source.act("s\u{e9}a", .remove, room[0..length[0]]) orelse return error.NotRefused);
     }
 }
 

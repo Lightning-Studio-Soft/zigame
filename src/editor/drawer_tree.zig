@@ -44,7 +44,6 @@ const double_click_seconds = inspect_drawer.double_click_seconds;
 const click_slop = inspect_drawer.click_slop;
 const select_matches_tag = inspect_drawer.select_matches_tag;
 const tree_filter_tag = inspect_drawer.tree_filter_tag;
-const tree_filter_clear_tag = inspect_drawer.tree_filter_clear_tag;
 const select_tagged_tag = inspect_drawer.select_tagged_tag;
 const select_layer_tag = inspect_drawer.select_layer_tag;
 const matchedRows = inspect_drawer.matchedRows;
@@ -83,8 +82,6 @@ const rowHoveredLast = drawer_widgets.rowHoveredLast;
 const rowHoverStore = drawer_widgets.rowHoverStore;
 const paintDropLine = drawer_widgets.paintDropLine;
 const textFieldEx = drawer_widgets.textFieldEx;
-const list_find = @import("list_find.zig");
-const search_field = @import("search_field.zig");
 const setBuffer = drawer_widgets.setBuffer;
 const trimmed = drawer_widgets.trimmed;
 
@@ -102,12 +99,6 @@ pub fn drawPalette(self: *InspectDrawer, session: *Session) void {
     });
     defer wrap.deinit();
 
-    const on_a_screen = @import("../ui/layout.zig").rootOf(&session.world) != null;
-    var offered: usize = 0;
-    for (palette) |entry| offered += @intFromBool(entry.screen_space or !on_a_screen);
-    // In a low window the search stands beside the title: a line of its own
-    // would leave half an entry.
-    const crowded = search_field.crowds(offered);
     {
         var head = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
         defer head.deinit();
@@ -116,7 +107,7 @@ pub fn drawPalette(self: *InspectDrawer, session: *Session) void {
             .color_text = .{ .color = theme_dvui.onGlass(.muted) },
             .gravity_y = 0.5,
         });
-        if (crowded) drawPaletteSearch(self, offered, true) else ds.spacer(@src());
+        ds.spacer(@src());
         if (ds.iconButton(@src(), "palette_close", ds.icons.x).variant(.ghost).size(.sm).draw()) {
             self.palette_open = false;
         }
@@ -160,11 +151,9 @@ pub fn drawPalette(self: *InspectDrawer, session: *Session) void {
         }
     }
 
-    if (!crowded) drawPaletteSearch(self, offered, false);
-
-    // The same height the tree's list gets. In a low window that is one of the
-    // tree's rows, and an entry has two lines.
-    const list_height = if (crowded) @max(self.tree_list_height, low_palette_list) else self.tree_list_height;
+    // The same height the tree's list gets, so swapping one for the other
+    // does not resize the drawer's blocks under the pointer.
+    const list_height = self.tree_list_height;
     var list = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = list_height },
@@ -182,36 +171,10 @@ pub fn drawPalette(self: *InspectDrawer, session: *Session) void {
     defer scroll.deinit();
     if (scroll.sa.scroll) |*container| self.chrome.tree_list = container.data().contentRectScale().r;
 
-    const query = self.palette_search.text();
-    var left = list_find.order(query, PaletteEntry, &palette, paletteWords);
-    var count: usize = 0;
-    var counted = left;
-    while (counted.next()) |index| count += @intFromBool(palette[index].screen_space or !on_a_screen);
-    const taken = self.palette_search.settle(count);
-    if (count == 0) search_field.nothing(@src(), "entry", query);
-    var position: usize = 0;
-    while (left.next()) |index| {
-        const entry = palette[index];
-        if (on_a_screen and !entry.screen_space) continue;
-        const strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal });
-        self.palette_search.mark(position, strip.data());
-        const clicked = self.drawPaletteRow(entry, index);
-        strip.deinit();
-        if (clicked or taken == position) return self.spawnFromPalette(session, entry);
-        position += 1;
+    for (palette, 0..) |entry, index| {
+        if (@import("../ui/layout.zig").rootOf(&session.world) != null and !entry.screen_space) continue;
+        if (self.drawPaletteRow(entry, index)) self.spawnFromPalette(session, entry);
     }
-}
-
-/// An entry's two lines, whole.
-const low_palette_list: f32 = 64;
-
-fn drawPaletteSearch(self: *InspectDrawer, offered: usize, beside_title: bool) void {
-    self.palette_search.draw(@src(), offered, .{ .tag = inspect_drawer.palette_search_tag, .clear_tag = inspect_drawer.palette_search_clear_tag, .placeholder = "Search what to add", .in_row = beside_title });
-}
-
-/// What the search reads of an entry.
-fn paletteWords(entry: *const PaletteEntry) list_find.Entry {
-    return .{ .name = entry.title, .group = if (entry.screen_space) "Screen" else "Scene", .about = entry.hint, .also = entry.also };
 }
 
 pub fn drawPaletteRow(self: *InspectDrawer, entry: PaletteEntry, index: usize) bool {
@@ -233,7 +196,7 @@ pub fn drawPaletteRow(self: *InspectDrawer, entry: PaletteEntry, index: usize) b
             .volume_setting => "palette.volume",
             .fullscreen_setting => "palette.fullscreen",
             .credits => "palette.credits",
-            inline else => |kind| "palette." ++ @tagName(kind),
+            else => null,
         },
         .expand = .horizontal,
         .background = rowHoveredLast(index + 0x200),
@@ -342,10 +305,7 @@ pub fn drawTree(self: *InspectDrawer, ctx: *Context, session: *Session) void {
         // row it matched, so "all the enemies" is a word and one click.
         var filter_row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{ .expand = .horizontal });
         defer filter_row.deinit();
-        // Esc clears the words. Without any it is left alone, and the filter keeps
-        // the keyboard as it always did.
-        if (self.filter_focused and self.search[0] != 0 and search_field.takeEscape()) self.search = @splat(0);
-        self.filter_focused = search_field.draw(@src(), &self.search, .{ .placeholder = "Name, #id, @Tag, %layer, :Component", .tag = tree_filter_tag, .clear_tag = tree_filter_clear_tag }).focused;
+        _ = textFieldEx(@src(), 0, &self.search, .{ .placeholder = "Filter: name, #id, @Tag, %layer, :Component", .tag = tree_filter_tag });
         const matched = matchedRows(self.tree.rowSlice());
         if (self.tree.filtering and matched > 0) {
             var caption: [24]u8 = undefined;

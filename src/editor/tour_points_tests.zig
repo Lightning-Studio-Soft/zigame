@@ -27,6 +27,7 @@ const rows = [_]Row{
     .{ .feature = "record", .happened = records },
     .{ .feature = "pictures", .happened = tookPicture },
     .{ .feature = "faults", .happened = showsLayers },
+    .{ .feature = "performance", .happened = showsCosts },
     .{ .feature = "behaviours", .happened = showsValues },
     .{ .feature = "copies", .happened = showsValues },
     .{ .feature = "materials", .happened = showsValues },
@@ -53,6 +54,10 @@ fn tookPicture(editor: *Editor) bool {
 
 fn showsLayers(editor: *Editor) bool {
     return editor.scene.preview.show_debug_menu;
+}
+
+fn showsCosts(editor: *Editor) bool {
+    return editor.scene.preview.perf_overlay.open;
 }
 
 fn showsValues(editor: *Editor) bool {

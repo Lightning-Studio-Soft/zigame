@@ -50,7 +50,7 @@ const DragFixture = struct {
     root: []u8,
     session: *Session,
     harness: Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
 
     fn open(scale: f32) !DragFixture {
         var tmp = std.testing.tmpDir(.{});
@@ -69,15 +69,15 @@ const DragFixture = struct {
         var harness = try harness_mod.openShared(allocator, width, height);
         errdefer harness.deinit();
         harness.scale = scale;
-        const scene = try ui_dump.Scene.create(allocator, &harness, session);
-        errdefer scene.destroy();
+        var scene = try ui_dump.Scene.init(allocator, &harness, session);
+        errdefer scene.deinit();
         var fixture: DragFixture = .{ .tmp = tmp, .root = root, .session = session, .harness = harness, .scene = scene };
         try fixture.settle(ui_dump.Run.settle_frames);
         return fixture;
     }
 
     fn deinit(self: *DragFixture) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);
@@ -163,7 +163,7 @@ test "a snap step saved while the editor is open is the next Ctrl-drag's step" {
         try fixture.harness.holdMod(@import("shortcuts.zig").primary_mod);
         fixture.scene.draw();
         try fixture.harness.close();
-        try fixture.harness.dragTo(fixture.scene, from[0], from[1], to[0], to[1], 6);
+        try fixture.harness.dragTo(&fixture.scene, from[0], from[1], to[0], to[1], 6);
         try fixture.harness.open();
         try fixture.harness.releaseMod(@import("shortcuts.zig").primary_mod);
         fixture.scene.draw();

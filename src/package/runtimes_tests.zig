@@ -12,7 +12,6 @@ const mac_app = @import("mac_app.zig");
 const tree = @import("tree.zig");
 const project_mod = @import("../project/project.zig");
 const engine_version = @import("../project/manifest.zig").engine_version;
-const folder_walk = @import("../util/folder_walk.zig");
 
 const io = std.testing.io;
 const allocator = std.testing.allocator;
@@ -341,31 +340,6 @@ test "a bundle for another OS ships that OS's runtime under that OS's name, in i
     try expect(has(&.{ result.root, launch.file_name }));
     try expect(has(&.{ result.root, "game", "project.json" }));
     try expect(!has(&.{ project_dir, "dist", "Moon Game" }));
-}
-
-test "a zigame with its version in its file name calls the launcher after the game, and nothing more" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    const project_dir = try sandbox.project("Star Game");
-    defer allocator.free(project_dir);
-    const Case = struct { zigame: []const u8, bytes: []const u8, launcher: []const u8 };
-    for ([_]Case{
-        .{ .zigame = "zigame-1.0.0", .bytes = linux_runtime, .launcher = "Star Game" },
-        .{ .zigame = "zigame-1.0.0.exe", .bytes = windows_runtime, .launcher = "Star Game.exe" },
-    }) |case| {
-        const zigame = try sandbox.write(case.zigame, case.bytes);
-        defer allocator.free(zigame);
-        var result = try bundle.build(.{
-            .allocator = allocator,
-            .io = io,
-            .project_dir = project_dir,
-            .executable = zigame,
-            .customize_windows_executable = false,
-        }, null);
-        defer result.deinit();
-        try expectEqualStrings(case.launcher, result.executable_name);
-        try expect(has(&.{ result.root, case.launcher }));
-    }
 }
 
 test "a launcher that is not the target's executable is refused before anything is written" {
@@ -1073,7 +1047,7 @@ fn isEmptyTree(root: []const u8) !bool {
     var dir = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (try walker.next(io)) |entry| {
         if (entry.kind == .file) {
             std.debug.print("left behind: {s}\n", .{entry.path});

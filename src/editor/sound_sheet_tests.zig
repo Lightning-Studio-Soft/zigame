@@ -116,7 +116,7 @@ test "/sounds in the smallest window: the list has room and both buttons are who
                 sheet.status_len = answer.len;
                 try editor.frames(8);
                 editor.scene.pass = .only;
-                var lint = try editor.harness.lintUi(editor.scene, allocator);
+                var lint = try editor.harness.lintUi(&editor.scene, allocator);
                 defer lint.dump.deinit();
                 defer lint.findings.deinit();
                 for (lint.findings.items) |finding| {

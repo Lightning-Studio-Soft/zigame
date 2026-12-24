@@ -18,7 +18,6 @@ const targets = @import("targets.zig");
 const corpus = @import("fuzz_corpus");
 const fuzz_paths = @import("fuzz_paths");
 const png = @import("../image/png.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const allocator = std.testing.allocator;
 
@@ -200,7 +199,7 @@ test "fuzz: every target has a corpus folder, and every file on disk is in corpu
     var dir = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var missing: usize = 0;
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;

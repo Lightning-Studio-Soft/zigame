@@ -1469,8 +1469,7 @@ All three values must be finite; Box2D uses X and Y. `/settings` → **Physics**
 `{"mode":"2d","gravity":[0,-3,0]}` preserves other project fields. Apply works
 while stopped: prepare the new simulation, save the validated manifest, then swap
 it in. Playing and paused previews refuse the change. Failed validation or saves
-leave the old file and simulation intact. A hand edit of the file counts at once, or at
-Stop while the game plays (docs/PROJECT_FORMAT.md → "Hot reload").
+leave the old file and simulation intact. Raw file edits require reopening.
 
 **Why two engines.** Box2D v3 is pure C11, deterministic across platforms by design,
 and roughly a tenth of Jolt's API surface for a game that only needs one plane. Jolt

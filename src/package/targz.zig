@@ -26,7 +26,6 @@ const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const flate = std.compress.flate;
 const log = @import("../util/log.zig").scoped(.build);
-const folder_walk = @import("../util/folder_walk.zig");
 
 /// Streaming buffer for the output file, each entry, and the deflate window.
 /// The window must be at least `flate.max_window_len`.
@@ -173,7 +172,7 @@ fn plan(allocator: Allocator, io: std.Io, source_dir: []const u8, options: Optio
     var source = try Dir.cwd().openDir(io, source_dir, .{ .iterate = true });
     defer source.close(io);
     var walker = try source.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
         const stat = try entry.dir.statFile(io, entry.basename, .{});

@@ -9,7 +9,6 @@ const ops_mod = @import("ops.zig");
 const releases = @import("../surface/releases.zig");
 const tree = @import("../package/tree.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 const field_access = @import("../ecs/field_access.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const World = @import("../ecs/world.zig").World;
@@ -72,7 +71,7 @@ fn hashTree(arena: std.mem.Allocator, root: []const u8) !u64 {
     var dir = try Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(arena);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var paths: std.ArrayList([]const u8) = .empty;
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;

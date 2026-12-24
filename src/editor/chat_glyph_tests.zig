@@ -8,7 +8,6 @@
 const std = @import("std");
 const ds = @import("dvui_ds");
 const drawable_text = @import("drawable_text.zig");
-const folder_walk = @import("../util/folder_walk.zig");
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -141,7 +140,7 @@ test "every character zigame's own words use is a glyph the bundled fonts have" 
     };
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var scanned: usize = 0;
     var missing: usize = 0;
     next: while (try walker.next(io)) |entry| {

@@ -43,7 +43,6 @@ const builtin = @import("builtin");
 const update = @import("update.zig");
 const authenticode = @import("authenticode.zig");
 const log = @import("../util/log.zig").scoped(.publish);
-const folder_walk = @import("../util/folder_walk.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -501,7 +500,7 @@ fn verifyAll(allocator: Allocator, io: std.Io, verifier: Verifier, staging: []co
         return .{ .refused = Words.of("the unpacked archive could not be read ({s})", .{@errorName(err)}) };
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer folder_walk.end(&walker, io);
+    defer walker.deinit();
     var checked: usize = 0;
     var has_executable = false;
     while (walker.next(io) catch |err| return .{ .refused = Words.of("the unpacked archive could not be read ({s})", .{@errorName(err)}) }) |entry| {

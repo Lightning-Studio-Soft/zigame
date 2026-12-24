@@ -62,5 +62,4 @@ pub const meta = component_meta.describe(RigidBody, .{
     .name = "RigidBody",
     .category = "Physics",
     .description = "Takes part in the physics simulation. Needs a Collider and a Transform.",
-    .also = "gravity fall falling mass weight force body bounce",
 }, &fields);

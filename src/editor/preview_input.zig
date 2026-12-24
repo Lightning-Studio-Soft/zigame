@@ -543,14 +543,13 @@ pub fn escapeStack(self: *PreviewPane, event_num: u16) bool {
     } else if (self.show_time_menu) {
         self.show_time_menu = false;
     } else if (self.show_overflow) {
-        // The words of a search go before the list they were typed over.
-        if (!self.overflow_search.clear()) self.show_overflow = false;
+        self.show_overflow = false;
     } else if (self.show_shortcuts) {
-        if (!self.shortcut_search.clear()) self.show_shortcuts = false;
+        self.show_shortcuts = false;
     } else if (self.show_snapshots) {
-        if (!self.snapshot_search.clear()) self.show_snapshots = false;
+        self.show_snapshots = false;
     } else if (self.show_debug_menu) {
-        if (!self.debug_search.clear()) self.show_debug_menu = false;
+        self.show_debug_menu = false;
     } else if (self.show_help_menu) {
         self.show_help_menu = false;
     } else if (self.scene.session.watching != null) {

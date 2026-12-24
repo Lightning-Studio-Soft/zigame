@@ -47,7 +47,7 @@ const scales = [_]f32{ 1.0, 1.75 };
 const Shell = struct {
     tmp: std.testing.TmpDir,
     session: *Session,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     harness: *Harness,
 
     fn init(harness: *Harness, template: []const u8, git: bool) !*Shell {
@@ -65,7 +65,7 @@ const Shell = struct {
         self.* = .{
             .tmp = tmp,
             .session = session,
-            .scene = try ui_dump.Scene.create(allocator, harness, session),
+            .scene = try ui_dump.Scene.init(allocator, harness, session),
             .harness = harness,
         };
         // The time chords are `.window` rows, claimed before either pane draws.
@@ -74,7 +74,7 @@ const Shell = struct {
     }
 
     fn deinit(self: *Shell) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.session.deinit();
         self.tmp.cleanup();
         allocator.destroy(self);

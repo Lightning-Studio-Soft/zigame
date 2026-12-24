@@ -52,7 +52,7 @@ const Fixture = struct {
     downloads: []u8,
     session: *Session,
     harness: Harness,
-    scene: *ui_dump.Scene,
+    scene: ui_dump.Scene,
     post: Entity,
 
     fn open(display_scale: f32) !Fixture {
@@ -87,8 +87,8 @@ const Fixture = struct {
         errdefer harness.deinit();
         harness.scale = display_scale;
         harness.fixed_clock = true;
-        const scene = try ui_dump.Scene.create(allocator, &harness, session);
-        errdefer scene.destroy();
+        var scene = try ui_dump.Scene.init(allocator, &harness, session);
+        errdefer scene.deinit();
         var fixture: Fixture = .{
             .tmp = tmp,
             .root = root,
@@ -104,7 +104,7 @@ const Fixture = struct {
     }
 
     fn deinit(self: *Fixture) void {
-        self.scene.destroy();
+        self.scene.deinit();
         self.harness.deinit();
         self.session.deinit();
         allocator.free(self.root);
@@ -139,7 +139,7 @@ const Fixture = struct {
 
     fn click(self: *Fixture, world_point: math.Vec) !void {
         const point = try self.screen(world_point);
-        try self.harness.clickAt(self.scene, point.x, point.y);
+        try self.harness.clickAt(&self.scene, point.x, point.y);
     }
 
     fn selected(self: *Fixture) ?Entity {

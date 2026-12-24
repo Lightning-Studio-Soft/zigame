@@ -91,5 +91,4 @@ pub const meta = component_meta.describe(Terrain, .{
     .name = "Terrain",
     .category = "Rendering",
     .description = "Ground over a square, from fractal noise or from a 16-bit height map up to 8 x 8 km, drawn with any material.",
-    .also = "landscape hills mountains island heightmap",
 }, &fields);
