@@ -127,6 +127,7 @@ pub const input_context_mod = @import("input_context.zig");
 pub const settings_page_mod = @import("settings_page.zig");
 pub const team_mod = @import("team.zig");
 pub const room_mod = @import("room.zig");
+pub const surface_wear_mod = @import("surface_wear.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -277,6 +278,7 @@ pub const Outline = outline_mod.Outline;
 pub const FaceShading = face_shading_mod.FaceShading;
 pub const HitFlash = hit_flash_mod.HitFlash;
 pub const MaterialModel = material_mod.Model;
+pub const MaterialMapping = material_mod.Mapping;
 pub const ImpactStyle = post_process_mod.ImpactStyle;
 pub const PlayerSlot = player_slot_mod.PlayerSlot;
 pub const Fighter = fighter_mod.Fighter;
@@ -342,6 +344,7 @@ pub const Team = team_mod.Team;
 pub const Room = room_mod.Room;
 /// Whom a `Replicated` thing is for.
 pub const Audience = replicated_mod.Audience;
+pub const SurfaceWear = surface_wear_mod.SurfaceWear;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -466,6 +469,7 @@ pub const input_context_meta = input_context_mod.meta;
 pub const settings_page_meta = settings_page_mod.meta;
 pub const team_meta = team_mod.meta;
 pub const room_meta = room_mod.meta;
+pub const surface_wear_meta = surface_wear_mod.meta;
 
 /// How many of `builtin_metas` zigame 1.0.0 had: the first ones. No project has
 /// a component of its own by one of those names, and one may have any that came
@@ -582,6 +586,7 @@ pub const builtin_metas = [_]ComponentMeta{
     clouds_meta,
     team_meta,
     room_meta,
+    surface_wear_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -687,4 +692,5 @@ test {
     _ = @import("settings_page.zig");
     _ = @import("team.zig");
     _ = @import("room.zig");
+    _ = @import("surface_wear.zig");
 }

@@ -203,6 +203,23 @@ test "block_encode: every value of a flat block comes back exactly" {
     }
 }
 
+test "block_encode: one number in half the bytes is a normal's first channel" {
+    var random = std.Random.DefaultPrng.init(4);
+    for (0..300) |_| {
+        var values: [16]f32 = undefined;
+        var pairs: [16][2]f32 = undefined;
+        for (&values, &pairs) |*value, *pair| {
+            value.* = random.random().float(f32) * 255;
+            pair.* = .{ value.*, 0 };
+        }
+        const encoded = block_encode.encodeBc4(&values);
+        try std.testing.expectEqualSlices(u8, block_encode.encodeBc5(&pairs).bytes[0..8], &encoded.bytes);
+        var total: f32 = 0;
+        for (decodeLine(std.mem.readInt(u64, &encoded.bytes, .little)), values) |shown, value| total += (shown - value) * (shown - value);
+        try std.testing.expectApproxEqAbs(encoded.err, total, 0.01 + total * 1e-4);
+    }
+}
+
 test "block_encode: a normal's two channels decode to what the encoder said, a flat one within half a level" {
     var random = std.Random.DefaultPrng.init(3);
     for (0..500) |round| {

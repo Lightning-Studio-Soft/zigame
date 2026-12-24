@@ -113,6 +113,19 @@ test "of a system with others in its time, the one that took it is named, or all
     try expectSaid("physics took 79.0 ms of it", ask, &hitch);
 }
 
+test "a frame that waited for a texture is told to have it there from the start" {
+    var hitch = hitchOf(&.{});
+    hitch.system_ms = 79;
+    hitch.parts = .initMany(&.{ .loading, .decals });
+    hitch.part = .loading;
+    hitch.part_ms = 71;
+    const next = "Have what is read there in the scene from the start, or make it smaller: the larger a texture or a model is, the longer it takes to bring in.";
+    try expectSaid("bringing in textures and models took 71.0 ms of it", next, &hitch);
+    try expectShort("bringing in textures and models", &hitch);
+    // Alone among quick ones: that something else held it up is likelier.
+    try expectSaidIn(.{ .in_run = false, .alone = true }, "bringing in textures and models took 71.0 ms of it", "Ask for a run (`zigame perf`, `get_perf` with `frames`): it plays such a frame again, and only the game's own is slow there too.", &hitch);
+}
+
 test "a hitch only other programs were behind is theirs, whatever happened in it" {
     const fewer_tables = "Make fewer tables each frame: keep what `get` gave in a local, and use `set_position` instead of `set(\"Transform\", …)`.";
     var hitch = hitchOf(&.{.{ .kind = .garbage, .count = 700_000 }});

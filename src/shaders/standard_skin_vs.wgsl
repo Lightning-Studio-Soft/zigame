@@ -19,6 +19,12 @@ fn skin_matrix(joints: vec4<u32>, weights: vec4<f32>) -> mat4x4<f32> {
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
+    return lit_vertex(in);
+}
+
+/// A vertex where its joints and its instance put it, for `vs_main` and whoever
+/// adds to it.
+fn lit_vertex(in: VertexIn) -> VertexOut {
     let model = mat4x4<f32>(
         in.model_c0,
         in.model_c1,

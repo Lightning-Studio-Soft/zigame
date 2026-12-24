@@ -35,10 +35,10 @@ test {
 
 /// One component's schema, asked for by name, may pass the ceiling: it is
 /// the component's whole contract, the agent asks for it once to set its
-/// fields, and the largest of the built-ins (`Material`, 49 fields in ~10.1k
+/// fields, and the largest of the built-ins (`Material`, 59 fields in ~12.1k
 /// characters minified with its derived titles dropped) is bounded by the
 /// registry, not by what a game holds. Everything else stays under 4,000.
-const schema_ceiling: usize = 10_500;
+const schema_ceiling: usize = 12_500;
 
 const Reply = struct {
     text: []const u8,
@@ -430,7 +430,7 @@ test "get_schema answers eight components within the ceiling, each field with it
     const material = try fixture.call("get_schema", "{\"component\":\"Material\"}");
     try holdsBudget("get_schema Material", material.text, answer_budget.ceiling);
     const spelled = try fixture.call("get_schema", "{\"component\":\"Material\",\"detail\":true}");
-    try holdsBudget("get_schema Material, detail", spelled.text, 8_500);
+    try holdsBudget("get_schema Material, detail", spelled.text, 9_500);
     std.debug.print("\nMaterial: {d} characters, {d} in full\n", .{ material.text.len, spelled.text.len });
     for ([_][]const u8{ "\n roughness ", "\n occlusion_texture ", "\n clearcoat ", "\n transmission ", "\n iridescence_thickness " }) |field| try expect(contains(material.text, field));
 

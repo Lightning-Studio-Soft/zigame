@@ -79,7 +79,7 @@ pub const Page = enum {
             .signing => "This computer's certificates, for every project. No password is ever stored.",
             .window => "The game's window. Applies on the next run.",
             .metadata => "What the game's launch and its package say about it.",
-            .rendering => "The effects a camera starts from. A camera's own effects win.",
+            .rendering => "Effects for cameras without their own, and memory for textures.",
             .physics => "Gravity and what collides with what. Apply while stopped.",
             .audio => "The mix you hear now, and the volumes the game starts with.",
             .input => "What each action answers to. A change counts at once.",
@@ -196,6 +196,8 @@ pub const Setting = enum {
     film_grain,
     grain_seed,
     fxaa,
+    texture_budget,
+    texture_streaming,
 
     physics_mode,
     gravity,
@@ -291,6 +293,8 @@ const table: std.EnumArray(Setting, Info) = .init(.{
     .film_grain = .{ .page = .rendering, .name = "Film grain", .also = "noise" },
     .grain_seed = .{ .page = .rendering, .name = "Grain seed", .also = "noise" },
     .fxaa = .{ .page = .rendering, .name = "Anti-aliasing", .also = "fxaa jagged edges smoothing" },
+    .texture_budget = .{ .page = .rendering, .name = "Texture memory (MB)", .help = "Past it, a texture keeps only the detail the screen shows.", .also = "budget vram video graphics gpu megabytes" },
+    .texture_streaming = .{ .page = .rendering, .name = "Stream textures", .help = "Off, every texture is whole, whatever that takes.", .also = "streaming mip levels mipmaps vram graphics memory" },
 
     .physics_mode = .{ .page = .physics, .name = "Mode", .also = "2d 3d jolt box2d" },
     .gravity = .{ .page = .physics, .name = "Gravity (m/s²)", .also = "fall weight" },
@@ -397,6 +401,9 @@ test "a search finds a setting by its name, its help and the words people use fo
         .{ .text = " grid ", .first = .snap_grid },
         // Words of two different places: the page's name and the setting's.
         .{ .text = "rendering bloom", .first = .bloom },
+        .{ .text = "vram", .first = .texture_budget },
+        .{ .text = "graphics memory", .first = .texture_budget },
+        .{ .text = "stream", .first = .texture_streaming },
     }) |case| {
         const found = find(case.text, .project);
         errdefer std.debug.print("\"{s}\" found {d} settings\n", .{ case.text, found.count });

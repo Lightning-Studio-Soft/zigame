@@ -675,7 +675,7 @@ pub const commands = [_]Command{
     .{ .name = "get_audio_settings", .tool = "get_audio_settings", .usage = "/get_audio_settings" },
     .{ .name = "set_audio_settings", .tool = "set_audio_settings", .usage = "/set_audio_settings {\"buses\":{…}}", .positionals = &.{"settings"}, .required = 1 },
     .{ .name = "get_rendering_settings", .tool = "get_rendering_settings", .usage = "/get_rendering_settings" },
-    .{ .name = "set_rendering_settings", .tool = "set_rendering_settings", .usage = "/set_rendering_settings {\"post_process\":{…}}", .positionals = &.{"settings"}, .required = 1 },
+    .{ .name = "set_rendering_settings", .tool = "set_rendering_settings", .usage = "/set_rendering_settings {\"post_process\":{…},\"resolution\":{…},\"textures\":{…},\"air_quality\":…,\"cloud_quality\":…,\"weather_quality\":…}", .positionals = &.{"settings"}, .required = 1 },
     .{ .name = "get_metadata_settings", .tool = "get_metadata_settings", .usage = "/get_metadata_settings" },
     .{ .name = "set_metadata_settings", .tool = "set_metadata_settings", .usage = "/set_metadata_settings {\"version\":…,\"author\":…,\"icon\":…}", .positionals = &.{"settings"}, .required = 1 },
     .{ .name = "get_physics_settings", .tool = "get_physics_settings", .usage = "/get_physics_settings" },

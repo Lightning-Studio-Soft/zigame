@@ -24,9 +24,12 @@
 //!   tick, so only a change of the answer counts;
 //! - the camera's distance, for a `Lod`; the detail levels are chosen anew
 //!   every frame;
+//! - what lies on it, which may be another's (`SurfaceWear` on a parent), and
+//!   how far the world's origin has moved, where a surface is laid out in it;
 //! - the assets: any load that landed, any file that changed, another root,
 //!   levels turned on or off. All of it is another generation of the cache and
-//!   makes everything again;
+//!   makes everything again. A texture that got or gave back levels is only
+//!   looked up again, by the batches that show it (`renewPictures`);
 //! - the reflection probe it stands in.
 //!
 //! The frame drawn from the table is the frame drawn without it, byte for byte;
@@ -52,11 +55,14 @@ const kept_hide = @import("kept_hide.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
 const occluder_fade = @import("occluder_fade.zig");
 const velocity_pass = @import("velocity_pass.zig");
+const world_decals = @import("world_decals.zig");
 const world_detail = @import("world_detail.zig");
+const world_hiding = @import("world_hiding.zig");
 const world_instances = @import("world_instances.zig");
 const world_lighting = @import("world_lighting.zig");
 const world_materials = @import("world_materials.zig");
 const world_renderer = @import("world_renderer.zig");
+const world_textures = @import("world_textures.zig");
 const world_visibility = @import("world_visibility.zig");
 const log = @import("../util/log.zig").scoped(.render);
 
@@ -81,6 +87,12 @@ const From = struct {
     matrices: u64,
     /// `AssetCache.generation`.
     assets: u32,
+    /// `AssetCache.views_changed`: a texture has other levels since.
+    views: u32,
+    /// Somebody had a `SurfaceWear`.
+    worn: bool,
+    /// How far the world's origin had moved (`FrameSurfaces.origin`).
+    origin: [3]f64,
     /// `probeDigest`.
     probes: u64,
 };
@@ -120,6 +132,8 @@ pub const Keeping = struct {
     /// The triangles of the kept draws in this frame's picture.
     in_picture: u64 = 0,
     warned: bool = false,
+    /// Whose turn it is to say which levels of its textures it needs.
+    turns: world_textures.Turns = .{},
     /// What the camera's fade was on in the last frame.
     faded: std.ArrayList(Entity) = .empty,
     /// What moved in the draws the GPU lays out this frame (`noteMovers`), in the
@@ -129,6 +143,7 @@ pub const Keeping = struct {
     pub fn deinit(self: *Keeping, allocator: Allocator) void {
         self.table.deinit(allocator);
         if (self.gather) |*gather| gather.deinit(allocator);
+        self.turns.touched.deinit(allocator);
         self.faded.deinit(allocator);
         self.* = undefined;
     }
@@ -150,6 +165,8 @@ pub const Recorder = struct {
     primitive: u32 = 0,
     levels: []const forward.MeshLevel = &.{},
     style: ?gpu_types.StyleParams = null,
+    /// The entity takes no decal (`MeshRenderer.receive_decals`).
+    refuses: bool = false,
 
     pub const Watching = struct { origin: Vec, steps: lod_mod.Steps, level: lod_mod.Level };
 
@@ -170,7 +187,10 @@ pub const Recorder = struct {
         cast_shadows: bool,
         local_bounds: ?culling.Box,
     ) Allocator.Error!void {
-        const made = renderer.madeDraw(mesh, model, material, flags, cast_shadows);
+        // Whose it is changes from frame to frame, and only a decal asks.
+        var plain = flags;
+        plain.receiver = world_decals.anyone;
+        const made = renderer.madeDraw(mesh, model, material, plain, cast_shadows);
         try self.draws.append(self.arena, .{
             .draw = made.draw,
             .instance = made.instance,
@@ -178,20 +198,54 @@ pub const Recorder = struct {
             .local = self.local,
             .bounds = local_bounds,
             .triangles = @intCast(world_instances.meshTriangles(mesh.*)),
-            .wears = if (made.layers) |numbers| .{ .layers = numbers } else if (self.style) |style| .{ .style = style } else .plain,
+            .wears = if (made.layers) |numbers| .{ .layers = numbers } else if (made.surface) |numbers| .{ .surface = numbers } else if (self.style) |style| .{ .style = style } else .plain,
             // A layer's thickness is measured in the mesh's own metres.
             .by_scale = made.layers != null,
+            .by_place = made.surface != null and material.surface.isPlaced(),
             .receives = flags.receive_shadows,
+            .refuses = self.refuses,
             .second_uv = material.params.second_uv,
             .turned_away = material.params.turned_away,
             .primitive = self.primitive,
             .levels = self.levels,
+            .pictures = .{
+                .maps = material.maps,
+                .filter = material.filter,
+                .mask = material.surface.mask,
+                .box = world_textures.boxOf(mesh),
+                .streamed = world_textures.isStreamed(&material.maps) or (if (material.surface.mask) |mask| mask.stream != null else false),
+            },
+            .need = .of(mesh, &material),
         });
         self.style = null;
     }
 };
 
 // ─── Keeping up ─────────────────────────────────────────────────────────────
+
+/// Make what lays out so many draws on the GPU, and what leaves out those that
+/// others hide where they have so many `triangles`: the first frame to need it,
+/// of a scene seen from a corner till then, would wait for it. `moving` says
+/// whether there are pictures that ask where everything was, and others.
+pub fn warmKept(self: *WorldRenderer, draws: usize, triangles: u64, moving: [2]bool) void {
+    const many = draws >= self.kept.gather_from;
+    const hides = switch (self.hiding.mode) {
+        .always => true,
+        .never => false,
+        .auto => triangles >= world_hiding.Judge.least(0),
+    };
+    if (!self.keep_draws or !(many or hides)) return;
+    if (self.kept.gather == null) self.kept.gather = .init(self.device, self.queue);
+    const gather = &self.kept.gather.?;
+    for ([_]bool{ false, true }) |moves| if (moving[@intFromBool(moves)]) {
+        if (many) _ = gather.gatherFor(false, moves);
+        if (hides) _ = gather.gatherFor(true, moves);
+    };
+    if (!hides) return;
+    self.hiding.pyramid.ensurePipelines();
+    // With no memory for it a frame tries again.
+    _ = gather.hiding(self.allocator) catch {};
+}
 
 /// Bring the table up to this frame's world, seen from `eye`; or leave this
 /// frame to be collected as if there were none (`Keeping.ready` false).
@@ -200,7 +254,10 @@ pub fn syncKept(self: *WorldRenderer, arena: Allocator, world: *const World, eye
     kept.ready = false;
     kept.gathering = null;
     kept.movers = &.{};
+    kept.picked_draws = .{};
     if (!self.keep_draws) return self.forgetKept();
+    // What a row wears is asked as it is made.
+    self.surfaces.begin(world);
     const now = fromNow(self, world);
     kept.ready = bringUp(self, arena, world, eye, now) catch |err| failed: {
         // Only memory can run out here. The frame is drawn all the same.
@@ -218,7 +275,13 @@ pub fn forgetKept(self: *WorldRenderer) void {
     self.kept.passed = null;
     if (self.kept.from == null and self.kept.table.states.items.len == 0) return;
     self.kept.from = null;
+    clearTable(self);
+}
+
+/// The levels the rows show go back to where a frame without them looks for them.
+fn clearTable(self: *WorldRenderer) void {
     self.kept.table.clear(self.allocator, &self.detail.choices);
+    self.forgetTurns();
 }
 
 fn fromNow(self: *const WorldRenderer, world: *const World) From {
@@ -226,6 +289,9 @@ fn fromNow(self: *const WorldRenderer, world: *const World) From {
         .world = world.write_revision,
         .matrices = self.world_matrices.revision,
         .assets = self.assets.generation,
+        .views = self.assets.views_changed,
+        .worn = world.entitiesWith(components.SurfaceWear).len > 0,
+        .origin = self.surfaces.origin,
         .probes = probeDigest(self),
     };
 }
@@ -244,23 +310,23 @@ fn bringUp(self: *WorldRenderer, arena: Allocator, world: *const World, eye: Vec
     const allocator = self.allocator;
     const stores = Stores.of(world);
     var next = now;
-    const known = if (kept.from) |from| try hearSince(self, world, &stores, from, now) else false;
+    const known = if (kept.from) |from| try hearSince(self, arena, world, &stores, from, now) else false;
     if (known) {
         // A probe's own capture draws every mesh without one: whose box is
         // around what is settled by the frame it is taken for.
         const before = kept.from.?.probes;
         if (self.capturing) next.probes = before else if (before != now.probes) try placeInProbes(self, world);
+        if (kept.from.?.views != now.views) try table.renewPictures(allocator, arena, &self.assets);
     } else {
         if (kept.patient and !asksForAtlas(world) and !(if (kept.passed) |passed| tellsApart(self, world, passed, now) else false)) {
             // Another world in between: the rows wait for theirs to come back.
             if (kept.from) |from| if (isSameWorld(from, now)) {
-                // The levels it shows go back to where this frame looks for them.
-                table.clear(allocator, &self.detail.choices);
+                clearTable(self);
                 kept.from = null;
             };
             return false;
         }
-        table.clear(allocator, &self.detail.choices);
+        clearTable(self);
         try table.reach(allocator, world.idLimit());
         inline for (.{ components.MeshRenderer, components.MaterialComponent, components.FaceShading }) |T| {
             for (world.entitiesWith(T)) |entity| try table.touchMade(allocator, entity);
@@ -277,6 +343,7 @@ fn bringUp(self: *WorldRenderer, arena: Allocator, world: *const World, eye: Vec
         if (touch == .move and try moveRows(self, entity, eye)) continue;
         try makeRows(self, &recorder, world, &stores, entity, eye);
     }
+    if (kept.turns.begun) try kept.turns.touched.appendSlice(allocator, table.touched.items);
     table.touched.clearRetainingCapacity();
     kept.from = next;
     return true;
@@ -295,9 +362,10 @@ fn tellsApart(self: *const WorldRenderer, world: *const World, before: From, now
 
 /// Touch every entity something of which changed since `from`. False when
 /// there is no telling whose: everything is made again.
-fn hearSince(self: *WorldRenderer, world: *const World, stores: *const Stores, from: From, now: From) Allocator.Error!bool {
+fn hearSince(self: *WorldRenderer, arena: Allocator, world: *const World, stores: *const Stores, from: From, now: From) Allocator.Error!bool {
     if (from.assets != now.assets) return false;
     const table = &self.kept.table;
+    if (table.surfaces.places.count() > 0 and !std.meta.eql(from.origin, now.origin)) return false;
     if (from.world != now.world) {
         inline for (.{ components.MeshRenderer, components.MaterialComponent, components.Lod, components.Outline, components.FaceShading, components.Morph, components.NightLight }) |T| {
             var changes = world.changesSince(T, from.world);
@@ -326,6 +394,7 @@ fn hearSince(self: *WorldRenderer, world: *const World, stores: *const Stores, f
                 if (isFlashing(stores, entity) != table.stateOf(entity).flashing) try table.touchMade(self.allocator, entity);
             },
         }
+        if ((from.worn or now.worn) and !try hearWear(self, arena, world, from.world)) return false;
     }
     // The sun moves, and nothing of a lamp was written.
     for (world.entitiesWith(components.NightLight)) |entity| {
@@ -338,6 +407,36 @@ fn hearSince(self: *WorldRenderer, world: *const World, stores: *const Stores, f
             .all => return false,
             .some => |*moved| while (moved.next()) |entity| try table.touchMoved(self.allocator, entity),
         }
+    }
+    return true;
+}
+
+/// Touch every entity that may wear something else since `revision`: a
+/// `SurfaceWear` is on everything under it, unless it has a mesh itself, and who
+/// is under whom changes too. False when there is no telling.
+fn hearWear(self: *WorldRenderer, arena: Allocator, world: *const World, revision: u64) Allocator.Error!bool {
+    const table = &self.kept.table;
+    var over: std.ArrayList(Entity) = .empty;
+    var wears = world.changesSince(components.SurfaceWear, revision);
+    var places = world.entityChangesSince(revision);
+    for ([_]*@TypeOf(wears){ &wears, &places }) |changes| switch (changes.*) {
+        .none => {},
+        .all => return false,
+        .some => |*changed| while (changed.next()) |entity| try over.append(arena, entity),
+    };
+    var meshes = world.changesSince(components.MeshRenderer, revision);
+    switch (meshes) {
+        .none => {},
+        .all => return false,
+        .some => |*written| while (written.next()) |entity| {
+            if (!world.hasComponent(entity, components.SurfaceWear)) continue;
+            const had = table.stateOf(entity).kind != .absent;
+            if (had != world.hasComponent(entity, components.MeshRenderer)) try over.append(arena, entity);
+        },
+    }
+    while (over.pop()) |entity| {
+        if (world.hasComponent(entity, components.MeshRenderer)) try table.touchMade(self.allocator, entity);
+        try over.appendSlice(arena, world.getChildren(entity) orelse &.{});
     }
     return true;
 }
@@ -379,6 +478,7 @@ fn makeRows(self: *WorldRenderer, recorder: *Recorder, world: *const World, stor
         table.unwatch(entity);
         return table.release(self.allocator, &self.detail.choices, entity, .absent);
     };
+    recorder.refuses = !renderer.receive_decals;
     state.visible = renderer.visible;
     recorder.loose = state.flashing or changesByItself(stores, entity);
     if (!recorder.loose) {
@@ -456,13 +556,19 @@ fn noteFades(self: *WorldRenderer) Allocator.Error!void {
 /// same draws in the same order.
 pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, stores: *const Stores, camera_pos: Vec) !void {
     const table = &self.kept.table;
+    const near = self.beginTurn();
     table.look(self.allocator, &.{
+        .near = near,
         .frustum = self.cull_view,
         .reach = self.cull_reach,
         .depth = self.view_depth,
         .occluders = if (self.occlusion_active) self.occlusion else null,
         .large = self.hiding.large(),
+        .cover = self.decal_plan.coverOf(table.choosy > 0),
+        .to_clip = self.decal_plan.view_proj,
     });
+    if (near != null) self.askInTurn();
+    const by_turns = near != null and !self.kept.turns.all;
     table.chooseLevels(self.allocator, self.detail.view, self.detail.choices.frame, world_detail.pixels);
     table.beginFrame(self.capturing);
     try noteFades(self);
@@ -474,6 +580,7 @@ pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, 
         try self.layer_params.append(self.allocator, std.mem.zeroes(layered_pipeline.LayerParams));
         try self.layer_params.appendSlice(self.allocator, table.layers.items.items);
     }
+    try self.surfaces.keep(self.allocator, table.surfaces.items.items, table.wears.items.items);
     const entities = world.entitiesWith(components.MeshRenderer);
     try table.picks.ensureTotalCapacity(self.allocator, entities.len);
     const fading = self.faded_count > 0;
@@ -503,6 +610,14 @@ pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, 
         while (row != none) : (row = nexts[row]) {
             const here = seen[row];
             const what = flags[row];
+            // It comes into the picture, or the eye past it: what it shows is
+            // wanted now. What it said before the eye came this near without
+            // seeing it is asked anew once it is seen.
+            if (by_turns) {
+                if (!here.drawn) {
+                    if (here.near) flags[row].sighted = false;
+                } else if (!what.sighted) self.askUnsaid(row) else if (here.near) self.askAgain(row);
+            }
             if (what.fading) {
                 try pushFading(self, row, &stats, &triangles);
                 if (here.drawn) floor = @min(floor, rows.items(.lowest)[row]);
@@ -523,6 +638,7 @@ pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, 
                     try pushBlended(self, row, camera_pos);
                     continue;
                 }
+                if (here.under) try self.markRow(row);
             }
             const batch = rows.items(.batch)[row];
             const slot = table.batch_shown.items[batch * 2 + @intFromBool(!here.drawn)];
@@ -608,6 +724,7 @@ fn pushFading(self: *WorldRenderer, row: u32, stats: *culling.Stats, triangles: 
         draw.holes = true;
         var instance = rows.items(.instance)[row];
         instance.flags[0] = occluder_fade.packFlag(making.receives, part.fade) + gpu_types.InstanceData.packRest(making.second_uv, making.turned_away);
+        if (here.under) try self.markDraw(&draw, &instance, self.receiverOf(rows.items(.entity)[row], !making.refuses), making.bounds, instance.modelMatrix());
         try self.opaque_pending.append(self.allocator, .{
             .draw = draw,
             .instance = instance,

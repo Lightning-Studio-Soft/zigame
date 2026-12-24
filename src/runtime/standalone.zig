@@ -40,6 +40,7 @@ const hud_dvui = @import("../gpu/hud_dvui.zig");
 const ops_mod = @import("../ops/ops.zig");
 const World = @import("../ecs/world.zig").World;
 const gameflow_ops = @import("../ops/gameflow_ops.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 const player_ops = @import("../ops/player_ops.zig");
 const input_map = @import("input_map.zig");
 const local_players = @import("local_players.zig");
@@ -642,6 +643,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
                 .heaviest_triangles = stats.heaviest_triangles,
                 .texture_bytes = stats.texture_bytes,
                 .mesh_bytes = stats.mesh_bytes,
+                .textures = stats.textures,
                 .crowd_meshes = stats.crowd.mesh,
                 .crowd_lod_meshes = stats.crowd.lod,
                 .crowd_cards = stats.crowd.impostor,
@@ -845,7 +847,10 @@ pub fn drawFrameAt(session: *Session, graphics: *Graphics, surface: world_render
     graphics.renderer.chunk_source = &session.procgen.registry;
     graphics.renderer.presentation = presentation;
     defer graphics.renderer.presentation = null;
-    graphics.renderer.renderWithSettings(&session.world, camera.camera(), &frame, session.shownElapsed(presentation), gameflow_ops.renderingSettings(session)) catch |err| {
+    const settings = gameflow_ops.renderingSettings(session);
+    // Before a scene's first frame, never on the one that first shows a thing.
+    graphics.renderer.warmScene(&session.world, &session.prefabs, settings, true);
+    graphics.renderer.renderWithSettings(&session.world, camera.camera(), &frame, session.shownElapsed(presentation), settings) catch |err| {
         log.err("render failed: {s}", .{@errorName(err)});
         return false;
     };

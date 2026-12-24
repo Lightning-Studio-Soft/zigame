@@ -2,14 +2,24 @@
 //! renderer made is in the list once, and the sizes are the ones it counts
 //! itself.
 const std = @import("std");
+const wgpu = @import("wgpu");
 const headless = @import("headless.zig");
+const held_memory = @import("held_memory.zig");
+const streamed_yard = @import("texture_stream_render_tests.zig");
+const texture_stream = @import("texture_stream.zig");
 const fixtures = @import("../assets/fixtures.zig");
+const cooked = @import("../assets/cooked.zig");
+const mip_chain = @import("../assets/mip_chain.zig");
+const texture_mod = @import("../assets/texture.zig");
 const report = @import("../harness/memory_report.zig");
 const components = @import("../components/mod.zig");
-const held_memory = @import("held_memory.zig");
+const download_check = @import("../project/download_check.zig");
 const world_renderer = @import("world_renderer.zig");
 const measured_scene = @import("measured_scene_fixture.zig");
 const Scene = measured_scene.Scene;
+const ColorTarget = world_renderer.ColorTarget;
+const WorldRenderer = world_renderer.WorldRenderer;
+const Yard = streamed_yard.Yard;
 
 const testing = std.testing;
 const allocator = std.testing.allocator;
@@ -95,12 +105,21 @@ test "every texture and every buffer the renderer made is in the list, once" {
             const eye = world_renderer.gameCamera(&scene.session.world);
             try scene.renderer.world.renderWithSettings(&scene.session.world, eye.camera(), &window, scene.session.elapsed, scene.session.project.manifest().rendering orelse .{});
         };
-        try testing.expect(scene.renderer.world.views.made.?.box_buffer != null);
+        const drawn = &scene.renderer.world;
+        try testing.expect(drawn.views.made.?.box_buffer != null);
+        try testing.expect(drawn.pipeline.surfaced.made != null and drawn.decal_surface.?.instances != null);
+        var morphs = drawn.morph_buffers.valueIterator();
+        try testing.expect(morphs.next().?.rest != null);
         const list = try scene.renderer.heldMemory(arena.allocator(), &scene.session.world, &.{});
         try expectAll(before, headless.census(device.instance), &list);
         for ([_][]const u8{ "the ground of Hills", "the water of Lake", "the cloth of Flag", "the chunks of Moon", "the particles of Sparks", "the crowd of Swarm" }) |name| _ = try find(list.held.items, .models, name);
         for ([_][]const u8{ "the sun's shadows", "the lamps' shadows", "the shadows of what stands still, a second time", "what the kept shadows are drawn from", "screen effects", "reflections on wet and shiny things", "reflection probes", "what is behind glass", "the view of what a picture costs", "the picture as it is shown" }) |name| _ = try find(list.held.items, .picture, name);
         _ = try find(list.held.items, .textures, "assets/warm.cube");
+        // Eight bytes for each pixel the scene is drawn with, and what is drawn
+        // into them.
+        const pixels: u64 = if (case.half) width / 2 * height / 2 else width * height;
+        const under = try find(list.held.items, .picture, "the surfaces under lit decals");
+        try testing.expectEqual(pixels * 8 + wgpu.wgpuBufferGetSize(drawn.decal_surface.?.instances), under.room.card);
         for (case.has) |name| _ = try find(list.held.items, .picture, name);
         for (case.has_not) |name| for (list.held.items) |*held| {
             errdefer std.debug.print("\"{s}\" has {d} bytes\n", .{ held.name, held.room.card });
@@ -117,6 +136,171 @@ test "every texture and every buffer the renderer made is in the list, once" {
         // pictures so far, and more for every drawn pixel.
         if (case.turns.len == 2) try testing.expect((try find(list.held.items, .picture, "what the window goes on from")).room.card > width * height * 8 * 2);
     }
+}
+
+test "a texture of every coding counts what its levels take" {
+    const shared = try headless.sharedDevice();
+    const blocks = wgpu.wgpuDeviceHasFeature(shared.device, wgpu.WGPUFeatureName_TextureCompressionBC) != 0;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    for (std.enums.values(mip_chain.Coding)) |coding| {
+        if (coding != .rgba8 and !blocks) continue;
+        errdefer std.debug.print("{t}\n", .{coding});
+        // One list each: a texture can get the place of the one before.
+        var list: held_memory.List = .init(arena.allocator());
+        const levels = mip_chain.levelCount(64, 32);
+        const handle = texture_mod.createTexture(shared.device, 64, 32, levels, .linear, coding);
+        defer wgpu.wgpuTextureRelease(handle);
+        const texture: texture_mod.Texture = .{ .texture = handle, .view = null, .width = 64, .height = 32, .space = .linear, .mip_levels = levels, .coding = coding };
+        try list.use("a texture", handle);
+        try testing.expectEqual(texture.byteCount(), list.held.items[list.held.items.len - 1].room.card);
+    }
+}
+
+/// What the levels of an uncompressed picture take from its `first` on.
+fn bytesFrom(side: u64, first: usize) u64 {
+    var total: u64 = 0;
+    var level = side >> @intCast(first);
+    while (level > 0) : (level /= 2) total += level * level * 4;
+    return total;
+}
+
+/// Every streamed texture of `yard` is told by what is here of it. Why some of
+/// them are not whole.
+fn expectLevelsTold(yard: *Yard) !std.EnumSet(report.Part.Why) {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var list: held_memory.List = .init(arena.allocator());
+    try held_memory.collect(&list, &yard.renderer, &yard.world, &.{});
+    var why: std.EnumSet(report.Part.Why) = .empty;
+    for (yard.renderer.assets.stream.?.records.items) |record| {
+        errdefer std.debug.print("{s}\n", .{record.key});
+        const texture = record.texture.?;
+        const row = try find(list.held.items, .textures, record.key);
+        try testing.expectEqual(bytesFrom(texture.width, texture.top), row.room.card);
+        const about = &row.about.texture;
+        try testing.expectEqual([2]u32{ texture.width, texture.height }, .{ about.width, about.height });
+        try testing.expectEqual(texture.side(), about.here()[0]);
+        try testing.expectEqual(texture.top == 0, about.part == null);
+        if (about.part) |part| why.insert(part.why);
+    }
+    // And all of them together are what the renderer counts itself.
+    var total: u64 = 0;
+    for (list.held.items) |*held| total += if (held.kind == .textures) held.room.card else 0;
+    try testing.expectEqual(yard.renderer.gpuMemory().textures, total);
+    return why;
+}
+
+test "a streamed texture is told by the levels of it that are here, and by what keeps the rest away" {
+    const shared = try headless.sharedDevice();
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer streamed_yard.say(&yard.renderer.assets);
+    var target = try ColorTarget.create(shared.device, yard.size[0], yard.size[1]);
+    defer target.deinit();
+
+    // Whole, its four pictures take 5.6 MB.
+    yard.streamIn(64);
+    try yard.frames(&target);
+    try testing.expectEqual(@as(usize, 0), (try expectLevelsTold(&yard)).count());
+    yard.streamIn(4);
+    try yard.frames(&target);
+    try testing.expect((try expectLevelsTold(&yard)).eql(.initOne(.budget)));
+    // Right in front of the wall, whose two pictures have no room.
+    yard.camera.pos = .{ -0.6, 1.4, -1.7, 0 };
+    yard.streamIn(1);
+    allocator.free(try yard.shot());
+    try testing.expect((try expectLevelsTold(&yard)).contains(.blurred));
+}
+
+test "a download's budget counts a texture's file, however little of it the card holds" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var folder = try std.Io.Dir.cwd().openDir(testing.io, scene.root, .{});
+    defer folder.close(testing.io);
+    try folder.createDirPath(testing.io, "assets");
+    try streamed_yard.writePicture(folder, "wall", 1, false);
+    const on_disk = (try folder.statFile(testing.io, "assets/wall.png", .{})).size;
+    _ = try scene.spawn("Wall", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"},\"Material\":{\"base_color_texture\":\"assets/wall.png\"}}");
+    const session = scene.session;
+    try session.ops().setPerfSettings("{\"download_budget_mb\":0.5}");
+
+    // Its levels go to a file of the engine's own, as when a game was open once.
+    {
+        var first = WorldRenderer.init(allocator, scene.device.device, scene.device.queue);
+        defer first.deinit();
+        first.setAssetRoot(scene.root);
+        first.assets.setTextures(.cook);
+        var target = try ColorTarget.create(scene.device.device, width, height);
+        defer target.deinit();
+        const camera = world_renderer.gameCamera(&session.world);
+        try first.render(&session.world, camera.camera(), &target, 0);
+        try folder.access(testing.io, cooked.folder, .{});
+    }
+    const renderer = session.renderer.?;
+    var on_card: [2]u64 = undefined;
+    for ([_][]const u8{ "{\"textures\":{\"budget_mb\":2048}}", "{\"textures\":{\"budget_mb\":1}}" }, &on_card) |settings, *bytes| {
+        try session.ops().setRenderingSettings(settings);
+        // Each draw says what it needs before anything goes.
+        for (0..2 * texture_stream.patience) |_| _ = try renderer.renderFrame(session, width, height);
+        bytes.* = (try find(try renderer.describeMemory(arena, session, width, height), .textures, "assets/wall.png")).room.card;
+        const reading = (try download_check.read(arena, &session.project)).?;
+        // Twice as much as the budget, all but a little of it the one picture.
+        try testing.expectEqualStrings("assets/wall.png", reading.files[0].path);
+        try testing.expectEqual(on_disk, reading.files[0].bytes);
+        try testing.expect(reading.over() and reading.bytes < on_disk + 64 * 1024);
+        for (reading.files) |file| try testing.expect(!std.mem.startsWith(u8, file.path, ".zigame"));
+    }
+    // Whole, then without its largest level.
+    try testing.expectEqual(bytesFrom(512, 0), on_card[0]);
+    try testing.expectEqual(bytesFrom(512, 1), on_card[1]);
+}
+
+test "what a texture's next levels are uploaded to is on the list beside it" {
+    const shared = try headless.sharedDevice();
+    var target = try ColorTarget.create(shared.device, 400, 240);
+    defer target.deinit();
+    const before = headless.census(shared.instance);
+    var yard = try Yard.init();
+    defer yard.deinit();
+    errdefer streamed_yard.say(&yard.renderer.assets);
+    // Their levels are in files, as after an earlier run.
+    yard.streamIn(64);
+    allocator.free(try yard.shot());
+    yard.renderer.setAssetLoading(.background);
+    yard.renderer.assets.setTextures(.kept);
+    yard.renderer.assets.clear();
+
+    const Uploading = struct {
+        fn of(assets: anytype) ?*const texture_stream.Streamed {
+            const stream = assets.stream orelse return null;
+            // One level a frame, so that a texture is there half way.
+            stream.allowance = .{ .bytes = 1, .nanoseconds = null };
+            for (stream.records.items) |record| if (record.arriving() != null) return record;
+            return null;
+        }
+    };
+    const record = for (0..4000) |_| {
+        try yard.frame(&target);
+        if (Uploading.of(&yard.renderer.assets)) |found| break found;
+        try std.Io.sleep(testing.io, .fromMilliseconds(1), .awake);
+    } else return error.NeverUploaded;
+    // What was let go is gone once the card is done with it.
+    for (0..2) |_| _ = wgpu.wgpuDevicePoll(shared.device, @intFromBool(true), null);
+
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var list: held_memory.List = .init(arena.allocator());
+    try held_memory.collect(&list, &yard.renderer, &yard.world, &.{});
+    const after = headless.census(shared.instance);
+    try testing.expectEqual([2]usize{ after.textures - before.textures, after.buffers - before.buffers }, .{ list.textures, list.buffers });
+    const texture = record.texture.?;
+    const row = try find(list.held.items, .textures, record.key);
+    try testing.expectEqual(bytesFrom(texture.width, texture.top) + bytesFrom(texture.width, record.raise.?.to), row.room.card);
+    try testing.expectEqual(report.Part.Why.coming, row.about.texture.part.?.why);
 }
 
 test "the maps of many lamps and the contact shadows are in the list too" {

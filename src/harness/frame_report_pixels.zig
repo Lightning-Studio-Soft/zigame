@@ -64,7 +64,8 @@ fn shareOfPass(facts: *const report.Facts, pass: *const report.Pass, counts: boo
             }
             break :drawn pixelShare(pixels, triangles);
         },
-        .particles => 1,
+        // Both are drawn as boxes, of a few corners each, over many pixels.
+        .particles, .decals => 1,
         .shadows => unreachable,
         .other => if (words.isEffect(pass.name)) 1 else 0,
     };

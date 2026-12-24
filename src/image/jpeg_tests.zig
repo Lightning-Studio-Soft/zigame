@@ -108,6 +108,25 @@ test "a header claiming more pixels than the file can hold is refused before it 
     try expectError(error.TooLarge, jpeg.decode(fixed.allocator(), bytes));
 }
 
+test "a second frame, which would say another size, is refused wherever it is" {
+    for ([_]struct { file: []const u8, code: u8 }{ .{ .file = "420-35x27.jpg", .code = 0xC0 }, .{ .file = "progressive-420-35x27.jpg", .code = 0xC2 } }) |case| {
+        const whole = seed(case.file);
+        const at = find(whole, case.code);
+        const length = 2 + @as(usize, std.mem.readInt(u16, whole[at + 2 ..][0..2], .big));
+        const narrow = try allocator.dupe(u8, whole[at..][0..length]);
+        defer allocator.free(narrow);
+        std.mem.writeInt(u16, narrow[7..9], 16, .big);
+        // Before the frame, after it, before its first scan, and after the last.
+        for ([_]usize{ at, at + length, find(whole, 0xDA), whole.len - 2 }) |place| {
+            const twice = try std.mem.concat(allocator, u8, &.{ whole[0..place], narrow, whole[place..] });
+            defer allocator.free(twice);
+            errdefer std.debug.print("{s}, at byte {d}\n", .{ case.file, place });
+            try expectEqual(@as(u32, if (place == at) 16 else 35), (try jpeg.readInfo(twice)).width);
+            try expectError(error.BadMarker, jpeg.decode(allocator, twice));
+        }
+    }
+}
+
 test "a print picture, 12 bits, arithmetic coding and a late height each have their own refusal" {
     const Patch = struct { offset: usize, value: u8, want: jpeg.DecodeError };
     for ([_]Patch{

@@ -19,6 +19,8 @@
 //! loading an asset may fail a frame.
 const std = @import("std");
 const picture = @import("../image/picture.zig");
+const relief = @import("../image/relief.zig");
+const detail_map = @import("detail_map.zig");
 const gltf = @import("gltf.zig");
 const tilemap = @import("tilemap.zig");
 const import_settings = @import("import_settings.zig");
@@ -32,6 +34,7 @@ const pose_bounds = @import("pose_bounds.zig");
 const mesh_prepare = @import("mesh_prepare.zig");
 const mip_chain = @import("mip_chain.zig");
 const surface_layers = @import("surface_layers.zig");
+const uv_density = @import("uv_density.zig");
 const log = @import("../util/log.zig").scoped(.assets);
 
 const Allocator = std.mem.Allocator;
@@ -45,9 +48,12 @@ pub const max_tilemap_bytes: usize = 128 * 1024 * 1024;
 pub const Reader = struct {
     ctx: ?*anyopaque = null,
     readFn: *const fn (ctx: ?*anyopaque, io: std.Io, allocator: Allocator, path: []const u8, limit: usize) anyerror![]u8 = readDisk,
+    /// Fills `buffer` from `offset` on and says how much of it there was. A
+    /// reader without one reads the whole file each time.
+    rangeFn: ?*const fn (ctx: ?*anyopaque, io: std.Io, path: []const u8, buffer: []u8, offset: u64) anyerror!usize = null,
 
     /// The disk, through `std.Io.Dir.cwd()`.
-    pub const disk: Reader = .{};
+    pub const disk: Reader = .{ .rangeFn = readDiskRange };
 
     /// The whole file at `path` (absolute), at most `limit` bytes, allocated
     /// with `allocator`.
@@ -55,9 +61,29 @@ pub const Reader = struct {
         return self.readFn(self.ctx, io, allocator, path, limit);
     }
 
+    /// The part of the file at `path` that starts at `offset`, as much of it
+    /// as `buffer` holds and the file has: how many bytes that was.
+    pub fn range(self: Reader, io: std.Io, allocator: Allocator, path: []const u8, buffer: []u8, offset: u64, limit: usize) anyerror!usize {
+        if (self.rangeFn) |read_range| return read_range(self.ctx, io, path, buffer, offset);
+        const bytes = try self.read(io, allocator, path, limit);
+        defer allocator.free(bytes);
+        if (offset >= bytes.len) return 0;
+        const found = bytes[@intCast(offset)..];
+        const length = @min(found.len, buffer.len);
+        @memcpy(buffer[0..length], found[0..length]);
+        return length;
+    }
+
     fn readDisk(ctx: ?*anyopaque, io: std.Io, allocator: Allocator, path: []const u8, limit: usize) anyerror![]u8 {
         _ = ctx;
         return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(limit));
+    }
+
+    fn readDiskRange(ctx: ?*anyopaque, io: std.Io, path: []const u8, buffer: []u8, offset: u64) anyerror!usize {
+        _ = ctx;
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        defer file.close(io);
+        return file.readPositionalAll(io, buffer, offset);
     }
 };
 
@@ -72,9 +98,18 @@ pub const Prepare = struct {
     levels: bool = false,
     /// Whether a material's pictures come as blocks (`texture_cook.zig`).
     textures: texture_cook.Mode = .exact,
+    /// A picture whose levels are kept brings none larger than this many
+    /// pixels a side at first (`gpu/texture_stream.zig` fetches the rest).
+    at_once: u32 = texture_cook.everything,
+    /// Measure how closely each mesh packs its pictures, for their levels.
+    uv_density: bool = false,
     /// Keep nothing new in the project's folder: a shipped game never writes
     /// into its own.
     read_only: bool = false,
+    /// Take nothing that was kept of this file: it is spoiled.
+    original: bool = false,
+    /// How many threads make one picture's blocks, for a caller that waits.
+    threads: u8 = 1,
 };
 
 /// Where one load reads from and how: the thread's `Io`, the reader and the
@@ -169,18 +204,38 @@ fn decodePicture(
     role: ?texture_cook.Role,
 ) ?DecodedTexture {
     const allocator = source.allocator;
+    const store = cooked.Store.of(source, key, absolute);
+    var link: ?texture_cook.Link = null;
+    if (makingOf(source, store, role, encoding, settings)) |making| {
+        link = .of(store.?, key, absolute, role.?, making);
+        // Known already: the picture itself is not read.
+        if (link) |*known| if (!source.prepare.original) if (known.follow(allocator)) |target| {
+            const work = texture_cook.Work{ .store = store.?, .role = role.?, .key = target };
+            if (work.fetch(allocator, source.prepare.at_once)) |chain| return .{ .chain = chain, .encoding = encoding };
+        };
+    }
     const bytes = source.reader.read(source.io, allocator, absolute, gltf.max_file_bytes) catch |err| {
         log.err("{s}: cannot read ({s})", .{ key, @errorName(err) });
         return null;
     };
     defer allocator.free(bytes);
     var out = DecodedTexture{ .chain = undefined, .encoding = encoding };
-    out.chain = chainOf(source, cooked.Store.of(source, key, absolute), bytes, role, encoding, settings, &out.uncooked) catch |err| {
+    out.chain = chainOf(source, store, bytes, role, encoding, settings, &out.uncooked) catch |err| {
         if (err != error.Stopped) log.err("{s}: {s}", .{ key, picture.explain(bytes, @errorCast(err)) });
         return null;
     };
     if (tooBig(&out.chain)) |big| log.warn("{s}: {f}", .{ key, big });
+    if (link) |*new| if (out.chain.rest) |*rest| new.make(allocator, bytes, rest.key);
     return out;
+}
+
+/// How the levels of a picture worn as `role` are made and kept, or null when
+/// this load takes it as its file has it.
+fn makingOf(source: Source, store: ?cooked.Store, role: ?texture_cook.Role, encoding: mip_chain.Encoding, settings: import_settings.Settings) ?texture_cook.Making {
+    const worn = role orelse return null;
+    if (store == null or source.prepare.textures == .exact or settings.filter == .nearest) return null;
+    if (encoding != worn.encoding() and worn == .normal) return null;
+    return .{ .encoding = encoding, .mips = settings.mipmaps, .compress = settings.compress };
 }
 
 /// The picture `chain` was halved from, when that was longer than a texture may be.
@@ -201,31 +256,42 @@ fn chainOf(
     uncooked: *bool,
 ) (picture.DecodeError || error{Stopped})!mip_chain.Chain {
     const allocator = source.allocator;
-    const work: ?texture_cook.Work = find: {
-        const worn = role orelse break :find null;
-        const place = store orelse break :find null;
-        if (source.prepare.textures == .exact or !settings.compress or settings.filter == .nearest) break :find null;
-        if (encoding != worn.encoding() and worn == .normal) break :find null;
-        break :find .of(place, encoded, worn, encoding, settings.mipmaps);
-    };
-    var settled = work == null;
-    if (work) |*job| {
-        if (job.fetch(allocator)) |kept| switch (kept) {
-            .chain => |chain| return chain,
-            .exact => settled = true,
-        };
-    }
-    const image = try picture.decode(allocator, encoded);
+    const making = makingOf(source, store, role, encoding, settings);
+    const work: ?texture_cook.Work = if (making) |how| .of(store.?, encoded, role.?, how) else null;
+    if (work) |*job| if (!source.prepare.original) if (job.fetch(allocator, source.prepare.at_once)) |chain| return chain;
+    const image = if (role == .relief) try heightsOf(allocator, encoded) else try picture.decode(allocator, encoded);
     var chain = try mip_chain.build(allocator, image.rgba, image.width, image.height, encoding, settings.mipmaps);
-    if (settled or chain.whole != null or !texture_cook.fits(image.width, image.height)) return chain;
+    errdefer chain.deinit(allocator);
+    if (role == .detail) try detail_map.spread(allocator, &chain);
+    if (work == null or !texture_cook.worthKeeping(chain.width(), chain.height())) return chain;
     if (source.prepare.textures == .kept) {
         uncooked.* = true;
         return chain;
     }
-    errdefer chain.deinit(allocator);
-    const blocks = try work.?.make(allocator, &chain, source.stop) orelse return chain;
-    chain.deinit(allocator);
-    return blocks;
+    const made = try work.?.make(allocator, &chain, true, source.stop);
+    if (made.blocks) |blocks| {
+        const whole = chain.whole;
+        chain.deinit(allocator);
+        chain = blocks;
+        chain.whole = whole;
+    }
+    if (made.rest) |rest| {
+        chain.rest = rest;
+        chain.drop(allocator, rest.table.firstWithin(source.prepare.at_once));
+    } else {
+        // A folder nobody may write to, a full disk: there is no file to read
+        // its levels from.
+        uncooked.* = true;
+    }
+    return chain;
+}
+
+/// The heights of a normal map's file (docs/RENDERING.md → "Depth in a
+/// surface").
+fn heightsOf(allocator: Allocator, encoded: []const u8) picture.DecodeError!picture.Image {
+    const normals = try picture.decode(allocator, encoded);
+    defer allocator.free(normals.rgba);
+    return relief.fromNormals(allocator, &normals);
 }
 
 // ─── Models ────────────────────────────────────────────────────────────────
@@ -295,16 +361,25 @@ fn wearsMap(material: *const gltf.Material, map: gltf.Map) bool {
 /// What the materials wear image `index` as.
 fn wornAs(model: *const gltf.Model, index: u32) struct { color: bool, numbers: ?texture_cook.Role } {
     var color = false;
-    var numbers = false;
-    var normal = false;
+    var numbers: ?texture_cook.Role = null;
     for (model.materials) |*material| {
         for (std.enums.values(gltf.Map)) |map| {
             const worn = material.imageOf(map) orelse continue;
             if (worn != index or !wearsMap(material, map)) continue;
-            if (map.isColor()) color = true else if (map == .normal) normal = true else numbers = true;
+            if (map.isColor()) {
+                color = true;
+                continue;
+            }
+            const role: texture_cook.Role = switch (map) {
+                .normal => .normal,
+                .occlusion => .single,
+                else => .numbers,
+            };
+            // Worn as two things, it keeps all of its numbers.
+            numbers = if (numbers == null or numbers == role) role else .numbers;
         }
     }
-    return .{ .color = color, .numbers = if (numbers) .numbers else if (normal) .normal else null };
+    return .{ .color = color, .numbers = numbers };
 }
 
 /// Read and parse the model at `absolute` (external buffers and images
@@ -357,6 +432,12 @@ fn finishModel(source: Source, key: []const u8, absolute: []const u8, settings: 
     try model.applyImport(settings.modelImport());
     if (source.prepare.arrange) _ = try mesh_prepare.arrange(allocator, &model);
     if (source.prepare.levels and settings.detail_levels) try mesh_levels.attach(allocator, &model, cooked.Store.of(source, key, absolute));
+    if (source.prepare.uv_density) {
+        for (model.primitives) |*primitive| {
+            primitive.uv_density[0] = uv_density.of(primitive.mesh.vertices, primitive.mesh.indices);
+            if (primitive.uvs1) |uvs1| primitive.uv_density[1] = uv_density.ofLayout(primitive.mesh.vertices, uvs1, primitive.mesh.indices);
+        }
+    }
     try pose_bounds.attach(allocator, &model);
     const images = try allocator.alloc(?mip_chain.Chain, model.images.len);
     @memset(images, null);

@@ -6,6 +6,7 @@ const std = @import("std");
 const fuzz = @import("../fuzz.zig");
 const common = @import("common.zig");
 const jpeg = @import("../../image/jpeg.zig");
+const picture_head = @import("../../image/picture_head.zig");
 
 const Allocator = std.mem.Allocator;
 const Target = fuzz.Target;
@@ -28,6 +29,8 @@ pub const target = Target{
 fn runJpeg(allocator: Allocator, input: []const u8) anyerror!void {
     _ = jpeg.orientation(input);
     const info = jpeg.readInfo(input);
+    // What `zigame check` reads of one, whole or broken.
+    _ = picture_head.of(input);
     var image = try jpeg.decode(allocator, input);
     defer image.deinit(allocator);
     const claimed = info catch return common.oracleRefused("jpeg: a file that decodes has no readable header", input, error.NoHeader);

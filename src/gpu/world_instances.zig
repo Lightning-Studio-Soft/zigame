@@ -32,6 +32,8 @@ const InstanceData = gpu_types.InstanceData;
 const log = @import("../util/log.zig").scoped(.render);
 
 const world_renderer = @import("world_renderer.zig");
+const world_decals = @import("world_decals.zig");
+const world_surface = @import("world_surface.zig");
 const world_materials = @import("world_materials.zig");
 const world_lighting = @import("world_lighting.zig");
 const world_skinning = @import("world_skinning.zig");
@@ -42,8 +44,6 @@ const materialFor = world_materials.materialFor;
 const placeholder_material = world_materials.placeholder_material;
 const unit_box = world_materials.unit_box;
 const min_placeholder_extent = world_materials.min_placeholder_extent;
-const materialFromGltf = world_materials.materialFromGltf;
-const bakedInto = world_materials.bakedInto;
 const ResolvedMaterial = world_materials.ResolvedMaterial;
 
 /// A translucent draw waiting to be sorted: `depth` is the distance from the
@@ -75,6 +75,8 @@ pub const PendingDraw = struct {
             left.occlusion_map == right.occlusion_map and
             left.layers.eql(right.layers) and
             left.layer_textures == right.layer_textures and
+            left.surface.eql(right.surface) and
+            left.wear.eql(right.wear) and
             left.ground == right.ground and
             left.scene_bind_group == right.scene_bind_group and
             left.custom == right.custom;
@@ -132,6 +134,8 @@ pub const PendingOpaque = struct {
             left.occlusion_map == right.occlusion_map and
             left.layers.eql(right.layers) and
             left.layer_textures == right.layer_textures and
+            left.surface.eql(right.surface) and
+            left.wear.eql(right.wear) and
             left.ground == right.ground and
             left.scene_bind_group == right.scene_bind_group and
             left.custom == right.custom and
@@ -154,7 +158,8 @@ pub const PendingOpaque = struct {
     };
 
     /// Everything two draws must share to be one instanced call
-    /// (`batchesWith`), as plain words a hash map can key on.
+    /// (`batchesWith`), as plain words a hash map can key on. What a wear brings
+    /// of its mesh goes with that mesh's buffers: whether it does is enough.
     pub fn batchKey(draw: forward.DrawCommand) [11]usize {
         return .{
             if (draw.scene_bind_group) |group| @intFromPtr(group) else 0,
@@ -164,10 +169,12 @@ pub const PendingOpaque = struct {
             draw.vertex_count,
             draw.index_count,
             @as(usize, @as(u32, @bitCast(draw.alpha_cutoff))),
-            (@as(usize, draw.layers.bits.mask) << 5) | (@as(usize, @intFromBool(draw.occlusion_map)) << 4) | (@as(usize, @intFromBool(draw.uv_pair_buffer != null)) << 3) |
+            (@as(usize, @intFromBool(draw.wear.wet)) << 26) | (@as(usize, @intFromBool(draw.wear.rest != null)) << 25) | (@as(usize, @intFromBool(draw.wear.colors != null)) << 24) |
+                (@as(usize, draw.surface.bits.mask) << 16) | (@as(usize, draw.layers.bits.mask) << 5) | (@as(usize, @intFromBool(draw.occlusion_map)) << 4) | (@as(usize, @intFromBool(draw.uv_pair_buffer != null)) << 3) |
                 (@as(usize, @intFromBool(draw.shadow_only)) << 2) | (@as(usize, @intFromBool(draw.cast_shadows)) << 1) | @intFromBool(draw.double_sided),
             if (draw.custom) |custom| @intFromPtr(custom) else 0,
-            if (draw.layer_textures) |textures| @intFromPtr(textures) else 0,
+            // Nothing lies on a surface with layers.
+            if (draw.layer_textures) |textures| @intFromPtr(textures) else @intFromPtr(draw.wear.mask),
             if (draw.ground) |ground| @intFromPtr(ground) else 0,
         };
     }
@@ -210,6 +217,9 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     self.sees_through = false;
     self.outline_draws.clearRetainingCapacity();
     const stores = Stores.of(world);
+    self.surfaces.begin(world);
+    self.decal_marks.clear();
+    try self.planDecals(arena, world, camera_pos);
 
     if (self.kept.ready) {
         try self.collectKept(arena, world, &stores, camera_pos);
@@ -269,6 +279,8 @@ pub const Stores = struct {
     layers: ?*ErasedStore,
     /// Set in a world where a tick bent a limb.
     limbs: ?*ErasedStore,
+    /// Somebody has a `SurfaceWear`.
+    worn: bool,
 
     pub fn of(world: *const World) Stores {
         return .{
@@ -278,6 +290,7 @@ pub const Stores = struct {
             .flash = world.getStore(components.typeId(components.HitFlash)),
             .layers = animation.layers.storeOf(world),
             .limbs = animation.layers.limbStoreOf(world),
+            .worn = world.entitiesWith(components.SurfaceWear).len > 0,
         };
     }
 
@@ -300,6 +313,12 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     // a frame that draws none).
     const previous_model = self.previousWorld(entity, model);
     self.draw_scene_group = self.probeGroupFor(model);
+    self.surface_frame = model;
+    self.surface_wear = if (stores.worn) world_surface.wearOf(self, world, entity) else null;
+    defer {
+        self.surface_frame = null;
+        self.surface_wear = null;
+    }
     const choice = self.materialChoice(renderer.getMaterial());
     // An inline `Material` component is the more specific authoring and
     // wins; without one, a `MeshRenderer.material` naming a material
@@ -349,7 +368,8 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
     // way"): 0 for everything not between the game camera and its
     // target, which leaves the flags exactly what they were.
     const fade = if (recorder == null) self.fadeShareOf(entity) else 0;
-    const flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = fade };
+    const receiver = self.receiverOf(entity, renderer.receive_decals);
+    const flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = fade, .receiver = receiver };
     // This entity's triangles, all its primitives together.
     var entity_triangles: u64 = 0;
     defer self.noteHeaviest(entity, entity_triangles);
@@ -424,22 +444,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                 return;
             };
             matched = true;
-            const wear = primitive.wear(variant);
-            const source = asset.materialOf(wear);
-            var maps = asset.mapsOf(wear);
-            if (choice.texture) |texture| maps.base_color = texture;
-            // A material the scene names is what the mesh is made of now.
-            if (choice.material != null) {
-                maps.metallic_roughness = null;
-                maps.emissive = null;
-            }
-            const base = if (choice.material) |named| bakedInto(named, source) else if (source) |file| materialFromGltf(file) else null;
-            const file_layers: world_materials.SurfaceLayers = if (source != null and choice.material == null) .{ .numbers = source.?.layers, .textures = asset.layerTexturesOf(wear) } else .{};
-            var material = self.resolveMaterialMaps(base, maps, overrides, .linear, file_layers);
-            // The file's own two-sided sheets stay two-sided (a collar's inside).
-            if (choice.material == null) {
-                if (source) |file| material.double_sided = material.double_sided or file.double_sided;
-            }
+            var material = self.modelMaterial(asset, primitive.wear(variant), choice, overrides);
             const placed = math.mul(primitive.transform, model);
             // The full mesh, or the detail level this distance needs — two
             // while one fades into the other (`gpu/world_detail.zig`).
@@ -459,8 +464,10 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
                 const casts = renderer.cast_shadows and !material.isTranslucent() and !material.params.unlit;
                 if (recorder == null and self.isUnseen(bounds, placed, casts)) {
                     // Its detail level is chosen all the same: it has none to
-                    // fade from when it is seen again.
+                    // fade from when it is seen again. And its textures keep the
+                    // levels it would need where it stands.
                     _ = try self.partsOf(entity, primitive_index, shared_buffer, if (detailed) box else null, placed, fade);
+                    self.askTextures(shared_buffer, &material, placed, bounds, false);
                     if (morphs) self.motion.noteUnseen(self, .{ .shape = .morph, .entity = entity, .part = @intCast(primitive_index) });
                     continue;
                 }
@@ -491,7 +498,7 @@ pub fn collectEntity(self: *WorldRenderer, arena: std.mem.Allocator, world: *con
             }
             const parts = try self.partsOf(entity, primitive_index, buffer, if (detailed) box else null, placed, fade);
             for (parts.meshes[0..parts.len], parts.fades[0..parts.len], 0..) |*part, part_fade, part_index| {
-                const part_flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = part_fade };
+                const part_flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = part_fade, .receiver = receiver };
                 const visibility = try self.pushDrawWithin(part, placed, placed_previous, material, part_flags, renderer.cast_shadows and parts.casts(part_index), camera_pos, skin_vertex_buffer, skinned_offset orelse 0, box, bounds);
                 if (visibility == .drawn) {
                     entity_triangles += meshTriangles(part.*);
@@ -910,6 +917,8 @@ pub const Made = struct {
     /// What the layers it wears are drawn with, when it wears any: the instance
     /// names an entry of `layer_params` by `flags.w`, which the caller sets.
     layers: ?layered_pipeline.LayerParams = null,
+    /// The same for the parts of its surface, an entry of `surfaces`.
+    surface: ?world_surface.Numbers = null,
 };
 
 /// `mesh` in `material`, placed by `model`: unskinned, in view, its instance
@@ -918,7 +927,8 @@ pub fn madeDraw(self: *WorldRenderer, mesh: *const forward.MeshBuffer, model: Ma
     const translucent = material.isTranslucent();
     const layers = material.layers.numbers.worn();
     const layered = !layers.eql(.empty);
-    const second_uv = material.params.second_uv != 0 or (layered and material.layers.readsSecondUv(layers, material.maps.second_uv));
+    const surface = material.surface.parts();
+    const surfaced = !surface.eql(.empty);
     return .{
         .draw = .{
             .vertex_buffer = mesh.vertex_buffer,
@@ -928,12 +938,14 @@ pub fn madeDraw(self: *WorldRenderer, mesh: *const forward.MeshBuffer, model: Ma
             .instance_buffer = self.instance_buffer,
             .instance_offset = 0,
             .instance_count = 1,
-            .material_bind_group = self.assets.materialGroup(material.maps, material.filter),
+            .material_bind_group = self.assets.nearGroup(material.maps, material.filter),
             .roughness_map = material.maps.metallic_roughness != null,
             .occlusion_map = material.occlusion_map,
-            .uv_pair_buffer = if (second_uv) mesh.uv_pair_buffer else null,
+            .uv_pair_buffer = if (material.readsSecondUv()) mesh.uv_pair_buffer else null,
             .layers = layers,
             .layer_textures = if (layered) material.layers.textures else null,
+            .surface = surface,
+            .wear = material.surface.wearMaps(mesh),
             .ground = material.ground,
             .color_buffer = mesh.color_buffer,
             .custom = material.custom,
@@ -945,12 +957,13 @@ pub fn madeDraw(self: *WorldRenderer, mesh: *const forward.MeshBuffer, model: Ma
             .alpha_cutoff = material.params.alpha_cutoff,
             .translucent = translucent,
             .double_sided = material.double_sided,
-            .toon = material.params.style > 0 and !layered,
+            .toon = material.params.style > 0 and !layered and !surfaced,
             .holes = material.params.alpha_cutoff > 0 or flags.fade != 0,
             .scene_bind_group = self.draw_scene_group,
         },
         .instance = InstanceData.fromMatrixWithFlags(model, material.params, flags),
         .layers = if (layered) .of(&material.layers.numbers, material.layers.textures, material.layers.renamed, material.maps.second_uv, meanScale(model)) else null,
+        .surface = if (surfaced) self.surfaces.numbersOf(&material.surface, mesh.uv_bounds, &material.params, &(self.surface_frame orelse model)) else null,
     };
 }
 
@@ -1011,6 +1024,7 @@ pub fn pushDrawWithin(
     // The same rule `DrawCommand.cast_shadows` is built from.
     const casts = cast_shadows and !translucent and !material.params.unlit;
     const visibility = self.visibilityOf(within, model, casts);
+    self.askTextures(mesh, &material, model, within, visibility == .drawn);
     switch (visibility) {
         .drawn => self.noteReceiver(within, model),
         .shadow_only => {
@@ -1030,11 +1044,14 @@ pub fn pushDrawWithin(
             try self.moved_panes.append(self.allocator, .{ .box = box, .now = model, .before = previous_model, .bends = bends });
         }
     };
-    var made = self.madeDraw(mesh, model, material, flags, cast_shadows);
+    // Whose it is only a decal asks.
+    var plain = flags;
+    plain.receiver = world_decals.anyone;
+    var made = self.madeDraw(mesh, model, material, plain, cast_shadows);
     if (made.layers) |numbers| {
         if (visibility == .drawn and made.draw.seesThrough()) self.sees_through = true;
         made.instance.flags[3] = @floatFromInt(self.internLayers(numbers));
-    }
+    } else if (made.surface) |*numbers| made.instance.flags[3] = @floatFromInt(self.surfaces.add(self.allocator, numbers));
     const instance = made.instance;
     // Opaque and unskinned: batched with its equals once every entity is
     // in (`flushOpaque`), so its instance is laid out there too.
@@ -1054,6 +1071,7 @@ pub fn pushDrawWithin(
     command.previous_vertex_buffer = mesh.previous_vertex_buffer;
     command.previous_joint_offset = if (skin_vertex_buffer != null) self.motion.pose_before else null;
     command.shadow_only = visibility == .shadow_only;
+    if (visibility == .drawn) try self.markDraw(&command, &instance, flags.receiver, within, model);
     command.shadow_box = if (casts and within != null) culling.transformBox(within.?, model) else null;
     if (batched) {
         try self.opaque_pending.append(self.allocator, .{

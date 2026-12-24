@@ -5,6 +5,7 @@
 const std = @import("std");
 const fuzz = @import("../fuzz.zig");
 const common = @import("common.zig");
+const picture_head = @import("../../image/picture_head.zig");
 const png = @import("../../image/png.zig");
 const import_settings = @import("../../assets/import_settings.zig");
 
@@ -25,8 +26,25 @@ pub const target = Target{
 };
 
 fn runPng(allocator: Allocator, input: []const u8) anyerror!void {
+    // What `zigame check` reads of one, whole or broken.
+    const head = picture_head.of(input);
+    const mean = try picture_head.meanOf(allocator, input);
     var image = try png.decode(allocator, input);
     defer image.deinit(allocator);
+    const said = head orelse return common.oracleRefused("png: a file that decodes has no readable head", input, error.NoHead);
+    if (said.refused.len > 0 or said.width != image.width or said.height != image.height) {
+        return common.oracleRefused("png: the picture is not what its head says", input, error.WrongHead);
+    }
+    if (mean) |told| {
+        var totals: [3]u64 = @splat(0);
+        for (0..image.rgba.len / 4) |texel| for (&totals, image.rgba[texel * 4 ..][0..3]) |*total, value| {
+            total.* += value;
+        };
+        for (told, totals) |value, total| {
+            const right = @as(f64, @floatFromInt(total)) / @as(f64, @floatFromInt(image.rgba.len / 4));
+            if (@abs(value - right) > 0.01) return common.oracleRefused("png: its rows do not have the mean it was given", input, error.WrongMean);
+        }
+    }
     // What the importer does next with a picture: look for a sprite grid.
     _ = import_settings.detectGrid(&image);
     // What the engine decodes, it can encode and decode again, unchanged.

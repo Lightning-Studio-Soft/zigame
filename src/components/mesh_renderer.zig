@@ -38,6 +38,9 @@ pub const MeshRenderer = struct {
     /// Draw the model's detail levels as the camera moves away (docs/ASSETS.md
     /// → "Detail levels"). Off: every triangle, at any distance.
     detail_levels: bool = true,
+    /// Decals lie on it (docs/RENDERING.md → "Decals"). Off for whoever walks
+    /// through one: a footprint stays on the ground and off the boot.
+    receive_decals: bool = true,
 
     pub fn setMesh(self: *MeshRenderer, name: []const u8) void {
         const copy_len = @min(name.len, self.mesh.len - 1);
@@ -81,6 +84,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "cast_shadows", .display_name = "Cast Shadows", .field_type = .bool, .tooltip = "Whether this mesh casts a shadow onto the rest of the scene." },
     .{ .name = "receive_shadows", .display_name = "Receive Shadows", .field_type = .bool, .tooltip = "Whether other objects' shadows fall on this mesh." },
     .{ .name = "detail_levels", .display_name = "Detail Levels", .field_type = .bool, .presentation = true, .omit_default = true, .tooltip = "Draw a model with fewer triangles as the camera moves away, never so few that a pixel shows it. Off draws all of them; a Lod beside it wins." },
+    .{ .name = "receive_decals", .display_name = "Receive Decals", .field_type = .bool, .presentation = true, .omit_default = true, .since = "1.1.0", .tooltip = "Whether a Decal whose box it is in lies on it. Off for a character on a floor with decals." },
 };
 
 pub const meta = component_meta.describe(MeshRenderer, .{

@@ -27,7 +27,7 @@ pub const INITIAL_LIGHT_CAPACITY = constants.INITIAL_LIGHT_CAPACITY;
 ///   - normal_c2.w = occlusion strength (0 = no occlusion map)
 /// - material: vec4<f32> (16 bytes) — rgb albedo + alpha
 /// - flags: vec4<f32> (16 bytes) — .x = receive shadows (bit 0) + the occluder fade (bits 1–8 and 13,
-///   `occluder_fade.packFlag`) + the maps read by the second UV layout (bits 9–12) + the weather turned away (bits 14–20), .y = unlit, .z = alpha cutoff, .w = style index (0 = PBR)
+///   `occluder_fade.packFlag`) + the maps read by the second UV layout (bits 9–12) + the weather turned away (bits 14–20), .y = unlit (bit 0) + whose it is, for the decals (`setReceiver`), .z = alpha cutoff, .w = style index (0 = PBR)
 /// - emissive: vec4<f32> (16 bytes) — rgb emitted radiance + normal-map scale
 /// - uv: vec4<f32> (16 bytes) — .xy = UV scale, .zw = UV offset
 pub const InstanceData = extern struct {
@@ -49,6 +49,9 @@ pub const InstanceData = extern struct {
     // UV transform applied to every material map — 16 bytes
     uv: [4]f32, // .xy = scale, .zw = offset
 
+    /// What one of `Flags.receiver` is worth in `flags.y`: over whether it is lit.
+    const receiver_lane = 2;
+
     /// Per-instance rendering switches that are not material properties.
     pub const Flags = struct {
         /// Whether the shadow maps darken this instance (`MeshRenderer.receive_shadows`).
@@ -60,6 +63,10 @@ pub const InstanceData = extern struct {
         /// byte for byte. Below 0 it is the other pixels of the screen door
         /// that go: a detail level coming in (docs/ASSETS.md → "Detail levels").
         fade: f32 = 0,
+        /// Whose it is, for a decal that lies on some meshes only
+        /// (`gpu/world_decals.zig`). Only the pass that asks for the decals
+        /// reads it: what the main pass draws goes without.
+        receiver: u10 = 0,
     };
 
     /// PBR material parameters. `components/material.zig` is the authored form;
@@ -147,13 +154,23 @@ pub const InstanceData = extern struct {
             .material = .{ mat_params.albedo[0], mat_params.albedo[1], mat_params.albedo[2], mat_params.alpha },
             .flags = .{
                 occluder_fade.packFlag(flags.receive_shadows, flags.fade) + packRest(mat_params.second_uv, mat_params.turned_away),
-                if (mat_params.unlit) 1.0 else 0.0,
+                @floatFromInt(@intFromBool(mat_params.unlit) + receiver_lane * @as(u32, flags.receiver)),
                 mat_params.alpha_cutoff,
                 @floatFromInt(mat_params.style),
             },
             .emissive = .{ mat_params.emissive[0], mat_params.emissive[1], mat_params.emissive[2], mat_params.normal_scale },
             .uv = .{ mat_params.uv_scale[0], mat_params.uv_scale[1], mat_params.uv_offset[0], mat_params.uv_offset[1] },
         };
+    }
+
+    /// What takes the mesh into the world, as it was given.
+    pub fn modelMatrix(self: *const InstanceData) math.Mat {
+        return .{ self.model_c0, self.model_c1, self.model_c2, self.model_c3 };
+    }
+
+    /// Say whose it is (`Flags.receiver`) of one made for `anyone`.
+    pub fn setReceiver(self: *InstanceData, receiver: u10) void {
+        self.flags[1] += receiver_lane * @as(f32, @floatFromInt(receiver));
     }
 
     /// Create instance data from a Transform and PBR material.

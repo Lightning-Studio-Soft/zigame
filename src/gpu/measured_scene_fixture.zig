@@ -6,6 +6,7 @@ const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
 const headless = @import("headless.zig");
+const anim_fixtures = @import("../assets/anim_fixtures.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const png = @import("../image/png.zig");
 
@@ -56,6 +57,13 @@ pub const Scene = struct {
         defer allocator.free(cube);
         try scene.write("assets/crate.glb", cube);
         try scene.write("assets/warm.cube", "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+        // Large enough to have levels that come and go.
+        const large = try checkered(256);
+        defer allocator.free(large);
+        try scene.write("assets/cliff.png", large);
+        const face = try anim_fixtures.morphGlb(allocator);
+        defer allocator.free(face);
+        try scene.write("assets/face.glb", face);
 
         const parts = [_]struct { []const u8, []const u8 }{
             .{ "Tiles", "{\"Transform\":{\"scale\":[9,1,9]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"},\"Material\":{\"base_color_texture\":\"assets/tile.png\",\"normal_texture\":\"assets/tile.png\",\"roughness\":0.1}}" },
@@ -63,6 +71,9 @@ pub const Scene = struct {
             .{ "Window", "{\"Transform\":{\"position\":[0,1,1]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"white\"},\"Material\":{\"transmission\":1,\"thickness\":0.5}}" },
             .{ "Badge", "{\"Transform\":{\"position\":[-1,1,0]},\"Sprite\":{\"texture\":\"assets/tile.png\"}}" },
             .{ "Stain", "{\"Transform\":{},\"Decal\":{\"texture\":\"assets/tile.png\",\"size\":[2,2,2]}}" },
+            .{ "Sticker", "{\"Transform\":{\"position\":[0.5,0,0]},\"Decal\":{\"texture\":\"assets/tile.png\",\"size\":[2,2,2],\"lit\":true}}" },
+            .{ "Cobbles", "{\"Transform\":{\"position\":[-2,0.5,0]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"white\"},\"Material\":{\"base_color_texture\":\"assets/cliff.png\",\"height_texture\":\"assets/tile.png\",\"depth\":0.05},\"SurfaceWear\":{\"dirt\":0.5,\"mask_texture\":\"assets/tile.png\"}}" },
+            .{ "Face", "{\"Transform\":{\"position\":[-1,0,1]},\"MeshRenderer\":{\"mesh\":\"assets/face.glb\"},\"Morph\":{\"weights\":[0.5,0,0,0]},\"SurfaceWear\":{\"dirt\":0.5,\"moves\":true}}" },
             .{ "Smoke", "{\"Transform\":{\"position\":[0,1,0]},\"ParticleEmitter\":{\"rate\":60}}" },
             .{ "Sparks", "{\"Transform\":{\"position\":[0,1,0]},\"ParticleEmitter\":{\"rate\":60,\"simulation\":\"gpu\"}}" },
             .{ "Comet", "{\"Transform\":{\"position\":[0,1,0]},\"ParticleEmitter\":{\"rate\":60,\"render\":\"trail\"}}" },

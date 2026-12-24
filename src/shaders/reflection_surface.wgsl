@@ -39,11 +39,9 @@ fn reflection_brdf(n_dot_v: f32, roughness: f32) -> vec2<f32> {
 }
 
 /// `shade`'s first half again — the same discards, the same normal, the same
-/// roughness — and of its light only the reflection. `share` is how much of
-/// the surface's colour reaches the picture (a translucent one's alpha).
+/// roughness — and of its light only the reflection.
 fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
     let geometric_normal = normalize(in.world_normal);
-    let view_dir = normalize(scene.camera_pos - in.world_position);
     let maps = read_maps(in);
     var albedo = in.material.xyz * maps.base.rgb;
     let alpha = in.material.w * maps.base.a;
@@ -65,13 +63,17 @@ fn reflection_surface(in: VertexOut, translucent: bool) -> ReflectionSurface {
         occlusion = out.occlusion;
         normal = out.normal;
     }
+    return reflection_of(in, albedo, select(1.0, saturate(alpha), translucent), metallic, roughness, normal, occlusion);
+}
+
+/// The reflection on a surface that is so at this pixel. `opacity` is how much
+/// of its colour reaches the picture: a translucent one's alpha.
+fn reflection_of(in: VertexOut, albedo: vec3<f32>, opacity: f32, metallic: f32, roughness: f32, normal: vec3<f32>, occlusion: f32) -> ReflectionSurface {
+    let view_dir = normalize(scene.camera_pos - in.world_position);
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let n_dot_v = max(dot(normal, view_dir), 0.0);
     let fresnel = fresnel_schlick_roughness(n_dot_v, f0, roughness);
-    var share = occlusion * (1.0 - fog_factor(in.world_position)) * air_through(in.world_position);
-    if (translucent) {
-        share = share * saturate(alpha);
-    }
+    let share = occlusion * (1.0 - fog_factor(in.world_position)) * air_through(in.world_position) * opacity;
 
     var weight: vec3<f32>;
     var replaced: vec3<f32>;

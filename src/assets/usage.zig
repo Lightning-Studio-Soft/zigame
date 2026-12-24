@@ -7,8 +7,8 @@
 //! file, how often and where.
 //!
 //! The JSON walk is **generic**: it compares every string value, so it finds
-//! `MeshRenderer.mesh`, `MeshRenderer.material`, the four `Material` texture
-//! slots, `Sprite.texture`, `Tilemap.tileset`, `Tilemap.map`,
+//! `MeshRenderer.mesh`, `MeshRenderer.material`, every texture of a `Material`
+//! and of a `SurfaceWear`, `Sprite.texture`, `Tilemap.tileset`, `Tilemap.map`,
 //! `AudioSource.clip` and any component added after this file was written, with
 //! no list of field names to keep in step. Code is scanned as text instead — a
 //! script that mentions the path in a string counts as a user, which is the
@@ -611,34 +611,9 @@ pub const ReferenceIndex = struct {
         }
     }
 
-    /// Every Lua file of the project: `zigame.require` reads one in any folder.
     fn scanScripts(self: *ReferenceIndex, project: *const project_mod.Project) error{OutOfMemory}!void {
-        const io = blocking_io.io();
-        const arena = self.arena.allocator();
-        var root = std.Io.Dir.cwd().openDir(io, project.root, .{ .iterate = true }) catch return;
-        defer root.close(io);
-        var walker = try root.walkSelectively(self.arena.child_allocator);
-        defer walker.deinit();
         var names: std.ArrayList([]u8) = .empty;
-        while (true) {
-            const entry = walker.next(io) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                // The folder it was in is left out, and the others are not.
-                else => continue,
-            } orelse break;
-            switch (entry.kind) {
-                .directory => if (!mentions.isWorkshop(entry.basename, entry.depth() - 1)) walker.enter(io, entry) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    else => {},
-                },
-                .file => if (std.ascii.endsWithIgnoreCase(entry.basename, ".lua")) {
-                    const name = try arena.dupe(u8, entry.path);
-                    std.mem.replaceScalar(u8, name, '\\', '/');
-                    try names.append(arena, name);
-                },
-                else => {},
-            }
-        }
+        try listScripts(self.arena.allocator(), project, &names);
         for (sorted(names.items)) |name| try self.scanFile(project, name);
     }
 
@@ -929,6 +904,36 @@ pub fn listFiles(
             if (byte.* == '\\') byte.* = '/';
         }
         try out.append(allocator, joined);
+    }
+}
+
+/// Project-relative paths of every Lua file of the project: `zigame.require`
+/// reads one in any folder. Caller frees each name and the list.
+pub fn listScripts(allocator: Allocator, project: *const project_mod.Project, out: *std.ArrayList([]u8)) error{OutOfMemory}!void {
+    const io = blocking_io.io();
+    var root = std.Io.Dir.cwd().openDir(io, project.root, .{ .iterate = true }) catch return;
+    defer root.close(io);
+    var walker = try root.walkSelectively(allocator);
+    defer walker.deinit();
+    while (true) {
+        const entry = walker.next(io) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // The folder it was in is left out, and the others are not.
+            else => continue,
+        } orelse break;
+        switch (entry.kind) {
+            .directory => if (!mentions.isWorkshop(entry.basename, entry.depth() - 1)) walker.enter(io, entry) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {},
+            },
+            .file => if (std.ascii.endsWithIgnoreCase(entry.basename, ".lua")) {
+                const name = try allocator.dupe(u8, entry.path);
+                errdefer allocator.free(name);
+                std.mem.replaceScalar(u8, name, '\\', '/');
+                try out.append(allocator, name);
+            },
+            else => {},
+        }
     }
 }
 

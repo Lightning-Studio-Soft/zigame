@@ -387,6 +387,19 @@ fn keepSlots(comptime Light: type, lights: []Light, maps: []const shadow_keep.Ma
     }
 }
 
+fn drawerOf(self: *WorldRenderer) *shadow_cull.Drawer {
+    const drawer = &self.shadow_maps.drawer;
+    if (drawer.* == null) drawer.* = .init(self.device, self.queue, self.pipeline.shadow_bind_group_layout, self.pipeline.material_bind_group_layout);
+    return &drawer.*.?;
+}
+
+/// Make what draws the kept maps: the first frame of a scene would wait for it.
+pub fn warmShadowMaps(self: *WorldRenderer) void {
+    if (!self.keep_draws or !self.keep_shadow_maps) return;
+    _ = drawerOf(self);
+    if (self.kept.gather == null) self.kept.gather = .init(self.device, self.queue);
+}
+
 /// Work out what of the maps this frame draws. The frame's draws are collected;
 /// its instances are not on the GPU yet, and those of the casters that move are
 /// put behind them. The maps' second pictures may take `memory` megabytes.
@@ -402,8 +415,7 @@ pub fn planShadowMaps(self: *WorldRenderer, arena: Allocator, frame: *const shad
     if (maps.whole and maps.atlas_active) for (&maps.atlas.?.slots) |*slot| for (&slot.maps) |*map| map.forget();
     const table = &self.kept.table;
     try table.throwers.settle(self.allocator, table);
-    if (maps.drawer == null) maps.drawer = .init(self.device, self.queue, self.pipeline.shadow_bind_group_layout, self.pipeline.material_bind_group_layout);
-    const drawer = &maps.drawer.?;
+    const drawer = drawerOf(self);
     drawer.rest = maps.rest;
     try drawer.sync(self.allocator, arena, table);
 

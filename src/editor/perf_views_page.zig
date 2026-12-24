@@ -36,9 +36,10 @@ pub fn stepTag(index: usize) []const u8 {
     };
 }
 
-/// Draw the page into `column`, with `shown` on. The view whose button was
+/// Draw the page into `column`, with `shown` on. `no_room`: the textures'
+/// budget lacks some for what the picture shows. The view whose button was
 /// pressed, or null.
-pub fn draw(column: *page_rows.Column, shown: View) ?View {
+pub fn draw(column: *page_rows.Column, shown: View, no_room: bool) ?View {
     const pressed = page_rows.choices(@src(), View, shown, buttonTag, column);
     const arena = dvui.currentWindow().arena();
     column.words(@src(), shown.shows(), wordOptions(chrome.onGlass(.secondary), shows_tag, 0));
@@ -57,7 +58,7 @@ pub fn draw(column: *page_rows.Column, shown: View) ?View {
             column.words(@src(), step.says, options);
         }
     }
-    for (shown.advices(), 0..) |advice, index| {
+    for (shown.advices(no_room), 0..) |advice, index| {
         column.words(@src(), plain(arena, advice), wordOptions(chrome.onGlass(.muted), if (index == 0) advice_tag else null, index + 1));
     }
     return pressed;

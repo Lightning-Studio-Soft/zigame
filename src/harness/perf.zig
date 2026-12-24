@@ -143,6 +143,59 @@ pub const MemoryUsage = struct {
     }
 };
 
+/// **What the textures take, and how far their levels are from what the
+/// picture asks for** (docs/ASSETS.md → "Streamed textures"), as of the last
+/// render.
+pub const TextureUse = struct {
+    /// How a material's pictures are held: in blocks (`bc`), or at 32 bits a
+    /// texel, as in a browser and on a graphics card without them.
+    blocks: enum { none, bc } = .none,
+    /// Whether levels come and go; without it every texture is whole.
+    streaming: bool = false,
+    /// What all of them may take (`project.json` → `rendering.textures`), and
+    /// what they do take.
+    budget_bytes: u64 = 0,
+    held_bytes: u64 = 0,
+    /// The textures whose levels come and go, and what those levels take that
+    /// the draws ask for, behind the camera too.
+    streamed: u32 = 0,
+    wanted_bytes: u64 = 0,
+    /// What of the budget is not for those: what the other textures take, and
+    /// a little that stays free for the moment one is there twice.
+    fixed_bytes: u64 = 0,
+    /// What of the screen's own there is no room for.
+    short_bytes: u64 = 0,
+    /// Textures the screen shows with fewer levels than it asks for, for now.
+    blurred: u32 = 0,
+    /// Textures with larger levels on their way.
+    loading: u32 = 0,
+    loading_bytes: u64 = 0,
+    /// How often one got larger levels, and gave some back, since the start.
+    raised: u64 = 0,
+    lowered: u64 = 0,
+
+    /// Whether the draws ask for more than there is room for: then levels go
+    /// where others come.
+    pub fn isFull(self: *const TextureUse) bool {
+        return self.streaming and self.streamed != 0 and self.fixed_bytes + self.wanted_bytes > self.budget_bytes;
+    }
+
+    /// One line, as `zigame bench` prints it; nothing when none is streamed.
+    pub fn print(self: *const TextureUse, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.streamed == 0) return;
+        const mb = 1e-6;
+        try out.print("  textures     {d:.1} MB of {d:.1}: {d} streamed, {d:.1} MB asked for", .{ as(self.held_bytes) * mb, as(self.budget_bytes) * mb, self.streamed, as(self.wanted_bytes) * mb });
+        if (self.short_bytes > 0) try out.print(", {d:.1} MB short", .{as(self.short_bytes) * mb});
+        if (self.blurred > 0) try out.print(", {d} blurred", .{self.blurred});
+        if (self.loading > 0) try out.print(", {d} on their way", .{self.loading});
+        try out.writeAll("\n");
+    }
+
+    fn as(bytes: u64) f64 {
+        return @floatFromInt(bytes);
+    }
+};
+
 /// **What a host's render of one frame cost**, as it reports it
 /// (`ops.Session.noteRender`): the CPU time of the render call — the frame
 /// graph encoded and submitted, not the GPU's own execution, which runs
@@ -150,6 +203,8 @@ pub const MemoryUsage = struct {
 /// knows.
 pub const RenderStats = struct {
     ns: u64 = 0,
+    /// How the textures stand; null when the host says nothing.
+    textures: ?TextureUse = null,
     /// The part of `ns` before the host waited for the GPU to finish, read
     /// from `Session.workClock`. Null: it never waits (a window), so `ns` is
     /// all of it.

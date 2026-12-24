@@ -484,6 +484,8 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         try json.write(result.texture_bytes);
         try json.objectField("gpu_mesh_bytes");
         try json.write(result.mesh_bytes);
+        try json.objectField("textures");
+        try json.write(result.textures);
         try json.objectField("open_ms");
         try json.write(open_ms);
         try json.objectField("load_ms");
@@ -546,6 +548,7 @@ pub fn runBench(init: std.process.Init, invocation: Invocation, out: *Writer) !u
         if (invocation.render_width) |width| {
             try out.print("  rendered     {d}x{d}: {d} draw calls, {d} triangles\n", .{ width, invocation.render_height.?, result.draw_calls, result.triangles });
             try out.print("  GPU memory   {d:.1} MB textures, {d:.1} MB meshes\n", .{ @as(f64, @floatFromInt(result.texture_bytes)) / 1e6, @as(f64, @floatFromInt(result.mesh_bytes)) / 1e6 });
+            if (result.textures) |textures| try textures.print(out);
         }
         for (result.systems) |system| {
             try out.print("  {s:<12} {d:.3} ms\n", .{ system.name, system.ms_per_frame });

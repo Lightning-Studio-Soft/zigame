@@ -5,6 +5,7 @@
 //! headless renderer and through the editor's.
 const wgpu = @import("wgpu");
 const perf = @import("../harness/perf.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
 const hud_dvui = @import("hud_dvui.zig");
 const world_renderer = @import("world_renderer.zig");
 const frame_costs = @import("frame_costs.zig");
@@ -34,6 +35,7 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     };
     if (host.target.* == null) host.target.* = try ColorTarget.create(host.world.device, width, height);
     const target = &host.target.*.?;
+    host.world.pipeline.builder.catchUp();
     const clock = session.workClock();
     const began = clock.now();
     const timers = &host.world.frame_clock;
@@ -42,10 +44,13 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
     defer host.world.work = .{};
     host.world.chunk_source = &session.procgen.registry;
     host.world.chunk_stream_on_render = true;
+    const settings: rendering_settings.Settings = session.project.manifest().rendering orelse .{};
+    // The first picture of a scene has this to do in a game's window too.
+    host.world.warmScene(&session.world, &session.prefabs, settings, true);
     const measured = host.world.measured;
     host.world.measured = true;
     defer host.world.measured = measured;
-    try host.world.renderWithSettings(&session.world, camera, target, session.elapsed, session.project.manifest().rendering orelse .{});
+    try host.world.renderWithSettings(&session.world, camera, target, session.elapsed, settings);
     if (host.overlay) |live| @import("screen_overlay.zig").draw(session, live, target.view, width, height);
     timers.end();
     const encoded = clock.now() - began;
@@ -63,6 +68,7 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
         .heaviest_triangles = stats.heaviest_triangles,
         .texture_bytes = stats.texture_bytes,
         .mesh_bytes = stats.mesh_bytes,
+        .textures = stats.textures,
         .crowd_meshes = stats.crowd.mesh,
         .crowd_lod_meshes = stats.crowd.lod,
         .crowd_cards = stats.crowd.impostor,
@@ -73,4 +79,5 @@ pub fn draw(host: Host, session: *Session, camera: Camera, width: u32, height: u
 
 test {
     _ = @import("measured_frame_tests.zig");
+    _ = @import("measured_kept_tests.zig");
 }

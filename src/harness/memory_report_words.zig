@@ -139,8 +139,9 @@ pub fn what(arena: Allocator, held: *const report.Held, growth: ?report.Growth, 
                 try print(arena, ", never more than {d} pixels tall in this run", .{texture.drawn_px})
             else
                 try print(arena, ", {d} pixels tall in the picture", .{texture.drawn_px});
-            if (texture.pictures > 1) return print(arena, "The {d} pictures inside {s} take {s}{s}: the largest is {s}.", .{ texture.pictures, held.name, room, more, shape });
-            return print(arena, "The texture {s} takes {s}{s}: {s}{s}.", .{ held.name, room, more, shape, drawn });
+            const rest = if (texture.part) |part| restWhat(part.why) else "";
+            if (texture.pictures > 1) return print(arena, "The {d} pictures inside {s} take {s}{s}: the largest is {s}.{s}", .{ texture.pictures, held.name, room, more, shape, rest });
+            return print(arena, "The texture {s} takes {s}{s}: {s}{s}.{s}", .{ held.name, room, more, shape, drawn, rest });
         },
         .model => |model| return print(arena, "The model {s} takes {s}{s}: {f} triangles.", .{ held.name, room, more, count(model.triangles) }),
         .sound => |sound| return print(arena, "The sound {s} takes {s}{s}: {s} of it, unpacked to be played at once.", .{ held.name, room, more, try lengthText(arena, sound.seconds) }),
@@ -159,9 +160,31 @@ pub fn what(arena: Allocator, held: *const report.Held, growth: ?report.Growth, 
     return print(arena, "{c}{s} {s} {s}{s}.", .{ if (held.is_file) held.name[0] else std.ascii.toUpper(held.name[0]), held.name[1..], takes_or_take, room, more });
 }
 
-/// "8192 x 8192 pixels, not compressed".
+/// "8192 x 8192 pixels, not compressed", "1024 x 1024 of its 8192 x 8192
+/// pixels, compressed".
 fn pictureText(arena: Allocator, texture: *const report.Texture) Text {
-    return print(arena, "{d} x {d} pixels, {s}compressed", .{ texture.width, texture.height, if (texture.compressed) "" else "not " });
+    const of_all = if (texture.part) |part| try print(arena, "{d} x {d} of its ", .{ part.width, part.height }) else "";
+    return print(arena, "{s}{d} x {d} pixels, {s}compressed", .{ of_all, texture.width, texture.height, if (texture.compressed) "" else "not " });
+}
+
+/// Where the rest of a picture is that is here in part, as a sentence.
+fn restWhat(why: report.Part.Why) []const u8 {
+    return switch (why) {
+        .coming => " More of it is on its way.",
+        .budget => " The textures' budget keeps it small: the picture shows no more of it.",
+        .blurred => " It is blurred: the textures' budget has no room for what the picture shows of it.",
+        .card => " The graphics card takes no larger one.",
+    };
+}
+
+/// The same in the few words a row has room for.
+fn restNote(why: report.Part.Why) []const u8 {
+    return switch (why) {
+        .coming => ", more on its way",
+        .budget => ", kept small by the textures' budget",
+        .blurred => ", blurred: the textures' budget is full",
+        .card => ", the largest this graphics card takes",
+    };
 }
 
 /// "3 minutes 20 seconds", "4.2 seconds".
@@ -204,11 +227,19 @@ fn smaller(arena: Allocator, held: *const report.Held) Text {
     switch (held.about) {
         .none, .not_counted => {},
         .texture => |texture| {
+            if (texture.pictures == 1 and texture.compress_off and !texture.compressed) return print(arena, "Set `compress` to true in {s}.import.json: where a material wears it, it then takes a quarter, {f}.", .{ held.name, size(held.room.card / 4) });
+            // Where the budget says how much of it is here, a smaller file
+            // frees nothing: another picture has the room.
+            if (texture.part) |part| switch (part.why) {
+                .budget => return "Lower `rendering.textures.budget_mb` in project.json: all textures together then take less, and what the picture shows stays sharp as long as it fits.",
+                .blurred => return "Raise `rendering.textures.budget_mb` in project.json if the graphics card has the room, or make the textures of this scene smaller: half the width and height is a quarter of the memory.",
+                .coming, .card => {},
+            };
             if (texture.pictures > 1) return print(arena, "Make the pictures inside {s} smaller where it is exported: half the width and height is a quarter of the memory.", .{held.name});
-            if (texture.compress_off and !texture.compressed) return print(arena, "Set `compress` to true in {s}.import.json: where a material wears it, it then takes a quarter, {f}.", .{ held.name, size(held.room.card / 4) });
             const largest = @max(texture.width, texture.height);
+            const here = texture.here();
             const enough = fittingSize(texture.drawn_px);
-            if (texture.drawn_px != 0 and enough < largest) return print(arena, "Make {s} {d} pixels wide or tall at most, unless a player gets nearer to it: from this far it looks the same, and it takes {f}.", .{ held.name, enough, size(scaled(held.room.card, enough, largest)) });
+            if (texture.drawn_px != 0 and enough < largest) return print(arena, "Make {s} {d} pixels wide or tall at most, unless a player gets nearer to it: from this far it looks the same, and it takes {f}.", .{ held.name, enough, size(scaled(held.room.card, enough, @max(here[0], here[1]))) });
             if (largest > large_side) return print(arena, "Make {s} smaller: half the width and height is a quarter of the memory.", .{held.name});
             return print(arena, "Use {s} in fewer places, or leave it out of the scenes that do not show it.", .{held.name});
         },
@@ -251,10 +282,12 @@ pub fn note(arena: Allocator, held: *const report.Held) Text {
     return switch (held.about) {
         .none, .entities, .setting => "",
         .not_counted => "this build does not count them",
-        .texture => |texture| if (texture.pictures > 1)
-            print(arena, "{d} pictures, the largest {s}", .{ texture.pictures, try pictureText(arena, &texture) })
-        else
-            pictureText(arena, &texture),
+        .texture => |texture| {
+            const shape = try pictureText(arena, &texture);
+            const rest = if (texture.part) |part| restNote(part.why) else "";
+            if (texture.pictures > 1) return print(arena, "{d} pictures, the largest {s}{s}", .{ texture.pictures, shape, rest });
+            return print(arena, "{s}{s}", .{ shape, rest });
+        },
         .model => |model| print(arena, "{f} triangles", .{count(model.triangles)}),
         .sound => |sound| lengthText(arena, sound.seconds),
         .shape => |shape| print(arena, "{f} triangles to bump into", .{count(shape.triangles)}),

@@ -186,7 +186,7 @@ A photo or a drawing becomes a 3D model with its colours, made by Tripo, an outs
 zigame makes its own jumps, coins, hits and explosions, and music by mood. Sounds come from where they happen, and each kind has its volume. [Read more](AUDIO.md#the-sound-designer--sounds)
 
 - **Where:** `/sounds`: pick a sound or a mood, move the sliders, Play to hear it, Save to keep it. Settings → Audio has the volumes.
-- **Say:** “Make calm music for the menu, and a sound for every coin.”
+- **Say:** “Make calm music for the menu, and a sound for every jump and every coin.”
 
 ### An art style for your game
 
@@ -215,6 +215,27 @@ What a thing is made of: its colour, its shine, a picture on it, glass, car pain
 
 - **Where:** Click the object, press I and change its Material (Add component, Rendering, Material). Its picture looks blurry? Set Filter to nearest under Import settings there.
 - **Say:** “Make the bottle green glass and its lid brushed steel.”
+
+### Bricks and stones that stand out
+
+A flat wall or street gets real depth from a height map or a normal map: bricks stand out, joints sink in, and they shade each other. Up close it has grain, from afar nobody sees its pattern repeat, and its size can be given in metres. *New in 1.1.* [Read more](RENDERING.md#depth-in-a-surface)
+
+- **Where:** Ask for it. By hand: click the object, press I and raise Depth in its Material, to 0.03 for cobbles. Close and far, below it, has the grain, the pattern and the metres.
+- **Say:** “Make the cobbles of the street stand out, and hide that their pattern repeats.”
+
+### Dirt, rust, moss, snow and puddles on things
+
+One object or a whole street gets dirty, rusty, mossy, dusty, wet or snowy, a little or all over. Snow lies on top, water stands in the low places, edges are rubbed bare, and nobody has to paint where. It can change while the game plays. *New in 1.1.* [Read more](RENDERING.md#wear)
+
+- **Where:** Ask for it. By hand: Add component, Rendering, SurfaceWear, on one object or on the one that holds a whole place; its numbers are in the drawer.
+- **Say:** “Let the street get wet in the rain, until puddles stand on the cobbles.”
+
+### Posters, cracks and stains, lit like the rest
+
+A sign, road paint, a bullet hole or oil lies across bricks, steps or two crates at once, with bumps and shine of its own. A number on a car goes where the car goes, and stays off the road. *New in 1.1.* [Read more](RENDERING.md#decals)
+
+- **Where:** Ask for it. By hand: Add component, Rendering, Decal, choose its Texture and turn on Lit. It lies on what is below it: turn it to put it on a wall.
+- **Say:** “Put a torn poster on the brick wall, and oil stains on the garage floor.”
 
 ### Sun, sky, fog, lamps and shadows
 
@@ -360,6 +381,13 @@ The scene is drawn with fewer pixels and rebuilt from the pictures before it to 
 
 - **Where:** Ask for it, or write rendering.resolution into project.json. A Setting on the options screen lets each player choose.
 - **Say:** “It runs at 40 frames a second. Draw it smaller, keep it sharp and hold 60.”
+
+### Room for large textures
+
+The textures of your models and materials are loaded as large as you see them: in full close by, smaller far off, and they sharpen as you come to them. Together they get 2 GB of the graphics card's memory at most, or what you say. *New in 1.1.* [Read more](ASSETS.md#streamed-textures)
+
+- **Where:** It is on by itself; Settings → Rendering has the limit. Press F3, then Memory, to see how large each texture is, and why not larger.
+- **Say:** “Which textures are the largest, and which are larger than they need to be?”
 
 ## Players and network
 
@@ -710,7 +738,7 @@ A fault goes to https://github.com/Lightning-Studio-Soft/zigame/issues: what you
 
 ### What is new in 1.1
 
-New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; An effect, a sound and a move in one cue; Hands and feet that touch what they should; Why the game is slow, and what to do; More frames from fewer pixels; Online matches that are fair; and 6 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
+New in 1.1: Hundreds of copies from one object; Mountains and valleys from a height map; Bricks and stones that stand out; Dirt, rust, moss, snow and puddles on things; Posters, cracks and stains, lit like the rest; Light shafts, mist and haze; Clouds, rain, snow and storms; Wind in cloth, smoke and plants; Lamps that come on at dusk; Shadows from many lamps, and under small things; An effect, a sound and a move in one cue; and 11 more. A project made with 1.0 stays on 1.0 until you move it. Every change: https://github.com/Lightning-Studio-Soft/zigame/blob/main/CHANGELOG.md.
 
 ### Two people on one project
 

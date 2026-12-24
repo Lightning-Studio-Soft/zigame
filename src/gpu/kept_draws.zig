@@ -33,6 +33,12 @@ const occlusion = @import("occlusion.zig");
 const forward = @import("forward_pipeline.zig");
 const gpu_types = @import("gpu_types.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
+const world_surface = @import("world_surface.zig");
+const world_textures = @import("world_textures.zig");
+const texture_mod = @import("../assets/texture.zig");
+const AssetCache = @import("../assets/cache.zig").AssetCache;
+const decal_cover = @import("decal_cover.zig");
 const detail_choice = @import("detail_choice.zig");
 const crowd_draw = @import("crowd_draw.zig");
 const depth_pyramid = @import("depth_pyramid.zig");
@@ -46,6 +52,8 @@ const DrawCommand = forward.DrawCommand;
 const InstanceData = gpu_types.InstanceData;
 const StyleParams = gpu_types.StyleParams;
 const LayerParams = layered_pipeline.LayerParams;
+const SurfaceParams = surface_pipeline.SurfaceParams;
+const WearParams = surface_pipeline.WearParams;
 const Vec4 = @Vector(4, f32);
 
 /// The index of no row, no batch and no draw.
@@ -89,6 +97,8 @@ pub const Flags = packed struct(u16) {
     fading: bool = false,
     /// What it wears depends on how large it stands: moved, it is made again.
     by_scale: bool = false,
+    /// What it wears depends on where it stands, however little it moves.
+    by_place: bool = false,
     /// It was written since the last frame with motion vectors, and may have moved.
     moved: bool = false,
     /// The GPU's copy of its instance is older than this one.
@@ -97,7 +107,9 @@ pub const Flags = packed struct(u16) {
     solid: bool = false,
     /// It was hidden itself when the GPU was last asked: nothing to hide behind.
     behind: bool = false,
-    _: u2 = 0,
+    /// It was in the picture when it last said which levels of its textures it
+    /// needs (`world_textures.askRow`).
+    sighted: bool = false,
 };
 
 /// What `look` says of a row.
@@ -110,7 +122,11 @@ pub const Seen = packed struct(u8) {
     hidden: bool = false,
     /// In the picture, solid, and large enough there to hide something.
     large: bool = false,
-    _: u4 = 0,
+    /// Inside `View.near`.
+    near: bool = false,
+    /// In the picture, where `View.cover` is.
+    under: bool = false,
+    _: u2 = 0,
 };
 
 /// What the depth of a mesh's far side is made of: the world matrix by column
@@ -146,11 +162,12 @@ pub const Far = struct {
 };
 
 /// What a draw's instance names by number: a style, or the numbers of its
-/// layers.
+/// layers, or those of its surface's parts and of what lies on it.
 pub const Wears = union(enum) {
     plain,
     style: StyleParams,
     layers: LayerParams,
+    surface: world_surface.Numbers,
 };
 
 /// The entry a row holds of the table it names.
@@ -160,6 +177,10 @@ const Surface = union(enum) {
     style: u32,
     /// An entry of `layers`.
     layers: u32,
+    surface: Parts,
+
+    /// An entry of `surfaces`, and the one of `wears` that names, or `none`.
+    const Parts = struct { params: u32, wear: u32 };
 };
 
 /// What only making or moving a row reads.
@@ -173,7 +194,11 @@ const Making = struct {
     /// Which primitive of the entity's model.
     primitive: u32,
     receives: bool,
+    /// It takes no decal, and that or its depth is a decal's to know.
+    refuses: bool,
+    choosy: bool,
     second_uv: u4,
+    need: world_textures.Need,
     turned_away: u7,
 };
 
@@ -196,6 +221,8 @@ const Row = struct {
     next: u32,
     entity: Entity,
     seen: Seen,
+    /// It has said since its turn how much it covers (`world_textures.askUnsaid`).
+    spoke: bool,
     step: u8,
     instance: InstanceData,
     making: Making,
@@ -214,12 +241,43 @@ pub const Recorded = struct {
     triangles: u32,
     wears: Wears = .plain,
     by_scale: bool = false,
+    by_place: bool = false,
     receives: bool = true,
+    refuses: bool = false,
     second_uv: u4 = 0,
     turned_away: u7 = 0,
     primitive: u32 = 0,
     /// Its detail levels, finest first, when the distance chooses among them.
     levels: []const forward.MeshLevel = &.{},
+    pictures: Pictures = .{},
+    need: world_textures.Need = .{},
+};
+
+/// The pictures of a batch: to ask for the levels it shows, and to find the
+/// group they are in again once one of them has others (`renewPictures`).
+pub const Pictures = struct {
+    maps: texture_mod.MaterialMaps = .{},
+    filter: texture_mod.Filter = .linear,
+    /// Where what lies on it is painted.
+    mask: ?*const texture_mod.Texture = null,
+    /// What a mesh that can leave its own box is asked in.
+    box: ?culling.Box = null,
+    /// Some of them have levels that come and go.
+    streamed: bool = false,
+    /// `changes` as the batch's draw has them, and whether that is so since the
+    /// last `renewPictures`.
+    known: u32 = 0,
+    renewed: bool = false,
+
+    /// How often one of them was replaced by one of other levels.
+    fn changes(self: *const Pictures) u32 {
+        var sum: u32 = 0;
+        for (self.maps.slots() ++ .{self.mask}) |slot| {
+            const picture = slot orelse continue;
+            if (picture.stream) |stream| sum +%= stream.changed;
+        }
+        return sum;
+    }
 };
 
 /// What the table knows of an entity.
@@ -263,6 +321,7 @@ const Batch = struct {
     key: BatchKey,
     /// Holds the mesh of every row there was, in its own frame.
     bounds: ?culling.Box,
+    pictures: Pictures,
     /// Another number for every batch there ever was: its place is handed out again.
     serial: u32,
 };
@@ -337,6 +396,12 @@ pub const View = struct {
     /// How many metres a mesh must reach from its middle, one metre away, to be
     /// large in the picture (`Seen.large`); null asks of none.
     large: ?f32 = null,
+    /// Say which rows reach into it (`Seen.near`).
+    near: ?culling.Sphere = null,
+    /// Say which rows are where it covers the picture (`Seen.under`), and what
+    /// takes the world there.
+    cover: ?*const decal_cover.Cover = null,
+    to_clip: Mat = undefined,
 };
 
 /// The distinct values the rows name by number, each with how many rows name
@@ -424,6 +489,9 @@ pub const Kept = struct {
     /// with these, one place up: 0 is the plain surface's.
     styles: Held(StyleParams) = .{},
     layers: Held(LayerParams) = .{},
+    surfaces: Held(SurfaceParams) = .{},
+    /// What lies on `surfaces`, which name these by number, from 0 on.
+    wears: Held(WearParams) = .{},
     watches: std.ArrayList(Watch) = .empty,
     levelled: std.ArrayList(Levelled) = .empty,
     /// A levelled row's place in `levelled`.
@@ -437,6 +505,8 @@ pub const Kept = struct {
     style_room: u32 = 0,
     /// How many may draw a shader of a person's own, kept or not.
     custom: u32 = 0,
+    /// Rows that any decal has to know (`Making.choosy`).
+    choosy: u32 = 0,
     /// Rows whose instance the GPU has not been given (`Flags.stale`).
     stale: std.ArrayList(u32) = .empty,
     /// The rows with `Flags.moved`.
@@ -464,8 +534,7 @@ pub const Kept = struct {
 
     pub fn deinit(self: *Kept, allocator: Allocator) void {
         self.rows.deinit(allocator);
-        self.styles.deinit(allocator);
-        self.layers.deinit(allocator);
+        inline for (.{ &self.styles, &self.layers, &self.surfaces, &self.wears }) |held| held.deinit(allocator);
         self.batch_places.deinit(allocator);
         self.levelled_places.deinit(allocator);
         self.by_key.deinit(allocator);
@@ -481,8 +550,7 @@ pub const Kept = struct {
     pub fn clear(self: *Kept, allocator: Allocator, choices: *detail_choice.Choices) void {
         for (self.levelled.items) |*entry| choices.states.put(allocator, entry.key, entry.state) catch {};
         self.rows.clearRetainingCapacity();
-        self.styles.clear();
-        self.layers.clear();
+        inline for (.{ &self.styles, &self.layers, &self.surfaces, &self.wears }) |held| held.clear();
         self.batch_places.clearRetainingCapacity();
         self.levelled_places.clearRetainingCapacity();
         @memset(self.states.items, .{});
@@ -490,6 +558,7 @@ pub const Kept = struct {
         self.out_of_range = 0;
         self.style_room = 0;
         self.custom = 0;
+        self.choosy = 0;
         self.casters.lose();
         self.throwers.clear();
         self.beginFrame(false);
@@ -639,19 +708,22 @@ pub const Kept = struct {
     }
 
     fn write(self: *Kept, allocator: Allocator, choices: *detail_choice.Choices, row: u32, entity: Entity, record: *const Recorded, probe: ?Entity, reused: bool) Allocator.Error!void {
-        const batch = try self.holdBatch(allocator, record.draw, probe, record.bounds);
+        const batch = try self.holdBatch(allocator, record.draw, probe, record.bounds, &record.pictures);
         var instance = record.instance;
         const surface: Surface = switch (record.wears) {
             .plain => .plain,
             .style => |style| .{ .style = try self.styles.hold(allocator, style) },
             .layers => |numbers| .{ .layers = try self.layers.hold(allocator, numbers) },
+            .surface => |*numbers| .{ .surface = try self.holdSurface(allocator, numbers) },
         };
         switch (surface) {
             .plain => {},
             .style, .layers => |place| instance.flags[3] = @floatFromInt(place + 1),
+            .surface => |held| instance.flags[3] = @floatFromInt(held.params + 1),
         }
         // After the new ones are held: most rows keep what they had.
         const shadow = if (reused) self.shadowOf(row) else null;
+        const asked = reused and self.rows.items(.flags)[row].sighted and self.rows.items(.batch)[row] == batch;
         if (reused) self.empty(allocator, choices, row);
         const rows = self.rows.slice();
         const draw = &record.draw;
@@ -664,10 +736,14 @@ pub const Kept = struct {
             .holes = draw.holes,
             .glass = draw.seesThrough(),
             .by_scale = record.by_scale,
+            .by_place = record.by_place,
             .solid = record.bounds != null and depth_pyramid.isOccluder(draw) and !draw.holes,
             .stale = rows.items(.flags)[row].stale,
             .moved = rows.items(.flags)[row].moved,
+            .sighted = asked,
         };
+        // Whoever had the row before may have.
+        if (!reused) rows.items(.spoke)[row] = false;
         rows.items(.batch)[row] = batch;
         rows.items(.triangles)[row] = record.triangles;
         rows.items(.entity)[row] = entity;
@@ -679,9 +755,13 @@ pub const Kept = struct {
             .surface = surface,
             .primitive = record.primitive,
             .receives = record.receives,
+            .refuses = record.refuses,
+            .choosy = record.refuses or draw.surface.contains(.depth),
             .second_uv = record.second_uv,
+            .need = record.need,
             .turned_away = record.turned_away,
         };
+        self.choosy += @intFromBool(rows.items(.making)[row].choosy);
         if (record.levels.len > 0) try self.addLevels(allocator, choices, row, entity, record, probe, batch);
         self.stand(row, record.model);
         try self.noteWritten(allocator, row);
@@ -689,6 +769,13 @@ pub const Kept = struct {
         if (shadow != null and now != null and shadow.?.isThatOf(&now.?)) return;
         self.throwers.touch(allocator, row);
         for ([_]?Shadow{ shadow, now }) |thrown| if (thrown) |known| self.casters.note(allocator, known.box);
+    }
+
+    fn holdSurface(self: *Kept, allocator: Allocator, numbers: *const world_surface.Numbers) Allocator.Error!Surface.Parts {
+        var params = numbers.surface;
+        const wear = if (numbers.wear) |lies| try self.wears.hold(allocator, lies) else none;
+        if (wear != none) params.range[3] = @floatFromInt(wear);
+        return .{ .params = try self.surfaces.hold(allocator, params), .wear = wear };
     }
 
     /// What a row's shadow is made of.
@@ -768,11 +855,16 @@ pub const Kept = struct {
         const rows = self.rows.slice();
         const flags = rows.items(.flags)[row];
         if (!flags.used) return;
+        self.choosy -= @intFromBool(rows.items(.making)[row].choosy);
         if (flags.levelled) self.removeLevels(allocator, choices, row) else self.dropBatch(rows.items(.batch)[row]);
         switch (rows.items(.making)[row].surface) {
             .plain => {},
             .style => |place| self.styles.drop(place),
             .layers => |place| self.layers.drop(place),
+            .surface => |held| {
+                self.surfaces.drop(held.params);
+                if (held.wear != none) self.wears.drop(held.wear);
+            },
         }
         // Still in `stale` and `moved` if it was.
         rows.items(.flags)[row] = .{ .stale = flags.stale, .moved = flags.moved };
@@ -816,6 +908,7 @@ pub const Kept = struct {
         const rows = self.rows.slice();
         var row = self.states.items[entity].first;
         while (row != none) : (row = rows.items(.next)[row]) {
+            if (rows.items(.flags)[row].by_place) return false;
             const placed = if (rows.items(.making)[row].local) |local| math.mul(local.*, model) else model;
             const instance = &rows.items(.instance)[row];
             const fresh = InstanceData.fromMatrix(placed, .{});
@@ -848,7 +941,7 @@ pub const Kept = struct {
 
     // ─── Batches ────────────────────────────────────────────────────────
 
-    fn holdBatch(self: *Kept, allocator: Allocator, draw: DrawCommand, probe: ?Entity, bounds: ?culling.Box) Allocator.Error!u32 {
+    fn holdBatch(self: *Kept, allocator: Allocator, draw: DrawCommand, probe: ?Entity, bounds: ?culling.Box, pictures: *const Pictures) Allocator.Error!u32 {
         const key = keptKey(draw, probe);
         const slot = try self.batch_places.getOrPut(allocator, key);
         if (slot.found_existing) {
@@ -874,9 +967,45 @@ pub const Kept = struct {
         kept.toon = false;
         kept.holes = false;
         self.batches_made +%= 1;
-        self.batches.items[place] = .{ .draw = kept, .probe = probe, .rows = 1, .key = key, .bounds = bounds, .serial = self.batches_made };
+        self.batches.items[place] = .{ .draw = kept, .probe = probe, .rows = 1, .key = key, .bounds = bounds, .pictures = pictures.*, .serial = self.batches_made };
+        self.batches.items[place].pictures.known = pictures.changes();
         slot.value_ptr.* = place;
         return place;
+    }
+
+    /// Textures have other levels than when the batches were last looked at:
+    /// each that shows one gets the group it is in now. What such a one cuts out
+    /// throws another shadow. The list of them is in `arena`.
+    pub fn renewPictures(self: *Kept, allocator: Allocator, arena: Allocator, assets: *AssetCache) Allocator.Error!void {
+        var renewed: std.ArrayList(u32) = .empty;
+        var cut = false;
+        for (self.batches.items, 0..) |*batch, place| {
+            const pictures = &batch.pictures;
+            pictures.renewed = false;
+            if (batch.rows == 0 or !pictures.streamed) continue;
+            const changes = pictures.changes();
+            if (changes == pictures.known) continue;
+            pictures.known = changes;
+            pictures.renewed = true;
+            cut = cut or batch.draw.alpha_cutoff > 0;
+            try renewed.append(arena, @intCast(place));
+            // All of the old keys go before a new one comes, which may be one.
+            _ = self.batch_places.remove(batch.key);
+            batch.draw.material_bind_group = assets.nearGroup(pictures.maps, pictures.filter);
+            if (batch.draw.wear.mask != null) batch.draw.wear.mask = pictures.mask.?.view;
+            batch.key = keptKey(batch.draw, batch.probe);
+        }
+        for (renewed.items) |place| try self.batch_places.put(allocator, self.batches.items[place].key, place);
+        if (!cut) return;
+        // The kept shadow maps are drawn from a list of their own, which binds
+        // the old pictures (`shadow_cull.Drawer.lots`): they are gone soon.
+        self.throwers.members += 1;
+        const rows = self.rows.slice();
+        for (rows.items(.flags), rows.items(.batch), 0..) |flags, place, row| {
+            if (!flags.used or !flags.casts) continue;
+            const batch = &self.batches.items[place];
+            if (batch.pictures.renewed and batch.draw.alpha_cutoff > 0) self.noteCaster(allocator, @intCast(row));
+        }
     }
 
     fn dropBatch(self: *Kept, place: u32) void {
@@ -891,18 +1020,24 @@ pub const Kept = struct {
     fn changeProbe(self: *Kept, allocator: Allocator, row: u32, probe: ?Entity) Allocator.Error!void {
         const batch = &self.rows.items(.batch)[row];
         if (!self.rows.items(.flags)[row].levelled) {
-            const now = try self.holdBatch(allocator, self.batches.items[batch.*].draw, probe, self.batches.items[batch.*].bounds);
+            const now = try self.holdLike(allocator, batch.*, probe);
             self.dropBatch(batch.*);
             batch.* = now;
             return;
         }
         const entry = &self.levelled.items[self.levelled_places.get(row).?];
         for (entry.batches[0 .. entry.count + 1]) |*level| {
-            const now = try self.holdBatch(allocator, self.batches.items[level.*].draw, probe, self.batches.items[level.*].bounds);
+            const now = try self.holdLike(allocator, level.*, probe);
             self.dropBatch(level.*);
             level.* = now;
         }
         batch.* = entry.batches[entry.shown.level];
+    }
+
+    /// The batch of what the one at `place` draws, in `probe`.
+    fn holdLike(self: *Kept, allocator: Allocator, place: u32, probe: ?Entity) Allocator.Error!u32 {
+        const like = self.batches.items[place];
+        return self.holdBatch(allocator, like.draw, probe, like.bounds, &like.pictures);
     }
 
     /// The probe `entity`'s rows were last found in; null also when it has none.
@@ -943,7 +1078,7 @@ pub const Kept = struct {
             draw.index_buffer = level.index_buffer;
             draw.index_count = level.index_count;
             err.* = level.err;
-            held.* = try self.holdBatch(allocator, draw, probe, record.bounds);
+            held.* = try self.holdBatch(allocator, draw, probe, record.bounds, &record.pictures);
             triangles.* = level.index_count / 3;
         }
         self.rows.items(.flags)[row].levelled = true;
@@ -1094,11 +1229,13 @@ pub const Kept = struct {
                 .max = .{ rows.items(.max_x)[first..][0..lane_count].*, rows.items(.max_y)[first..][0..lane_count].*, rows.items(.max_z)[first..][0..lane_count].* },
             };
             const outside: [lane_count]bool = if (view.frustum) |*frustum| outsideOf(&frustum.planes, &boxes) else @splat(false);
+            const near: [lane_count]bool = if (view.near) |*ball| touchedBy(ball, &boxes) else @splat(false);
+            const under: [lane_count]bool = if (view.cover != null and !@reduce(.And, @as(Mask, outside))) view.cover.?.meetsEach(&boxes.min, &boxes.max, &view.to_clip) else @splat(false);
             // Asked at most once for the eight of them.
             var reached: ?[lane_count]bool = null;
             for (flags, outside, seen, 0..) |row, out, *slot, lane| {
                 if (!row.used) continue;
-                var answer = Seen{ .drawn = !out };
+                var answer = Seen{ .drawn = !out, .near = near[lane] };
                 if (view.frustum != null and row.bounded) {
                     if (!out) if (view.occluders) |buffer| {
                         answer.hidden = buffer.occluded(boxOf(&boxes, lane));
@@ -1116,6 +1253,7 @@ pub const Kept = struct {
                         answer.large = isLarge(boxOf(&boxes, lane), depth * least);
                     };
                 }
+                answer.under = answer.drawn and under[lane];
                 slot.* = answer;
             }
         }
@@ -1159,20 +1297,23 @@ pub const Kept = struct {
                 .boxes => |volumes| for (volumes) |*volume| {
                     out = out | (seen & ~outsideOf(&volume.planes, boxes));
                 },
-                .ball => |sphere| {
-                    var squared: Lanes = @splat(0);
-                    for (0..3) |axis| {
-                        const center: Lanes = @splat(sphere.center[axis]);
-                        const low: Lanes = boxes.min[axis];
-                        const high: Lanes = boxes.max[axis];
-                        const delta = center - @max(low, @min(center, high));
-                        squared += delta * delta;
-                    }
-                    out = out | (seen & ~(squared > @as(Lanes, @splat(sphere.radius * sphere.radius))));
-                },
+                .ball => |*sphere| out = out | (seen & touchedBy(sphere, boxes)),
             }
         }
         return out;
+    }
+
+    /// Whether any of a box is inside `sphere`, eight boxes at once.
+    fn touchedBy(sphere: *const culling.Sphere, boxes: *const Boxes) Mask {
+        var squared: Lanes = @splat(0);
+        for (0..3) |axis| {
+            const center: Lanes = @splat(sphere.center[axis]);
+            const low: Lanes = boxes.min[axis];
+            const high: Lanes = boxes.max[axis];
+            const delta = center - @max(low, @min(center, high));
+            squared += delta * delta;
+        }
+        return ~(squared > @as(Lanes, @splat(sphere.radius * sphere.radius)));
     }
 
     // ─── Picking ────────────────────────────────────────────────────────

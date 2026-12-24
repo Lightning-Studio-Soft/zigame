@@ -37,7 +37,7 @@ fn playDrawn(fixture: *Fixture, frames: u32) !void {
 
 /// The report of the game as a run, and as somebody plays it: both have to
 /// name the same one.
-fn bothWays(fixture: *Fixture, context: anytype, comptime check: fn (@TypeOf(context), *const report.Report) anyerror!void) !void {
+pub fn bothWays(fixture: *Fixture, context: anytype, comptime check: fn (@TypeOf(context), *const report.Report) anyerror!void) !void {
     const session = fixture.session;
     try fixture.save();
     {
@@ -59,7 +59,7 @@ fn say(how: []const u8, found: *const report.Report) void {
     for (found.findings) |*finding| std.debug.print("  {t} {s}: {s} -> {s}\n", .{ finding.kind, finding.name, finding.what, finding.next });
 }
 
-fn expectSays(text: []const u8, part: []const u8) !void {
+pub fn expectSays(text: []const u8, part: []const u8) !void {
     if (std.mem.indexOf(u8, text, part) != null) return;
     std.debug.print("\"{s}\" is not in: {s}\n", .{ part, text });
     return error.NotSaid;

@@ -96,6 +96,20 @@ test "the exclusions and built-in doors name real tools and say why" {
     }
 }
 
+test "/set_rendering_settings names every part it can set" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const command = for (&slash.commands) |*command| {
+        if (std.mem.eql(u8, command.name, "set_rendering_settings")) break command;
+    } else return error.NoCommand;
+    const schema = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), slash.toolOf(command).?.input_schema, .{});
+    const settings = schema.object.get("properties").?.object.get("settings").?;
+    for (settings.object.get("properties").?.object.keys()) |part| {
+        errdefer std.debug.print("{s} does not name {s}\n", .{ command.usage, part });
+        try expect(std.mem.indexOf(u8, command.usage, part) != null);
+    }
+}
+
 test "every row runs a real tool, and every positional and flag is one of its arguments" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

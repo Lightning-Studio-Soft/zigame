@@ -92,6 +92,28 @@ test "a Decal's missing picture, a picture that is not a PNG and a Decal with no
     try std.testing.expect(mentions(diagnostics, .err, "\"Photo\" (id 4): Decal.texture \"assets/photo.jpg\" does not exist"));
 }
 
+test "a Decal for its parent alone is named where nothing over it has a mesh, and only there" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Lone", "components": {"Transform": {}, "Decal": {"only_parent": true}}},
+        \\{"id": 2, "name": "Empty", "components": {"Transform": {}}},
+        \\{"id": 3, "name": "Lost", "parent": 2, "components": {"Transform": {}, "Decal": {"only_parent": true}}},
+        \\{"id": 4, "name": "Car", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube"}}},
+        \\{"id": 5, "name": "Holder", "parent": 4, "components": {"Transform": {}}},
+        \\{"id": 6, "name": "Badge", "parent": 5, "components": {"Transform": {}, "Decal": {"only_parent": true}}},
+        \\{"id": 7, "name": "House", "components": {"Transform": {}}},
+        \\{"id": 8, "name": "Wall", "parent": 7, "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube"}}},
+        \\{"id": 9, "name": "Poster", "parent": 7, "components": {"Transform": {}, "Decal": {"only_parent": true}}},
+        \\{"id": 10, "name": "Hill", "components": {"Transform": {}, "Terrain": {}, "Decal": {"only_parent": true}}},
+        \\{"id": 11, "name": "Loose", "parent": 2, "components": {"Transform": {}, "Decal": {}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Lone\" (id 1): Decal.only_parent with no mesh over it lies on nothing"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Lost\" (id 3): Decal.only_parent with no mesh over it lies on nothing"));
+    var named: usize = 0;
+    for (diagnostics) |diagnostic| named += @intFromBool(std.mem.indexOf(u8, diagnostic.message, "only_parent") != null);
+    try std.testing.expectEqual(@as(usize, 2), named);
+}
+
 test "a SpriteLighting with a missing normal map, with nothing to light, or with no Light2D in the scene is named" {
     const diagnostics = try checkScene(
         \\{"id": 1, "name": "Hero", "components": {"Transform": {}, "Sprite": {}, "SpriteLighting": {"normal_map": "assets/hero_n.png"}}},

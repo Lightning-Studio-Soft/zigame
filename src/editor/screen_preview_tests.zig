@@ -3,6 +3,9 @@ const std = @import("std");
 const ops = @import("../ops/ops.zig");
 const headless = @import("../gpu/headless.zig");
 const reference_picture = @import("../gpu/reference_picture.zig");
+const first_use = @import("../gpu/first_use_render_tests.zig");
+const pipeline_share = @import("../gpu/pipeline_share.zig");
+const project_runtime = @import("project_runtime.zig");
 const PreviewScene = @import("preview_scene.zig").PreviewScene;
 const allocator = std.testing.allocator;
 
@@ -126,6 +129,72 @@ test "preview screenshot backend honors the requested session and world" {
     const middle = (other.len / 8) * 4;
     try std.testing.expect(other[middle + 1] > 245);
     try std.testing.expect(other[middle] < 5);
+}
+
+/// A camera before a crate, which may lie under snow, and one nobody sees yet.
+fn crateScene(snow: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator,
+        \\{{ "zigame_scene": 1, "entities": [
+        \\  {{ "id": 0, "name": "Camera", "parent": null, "components": {{
+        \\    "Transform": {{ "position": [0, 0, 4] }}, "Camera": {{ "active": true }} }} }},
+        \\  {{ "id": 1, "name": "Crate", "parent": null, "components": {{
+        \\    "Transform": {{ "position": [-0.7, 0, 0] }}, {s}
+        \\    "MeshRenderer": {{ "mesh": "cube", "material": "#888888" }} }} }},
+        \\  {{ "id": 2, "name": "Hidden", "parent": null, "components": {{
+        \\    "Transform": {{ "position": [0.7, 0, 0] }}, {s}
+        \\    "Material": {{ "tiling": "scattered" }},
+        \\    "MeshRenderer": {{ "mesh": "cube", "material": "#888888", "visible": false }} }} }} ] }}
+    , .{ snow, snow });
+}
+
+test "the preview's first scene is made whole before it is seen; one opened later never holds a frame up" {
+    const device = try headless.sharedDevice();
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const bare = try crateScene("");
+    defer allocator.free(bare);
+    const snowy = try crateScene("\"SurfaceWear\": { \"snow\": 0.5 },");
+    defer allocator.free(snowy);
+    try fixture.session.project.writeFile("scenes/bare.json", bare);
+    try fixture.session.project.writeFile("scenes/snowy.json", snowy);
+
+    for ([_]bool{ true, false }) |first| {
+        var preview = PreviewScene.init(allocator, device.device, device.queue, device.instance, fixture.session);
+        defer preview.deinit();
+        preview.active_camera = .game;
+        try preview.recreateTarget(320, 180);
+        // As the editor has it once a project is open.
+        preview.renderer.setAssetLoading(project_runtime.preview_asset_loading);
+        preview.renderer.warmUp();
+        const builder = &preview.renderer.pipeline.builder;
+        if (!first) {
+            try fixture.session.ops().loadScene("scenes/bare.json");
+            preview.warm(true);
+            try preview.render();
+            try std.testing.expectEqual(0, builder.lacked);
+            try first_use.hold(builder);
+        }
+        try fixture.session.ops().loadScene("scenes/snowy.json");
+        if (first) preview.warm(true);
+        const asked = pipeline_share.asked;
+        try preview.render();
+        // Nothing on the frame's own thread, and only the later one is bare at first.
+        if (!first) try std.testing.expectEqual(asked, pipeline_share.asked);
+        try std.testing.expectEqual(!first, builder.lacked > 0);
+        builder.finish();
+        // What it hides was made with the rest.
+        const components = @import("../components/mod.zig");
+        const world = &fixture.session.world;
+        for (world.entitiesWith(components.MeshRenderer)) |entity| world.getComponentMut(entity, components.MeshRenderer).?.visible = true;
+        const lacked = builder.lacked;
+        try preview.render();
+        try std.testing.expectEqual(lacked, builder.lacked);
+        const shown = try headless.readback(allocator, device.instance, device.device, device.queue, &preview.target.?);
+        defer allocator.free(shown);
+        const still = try preview.sessionRenderer().renderSession(allocator, fixture.session, .game, 320, 180);
+        defer allocator.free(still);
+        try reference_picture.expectSame(still, shown);
+    }
 }
 
 test "shown screens and authored UI scenes are painted in the preview and its screenshots" {

@@ -106,6 +106,8 @@ pub fn isOccluder(draw: *const forward.DrawCommand) bool {
     if (draw.indirect != null or draw.shadow_only or draw.translucent) return false;
     if (draw.skin_vertex_buffer != null or draw.custom != null or draw.seesThrough()) return false;
     if (draw.alpha_cutoff > 0) return false;
+    // It ends where its maps do, not where its triangles do.
+    if (draw.surface.contains(.cut)) return false;
     return draw.instance_count > 0;
 }
 
@@ -400,7 +402,8 @@ pub const DepthPyramid = struct {
         }
     }
 
-    fn ensurePipelines(self: *DepthPyramid) void {
+    /// Make its pipelines, if no frame that hides something has yet.
+    pub fn ensurePipelines(self: *DepthPyramid) void {
         if (self.occluder_layout == null) {
             const entries = [_]wgpu.WGPUBindGroupLayoutEntry{bufferLayout(0, wgpu.WGPUShaderStage_Vertex, wgpu.WGPUBufferBindingType_Uniform, true)};
             self.occluder_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("depth_occluders"), .entryCount = entries.len, .entries = &entries });

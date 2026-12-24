@@ -29,6 +29,7 @@ const digest = @import("../harness/digest.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const reference_picture = @import("reference_picture.zig");
+const reflection_probes = @import("reflection_probes.zig");
 
 const allocator = std.testing.allocator;
 const size: u32 = 96;
@@ -39,7 +40,7 @@ const Environment = components.Environment;
 /// frame, so while the disk is held it is refused at once and counted in
 /// `frame_reads`. With `hold_ms`, every read instead waits that long and
 /// goes through, on any thread.
-const SlowDisk = struct {
+pub const SlowDisk = struct {
     opened: std.atomic.Value(bool) = .init(false),
     started: std.atomic.Value(u32) = .init(0),
     completed: std.atomic.Value(u32) = .init(0),
@@ -47,19 +48,19 @@ const SlowDisk = struct {
     frame_thread: std.Thread.Id,
     hold_ms: ?i64 = null,
 
-    fn init() SlowDisk {
+    pub fn init() SlowDisk {
         return .{ .frame_thread = std.Thread.getCurrentId() };
     }
 
-    fn reader(self: *SlowDisk) decode.Reader {
+    pub fn reader(self: *SlowDisk) decode.Reader {
         return .{ .ctx = self, .readFn = read };
     }
 
-    fn open(self: *SlowDisk) void {
+    pub fn open(self: *SlowDisk) void {
         self.opened.store(true, .release);
     }
 
-    fn close(self: *SlowDisk) void {
+    pub fn close(self: *SlowDisk) void {
         self.opened.store(false, .release);
     }
 
@@ -422,4 +423,38 @@ test "the state digest never depends on when the sky's maps landed" {
     try std.testing.expect(runs[1].ready[frames - 1]);
     // The digest did not.
     try std.testing.expectEqualSlices(u64, &runs[0].digests, &runs[1].digests);
+}
+
+test "a still probe that was taken under the gradient is taken again once the panorama is there" {
+    const device = try headless.sharedDevice();
+    var project = try Project.init();
+    defer project.deinit();
+    try project.writeSky(red, blue);
+    var world = try skyWorld();
+    defer world.deinit();
+    const probe = try world.createNamedEntity("Probe");
+    try world.setComponent(probe, Transform, Transform.ident.translate(math.vec3(0.6, 0, -3)));
+    try world.setComponent(probe, components.ReflectionProbe, .{ .size = .{ 2, 2, 2, 0 }, .resolution = 64 });
+    const wanted = try synchronousPicture(device, project.root(), &world);
+    defer allocator.free(wanted);
+
+    var disk = SlowDisk.init();
+    var renderer = backgroundRenderer(device, project.root(), &disk);
+    defer renderer.deinit();
+    defer disk.open();
+    var target = try world_renderer.ColorTarget.create(device.device, size, size);
+    defer target.deinit();
+    // Its first waits for what draws it to be made.
+    while (renderer.probe_captures_total == 0) {
+        try renderer.render(&world, camera.camera(), &target, 0);
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+    }
+    try std.testing.expect(renderer.environment_maps.isPending());
+    disk.open();
+    try renderUntilLanded(&renderer, &world, &target);
+    // A side of it a frame.
+    for (0..reflection_probes.faces.len) |_| try renderer.render(&world, camera.camera(), &target, 0);
+    const late = try frame(device, &renderer, &world, &target);
+    defer allocator.free(late);
+    try std.testing.expectEqualSlices(u8, wanted, late);
 }

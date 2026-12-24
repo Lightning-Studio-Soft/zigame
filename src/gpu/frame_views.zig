@@ -30,6 +30,7 @@ const shadow_system = @import("shadow_system.zig");
 const meshKey = @import("world_shadows.zig").meshKey;
 const sprite_pipeline = @import("sprite_pipeline.zig");
 const submit = @import("submit.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
 const world_renderer = @import("world_renderer.zig");
 
 const Allocator = std.mem.Allocator;
@@ -109,7 +110,7 @@ pub const Views = struct {
 };
 
 /// Whose vertices a draw's are: the frame's own vertex stage for it.
-const Stage = enum {
+pub const Stage = enum {
     mesh,
     skinned,
     crowd,
@@ -154,10 +155,12 @@ const Stage = enum {
     }
 };
 
-const Fragment = enum {
+/// What a view asks of each of a draw's pixels.
+pub const Fragment = enum {
     number,
     lights,
     texels,
+    laid_texels,
     sprite_texels,
     count,
     count_solid,
@@ -177,6 +180,7 @@ const Fragment = enum {
     fn source(self: Fragment) []const u8 {
         return switch (self) {
             .card_number, .card_lights, .card_solid, .card_holes => crowd_source,
+            .laid_texels => laid_source,
             else => fragment_source,
         };
     }
@@ -185,6 +189,7 @@ const Fragment = enum {
 const mesh_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl");
 const skinned_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl");
 const fragment_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/frame_views.wgsl");
+const laid_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/surface_layout.wgsl") ++ @embedFile("../shaders/frame_views.wgsl") ++ @embedFile("../shaders/frame_view_laid.wgsl");
 const crowd_source = crowd_draw.main_source ++ @embedFile("../shaders/frame_views.wgsl") ++ @embedFile("../shaders/frame_view_cards.wgsl");
 const sprite_source = sprite_pipeline.shader_source;
 const particle_source = particle_pipeline.shader_source;
@@ -210,7 +215,15 @@ const Mode = enum {
     }
 };
 
-const Key = struct { stage: Stage, fragment: Fragment, mode: Mode, two_sided: bool = false };
+const Key = struct {
+    stage: Stage,
+    fragment: Fragment,
+    mode: Mode,
+    two_sided: bool = false,
+    /// Of `Fragment.laid_texels`: the maps laid larger far off, and in metres.
+    far: bool = false,
+    world: bool = false,
+};
 
 /// `frame_view_colors.wgsl`'s `ViewColors`, byte for byte.
 const Colors = extern struct {
@@ -572,13 +585,22 @@ const Recorder = struct {
         for (self.renderer.draws.items) |*draw| {
             if (draw.shadow_only) continue;
             const stage: Stage = .of(draw);
+            const laid = view == .textures and self.laysItsMaps(draw);
             const fragment: Fragment = switch (view) {
                 .lights => if (stage == .card) .card_lights else .lights,
                 // A card's picture is the unit's own, made at the size it is seen at.
-                .textures => if (stage == .card) .card_number else .texels,
+                .textures => if (stage == .card) .card_number else if (laid) .laid_texels else .texels,
                 else => if (stage == .card) .card_number else .number,
             };
-            try self.use(.{ .stage = stage, .fragment = fragment, .mode = .cover, .two_sided = draw.double_sided });
+            try self.use(.{
+                .stage = stage,
+                .fragment = fragment,
+                .mode = .cover,
+                .two_sided = draw.double_sided,
+                .far = laid and draw.surface.contains(.far),
+                .world = laid and draw.surface.contains(.world),
+            });
+            if (laid) self.surface(draw);
             // What a stage works out itself is taken as it is.
             const own: f64 = if (fragment == .number or fragment == .card_number) per_draw.number(draw) else 1;
             self.factor(own);
@@ -621,6 +643,21 @@ const Recorder = struct {
     /// What the next draws' `.x` is multiplied by.
     fn factor(self: *Recorder, value: f64) void {
         wgpu.wgpuRenderPassEncoderSetBlendConstant(self.pass, &.{ .r = value, .g = 1, .b = 1, .a = 1 });
+    }
+
+    /// Whether the maps of `draw` lie elsewhere than its mesh's UVs say: larger
+    /// far off, or in metres (`gpu/surface_pipeline.zig`).
+    fn laysItsMaps(self: *const Recorder, draw: *const DrawCommand) bool {
+        if (self.renderer.pipeline.surfaced.made == null or draw.indirect != null or draw.custom != null or draw.ground != null or !draw.layers.eql(.empty)) return false;
+        return draw.surface.contains(.far) or draw.surface.contains(.world);
+    }
+
+    /// The numbers of such a surface, bound as the main pass binds them.
+    fn surface(self: *Recorder, draw: *const DrawCommand) void {
+        const pipeline = &self.renderer.pipeline;
+        const unused: u32 = 0;
+        if (draw.skin_vertex_buffer == null) wgpu.wgpuRenderPassEncoderSetBindGroup(self.pass, 2, pipeline.joint_bind_group, 1, &unused);
+        wgpu.wgpuRenderPassEncoderSetBindGroup(self.pass, 3, pipeline.surfaced.groupFor(draw.*), 0, null);
     }
 
     /// `draw` as the main pass draws it (`ForwardPipeline.encodeMainDraw`).
@@ -703,7 +740,7 @@ fn attach(view: wgpu.WGPUTextureView, clear: wgpu.WGPUColor) wgpu.WGPURenderPass
 /// The frame's own vertex layout of each stage, with a view's fragment stage.
 fn numbersPipeline(device: wgpu.WGPUDevice, renderer: *const WorldRenderer, key: Key) wgpu.WGPURenderPipeline {
     const pipeline = &renderer.pipeline;
-    var groups = [3]wgpu.WGPUBindGroupLayout{ pipeline.scene_bind_group_layout, pipeline.material_bind_group_layout, null };
+    var groups = [4]wgpu.WGPUBindGroupLayout{ pipeline.scene_bind_group_layout, pipeline.material_bind_group_layout, null, null };
     var group_count: usize = 3;
     switch (key.stage) {
         .skinned => groups[2] = pipeline.joint_bind_group_layout,
@@ -711,6 +748,16 @@ fn numbersPipeline(device: wgpu.WGPUDevice, renderer: *const WorldRenderer, key:
         .gpu_particle => groups[2] = renderer.particle_pipeline.gpu_pipelines.?.group_layout,
         .mesh, .sprite, .particle, .strip => group_count = 2,
     }
+    const laid = key.fragment == .laid_texels;
+    if (laid) {
+        groups[2] = pipeline.joint_bind_group_layout;
+        groups[3] = pipeline.surfaced.groupLayout();
+        group_count = 4;
+    }
+    const lays = [_]wgpu.WGPUConstantEntry{
+        forward.constantEntry(surface_pipeline.Part.far.constant(), key.far),
+        forward.constantEntry(surface_pipeline.Part.world.constant(), key.world),
+    };
     const layout = pipeline_share.pipelineLayout(device, &.{ .nextInChain = null, .label = label("view"), .bindGroupLayoutCount = group_count, .bindGroupLayouts = &groups });
     defer pipeline_share.releasePipelineLayout(layout);
     const vertex = createShaderModule(device, "view_vertex", key.stage.source());
@@ -771,6 +818,7 @@ fn numbersPipeline(device: wgpu.WGPUDevice, renderer: *const WorldRenderer, key:
         },
         .fragment = fragment,
         .fragment_entry = key.fragment.entry(),
+        .constants = if (laid) &lays else &.{},
         .format = numbers_format,
         .blend = if (key.mode.adds())
             blendOf(wgpu.WGPUBlendFactor_One, wgpu.WGPUBlendFactor_One)
@@ -802,6 +850,7 @@ const Described = struct {
     buffers: []const wgpu.WGPUVertexBufferLayout,
     fragment: wgpu.WGPUShaderModule,
     fragment_entry: []const u8,
+    constants: []const wgpu.WGPUConstantEntry = &.{},
     format: wgpu.WGPUTextureFormat,
     blend: ?wgpu.WGPUBlendState = null,
     strip: bool = false,
@@ -858,8 +907,8 @@ fn createPipeline(device: wgpu.WGPUDevice, asked: Described) wgpu.WGPURenderPipe
             .nextInChain = null,
             .module = asked.fragment,
             .entryPoint = label(asked.fragment_entry),
-            .constantCount = 0,
-            .constants = null,
+            .constantCount = asked.constants.len,
+            .constants = if (asked.constants.len == 0) null else asked.constants.ptr,
             .targetCount = 1,
             .targets = &color,
         },

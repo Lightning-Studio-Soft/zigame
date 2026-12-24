@@ -75,6 +75,42 @@ test "a WebP texture's plain alpha is read in each order libwebp reads" {
     try testing.expectError(error.BadData, outcome(bytes));
 }
 
+test "a WebP texture whose canvas is not the size of its picture is refused, as libwebp refuses it" {
+    const lossy = try testing.allocator.dupe(u8, bytesOf("lossy-alpha-plain"));
+    defer testing.allocator.free(lossy);
+    // The same box, put around a picture that has none.
+    const bare = bytesOf("lossless-palette");
+    const box = "VP8X\x0a\x00\x00\x00" ++ "\x00\x00\x00\x00" ++ "\x03\x00\x00" ++ "\x0a\x00\x00";
+    const lossless = try std.mem.concat(testing.allocator, u8, &.{ bare[0..12], box, bare[12..] });
+    defer testing.allocator.free(lossless);
+    for ([_][]u8{ lossy, lossless }) |bytes| {
+        _ = try outcome(bytes);
+        // Its width and its height, each less one, in three bytes.
+        const canvas = std.mem.find(u8, bytes, "VP8X").? + 12;
+        for (0..6) |at| {
+            bytes[canvas + at] +%= 1;
+            try testing.expectError(error.BadData, outcome(bytes));
+            bytes[canvas + at] -%= 2;
+            try testing.expectError(error.BadData, outcome(bytes));
+            bytes[canvas + at] +%= 1;
+        }
+    }
+    // The box ends before it said it.
+    lossless[16] = 8;
+    try testing.expect(if (outcome(lossless)) |_| false else |_| true);
+}
+
+test "a WebP texture says its canvas once" {
+    const bare = bytesOf("lossless-palette");
+    const right = "VP8X\x0a\x00\x00\x00" ++ "\x00\x00\x00\x00" ++ "\x03\x00\x00" ++ "\x0a\x00\x00";
+    const wrong = "VP8X\x0a\x00\x00\x00" ++ "\x00\x00\x00\x00" ++ "\xff\xff\x00" ++ "\xff\xff\x00";
+    for ([_][2][]const u8{ .{ wrong, right }, .{ right, wrong }, .{ right, right } }) |boxes| {
+        const bytes = try std.mem.concat(testing.allocator, u8, &.{ bare[0..12], boxes[0], boxes[1], bare[12..] });
+        defer testing.allocator.free(bytes);
+        try testing.expectError(error.BadData, outcome(bytes));
+    }
+}
+
 test "a WebP texture cut short is refused" {
     inline for (fixtures) |fixture| {
         // The last bytes may be padding nothing needs.

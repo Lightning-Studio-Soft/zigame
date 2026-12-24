@@ -124,8 +124,9 @@ fn blockOf(format: wgpu.WGPUTextureFormat) struct { side: u32, bytes: u32 } {
     return switch (format) {
         wgpu.WGPUTextureFormat_R8Unorm => .{ .side = 1, .bytes = 1 },
         wgpu.WGPUTextureFormat_R16Float => .{ .side = 1, .bytes = 2 },
-        wgpu.WGPUTextureFormat_RGBA16Float => .{ .side = 1, .bytes = 8 },
+        wgpu.WGPUTextureFormat_RGBA16Float, wgpu.WGPUTextureFormat_RG32Uint => .{ .side = 1, .bytes = 8 },
         wgpu.WGPUTextureFormat_RGBA32Float => .{ .side = 1, .bytes = 16 },
+        wgpu.WGPUTextureFormat_BC4RUnorm => .{ .side = 4, .bytes = 8 },
         wgpu.WGPUTextureFormat_BC7RGBAUnorm, wgpu.WGPUTextureFormat_BC7RGBAUnormSrgb, wgpu.WGPUTextureFormat_BC5RGUnorm => .{ .side = 4, .bytes = 16 },
         // Every other format the engine draws with, colour or depth.
         else => .{ .side = 1, .bytes = 4 },
@@ -165,6 +166,7 @@ fn textureFiles(list: *List, renderer: *WorldRenderer, drawn: []const frame_repo
                 } } };
             }
             slot.value_ptr.room.card += try list.bytesOf(texture.texture);
+            if (texture.stream) |streamed| slot.value_ptr.room.card += try list.bytesOf(streamed.arriving());
             look(&slot.value_ptr.about.texture, texture);
         }
     }
@@ -176,12 +178,26 @@ fn textureFiles(list: *List, renderer: *WorldRenderer, drawn: []const frame_repo
     try list.held.appendSlice(list.arena, rows.values());
 }
 
-/// The largest of the pictures speaks for them.
+/// The largest of the pictures speaks for them, and of two as large the one
+/// that has more of it here.
 fn look(about: *report.Texture, texture: *const Texture) void {
-    if (texture.width * texture.height < about.width * about.height) return;
-    about.width = texture.width;
-    about.height = texture.height;
+    var seen: report.Texture = .{ .width = texture.width, .height = texture.height };
+    if (texture.top > 0) seen.part = .{
+        .width = wgpu.wgpuTextureGetWidth(texture.texture),
+        .height = wgpu.wgpuTextureGetHeight(texture.texture),
+        // What leaves levels out and is no stream's was too large for the card.
+        .why = if (texture.stream) |streamed| streamed.lack() orelse .card else .card,
+    };
+    const whole = std.math.order(pixelsOf(.{ seen.width, seen.height }), pixelsOf(.{ about.width, about.height }));
+    if (whole == .lt or (whole == .eq and pixelsOf(seen.here()) <= pixelsOf(about.here()))) return;
+    about.width = seen.width;
+    about.height = seen.height;
+    about.part = seen.part;
     about.compressed = texture.coding != .rgba8;
+}
+
+fn pixelsOf(size: [2]u32) u64 {
+    return @as(u64, size[0]) * size[1];
 }
 
 /// A model file twice: the pictures inside it, and its triangles.
@@ -195,6 +211,7 @@ fn modelFiles(list: *List, renderer: *WorldRenderer) Error!void {
         for (asset.textures) |*slot| if (slot.*) |*texture| {
             pictures.pictures += 1;
             bytes += try list.bytesOf(texture.texture);
+            if (texture.stream) |streamed| bytes += try list.bytesOf(streamed.arriving());
             look(&pictures, texture);
         };
         for (asset.layers) |*slot| if (slot.*) |*layers| {
@@ -306,7 +323,7 @@ fn parts(list: *List, renderer: *WorldRenderer) Error!void {
     var bodies: u64 = try list.bytesOf(pipeline.joint_buffer);
     inline for (.{ renderer, &renderer.past_aside }) |line| {
         var morphs = line.morph_buffers.valueIterator();
-        while (morphs.next()) |morph| bodies += try list.bytesOf(morph.buffer);
+        while (morphs.next()) |morph| bodies += try list.bytesOf(.{ morph.buffer, morph.rest });
     }
     try list.usedBy("poses and faces", bodies);
     if (renderer.frame_clock.timers) |timers| {
@@ -394,6 +411,7 @@ fn effects(list: *List, renderer: *WorldRenderer) Error!void {
     const other: Line = try .of(list, &renderer.past_aside);
     try list.usedBy(if (renderer.past_of_readbacks) "what the window goes on from" else "what the last picture asked for left", other.total());
     if (renderer.pipeline.layered.made) |*made| try list.use("what is behind glass", .{ made.behind, made.screen });
+    if (renderer.decal_surface) |*under| try list.use("the surfaces under lit decals", .{ under.texture, under.instances });
     if (renderer.views.made) |*made| {
         if (made.sized) |*sized| try list.use("the view of what a picture costs", .{ sized.numbers, sized.depth });
         try list.use("the numbers of the view", .{ made.uniforms, made.box_buffer });
@@ -482,11 +500,12 @@ fn small(list: *List, renderer: *WorldRenderer) Error!void {
         renderer.particle_pipeline.default_dot_texture, renderer.sprite_pipeline.lights_buffer, renderer.decal_pipeline.frame_buffer,
         post.fxaa_uniform_buffer,                       post.blur_uniform_buffer,               post.composite_uniform_buffer,
         post.identity_lut,                              renderer.probe_prefilter.level_buffer,  crowd.dummy_vat,
-        renderer.height_terrains.frames,                &renderer.height_terrains.indices,
+        renderer.height_terrains.frames,                &renderer.height_terrains.indices,      renderer.decal_pipeline.no_surfaces,
     });
     if (crowd.dummy_atlas) |*atlas| bytes += try list.bytesOf(.{ atlas.texture, atlas.albedo_texture, atlas.glow_texture });
     if (pipeline.layered.made) |*made| bytes += try list.bytesOf(.{ made.blank.colors, made.blank.numbers, made.blank_behind, made.params });
     if (pipeline.ground.made) |*made| bytes += try list.bytesOf(.{ made.blank_colors, made.blank_normals, made.blank_masks });
+    if (pipeline.surfaced.made) |*made| bytes += try list.bytesOf(.{ made.params, made.wears, &made.blank, made.blank_color });
     if (renderer.small_particles) |*made| bytes += try list.bytesOf(made.uniforms);
     try list.usedBy("lights, materials and settings", bytes);
 }

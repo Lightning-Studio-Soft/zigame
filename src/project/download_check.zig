@@ -180,7 +180,7 @@ fn smaller(arena: Allocator, path: []const u8) Text {
     const kind = (if (isAsset(path)) asset_import.classify(path) else null) orelse
         return print(arena, "If the game does not read {s}, keep it outside the project's folder.", .{path});
     return switch (kind) {
-        .texture, .hdri => print(arena, "Save {s} at half its width and height, about a quarter of its size: `zigame screenshot <dir> --view textures` shows where a picture is finer than anybody sees.", .{path}),
+        .texture, .hdri => print(arena, "Save {s} at half its width and height, about a quarter of its size: `zigame screenshot <dir> --view textures` shows where a picture is finer than anybody sees, as long as all of them fit `rendering.textures.budget_mb`.", .{path}),
         .model => print(arena, "Give {s} smaller pictures, or fewer triangles.", .{path}),
         .sound => if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".wav"))
             print(arena, "Save {s} as .ogg, about a tenth of its size, and name that file in its place.", .{path})

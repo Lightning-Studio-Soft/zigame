@@ -25,6 +25,15 @@ pub const empty_ns = 1 * std.time.ns_per_ms;
 pub const model_ns = 100 * std.time.ns_per_us;
 pub const picture_ns = 6 * std.time.ns_per_ms;
 pub const glass_ns = 3 * std.time.ns_per_ms;
+/// A Terrain, and of it or a model the depth in its surface and what wears it.
+pub const ground_ns = 1 * std.time.ns_per_ms;
+pub const depth_ns = 5 * std.time.ns_per_ms;
+pub const wear_ns = 4 * std.time.ns_per_ms;
+/// A Decal, which fills the picture here, and one the light falls on: under
+/// that each model is drawn a second time.
+pub const decal_ns = 500 * std.time.ns_per_us;
+pub const lit_decal_ns = 2 * std.time.ns_per_ms;
+pub const again_ns = 800 * std.time.ns_per_us;
 /// One picture of a shadow, for each model that casts one; six for a lamp,
 /// one for the sun.
 pub const shadow_ns = 200 * std.time.ns_per_us;
@@ -60,8 +69,10 @@ pub const Card = struct {
     session: ?*const Session = null,
     pictures: u32 = 0,
     /// Another program on the card: what each picture takes longer, one after
-    /// the other and over again. Empty: the card is ours alone.
+    /// the other and over again, and the pass that is held up. Empty: the card
+    /// is ours alone.
     others_ns: []const u64 = &.{},
+    others_in: []const u8 = "main",
     /// What the first pictures it draws take longer, one each: their shaders
     /// are made, their textures are sent, and the card was asleep.
     cold_ns: []const u64 = &.{},
@@ -83,6 +94,10 @@ pub const Card = struct {
     plain_ns: ?u64 = null,
     /// So many passes more in every picture, each of next to nothing.
     small_passes: u8 = 0,
+    /// What the CPU takes for each picture to bring in what comes from the
+    /// disk, and how the textures stand.
+    bringing_ns: u64 = 0,
+    textures: ?harness.perf.TextureUse = null,
     /// What one look at the clock takes, and how many there were: with a
     /// script's lines watched it is looked at several times a line.
     look_ns: u64 = 0,
@@ -160,11 +175,13 @@ pub const Card = struct {
             main_ns += model_ns;
             if (model.cast_shadows) casters += 1;
             if (std.mem.endsWith(u8, model.getMaterial(), ".png")) main_ns += picture_ns;
+            main_ns += surfaceNs(world, entity);
             const worn = world.getComponent(entity, components.MaterialComponent) orelse continue;
             if (self.watch == entity) self.watched = worn.*;
             if (worn.base_color_texture_len != 0) main_ns += picture_ns;
             if (worn.alpha < 1) main_ns += glass_ns;
         }
+        for (world.entitiesWith(components.Terrain)) |entity| main_ns += ground_ns + surfaceNs(world, entity);
         const slowed: u64 = if (self.asleep) 2 else 1;
         const one_shadow_ns = casters * shadow_ns * slowed;
         var total_ns: u64 = 0;
@@ -186,11 +203,16 @@ pub const Card = struct {
             main_ns = ns;
         }
         main_ns *= slowed;
-        if (self.others_ns.len != 0) main_ns += self.others_ns[self.pictures % self.others_ns.len];
+        const others_ns = if (self.others_ns.len == 0) 0 else self.others_ns[self.pictures % self.others_ns.len];
+        if (std.mem.eql(u8, self.others_in, "main")) main_ns += others_ns else {
+            self.frame.add(.of(self.others_in), others_ns, 0);
+            total_ns += others_ns;
+        }
         if (self.pictures <= self.cold_ns.len) main_ns += self.cold_ns[self.pictures - 1];
         if (self.pictures == 1) main_ns -= self.no_past_ns;
         self.frame.add(.of("main"), main_ns, 0);
         total_ns += main_ns;
+        if (self.plain_ns == null) total_ns += self.drawDecals(world);
         for (0..self.small_passes) |index| {
             var name: [24]u8 = undefined;
             self.frame.add(.of(std.fmt.bufPrint(&name, "bloom_down{d}", .{index}) catch unreachable), small_pass_ns, 0);
@@ -210,7 +232,8 @@ pub const Card = struct {
         for (session.screens.shown()) |screen| things += screen.world.entityCount();
         session.screens_drawn_ns = things * thing_ns;
         self.spent_ns += session.screens_drawn_ns;
-        const work = workOf(world);
+        var work = workOf(world);
+        work.set(.loading, self.bringing_ns);
         for (work.values) |ns| self.spent_ns += ns;
         const encoded = reading.now() - began;
         self.spent_ns += total_ns;
@@ -219,7 +242,45 @@ pub const Card = struct {
         self.spent_ns -= luaOf(session) * self.sharing;
         self.waited_ns -= luaOf(session) * (self.sharing - 1);
         self.session = session;
-        return .{ .encode_ns = @intCast(encoded), .gpu = &self.frame, .work = work, .draw_calls = @intCast(world.entitiesWith(components.MeshRenderer).len) };
+        return .{ .encode_ns = @intCast(encoded), .gpu = &self.frame, .work = work, .draw_calls = @intCast(world.entitiesWith(components.MeshRenderer).len), .textures = self.textures };
+    }
+
+    fn surfaceNs(world: *const World, entity: api.Entity) u64 {
+        var ns: u64 = 0;
+        if (isDeep(world, entity)) ns += depth_ns;
+        if (isWorn(world, entity)) ns += wear_ns;
+        return ns;
+    }
+
+    fn isDeep(world: *const World, entity: api.Entity) bool {
+        const material = world.getComponent(entity, components.MaterialComponent) orelse return false;
+        return material.depth > 0;
+    }
+
+    /// By a `SurfaceWear` of its own, or else its parent's.
+    fn isWorn(world: *const World, entity: api.Entity) bool {
+        if (world.getComponent(entity, components.SurfaceWear)) |own| return own.any();
+        const over = world.getComponent(world.getParent(entity) orelse return false, components.SurfaceWear) orelse return false;
+        return over.any();
+    }
+
+    /// Their passes, and what those take. A model that is hidden is not drawn a
+    /// second time, and nothing lies on it.
+    fn drawDecals(self: *Card, world: *const World) u64 {
+        const models = world.entitiesWith(components.MeshRenderer);
+        var seen: u64 = 0;
+        for (models) |entity| seen += @intFromBool(world.getComponent(entity, components.MeshRenderer).?.visible);
+        if (seen == 0 and models.len != 0) return 0;
+        var decals_ns: u64 = 0;
+        var known_ns: u64 = 0;
+        for (world.entitiesWith(components.Decal)) |entity| {
+            const lit = world.getComponent(entity, components.Decal).?.lit;
+            decals_ns += if (lit) lit_decal_ns else decal_ns;
+            if (lit) known_ns = seen * again_ns;
+        }
+        if (known_ns != 0) self.frame.add(.of("decal_surface"), known_ns, 0);
+        if (decals_ns != 0) self.frame.add(.of("decals"), decals_ns, 0);
+        return decals_ns + known_ns;
     }
 
     fn workOf(world: *const World) harness.picture_work.Times {
@@ -238,13 +299,15 @@ pub const Card = struct {
         return work;
     }
 
-    /// Every model and every light by itself. The models fill the picture.
+    /// Every model, light, ground and Decal by itself. The models fill the
+    /// picture, and each of the others does.
     fn describeFrame(ctx: *anyopaque, arena: std.mem.Allocator, session: *Session, width: u32, height: u32) anyerror!report.Picture {
         const self: *Card = @ptrCast(@alignCast(ctx));
         const world = &session.world;
         const models = world.entitiesWith(components.MeshRenderer);
-        const drawn = try arena.alloc(report.Drawn, models.len);
-        for (models, drawn) |entity, *row| {
+        const grounds = world.entitiesWith(components.Terrain);
+        const drawn = try arena.alloc(report.Drawn, models.len + grounds.len);
+        for (models, drawn[0..models.len]) |entity, *row| {
             const model = world.getComponent(entity, components.MeshRenderer).?;
             const worn = world.getComponent(entity, components.MaterialComponent);
             const texture = if (worn) |material| material.getBaseColorTexture() else if (std.mem.endsWith(u8, model.getMaterial(), ".png")) model.getMaterial() else "";
@@ -254,9 +317,38 @@ pub const Card = struct {
                 .mesh = try arena.dupe(u8, model.getMesh()),
                 .material = try arena.dupe(u8, model.getMaterial()),
                 .texture = try arena.dupe(u8, texture),
+                .deep = isDeep(world, entity),
+                .worn = isWorn(world, entity),
                 .triangles = 12,
                 .pixels = @as(u64, width) * height / models.len,
                 .ms = 0,
+            };
+        }
+        for (grounds, drawn[models.len..]) |entity, *row| {
+            const deep = isDeep(world, entity);
+            const worn = isWorn(world, entity);
+            row.* = .{
+                .who = .{ .entity = entity, .name = try arena.dupe(u8, world.getName(entity) orelse "one without a name") },
+                .sort = .terrain,
+                .members = if (deep or worn) try arena.dupe(u32, &.{entity}) else &.{},
+                .deep = deep,
+                .worn = worn,
+                .triangles = 9000,
+                .pixels = @as(u64, width) * height,
+                .ms = 0,
+            };
+        }
+        const lying = world.entitiesWith(components.Decal);
+        const decals = try arena.alloc(report.Decals, lying.len);
+        var lit = false;
+        for (lying, decals) |entity, *row| {
+            const decal = world.getComponent(entity, components.Decal).?;
+            lit = lit or decal.lit;
+            row.* = .{
+                .who = .{ .entity = entity, .name = try arena.dupe(u8, world.getName(entity) orelse "one without a name") },
+                .lit = @intFromBool(decal.lit),
+                .only_parent = @intFromBool(decal.only_parent),
+                .pixels = @as(u64, width) * height,
             };
         }
         const shining = world.entitiesWith(components.LightComponent);
@@ -268,7 +360,7 @@ pub const Card = struct {
             .ms = 0,
             .range = 10,
         };
-        return .{ .scene = self.scene, .drawn = drawn, .lights = lights, .casting_triangles = 12 * models.len };
+        return .{ .scene = self.scene, .drawn = drawn, .lights = lights, .decals = decals, .under_decals = if (lit) 12 * models.len else 0, .casting_triangles = 12 * models.len };
     }
 
     /// Each picture a Material wears, once.

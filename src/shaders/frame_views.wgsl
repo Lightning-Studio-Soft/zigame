@@ -116,12 +116,16 @@ fn fs_lights(in: ViewSurface) -> @location(0) vec4<f32> {
 
 // --- How many texels lie under a pixel, along one side. ---
 
-// The side of the square with the area of the pixel's footprint: a floor seen
-// at a low angle has many texels one way and few the other.
-fn view_texels(uv: vec2<f32>) -> f32 {
+// Of the picture as it is on the graphics card: where only its smaller levels
+// are there, those are what the surface is drawn with.
+
+// The side of the square with the area of the pixel's footprint, where the
+// layout changes by `dx` and `dy` across it: a floor seen at a low angle has
+// many texels one way and few the other.
+fn view_texels(dx: vec2<f32>, dy: vec2<f32>) -> f32 {
     let size = vec2<f32>(textureDimensions(view_picture));
-    let across = dpdx(uv) * size;
-    let down = dpdy(uv) * size;
+    let across = dx * size;
+    let down = dy * size;
     // One texel is a colour and no picture.
     if (size.x * size.y <= 1.0) {
         return 0.0;
@@ -132,7 +136,7 @@ fn view_texels(uv: vec2<f32>) -> f32 {
 @fragment
 fn fs_texels(in: ViewSurface) -> @location(0) vec4<f32> {
     let shape = view_shape(in.world_position);
-    let texels = view_texels(in.uv.xy);
+    let texels = view_texels(dpdx(in.uv.xy), dpdy(in.uv.xy));
     if (view_hole(in)) {
         discard;
     }
@@ -141,7 +145,7 @@ fn fs_texels(in: ViewSurface) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_sprite_texels(in: ViewSprite) -> @location(0) vec4<f32> {
-    let texels = view_texels(in.uv);
+    let texels = view_texels(dpdx(in.uv), dpdy(in.uv));
     if (textureSample(view_picture, view_sampler, in.uv).a <= 0.0) {
         discard;
     }

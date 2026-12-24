@@ -1,5 +1,6 @@
 //! **4x4 blocks a GPU samples directly**: BC7 for colours and packed masks, BC5
-//! for tangent-space normals. 16 bytes for 16 pixels, a quarter of RGBA8.
+//! for tangent-space normals: 16 bytes for 16 pixels, a quarter of RGBA8. BC4
+//! for one number a pixel, in 8.
 //!
 //! - Written from the format's own description (the Khronos Data Format
 //!   Specification, "BC7" and "RGTC"): five of BC7's eight modes. One line
@@ -491,7 +492,22 @@ pub const partition_anchors = [64]u8{
     6,  2,  6,  8,  15, 15, 2,  2,  15, 15, 15, 15, 15, 2,  2,  15,
 };
 
-// ─── BC5 ───────────────────────────────────────────────────────────────────
+// ─── BC4 and BC5 ───────────────────────────────────────────────────────────
+
+/// What an encoding in half the bytes came to.
+pub const Small = struct {
+    bytes: [8]u8,
+    /// Squared error over the values that are stored.
+    err: f32,
+};
+
+/// One channel, as each of `encodeBc5`'s two. `err` is over the 16 values.
+pub fn encodeBc4(values: *const [16]f32) Small {
+    const half = encodeLine(values.*);
+    var out = Small{ .bytes = undefined, .err = half.err };
+    std.mem.writeInt(u64, &out.bytes, half.bits, .little);
+    return out;
+}
 
 /// Two channels, each a line of eight steps between two 8-bit ends. `err` is
 /// over the 32 values.

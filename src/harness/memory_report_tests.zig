@@ -2,6 +2,7 @@
 //! numbers written by hand.
 const std = @import("std");
 const report = @import("memory_report.zig");
+const advice_names = @import("advice_names_tests.zig");
 
 const testing = std.testing;
 const mb = 1024 * 1024;
@@ -173,6 +174,77 @@ test "a picture is told to be smaller only for as far away as it was seen" {
             "Make assets/noise.png 128 pixels wide or tall at most, unless a player gets nearer to it: from this far it looks the same, and it takes 85 KB.",
         );
     }
+}
+
+test "a picture that is streamed is told by what is here of it, and by what keeps the rest away" {
+    const words = @import("memory_report_words.zig");
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_]struct { why: report.Part.Why, what: []const u8, note: []const u8, next: []const u8 }{
+        .{
+            .why = .budget,
+            .what = " The textures' budget keeps it small: the picture shows no more of it.",
+            .note = ", kept small by the textures' budget",
+            .next = "Lower `rendering.textures.budget_mb` in project.json: all textures together then take less, and what the picture shows stays sharp as long as it fits.",
+        },
+        .{
+            .why = .blurred,
+            .what = " It is blurred: the textures' budget has no room for what the picture shows of it.",
+            .note = ", blurred: the textures' budget is full",
+            .next = "Raise `rendering.textures.budget_mb` in project.json if the graphics card has the room, or make the textures of this scene smaller: half the width and height is a quarter of the memory.",
+        },
+        .{ .why = .coming, .what = " More of it is on its way.", .note = ", more on its way", .next = "Make assets/cliff.png smaller: half the width and height is a quarter of the memory." },
+        .{ .why = .card, .what = " The graphics card takes no larger one.", .note = ", the largest this graphics card takes", .next = "Make assets/cliff.png smaller: half the width and height is a quarter of the memory." },
+    }) |case| {
+        errdefer std.debug.print("of one that is {t}\n", .{case.why});
+        var cliff: report.Held = .{
+            .kind = .textures,
+            .name = "assets/cliff.png",
+            .room = .{ .card = 8 * mb },
+            .about = .{ .texture = .{ .width = 8192, .height = 4096, .compressed = true, .part = .{ .width = 4096, .height = 2048, .why = case.why } } },
+        };
+        const what = try std.fmt.allocPrint(arena, "The texture assets/cliff.png takes 8.0 MB of the graphics card's memory: 4096 x 2048 of its 8192 x 4096 pixels, compressed.{s}", .{case.what});
+        try testing.expectEqualStrings(what, try words.what(arena, &cliff, null, false));
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "4096 x 2048 of its 8192 x 4096 pixels, compressed{s}", .{case.note}), try words.note(arena, &cliff));
+        try testing.expectEqualStrings(case.next, try words.next(arena, &cliff, null, .none));
+        try advice_names.expectKnown(case.next);
+
+        cliff.about.texture.pictures = 3;
+        const many = try std.fmt.allocPrint(arena, "The 3 pictures inside assets/cliff.png take 8.0 MB of the graphics card's memory: the largest is 4096 x 2048 of its 8192 x 4096 pixels, compressed.{s}", .{case.what});
+        try testing.expectEqualStrings(many, try words.what(arena, &cliff, null, false));
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "3 pictures, the largest 4096 x 2048 of its 8192 x 4096 pixels, compressed{s}", .{case.note}), try words.note(arena, &cliff));
+    }
+
+    // What a smaller file would take is worked out from what is here.
+    var far: report.Held = .{
+        .kind = .textures,
+        .name = "assets/far.png",
+        .room = .{ .card = 8 * mb },
+        .about = .{ .texture = .{ .width = 8192, .height = 8192, .compressed = true, .drawn_px = 700, .part = .{ .width = 2048, .height = 2048, .why = .coming } } },
+    };
+    try testing.expectEqualStrings("Make assets/far.png 1024 pixels wide or tall at most, unless a player gets nearer to it: from this far it looks the same, and it takes 2.0 MB.", try words.next(arena, &far, null, .none));
+    // And one that nobody compressed says so first, whatever is here of it.
+    far.about.texture.compressed = false;
+    far.about.texture.compress_off = true;
+    far.about.texture.part.?.why = .budget;
+    try testing.expectEqualStrings("Set `compress` to true in assets/far.png.import.json: where a material wears it, it then takes a quarter, 2.0 MB.", try words.next(arena, &far, null, .none));
+}
+
+test "a picture whose levels come in look after look is not called growing" {
+    var looks: [4]report.Held = undefined;
+    var moments: [looks.len]report.Moment = undefined;
+    for (&looks, &moments, 0..) |*held, *moment, index| {
+        held.* = noise;
+        held.room.card = @as(u64, 5 * mb) << @intCast(index * 2);
+        moment.* = .{ .seconds = @floatFromInt(1 + index * 5), .held = held[0..1] };
+    }
+    var said = try judged(&.{ .moments = &moments, .of_run = true, .longer = .{ .run = 2400 } });
+    defer said.deinit();
+    try testing.expect(!said.found.grows);
+    try testing.expectEqual(@as(?report.Growth, null), said.found.culprit().?.growth);
+    // It is told all the same, with what it took before.
+    try testing.expectEqual(@as(i64, 315 * mb), said.found.grew[0].grew);
 }
 
 test "what was loaded once and what comes and goes is not called growing" {

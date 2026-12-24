@@ -136,6 +136,15 @@ pub const all = [_]Asked{
     ask("make it look like glass", "materials"),
     ask("shiny metal", "materials"),
     ask("can i write shaders", "materials"),
+    ask("my walls look flat", "surfaces"),
+    ask("make the bricks stick out", "surfaces"),
+    ask("i can see the texture repeating on the ground", "surfaces"),
+    ask("how do I put a poster on a wall", "decals"),
+    ask("bullet holes", "decals"),
+    ask("put a number on my car", "decals"),
+    ask("make it look old and rusty", "wear"),
+    ask("wet streets after the rain", "wear"),
+    ask("snow on the roofs", "wear"),
     ask("make it night", "light"),
     ask("its too dark", "light"),
     ask("add fog", "light"),
@@ -666,6 +675,9 @@ pub const all = [_]Asked{
     ask("lag spikes when enemies spawn", "performance"),
     ask("my game is so slow now with all the clouds", "performance"),
     ask("a slow snowfall", "weather"),
+    ask("the game uses too much memory for textures", "texture_memory"),
+    ask("can i use 4k textures", "texture_memory"),
+    ask("my graphics card runs out of memory", "texture_memory"),
 
     // Words that two rows share, where the wrong one costs something: money, or
     // the way there (`help_tests.zig` wants the right one first).

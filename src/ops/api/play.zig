@@ -6,6 +6,7 @@
 //! callers say `api.<Name>`.
 const std = @import("std");
 const api = @import("../api.zig");
+const TextureUse = @import("../../harness/perf.zig").TextureUse;
 
 const Entity = api.Entity;
 const Error = api.Error;
@@ -517,6 +518,9 @@ pub const BenchResult = struct {
     /// vertex and index buffers. 0 when nothing rendered.
     texture_bytes: u64 = 0,
     mesh_bytes: u64 = 0,
+    /// How the textures' levels stood then (docs/ASSETS.md → "Streamed
+    /// textures"); null when nothing rendered.
+    textures: ?TextureUse = null,
     /// Runs measured (`BenchRequest.runs`); every timing above is its best.
     runs: u32 = 1,
     /// Whether the baseline was an answer here (`bench.judge`); null when
@@ -641,6 +645,10 @@ pub const PerfResult = struct {
     crowd_cards: u64 = 0,
     crowd_culled: u64 = 0,
     crowd_occluded: u64 = 0,
+    /// What the textures take, and how far their levels are from what the
+    /// picture asks for (docs/ASSETS.md → "Streamed textures"); null until a
+    /// host rendered and said so.
+    textures: ?TextureUse = null,
 };
 
 /// Save the LIVE world (mid-play state included) as `snapshots/<name>.json`.

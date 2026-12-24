@@ -8,7 +8,7 @@
 //! dropped onto what is below it. Turn the entity to put one on a wall.
 //! Nothing is stored at runtime: the renderer reconstructs every pixel's
 //! position from the opaque pass's depth, so a decal lands on moving
-//! objects that pass through its box too.
+//! objects that pass through its box too, unless it is for its parent alone.
 const component_meta = @import("../ecs/component_meta.zig");
 const math = @import("../math/vec.zig");
 
@@ -41,6 +41,17 @@ pub const Decal = struct {
     normal_fade: f32 = 0.5,
     /// Draw order among decals: higher lands on top where two overlap.
     order: i32 = 0,
+    /// The light falls on it as on what it lies on, and a `Material` beside it
+    /// gives it its maps: bumps, roughness, metal, glow. Off, it is as bright
+    /// by night as by day.
+    lit: bool = false,
+    /// It lies on the nearest thing over it that has a mesh, its own or under
+    /// it, and on what hangs under that, never on what comes into its box: a
+    /// number on a moving car. Without a parent: on its own entity.
+    only_parent: bool = false,
+    /// Metres from the camera at which it is gone, faded over the last fifth of
+    /// them; 0 never fades.
+    fade_distance: f32 = 0,
 
     /// Set the texture path (truncated at 127 bytes, NUL-terminated).
     pub fn setTexture(self: *Decal, path: []const u8) void {
@@ -60,9 +71,12 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "texture", .display_name = "Texture", .field_type = .string, .len_field = "texture_len", .tooltip = "A PNG or JPEG under assets/; empty projects a plain rectangle of Color." },
     .{ .name = "color", .display_name = "Color", .field_type = .color, .tooltip = "Multiplies the texture, RGBA 0..1; alpha scales the opacity." },
     .{ .name = "size", .display_name = "Size", .field_type = .vec3, .min = 0.001, .max = 10000.0, .speed = 0.05, .tooltip = "The projection box in metres: X width, Z height (texture top at -Z), Y how deep it reaches down its local -Y." },
-    .{ .name = "blend", .display_name = "Blend", .field_type = .enum_field, .tooltip = "alpha paints over the surface (unlit); multiply darkens the lit surface (dirt, scorch marks)." },
+    .{ .name = "blend", .display_name = "Blend", .field_type = .enum_field, .tooltip = "alpha paints over the surface; multiply darkens the lit surface (dirt, scorch marks)." },
     .{ .name = "normal_fade", .display_name = "Normal Fade", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .tooltip = "0 projects onto every surface in the box; 1 fades out surfaces turned away from the projection axis." },
     .{ .name = "order", .display_name = "Order", .field_type = .int, .tooltip = "Draw order among decals: higher lands on top where two overlap." },
+    .{ .name = "lit", .display_name = "Lit", .field_type = .bool, .omit_default = true, .presentation = true, .since = "1.1.0", .tooltip = "The light falls on it, and a Material beside it gives it a normal, roughness, metal and glow map; off, it is as bright by night as by day." },
+    .{ .name = "only_parent", .display_name = "Only Parent", .field_type = .bool, .omit_default = true, .presentation = true, .since = "1.1.0", .tooltip = "Lies on the nearest parent with a mesh and what hangs under that, never on what else is in its box: a number on a moving car." },
+    .{ .name = "fade_distance", .display_name = "Fade Distance", .field_type = .float, .min = 0.0, .max = 100000.0, .speed = 0.5, .omit_default = true, .presentation = true, .since = "1.1.0", .tooltip = "Metres from the camera at which it is gone, faded over the last fifth; 0 never fades." },
 };
 
 pub const meta = component_meta.describe(Decal, .{

@@ -1,5 +1,6 @@
 const std = @import("std");
 const png = @import("png.zig");
+const png_fixture = @import("png_fixture.zig");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
@@ -18,6 +19,19 @@ test "encode 2x2 RGBA and decode it back" {
     try expectEqual(@as(u32, 2), image.width);
     try expectEqual(@as(u32, 2), image.height);
     try expectEqualSlices(u8, &pixels_2x2, image.rgba);
+}
+
+test "a picture that is stored, for the tests, is read as the one that is compressed" {
+    const allocator = std.testing.allocator;
+    var pixels: [200 * 190 * 4]u8 = undefined; // more than one block of a stream holds
+    var random = std.Random.DefaultPrng.init(1);
+    random.random().bytes(&pixels);
+    const bytes = try png_fixture.encodeStored(allocator, 200, 190, &pixels);
+    defer allocator.free(bytes);
+    var image = try png.decode(allocator, bytes);
+    defer image.deinit(allocator);
+    try expectEqual([2]u32{ 200, 190 }, [2]u32{ image.width, image.height });
+    try expectEqualSlices(u8, &pixels, image.rgba);
 }
 
 test "the file has the signature, IHDR, IDAT, IEND in order with valid CRCs" {
@@ -177,6 +191,34 @@ test "an IHDR claiming more pixels than its IDAT could ever inflate to is refuse
     var backing: [1 << 20]u8 = undefined;
     var bounded = std.heap.FixedBufferAllocator.init(&backing);
     try std.testing.expectError(error.TooLarge, png.decode(bounded.allocator(), lying));
+}
+
+test "a PNG has one header and it comes first: with a second one it would be of two sizes" {
+    const allocator = std.testing.allocator;
+    const plain = try png.encodeRgba(allocator, 2, 2, &pixels_2x2);
+    defer allocator.free(plain);
+    const start = png.signature.len;
+    const header = plain[start..][0..25];
+    var narrow: [13]u8 = header[8..21].*;
+    std.mem.writeInt(u32, narrow[0..4], 1, .big);
+    // Found by the fuzz harness: who makes room by a file's first bytes goes by
+    // the first header, and `decode` went by the last.
+    const Case = struct { at: usize, kind: *const [4]u8 = "IHDR", data: []const u8 };
+    for ([_]Case{
+        .{ .at = start, .data = &narrow },
+        .{ .at = start + header.len, .data = &narrow },
+        .{ .at = plain.len - 12, .data = &narrow },
+        .{ .at = start, .data = header[8..21] },
+        .{ .at = start, .kind = "tEXt", .data = "Title\x00first" },
+    }) |case| {
+        var bytes: std.ArrayList(u8) = .empty;
+        defer bytes.deinit(allocator);
+        try bytes.appendSlice(allocator, plain[0..case.at]);
+        try appendChunk(&bytes, allocator, case.kind, case.data);
+        try bytes.appendSlice(allocator, plain[case.at..]);
+        errdefer std.debug.print("{s} at byte {d}\n", .{ case.kind, case.at });
+        try std.testing.expectError(error.BadChunk, png.decode(allocator, bytes.items));
+    }
 }
 
 /// PNG 1.2 §6's predictor for one byte, written the plain way the codec's

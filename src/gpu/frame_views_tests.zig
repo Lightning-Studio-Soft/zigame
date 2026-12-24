@@ -18,6 +18,7 @@ const headless = @import("headless.zig");
 const frame_views = @import("frame_views.zig");
 const Shot = @import("frame_view_reading.zig").Shot;
 const world_renderer = @import("world_renderer.zig");
+const Yard = @import("texture_stream_render_tests.zig").Yard;
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -396,6 +397,113 @@ test "frame views: textures is how many texels lie under a pixel, along one side
     }
 }
 
+test "frame views: textures follows the maps where a surface lays them: in metres, and larger far off" {
+    var rig: Rig = try .init();
+    defer rig.deinit();
+    const bytes = try plainPicture(64);
+    defer allocator.free(bytes);
+    try rig.write("fit.png", bytes);
+    // Of 64 texels, on two metres of wall in 64 pixels.
+    const cases = [_]struct { mapping: components.MaterialMapping = .mesh, repeat: f32, far: f32 = 0, texels: f16 }{
+        .{ .repeat = 2, .texels = 2 },
+        // So many times in each metre, whatever the mesh's layout is.
+        .{ .mapping = .world, .repeat = 2, .texels = 4 },
+        .{ .mapping = .object, .repeat = 2, .texels = 4 },
+        // Sixteen repeats are too small to be told apart: a quarter as many.
+        .{ .repeat = 16, .texels = 16 },
+        .{ .repeat = 16, .far = 2, .texels = 4 },
+        .{ .mapping = .world, .repeat = 8, .far = 2, .texels = 4 },
+    };
+    for (cases) |case| {
+        var world: World = .init(allocator);
+        defer world.deinit();
+        const wall = try addMesh(&world, "cube", .{ .position = math.vec3(0, 0, 0), .scale = math.vec3(2, 2, 0.1) });
+        var material: components.MaterialComponent = .{ .mapping = case.mapping, .far_scale = case.far, .uv_scale = .{ case.repeat, case.repeat, 0, 0 } };
+        material.setBaseColorTexture("assets/fit.png");
+        try world.setComponent(wall, components.MaterialComponent, material);
+        const taken = try rig.take(&world, flat_camera, .textures);
+        defer taken.deinit();
+        errdefer std.debug.print("{t} x {d}, larger by {d}: {d}\n", .{ case.mapping, case.repeat, case.far, taken.middle() });
+        try std.testing.expectApproxEqAbs(case.texels, taken.middle(), 0.02 * case.texels);
+        try expectEqual(@as(u64, size * size), taken.seen.drawn());
+    }
+}
+
+/// The number in the middle of the view that was just drawn.
+fn middleOf(renderer: *const world_renderer.WorldRenderer, wide: u32, high: u32) !f32 {
+    const shared = try headless.sharedDevice();
+    const bytes = try headless.readbackTexture(allocator, shared.instance, shared.device, shared.queue, renderer.views.numbers().?, wide, high, frame_views.numbers_pixel_bytes);
+    defer allocator.free(bytes);
+    return std.mem.bytesAsSlice([4]f16, bytes)[high / 2 * wide + wide / 2][0];
+}
+
+test "frame views: textures is of the levels that are there, while larger ones are on their way" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    const shared = try headless.sharedDevice();
+    var target: world_renderer.ColorTarget = try .create(shared.device, 200, 120);
+    defer target.deinit();
+    // Close before the wall that is wrapped in one picture.
+    yard.camera.pos = .{ -0.6, 1.4, -1.2, 0 };
+    const renderer = &yard.renderer;
+    renderer.views.shown = .textures;
+    renderer.assets.setTextures(.exact);
+    try yard.frame(&target);
+    const whole = try middleOf(renderer, target.width, target.height);
+    try expect(whole > 2);
+
+    // Read from the disk by a host that never waits, like a game's window.
+    yard.streamIn(4);
+    allocator.free(try yard.shot());
+    renderer.setAssetLoading(.background);
+    renderer.assets.setTextures(.kept);
+    renderer.assets.clear();
+    var there: std.StaticBitSet(16) = .empty;
+    var found: f32 = 0;
+    var sharp: usize = 0;
+    for (0..4000) |_| {
+        if (sharp > 3) break;
+        try yard.frame(&target);
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        const near = (renderer.assets.color_maps.get("assets/near.png") orelse continue) orelse continue;
+        found = try middleOf(renderer, target.width, target.height);
+        errdefer std.debug.print("from level {d}: {d}, and {d} with all of them\n", .{ near.top, found, whole });
+        try std.testing.expectApproxEqRel(whole / @as(f32, @floatFromInt(@as(u32, 1) << @intCast(near.top))), found, 0.01);
+        there.set(near.top);
+        sharp = if (yard.isSharp()) sharp + 1 else 0;
+    } else return error.NeverSharp;
+    // It came with its small levels, and got larger ones.
+    try expect(there.count() > 1);
+    try expect(found > 1);
+}
+
+test "frame views: textures says when their budget has no room for what the picture shows" {
+    var yard = try Yard.init();
+    defer yard.deinit();
+    const shared = try headless.sharedDevice();
+    // Two walls and a floor, each near enough to show the largest level of its
+    // picture: with the bumps of one of them more than a megabyte.
+    try Yard.hang(&yard.world, "Beside", "cube", "assets/bumps.png", "", .{ 1, 1 }, .{ .position = math.vec3(1.2, 1.4, -2.6), .scale = math.vec3(1.6, 2.4, 0.3) });
+    var target: world_renderer.ColorTarget = try .create(shared.device, 800, 480);
+    defer target.deinit();
+    const renderer = &yard.renderer;
+    renderer.readback = true;
+    // All of its pictures take 7 MB, and 5.7 of those are for what it shows.
+    for ([_]u32{ 6, 1 }) |megabytes| {
+        yard.streamIn(megabytes);
+        var shot: Shot = .begin(renderer, .textures);
+        defer shot.end();
+        try yard.frame(&target);
+        const seen = try shot.read(allocator, shared.instance, &yard.world, yard.camera.camera(), &target, 0, yard.settings);
+        var buffer: [256]u8 = undefined;
+        var says: std.Io.Writer = .fixed(&buffer);
+        try seen.writeSays(&says);
+        errdefer std.debug.print("{d} MB: {s} {any}\n", .{ megabytes, says.buffered(), renderer.frameStats().textures });
+        try expectEqual(megabytes == 1, seen.no_room);
+        try expectEqual(megabytes == 1, std.mem.startsWith(u8, says.buffered(), "The textures' budget has no room for all this picture shows: "));
+    }
+}
+
 /// Pixels of `taken` in the boxes' colour.
 fn boxPixels(taken: Taken) usize {
     var count: usize = 0;
@@ -465,6 +573,9 @@ test "frame views: with none asked for, the picture is the one it was and nothin
     }
 }
 
+/// Its maps in metres, and larger far off.
+const laid: components.MaterialComponent = .{ .mapping = .world, .far_scale = 4 };
+
 /// How many pixels of a view have another number in the two.
 fn differing(one: []const u8, other: []const u8) usize {
     var count: usize = 0;
@@ -522,9 +633,11 @@ test "frame views: a view of a window stands still while its picture is rebuilt 
 /// One thing before the camera, drawn in the way its name says.
 const Kind = enum {
     mesh,
+    mesh_laid,
     cutout,
     see_through,
     skinned,
+    skinned_laid,
     sprite,
     particles,
     ribbon,
@@ -552,10 +665,28 @@ const Kind = enum {
     }
 };
 
+/// What the kinds are made of, into the project folder `dir`.
+fn writeKinds(dir: std.Io.Dir) !void {
+    try dir.createDirPath(std.testing.io, "assets");
+    const models = [_][2][]const u8{
+        .{ "assets/fox.glb", @embedFile("../assets/fixtures/Fox.glb") },
+        .{ "assets/swarmling.glb", @embedFile("../templates/swarmfall/assets/creatures/swarmling.glb") },
+        .{ "assets/swarmling_lod.glb", @embedFile("../templates/swarmfall/assets/creatures/swarmling_lod.glb") },
+    };
+    for (models) |model| try dir.writeFile(std.testing.io, .{ .sub_path = model[0], .data = model[1] });
+    // Every other column of it is not there.
+    var bytes: [16 * 16 * 4]u8 = undefined;
+    for (0..16 * 16) |index| bytes[index * 4 ..][0..4].* = .{ 200, 200, 200, if (index % 4 < 2) 255 else 0 };
+    const encoded = try png.encodeRgba(allocator, 16, 16, &bytes);
+    defer allocator.free(encoded);
+    try dir.writeFile(std.testing.io, .{ .sub_path = "assets/holes.png", .data = encoded });
+}
+
 fn addKind(world: *World, crowds: *crowd.Crowds, kind: Kind, people: u32) !void {
     const middle: Transform = .ident;
     switch (kind) {
         .mesh => _ = try addMesh(world, "sphere", middle),
+        .mesh_laid => try world.setComponent(try addMesh(world, "sphere", middle), components.MaterialComponent, laid),
         .cutout => {
             const leaf = try addMesh(world, "sphere", middle);
             var material: components.MaterialComponent = .{ .alpha_mode = .cutout };
@@ -566,8 +697,9 @@ fn addKind(world: *World, crowds: *crowd.Crowds, kind: Kind, people: u32) !void 
             const glass = try addMesh(world, "sphere", middle);
             try world.setComponent(glass, components.MaterialComponent, .{ .alpha = 0.6 });
         },
-        .skinned => {
+        .skinned, .skinned_laid => {
             const fox = try addMesh(world, "assets/fox.glb", .{ .position = math.vec3(0, -1, 0), .scale = math.vec3(0.03, 0.03, 0.03) });
+            if (kind == .skinned_laid) try world.setComponent(fox, components.MaterialComponent, laid);
             var animator: components.Animator = .{ .playing = false, .time = 0.3 };
             animator.setClip("Walk");
             try world.setComponent(fox, components.Animator, animator);
@@ -620,17 +752,7 @@ fn addKind(world: *World, crowds: *crowd.Crowds, kind: Kind, people: u32) !void 
 test "frame views: every kind of draw there is stands in every view, on the pixels the game draws it on" {
     var rig: Rig = try .init();
     defer rig.deinit();
-    try rig.write("fox.glb", @embedFile("../assets/fixtures/Fox.glb"));
-    try rig.write("swarmling.glb", @embedFile("../templates/swarmfall/assets/creatures/swarmling.glb"));
-    try rig.write("swarmling_lod.glb", @embedFile("../templates/swarmfall/assets/creatures/swarmling_lod.glb"));
-    {
-        // Every other column of it is not there.
-        var bytes: [16 * 16 * 4]u8 = undefined;
-        for (0..16 * 16) |index| bytes[index * 4 ..][0..4].* = .{ 200, 200, 200, if (index % 4 < 2) 255 else 0 };
-        const encoded = try png.encodeRgba(allocator, 16, 16, &bytes);
-        defer allocator.free(encoded);
-        try rig.write("holes.png", encoded);
-    }
+    try writeKinds(rig.tmp.dir);
     var nothing: World = .init(allocator);
     defer nothing.deinit();
     _ = try addSun(&nothing);
@@ -695,6 +817,74 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
             try expect(extra <= drawn / 50);
         }
     }
+}
+
+/// One picture of each view on `renderer`'s own device, with one of everything
+/// there is to draw before the camera, so that every pipeline of the views is
+/// built and runs. `d3d12_fxc_pipelines_tests.zig` draws them through a compiler
+/// that refuses more than the others do. The renderer's project is a folder that
+/// is gone afterwards.
+pub fn drawThroughEveryPipeline(renderer: *world_renderer.WorldRenderer) !void {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeKinds(tmp.dir);
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(root);
+    renderer.setAssetRoot(root);
+    const was_readback = renderer.readback;
+    renderer.readback = true;
+    defer renderer.readback = was_readback;
+    var target: world_renderer.ColorTarget = try .create(renderer.device, size, size);
+    defer target.deinit();
+
+    var world: World = .init(allocator);
+    defer world.deinit();
+    var crowds: crowd.Crowds = .init(allocator, std.testing.io);
+    defer crowds.deinit();
+    crowds.threads = 1;
+    _ = try addSun(&world);
+    for (std.enums.values(Kind)) |kind| try addKind(&world, &crowds, kind, 12);
+    // Maps in metres alone, and larger far off alone.
+    for ([_]components.MaterialComponent{ .{ .mapping = .world }, .{ .far_scale = 4 } }) |material| {
+        try world.setComponent(try addMesh(&world, "cube", .ident), components.MaterialComponent, material);
+    }
+    // Something a wall hides, for the box that is drawn in its place.
+    const wall = try addMesh(&world, "cube", .{ .position = math.vec3(0, 0, -6), .scale = math.vec3(6, 6, 0.2) });
+    try world.setComponent(wall, components.Occluder, .{});
+    _ = try addMesh(&world, "sphere", Transform.ident.translate(math.vec3(-1.5, 0, -8)));
+
+    var stages: std.EnumSet(frame_views.Stage) = .empty;
+    var fragments: std.EnumSet(frame_views.Fragment) = .empty;
+    for (View.all) |view| {
+        errdefer std.debug.print("the {s} view\n", .{@tagName(view)});
+        var shot: Shot = .begin(renderer, view);
+        defer shot.end();
+        try renderer.render(&world, near_camera.camera(), &target, clock);
+        const made = &renderer.views.made.?;
+        try expect(made.picture != null);
+        try expect(view != .hidden or made.boxes != null);
+        var keys = made.pipelines.keyIterator();
+        while (keys.next()) |key| {
+            stages.insert(key.stage);
+            fragments.insert(key.fragment);
+        }
+    }
+    for (std.enums.values(frame_views.Stage)) |stage| {
+        errdefer std.debug.print("no view drew the {s} stage\n", .{@tagName(stage)});
+        try expect(stages.contains(stage));
+    }
+    for (std.enums.values(frame_views.Fragment)) |fragment| {
+        errdefer std.debug.print("no view asked for {s}\n", .{@tagName(fragment)});
+        try expect(fragments.contains(fragment));
+    }
+}
+
+test "frame views: a picture of each builds and runs every pipeline of theirs" {
+    const device = try headless.sharedDevice();
+    var renderer: world_renderer.WorldRenderer = .init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.setInstance(device.instance);
+    try drawThroughEveryPipeline(&renderer);
 }
 
 test "frame views: one person of a crowd has as many layers in a scene drawn at half the size" {

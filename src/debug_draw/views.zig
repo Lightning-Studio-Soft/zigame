@@ -83,15 +83,16 @@ pub const View = enum {
         };
     }
 
-    /// What its colours can lead to, whatever the picture has of them.
-    pub fn advices(self: View) []const []const u8 {
+    /// What its colours can lead to, whatever the picture has of them. While
+    /// the textures' budget has `no_room`, a larger picture would not show.
+    pub fn advices(self: View, no_room: bool) []const []const u8 {
         return switch (self) {
             .none => &.{},
             .overdraw => &.{advice.overdraw},
             .lights => &.{advice.lights},
             .detail => &.{advice.detail},
             .shadows => &.{advice.shadows},
-            .textures => &.{ advice.too_fine, advice.too_coarse },
+            .textures => if (no_room) &.{ advice.too_fine, advice.no_room } else &.{ advice.too_fine, advice.too_coarse },
             .hidden => &.{advice.hidden},
         };
     }
@@ -230,6 +231,8 @@ pub const Seen = struct {
     hidden: u32 = 0,
     hidden_of_crowd: u32 = 0,
     can_hide: bool = false,
+    /// Of `textures`: their budget has no room for all this picture shows.
+    no_room: bool = false,
     /// Of `shadows`: the maps are kept, and only what changed in them is drawn.
     shadows_kept: bool = false,
 
@@ -301,6 +304,7 @@ pub const Seen = struct {
             .textures => {
                 const waste = self.shareFrom(last - 1);
                 const blurred = self.shareOf(1);
+                if (self.lacks() > 0) return writer.print("The textures' budget has no room for all this picture shows: {f} of what is drawn is soft or blurred.", .{percent(self.lacks())});
                 if (waste > 0 and waste >= blurred) return writer.print("Textures at least four times finer than the picture shows cover {f} of what is drawn.", .{percent(waste)});
                 if (blurred > 0) return writer.print("Textures too small for where they are seen from cover {f} of what is drawn: it is blurred there.", .{percent(blurred)});
                 try writer.writeAll("Every texture in the picture is about as fine as it can show.");
@@ -315,6 +319,12 @@ pub const Seen = struct {
                 if (self.hidden_of_crowd != 0) try writer.print("{d} of a crowd {s} hidden too, without a box.", .{ self.hidden_of_crowd, if (self.hidden_of_crowd == 1) "is" else "are" });
             },
         }
+    }
+
+    /// Of `textures`: the share that is soft or blurred while there is no room
+    /// for more. What a budget takes first is one level, which is soft.
+    fn lacks(self: *const Seen) f64 {
+        return if (self.no_room) self.shareOf(1) + self.shareOf(2) else 0;
     }
 
     /// The colours in the picture, the commonest first.
@@ -392,7 +402,9 @@ pub const Seen = struct {
             .lights => if (self.shareFrom(last - 1) >= worth_a_step) advice.lights else "",
             .detail => if (self.shareOf(@backingInt(Detail.none_and_dense)) > 0) advice.detail else "",
             .shadows => if (self.shareFrom(last - 1) > 0) advice.shadows else "",
-            .textures => if (self.shareFrom(last - 1) >= @max(worth_a_step, self.shareOf(1)))
+            .textures => if (self.lacks() > 0)
+                (if (self.lacks() >= worth_a_step) advice.no_room else "")
+            else if (self.shareFrom(last - 1) >= @max(worth_a_step, self.shareOf(1)))
                 advice.too_fine
             else if (self.shareOf(1) >= worth_a_step)
                 advice.too_coarse
@@ -404,7 +416,8 @@ pub const Seen = struct {
 };
 
 /// What each view can lead to. A name in backticks is a component, a field of
-/// one, or an import setting (`views_advice_tests.zig` looks each up).
+/// one, an import setting or a setting of project.json
+/// (`views_advice_tests.zig` looks each up).
 pub const advice = struct {
     pub const overdraw = "Where it is red, draw less over the same place: fewer or smaller particles, fewer see-through layers, or an `alpha_mode` of cutout in place of a see-through one.";
     pub const lights = "Where it is orange or red, give the lights a shorter `range`, or put fewer of them there.";
@@ -412,6 +425,7 @@ pub const advice = struct {
     pub const shadows = "On what is orange or red, turn `cast_shadows` off where its shadow is not missed, or have fewer lights cast one.";
     pub const too_fine = "Save the picture of what is orange or red at half its size, as long as that holds from as near as the player gets.";
     pub const too_coarse = "What is dark blue needs a larger picture, or the one it has repeated: `uv_scale` on its `Material`.";
+    pub const no_room = "Some of what is blue has no room in the textures' budget: raise `rendering.textures.budget_mb` in project.json.";
     pub const hidden = "Put an `Occluder` on the walls and floors that stand in front of much.";
 };
 

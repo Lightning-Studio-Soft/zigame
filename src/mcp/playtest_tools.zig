@@ -765,6 +765,8 @@ pub fn bench(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.write(result.texture_bytes);
         try json.objectField("gpu_mesh_bytes");
         try json.write(result.mesh_bytes);
+        try json.objectField("textures");
+        try json.write(result.textures);
     }
     try json.objectField("systems");
     try json.beginObject();
@@ -1076,6 +1078,8 @@ fn writePerfNumbers(json: *Stringify, arena: std.mem.Allocator, result: *const a
     try json.write(result.memory_budget_bytes);
     try json.objectField("memory_over_budget_frames");
     try json.write(result.memory_over_frames);
+    try json.objectField("textures");
+    try json.write(result.textures);
     // The GPU's own clock, pass by pass (null: nothing is timing it).
     try gpu_times.writeField(json, try roundedTimes(arena, result.gpu, most.passes));
     const cheaper = if (result.gpu) |*gpu| gpu.passes.len -| most.passes else 0;

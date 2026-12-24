@@ -1,14 +1,16 @@
 //! **"Why is it slow?" on a real graphics card** (docs/TESTING.md → "Why is
 //! it slow?"): a game slowed on purpose for one reason at a time, a script,
 //! a light and a texture, and the report of a run of it names that reason
-//! first, with its entity, its line and what to change. The same with exact
-//! times is `ops/frame_report_ops_tests.zig`.
+//! first, with its entity, its line and what to change. So do the depth in a
+//! surface, what wears one, and decals. The same with exact times is
+//! `ops/frame_report_ops_tests.zig` and the `ops/culprit*_tests.zig`.
 //!
 //! What is slow is slow by a wide margin, so a busy machine changes the
 //! numbers and not the answer. A good card draws even that in a millisecond
 //! or two, so the budget is one: nothing is too small to be told. A software
 //! adapter times what the processor drew, where a texture is no dearer than a
-//! colour: the texture's part is skipped there, and said.
+//! colour, and what wears a surface is cheap next to the rest of a pixel: those
+//! two are skipped there, and said.
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const harness = @import("../harness/harness.zig");
@@ -148,6 +150,112 @@ test "a real run names a texture nobody shrank first" {
     try testing.expectEqual(harness.frame_report.Kind.texture, dearest.kind);
     try testing.expectEqualStrings("assets/noise.png", dearest.name);
     try testing.expectEqual(@as(?u32, floor), dearest.entity);
+}
+
+test "a real run names the depth in a surface first" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    // Its shadow is a picture of its own, however empty it is.
+    try scene.session.ops().destroy(bindings.findByName(&scene.session.world, "Sun").?);
+    // Posts far apart, and nothing between them: a ray goes all the way down.
+    const side = 256;
+    const pixels = try allocator.alloc(u8, side * side * 4);
+    defer allocator.free(pixels);
+    for (0..side * side) |index| {
+        const tall: u8 = if (index % side % 64 < 2 and index / side % 64 < 2) 255 else 0;
+        pixels[index * 4 ..][0..4].* = .{ tall, tall, tall, 255 };
+    }
+    const picture = try png.encodeRgba(allocator, side, side, pixels);
+    defer allocator.free(picture);
+    try scene.write("assets/heights.png", picture);
+    // In patches, which each step of the ray works out again: next to the rest
+    // of a pixel, plain steps cost a software adapter too little.
+    const floor = try scene.spawn("Floor", "{\"Transform\":{\"scale\":[200,1,200]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\",\"cast_shadows\":false},\"Material\":{\"height_texture\":\"assets/heights.png\",\"depth\":8,\"uv_scale\":[40,40],\"tiling\":\"scattered\"}}");
+    const width: u32 = if (scene.device.software) 320 else 3840;
+    const answer = try ask(&scene, 6, width, width / 16 * 9);
+    defer answer.deinit();
+    const dearest = try dearestOnTheCard(&answer.report);
+    try testing.expectEqual(harness.frame_report.Kind.depth, dearest.kind);
+    try testing.expectEqualStrings("Floor", dearest.name);
+    try testing.expectEqual(@as(?u32, floor), dearest.entity);
+    try testing.expect(std.mem.indexOf(u8, dearest.next, "`depth`") != null);
+}
+
+test "a real run names what wears a surface first" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    if (scene.device.software) {
+        std.debug.print("a software adapter takes longer for the rest of a pixel than for what wears it; skipping the worn wall\n", .{});
+        return error.SkipZigTest;
+    }
+    // At night, so that what is left to work out is the wall's own look, in
+    // patches so wide that each pixel shows where they end.
+    const sun = bindings.findByName(&scene.session.world, "Sun").?;
+    try scene.session.ops().setComponent(.{ .entity = sun, .component = "Light", .fields_json = "{\"intensity\":0,\"cast_shadows\":false}" });
+    const wall = try scene.spawn("Wall", "{\"Transform\":{\"position\":[0,0,-20],\"scale\":[200,200,1]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"white\",\"cast_shadows\":false},\"SurfaceWear\":{\"dirt\":0.5,\"dust\":0.5,\"moss\":0.5,\"snow\":0.3,\"wetness\":0.5,\"edge_wear\":0.5,\"patch_size\":500}}");
+    const answer = try ask(&scene, 6, 3840, 2160);
+    defer answer.deinit();
+    const dearest = try dearestOnTheCard(&answer.report);
+    try testing.expectEqual(harness.frame_report.Kind.wear, dearest.kind);
+    try testing.expectEqualStrings("Wall", dearest.name);
+    try testing.expectEqual(@as(?u32, wall), dearest.entity);
+    try testing.expect(std.mem.indexOf(u8, dearest.next, "SurfaceWear") != null);
+}
+
+test "a real run names the decals that lie over each other first" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    // At night: the Sun lights every one of them, and is nearly as dear.
+    try scene.session.ops().destroy(bindings.findByName(&scene.session.world, "Sun").?);
+    _ = try scene.spawn("Floor", "{\"Transform\":{\"scale\":[200,1,200]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\",\"cast_shadows\":false}}");
+    var first: ?u32 = null;
+    for (0..20) |index| {
+        var name: [16]u8 = undefined;
+        const stain = try scene.spawn(try std.fmt.bufPrint(&name, "Stain {d}", .{index + 1}), "{\"Transform\":{},\"Decal\":{\"size\":[60,4,60],\"lit\":true}}");
+        if (first == null) first = stain;
+    }
+    const width: u32 = if (scene.device.software) 320 else 1920;
+    const answer = try ask(&scene, 6, width, width / 16 * 9);
+    defer answer.deinit();
+    const dearest = try dearestOnTheCard(&answer.report);
+    try testing.expectEqual(harness.frame_report.Kind.decals, dearest.kind);
+    try testing.expectEqualStrings("Stain", dearest.name);
+    try testing.expectEqual(first, dearest.entity);
+    try testing.expect(std.mem.indexOf(u8, dearest.next, "`lit`") != null);
+}
+
+test "a real run names what is drawn a second time under a decal first" {
+    var scene = try Scene.init();
+    defer scene.deinit();
+    // Its shadow is a picture of its own, however empty it is.
+    try scene.session.ops().destroy(bindings.findByName(&scene.session.world, "Sun").?);
+    const model = try denseModel();
+    defer allocator.free(model);
+    try scene.write("assets/statue.glb", model);
+    // Each of a colour of its own, so none of them takes much by itself, and
+    // so far off that all there is to them is their triangles.
+    const statues: usize = if (scene.device.software) 5 else 60;
+    for (0..statues) |index| {
+        var name: [24]u8 = undefined;
+        var components: [260]u8 = undefined;
+        _ = try scene.spawn(
+            try std.fmt.bufPrint(&name, "Statue {d}", .{index + 1}),
+            try std.fmt.bufPrint(&components, "{{\"Transform\":{{\"position\":[{d},0,-24]}},\"MeshRenderer\":{{\"mesh\":\"assets/statue.glb\",\"material\":\"#{x:0>2}8060\",\"detail_levels\":false,\"cast_shadows\":false}}}}", .{ @as(f32, @floatFromInt(index)) * 0.02, index * 4 }),
+        );
+    }
+    _ = try scene.spawn("Puddle", "{\"Transform\":{\"position\":[0,0,-24]},\"Decal\":{\"size\":[3,3,3],\"lit\":true}}");
+    const width = pictureWidth(&scene);
+    const answer = try ask(&scene, 6, width, width / 16 * 9);
+    defer answer.deinit();
+    // The scene is drawn from the same triangles and takes as long. Where other
+    // programs keep the processor too busy to tell the statues' parts of that
+    // apart, it is told as a whole.
+    const dearest = for (answer.report.findings) |*finding| {
+        if (finding.side == .gpu and !std.mem.eql(u8, finding.name, "main")) break finding;
+    } else return error.NothingFound;
+    try testing.expectEqual(harness.frame_report.Kind.decals, dearest.kind);
+    try testing.expect(std.mem.startsWith(u8, dearest.what, "Finding out what lies under the decals takes "));
+    try testing.expect(std.mem.startsWith(u8, dearest.next, "Turn `lit` off on the Decal Puddle where it hardly shows"));
 }
 
 test "a real run names the air that light shines through" {

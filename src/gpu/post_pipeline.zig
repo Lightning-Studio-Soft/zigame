@@ -982,4 +982,5 @@ test {
     _ = @import("render_scale.zig");
     _ = @import("render_scale_render_tests.zig");
     _ = @import("render_scale_frame_render_tests.zig");
+    _ = @import("render_scale_surface_render_tests.zig");
 }

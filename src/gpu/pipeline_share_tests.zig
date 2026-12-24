@@ -76,3 +76,42 @@ test "the same description is one object, a different label another, and each ca
     pipeline_share.releasePipelineLayout(layout);
     pipeline_share.releaseBindGroupLayout(again);
 }
+
+test "a device that keeps nothing makes what it is asked for outside the share's lock, so several threads can at once" {
+    const shared = try headless.sharedDevice();
+    // wgpu speaks of an error while it is making the thing.
+    const Told = struct {
+        times: u32 = 0,
+        locked: bool = false,
+
+        fn hear(_: [*c]const wgpu.WGPUDevice, _: wgpu.WGPUErrorType, _: wgpu.WGPUStringView, userdata: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(userdata));
+            self.times += 1;
+            self.locked = self.locked or pipeline_share.isLocked();
+        }
+
+        fn take(status: wgpu.WGPURequestDeviceStatus, received: wgpu.WGPUDevice, _: wgpu.WGPUStringView, userdata: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+            const device: *wgpu.WGPUDevice = @ptrCast(@alignCast(userdata));
+            if (status == wgpu.WGPURequestDeviceStatus_Success) device.* = received;
+        }
+    };
+    var told = Told{};
+    var device: wgpu.WGPUDevice = null;
+    _ = wgpu.wgpuAdapterRequestDevice(shared.adapter, &.{
+        .label = .{ .data = "own", .length = 3 },
+        .uncapturedErrorCallbackInfo = .{ .callback = &Told.hear, .userdata1 = @ptrCast(&told) },
+    }, .{ .mode = wgpu.WGPUCallbackMode_AllowProcessEvents, .callback = &Told.take, .userdata1 = @ptrCast(&device) });
+    for (0..4096) |_| if (device == null) wgpu.wgpuInstanceProcessEvents(shared.instance);
+    try std.testing.expect(device != null);
+    defer wgpu.wgpuDeviceRelease(device);
+
+    const source = "@compute @workgroup_size(1) fn main() { let broken: f32 = ; }";
+    var wgsl = wgpu.WGPUShaderSourceWGSL{
+        .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
+        .code = .{ .data = source.ptr, .length = source.len },
+    };
+    const module = pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = .{ .data = "broken", .length = 6 } });
+    if (module != null) pipeline_share.releaseShaderModule(module);
+    try std.testing.expectEqual(1, told.times);
+    try std.testing.expect(!told.locked);
+}

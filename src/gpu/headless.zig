@@ -128,7 +128,7 @@ pub const HeadlessDevice = struct {
             defer wgpu.wgpuAdapterInfoFreeMembers(info);
             software = info.adapterType == wgpu.WGPUAdapterType_CPU;
             repeats = info.backendType != wgpu.WGPUBackendType_Metal;
-            adapter_class.note(info.adapterType);
+            adapter_class.note(.{ .type = info.adapterType, .backend = info.backendType });
             log.info("adapter: {s} ({s}), backend {d}{s}", .{
                 info.device.data[0..info.device.length],
                 info.description.data[0..info.description.length],

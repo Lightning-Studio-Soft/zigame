@@ -484,7 +484,8 @@ pub const PerfOverlay = struct {
                 break :selected if (selected) |entity| .{ .select = entity } else .none;
             },
             .views => none: {
-                if (views_page.draw(&column, session.debug_view)) |view| {
+                const textures: perf.TextureUse = session.render_stats.textures orelse .{};
+                if (views_page.draw(&column, session.debug_view, textures.short_bytes != 0)) |view| {
                     self.view = session.ops().debugView(view) catch self.view;
                     self.fit.followAtOnce();
                 }

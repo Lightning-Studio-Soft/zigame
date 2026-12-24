@@ -346,6 +346,10 @@ floating origin, **250 mm** without (the camera cannot move at all in `f32`, and
 it sees lags by the steps it lost, on top of half-metre rounding). Three kilometres out and back re-centres to the same cells and the
 planet's `Transform` bit for bit.
 
+What is laid out in the world and not on a mesh goes on where it was: a `Material`'s maps with
+`mapping: world` and the patches of a `SurfaceWear` start from the first origin, however far off that
+is (docs/RENDERING.md → "Close and far", "Wear"), and keep a 32-bit float's millimetres there.
+
 Not shifted: the editor's fly camera (watch a far world through the game camera while
 playing), and nothing while stopped — the editor shows the scene as authored.
 

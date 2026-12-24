@@ -116,6 +116,8 @@ pub const Part = struct {
     ms: f64,
     /// Whose it is, the most first; `copies` counts them.
     named: []const Named = &.{},
+    /// How the textures stand, for `loading`.
+    textures: ?perf.TextureUse = null,
 
     pub fn most(self: *const Part) ?*const Named {
         return mostOf(self.named, words.copiesOf(self.named));
@@ -214,8 +216,8 @@ pub const triangle_in_pixels = 2;
 pub const Drawn = struct {
     who: Named,
     sort: Sort = .model,
-    /// All of them, for a picture without them. Empty: it cannot be taken out
-    /// of one.
+    /// All of them: of models for a picture without them, of a ground for one
+    /// without the depth in it or what wears it. Empty: neither can be drawn.
     members: []const u32 = &.{},
     /// `assets/statue.glb`, `cube`, `the ground`.
     mesh: []const u8 = "",
@@ -230,6 +232,15 @@ pub const Drawn = struct {
     /// material but no pictures on it. 0: not tried.
     material_ms: f64 = 0,
     texture_ms: f64 = 0,
+    /// The same without the depth in it, and without what a `SurfaceWear`
+    /// puts on it.
+    depth_ms: f64 = 0,
+    wear_ms: f64 = 0,
+    /// It has depth, and wear.
+    deep: bool = false,
+    worn: bool = false,
+    /// Its look is in the file `material` names, not in a Material of its own.
+    of_file: bool = false,
     see_through: bool = false,
     /// It has no detail levels because someone turned them off.
     detail_off: bool = false,
@@ -252,11 +263,25 @@ pub const Texture = struct {
     who: Named = .{},
     width: u32,
     height: u32,
+    /// How much of a streamed one is there now. Null: all of it.
+    here: ?[2]u32 = null,
     /// On the graphics card.
     bytes: u64,
     mipmaps: bool = true,
     /// The tallest anything wearing it is in the picture, in pixels. 0: not known.
     drawn_px: u32 = 0,
+};
+
+/// The `Decal`s of one name in a picture: "Puddle 1" to "Puddle 40".
+pub const Decals = struct {
+    who: Named,
+    /// Those the light falls on, and those that lie on one thing alone.
+    lit: u32 = 0,
+    only_parent: u32 = 0,
+    /// What their boxes cover, one over the other, in pixels.
+    pixels: u64 = 0,
+    ms: f64 = 0,
+    how: How = .share,
 };
 
 /// How the scene itself is drawn, before it is as large as the picture
@@ -279,6 +304,10 @@ pub const Picture = struct {
     lights: []Light = &.{},
     drawn: []Drawn = &.{},
     textures: []Texture = &.{},
+    decals: []Decals = &.{},
+    /// Triangles drawn a second time, for what the decals have to know of the
+    /// surfaces they lie on.
+    under_decals: u64 = 0,
     /// Triangles one picture of a shadow is drawn from.
     casting_triangles: u64 = 0,
     /// Who most of those belong to.
@@ -400,6 +429,8 @@ pub const Facts = struct {
     /// What the GPU draws the scene in beside all of `drawn`.
     undrawn_ms: f64 = 0,
     textures: []const Texture = &.{},
+    decals: []const Decals = &.{},
+    under_decals: u64 = 0,
     emitters: []const Emitter = &.{},
     /// The entity whose PostProcess the picture has.
     post_process: Named = .{},
@@ -444,6 +475,8 @@ pub const Kind = enum {
     decals,
     /// The pictures a `ReflectionProbe` takes for itself.
     probe,
+    /// Textures and models that come from the disk as the game goes on.
+    loading,
     /// Writing a saved game.
     saving,
     draw_calls,
@@ -451,6 +484,10 @@ pub const Kind = enum {
     mesh,
     material,
     texture,
+    /// The depth in a surface (`Material.depth`).
+    depth,
+    /// What a `SurfaceWear` puts on one.
+    wear,
     effect,
     pass,
     /// How many pixels the scene is drawn with (`rendering.resolution`).
@@ -760,6 +797,7 @@ fn addCpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
             .decals => .decals,
             .probes => .probe,
             .air => .effect,
+            .loading => .loading,
         },
         .side = .cpu,
         .ms = part.ms,
@@ -877,7 +915,8 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
     });
     for (facts.drawn) |*drawn| {
         if (drawn.ms <= 0) continue;
-        if (drawn.sort != .model) {
+        const blamed = blameOf(drawn);
+        if (drawn.sort != .model and blamed == .mesh) {
             try findings.append(arena, .{
                 .kind = switch (drawn.sort) {
                     .model, .scattered => .mesh,
@@ -892,26 +931,14 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
                 .entity = drawn.who.entity,
                 .name = drawn.who.name,
                 .what = try words.otherDrawnWhat(arena, drawn),
-                .next = try words.otherDrawnNext(arena, drawn),
+                .next = try words.otherDrawnNext(arena, drawn, facts.stretch != null),
             });
             continue;
         }
-        const blamed = blameOf(drawn);
-        const texture: ?*const Texture = if (blamed == .texture) textureNamed(facts.textures, drawn.texture) else null;
-        try findings.append(arena, .{
-            .kind = blamed,
-            .side = .gpu,
-            .ms = switch (blamed) {
-                .texture => drawn.texture_ms,
-                .material => drawn.material_ms,
-                else => drawn.ms,
-            },
-            .how = if (blamed == .mesh) drawn.how else .without,
-            .entity = drawn.who.entity,
-            .name = if (blamed == .texture) drawn.texture else drawn.who.name,
-            .what = try words.drawnWhat(arena, drawn, blamed, texture),
-            .next = try words.drawnNext(arena, drawn, blamed, texture),
-        });
+        try findings.append(arena, try drawnFinding(arena, facts, drawn, blamed));
+        // Each of the two goes without the other, so each is a cost of its own.
+        if (blamed == .depth and drawn.wear_ms * 4 > drawn.ms) try findings.append(arena, try drawnFinding(arena, facts, drawn, .wear));
+        if (blamed == .wear and drawn.depth_ms * 4 > drawn.ms) try findings.append(arena, try drawnFinding(arena, facts, drawn, .depth));
     }
     for (facts.emitters) |*emitter| if (emitter.ms > 0) try findings.append(arena, .{
         .kind = .particles,
@@ -922,6 +949,16 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
         .name = emitter.who.name,
         .what = try words.emitterWhat(arena, emitter),
         .next = try words.emitterNext(arena, emitter),
+    });
+    for (facts.decals) |*decals| if (decals.ms > 0) try findings.append(arena, .{
+        .kind = .decals,
+        .side = .gpu,
+        .ms = decals.ms,
+        .how = decals.how,
+        .entity = decals.who.entity,
+        .name = decals.who.name,
+        .what = try words.decalsWhat(arena, decals, facts.width, facts.height),
+        .next = try words.decalsNext(arena, decals),
     });
     if (facts.undrawn_ms > 0 and ownsScene(facts)) try findings.append(arena, .{
         .kind = .pass,
@@ -953,13 +990,14 @@ fn addGpu(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Findin
     }
     for (facts.passes) |*pass| {
         if (ownedByOthers(facts, pass.name)) continue;
+        const under = std.mem.eql(u8, pass.name, words.under_decals);
         try findings.append(arena, .{
-            .kind = .pass,
+            .kind = if (under) .decals else .pass,
             .side = .gpu,
             .ms = pass.ms,
             .name = pass.name,
             .what = try words.passWhat(arena, pass, facts),
-            .next = try words.passNext(arena, pass.name, facts.passes),
+            .next = if (under) try words.underDecalsNext(arena, facts.decals) else try words.passNext(arena, pass.name, facts.passes),
         });
     }
 }
@@ -997,12 +1035,35 @@ fn addMemory(arena: Allocator, facts: *const Facts, findings: *std.ArrayList(Fin
     });
 }
 
-/// What a model's cost is down to: its texture when most of the time goes
-/// away without it, its material when most of it does with a plain one, else
-/// the model.
+/// One thing that is drawn, and what of it is `blamed`.
+fn drawnFinding(arena: Allocator, facts: *const Facts, drawn: *const Drawn, blamed: Kind) error{OutOfMemory}!Finding {
+    const texture: ?*const Texture = if (blamed == .texture) textureNamed(facts.textures, drawn.texture) else null;
+    return .{
+        .kind = blamed,
+        .side = .gpu,
+        .ms = switch (blamed) {
+            .depth => drawn.depth_ms,
+            .wear => drawn.wear_ms,
+            .texture => drawn.texture_ms,
+            .material => drawn.material_ms,
+            else => drawn.ms,
+        },
+        .how = if (blamed == .mesh) drawn.how else .without,
+        .entity = drawn.who.entity,
+        .name = if (blamed == .texture) drawn.texture else drawn.who.name,
+        .what = try words.drawnWhat(arena, drawn, blamed, texture),
+        .next = try words.drawnNext(arena, drawn, blamed, texture, facts.stretch != null),
+    };
+}
+
+/// What a model's cost is down to: the depth in its surface and the wear on it,
+/// then its texture, when most of the time goes away without that; its material
+/// when most of it does with a plain one; else the model.
 fn blameOf(drawn: *const Drawn) Kind {
+    if ((drawn.depth_ms + drawn.wear_ms) * 2 > drawn.ms) return if (drawn.depth_ms >= drawn.wear_ms) .depth else .wear;
     if (drawn.texture.len != 0 and drawn.texture_ms * 2 > drawn.ms) return .texture;
-    if (drawn.material_ms * 2 > drawn.ms) return .material;
+    // A plain one has no depth either, so where that is most of it, say so.
+    if (drawn.material_ms * 2 > drawn.ms) return if (drawn.depth_ms * 2 > drawn.material_ms) .depth else .material;
     return .mesh;
 }
 
@@ -1017,7 +1078,8 @@ fn ownsScene(facts: *const Facts) bool {
     return false;
 }
 
-/// Whether a light, a model, an emitter or an effect already answers for a pass.
+/// Whether a light, a model, an emitter, a decal or an effect already answers
+/// for a pass.
 fn ownedByOthers(facts: *const Facts, name: []const u8) bool {
     for (&words.effects) |*effect| if (effect.drew(name, facts.passes)) return true;
     if (std.mem.eql(u8, name, words.lamp_shadows_pass)) return false;
@@ -1028,6 +1090,9 @@ fn ownedByOthers(facts: *const Facts, name: []const u8) bool {
         .models => ownsScene(facts),
         .particles => for (facts.emitters) |*emitter| {
             if (emitter.ms > 0) break true;
+        } else false,
+        .decals => for (facts.decals) |*decals| {
+            if (decals.ms > 0) break true;
         } else false,
         .other => false,
     };
@@ -1127,6 +1192,7 @@ fn passRows(arena: Allocator, facts: *const Facts) error{OutOfMemory}![]const Ro
             .shadows => try lightRows(arena, facts.lights),
             .models => try drawnRows(arena, facts),
             .particles => try emitterRows(arena, facts.emitters),
+            .decals => try decalRows(arena, facts.decals),
             .other => unreachable,
         };
         told.insert(work);
@@ -1174,6 +1240,17 @@ fn emitterRows(arena: Allocator, emitters: []const Emitter) error{OutOfMemory}![
     return topRows(rows.items);
 }
 
+fn decalRows(arena: Allocator, all: []const Decals) error{OutOfMemory}![]const Row {
+    var rows: std.ArrayList(Row) = .empty;
+    for (all) |*decals| try rows.append(arena, .{
+        .name = try words.whoShort(arena, &decals.who),
+        .ms = if (decals.ms > 0) decals.ms else null,
+        .how = decals.how,
+        .note = try words.decalsNote(arena, decals),
+    });
+    return topRows(rows.items);
+}
+
 fn topRows(rows: []Row) []const Row {
     std.mem.sort(Row, rows, {}, rowDearer);
     return rows[0..@min(rows.len, max_rows)];
@@ -1205,4 +1282,6 @@ test {
     _ = opened_frame;
     _ = history_words;
     _ = @import("frame_report_tests.zig");
+    _ = @import("frame_report_surface_tests.zig");
+    _ = @import("advice_names_tests.zig");
 }

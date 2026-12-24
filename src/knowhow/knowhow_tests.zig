@@ -112,6 +112,7 @@ pub const plain = [_]Mined{
     .{ .ask = "how many lights reach each part of the picture", .hits = &.{ "screenshot", "set_debug_draw", "Views of what a picture costs" } },
     .{ .ask = "which models have no detail levels", .hits = &.{ "screenshot", "set_debug_draw", "Views of what a picture costs" } },
     .{ .ask = "change the player's color", .hits = &.{"Material"} },
+    .{ .ask = "change the color of an object", .hits = &.{"Material"} },
     .{ .ask = "make an object glow", .hits = &.{ "Material", "PostProcess" } },
     .{ .ask = "turret that shoots the player", .hits = &.{"Shooter"} },
     .{ .ask = "day night cycle", .hits = &.{"Environment"} },
@@ -197,6 +198,15 @@ test "how_to: a question agents took to the guides has its answer in the first t
         std.debug.print("\n", .{});
     }
     try testing.expectEqual(@as(usize, 0), missed);
+}
+
+test "how_to: who asks for a colour finds Material first" {
+    var found = try Found.init();
+    defer found.deinit();
+    for ([_][]const u8{ "change the player's color", "change the colour of a wall", "tint a mesh" }) |ask| {
+        errdefer std.debug.print("asked \"{s}\"\n", .{ask});
+        try testing.expectEqualStrings("Material", (try found.top(ask))[0].entry.name());
+    }
 }
 
 test "how_to: a sunset, light shafts and fog in a valley name the air and the full sky" {

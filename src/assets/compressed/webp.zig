@@ -22,6 +22,7 @@ pub fn decode(arena: Allocator, budget: *Budget, bytes: []const u8) Error!Pictur
     if (!is(bytes)) return error.NotWebp;
     var rest = bytes[12..];
     var alpha: ?[]const u8 = null;
+    var canvas: ?[2]u32 = null;
     while (rest.len >= 8) {
         const length: usize = std.mem.readInt(u32, rest[4..8], .little);
         if (length > rest.len - 8) return error.Truncated;
@@ -29,9 +30,15 @@ pub fn decode(arena: Allocator, budget: *Budget, bytes: []const u8) Error!Pictur
         const name = rest[0..4].*;
         rest = rest[@min(rest.len, 8 + length + length % 2)..];
         switch (@as(u32, @bitCast(name))) {
-            tag("VP8L") => return lossless.decode(arena, budget, body),
+            tag("VP8X") => {
+                // Said once: of two, which is it?
+                if (canvas != null) return error.BadData;
+                if (body.len < 10) return error.Truncated;
+                canvas = .{ @as(u32, std.mem.readInt(u24, body[4..7], .little)) + 1, @as(u32, std.mem.readInt(u24, body[7..10], .little)) + 1 };
+            },
+            tag("VP8L") => return onCanvas(canvas, try lossless.decode(arena, budget, body)),
             tag("VP8 ") => {
-                const picture = try lossy.decode(arena, budget, body);
+                const picture = try onCanvas(canvas, try lossy.decode(arena, budget, body));
                 if (alpha) |chunk| try putAlpha(arena, budget, picture, chunk);
                 return picture;
             },
@@ -41,6 +48,13 @@ pub fn decode(arena: Allocator, budget: *Budget, bytes: []const u8) Error!Pictur
         }
     }
     return error.Truncated;
+}
+
+/// A still picture fills the canvas its box names, when it names one. libwebp
+/// refuses a file of two sizes too.
+fn onCanvas(canvas: ?[2]u32, picture: Picture) error{BadData}!Picture {
+    const size = canvas orelse return picture;
+    return if (size[0] == picture.width and size[1] == picture.height) picture else error.BadData;
 }
 
 fn tag(comptime name: *const [4]u8) u32 {

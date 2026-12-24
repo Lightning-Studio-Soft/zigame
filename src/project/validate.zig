@@ -47,6 +47,7 @@ const scene_set = @import("../scene/scene_set.zig");
 const prompts = @import("prompts.zig");
 const button_prompt = @import("../ui/button_prompt.zig");
 const templates = @import("templates.zig");
+const texture_check = @import("texture_check.zig");
 
 pub const Project = project_mod.Project;
 pub const Diagnostic = ops_api.Diagnostic;
@@ -78,6 +79,8 @@ const Collector = struct {
     base_variables: ?components.Variables = null,
     /// The start scene's `Levels`, copied: what a `start_level` row names.
     base_levels: ?components.Levels = null,
+    /// Who wears which picture, over every scene and prefab.
+    textures: texture_check.Uses,
     /// `input.contexts`: what an `InputContext` and an `enter_context` row name.
     contexts: action_context.Contexts = .{},
     /// `input` itself: what `{action:jump}` in a text names. Null when
@@ -151,8 +154,9 @@ pub fn isOk(diagnostics: []const Diagnostic) bool {
 /// `assets/` that parse (and name an existing node), referenced textures are
 /// PNGs that decode, referenced scripts exist. Caller frees with `freeDiagnostics`.
 pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}![]Diagnostic {
-    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator) };
+    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator), .textures = .init(allocator) };
     defer collector.looked_into.deinit();
+    defer collector.textures.deinit();
     errdefer collector.abandon();
     defer if (collector.map) |*map| map.deinit();
 
@@ -187,6 +191,8 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     try checkPrefabs(allocator, &collector, project, registry);
     try net.finish(&collector);
     collector.net = null;
+    // What the pictures all of them wear cost (docs/ASSETS.md → "Pictures that cost more than they show").
+    try collector.textures.report(project, &collector);
     try checkPrompts(allocator, &collector, project);
     try checkPackages(allocator, &collector, project);
     try @import("old_ways.zig").checkProject(allocator, &collector, project, registry);
@@ -812,6 +818,7 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try fight_check.scene(collector, project, &world, rel);
     // What the clients of a networked game would never hear of (docs/NETWORKING.md).
     if (collector.net) |net| try net.scene(collector, &world, rel, collector.isLevel(rel));
+    try collector.textures.gather(project, registry, &world, rel);
 }
 
 /// Prefab files as the core reads them: straight from the project.
@@ -892,6 +899,7 @@ fn checkPrefabs(allocator: std.mem.Allocator, collector: *Collector, project: *c
             }
         }
         if (collector.net) |net| try net.prefabFile(collector, &base.world, rel);
+        try collector.textures.gather(project, registry, &base.world, rel);
     }
 }
 
@@ -1614,6 +1622,7 @@ fn checkMeshAsset(allocator: std.mem.Allocator, collector: *Collector, project: 
     if (model.primitives.len == 0) {
         try collector.add(.warn, rel, null, "{s}: mesh \"{s}\" has no triangle primitives; nothing will draw", .{ label, name });
     }
+    try collector.textures.keepModel(project, path, &model);
     // A skin past what one draw can pose draws at rest (docs/RENDERING.md → "The joint cap").
     try skin_check.check(collector, rel, label, name, path, &model, ref.fragment);
     if (variant.len > 0 and model.findVariant(variant) == null) {

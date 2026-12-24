@@ -21,6 +21,9 @@ const passes = @import("passes.zig");
 const world_renderer = @import("world_renderer.zig");
 const forward = @import("forward_pipeline.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
+const decal_surface = @import("decal_surface.zig");
+const gpu_types = @import("gpu_types.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const post_effects = @import("post_effects.zig");
 const post_reflections = @import("post_reflections.zig");
@@ -44,6 +47,7 @@ const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const crowd = @import("../crowd/crowd.zig");
 const kept_tests = @import("kept_draws_render_tests.zig");
+const view_tests = @import("frame_views_tests.zig");
 
 const allocator = std.testing.allocator;
 const max_polls: u32 = 100_000;
@@ -285,12 +289,31 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
         }
     }
 
-    // Every layer together, out in a weather.
+    // Depth, detail and the rest a surface can have beyond its maps, each part
+    // and all of them, the same way.
+    var part_sets: [surface_pipeline.part_count + 1]surface_pipeline.PartSet = @splat(.full);
+    for (std.enums.values(surface_pipeline.Part), part_sets[1..]) |part, *set| set.* = .initOne(part);
+    for (part_sets) |parts| {
+        for ([_]bool{ false, true }) |hdr| {
+            var draw = layeredDraw(.empty);
+            draw.surface = parts;
+            checker.open();
+            surface_pipeline.SurfacePipelines.prepare(&renderer.pipeline, &.{draw}, hdr);
+            checker.close("surface pipeline {any}, hdr {}", .{ parts.bits.mask, hdr });
+        }
+    }
+
+    // Every layer together and every part, out in a weather.
     for ([_]forward.Weathering{ .plain, .full, .full }, [_]bool{ true, false, true }) |weathered, hdr| {
         renderer.pipeline.weathered = weathered;
         checker.open();
         layered_pipeline.LayeredPipelines.prepare(&renderer.pipeline, &.{layeredDraw(.full)}, hdr);
         checker.close("layered pipeline in a weather ({t}), hdr {}", .{ weathered, hdr });
+        var draw = layeredDraw(.empty);
+        draw.surface = .full;
+        checker.open();
+        surface_pipeline.SurfacePipelines.prepare(&renderer.pipeline, &.{draw}, hdr);
+        checker.close("surface pipeline in a weather ({t}), hdr {}", .{ weathered, hdr });
     }
 
     // A custom material, plain and skinned, with a weather and without.
@@ -331,6 +354,34 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close("the passes a frame builds on first use", .{});
 
+    // What the reflections and the decals ask of the surfaces under them: of a
+    // plain one, of each part alone and of all of them.
+    var under = decal_surface.DecalSurface.init(gpu.device, gpu.queue);
+    defer under.deinit();
+    const smooth = [_]gpu_types.InstanceData{std.mem.zeroes(gpu_types.InstanceData)};
+    for (0..part_sets.len + 1) |index| {
+        var draw = layeredDraw(.empty);
+        draw.surface = if (index == 0) .empty else part_sets[index - 1];
+        draw.instance_count = 1;
+        checker.open();
+        _ = reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
+        _ = under.pass.prepare(&renderer.pipeline, &.{draw}, &smooth, 0, true);
+        checker.close("what the surface with parts {any} is", .{draw.surface.bits.mask});
+    }
+    {
+        renderer.pipeline.weathered = .full;
+        defer renderer.pipeline.weathered = .none;
+        var draw = layeredDraw(.empty);
+        draw.surface = .full;
+        draw.instance_count = 1;
+        checker.open();
+        _ = reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
+        checker.close("what the surface with every part is in a weather", .{});
+    }
+    checker.open();
+    renderer.decal_pipeline.makeAll(&renderer.pipeline.builder);
+    checker.close("decals, lit and unlit", .{});
+
     // The procedural-terrain compute pipelines.
     checker.open();
     if (sdf_compute.SdfEvaluator.init(gpu.device, gpu.queue, gpu.instance, allocator, sphere_sdf)) |built| {
@@ -357,6 +408,12 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     const pixels = try headless.renderToPixels(allocator, &renderer, gpu.instance, &world, camera.camera(), 96, 64, 0.25, null);
     allocator.free(pixels);
     checker.close("a frame with an outline, a crowd and GPU particles", .{});
+
+    // The views of what a picture costs, over one of everything there is to draw.
+    checker.open();
+    const drawn = view_tests.drawThroughEveryPipeline(&renderer);
+    checker.close("the views of what a picture costs", .{});
+    try drawn;
 
     // The motion vectors, whose pipelines a frame makes one by one as things
     // move in new ways (the crowd's layout is the frame's above), and where

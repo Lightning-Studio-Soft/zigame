@@ -4,6 +4,7 @@
 const std = @import("std");
 const component_registry = @import("../ecs/component_registry.zig");
 const components = @import("../components/mod.zig");
+const advice_names = @import("../harness/advice_names_tests.zig");
 const download_check = @import("download_check.zig");
 const validate = @import("validate.zig");
 const Project = @import("project.zig").Project;
@@ -318,7 +319,7 @@ test "download check: each kind of file has its own way to be smaller" {
     const kinds = [_]struct { path: []const u8, says: []const u8 }{
         .{ .path = "assets/a.wav", .says = "Save assets/a.wav as .ogg, about a tenth of its size, and name that file in its place." },
         .{ .path = "assets/b.ogg", .says = "Save assets/b.ogg at a lower bit rate." },
-        .{ .path = "assets/c.png", .says = "Save assets/c.png at half its width and height, about a quarter of its size: `zigame screenshot <dir> --view textures` shows where a picture is finer than anybody sees." },
+        .{ .path = "assets/c.png", .says = "Save assets/c.png at half its width and height, about a quarter of its size: `zigame screenshot <dir> --view textures` shows where a picture is finer than anybody sees, as long as all of them fit `rendering.textures.budget_mb`." },
         .{ .path = "assets/d.ttf", .says = "Save assets/d.ttf with only the characters the game shows." },
         // What is no asset: the art's own files, an old build, a film.
         .{ .path = "art/boss.psd", .says = "If the game does not read art/boss.psd, keep it outside the project's folder." },
@@ -330,5 +331,6 @@ test "download check: each kind of file has its own way to be smaller" {
         try script.print(arena, "use(\"{s}\")\n", .{kind.path});
         try game.project.writeFile("scripts/game.lua", script.items);
         try testing.expectEqualStrings(kind.says, try game.next(arena));
+        try advice_names.expectKnown(kind.says);
     }
 }

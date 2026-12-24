@@ -86,6 +86,11 @@ fn unlock() void {
     if (!builtin.single_threaded) locked.store(false, .release);
 }
 
+/// Whether a thread is in the share now, for the tests.
+pub fn isLocked() bool {
+    return locked.load(.acquire);
+}
+
 /// Keep what `device` is asked for from now on. `instance` is the one it was
 /// made from: the share settles its validation scope through it.
 pub fn enable(device: wgpu.WGPUDevice, instance: wgpu.WGPUInstance) error{OutOfMemory}!void {
@@ -166,13 +171,20 @@ pub fn pipelineLayout(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUPipel
     return obtain(.pipeline_layout, device, descriptor);
 }
 
+/// How many render pipelines this thread has asked for, and how many compute
+/// pipelines: what a test counts to know that a frame compiled none.
+pub threadlocal var asked: u64 = 0;
+pub threadlocal var asked_compute: u64 = 0;
+
 /// `wgpuDeviceCreateRenderPipeline`, kept per device by its whole description.
 pub fn renderPipeline(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPURenderPipelineDescriptor) wgpu.WGPURenderPipeline {
+    asked += 1;
     return obtain(.render_pipeline, device, descriptor);
 }
 
 /// `wgpuDeviceCreateComputePipeline`, kept per device by its whole description.
 pub fn computePipeline(device: wgpu.WGPUDevice, descriptor: *const wgpu.WGPUComputePipelineDescriptor) wgpu.WGPUComputePipeline {
+    asked_compute += 1;
     return obtain(.compute_pipeline, device, descriptor);
 }
 
@@ -229,12 +241,16 @@ fn Handle(comptime kind: Kind) type {
 /// (docs/TESTING.md → "The last ten minutes").
 var pipelines_made: std.atomic.Value(usize) = .init(0);
 
+/// What this thread makes just now was ordered of `pipeline_builder.zig`, and
+/// may be made beside the frames: that knows which frame waited for it.
+pub threadlocal var ordered = false;
+
 pub fn pipelinesMade() usize {
     return pipelines_made.load(.monotonic);
 }
 
 fn createRaw(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Handle(kind) {
-    if (kind == .render_pipeline or kind == .compute_pipeline) _ = pipelines_made.fetchAdd(1, .monotonic);
+    if ((kind == .render_pipeline or kind == .compute_pipeline) and !ordered) _ = pipelines_made.fetchAdd(1, .monotonic);
     return switch (kind) {
         .shader_module => wgpu.wgpuDeviceCreateShaderModule(device, descriptor),
         .bind_group_layout => wgpu.wgpuDeviceCreateBindGroupLayout(device, descriptor),
@@ -267,8 +283,12 @@ fn addRef(kind: Kind, handle: *anyopaque) void {
 fn obtain(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Handle(kind) {
     const device_handle = device orelse return createRaw(kind, device, descriptor);
     lock();
+    const entry = find(device_handle) orelse {
+        // Nothing is kept for it, so its threads need not wait for each other.
+        unlock();
+        return createRaw(kind, device, descriptor);
+    };
     defer unlock();
-    const entry = find(device_handle) orelse return createRaw(kind, device, descriptor);
     entry.asked.getPtr(kind).* += 1;
 
     var key: Key = .{};

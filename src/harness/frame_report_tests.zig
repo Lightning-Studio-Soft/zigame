@@ -810,6 +810,8 @@ test "frame report: each thing made for a picture says what to do about it, with
             if (named.len != 0) try testing.expect(std.mem.indexOf(u8, says, next) != null);
         }
     }
+    // What comes from the disk is nobody's (`frame_report_surface_tests.zig`).
+    told.insert(.loading);
     for (std.enums.values(parts.Kind)) |kind| if (kind.system() == .render) try testing.expect(told.contains(kind));
 }
 
