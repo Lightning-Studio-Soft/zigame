@@ -1530,10 +1530,14 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
     plays on when another leaves and stops only when it loses the host.
   - **Live `EditSync`:** in a state-sync match `Live` lazily attaches `procgen/edit_sync.zig` on a
     dedicated `edit_inbox` so `zigame.planet.dig` / `fill` / `paint` edits replicate reliably across
-    host, clients, and late joiners. It edits the world with the lowest entity id (the same one on
-    every side) and attaches again when that world is rebuilt (a new spec makes a new instance).
+    host, clients, and late joiners. Every `Planet` and `TerrainVolume` has one of its own, attached
+    again when that world is rebuilt (a new spec makes a new instance, known by its `serial`), and
+    every message names its world (docs/PROCGEN.md → "Edits over the network"). A client destroys a
+    thing's ground with the thing, so what comes with its number next has none of the old holes.
     Under lockstep and rollback nothing is attached: every side's script makes the edit on its
     own tick.
+  - **A full window costs only its own player** something: that somebody joined or left goes to
+    everyone who has room, and never keeps a newcomer out (`NetSession.tellOthers`).
   - **Per-slot built-in behaviours:** `PlayerController`, `Vehicle`, `Shooter`, and `Switch` read
     their entity's `PlayerSlot` (defaulting to slot 1) so built-in controllers work out of the box
     in multiplayer.

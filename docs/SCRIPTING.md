@@ -1077,9 +1077,11 @@ from a script — a shovel, an explosion, a builder:
 | `zigame.terrain.normal(x, z [, entity])` | world-space unit surface normal `{x, y, z}` of a `Terrain` there, or `nil` |
 
 A script's edit is the running game's, like every change a script makes: nothing is written
-and Stop forgets it. The person's and the agent's edits while stopped go through the
-`edit_planet` tool and are saved with the project. A read-only chunk (the console's watch,
-`eval`) may read `density` and not dig.
+and Stop forgets it. **In a state-sync match the host digs**: on a client `dig`, `fill`,
+`smooth` and the boxes answer 0, and the change comes a round trip later, in every world of the
+scene (docs/PROCGEN.md → "Edits over the network"). The person's and the agent's edits while
+stopped go through the `edit_planet` tool and are saved with the project. A read-only chunk (the
+console's watch, `eval`) may read `density` and not dig.
 
 ## Audio
 

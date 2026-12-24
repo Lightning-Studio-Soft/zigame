@@ -54,6 +54,15 @@ const Table = struct {
         while (left > 0) : (left -= 1) try self.tick();
     }
 
+    /// The same with only the sessions of `awake`; the others take nothing and say nothing.
+    fn runOnly(self: *Table, awake: []const u8, milliseconds: u32) !void {
+        for (0..milliseconds) |_| {
+            for (awake) |index| try self.sessions[index].update(self.now_ms);
+            self.network.advance(1);
+            self.now_ms += 1;
+        }
+    }
+
     fn drainEvents(self: *Table, index: u8, out: *std.ArrayList(session_mod.Event)) !void {
         while (self.sessions[index].nextEvent()) |event| try out.append(allocator, event);
     }
@@ -630,4 +639,39 @@ test "a joiner a newer host answers for its protocol version hears it refused, a
     try expectEqualStrings("1.2.0", client.refused_about.?.engine.get());
     try expect(!client.joining and !client.isJoined());
     try expectEqualStrings("the host has another version of the game", session_mod.refuseText(.wrong_version));
+}
+
+test "a player who has stopped taking messages keeps no one out, and nobody's leaving from the host" {
+    var table = try Table.init(3, .{}, 4);
+    defer table.deinit();
+    const host = &table.sessions[0];
+    const silent = &table.sessions[1];
+    const other = &table.sessions[2];
+    const newcomer = &table.sessions[3];
+    try table.runOnly(&.{ 0, 1, 2 }, 50);
+    try expect(silent.isJoined() and other.isJoined());
+    try host.start(table.now_ms);
+    // Its window fills, and it does not say that anything arrived.
+    while (host.send(silent.local_id, .custom, "a long log", true)) |_| {} else |err| try expectEqual(error.WindowFull, err);
+    while (host.nextEvent()) |_| {}
+
+    try table.runOnly(&.{ 0, 2, 3 }, 50);
+    try expect(newcomer.isJoined());
+    var others: usize = 0;
+    var has_started = false;
+    while (newcomer.nextEvent()) |event| switch (event) {
+        .peer_joined => others += 1,
+        .started => has_started = true,
+        else => {},
+    };
+    try expectEqual(@as(usize, 2), others);
+    try expect(has_started);
+    const came = host.nextEvent() orelse return error.TheHostHeardNothing;
+    try expectEqual(newcomer.local_id, came.peer_joined.peer);
+
+    other.leave(table.now_ms);
+    try table.runOnly(&.{ 0, 3 }, 50);
+    const gone = host.nextEvent() orelse return error.TheHostHeardNothing;
+    try expectEqual(session_mod.LeaveReason.bye, gone.peer_left.reason);
+    try expectEqual(@as(u8, 3), host.playerCount());
 }

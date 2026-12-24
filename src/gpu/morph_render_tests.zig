@@ -1,7 +1,8 @@
 //! Morph targets, rendered (docs/RENDERING.md → "Animation" → "Morph
 //! targets"): the fixture quad's top edge drawn where its weights put it — by
 //! the component, by the clip — and a quad whose weights are all zero drawn
-//! from the shared buffer, exactly as before morphs existed. Needs a GPU.
+//! from the shared buffer, exactly as before morphs existed. A morphed copy keeps
+//! its mesh's painted colours and its outline. Needs a GPU.
 const std = @import("std");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
@@ -31,6 +32,10 @@ const MorphDir = struct {
         const pair = try anim_fixtures.morphPairGlb(allocator);
         defer allocator.free(pair);
         try dir.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/morph_pair.glb", .data = pair });
+        const painted = try anim_fixtures.paintedMorphGlb(allocator);
+        defer allocator.free(painted);
+        try dir.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/painted.glb", .data = painted });
+        try dir.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/paint.wgsl", .data = "fn surface(in: Surface) -> vec4<f32> { return in.color; }\n" });
         return dir;
     }
 
@@ -47,22 +52,35 @@ fn camera() world_renderer.EntityCamera {
     return world_renderer.EntityCamera.lookingAt(math.vec3(0, 0.8, 3), math.vec3(0, 0.8, 0));
 }
 
-/// Mean red channel of a 3×3 patch at a world point (the quad is yellow,
-/// red ~ 240; the clear colour's red about 19).
-fn redAt(pixels: []const u8, point: math.Vec) f32 {
+/// The picture's column and row a world point is at.
+fn pixelOf(point: math.Vec) [2]usize {
     const view = camera();
     const view_proj = math.mul(view.viewMatrix(), view.projectionMatrix(@as(f32, width) / @as(f32, height)));
     const clip = math.mul(math.vec4(point[0], point[1], point[2], 1), view_proj);
-    const px: usize = @intFromFloat((clip[0] / clip[3] * 0.5 + 0.5) * @as(f32, width));
-    const py: usize = @intFromFloat((0.5 - clip[1] / clip[3] * 0.5) * @as(f32, height));
+    return .{
+        @intFromFloat((clip[0] / clip[3] * 0.5 + 0.5) * @as(f32, width)),
+        @intFromFloat((0.5 - clip[1] / clip[3] * 0.5) * @as(f32, height)),
+    };
+}
+
+/// Mean red channel of a 3×3 patch at a world point (the quad is yellow,
+/// red ~ 240; the clear colour's red about 19).
+fn redAt(pixels: []const u8, point: math.Vec) f32 {
+    const column, const row = pixelOf(point);
     var total: f32 = 0;
     for (0..3) |dy| {
-        for (0..3) |dx| total += @floatFromInt(pixels[((py + dy - 1) * width + (px + dx - 1)) * 4]);
+        for (0..3) |dx| total += @floatFromInt(pixels[((row + dy - 1) * width + (column + dx - 1)) * 4]);
     }
     return total / 9.0;
 }
 
-const Setup = struct { morph: ?components.Morph = null, clip_time: ?f32 = null, mesh: []const u8 = "assets/morph.glb" };
+const Setup = struct {
+    morph: ?components.Morph = null,
+    clip_time: ?f32 = null,
+    mesh: []const u8 = "assets/morph.glb",
+    shader: ?[]const u8 = null,
+    outline: ?components.Outline = null,
+};
 
 fn quadWorld(setup: Setup) !World {
     var world = World.init(allocator);
@@ -73,6 +91,12 @@ fn quadWorld(setup: Setup) !World {
     renderer.setMesh(setup.mesh);
     try world.setComponent(entity, components.MeshRenderer, renderer);
     if (setup.morph) |morph| try world.setComponent(entity, components.Morph, morph);
+    if (setup.shader) |path| {
+        var material = components.MaterialComponent{};
+        material.setShader(path);
+        try world.setComponent(entity, components.MaterialComponent, material);
+    }
+    if (setup.outline) |outline| try world.setComponent(entity, components.Outline, outline);
     if (setup.clip_time) |time| {
         var state = components.Animator{ .time = time, .loop = false };
         state.setClip("Grow");
@@ -171,4 +195,39 @@ test "morph targets: an entity drawing one part (#Left) morphs that part only, n
     // One morphed copy: the part it draws. Before the fix, every morphed
     // primitive of the file got one, drawn or not.
     try std.testing.expectEqual(@as(usize, 1), frame.morphed);
+}
+
+test "morph targets: a painted box keeps its colours and its outline whatever its weights are" {
+    const device = try headless.sharedDevice();
+    var dir = try MorphDir.init();
+    defer dir.deinit();
+    for ([_]f32{ 0, 1 }) |weight| {
+        errdefer std.debug.print("at weight {d}\n", .{weight});
+        var painted = try quadWorld(.{
+            .mesh = "assets/painted.glb",
+            .shader = "assets/paint.wgsl",
+            .morph = .{ .weights = .{ weight, 0, 0, 0 } },
+            .outline = .{ .width = 32, .color = .{ 0, 1, 0, 1 } },
+        });
+        defer painted.deinit();
+        const frame = try render(device, &dir, &painted);
+        defer allocator.free(frame.pixels);
+        try std.testing.expectEqual(@as(usize, if (weight == 0) 0 else 1), frame.morphed);
+        // Its corners are red on the left and blue on the right, and its front goes from one to
+        // the other. Without its paint a mesh is white.
+        for ([_]f32{ -0.4, 0.4 }, [_]usize{ 0, 2 }, [_]usize{ 2, 0 }) |x, own, other| {
+            const column, const row = pixelOf(math.vec3(x, 0.5, 0.25));
+            const pixel = frame.pixels[(row * width + column) * 4 ..][0..4];
+            errdefer std.debug.print("{d} m along x: {any}\n", .{ x, pixel });
+            try std.testing.expect(@as(i32, pixel[own]) - pixel[other] > 60);
+        }
+        // Green goes all the way round it, four pixels wide.
+        var line: usize = 0;
+        for (0..width * height) |index| {
+            const pixel = frame.pixels[index * 4 ..][0..4];
+            if (pixel[1] > 150 and pixel[0] < 90 and pixel[2] < 90) line += 1;
+        }
+        errdefer std.debug.print("{d} pixels of its line\n", .{line});
+        try std.testing.expect(line > 300);
+    }
 }

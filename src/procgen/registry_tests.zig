@@ -27,13 +27,16 @@ test "instances are made, found, replaced and dropped; the revision moves each t
     try expectEqual(@as(usize, 1), registry.count());
     try expectEqual(@as(u64, 2), second.signature);
     try expect(registry.revision != revision);
+    const serial = second.serial;
 
     registry.remove(7);
     try expectEqual(@as(usize, 0), registry.count());
     registry.remove(7);
 
     graph = try graph_mod.Graph.parse(allocator, graph_mod.default_json);
-    _ = try registry.create(9, graph, .{}, .{}, 3);
+    const third = try registry.create(9, graph, .{}, .{}, 3);
+    // Never the same twice, whatever address it is given.
+    try expect(third.serial > serial);
     registry.clear();
     try expectEqual(@as(usize, 0), registry.count());
 }

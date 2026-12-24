@@ -295,7 +295,9 @@ entity with a `Crowd` (and puts a hidden, unregistered `crowd.Handle` on the ent
 particle emitter's pool rides the World), remakes it when a structural field changed, drops
 it when the component or the entity goes, and re-lays ground, obstacles and targets when the
 world moved. It runs when a world is adopted (a load, Stop's restore, a snapshot), every
-stopped frame, and at the start of every playing frame.
+stopped frame, and at the start of every playing frame. It also puts the handle right: an
+entity made anew on the same id has none, and a rollback brings back the one of that frame,
+whose crowd may be gone.
 
 While playing, `Crowds.tick` steps each crowd at its own `tick_rate` through an accumulator
 over the Session's fixed step (at most four steps a frame, the accumulator snapped to zero so

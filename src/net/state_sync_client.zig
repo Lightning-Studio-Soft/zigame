@@ -461,6 +461,13 @@ pub const Client = struct {
         return self.to_host.get(local) orelse local;
     }
 
+    /// The number the host has for `local`; `null_entity` for what is this client's own,
+    /// where that number is another thing's on the host.
+    pub fn numberOnHost(self: *const Client, local: Entity) Entity {
+        if (self.to_host.get(local)) |number| return number;
+        return if (self.to_local.contains(local)) sparse_set.null_entity else local;
+    }
+
     pub fn entityMap(self: *Client) replication.EntityMap {
         return .{ .ctx = self, .toLocal = mapToLocal, .toHost = mapToHost };
     }

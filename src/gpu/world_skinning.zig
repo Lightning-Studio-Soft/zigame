@@ -270,9 +270,10 @@ fn warnOverJointCap(self: *WorldRenderer, model_path: []const u8, skin: *const g
 /// This entity's morphed copy of `primitive`: its rest vertices moved by
 /// `weights` on the CPU (`animation.morph.apply`) and written into a
 /// vertex buffer of its own, (re)made when it is missing or too small.
-/// The view shares the shared buffer's indices and skin influences, so a
-/// skinned, morphed primitive is morphed first and skinned on the GPU as
-/// usual. The returned pointer is good until the next call.
+/// The view shares all the rest of the shared buffer (its indices, its painted
+/// colours, the normals of its outline, its skin influences), so a skinned,
+/// morphed primitive is morphed first and skinned on the GPU as usual. The
+/// returned pointer is good until the next call.
 pub fn morphedBuffer(
     self: *WorldRenderer,
     arena: std.mem.Allocator,
@@ -331,6 +332,8 @@ pub fn morphedBuffer(
         .skin_vertex_buffer = shared.skin_vertex_buffer,
         .levels = shared.levels,
         .level_count = shared.level_count,
+        .color_buffer = shared.color_buffer,
+        .outline_normal_buffer = shared.outline_normal_buffer,
         .uv_pair_buffer = shared.uv_pair_buffer,
         .previous_vertex_buffer = before,
     };

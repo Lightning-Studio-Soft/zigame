@@ -19,6 +19,7 @@ const entity_remap = @import("../scene/entity_remap.zig");
 const client_actions = @import("client_actions.zig");
 const json_depth = @import("../util/json_depth.zig");
 const ops_mod = @import("../ops/ops.zig");
+const procgen_ops = @import("../ops/procgen_ops.zig");
 const relevance = @import("relevance.zig");
 const replication = @import("replication.zig");
 const roster = @import("roster.zig");
@@ -527,7 +528,7 @@ pub const ClientRoster = struct {
         self.dropPart(client, session, host_id);
         // The scene's own on this id is not there on the host any more.
         if (isOfScene(client, world, host_id) and client.remoteOf(host_id) == null) {
-            world.destroyEntity(host_id);
+            procgen_ops.destroyWithGround(session, host_id);
             client.actions.shelf.forget(host_id);
         }
         if (!world.isAlive(host_id)) {
@@ -546,7 +547,7 @@ pub const ClientRoster = struct {
         const local = old.value.local;
         unmap(client, host_id, local.entity);
         if (!local.isAlive(&session.world) or client.remoteOf(local.entity) != null) return;
-        session.world.destroyEntity(local.entity);
+        procgen_ops.destroyWithGround(session, local.entity);
         client.actions.shelf.forget(local.entity);
     }
 
@@ -640,7 +641,7 @@ pub const ClientRoster = struct {
             if (world.isAlive(local)) {
                 client.cues.entityGoes(host_id, until, world_matrices.positionOf(world, local));
                 self.dropUnder(client, session, local, &gone, 0);
-                world.destroyEntity(local);
+                procgen_ops.destroyWithGround(session, local);
             }
             client.actions.shelf.forget(local);
         }
@@ -697,7 +698,7 @@ pub const ClientRoster = struct {
                 skipped += 1;
                 continue;
             }
-            world.destroyEntity(child);
+            procgen_ops.destroyWithGround(session, child);
             client.actions.shelf.forget(child);
         }
     }

@@ -93,10 +93,9 @@ pub const Kind = enum(u8) {
     loaded = 27,
     /// Game-level custom RPC / message (`zigame.net.send` / `broadcast`).
     custom = 32,
-    /// Procgen world edit sync (`procgen/edit_sync.zig`).
-    edit_request = 40,
-    edit_ordered = 41,
-    edit_log = 42,
+    /// Procgen world edit sync, with the name of the world it is about ahead of it
+    /// (`procgen/edit_sync.zig`, whose other kinds, 40 to 44, are only ever inside this one).
+    edit_world = 43,
     _,
 };
 
@@ -676,6 +675,12 @@ pub const NetSession = struct {
         if (first) |err| return err;
     }
 
+    /// Tell the others that `whom` came or went. One whose window is full does not
+    /// hear it, and that is all: who came is let in, and who went is gone.
+    fn tellOthers(self: *NetSession, whom: u8, kind: Kind, bytes: []const u8) error{OutOfMemory}!void {
+        self.relay(whom, kind, bytes, true) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+    }
+
     fn sendOn(channel: *Channel, kind: Kind, bytes: []const u8, reliable: bool) Error!void {
         const result = if (reliable) channel.sendReliable(@backingInt(kind), bytes) else channel.sendUnreliable(@backingInt(kind), bytes);
         result catch |err| switch (err) {
@@ -836,7 +841,7 @@ pub const NetSession = struct {
                 // The others hear of the newcomer, and the newcomer of the others.
                 const joined_body = [_]u8{ peer.id, slot };
                 const new_id = peer.id;
-                try self.relay(new_id, .peer_joined, &joined_body, true);
+                try self.tellOthers(new_id, .peer_joined, &joined_body);
                 for (self.peers.items) |*other| {
                     if (!other.joined or other.id == new_id) continue;
                     const body = [_]u8{ other.id, other.slot };
@@ -961,7 +966,7 @@ pub const NetSession = struct {
                     try self.keep(.custom, from, origin_slot, .custom, bytes);
                 }
             },
-            .edit_request, .edit_ordered, .edit_log => {
+            .edit_world => {
                 if (!peer.joined) return;
                 try self.keep(.edit, peer.id, peer.slot, kind, bytes);
             },
@@ -1016,7 +1021,7 @@ pub const NetSession = struct {
     fn noteLeft(self: *NetSession, id: u8, slot: u8, reason: LeaveReason) Error!void {
         if (self.role == .host) {
             const body = [_]u8{ id, slot, @backingInt(reason) };
-            try self.relay(id, .peer_left, &body, true);
+            try self.tellOthers(id, .peer_left, &body);
         }
         try self.events.append(self.allocator, .{ .peer_left = .{ .peer = id, .slot = slot, .reason = if (self.role == .client and id == 1) .host_lost else reason } });
     }

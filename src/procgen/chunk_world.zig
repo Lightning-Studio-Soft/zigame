@@ -182,6 +182,9 @@ pub const ChunkWorld = struct {
     root_half: f32,
     next_version: u32 = 1,
     totals: Stats = .{},
+    /// How often the log was replaced whole (`resetEdits`): what another machine was told
+    /// of it before that is no longer so (`edit_sync.zig`).
+    log_resets: u32 = 0,
     /// The ruins placed by rule (`placeStructures`), and the tile set they
     /// came from (borrowed: whoever owns it keeps it alive).
     structures: ?Structures = null,
@@ -654,6 +657,7 @@ pub const ChunkWorld = struct {
     /// so the next update builds with it.
     pub fn resetEdits(self: *ChunkWorld, json: ?[]const u8) (edits_mod.ParseError)!void {
         if (json) |text| try self.edits.loadJson(text) else self.edits.clear();
+        self.log_resets +%= 1;
         self.totals.edits = @intCast(self.edits.count());
         self.dropAll();
     }

@@ -9,6 +9,8 @@ const lockstep = @import("../net/lockstep.zig");
 const ops_mod = @import("ops.zig");
 const sim_network = @import("../net/sim_network.zig");
 const stage = @import("lua_take_back_stage.zig");
+const procgen_ops = @import("procgen_ops.zig");
+const Edit = @import("../procgen/edits.zig").Edit;
 
 const Live = live_mod.Live;
 const Session = ops_mod.Session;
@@ -134,7 +136,7 @@ test "a dig the host of a match orders stays on both machines when its chunk fai
     try match.frames(prng.random(), 90);
     try expect(match.isRunning());
     for (match.sessions, 1..) |session, digs| {
-        try expect(session.net_live.?.edit_sync != null);
+        try expect(session.net_live.?.edits.items.len != 0);
         const source = "local at = zigame.planet.ground(24, 0, 0) zigame.planet.dig(24, at.y - 0.5, 0, 2) error('stop')";
         var ran = try session.agentOps().runLua(allocator, .{ .source = source });
         defer ran.deinit();
@@ -147,4 +149,44 @@ test "a dig the host of a match orders stays on both machines when its chunk fai
             try std.testing.expectEqual(digs, hill.world.edits.count());
         }
     }
+}
+
+test "a chunk that made the ground anew, dug in it and failed leaves both machines of a match the ground they had, and its holes" {
+    var match = try Match.init(.no_bodies, .state_sync);
+    defer match.deinit();
+    var prng = std.Random.DefaultPrng.init(9);
+    try match.frames(prng.random(), 90);
+    try expect(match.isRunning());
+    var digs: usize = 0;
+    for (match.sessions) |session| {
+        const seed = hillOf(session).world.currentSpec().seed;
+        // The first hole is in the ground of the match, the second in ground that nobody else has.
+        var ran = try session.agentOps().runLua(allocator, .{ .source =
+            \\zigame.planet.dig(24, 0, 0, 2)
+            \\zigame.world.find("Hill"):set("TerrainVolume", { seed = 99 })
+            \\zigame.planet.dig(30, 0, 0, 2)
+            \\error("stop")
+        });
+        defer ran.deinit();
+        try expect(std.mem.indexOf(u8, ran.err, "stop") != null);
+        digs += 1;
+        // The host's is there at once, and a hole asked for later is in the same ground.
+        for ([_]bool{ false, true }) |digs_again| {
+            if (digs_again) {
+                try expect(procgen_ops.scriptEdit(session, .dig, .{ 18, 0, 0 }, 2) != null);
+                digs += 1;
+            }
+            try match.frames(prng.random(), 60);
+            for (match.sessions) |each| {
+                try std.testing.expectEqual(seed, hillOf(each).world.currentSpec().seed);
+                try std.testing.expectEqual(digs, hillOf(each).world.edits.count());
+            }
+            try std.testing.expectEqualSlices(Edit, hillOf(match.sessions[0]).world.edits.slice(), hillOf(match.sessions[1]).world.edits.slice());
+        }
+    }
+    try expect(match.isRunning());
+}
+
+fn hillOf(session: *Session) *@import("../procgen/registry.zig").Instance {
+    return session.procgen.registry.get(session.findEntityByName("Hill").?).?;
 }

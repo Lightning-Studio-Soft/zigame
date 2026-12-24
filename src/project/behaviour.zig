@@ -135,6 +135,20 @@ pub const table = [_]Change{
         .now = "under an atmosphere sky the air is as high over flat land after a FloatingOrigin has moved up or down as before",
         .before = "under an atmosphere sky the air starts at y = 0 wherever a FloatingOrigin has moved, so the sky and its light change at once when the origin goes up or down",
     },
+    .{
+        .name = "spin_follows_origin",
+        .title = "Things keep spinning in a big world",
+        .since = "1.1.0",
+        .now = "a body that spins goes on spinning when a FloatingOrigin moves",
+        .before = "a body stops spinning each time a FloatingOrigin moves, and keeps only its speed",
+    },
+    .{
+        .name = "ground_made_anew",
+        .title = "Ground changes when a script changes its numbers",
+        .since = "1.1.0",
+        .now = "a Planet or TerrainVolume whose seed, size or graph changes while the game plays is another ground at once, to see and to stand on",
+        .before = "a Planet or TerrainVolume whose seed, size or graph changes while the game plays mostly goes on looking and holding things up as before, though zigame.planet answers for the new ground",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -151,6 +165,8 @@ pub const Set = struct {
     saves_follow_origin: bool = true,
     even_mouse_look: bool = true,
     sky_follows_origin: bool = true,
+    spin_follows_origin: bool = true,
+    ground_made_anew: bool = true,
 };
 
 comptime {

@@ -282,6 +282,32 @@ test "the window holds sixty-four reliable messages and then refuses" {
     try expectEqual(channel_mod.window, pair.alice.unackedCount());
 }
 
+test "the room left in the window is counted from the oldest message still waiting, so one lost packet takes the room of all after it" {
+    var pair = try Pair.init(.{}, 1);
+    defer pair.deinit();
+    try expectEqual(channel_mod.window, pair.alice.reliableRoom());
+    // The first is lost on the way.
+    try pair.alice.sendReliable(1, "first");
+    _ = try pair.alice.flush(pair.now_ms);
+    pair.network.advance(1);
+    var buffer: [transport_mod.max_datagram]u8 = undefined;
+    try expect(pair.network.transport(1).receive(&buffer) != null);
+    // Ten after it arrive and are acknowledged, before it is sent again.
+    for (0..10) |_| try pair.alice.sendReliable(1, "later");
+    try pair.run(3);
+    try expectEqual(@as(usize, 1), pair.alice.unackedCount());
+    try expectEqual(channel_mod.window - 11, pair.alice.reliableRoom());
+    while (pair.alice.reliableRoom() > 0) try pair.alice.sendReliable(1, "more");
+    try expect(pair.alice.unackedCount() < channel_mod.window);
+    try expectError(error.WindowFull, pair.alice.sendReliable(1, "one too many"));
+    // It is sent again, and all the room is back.
+    try pair.run(500);
+    try expectEqual(channel_mod.window, pair.alice.reliableRoom());
+    var delivered: usize = 0;
+    while (pair.bob.next()) |_| delivered += 1;
+    try expectEqual(channel_mod.window, delivered);
+}
+
 test "sequence numbers wrap and the peer id rides in every header" {
     var pair = try Pair.init(.{}, 1);
     defer pair.deinit();

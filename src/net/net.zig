@@ -94,4 +94,5 @@ test {
     _ = lan_discovery;
     _ = @import("upgrades_tests.zig");
     _ = @import("review_net_tests.zig");
+    _ = @import("ground_worlds_tests.zig");
 }

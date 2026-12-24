@@ -1697,7 +1697,8 @@ read the map itself.
   the game is stopped; the first tick waits for it. Moving the entity or pressing Stop reuses it,
   changing `size`, `height` or the scale builds another. For 8,193 samples it takes about 2.6 s in
   a release build and holds 159 MB by Jolt's own count.
-- **The body is made by the tick alone**, before any other body of that frame
+- **The body is made by the tick alone**, one that a screen pauses too (a script that starts behind
+  a title finds the ground with a ray), and before any other body of that frame
   (`ops/height_terrain_ops.zig`), so its id does not depend on how long the disk took.
 - **Every dynamic body is swept** along its step while a height map is ground, as `ccd` does: a
   height field is a surface with nothing under it, and a small fast body would be past it in a step.

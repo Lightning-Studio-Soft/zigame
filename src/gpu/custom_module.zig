@@ -6,7 +6,8 @@
 //! function we add to `pbr.wgsl` would collide with a project's own of that
 //! name, in a file that compiled until then. So the two never meet: `compose`
 //! calls one of them something else, in the text of that one module. Nobody who
-//! adds to the engine's shaders has to think of it.
+//! adds to the engine's shaders has to think of it, and `tell` puts what a compiler
+//! says of the module back into the lines and the names of the file.
 //!
 //! Only what the first release of this major version had is refused, as it was
 //! then: `project/shader_check.zig` says so with the line, before any compiler
@@ -35,12 +36,13 @@ pub const Engine = struct {
     }
 };
 
-/// The text the compiler gets for a project's `source`. Caller frees.
-pub fn compose(allocator: Allocator, source: []const u8, skinned: bool) error{OutOfMemory}![]u8 {
-    return composeWith(allocator, .of(skinned), source);
+/// The text the compiler gets for a project's `file`. Caller frees.
+pub fn compose(allocator: Allocator, file: []const u8, skinned: bool) error{OutOfMemory}![]u8 {
+    return composeWith(allocator, .of(skinned), file);
 }
 
-pub fn composeWith(allocator: Allocator, engine: Engine, source: []const u8) error{OutOfMemory}![]u8 {
+pub fn composeWith(allocator: Allocator, engine: Engine, file: []const u8) error{OutOfMemory}![]u8 {
+    const source = wgsl.withoutByteOrderMark(file);
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -137,17 +139,90 @@ fn unusedPrefix(arena: Allocator, texts: []const []const u8) error{OutOfMemory}!
     return std.fmt.allocPrint(arena, start ++ "{d}_", .{number});
 }
 
-/// The line IN THE PROJECT'S FILE a compiler message points at, or null.
-/// naga writes positions as `wgsl:<line>:<column>` into the composed module.
+/// What a compiler said of a project's file, for the person who wrote the file.
+pub const Told = struct {
+    /// The line of the file, or null when the message is about another place.
+    line: ?usize,
+    /// One line: what is wrong and, where the compiler gives it, why.
+    words: []const u8,
+};
+
+/// A compiler's `message` about the module of a project's `file`, in the lines
+/// and the names of that file. The compiler sees the engine's part too, and
+/// some of the names as `compose` changed them. The words are `arena`'s.
+pub fn tell(arena: Allocator, file: []const u8, skinned: bool, message: []const u8) error{OutOfMemory}!Told {
+    const engine: Engine = .of(skinned);
+    const source = wgsl.withoutByteOrderMark(file);
+    var line = errorLine(message, skinned);
+    if (line) |found| {
+        // `surface` with another result than the engine's part expects.
+        if (found > wgsl.lineAt(source, source.len)) line = null;
+    }
+    const ahead = try unusedPrefix(arena, &.{ engine.before, source, engine.after });
+    const words = try std.mem.replaceOwned(u8, arena, try whatIsWrong(arena, message), ahead, "");
+    return .{ .line = line, .words = words[0..toldBytes(words)] };
+}
+
+/// The most of `words` that is told: a page's log takes a line of 2 KB (`web/host.zig`)
+/// and drops a longer one, with the file's name in it.
+const most_words_bytes = 600;
+
+/// How many bytes of `words` are told, never half a character.
+fn toldBytes(words: []const u8) usize {
+    if (words.len <= most_words_bytes) return words.len;
+    var end: usize = most_words_bytes;
+    while (end > 0 and words[end] & 0xC0 == 0x80) end -= 1;
+    return end;
+}
+
+/// The one line of `message` that says what is wrong. A message that has none is given on
+/// one line: from its first error on where the graphics driver's own compiler wrote it
+/// (`(1400,9-31): error X3511: unable to unroll loop`, all its warnings before it), else
+/// from its beginning.
+fn whatIsWrong(arena: Allocator, message: []const u8) error{OutOfMemory}![]const u8 {
+    _, const said = std.mem.cut(u8, message, "error: ") orelse {
+        const before_error = ": ";
+        const from = if (std.mem.indexOf(u8, message, before_error ++ "error ")) |at| at + before_error.len else 0;
+        var whole: std.ArrayList(u8) = .empty;
+        var words = std.mem.tokenizeAny(u8, message[from..], " \t\r\n");
+        while (words.next()) |word| {
+            if (whole.items.len != 0) try whole.append(arena, ' ');
+            try whole.appendSlice(arena, word);
+        }
+        return whole.items;
+    };
+    const first, const rest = std.mem.cutScalar(u8, said, '\n') orelse .{ said, "" };
+    const what = std.mem.trimEnd(u8, first, " \r");
+    // naga draws the place and then says why, the nearest cause last:
+    // `= Requires 1 arguments, but 2 are provided`.
+    var why: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, rest, '\n');
+    while (lines.next()) |each| why = std.mem.cutPrefix(u8, std.mem.trim(u8, each, " \t\r"), "= ") orelse why;
+    return if (why.len == 0) what else std.mem.concat(arena, u8, &.{ what, ": ", why });
+}
+
+/// The line IN THE PROJECT'S FILE a compiler message points at, or null: its
+/// `<line>:<column>` counts in the composed module (naga writes `wgsl:1788:7`
+/// or `custom_material:1788:7`, a browser `:1788:7`).
 pub fn errorLine(message: []const u8, skinned: bool) ?usize {
-    const marker = "wgsl:";
-    const at = std.mem.indexOf(u8, message, marker) orelse return null;
-    var end = at + marker.len;
-    while (end < message.len and std.ascii.isDigit(message[end])) end += 1;
-    const module_line = std.fmt.parseInt(usize, message[at + marker.len .. end], 10) catch return null;
+    const module_line = placeIn(message) orelse return null;
     const before = std.mem.count(u8, Engine.of(skinned).before, "\n");
     if (module_line <= before) return null;
     return module_line - before;
+}
+
+/// The first line with a column from the words `error: ` on: a browser says its
+/// warnings before them, each with a place of its own.
+fn placeIn(message: []const u8) ?usize {
+    const said = std.mem.indexOf(u8, message, "error: ") orelse 0;
+    var at = if (std.mem.lastIndexOfScalar(u8, message[0..said], '\n')) |end| end + 1 else 0;
+    while (std.mem.indexOfAnyPos(u8, message, at, "0123456789")) |start| {
+        at = start;
+        while (at < message.len and std.ascii.isDigit(message[at])) at += 1;
+        const has_column = at + 1 < message.len and message[at] == ':' and std.ascii.isDigit(message[at + 1]);
+        if (has_column) return std.fmt.parseInt(usize, message[start..at], 10) catch null;
+    }
+    return null;
 }
 
 test {

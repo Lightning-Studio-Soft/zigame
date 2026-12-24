@@ -2208,7 +2208,8 @@ normals too and renormalised when the file carries normal deltas) into a vertex 
 the entity's own (`WorldRenderer.morph_buffers`, by entity and primitive, made when missing
 or too small, written each frame, released the first frame nobody draws it; an entity that
 draws one part, `mesh: "x.glb#Name"`, morphs that part only); the draw
-shares the model's index buffer and skin influences, so a skinned, morphed primitive is
+shares the rest of the mesh with the model (its index buffer, its vertex colours, its outline's
+normals, its skin influences), so a skinned, morphed primitive is
 morphed first and skinned on the GPU as usual. Weights all zero draw from the shared buffer
 exactly as before — the pose cache and every other path are untouched. (A file whose
 `mesh.weights` are not zero now draws morphed by them, as glTF means; before, morph targets
@@ -4898,7 +4899,9 @@ engine's module is concatenated AHEAD of the file (the scene bindings, the light
 `Surface` builder) and the two entry points AFTER it (`fs_custom`: fog, ACES, gamma for the LDR path;
 `fs_custom_hdr`: linear), so the file may declare helpers and constants but not bindings
 (`@group`), entry points (`@vertex`/`@fragment`/`@compute`) or the engine's names; `shader_check`
-finds the first breach with its line and `zigame check` prints it as `<file>:<line>: <message>`.
+finds the first breach with its line and `zigame check` prints it as `<file>:<line>: <message>`, once
+however many materials use the file. A byte order mark that an editor wrote at the start of a file
+is skipped.
 
 **The engine's names are those 1.0.0 had** (`src/surface/1.0.0-shaders.txt`): in this major version
 each of them keeps what it takes and gives, and a file may declare any other. Where a newer zigame
@@ -4906,15 +4909,15 @@ has a function of the name a file gave its own helper, the module that file is c
 of the two something else (`gpu/custom_module.zig`), on the same line.
 
 `WorldRenderer.customFor` reads the file through the asset cache (`readText`), runs the contract
-check, and compiles the module under a validation error scope
-(`ForwardPipeline.buildCustomPipelines`, the `ShaderScope`; the instance the renderer is handed
-lets the callback be waited for) into an LDR and an HDR pipeline — unskinned with the vertex colours
+check, and compiles the module under an error scope
+(`ForwardPipeline.buildCustomPipelines`, whose `ShaderAnswer` holds what the compiler says of it)
+into an LDR and an HDR pipeline — unskinned with the vertex colours
 as slot 2 (`custom_vs.wgsl`, location 14), skinned through `standard_skin_vs.wgsl` with white
 colours (the attribute slots are full). The pipelines are cached by path and dropped by
 `invalidateAsset` (the watcher's asset change), so an edited shader shows on the next frame. **A
 shader that fails** — unreadable, a breach, a compile error — draws the surface **unlit magenta**
-(`failed_shader_material`), logs ONE line (`<file>:<line>: <compiler message>`, the line mapped back
-from the composed module by `custom_module.errorLine`) and is not tried again until the file changes.
+(`failed_shader_material`), logs ONE line (`<file>:<line>: <what the compiler says is wrong>`, in the
+lines and the names of the file: `custom_module.tell`) and is not tried again until the file changes.
 Measured (`custom_material_render_tests.zig`, 256²): the stripes fixture reads yellow at x = 0.25 and
 dark at 0.75, and the whole frame matches its recorded picture; a broken shader is magenta with `custom_failures` 1 after two frames;
 `pbr_lighting` from a custom material is the engine's PBR within 2/255 over the whole frame; a
@@ -4922,6 +4925,14 @@ skinned humanoid wears the stripes. The browser build compiles the same module t
 bridge; Tint is stricter than naga about uniform control flow, so a shader that samples a texture
 inside a branch compiles natively and not in a browser — the file comment on `zg_surface` says why
 the engine samples first.
+
+**A browser says a few frames later whether it takes a shader**, and refuses a whole frame that has a
+refused one in it. So nothing is drawn with a shader before the browser has answered: until then its
+surface has the look its material's other fields give it, then the shader's, or magenta and the one
+line (`WorldRenderer.takeShaderAnswers`, ahead of every frame; a reflection probe takes its picture
+again, once, when the last shader that waits is answered for). The graphics driver's own compiler has
+a say too: Direct3D 12 can refuse a shader that Tint takes, and says all its warnings first. The log's
+line begins at its first error and takes 600 bytes of it, so it always has the file's name.
 
 ## Views of what a picture costs
 

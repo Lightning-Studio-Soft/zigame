@@ -11,6 +11,7 @@ const cue_ops = @import("../ops/cue_ops.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
 const state_snapshot = @import("state_snapshot.zig");
 const input_frame = @import("input_frame.zig");
+const crowd = @import("../crowd/crowd.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -514,4 +515,32 @@ test "the weather and the hour go back with the rest: its changes and a dusk are
         try expectEqual(@as(f64, 1), components.variables_mod.getNumber(&session.world, "dusks").?);
         try snapshot.restore(session);
     }
+}
+
+test "a frame taken back past a crowd that was made anew since is drawn by the crowd that is there" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    const ops = session.ops();
+    const fields = "{\"capacity\":400,\"spawn_at_start\":50,\"region_size\":40}";
+    const swarm = try ops.spawn(.{ .name = "Swarm", .components_json = "{\"Transform\":{\"position\":[-10,0,0]},\"Crowd\":" ++ fields ++ "}" });
+    try ops.setPlayState(.playing);
+    session.setNetworkInputs(&.{ InputFrame.empty, InputFrame.empty });
+    try ops.step(5);
+    const snapshot = try StateSnapshot.capture(allocator, session);
+    defer snapshot.destroy(session);
+
+    // The other timeline takes the crowd away, makes another where it was in memory, and
+    // then makes it again.
+    try ops.removeComponent(swarm, "Crowd");
+    try ops.step(1);
+    _ = try ops.spawn(.{ .name = "Others", .components_json = "{\"Transform\":{},\"Crowd\":" ++ fields ++ "}" });
+    try ops.step(1);
+    try ops.setComponent(.{ .entity = swarm, .component = "Crowd", .fields_json = fields });
+    try ops.step(1);
+
+    try snapshot.restore(session);
+    const handle = session.world.getComponent(swarm, crowd.Handle) orelse return error.NotDrawn;
+    try expect(handle.instance == session.crowds.instanceOf(swarm).?);
+    try expectEqual(snapshot.digest, session.stateDigest());
 }

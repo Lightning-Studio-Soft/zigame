@@ -329,6 +329,8 @@ test "an exported game behaves as its project does, on the desktop and in a brow
         .scenes_follow_origin = false,
         .even_mouse_look = false,
         .sky_follows_origin = false,
+        .spin_follows_origin = false,
+        .ground_made_anew = false,
     };
     try expectEqual(wanted, behaviour.of(project.manifest()));
 

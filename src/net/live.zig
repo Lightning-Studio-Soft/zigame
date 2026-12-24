@@ -29,6 +29,7 @@ const lockstep_mod = @import("lockstep.zig");
 const game_id = @import("game_id.zig");
 const edit_sync_mod = @import("../procgen/edit_sync.zig");
 const procgen_ops = @import("../ops/procgen_ops.zig");
+const components = @import("../components/mod.zig");
 const server_mod = @import("server.zig");
 const bot_mod = @import("bot.zig");
 const input_frame_mod = @import("input_frame.zig");
@@ -144,11 +145,10 @@ pub const Live = struct {
     net: NetSession,
     options: Options,
     driver: ?Driver = null,
-    /// Procgen world edit sync attached when the open scene holds a `Planet`
-    /// or `TerrainVolume`, keeping voxel digs ordered across peers.
-    edit_sync: ?edit_sync_mod.EditSync = null,
-    edit_entity: ?api.Entity = null,
-    /// The registry's revision when `edit_sync` was last checked against it.
+    /// Procgen world edit sync, one for each `Planet` and `TerrainVolume` of the open
+    /// scenes, the lowest entity id first: voxel digs stay ordered across peers.
+    edits: std.ArrayList(edit_sync_mod.EditSync) = .empty,
+    /// The registry's revision when `edits` was last made from it.
     edit_revision: u32 = 0,
     /// Real milliseconds since creation (`advance` accumulates them).
     now_ms: f64 = 0,
@@ -409,7 +409,8 @@ pub const Live = struct {
     /// Leave the session and free everything. `session` is the one driven.
     pub fn destroy(self: *Live, session: *Session) void {
         self.net.leave(self.netNow());
-        if (self.edit_sync) |*es| es.deinit();
+        self.dropEdits();
+        self.edits.deinit(self.allocator);
         if (self.driver) |*driver| driver.deinit(session);
         if (self.server) |server| server.destroy();
         session.useLocalInput();
@@ -564,8 +565,8 @@ pub const Live = struct {
         }
     }
 
-    /// Lazily attach `EditSync` (state sync only) to the scene's primary
-    /// `Planet` / `TerrainVolume`: the one with the lowest entity id.
+    /// Lazily attach an `EditSync` (state sync only) to each of the scene's worlds
+    /// (`Planet`, `TerrainVolume`), the lowest entity id first.
     pub fn ensureEditSync(self: *Live, session: *Session) void {
         procgen_ops.syncInstancesForNet(session);
         // Only state sync orders edits through the host. Under lockstep and
@@ -573,57 +574,106 @@ pub const Live = struct {
         // nothing goes on the wire (docs/NETWORKING.md).
         if (self.options.model != .state_sync) return;
         const registry = &session.procgen.registry;
-        if (self.edit_sync) |*es| {
-            // Still the very world it was made on: `Registry.create` replaces
-            // an instance (and frees the old one) on any spec change, so the
-            // entity having an instance is not enough.
-            if (registry.revision == self.edit_revision) return;
-            if (self.edit_entity) |entity| {
-                if (registry.get(entity)) |instance| {
-                    if (es.sink.ctx == @as(*anyopaque, @ptrCast(&instance.world)) and edit_sync_mod.identityOf(&instance.world) == es.identity) {
-                        self.edit_revision = registry.revision;
-                        return;
-                    }
-                }
-            }
-            es.deinit();
-            self.edit_sync = null;
-            self.edit_entity = null;
-        }
-        // The world with the lowest entity id: the same one on every side
-        // (a hash map's order is not).
-        var it = registry.iterator();
-        var primary = it.next() orelse return;
-        while (it.next()) |candidate| {
-            if (candidate.*.entity < primary.*.entity) primary = candidate;
-        }
-        const instance = primary.*;
-        self.edit_sync = edit_sync_mod.EditSync.init(
-            self.allocator,
-            &self.net,
-            edit_sync_mod.identityOf(&instance.world),
-            edit_sync_mod.ChunkWorldSink.of(&instance.world),
-        );
-        self.edit_entity = instance.entity;
+        if (registry.revision == self.edit_revision and !self.isAnyAnew(session)) return;
+        var worlds: std.ArrayList(edit_sync_mod.EditSync) = .empty;
+        // Without the memory, none for now and another try on the next frame: the old ones
+        // may be of worlds that are gone, and one left out would be taken for another.
+        worlds.ensureTotalCapacity(self.allocator, registry.count()) catch return self.dropEdits();
         self.edit_revision = registry.revision;
+        var it = registry.iterator();
+        while (it.next()) |entry| {
+            const instance = entry.*;
+            var world = edit_sync_mod.EditSync.init(
+                self.allocator,
+                &self.net,
+                edit_sync_mod.shapeOf(&instance.world),
+                edit_sync_mod.ChunkWorldSink.of(&instance.world),
+            );
+            world.local = instance.entity;
+            world.serial = instance.serial;
+            world.is_anew = true;
+            world.entity = self.numberOnHost(world.local);
+            world.resets = instance.world.log_resets;
+            // Still the very world an old one was made on: any other one, and one made anew for
+            // its entity, has another serial, even where it took the freed one's address.
+            for (self.edits.items) |*old| {
+                if (old.serial != world.serial) continue;
+                old.is_anew = old.is_anew or old.entity != world.entity or old.resets != world.resets;
+                old.entity = world.entity;
+                old.resets = world.resets;
+                std.mem.swap(edit_sync_mod.EditSync, old, &world);
+            }
+            worlds.appendAssumeCapacity(world);
+        }
+        self.nameWorlds(session, worlds.items);
+        self.dropEdits();
+        self.edits.deinit(self.allocator);
+        self.edits = worlds;
+    }
+
+    /// Whether the log of a world that is known here was put back since (a level started
+    /// again, a save loaded), or the host has it under another number (it took over what a
+    /// player's action had made).
+    fn isAnyAnew(self: *Live, session: *Session) bool {
+        for (self.edits.items) |*world| {
+            const instance = session.procgen.registry.get(world.local) orelse continue;
+            if (world.resets != instance.world.log_resets or world.entity != self.numberOnHost(world.local)) return true;
+        }
+        return false;
+    }
+
+    fn dropEdits(self: *Live) void {
+        for (self.edits.items) |*world| world.deinit();
+        self.edits.clearRetainingCapacity();
+    }
+
+    /// What each world's messages say of it beside its number and shape.
+    fn nameWorlds(_: *const Live, session: *Session, worlds: []edit_sync_mod.EditSync) void {
+        // The same order on every side: a hash map's is not.
+        std.mem.sort(edit_sync_mod.EditSync, worlds, {}, isLowerWorld);
+        for (worlds, 0..) |*world, index| {
+            const was_alone = world.alone;
+            world.alone = !session.world.hasComponent(world.local, components.Replicated);
+            for (worlds, 0..) |*other, place| {
+                if (place != index and other.shape == world.shape) world.alone = false;
+            }
+            // While there was another like it, what was said of it may have reached nobody.
+            if (world.alone and !was_alone) world.is_anew = true;
+        }
+    }
+
+    fn isLowerWorld(_: void, left: edit_sync_mod.EditSync, right: edit_sync_mod.EditSync) bool {
+        return left.entity < right.entity;
+    }
+
+    /// The number the host has for `entity`. A client that had the number of a thing the
+    /// host sent for something of its own gave that thing another.
+    fn numberOnHost(self: *Live, entity: api.Entity) api.Entity {
+        const driver = if (self.driver) |*driver| driver else return entity;
+        const client = driver.syncClient() orelse return entity;
+        return client.numberOnHost(entity);
+    }
+
+    /// What orders the edits of `entity`'s world, or null when they stay on this side.
+    pub fn editsOf(self: *Live, entity: api.Entity) ?*edit_sync_mod.EditSync {
+        for (self.edits.items) |*world| {
+            if (world.local == entity) return world;
+        }
+        return null;
     }
 
     /// Pump custom game messages (`zigame.on("net_message")`) and procgen `EditSync`.
     fn pumpSideChannels(self: *Live, session: *Session, now_ms: u64) void {
-        if (self.edit_sync) |*es| {
-            const before_edits = if (self.edit_entity) |e|
-                (if (session.procgen.registry.get(e)) |inst| inst.world.edits.count() else 0)
-            else
-                0;
-            es.pumpMessages(now_ms) catch {};
-            if (self.edit_entity) |e| {
-                if (session.procgen.registry.get(e)) |inst| {
-                    if (inst.world.edits.count() != before_edits) {
-                        inst.edits_dirty = true;
-                        procgen_ops.syncPhysicsForNet(session);
-                    }
-                }
+        if (self.edits.items.len > 0) {
+            edit_sync_mod.pumpWorlds(self.edits.items, now_ms) catch {};
+            var changed = false;
+            for (self.edits.items) |*world| {
+                if (!world.isChanged()) continue;
+                const instance = session.procgen.registry.get(world.local) orelse continue;
+                instance.edits_dirty = true;
+                changed = true;
             }
+            if (changed) procgen_ops.syncPhysicsForNet(session);
         } else {
             // No world here takes edits: what a peer sent for one is dropped,
             // never kept for a reader that will not come.
@@ -655,7 +705,7 @@ pub const Live = struct {
     /// link on a running `state_sync` host).
     fn settle(self: *Live, session: *Session, now_ms: u64) void {
         while (self.net.nextEvent()) |event| {
-            if (self.edit_sync) |*es| es.handleEvent(event) catch {};
+            for (self.edits.items) |*world| world.handleEvent(event) catch {};
             switch (event) {
                 .joined => |joined| {
                     if (self.options.model == null) {
@@ -668,6 +718,8 @@ pub const Live = struct {
                     } else {
                         log.info("net: joined as player {d} of {d}", .{ joined.slot, joined.players });
                     }
+                    // Who joins is sent every log unasked.
+                    for (self.edits.items) |*world| world.is_anew = false;
                     self.tellEngines("the host", 1);
                     self.say("joined as player {d}", .{joined.slot});
                 },

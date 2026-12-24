@@ -143,6 +143,7 @@ pub const PlaceRequest = api_authoring.PlaceRequest;
 // A drive through the game in one call (`api/play_look.zig`).
 pub const max_look_moments = api_play_look.max_look_moments;
 pub const max_look_pictures = api_play_look.max_look_pictures;
+pub const max_look_sheet_bytes = api_play_look.max_look_sheet_bytes;
 pub const PlayLookFrom = api_play_look.PlayLookFrom;
 pub const PlayLookRequest = api_play_look.PlayLookRequest;
 pub const PlayMoment = api_play_look.PlayMoment;

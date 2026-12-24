@@ -38,6 +38,7 @@
 //! snapshots, until the host confirms one (`unshown`).
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
+const procgen_ops = @import("../ops/procgen_ops.zig");
 const action_handlers = @import("../ops/action_handlers.zig");
 const action_ops = @import("../ops/action_ops.zig");
 const action_undo = @import("../ops/action_undo.zig");
@@ -721,7 +722,7 @@ pub const ClientActions = struct {
     /// there: its script says no farewell.
     fn neverWas(session: *Session, entity: Entity) void {
         letScriptGo(session, entity);
-        session.world.destroyEntity(entity);
+        procgen_ops.destroyWithGround(session, entity);
     }
 
     // ─── The picture ────────────────────────────────────────────────────

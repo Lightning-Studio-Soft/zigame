@@ -832,8 +832,16 @@ pub const WorldRenderer = struct {
     custom_pipelines: std.StringHashMapUnmanaged(*CustomEntry) = .empty,
     /// Shader files that failed, ever (the number a test reads).
     custom_failures: u32 = 0,
-    /// The wgpu instance, when the host has one (`setInstance`): lets a custom
-    /// shader's compile errors be waited for instead of assumed absent.
+    /// A shader is with a browser that has not said yet whether it compiles
+    /// (`takeShaderAnswers`).
+    shaders_waiting: bool = false,
+    /// A browser has answered for a shader since the probes took their pictures.
+    probes_owed: bool = false,
+    /// For a test, a browser that has not answered: while this is on, what the
+    /// compiler has said of a shader is not heard.
+    shaders_unheard: bool = false,
+    /// The wgpu instance, when the host has one (`setInstance`): a wgpu-native
+    /// that did not answer at once about a custom shader is asked again by it.
     instance: ?wgpu.WGPUInstance = null,
     /// The active camera's LUT (docs/RENDERING.md → "Stylized post").
     lut: ?LutEntry = null,
@@ -1062,9 +1070,9 @@ pub const WorldRenderer = struct {
         if (self.contact_pass) |*pass| pass.deinit();
     }
 
-    /// The wgpu instance this renderer's device belongs to, so a custom
-    /// material's validation errors can be polled for (`ShaderScope`); a
-    /// renderer without one takes an unsettled callback as a success.
+    /// The wgpu instance this renderer's device belongs to, so that what the
+    /// compiler says of a custom shader can be polled for (`ShaderAnswer`). A
+    /// browser has nothing to poll: it answers in its own time.
     pub fn setInstance(self: *WorldRenderer, instance: wgpu.WGPUInstance) void {
         self.instance = instance;
     }
@@ -1247,6 +1255,8 @@ pub const WorldRenderer = struct {
         const alone = follows_all and self.readback and !self.film;
         const other_line = !self.capturing and frame_past.choose(self, follows_all and (self.readback or self.measured));
         if (alone and !self.capturing) frame_past.startAfresh(self);
+        // Before anything is drawn, the probes' pictures too.
+        if (!self.capturing) self.takeShaderAnswers();
         // Reflection probes that need a capture take it first, each by six
         // renders of this same world (docs/RENDERING.md → "Reflection probes").
         if (!self.capturing) world_air.noteSun(self, world);
@@ -2215,6 +2225,7 @@ pub const WorldRenderer = struct {
     pub const internLayers = world_materials.internLayers;
     pub const headMatrix = world_materials.headMatrix;
     pub const customFor = world_materials.customFor;
+    pub const takeShaderAnswers = world_materials.takeShaderAnswers;
     pub const pushOutline = world_materials.pushOutline;
     pub const lutFor = world_materials.lutFor;
     pub const materialFileFor = world_materials.materialFileFor;

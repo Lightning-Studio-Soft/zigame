@@ -179,6 +179,13 @@ fn kindOf(token: Token) ?Declaration.Kind {
     return if (token.kind == .word) words.get(token.text) else null;
 }
 
+/// `text` without the byte order mark that some editors write at the start of a
+/// file. It is no part of WGSL: a compiler refuses a whole file for these three
+/// bytes, which no editor shows.
+pub fn withoutByteOrderMark(text: []const u8) []const u8 {
+    return std.mem.cutPrefix(u8, text, &.{ 0xef, 0xbb, 0xbf }) orelse text;
+}
+
 /// What the line numbers of a compiler and of `zigame check` count, from 1.
 pub fn lineAt(text: []const u8, at: usize) usize {
     return 1 + std.mem.count(u8, text[0..at], "\n");

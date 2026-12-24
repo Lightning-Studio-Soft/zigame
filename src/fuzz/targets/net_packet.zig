@@ -211,7 +211,8 @@ fn cuesWire(bytes: []const u8) anyerror!void {
 }
 
 /// `procgen/edit_sync.zig`: round-trip `decodeEdit` and pump `EditSync.handleMessage`
-/// on untrusted bytes for request, ordered, and log messages.
+/// on untrusted bytes for request, ordered, and log messages, and for one of them about
+/// a world by name (`deliver`).
 fn editSyncWire(allocator: Allocator, bytes: []const u8) anyerror!void {
     if (edit_sync.decodeEdit(bytes)) |decoded| {
         if (decoded.problem() != null) {
@@ -239,9 +240,13 @@ fn editSyncWire(allocator: Allocator, bytes: []const u8) anyerror!void {
         fn at(_: *anyopaque, _: usize) edits_mod.Edit {
             return .{};
         }
+        fn cut(ctx: *anyopaque, left: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.applied = left;
+        }
     };
     var sink_state: NullSink = .{};
-    const sink: edit_sync.Sink = .{ .ctx = &sink_state, .apply = NullSink.apply, .count = NullSink.count, .at = NullSink.at };
+    const sink: edit_sync.Sink = .{ .ctx = &sink_state, .apply = NullSink.apply, .count = NullSink.count, .at = NullSink.at, .cut = NullSink.cut };
 
     var host_net = session_mod.NetSession.host(allocator, network.transport(0), game_id, 4);
     defer host_net.deinit();
@@ -255,6 +260,18 @@ fn editSyncWire(allocator: Allocator, bytes: []const u8) anyerror!void {
     defer client_sync.deinit();
     try client_sync.handleMessage(.{ .peer = 1, .slot = 1, .kind = edit_sync.kind_ordered, .bytes = bytes });
     try client_sync.handleMessage(.{ .peer = 1, .slot = 1, .kind = edit_sync.kind_log, .bytes = bytes });
+
+    // The same bytes about a world by name: it answers to the one they begin with.
+    if (bytes.len < edit_sync.name_bytes) return edit_sync.deliver((&host_sync)[0..1], .{ .peer = 2, .slot = 2, .kind = edit_sync.kind_world, .bytes = bytes });
+    for ([_]*edit_sync.EditSync{ &host_sync, &client_sync }, [_]u8{ 2, 1 }) |world, peer| {
+        world.entity = std.mem.readInt(u32, bytes[0..4], .little);
+        world.shape = std.mem.readInt(u64, bytes[4..12], .little);
+        try edit_sync.deliver(world[0..1], .{ .peer = peer, .slot = peer, .kind = edit_sync.kind_world, .bytes = bytes });
+        // Under another number, as ground that each side made for itself.
+        world.entity +%= 1;
+        world.alone = true;
+        try edit_sync.deliver(world[0..1], .{ .peer = peer, .slot = peer, .kind = edit_sync.kind_world, .bytes = bytes });
+    }
 }
 
 /// What this copy of the game says of itself.
@@ -309,9 +326,10 @@ fn otherVersion(allocator: Allocator, packet: []const u8) anyerror!void {
     if (message.channel != @backingInt(session_mod.Kind.refuse)) return common.oracle("net_packet: the answer to another version is no refusal", packet, answer.bytes);
 }
 
-/// The kinds a joined peer's chunk goes as: a custom message, the three
-/// edit kinds, a goodbye, or whatever kind the chunk's first byte names.
-const joined_kinds = [_]?u8{ 32, 40, 41, 42, 6, null };
+/// The kinds a joined peer's chunk goes as: a custom message, the edit kinds
+/// (with the world's name ahead of them), a goodbye, or whatever kind the
+/// chunk's first byte names.
+const joined_kinds = [_]?u8{ 32, 40, 41, 42, 44, 6, null };
 
 /// `net/session.zig` past the handshake: a JOINED peer's messages, where a
 /// custom message, an edit or a goodbye from a player is believed. The host
@@ -345,9 +363,13 @@ fn joinedPeer(allocator: Allocator, input: []const u8) anyerror!void {
         fn at(_: *anyopaque, _: usize) edits_mod.Edit {
             return .{};
         }
+        // No client's message takes an edit back on the host.
+        fn cut(_: *anyopaque, _: usize) void {
+            unreachable;
+        }
     };
     var sink_state: NullSink = .{};
-    var host_sync = edit_sync.EditSync.init(allocator, &host, game_id, .{ .ctx = &sink_state, .apply = NullSink.apply, .count = NullSink.count, .at = NullSink.at });
+    var host_sync = edit_sync.EditSync.init(allocator, &host, game_id, .{ .ctx = &sink_state, .apply = NullSink.apply, .count = NullSink.count, .at = NullSink.at, .cut = NullSink.cut });
     defer host_sync.deinit();
     var pos: usize = 0;
     var index: usize = 0;
@@ -356,18 +378,37 @@ fn joinedPeer(allocator: Allocator, input: []const u8) anyerror!void {
         const chunk = input[pos .. pos + len];
         pos += len;
         const kind: u8 = joined_kinds[index % joined_kinds.len] orelse chunk[0];
-        client.send(1, @fromBackingInt(kind), chunk, index % 3 != 0) catch |err| switch (err) {
+        var name: [edit_sync.name_bytes + 61]u8 = @splat(0);
+        const is_edit = kind >= 40 and kind <= 44 and kind != 43;
+        if (is_edit) {
+            std.mem.writeInt(u64, name[4..12], host_sync.shape, .little);
+            name[13] = kind;
+            @memcpy(name[edit_sync.name_bytes..][0..chunk.len], chunk);
+        }
+        const said = if (is_edit) name[0 .. edit_sync.name_bytes + chunk.len] else chunk;
+        client.send(1, @fromBackingInt(if (is_edit) 43 else kind), said, index % 3 != 0) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => continue,
         };
     }
+    // And one that asks for the log.
+    var ask: [edit_sync.name_bytes]u8 = @splat(0);
+    std.mem.writeInt(u64, ask[4..12], host_sync.shape, .little);
+    ask[13] = @backingInt(edit_sync.kind_ask);
+    client.send(1, edit_sync.kind_world, &ask, true) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {},
+    };
     for (0..3) |_| {
         now_ms += 1;
         network.advance(1);
         client.update(now_ms) catch {};
         host.update(now_ms) catch {};
         while (host.nextEvent()) |event| try host_sync.handleEvent(event);
-        while (host.nextEditMessage()) |message| try host_sync.handleMessage(message);
+        edit_sync.pumpWorlds((&host_sync)[0..1], now_ms) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {},
+        };
         if (host.custom_inbox.items.len - host.custom_head > session_mod.side_inbox_limit.messages or host.inbox.items.len - host.inbox_head > session_mod.sync_inbox_limit.messages) {
             return common.oracle("net_packet: a joined peer made the host keep more than its inbox limit", "", "");
         }

@@ -69,6 +69,8 @@ const Collector = struct {
     /// Scenes some scene loads additively: they are levels under a
     /// persistent scene and use its camera. Borrowed from `checkScenes`.
     levels: []const []const u8 = &.{},
+    /// The files that were read for what is wrong inside them (`isFirstLook`).
+    looked_into: std.BufSet,
     /// The start scene's `Variables`, copied: what a level loaded under it
     /// reads when it declares none of its own (D19 — the singletons are the
     /// base's), so a level's `add_to_variable coins` is judged against the
@@ -108,6 +110,15 @@ const Collector = struct {
         return false;
     }
 
+    /// Whether nobody has looked into the file at `path` yet; from now on
+    /// somebody has. What is wrong inside it is told once, not again for each
+    /// thing that uses the file.
+    pub fn isFirstLook(self: *Collector, path: []const u8) error{OutOfMemory}!bool {
+        if (self.looked_into.contains(path)) return false;
+        try self.looked_into.insert(path);
+        return true;
+    }
+
     fn finish(self: *Collector) error{OutOfMemory}![]Diagnostic {
         return self.list.toOwnedSlice(self.allocator);
     }
@@ -140,7 +151,8 @@ pub fn isOk(diagnostics: []const Diagnostic) bool {
 /// `assets/` that parse (and name an existing node), referenced textures are
 /// PNGs that decode, referenced scripts exist. Caller frees with `freeDiagnostics`.
 pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, registry: *const ComponentRegistry) error{OutOfMemory}![]Diagnostic {
-    var collector = Collector{ .allocator = allocator };
+    var collector = Collector{ .allocator = allocator, .looked_into = .init(allocator) };
+    defer collector.looked_into.deinit();
     errdefer collector.abandon();
     defer if (collector.map) |*map| map.deinit();
 
@@ -1660,6 +1672,7 @@ fn checkMaterialFile(
     name: []const u8,
     path: []const u8,
 ) error{OutOfMemory}!void {
+    if (!try collector.isFirstLook(path)) return;
     const bytes = project.readFile(allocator, path, material_file.max_bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return collector.add(.err, rel, null, "{s}: material \"{s}\": cannot read {s} ({s})", .{ label, name, path, @errorName(err) }),

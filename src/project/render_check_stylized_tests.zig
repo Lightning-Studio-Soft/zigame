@@ -131,6 +131,47 @@ test "a material FILE's shader is checked like an inline one" {
     try std.testing.expect(mentions(diagnostics, .err, "Material.shader \"assets/shaders/missing.wgsl\" does not exist"));
 }
 
+test "a mistake inside a file is told once, however many things use the file" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Crate", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube"}, "Material": {"shader": "assets/shaders/bound.wgsl"}}},
+        \\{"id": 2, "name": "Barrel", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cylinder"}, "Material": {"shader": "assets/shaders/bound.wgsl"}}},
+        \\{"id": 3, "name": "Wall", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/materials/bound.json"}}},
+        \\{"id": 4, "name": "Gate", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/materials/torn.json"}}},
+        \\{"id": 5, "name": "Door", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/materials/torn.json"}}},
+        \\{"id": 6, "name": "Roof", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/materials/lost.json"}}},
+        \\{"id": 7, "name": "Floor", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube", "material": "assets/materials/lost.json"}}},
+        \\{"id": 8, "name": "Day", "components": {"Transform": {}, "Camera": {"priority": 3}, "PostProcess": {"lut": "assets/looks/broken.cube"}}},
+        \\{"id": 9, "name": "Night", "components": {"Transform": {}, "Camera": {"priority": 2}, "PostProcess": {"lut": "assets/looks/broken.cube"}}},
+        \\{"id": 10, "name": "Lamp", "components": {"Transform": {}, "MeshRenderer": {"mesh": "sphere"}, "Material": {"shader": "assets/shaders/none.wgsl"}}},
+        \\{"id": 11, "name": "Moon", "components": {"Transform": {}, "MeshRenderer": {"mesh": "sphere"}, "Material": {"shader": "assets/shaders/none.wgsl"}}}
+    , &.{
+        .{ .path = "assets/shaders/bound.wgsl", .data = "@group(0) @binding(9) var mine: texture_2d<f32>;\nfn surface(in: Surface) -> vec4<f32> { return vec4<f32>(1.0); }\n" },
+        .{ .path = "assets/materials/bound.json", .data = "{\"shader\": \"assets/shaders/bound.wgsl\"}" },
+        .{ .path = "assets/materials/torn.json", .data = "{\"roughness\": " },
+        .{ .path = "assets/materials/lost.json", .data = "{\"shader\": \"assets/shaders/none.wgsl\"}" },
+        .{ .path = "assets/looks/broken.cube", .data = "LUT_3D_SIZE 2\n0 0 0\n1 0 zero\n" },
+    });
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    const cases = [_]struct { path: []const u8, words: []const u8, times: usize }{
+        .{ .path = "assets/shaders/bound.wgsl", .words = "may not declare bindings", .times = 1 },
+        .{ .path = "assets/materials/torn.json", .words = "not a valid material", .times = 1 },
+        .{ .path = "assets/materials/lost.json", .words = "\"assets/shaders/none.wgsl\" does not exist", .times = 1 },
+        .{ .path = "assets/looks/broken.cube", .words = "not a .cube LUT", .times = 1 },
+        // Each thing that names a file which is not there has a mistake of its own.
+        .{ .path = "scenes/main.json", .words = "\"assets/shaders/none.wgsl\" does not exist", .times = 2 },
+    };
+    for (cases) |case| {
+        var times: usize = 0;
+        for (diagnostics) |diagnostic| {
+            if (std.mem.eql(u8, diagnostic.path orelse "", case.path) and std.mem.indexOf(u8, diagnostic.message, case.words) != null) times += 1;
+        }
+        std.testing.expectEqual(case.times, times) catch |err| {
+            std.debug.print("{s}: \"{s}\"\n", .{ case.path, case.words });
+            return err;
+        };
+    }
+}
+
 test "a PostProcess LUT that is missing, not .cube or malformed is named with its line; a good one is not" {
     const warm = try toon_fixtures.warmCube(allocator, 4);
     defer allocator.free(warm);

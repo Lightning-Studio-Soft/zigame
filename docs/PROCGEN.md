@@ -296,6 +296,11 @@ The components themselves are edited like any other: `set_component` on `Planet`
 `seed`, `graph` or `radius` rebuilds the world on the next frame; a graph file changed on disk
 does too (the watcher reports `assets/`).
 
+⚠ When a script changes them while the game plays, the picture and the ground's collision are the
+new world's as well, with whatever stands on it left where it was. A game from 1.0.0 mostly keeps
+the look and the collision of the world before, as it did (a chunk that was empty before gets the
+new ground), until you turn `ground_made_anew` on (docs/PROJECT_FORMAT.md → "Behaviour").
+
 ## The floating origin
 
 A planet breaks 32-bit floats. At 6,000 km from zero one `f32` step is half a metre: a camera
@@ -320,8 +325,9 @@ and rounded once. Children ride their parents; a planet's chunks and edits live 
 space, so its entity moving back moves its whole world and rebuilds nothing. The physics
 bodies follow (`procgen_ops.recentreOrigin`): a dynamic body's position is the engine's own,
 so the physics world is made again from the shifted `Transform`s — every dynamic body keeps
-its speed — and the chunks' static bodies are added again where the planet now stands.
-Garments, a cue's effects and the sounds that are playing follow too: nobody sees or hears a shift.
+its speed and its spin — and the chunks' static bodies are added again where the planet now
+stands. Garments, a cue's effects and the sounds that are playing follow too: nobody sees or hears a
+shift.
 
 **The digest and the network.** The origin is integers in a component, so it is part of the
 state digest, restored by Stop and saved in a replay. It is not hidden from the digest; it is
@@ -356,12 +362,13 @@ running game moves the origin there before anything comes back: what was saved s
 stood, on the same bits. A save from before 1.1.0 doesn't say, and its positions come back as they
 are.
 
-⚠ A game from 1.0.0 goes on as it did until you turn the two on (docs/PROJECT_FORMAT.md →
+⚠ A game from 1.0.0 goes on as it did until you turn these on (docs/PROJECT_FORMAT.md →
 "Behaviour"). Without `scenes_follow_origin` a scene comes in at the numbers its file has, as far
 from where it belongs as the origin has moved, and the game moves its root entities back by
 `origin_x/y/z × cell` itself. Without `saves_follow_origin` what was saved comes back as far off as
 the origin has moved between the save and the load, and the game keeps `origin_x/y/z` in variables
-and moves it by the difference. Take that code out of the game when you turn them on.
+and moves it by the difference. Take that code out of the game when you turn them on. Without
+`spin_follows_origin` a body stops spinning each time the origin moves, and keeps only its speed.
 
 **The sky** keeps its height over flat land when the origin goes up or down with a camera that
 flies. In a game from 1.0.0 an atmosphere without a `Planet` starts at y = 0 wherever the origin
@@ -461,17 +468,30 @@ The world is its seed plus an ordered edit log, so a networked world only has to
 LOG (`procgen/edit_sync.zig`, over the net session layer, docs/NETWORKING.md):
 
 - **A client's dig is a request** to the host on the reliable channel; nothing changes on the
-  client yet.
+  client yet, so its script is answered 0, and the hole comes a round trip later.
 - **The host orders it**: checks it with `edit_planet`'s rule, appends it (its position is the
   sequence number), applies it, and sends `(sequence, edit)` to every joined peer — the one who
   asked included. A peer whose reliable window (64) is full, or that is still catching up, gets
   it from the log instead (the late joiner's path below), so a burst leaves no one a gap.
 - **Everyone applies in order**: sequence `n` when the log holds exactly `n` edits; an early
-  one is held for its gap, a repeat dropped. The chunk digests agree because the logs do.
-- **A late joiner gets the seed + the log**: on `peer_joined` the host sends the world's
-  identity (the spec's and the graph's digests) and the log in pieces of 32 edits as fast as
-  the channel's window allows; a joiner on another world keeps its own and says so
-  (`mismatch`).
+  one is held for its gap, a repeat dropped. An edit that is not the one a client has in its place
+  is of a log that began anew: it and all after it go. The chunk digests agree because the logs do.
+- **Each world of a scene has its own log**, and every message names its world: the number its
+  entity has on the host, and the ground's shape (what it is made from; how finely a machine
+  builds and shows it, `resolution`, `detail` and `lod_distance`, is not part of that). So worlds
+  may go, come and be made again while the match runs, and nothing meant for one that is gone
+  lands in the next with its number. Ground that each side makes for itself, as a player's script
+  does, may have another number on each: the only one of its shape on both sides is the same one.
+  Ground that the host does not have is not dug. ⚠ Where it stands is not part of its shape: when
+  scripts make several plots alike, give each a `seed` of its own, or make them on the host with
+  `Replicated`. Otherwise a hole dug in one can appear in another.
+- **A log begins anew** when its world comes while the match runs (a new one, or one that was too
+  far from the player for a while), when the level is started again, and when a save is loaded. On a
+  client that world asks the host for its whole log once; on the host it goes to everyone. A client
+  keeps its own holes only as far as they are the host's.
+- **A late joiner gets the seed + the log**: on `peer_joined` the host sends the log in pieces of
+  32 edits as fast as the channel's window allows, but for a quarter of it, which is left to
+  everything else (that somebody joined, that a thing is gone).
 
 One pump reads the session and flushes what handling it sent at once, so an edit crosses a hop
 in the wire's latency and no frame more. **Measured** by the gate on the simulated wire at

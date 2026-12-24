@@ -306,6 +306,10 @@ pub const Crowds = struct {
                 }
             }
             const live = instance orelse try self.makeInstance(world, entity, settings, origin, structural);
+            // An entity made anew on the same id has none, and one that a rollback put back has
+            // the one of that time, whose crowd may be gone.
+            const held = world.getComponent(entity, Handle);
+            if (held == null or held.?.instance != live) try world.setComponent(entity, Handle, .{ .instance = live });
             try self.layWorld(world, live, settings, origin);
         }
     }
